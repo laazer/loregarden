@@ -84,6 +84,17 @@ git:
   # acting chat turn, and `publish_tree` when a root ticket finishes its
   # workflow (a tree's root pushes its integration branch, a ticket with no tree
   # its own branch). Individual ticket stages never publish.
+  #
+  # Bors try-merge gate (root `bors.toml` status = ["CI"] — the job-level
+  # aggregator `name: CI` in `.github/workflows/ci.yml`, not Server/Client):
+  # Reviewers enqueue with `bors r+` (land) or `bors try` (dry-run). CI builds
+  # `main`, `staging`, and `trying` (plus PRs). The gate is try-merge of the
+  # merged tree on `staging`/`trying` — not PR-head CI alone. Public bors.tech
+  # is deprecated; this repo uses self-hosted bors-ng (sibling
+  # lg-milestone-that-795 owns hosting / GitHub App install). Keep `open_pr` /
+  # `auto_merge` off until sibling lg-milestone-that-791 enables them behind a
+  # live gate precondition (schema defaults already False; prefer leaving the
+  # keys absent).
   commit: true
   push: true
   # A branch per acting turn, pushed, is a branch per conversation accumulating
