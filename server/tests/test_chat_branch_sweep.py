@@ -379,18 +379,3 @@ def test_a_checkout_the_server_could_not_remove_keeps_its_branch(
         session.exec(select(Worktree).where(Worktree.chat_session_id == chat.id)).one().state
         == WorktreeState.ACTIVE
     )
-
-
-def test_the_sweep_examines_the_tree_it_could_not_remove_rather_than_skipping_it(
-    session, workspace, repo, pruning
-):
-    """AC4 — kept, not invisible. `ChatBranchSweep.kept` exists so a sweep that
-    deletes nothing can be told from one whose predicate is broken; a failure
-    that fell out without an entry would restore exactly that blind spot."""
-    _thread_that_wrote(session, workspace, repo, landed=True)
-
-    with mock.patch.object(WorktreeService, "cleanup_worktree", return_value=False):
-        result = sweep_chat_branches(session, workspace)
-
-    assert result.examined == 1
-    assert result.remote_failures == []

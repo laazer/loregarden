@@ -888,15 +888,23 @@ def test_the_failure_is_reported_once_from_this_module_and_names_the_tree(
     assert str(path) in warnings[0].getMessage()
 
 
-def test_the_services_answer_is_never_coerced_into_the_removal_flag(session, workspace):
-    """AC14 — `removed` is set by branching, not by `bool(cleanup_worktree(...))`.
+def test_the_services_answer_is_never_passed_through_as_the_removal_flag(session, workspace):
+    """AC14 — `removed` is this function's own decision, not the seam's answer.
 
-    A `MagicMock(spec=...)` with no `return_value` set answers with a `Mock`,
-    which is truthy but is not `True`. `removed is True` therefore fails on a
-    `bool(...)` coercion only if the coercion is absent — and the identity check
-    is the point: `bool(...)` here would be defensive normalization of a value
-    whose type is already known, and it reads the seam's answer rather than
-    deciding on it. 951's own tests pass exactly this mock.
+    A `MagicMock(spec=...)` with no `return_value` set answers with a `Mock`:
+    truthy, but not `True`. So `removed is True` catches `removed=<the service's
+    answer>` passed straight through, which is the shape that makes the field
+    mean "whatever cleanup_worktree said" rather than "the checkout is gone" —
+    and 951's own tests pass exactly this mock, so a passthrough would leak a
+    `Mock` into a caller's bool.
+
+    What this cannot catch, verified by mutation rather than assumed:
+    `removed=bool(...)` survives it, because `bool` of a truthy `Mock` *is*
+    `True`. AC14 reads as though this assertion forbids the `bool(...)` call;
+    it does not, and no behavioural test can — a coercion of a value that is
+    already truthy is unobservable. `bool(...)` here is a code-shape rule (it is
+    defensive normalization of a value whose type is already known), so it
+    belongs to the organization gate and the reviewer, not to this test.
     """
     ticket = _ticket(session, workspace)
     _tree_for(session, workspace, ticket)
@@ -945,9 +953,7 @@ def test_the_keep_reason_vocabulary_is_still_exactly_three_members():
     ]
 
 
-def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(
-    session, workspace
-):
+def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(session, workspace):
     """AC2 — the caller's bool follows `removed`, not "no premise refused".
 
     Both callers of this discard the answer today, so nothing yet notices. It is

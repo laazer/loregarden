@@ -1079,9 +1079,9 @@ def test_a_checkout_that_will_not_go_is_a_409_that_does_not_blame_the_operator(
         client.get(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}").status_code
         == 200
     )
-    assert session_id in [row["id"] for row in client.get(
-        "/api/workspaces/loregarden/baxter-chat/sessions"
-    ).json()]
+    assert session_id in [
+        row["id"] for row in client.get("/api/workspaces/loregarden/baxter-chat/sessions").json()
+    ]
     assert root.is_dir()
 
 
