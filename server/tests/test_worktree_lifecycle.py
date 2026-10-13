@@ -9,6 +9,7 @@ left for the resume path.
 
 import dataclasses
 import logging
+import os
 import subprocess
 from pathlib import Path
 from unittest import mock
@@ -1078,3 +1079,127 @@ def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
         for path in readers
     }
     assert {name: lines for name, lines in offenders.items() if lines} == {}
+
+
+# --------------------------------------------------------------------------
+# The same failure without the mock, and the batch — lg-external-harness-954
+#
+# Every regression above forces `cleanup_worktree` to answer False, which is
+# the method AC20 prescribes and the only way to reach the distinction on a
+# path a premise cannot refuse. It also means nothing above proves the real
+# `cleanup_worktree` ever answers False, or that `retire_worktree` reads the
+# real one the same way it reads the stub: a stub returning False and a
+# function that raises inside and returns False look identical from here only
+# if the seam is really the bool. These exercise the genuine failure, and the
+# genuine failure mixed with a genuine success in one pass.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root ignores the read-only parent, so the removal would succeed",
+)
+def test_a_checkout_the_filesystem_will_not_give_up_is_not_reported_released(session, workspace):
+    """AC1/AC2 with no stub at the seam — the real `cleanup_worktree` failing.
+
+    `git worktree remove` cannot unlink the directory out of a read-only parent
+    and neither can the `shutil.rmtree` fallback, so the real function takes its
+    own `except Exception` branch and answers False: a permission error, which
+    is one of the two failures this ticket is about. The checkout is still on
+    disk and the row still says ACTIVE, so reporting the ticket's worktree
+    released would be a claim contradicted by both.
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    ticket.state = TicketState.DONE
+    session.add(ticket)
+    session.commit()
+
+    base = path.parent
+    base.chmod(0o500)
+    try:
+        released = release_ticket_worktree(session, ticket)
+    finally:
+        base.chmod(0o700)
+
+    assert released is False
+    assert path.is_dir()
+    assert _row(session, ticket).state == WorktreeState.ACTIVE.value
+
+
+def test_reconcile_counts_the_trees_that_went_and_names_only_the_one_that_did_not(
+    session, workspace, caplog
+):
+    """AC19 at the volume reconcile actually runs at: more than one row.
+
+    A boot settles every active row in one pass, so the count and the warning
+    are per-tree answers, not per-run ones. With one failure beside one real
+    removal, a `settled += 1` that ignores the bool reports 2, a blanket `else`
+    warns about the tree that went as well, and both read as the other
+    tree's story. The successful removal here is the real `cleanup_worktree`,
+    so the pass is not uniformly stubbed.
+    """
+    gone = _ticket(session, workspace, external_id="LG-GONE")
+    gone_path = _tree_for(session, workspace, gone)
+    _commit_in(gone_path)
+    stuck = _ticket(session, workspace, external_id="LG-STUCK")
+    stuck_path = _tree_for(session, workspace, stuck)
+    _commit_in(stuck_path)
+    for ticket in (gone, stuck):
+        ticket.state = TicketState.DONE
+        session.add(ticket)
+    session.commit()
+    stuck_row = session.exec(select(Worktree).where(Worktree.ticket_id == stuck.id)).one()
+
+    real_cleanup = WorktreeService.cleanup_worktree
+
+    def refuse_only_the_stuck_one(self, worktree):
+        if worktree.id == stuck_row.id:
+            return False
+        return real_cleanup(self, worktree)
+
+    with (
+        mock.patch.object(
+            WorktreeService,
+            "cleanup_worktree",
+            autospec=True,
+            side_effect=refuse_only_the_stuck_one,
+        ),
+        caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
+    ):
+        assert reconcile_worktrees(session) == 1
+
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and record.name == "loregarden.services.worktree_lifecycle"
+    ]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert stuck_row.id in message
+    assert str(stuck_path) in message
+    assert str(gone_path) not in message
+    assert not gone_path.exists()
+    assert stuck_path.is_dir()
+
+
+def test_a_failure_outranks_a_premise_when_an_answer_somehow_carries_both(session, workspace):
+    """AC14 — `kept_because` is `failure or <the premise>`, in that order.
+
+    No branch in `retire_worktree` sets both fields, which is exactly why the
+    order has to be pinned here rather than left to a caller to discover: the
+    inverted property (`the premise if it is set, else the failure`) passes
+    every behavioural test in this module, and then the first caller to build a
+    `Retirement` by hand — or the first branch that learns to carry a premise
+    *and* a failure — reports a refusal that chose nothing about a removal that
+    was attempted and failed.
+    """
+    outcome = Retirement(removed=False, keep_reason=KeepReason.UNCOMMITTED, failure=REMOVAL_FAILED)
+
+    assert outcome.kept_because == REMOVAL_FAILED
+    assert Retirement(removed=False, keep_reason=KeepReason.UNCOMMITTED).kept_because == (
+        KeepReason.UNCOMMITTED.value
+    )
+    assert Retirement(removed=True).kept_because == ""

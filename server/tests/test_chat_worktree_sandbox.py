@@ -14,6 +14,8 @@ told where the work is.
 
 from __future__ import annotations
 
+import dataclasses
+import logging
 from pathlib import Path
 from unittest import mock
 
@@ -45,7 +47,11 @@ from loregarden.services.git_automation import (
 from loregarden.services.git_branch import chat_session_branch
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.triage_service import TRIAGE_CLI_PROFILE
-from loregarden.services.worktree_lifecycle import KeepReason, release_chat_worktree
+from loregarden.services.worktree_lifecycle import (
+    ChatWorktreeHold,
+    KeepReason,
+    release_chat_worktree,
+)
 from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, head_branch, make_repo, make_ticket
@@ -643,3 +649,97 @@ def test_a_premise_hold_still_names_the_work_and_what_to_do_with_it(
     assert "Commit or discard" in detail
     assert str(root) in detail
     assert KeepReason.UNCOMMITTED.value not in detail
+
+
+# --------------------------------------------------------------------------
+# The hold itself, and the two holds nothing above routes through the delete
+# — lg-external-harness-954
+# --------------------------------------------------------------------------
+
+
+def test_a_hold_cannot_be_rewritten_after_the_fact(session, workspace, chat_session):
+    """AC17 — frozen, for the same reason `Retirement` is.
+
+    This answer decides whether a row that owns a directory on disk gets
+    dropped. A mutable one is a `hold.removal_failed = False` away from an
+    intermediate layer turning a permission error back into the advice written
+    for uncommitted work, and nothing else in this module would notice.
+    """
+    hold = ChatWorktreeHold(
+        worktree=Worktree(
+            workspace_id=workspace.id,
+            chat_session_id=chat_session.id,
+            worktree_path="/nowhere",
+            branch="loregarden/chat",
+            state=WorktreeState.ACTIVE,
+        ),
+        removal_failed=True,
+    )
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        hold.removal_failed = False  # type: ignore[misc]
+
+
+def test_an_unresolvable_workspace_still_says_which_tree_it_left(
+    session, workspace, chat_session, monkeypatch, caplog
+):
+    """AC17 — the hold that attempted nothing keeps the warning it already has.
+
+    The hold's `removal_failed=False` tells `delete_chat_session` which words to
+    use; it tells nobody that a checkout was abandoned. Only this record does,
+    and it is the one place a workspace that cannot be resolved is reported at
+    all — the caller raises about the thread, not about the configuration.
+    Migrating the return type is where a log line gets dropped, because no
+    assertion above this one reads it.
+    """
+    from loregarden.services import worktree_lifecycle
+
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    monkeypatch.setattr(worktree_lifecycle, "_service_for", lambda *_args: None)
+
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"):
+        held = release_chat_worktree(session, chat_session)
+
+    assert held is not None
+    assert held.removal_failed is False
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and record.name == "loregarden.services.worktree_lifecycle"
+    ]
+    assert len(warnings) == 1
+    assert str(root) in warnings[0].getMessage()
+
+
+def test_an_unresolvable_workspace_refuses_the_delete_in_todays_words(
+    session, workspace, chat_session, monkeypatch
+):
+    """AC18 — the third hold through the delete, and it is not a failed removal.
+
+    Nothing was attempted, so "clear the path, then delete the chat again" would
+    be advice about a condition the operator cannot see and did not cause: the
+    workspace row is unresolvable, and clearing the directory would strand the
+    branch instead. The two-message branch has to key on `removal_failed`, not
+    on "the hold came back", which is the shape that passes both failure tests
+    above by routing every hold to the new wording.
+    """
+    from loregarden.services import worktree_lifecycle
+
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "published.txt").write_text("committed by the turn\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "committed by the turn")
+    monkeypatch.setattr(worktree_lifecycle, "_service_for", lambda *_args: None)
+
+    with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
+        delete_chat_session(session, chat_session)
+
+    detail = str(caught.value)
+    assert "unpublished work" in detail
+    assert str(root) in detail
+    assert "Could not remove" not in detail
+    assert session.get(BaxterChatSession, chat_session.id) is not None
+    assert root.is_dir()
