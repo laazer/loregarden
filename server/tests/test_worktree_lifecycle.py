@@ -7,6 +7,7 @@ uncommitted changes is kept, and a tree whose ticket is still unfinished is
 left for the resume path.
 """
 
+import dataclasses
 import logging
 import subprocess
 from pathlib import Path
@@ -27,10 +28,12 @@ from loregarden.services.git_subprocess import run_git
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import (
     KeepReason,
+    Retirement,
     reconcile_worktrees,
     release_ticket_worktree,
     retire_worktree,
 )
+from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, make_repo
 
@@ -742,8 +745,16 @@ def test_every_keep_reason_refuses_the_removal_and_says_so(session, workspace, r
         mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=reason),
         caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
     ):
-        assert retire_worktree(session, service, row) is reason
+        outcome = retire_worktree(session, service, row)
 
+    # Field reads, not a restructure: the single call and the single WARNING
+    # assertion below are 951's, and `.failure == ""` is what separates a
+    # premise that *chose* to keep the tree from a removal that was tried and
+    # failed. Collapsing those two was lg-external-harness-954.
+    assert outcome.keep_reason is reason
+    assert outcome.removed is False
+    assert outcome.failure == ""
+    assert outcome.kept_because == reason.value
     service.cleanup_worktree.assert_not_called()
     assert path.is_dir()
     refusals = [record for record in caplog.records if record.levelno == logging.WARNING]
@@ -754,15 +765,310 @@ def test_every_keep_reason_refuses_the_removal_and_says_so(session, workspace, r
 def test_a_checkout_no_premise_claims_is_handed_to_cleanup(session, workspace):
     """The other half of the inversion: refusing on `reason is not None` must not
     turn into refusing everything. With every premise satisfied the removal goes
-    through, and `None` — not the service's own answer — is what says so."""
+    through, and `removed` — set by this function's own branching, not copied
+    from the service's answer — is what says so."""
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
     row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
     service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
 
     with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
-        assert retire_worktree(session, service, row) is None
+        outcome = retire_worktree(session, service, row)
 
+    assert outcome.removed is True
+    assert outcome.keep_reason is None
     service.cleanup_worktree.assert_called_once_with(row)
     # The stub did not actually remove it; the call is the assertion.
     assert path.is_dir()
+
+
+# --------------------------------------------------------------------------
+# A removal that was attempted and failed — lg-external-harness-954
+#
+# `cleanup_worktree` returns False for a path outside the service's base
+# directory and for any exception out of `git worktree remove` plus the
+# `shutil.rmtree` fallback: a permission error, a file another process holds
+# open. The three premises above all held, so there is no `KeepReason` to
+# report, and the checkout is still on disk. Those two facts together are the
+# answer every caller needs, and the enum could only carry one of them: before
+# this, a failed removal and a completed one were the same value, so
+# `release_ticket_worktree` said True about a directory that was still there,
+# `delete_chat_session` dropped the row that owned it, and the sweep deleted the
+# branch out from under it. "It failed" and "there is nothing" must not collapse
+# into one answer (CLAUDE.md, *No silent failures*).
+#
+# The lever throughout is a `MagicMock(spec=WorktreeService)` whose
+# `cleanup_worktree` returns False with `_keep_reason` patched to None, because
+# that is the one state in which the distinction exists at all — and the one a
+# wrong field read passes.
+# --------------------------------------------------------------------------
+
+#: The clause `retire_worktree` reports a failed removal with. The cause itself
+#: is not carried: `cleanup_worktree` answers with a bare bool and keeps the
+#: reason in its own `logger.error`, so inventing a detail here would be fiction.
+REMOVAL_FAILED = "removing its checkout failed"
+
+
+def _failing_service() -> mock.MagicMock:
+    service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
+    service.cleanup_worktree.return_value = False
+    return service
+
+
+def test_a_removal_that_was_tried_and_failed_is_not_reported_as_a_removal(session, workspace):
+    """AC1/AC14 — the checkout is still there, and the answer says so.
+
+    Every premise held, so `keep_reason` is None: nothing *chose* to keep this
+    tree. `removed` is still False, because the removal did not happen, and
+    `failure` is what tells the two Nones apart.
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+    service = _failing_service()
+
+    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
+        outcome = retire_worktree(session, service, row)
+
+    service.cleanup_worktree.assert_called_once_with(row)
+    assert outcome.removed is False
+    assert outcome.keep_reason is None
+    assert outcome.failure == REMOVAL_FAILED
+    assert outcome.kept_because == REMOVAL_FAILED
+    assert path.is_dir()
+
+
+def test_a_successful_removal_has_nothing_to_say_about_why_it_kept_the_tree(session, workspace):
+    """AC14 — `kept_because` is words for a caller to print, and on the happy
+    path there are none. A caller that printed something here would be
+    announcing a refusal that never happened."""
+    ticket = _ticket(session, workspace)
+    _tree_for(session, workspace, ticket)
+    row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+    service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
+    service.cleanup_worktree.return_value = True
+
+    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
+        outcome = retire_worktree(session, service, row)
+
+    assert outcome.removed is True
+    assert outcome.failure == ""
+    assert outcome.kept_because == ""
+
+
+def test_the_failure_is_reported_once_from_this_module_and_names_the_tree(
+    session, workspace, caplog
+):
+    """AC5/AC16 — observable from here, and exactly once.
+
+    `cleanup_worktree`'s own `logger.error` names the cause but not the
+    decision, and a caller reading only this module's records would otherwise
+    see a silent success. One record, not two: the warning already exists on
+    this branch, and the live mistake is adding a second one beside it or in a
+    caller, which turns one failure into a pair of unrelated-looking lines.
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+    service = _failing_service()
+
+    with (
+        mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None),
+        caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
+    ):
+        retire_worktree(session, service, row)
+
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and record.name == "loregarden.services.worktree_lifecycle"
+    ]
+    assert len(warnings) == 1
+    assert str(path) in warnings[0].getMessage()
+
+
+def test_the_services_answer_is_never_coerced_into_the_removal_flag(session, workspace):
+    """AC14 — `removed` is set by branching, not by `bool(cleanup_worktree(...))`.
+
+    A `MagicMock(spec=...)` with no `return_value` set answers with a `Mock`,
+    which is truthy but is not `True`. `removed is True` therefore fails on a
+    `bool(...)` coercion only if the coercion is absent — and the identity check
+    is the point: `bool(...)` here would be defensive normalization of a value
+    whose type is already known, and it reads the seam's answer rather than
+    deciding on it. 951's own tests pass exactly this mock.
+    """
+    ticket = _ticket(session, workspace)
+    _tree_for(session, workspace, ticket)
+    row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+    service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
+
+    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
+        outcome = retire_worktree(session, service, row)
+
+    assert outcome.removed is True
+    assert outcome.failure == ""
+
+
+def test_the_failure_clause_is_one_module_constant(session, workspace):
+    """AC14 — the clause is defined once, where both branches and any future
+    caller read the same string. Spelled inline at each use it drifts, and a
+    test pinning one spelling then passes while the other has changed."""
+    constants = [
+        name
+        for name in dir(worktree_lifecycle)
+        if not name.startswith("__")
+        and getattr(worktree_lifecycle, name, None) == REMOVAL_FAILED
+        and isinstance(getattr(worktree_lifecycle, name), str)
+    ]
+    assert len(constants) == 1, f"expected one module constant holding the clause, got {constants}"
+
+
+def test_a_retirement_cannot_be_rewritten_after_the_fact(session, workspace):
+    """AC14 — frozen, because this travels to a caller that decides whether to
+    delete a branch. A mutable answer is one an intermediate layer can
+    "normalize" into the success it was supposed to prevent."""
+    outcome = Retirement(removed=False, failure=REMOVAL_FAILED)
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        outcome.removed = True  # type: ignore[misc]
+
+
+def test_the_keep_reason_vocabulary_is_still_exactly_three_members():
+    """AC14 — the failure is carried beside the enum, not inside it. A fourth
+    member would make every `for reason in KeepReason` summary and every
+    `_reason_detail` branch answer for a case no premise can return."""
+    assert [reason.name for reason in KeepReason] == [
+        "UNCOMMITTED",
+        "STRANDED_HEAD",
+        "NOTHING_COMMITTED",
+    ]
+
+
+def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(
+    session, workspace
+):
+    """AC2 — the caller's bool follows `removed`, not "no premise refused".
+
+    Both callers of this discard the answer today, so nothing yet notices. It is
+    pinned because the answer is what the function promises in its name, and the
+    next caller to read it will read it as "the checkout is gone".
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    ticket.state = TicketState.DONE
+    session.add(ticket)
+    session.commit()
+
+    with (
+        mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None),
+        mock.patch.object(WorktreeService, "cleanup_worktree", return_value=False),
+    ):
+        assert release_ticket_worktree(session, ticket) is False
+
+    assert path.is_dir()
+
+
+def test_startup_does_not_count_a_vanished_rows_failed_cleanup_as_settled(
+    session, workspace, caplog
+):
+    """AC19 — reconcile's first direct `cleanup_worktree` call stops being discarded.
+
+    The directory is gone, so there is no work to lose and the row is stale
+    bookkeeping — but if stamping it CLEANUP fails, the row is still ACTIVE and
+    the count must not claim otherwise. Counting it anyway reports "reconciled
+    1" every boot for a row that never moves, which is the leaked-row failure
+    this module exists to close, reported as its own fix.
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    subprocess.run(
+        ["git", "worktree", "remove", "--force", str(path)],
+        cwd=session.get(Workspace, workspace.id).repo_path,
+        check=True,
+        capture_output=True,
+    )
+    row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+
+    with (
+        mock.patch.object(WorktreeService, "cleanup_worktree", return_value=False),
+        caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
+    ):
+        assert reconcile_worktrees(session) == 0
+
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and record.name == "loregarden.services.worktree_lifecycle"
+    ]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert row.id in message
+    assert str(path) in message
+
+
+def test_startup_says_so_when_a_finished_trees_removal_fails(session, workspace, caplog):
+    """AC19 — reconcile's second direct `cleanup_worktree` call gains its `else`.
+
+    `elif service.cleanup_worktree(worktree): settled += 1` already declines to
+    count this, so the count was never wrong here — but a False fell out of the
+    `elif` with no log and no `kept` entry, which is the one shape *No silent
+    failures* names outright: a tree still on disk, reported nowhere, three
+    lines from the branch that does report one.
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    ticket.state = TicketState.DONE
+    session.add(ticket)
+    session.commit()
+    row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+
+    with (
+        mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None),
+        mock.patch.object(WorktreeService, "cleanup_worktree", return_value=False),
+        caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
+    ):
+        assert reconcile_worktrees(session) == 0
+
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and record.name == "loregarden.services.worktree_lifecycle"
+    ]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert row.id in message
+    assert str(path) in message
+    assert path.is_dir()
+
+
+def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
+    """AC21 — the scope fence, as a test rather than a grep nobody re-runs.
+
+    `removed` answers "is the checkout gone" and `kept_because` supplies the
+    words; the two raw reason fields stay inside the module that sets them. A
+    caller branching on `keep_reason is None` would re-create the exact collapse
+    this ticket closes, because a failed removal has no keep reason either.
+    """
+    services = Path(worktree_lifecycle.__file__).parent
+    lifecycle = Path(worktree_lifecycle.__file__).name
+    readers = sorted(
+        path
+        for path in services.parent.rglob("*.py")
+        if path.name != lifecycle and "worktree_lifecycle" in path.read_text()
+    )
+    assert readers, "expected to find the callers; the search is wrong, not the code"
+
+    offenders = {
+        path.name: [
+            line.strip()
+            for line in path.read_text().splitlines()
+            if ".keep_reason" in line or ".failure" in line
+        ]
+        for path in readers
+    }
+    assert {name: lines for name, lines in offenders.items() if lines} == {}

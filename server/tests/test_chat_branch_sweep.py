@@ -13,6 +13,8 @@ go" is not a question a mock can answer.
 
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 from loregarden.models.domain import (
     AgentRun,
@@ -27,6 +29,7 @@ from loregarden.services.chat_worktree import resolve_chat_execution_root
 from loregarden.services.git_branch import chat_session_branch
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.worktree_lifecycle import KeepReason
+from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, make_repo
 
@@ -340,3 +343,54 @@ def test_a_stranded_commit_is_not_reported_as_uncommitted_work(
     assert branch in _remote_branches(remote)
     assert root.is_dir()
     assert git(root, "rev-parse", "HEAD").stdout.strip() == stranded
+
+
+def test_a_checkout_the_server_could_not_remove_keeps_its_branch(
+    session, workspace, repo, remote, pruning
+):
+    """AC4 — the branch outlives a checkout that would not go.
+
+    This is the sweep's most dangerous shape, because every refusal above has
+    already passed: the work landed, the tree is clean, no premise fired. Only
+    the removal failed. Deleting the ref here would leave a checkout of a branch
+    that exists nowhere — not locally, not on the remote — so the one thing on
+    disk holding those commits would be the thing the sweep just stopped
+    tracking. It is also the shape with no `KeepReason` to report, which is how
+    a failed removal came to read as a completed one.
+    """
+    chat, _, branch, root = _thread_that_wrote(session, workspace, repo, landed=True)
+
+    with mock.patch.object(WorktreeService, "cleanup_worktree", return_value=False):
+        result = sweep_chat_branches(session, workspace)
+
+    assert result.removed == []
+    assert [name for name, _ in result.kept] == [branch]
+    reason = result.kept[0][1]
+    # The reason names what happened, not a premise that never fired: a sweep
+    # log saying "uncommitted changes" about a permission error sends the
+    # operator looking for edits that are not there.
+    assert "removing its checkout failed" in reason
+    assert not any(member.value in reason for member in KeepReason)
+    # Local and remote both survive, and so does the checkout and the row.
+    assert branch in git(repo, "branch", "--format=%(refname:short)").stdout
+    assert branch in _remote_branches(remote)
+    assert root.is_dir()
+    assert (
+        session.exec(select(Worktree).where(Worktree.chat_session_id == chat.id)).one().state
+        == WorktreeState.ACTIVE
+    )
+
+
+def test_the_sweep_examines_the_tree_it_could_not_remove_rather_than_skipping_it(
+    session, workspace, repo, pruning
+):
+    """AC4 — kept, not invisible. `ChatBranchSweep.kept` exists so a sweep that
+    deletes nothing can be told from one whose predicate is broken; a failure
+    that fell out without an entry would restore exactly that blind spot."""
+    _thread_that_wrote(session, workspace, repo, landed=True)
+
+    with mock.patch.object(WorktreeService, "cleanup_worktree", return_value=False):
+        result = sweep_chat_branches(session, workspace)
+
+    assert result.examined == 1
+    assert result.remote_failures == []
