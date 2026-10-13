@@ -457,8 +457,7 @@ def delete_chat_session(session: Session, chat_session: BaxterChatSession) -> No
     if held is not None and held.removal_failed:
         raise ChatSessionHasUnpublishedWork(
             f"Could not remove this chat's checkout at {held.worktree.worktree_path}. "
-            "The chat was kept so the directory is not left orphaned. Clear the "
-            "path, then delete the chat again; the server log names what failed."
+            "Chat kept on purpose. Clear the path, then delete again."
         )
     if held is not None:
         raise ChatSessionHasUnpublishedWork(
