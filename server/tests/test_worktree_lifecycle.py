@@ -1203,3 +1203,51 @@ def test_a_failure_outranks_a_premise_when_an_answer_somehow_carries_both(sessio
         KeepReason.UNCOMMITTED.value
     )
     assert Retirement(removed=True).kept_because == ""
+
+
+# --------------------------------------------------------------------------
+# Adversarial: a failed removal is a retry, not a verdict
+# — lg-external-harness-954, test-break
+# --------------------------------------------------------------------------
+
+
+def test_a_removal_that_failed_once_is_attempted_again_rather_than_remembered(session, workspace):
+    """AC1/AC2 — the failure carries no memory, so the next attempt is a real one.
+
+    Two causes sit behind that single False: a path outside the service's base
+    (never retryable) and an exception from `git worktree remove` plus the
+    `shutil.rmtree` fallback — a lock, a busy file, an editor holding a handle,
+    usually transient. Nothing may cache the first answer, because the row
+    staying ACTIVE is only a retry if something actually retries: the next boot
+    for a ticket tree, the operator's second delete for a chat one.
+
+    The tests above all ask one call one question. This is the only one that
+    runs the failure and the recovery in one order, which is the only way a
+    leftover from the first attempt — a stamped row, a short-circuit on
+    `cleaned_at`, a memoized `Retirement` — is observable at all.
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    ticket.state = TicketState.DONE
+    session.add(ticket)
+    session.commit()
+
+    with (
+        mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None),
+        mock.patch.object(
+            WorktreeService, "cleanup_worktree", autospec=True, return_value=False
+        ) as refused,
+    ):
+        assert release_ticket_worktree(session, ticket) is False
+        assert release_ticket_worktree(session, ticket) is False
+
+    assert refused.call_count == 2
+    assert _row(session, ticket).state == WorktreeState.ACTIVE.value
+
+    # And once the path is removable the same call succeeds, with nothing left
+    # over from the two failures standing in the way.
+    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
+        assert release_ticket_worktree(session, ticket) is True
+    assert not path.exists()
+    assert _row(session, ticket).state == WorktreeState.CLEANUP.value

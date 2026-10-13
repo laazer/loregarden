@@ -752,3 +752,84 @@ def test_an_unresolvable_workspace_refuses_the_delete_in_todays_words(
     assert "Could not remove" not in detail
     assert session.get(BaxterChatSession, chat_session.id) is not None
     assert root.is_dir()
+
+
+# --------------------------------------------------------------------------
+# Adversarial: what the refused delete leaves for the retry
+# — lg-external-harness-954, test-break
+#
+# The tests above pin the words and that the chat row survives. Neither asks
+# what owns the directory afterwards, or whether the retry the message tells the
+# operator to perform actually completes — and the retry is the only thing that
+# ever clears this state: `reconcile_worktrees` skips a worktree with no ticket,
+# and `chat_branch_sweep` runs at startup only.
+# --------------------------------------------------------------------------
+
+
+def test_the_refused_delete_leaves_the_worktree_row_owning_its_directory(
+    session, workspace, chat_session
+):
+    """AC3/AC17 — the row stays ACTIVE and still points at the thread.
+
+    The refusal exists so the directory keeps an owner. The chat row surviving
+    is half of that; the other half is the `worktrees` row, which is what names
+    the path, the branch and the thread. Stamped CLEANUP, or detached from the
+    session, it is a directory no query reaches — the orphan this ticket's whole
+    argument is about — and every assertion in the test above still passes.
+    """
+    root = _committed_thread_tree(session, workspace, chat_session)
+
+    with (
+        mock.patch.object(WorktreeService, "cleanup_worktree", return_value=False),
+        pytest.raises(ChatSessionHasUnpublishedWork),
+    ):
+        delete_chat_session(session, chat_session)
+
+    row = session.exec(select(Worktree).where(Worktree.chat_session_id == chat_session.id)).one()
+    assert row.state == WorktreeState.ACTIVE
+    assert row.worktree_path == str(root)
+    assert row.branch == chat_session_branch(chat_session)
+    assert row.cleaned_at is None
+
+
+def test_the_retry_the_message_asks_for_completes_once_the_path_is_removable(
+    session, workspace, chat_session
+):
+    """AC9/AC18 — "Clear the path, then delete again" has to be true.
+
+    The instruction is the message's only action, and nothing but the operator
+    performs it. So the failed attempt must leave the thread deletable: no row
+    half-stamped, no message rows dropped before the raise, no second-delete
+    path that now raises for a different reason. This is the one assertion in
+    the module that exercises the failure and the recovery in one order, which
+    is the only way a leftover from the first attempt is observable at all.
+    """
+    root = _committed_thread_tree(session, workspace, chat_session)
+    session.add(BaxterChatMessage(session_id=chat_session.id, role="user", content="do a thing"))
+    session.commit()
+
+    with (
+        mock.patch.object(WorktreeService, "cleanup_worktree", return_value=False),
+        pytest.raises(ChatSessionHasUnpublishedWork),
+    ):
+        delete_chat_session(session, chat_session)
+
+    assert session.get(BaxterChatSession, chat_session.id) is not None
+    assert root.is_dir()
+
+    # The operator clears what was holding it and deletes again. Same call, same
+    # row, no refusal this time: the thread, its messages and the checkout all go.
+    delete_chat_session(session, chat_session)
+
+    assert session.get(BaxterChatSession, chat_session.id) is None
+    assert (
+        session.exec(
+            select(BaxterChatMessage).where(BaxterChatMessage.session_id == chat_session.id)
+        ).all()
+        == []
+    )
+    assert not root.exists()
+    assert (
+        session.exec(select(Worktree).where(Worktree.chat_session_id == chat_session.id)).all()
+        == []
+    )
