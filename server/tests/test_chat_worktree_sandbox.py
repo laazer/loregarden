@@ -587,14 +587,24 @@ def test_a_failed_removal_refuses_the_delete_without_blaming_the_operators_work(
 ):
     """AC8/AC18 — the words a person actually meets, and the two they must not.
 
-    This reaches the operator verbatim as a 409 detail in an error toast. Today's
-    message says the thread "still has unpublished work" and to "commit or
-    discard it": for a busy file or a permission error there may be no
+    This reaches the operator verbatim as a 409 detail in an error toast. The
+    premise wording says the thread "still has unpublished work" and to "commit
+    or discard it": for a busy file or a permission error there may be no
     uncommitted work at all, and that instruction cannot clear the condition. So
     the failed-removal detail names the three things the operator can act on —
-    the removal failed, the path, and that the row was kept on purpose — and
-    points at the log for the cause, which `cleanup_worktree` keeps rather than
-    returning.
+    the removal failed, the path, and that the row was kept on purpose — then the
+    one action that clears it.
+
+    The string is exact because its length is load-bearing: `.toast__message`
+    clamps at 5.8em / 69.6px, four visible lines at 12px/1.45, with no ellipsis
+    and no scrollbar (ToastHost.css). AC18's wording renders 4.02 lines against
+    that clamp with the real 86-char chat path, measured in headless Chromium
+    with IBM Plex Sans loaded; the wording it replaces rendered 5.98 and lost its
+    instruction mid-phrase at "Clear the". Lengthening this message silently cuts
+    its tail, so any change re-runs AC22's measurement rather than counting
+    characters. The log pointer is gone for the same reason: it was the least
+    actionable clause and the most expensive, and `cleanup_worktree` keeps the
+    cause in its own `logger.error` either way.
     """
     root = _committed_thread_tree(session, workspace, chat_session)
     session.add(BaxterChatMessage(session_id=chat_session.id, role="user", content="do a thing"))
@@ -608,9 +618,8 @@ def test_a_failed_removal_refuses_the_delete_without_blaming_the_operators_work(
 
     detail = str(caught.value)
     assert detail == (
-        f"Could not remove this chat's checkout at {root}. The chat was kept so "
-        "the directory is not left orphaned. Clear the path, then delete the "
-        "chat again; the server log names what failed."
+        f"Could not remove this chat's checkout at {root}. Chat kept on purpose. "
+        "Clear the path, then delete again."
     )
     assert "unpublished work" not in detail
     assert "Commit or discard" not in detail
