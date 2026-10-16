@@ -221,6 +221,43 @@ def test_discarding_twice_is_harmless(session, ticket, repo):
     assert len(again) == 2
 
 
+def test_a_losing_branch_survives_a_failed_worktree_removal(session, ticket, repo, caplog):
+    """A losing attempt whose worktree removal fails must keep its branch: the
+    checkout's commits are reachable from nothing else, so force-deleting the
+    branch (`branch -D`) would strand them. A sibling attempt whose removal
+    succeeds must still be discarded normally — the loop must not stop at the
+    first failure."""
+    import logging
+
+    from loregarden.models.domain import StageFanoutGroup
+    from loregarden.services.stage_fanout_service import _discard_attempts
+    from loregarden.services.worktree_service import WorktreeService
+
+    group, _ = _launch(session, ticket, count=2)
+    row = session.get(StageFanoutGroup, group["id"])
+    failing_branch = group["attempts"][0]["branch"]
+    ok_branch = group["attempts"][1]["branch"]
+
+    real_cleanup = WorktreeService.cleanup_worktree
+
+    def flaky_cleanup(self, worktree):
+        if worktree.branch == failing_branch:
+            return False
+        return real_cleanup(self, worktree)
+
+    with caplog.at_level(logging.WARNING):
+        with patch.object(WorktreeService, "cleanup_worktree", flaky_cleanup):
+            discarded = _discard_attempts(session, row, keep_attempt_id=None)
+
+    assert len(discarded) == 2
+    branches = git(repo, "branch", "--list").stdout
+    assert failing_branch in branches, "branch force-deleted despite a failed removal"
+    assert ok_branch not in branches, "the sibling discard must still happen"
+    assert any(
+        r.levelno >= logging.WARNING and failing_branch in r.getMessage() for r in caplog.records
+    )
+
+
 def test_promoting_lands_the_winner_and_removes_every_loser(session, ticket, workspace, repo):
     group, _ = _launch(session, ticket, count=3)
     winner = group["attempts"][1]
