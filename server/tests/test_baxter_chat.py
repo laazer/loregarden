@@ -1060,11 +1060,13 @@ def test_a_checkout_that_will_not_go_is_a_409_that_does_not_blame_the_operator(
     """
     from unittest.mock import patch
 
-    from loregarden.services.worktree_service import WorktreeService
+    from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 
     session_id, root = _acting_thread_tree(client, db_session, commit=True)
 
-    with patch.object(WorktreeService, "cleanup_worktree", return_value=False):
+    with patch.object(
+        WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+    ):
         res = client.delete(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}")
 
     assert res.status_code == 409
@@ -1082,6 +1084,45 @@ def test_a_checkout_that_will_not_go_is_a_409_that_does_not_blame_the_operator(
     assert session_id in [
         row["id"] for row in client.get("/api/workspaces/loregarden/baxter-chat/sessions").json()
     ]
+    assert root.is_dir()
+
+
+def test_an_out_of_base_checkout_is_the_same_409_with_the_never_retryable_words(
+    client: TestClient, db_session: Session
+):
+    """AC11/AC4 — both causes keep the 409, and only the words differ.
+
+    The status is state, not a server fault, for either cause: the single
+    existing `except ChatSessionHasUnpublishedWork` handler answers both and
+    nothing downstream branches on the code. What must differ is the sentence —
+    "Clear the path, then delete again" is an instruction that cannot work when
+    the checkout is outside the worktrees folder, and an operator who follows it
+    learns nothing. The exact string is pinned against the measured clamp in
+    `test_chat_worktree_sandbox.py`; here it is the status, the difference and
+    the surviving row.
+    """
+    from unittest.mock import patch
+
+    from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
+
+    session_id, root = _acting_thread_tree(client, db_session, commit=True)
+
+    with patch.object(WorktreeService, "remove_checkout", return_value=CleanupRefusal.OUTSIDE_BASE):
+        res = client.delete(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}")
+
+    assert res.status_code == 409
+    detail = res.json()["detail"]
+    assert str(root) in detail
+    # The other two messages' clauses, none of which belong here.
+    assert "Clear the path" not in detail
+    assert "unpublished work" not in detail
+    assert "Commit or discard" not in detail
+    # The row survives, as it does for every hold — the directory still needs
+    # an owner even though no retry on this row will ever clear it.
+    assert (
+        client.get(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}").status_code
+        == 200
+    )
     assert root.is_dir()
 
 
