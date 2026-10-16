@@ -33,7 +33,8 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
-from loregarden.services.block_settlement import settle_block
+from loregarden.services.block_settlement import RepairPolicy, settle_block
+from loregarden.services.branch_takes_target import MergeTurnSeat
 from loregarden.services.git_branch import ensure_ticket_branch
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -212,6 +213,7 @@ def prepare_tree_for_parallel_stage(
             ticket,
             start_point=resolve_target_branch(session, ticket, workspace, repo_root=workspace_root),
             ignoring=ticket_recorded_paths(session, ticket),
+            seat=MergeTurnSeat(session, workspace, ticket),
         )
     except DirtyPrimaryCheckoutError as exc:
         # Blocked like any checkout failure — the members never started — and
@@ -219,7 +221,7 @@ def prepare_tree_for_parallel_stage(
         OrchestrationCallbackService(session).attach_artifact(
             ticket,
             kind=ArtifactKind.ERROR,
-            title=f"Shared checkout refused — {stage_key}",
+            title=exc.artifact_title(stage_key=stage_key),
             content=exc.artifact_content(stage_key=stage_key),
         )
         return _block_on_checkout_failure(session, ticket, stage_key, exc)
@@ -405,6 +407,7 @@ def _route_parallel_stage_failures(
             orch_run,
             ticket,
             origin=BlockOrigin.CONTROL_PLANE,
+            repair=RepairPolicy.withheld(settlement.reason or "settled by the parallel stage"),
             stage_key=stage_key,
             message=f"{block_message} Paused — resume to retry once it clears.",
             settlement=settlement,

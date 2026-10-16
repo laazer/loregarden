@@ -31,6 +31,7 @@ from loregarden.agents.executors import cli as cli_module
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.executors.run_evidence import record_run_evidence
 from loregarden.config import settings
+from loregarden.mcp.ux_answers_tools import HANDLERS as UX_ANSWERS_HANDLERS
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -41,7 +42,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
-from loregarden.services import doctor
+from loregarden.services import doctor, reconcile_timer
 from loregarden.services.doctor import preflight_run
 from loregarden.services.gate_producer import snapshot_worktree
 from loregarden.services.git_commit_push_service import commit_paths
@@ -84,6 +85,12 @@ def git_argvs_fixture() -> Iterator[list[list[str]]]:
 
     `run_git` always passes a list starting with the literal "git", so that is
     what is matched; a string command (shell=True) never reads as git.
+
+    The app's reconcile timer is held off meanwhile: the counter sees every
+    thread, and a sweep that fired inside the window counted its own
+    `for-each-ref` against the stage. Whether it fired depended on how long the
+    window lasted, so it failed a pre-push suite under load at 145 over a
+    ceiling of 144 and passed alone (2026-10-16).
     """
     argvs: list[list[str]] = []
     original = subprocess.Popen.__init__
@@ -94,7 +101,10 @@ def git_argvs_fixture() -> Iterator[list[list[str]]]:
             argvs.append(argv)
         original(self, args, *rest, **kwargs)
 
-    with mock.patch.object(subprocess.Popen, "__init__", counting):
+    with (
+        mock.patch.object(subprocess.Popen, "__init__", counting),
+        mock.patch.object(reconcile_timer, "_sweep", return_value=[]),
+    ):
         yield argvs
 
 
@@ -130,6 +140,21 @@ def _orchestrate_child_first(client: TestClient, tmp_path: Path) -> tuple[str, s
     return feature["id"], child["id"]
 
 
+def _record_ux_waivers(engine, ticket_ids: tuple[str, ...]) -> None:
+    """What a real design run records. The stubbed agent cannot call the tool, and a
+    design pass without answers is rework, which would end the pipeline at
+    `ui-design` and leave the ceiling divided by too few runs."""
+    with Session(engine) as session:
+        for ticket_id in ticket_ids:
+            UX_ANSWERS_HANDLERS["loregarden_record_ux_answers"](
+                session,
+                {
+                    "ticket_id": ticket_id,
+                    "no_change_reason": "Git-ceiling fixture; the stubbed agents change no surface",
+                },
+            )
+
+
 def _without_cwd(argv: list[str]) -> list[str]:
     """`git -C <dir> diff` counted as `git diff`, so the message names the question."""
     return argv[:1] + argv[3:] if argv[1:2] == ["-C"] else argv
@@ -149,6 +174,7 @@ def test_a_stage_starts_no_more_git_processes_than_its_ceiling(
     setup and the reads around it are not stage work."""
     with mock.patch.object(settings, "repo_root", tmp_path):
         feature_id, child_id = _orchestrate_child_first(client, tmp_path)
+        _record_ux_waivers(isolated_db, (feature_id, child_id))
         git_argvs.clear()
         res = client.post(f"/api/tickets/{feature_id}/orchestrate", json={"max_stages": 1})
         during = list(git_argvs)

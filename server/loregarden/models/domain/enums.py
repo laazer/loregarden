@@ -418,6 +418,9 @@ class ArtifactKind(StrEnum):
     BLOCKING_CLEAR = "blocking_clear"
     #: An MCP call completing out of band.
     MCP_COMPLETE = "mcp_complete"
+    #: A ticket's answers for the PR "User-facing surfaces" section: the question,
+    #: action and real data, or why nobody can see the change (`services.ux_answers`).
+    UX_ANSWERS = "ux_answers"
 
 
 class StageBudgetArtifactKind(StrEnum):
@@ -444,6 +447,9 @@ class StageBudgetArtifactKind(StrEnum):
     #: The ticket is parked until the provider is reachable again, and the
     #: reconcile pass resumes it then. See `services.network_wait`.
     NETWORK_WAIT = "stage_network_wait"
+    #: The ticket is parked until a provider's usage limit resets, and the
+    #: reconcile pass resumes it then. See `services.usage_limit_wait`.
+    USAGE_LIMIT_WAIT = "stage_usage_limit_wait"
 
 
 class GateFaultAttribution(StrEnum):

@@ -954,12 +954,16 @@ def test_the_keep_reason_vocabulary_is_still_exactly_three_members():
     ]
 
 
-def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(session, workspace):
+def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(
+    session, workspace, caplog
+):
     """AC2 — the caller's bool follows `removed`, not "no premise refused".
 
     Both callers of this discard the answer today, so nothing yet notices. It is
     pinned because the answer is what the function promises in its name, and the
-    next caller to read it will read it as "the checkout is gone".
+    next caller to read it will read it as "the checkout is gone": a caller told
+    True stops looking at a checkout nothing will ever reap, so the directory
+    still being there and the row still owning it are asserted beside the bool.
     """
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
@@ -971,10 +975,13 @@ def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(s
     with (
         mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None),
         mock.patch.object(WorktreeService, "cleanup_worktree", return_value=False),
+        caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
     ):
         assert release_ticket_worktree(session, ticket) is False
 
     assert path.is_dir()
+    assert _row(session, ticket).state == WorktreeState.ACTIVE.value
+    assert str(path) in caplog.text
 
 
 def test_startup_does_not_count_a_vanished_rows_failed_cleanup_as_settled(

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from loregarden.agents.registry import REPAIR_AGENT_ID, SPEC_AGENT_ID
@@ -61,6 +62,7 @@ from loregarden.services.exit_action_ledger import (
 )
 from loregarden.services.exit_actions import attest_assigned_actions
 from loregarden.services.gate_approvals import create_workflow_gate_approval
+from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.network_wait import (
     is_network_unreachable,
     network_wait_message,
@@ -82,6 +84,7 @@ from loregarden.services.rework_pause import file_rework_pause
 from loregarden.services.run_log_stream import finalize_run_log_artifact
 from loregarden.services.stage_report import (
     StageReport,
+    final_agent_message,
     parse_stage_report,
     stage_report_artifact_content,
 )
@@ -94,12 +97,14 @@ from loregarden.services.stage_transient_retry import (
     transient_failure_reason,
 )
 from loregarden.services.ticket_state_service import choose
+from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
 from loregarden.services.usage_limits import (
     UsageLimit,
     detect_usage_limit,
     format_usage_limit_hint,
     usage_limit_blocking_issue,
 )
+from loregarden.services.ux_answers import missing_ux_answers
 from loregarden.services.workflow_routing import apply_stage_route, reject_fallback_key
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
@@ -264,6 +269,7 @@ def _settle_block(
     options: list[str] | None = None,
     kind_as_written: str = "",
     repairable: bool = True,
+    no_repair_reason: str = "",
 ) -> BlockSettlement:
     """Classify this block and spend its one repair turn (749 + 750, paired by 802).
 
@@ -289,6 +295,7 @@ def _settle_block(
         options=options,
         kind_as_written=kind_as_written,
         repairable=repairable,
+        no_repair_reason=no_repair_reason,
     )
 
 
@@ -504,11 +511,37 @@ def settle_stage_after_failed_completion(
         )
 
 
+#: How much of the run's final message the repair turn is shown.
+_LAST_MESSAGE_CHARS = 800
+
 _MISSING_STAGE_REPORT = (
     "Agent run exited successfully but emitted no parseable "
     "<<<LOREGARDEN_STAGE_REPORT>>> block. Stage outcome is unknown — "
     "re-run and emit pass|fail|needs_rework|blocked before this stage can advance."
 )
+
+
+def _missing_report_evidence(run: AgentRun) -> str:
+    """The missing-report block as its repair turn needs it: what the run said last.
+
+    The constant alone told the repair agent nothing it could act on, so it
+    redid the stage the way the failed run had and ended the same way, waiting
+    on a backgrounded full suite (lg-external-harness-951 and -954, 2026-10-13).
+    The run's last words name what it was doing when the turn ended.
+    """
+    last = final_agent_message(run.stdout or "").strip()
+    said = (
+        f"its final message was:\n\n> {last[-_LAST_MESSAGE_CHARS:]}"
+        if last
+        else "it left no final message."
+    )
+    return (
+        f"{_MISSING_STAGE_REPORT}\n\nRun {run.run_code} ended its turn without one; {said}\n\n"
+        "If it says it is waiting on something it started (a test suite, a background "
+        "command), that is the cause: a stage turn ending ends the process, and nothing "
+        "reports back. Run only the tests the change reaches, in the foreground "
+        "(agent_context/agents/common_assets/test_selection_v1.md), then report."
+    )
 
 
 def run_usage_limit(status: RunStatus, stdout: str, stderr: str) -> UsageLimit | None:
@@ -555,7 +588,14 @@ def _block_for_usage_limit(
     if status == RunStatus.SUCCEEDED:
         choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
     # Harness, but not one a repair turn can clear — the fix is the quota
-    # window passing. Classified so the person sees it needs no action from them.
+    # window passing. With the reset time known, the stage is parked and the
+    # reconcile pass resumes it then; without one, a person decides when.
+    no_repair_reason = ""
+    if limit.reset_at is not None:
+        record_usage_limit_wait(
+            orch.session, ticket.id, run.stage_key, run_id=run.id, reset_at=limit.reset_at
+        )
+        no_repair_reason = resume_note(run.stage_key, limit)
     _settle_block(
         orch,
         ticket,
@@ -565,6 +605,7 @@ def _block_for_usage_limit(
         message=ticket.blocking_issues,
         declared=BlockKind.HARNESS,
         repairable=False,
+        no_repair_reason=no_repair_reason,
     )
 
 
@@ -591,7 +632,7 @@ def _advance_clean_exit(
         # The repair turn does not weaken the rule above: the stage is re-armed
         # to run AGAIN under the repair agent, which must emit its own report
         # like anyone else. Nothing here advances a missing report as a pass.
-        _settle_block(orch, ticket, run, instance, stages, message=_MISSING_STAGE_REPORT)
+        _settle_block(orch, ticket, run, instance, stages, message=_missing_report_evidence(run))
         return None
 
     # The stage produced a verdict, so whatever infrastructure trouble it had on
@@ -672,6 +713,52 @@ def _held_for_operation_criteria(
         options=list(OPERATION_DECISION_OPTIONS),
         repairable=False,
     )
+    return True
+
+
+def _pass_held(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    report: StageReport | None,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    stderr: str,
+) -> bool:
+    """Whether a clean exit's pass was settled as something other than a pass."""
+    return _sent_back_for_ux_answers(
+        orch, ticket, run, report, instance, stages, stderr
+    ) or _held_for_operation_criteria(orch, ticket, run, report, instance, stages)
+
+
+def _sent_back_for_ux_answers(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    report: StageReport | None,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    stderr: str,
+) -> bool:
+    """A passing design stage that recorded no UX answers is rework, not a pass.
+
+    Sent back to the same stage and agent with the reason, under the rework
+    loop cap like any other rework: after that, a person is asked.
+    """
+    if report is None or report.status != "pass":
+        return False
+    missing = missing_ux_answers(orch.session, ticket, agent_id=run.agent_id)
+    if not missing:
+        return False
+    clear_transient_retries(orch.session, ticket.id, run.stage_key)
+    rework = replace(
+        report,
+        status="needs_rework",
+        reroute_to_stage=run.stage_key,
+        reroute_to_agent=run.agent_id,
+        reroute_context=missing,
+    )
+    _reroute_or_block_for_rework(orch, ticket, run, rework, instance, stages, stderr)
     return True
 
 
@@ -813,6 +900,25 @@ def _parked_for_network(
     return True
 
 
+def _outside_the_workflow(ticket: Ticket, run: AgentRun, stages: list[WorkflowStageDef]) -> bool:
+    """Whether ``run`` names no stage of the ticket's workflow, so there is none to move.
+
+    An integration merge turn is the expected one: it is filed on the ticket whose
+    branch it merges, and settling it by its lease raised "Unknown stage key" (954,
+    2026-10-16). Anything else is said out loud.
+    """
+    if run.stage_key in {stage.key for stage in stages}:
+        return False
+    if run.stage_key != INTEGRATION_MERGE_STAGE:
+        logger.warning(
+            "Run %s names stage %r, which %s's workflow does not have; nothing to advance",
+            run.run_code,
+            run.stage_key,
+            ticket.external_id,
+        )
+    return True
+
+
 def advance_stage_after_run(
     orch: OrchestrationService,
     ticket: Ticket,
@@ -824,7 +930,7 @@ def advance_stage_after_run(
     stdout: str = "",
 ) -> None:
     instance, stages = orch._resolve_stages(ticket)
-    if not instance or not stages:
+    if not instance or not stages or _outside_the_workflow(ticket, run, stages):
         return
 
     # Only when the agent produced no outcome of its own: a run that emitted a
@@ -872,8 +978,8 @@ def advance_stage_after_run(
         # fail-closed block. One that exited part-way through its turn does come
         # through here: there is no prose verdict on it to fail closed over.
         pass
-    elif status == RunStatus.SUCCEEDED and _held_for_operation_criteria(
-        orch, ticket, run, report, instance, stages
+    elif status == RunStatus.SUCCEEDED and _pass_held(
+        orch, ticket, run, report, instance, stages, stderr
     ):
         pass
     elif status == RunStatus.SUCCEEDED:
