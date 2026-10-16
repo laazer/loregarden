@@ -524,3 +524,206 @@ def test_the_cleanup_route_names_which_cause_refused_it(
         "moved one layer out"
     )
     assert raised_path.is_dir()
+
+
+# --------------------------------------------------------------------------
+# AC1, adversarially — "under the base" is containment, not a string prefix
+#
+# The guard this seam inherits asked `str(path).startswith(str(base))`, which
+# answers a question about text rather than about the filesystem. Two shapes
+# satisfy that text and are not under the base at all: a SIBLING directory
+# whose name merely extends the base's (`.worktrees-salvage` beside
+# `.worktrees`), and a path that climbs back out through `..`. Both are
+# destructive the wrong way round — the service removes a tree it does not
+# own and answers "settled" — and both are deterministic, so they are pinned
+# as a matrix rather than as the one case somebody happened to think of.
+#
+# `..` is the reason containment has to be decided on a RESOLVED path:
+# `Path("<base>/t/../../escaped").is_relative_to(base)` is True, because
+# `is_relative_to` is lexical. Resolving first is what makes the answer about
+# where the removal would actually land.
+# --------------------------------------------------------------------------
+
+
+def _outside_shapes(base: Path, tmp_path: Path) -> dict[str, Path]:
+    """Recorded paths that are not under `base`, by the way they escape it."""
+    return {
+        # Kills `startswith`: a sibling of the base whose name extends it.
+        "sibling_whose_name_extends_the_base": base.parent / f"{base.name}-salvage" / "tree",
+        # Kills a lexical `is_relative_to`: inside the base, then back out.
+        "climbs_out_through_dotdot": base / "t" / ".." / ".." / "escaped-tree",
+        # The plain cases, so the matrix still covers them after a rewrite.
+        "an_unrelated_absolute_directory": tmp_path / "unrelated" / "tree",
+        "the_bases_own_parent": base.parent,
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_outside_shapes(Path("/b/.worktrees"), Path("/t"))))
+def test_every_way_a_recorded_path_escapes_the_base_is_outside_base(
+    session, workspace, service, tmp_path, shape
+):
+    """AC1 — the member is decided by containment, for every shape of escape.
+
+    Parametrized over the shapes rather than written once per case: the defect
+    is a *family* (there are as many ways to spell a path outside a directory
+    as the filesystem has syntax), and a family needs a matrix that a later
+    author extends, not four tests they have to notice.
+
+    The assertion is in two halves, because either half alone passes against a
+    wrong implementation: the member says the operator is told the truth, and
+    the surviving directory says the service did not delete something it does
+    not own while saying so.
+    """
+    service.worktree_base.mkdir(parents=True, exist_ok=True)
+    target = _outside_shapes(service.worktree_base, tmp_path)[shape]
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "not-ours.txt").write_text("another process owns this\n")
+    row = _row_at(
+        session, workspace, _ticket(session, workspace, external_id=f"LG-{shape}"), target
+    )
+
+    refusal = service.remove_checkout(row)
+
+    assert refusal is CleanupRefusal.OUTSIDE_BASE
+    assert (target / "not-ours.txt").read_text() == "another process owns this\n", (
+        f"the {shape} shape was removed: the guard answered a question about text, "
+        "not about where the removal lands"
+    )
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE
+    assert row.cleaned_at is None
+
+
+def test_a_row_with_no_recorded_path_is_refused_as_permanently_as_one_outside(
+    session, workspace, service
+):
+    """AC1 — an empty `worktree_path` is never retryable either.
+
+    `worktree_path` defaults to `""` on the model, and `reconcile_worktrees`
+    hands such a row to the seam on every boot (its first branch is "no path,
+    or not a directory"). Empty is not under the base, and no restart will put
+    it there, so answering the retryable member would promise a boot that
+    clears it — which is the exact confusion this ticket exists to remove, in
+    the one case where the row carries no information at all.
+    """
+    row = _row_at(session, workspace, _ticket(session, workspace, external_id="LG-EMPTY"), Path())
+    row.worktree_path = ""
+    session.add(row)
+    session.commit()
+
+    assert service.remove_checkout(row) is CleanupRefusal.OUTSIDE_BASE
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE
+
+
+def test_a_symlink_under_the_base_cannot_be_used_to_remove_what_it_points_at(
+    session, workspace, service, tmp_path
+):
+    """AC1 — containment is about the removal's target, not its spelling.
+
+    A link under the base is the one path that *is* lexically inside it and
+    whose removal lands outside. Which member answers is deliberately not
+    pinned — nothing in the criteria chooses between "refused outright" and
+    "the removal was attempted and raised", and both are honest. What is
+    pinned is the half that matters: the answer is a refusal, not `None`, and
+    the directory on the other end of the link still has its contents.
+    """
+    outside = tmp_path / "pointed-at"
+    outside.mkdir()
+    (outside / "payload.txt").write_text("not under any base\n")
+    service.worktree_base.mkdir(parents=True, exist_ok=True)
+    link = service.worktree_base / "looks-like-ours"
+    link.symlink_to(outside, target_is_directory=True)
+    row = _row_at(session, workspace, _ticket(session, workspace, external_id="LG-LINK"), link)
+
+    refusal = service.remove_checkout(row)
+
+    assert refusal is not None, "a removal that lands outside the base is not a settled row"
+    assert refusal in set(CleanupRefusal)
+    assert (outside / "payload.txt").read_text() == "not under any base\n"
+
+
+# --------------------------------------------------------------------------
+# AC5 — REMOVE_RAISED with nothing patched at all
+#
+# The recipe above makes `shutil.rmtree` raise, which is the only way to
+# stand in for an NFS stall. But every assertion about REMOVE_RAISED then
+# rests on a mock, and a mock cannot tell you that the real `except` is wide
+# enough to catch what the real filesystem throws. A regular file recorded
+# where a worktree should be does: `git worktree remove` refuses it, the path
+# still exists, and the real `shutil.rmtree` raises `NotADirectoryError` from
+# inside the real body.
+# --------------------------------------------------------------------------
+
+
+def test_a_real_filesystem_error_out_of_the_real_removal_is_remove_raised(
+    session, workspace, service, caplog
+):
+    """AC5/AC18 — the raising path, exercised with zero mocks.
+
+    This is the same member as the patched-`rmtree` test and a different
+    claim: that the handler catches what the filesystem actually raises, and
+    that it still reports the traceback when nothing in the test arranged the
+    exception. A `side_effect` proves the branch exists; this proves the branch
+    is reachable from the outside.
+    """
+    service.worktree_base.mkdir(parents=True, exist_ok=True)
+    not_a_tree = service.worktree_base / "a-file-where-a-tree-should-be"
+    not_a_tree.write_text("recorded as a checkout, actually a file\n")
+    row = _row_at(
+        session, workspace, _ticket(session, workspace, external_id="LG-FILE"), not_a_tree
+    )
+
+    with caplog.at_level(logging.ERROR, logger=SERVICE_LOGGER):
+        refusal = service.remove_checkout(row)
+
+    assert refusal is CleanupRefusal.REMOVE_RAISED
+    assert not_a_tree.is_file(), "nothing was removed, so the row still owns the path"
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE
+    errors = [r for r in caplog.records if r.name == SERVICE_LOGGER and r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].exc_info is not None
+
+
+# --------------------------------------------------------------------------
+# Determinism — reconcile asks again on every boot
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("attempt", [1, 2, 3])
+def test_the_same_condition_answers_the_same_member_however_often_it_is_asked(
+    session, workspace, service, tmp_path, attempt
+):
+    """AC3/AC13 — the answer is a property of the row, not of the attempt.
+
+    `reconcile_worktrees` re-examines every ACTIVE row on every boot, and
+    AC13's whole argument — that a reader seeing the permanent record twice
+    knows the repeat is not a transient recurrence — is only true if the
+    second pass answers what the first did. An implementation that remembered
+    its first attempt, or that mutated the row on a refusal, would make the
+    second boot say something else about the same unchanged fault.
+    """
+    outside = tmp_path / "stable" / "tree"
+    outside.mkdir(parents=True)
+    row = _row_at(session, workspace, _ticket(session, workspace, external_id="LG-STABLE"), outside)
+
+    answers = [service.remove_checkout(row) for _ in range(attempt)]
+
+    assert answers == [CleanupRefusal.OUTSIDE_BASE] * attempt
+    assert outside.is_dir()
+
+
+def test_a_settled_row_asked_a_second_time_is_still_settled(session, workspace, service):
+    """AC1 — `None` survives the repeat, so a boot cannot invent a failure.
+
+    The first call removes the checkout; the second finds nothing on disk. If
+    the absence read as a refusal, every row settled by one boot would be
+    reported as a permanent fault by the next, which is the log noise AC3 is
+    about rather than a fix for it.
+    """
+    root, row = _real_tree(session, workspace, _ticket(session, workspace, external_id="LG-TWICE"))
+
+    assert service.remove_checkout(row) is None
+    assert not root.exists()
+    assert service.remove_checkout(row) is None
