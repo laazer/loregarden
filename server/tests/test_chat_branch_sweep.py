@@ -26,6 +26,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.chat_branch_sweep import sweep_all_chat_branches, sweep_chat_branches
 from loregarden.services.chat_worktree import resolve_chat_execution_root
+from loregarden.services.directory_release import DirectoryReleaseFailed
 from loregarden.services.git_branch import chat_session_branch
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.worktree_lifecycle import KeepReason, RemovalFailure
@@ -359,7 +360,13 @@ def test_a_worktree_that_would_not_be_removed_keeps_its_published_ref(
     """
     _, _, branch, root = _thread_that_wrote(session, workspace, repo, landed=True)
 
-    with mock.patch.object(WorktreeService, "cleanup_worktree", return_value=False):
+    with mock.patch.object(
+        WorktreeService,
+        "cleanup_worktree",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed", uncleaned_path=str(root), parked_path=f"{root}.parked"
+        ),
+    ):
         result = sweep_chat_branches(session, workspace)
 
     assert result.removed == []
@@ -369,3 +376,71 @@ def test_a_worktree_that_would_not_be_removed_keeps_its_published_ref(
     assert branch in _remote_branches(remote)
     assert branch in git(repo, "branch", "--format=%(refname:short)").stdout
     assert root.is_dir()
+
+
+# ===========================================================================
+# lg-external-harness-1026 — the sweep stops pre-checking, and starts
+# reporting what the gate parked.
+# ===========================================================================
+
+
+def test_the_sweep_no_longer_runs_its_own_landed_pre_check(
+    session, workspace, repo, remote, pruning
+):
+    """`branch_work_has_landed` is now enforced *inside* the gate.
+
+    Two implementations of "did this land" is two answers to one question, and
+    they drift the first time either moves. The pre-check went; the sweep asks
+    `retire_worktree` and reports what it says.
+    """
+    import inspect
+
+    from loregarden.services import chat_branch_sweep
+
+    source = inspect.getsource(chat_branch_sweep)
+    assert "branch_work_has_landed" not in source, (
+        "the sweep keeps a second copy of the receipt check"
+    )
+
+
+def test_an_unlanded_chat_branch_is_still_kept_and_its_ref_survives(
+    session, workspace, repo, remote, pruning
+):
+    """The behaviour the pre-check used to provide, now provided by the gate.
+
+    Deleting the pre-check must not delete the protection: an unlanded chat
+    branch's checkout stays, its local ref stays, and its remote ref stays.
+    """
+    _, _, branch, root = _thread_that_wrote(session, workspace, repo, landed=False)
+
+    result = sweep_chat_branches(session, workspace)
+
+    assert result.removed == []
+    assert [name for name, _ in result.kept] == [branch]
+    assert root.is_dir()
+    assert branch in _remote_branches(remote)
+    assert branch in git(repo, "branch", "--format=%(refname:short)").stdout
+
+
+def test_a_parked_outcome_is_reported_with_its_exact_path_and_keeps_both_refs(
+    session, workspace, repo, remote, pruning
+):
+    """The loud case. The directory is neither where it was nor deleted, and
+    the parked path is the only thing that knows where it went — so the sweep's
+    own report carries it rather than leaving it in a log line."""
+    _, _, branch, root = _thread_that_wrote(session, workspace, repo, landed=True)
+    parked = f"{root}.parked-feedface"
+
+    with mock.patch.object(
+        WorktreeService,
+        "cleanup_worktree",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed", uncleaned_path=str(root), parked_path=parked
+        ),
+    ):
+        result = sweep_chat_branches(session, workspace)
+
+    assert result.removed == []
+    assert parked in result.kept[0][1]
+    assert branch in _remote_branches(remote)
+    assert branch in git(repo, "branch", "--format=%(refname:short)").stdout

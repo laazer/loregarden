@@ -322,3 +322,50 @@ def cut_ticket_worktree(session, workspace, ticket, repo):
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "stage one")
     return root
+
+
+# ---------------------------------------------------------------------------
+# Receipts (lg-external-harness-1026)
+#
+# The receipt gate makes "the work this checkout held actually finished" a
+# premise of removing it, and the receipt is the landing record we already
+# write: `tickets.landed_sha` / `landed_branch`, re-verified in git. So every
+# test that wants a worktree *removed* now has to give the tree one, and these
+# are the two ways of doing it honestly — by actually merging the branch into
+# its target, never by writing a sha into the column and hoping.
+# ---------------------------------------------------------------------------
+
+
+def land_branch_onto(repo: Path, branch: str, target: str = "main") -> str:
+    """Merge `branch` into `target` for real. Returns the commit on `target`.
+
+    A real merge rather than a hand-written sha, because that is exactly what
+    the gate re-verifies: the returned commit must contain the branch tip and
+    must itself be reachable from `refs/heads/<target>`. A fixture that fakes
+    this proves nothing about the premise it is standing in for.
+    """
+    held = git(repo, "branch", "--show-current").stdout.strip()
+    if held == target:
+        git(repo, "merge", "-q", "--no-ff", "-m", f"Land {branch} on {target}", branch)
+        return git(repo, "rev-parse", "HEAD").stdout.strip()
+    tree = repo.parent / f"tmp-land-{target.replace('/', '-')}"
+    git(repo, "worktree", "add", "-q", str(tree), target)
+    git(tree, "merge", "-q", "--no-ff", "-m", f"Land {branch} on {target}", branch)
+    sha = git(tree, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "worktree", "remove", "--force", str(tree))
+    return sha
+
+
+def grant_receipt(session, ticket, repo: Path, *, branch: str = "", target: str = "main") -> str:
+    """Land the ticket's branch and record the landing, as `land_ticket` would.
+
+    The one call a test makes when its subject is "the checkout goes", not "the
+    receipt gate". Returns the recorded `landed_sha`.
+    """
+    sha = land_branch_onto(repo, branch or ticket.branch, target)
+    ticket.landed_sha = sha
+    ticket.landed_branch = target
+    session.add(ticket)
+    session.commit()
+    session.refresh(ticket)
+    return sha

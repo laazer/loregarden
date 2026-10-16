@@ -1,0 +1,251 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+import { BranchWorktreesModal } from "../BranchWorktreesModal";
+import { removeBranchWorktree, type BranchTriageEntry } from "../../lib/branchTriageApi";
+import { pushToast } from "../../state/toastStore";
+
+/**
+ * lg-external-harness-1026 — the single-worktree delete, once the gate can
+ * refuse it.
+ *
+ * The operator's question here is the same one the bulk modal answers, asked
+ * about one checkout: *can I delete this, and if not, what do I do first?*
+ * Reporting only that the delete failed answers half of it.
+ */
+
+const mockNavigate = jest.fn();
+jest.mock("react-router-dom", () => ({
+  ...jest.requireActual("react-router-dom"),
+  useNavigate: () => mockNavigate,
+}));
+
+jest.mock("../../state/toastStore", () => ({
+  ...jest.requireActual("../../state/toastStore"),
+  pushToast: jest.fn(),
+}));
+
+jest.mock("../../lib/branchTriageApi", () => ({
+  ...jest.requireActual("../../lib/branchTriageApi"),
+  removeBranchWorktree: jest.fn(),
+}));
+
+const mockRemove = removeBranchWorktree as jest.MockedFunction<typeof removeBranchWorktree>;
+
+const PATH_ONE = "/repo/.worktrees/tree-one";
+const PATH_TWO = "/repo/.worktrees/tree-two";
+const PARKED = "/repo/.worktrees-releasing/3f1c8a92";
+
+function branchWith(
+  paths: string[] = [PATH_ONE],
+  linked: BranchTriageEntry["linked_tickets"] = [],
+): BranchTriageEntry {
+  return {
+    name: "feature/x",
+    is_current: false,
+    is_base: false,
+    squash_merged: false,
+    ahead: 2,
+    behind: 0,
+    dirty: false,
+    upstream: null,
+    diff_options: [],
+    worktrees: paths.map((path) => ({ path, label: path, dirty: false, is_primary: false })),
+    linked_tickets: linked,
+    last_commit: { date: new Date().toISOString(), message: "work" },
+    issues: [],
+    pr: null,
+  };
+}
+
+function removed(path: string) {
+  return {
+    branch: "feature/x",
+    removed_path: path,
+    outcome: "deleted" as const,
+    reason: "",
+    detail: "",
+    parked_path: "",
+  };
+}
+
+function refused(path: string, reason = "no_receipt") {
+  return {
+    branch: "feature/x",
+    removed_path: path,
+    outcome: "refused" as const,
+    reason,
+    detail: "Nothing was deleted. Land the branch or publish the tree first.",
+    parked_path: "",
+  };
+}
+
+function parkedResult(path: string) {
+  return {
+    branch: "feature/x",
+    removed_path: path,
+    outcome: "parked" as const,
+    reason: "cleanup_failed",
+    detail: `Nothing was deleted. The checkout is parked at ${PARKED} and still owned.`,
+    parked_path: PARKED,
+  };
+}
+
+function renderModal(branch: BranchTriageEntry) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const onClose = jest.fn();
+  render(
+    <QueryClientProvider client={qc}>
+      <BranchWorktreesModal open branch={branch} workspaceSlug="demo" onClose={onClose} />
+    </QueryClientProvider>,
+  );
+  return { onClose };
+}
+
+function deleteRow(index = 0) {
+  fireEvent.click(screen.getAllByRole("button", { name: /^Delete/ })[index]);
+}
+
+function refusalBlock(): HTMLElement | null {
+  return document.querySelector(".branch-cleanup-refusals");
+}
+
+beforeEach(() => {
+  mockRemove.mockReset();
+  mockNavigate.mockReset();
+  (pushToast as jest.Mock).mockReset();
+  mockRemove.mockResolvedValue(removed(PATH_ONE));
+  jest.spyOn(window, "confirm").mockReturnValue(true);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+// --- AC22 / AC25 ----------------------------------------------------------
+
+test("a refused removal renders amber and leaves the worktree in the list", async () => {
+  mockRemove.mockResolvedValue(refused(PATH_ONE));
+  renderModal(branchWith());
+
+  deleteRow();
+
+  await waitFor(() => expect(refusalBlock()).toBeInTheDocument());
+  expect(document.querySelector(".branch-triage-delete-error")).not.toBeInTheDocument();
+  // AC27: the list's own empty state must not be pressed into reporting this.
+  // A refused removal leaves the worktree in the list, which is the point.
+  expect(screen.getByText(PATH_ONE)).toBeInTheDocument();
+  expect(
+    screen.queryByText("No worktrees are checked out for this branch."),
+  ).not.toBeInTheDocument();
+});
+
+test("a transport failure keeps the red error block", async () => {
+  mockRemove.mockRejectedValue(new Error("Network request failed"));
+  renderModal(branchWith());
+
+  deleteRow();
+
+  await waitFor(() =>
+    expect(document.querySelector(".branch-triage-delete-error")).toBeInTheDocument(),
+  );
+  expect(refusalBlock()).not.toBeInTheDocument();
+});
+
+test("a parked outcome is red, names the path in a code element, and raises a toast", async () => {
+  mockRemove.mockResolvedValue(parkedResult(PATH_ONE));
+  renderModal(branchWith());
+
+  deleteRow();
+
+  await waitFor(() =>
+    expect(document.querySelector(".branch-triage-delete-error")).toBeInTheDocument(),
+  );
+  expect([...document.querySelectorAll("code")].map((n) => n.textContent)).toContain(PARKED);
+  expect(JSON.stringify((pushToast as jest.Mock).mock.calls)).toContain(PARKED);
+});
+
+// --- AC23 -----------------------------------------------------------------
+
+test("a refusal ends in a named control when the branch has a linked ticket", async () => {
+  mockRemove.mockResolvedValue(refused(PATH_ONE));
+  renderModal(
+    branchWith(
+      [PATH_ONE],
+      [{ id: "uuid-lg-demo-9", external_id: "lg-demo-9", title: "t", state: "in_progress" }],
+    ),
+  );
+
+  deleteRow();
+
+  const open = await screen.findByRole("button", { name: "Open lg-demo-9" });
+  fireEvent.click(open);
+  expect(mockNavigate).toHaveBeenCalledWith(expect.stringContaining("uuid-lg-demo-9"));
+});
+
+test("with no linked ticket the copy names landing and publishing, and the path is selectable", async () => {
+  mockRemove.mockResolvedValue(refused(PATH_ONE));
+  renderModal(branchWith());
+
+  deleteRow();
+
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+  expect(block.textContent?.toLowerCase()).toContain("land");
+  expect(block.textContent?.toLowerCase()).toContain("publish");
+  expect([...block.querySelectorAll("code")].map((n) => n.textContent)).toContain(PATH_ONE);
+});
+
+// --- AC28 -----------------------------------------------------------------
+
+test("every row's Delete is disabled while any one removal is pending", async () => {
+  const pending: { settle?: (value: unknown) => void } = {};
+  mockRemove.mockImplementation(
+    () => new Promise((resolve) => { pending.settle = resolve; }) as never,
+  );
+  renderModal(branchWith([PATH_ONE, PATH_TWO]));
+
+  deleteRow(0);
+
+  await waitFor(() => {
+    for (const button of screen.getAllByRole("button", { name: /^(Delete|Deleting)/ })) {
+      expect(button).toBeDisabled();
+    }
+  });
+  pending.settle?.(removed(PATH_ONE));
+});
+
+// --- AC29 / AC30 ----------------------------------------------------------
+
+test("the refusal is announced without stealing focus and does not animate in", async () => {
+  mockRemove.mockResolvedValue(refused(PATH_ONE));
+  renderModal(branchWith());
+  const button = screen.getAllByRole("button", { name: /^Delete/ })[0];
+  button.focus();
+
+  fireEvent.click(button);
+
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+  expect(block).toHaveAttribute("role", "status");
+  expect(block).toHaveAttribute("aria-live", "polite");
+  expect(document.activeElement).toBe(button);
+  expect(block.style.animation).toBe("");
+});
+
+// --- AC27 -----------------------------------------------------------------
+
+test("a successful removal shows no refusal block", async () => {
+  renderModal(branchWith());
+
+  deleteRow();
+
+  await waitFor(() => expect(mockRemove).toHaveBeenCalled());
+  expect(refusalBlock()).not.toBeInTheDocument();
+});

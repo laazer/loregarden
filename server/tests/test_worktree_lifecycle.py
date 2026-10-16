@@ -15,6 +15,7 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import (
     AgentRun,
+    ProcessState,
     RunStatus,
     Ticket,
     TicketState,
@@ -23,17 +24,21 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.services import worktree_lifecycle
+from loregarden.services.directory_release import DirectoryReleaseFailed
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.process_identity import BootIdentityUnavailable
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import (
     KeepReason,
     RemovalFailure,
+    RetirementOutcome,
     reconcile_worktrees,
     release_ticket_worktree,
     retire_worktree,
 )
+from loregarden.services.worktree_receipt import Unresolved
 from sqlmodel import Session, select
-from tests.worktree_helpers import git, make_repo
+from tests.worktree_helpers import git, grant_receipt, make_repo
 
 
 def _commit_in(path: Path, name: str = "work.txt") -> None:
@@ -102,6 +107,9 @@ def test_finishing_a_ticket_removes_its_worktree(session, workspace):
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
     _commit_in(path)
+    # lg-external-harness-1026: removing a checkout now has one more premise —
+    # a recorded receipt that the work landed — so this fixture has to earn one.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     ticket.state = TicketState.DONE
     session.add(ticket)
     session.commit()
@@ -151,6 +159,9 @@ def test_startup_removes_the_tree_of_a_ticket_that_finished(session, workspace):
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
     _commit_in(path)
+    # lg-external-harness-1026: removing a checkout now has one more premise —
+    # a recorded receipt that the work landed — so this fixture has to earn one.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     ticket.state = TicketState.DONE
     session.add(ticket)
     session.commit()
@@ -222,9 +233,14 @@ def test_startup_reports_every_kept_tree_in_one_grouped_record(session, workspac
     """A restart keeping many trees says so once, grouped by why, not once per tree."""
     dirty_ticket = _ticket(session, workspace, external_id="LG-1")
     dirty = _tree_for(session, workspace, dirty_ticket)
+    # Receipt-first (AC1): without one every tree below would be kept for
+    # NO_RECEIPT, and the ordering *among the shape premises* — which is what
+    # this test is about — would never be reached.
+    grant_receipt(session, dirty_ticket, Path(workspace.repo_path))
     (dirty / "unsaved.txt").write_text("not committed\n")
     empty_ticket = _ticket(session, workspace, external_id="LG-2")
     empty = _tree_for(session, workspace, empty_ticket)
+    grant_receipt(session, empty_ticket, Path(workspace.repo_path))
     for ticket in (dirty_ticket, empty_ticket):
         ticket.state = TicketState.DONE
         session.add(ticket)
@@ -319,6 +335,10 @@ def test_a_tree_that_is_both_dirty_and_empty_names_the_condition_an_operator_can
     emptiness is a consequence rather than the cause."""
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
+    # Receipt-first (AC1): without one every tree below would be kept for
+    # NO_RECEIPT, and the ordering *among the shape premises* — which is what
+    # this test is about — would never be reached.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     (path / "unsaved.txt").write_text("not committed\n")
 
     ticket.state = TicketState.DONE
@@ -347,6 +367,7 @@ def test_startup_judges_every_tree_independently_in_one_pass(session, workspace)
     committed_ticket = _ticket(session, workspace, external_id="LG-COMMITTED")
     committed = _tree_for(session, workspace, committed_ticket)
     _commit_in(committed)
+    grant_receipt(session, committed_ticket, Path(workspace.repo_path))
 
     empty_ticket = _ticket(session, workspace, external_id="LG-EMPTY")
     empty = _tree_for(session, workspace, empty_ticket)
@@ -481,6 +502,10 @@ def test_a_stranded_head_is_reported_ahead_of_an_empty_branch(session, workspace
     """
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
+    # Receipt-first (AC1): without one every tree below would be kept for
+    # NO_RECEIPT, and the ordering *among the shape premises* — which is what
+    # this test is about — would never be reached.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     _detach_and_commit(path, "stranded.txt")
     ticket.state = TicketState.DONE
     session.add(ticket)
@@ -509,6 +534,9 @@ def test_a_checkout_detached_at_a_branch_tip_is_still_retired(session, workspace
     path = _tree_for(session, workspace, ticket)
     _commit_in(path)
     git(path, "checkout", "-q", "--detach")
+    # lg-external-harness-1026: removing a checkout now has one more premise —
+    # a recorded receipt that the work landed — so this fixture has to earn one.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     ticket.state = TicketState.DONE
     session.add(ticket)
     session.commit()
@@ -528,6 +556,9 @@ def test_a_detached_commit_a_tag_can_reach_is_retired(session, workspace):
     _commit_in(path)
     stranded = _detach_and_commit(path, "more.txt")
     git(path, "tag", "keep-the-rebase")
+    # lg-external-harness-1026: removing a checkout now has one more premise —
+    # a recorded receipt that the work landed — so this fixture has to earn one.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     ticket.state = TicketState.DONE
     session.add(ticket)
     session.commit()
@@ -682,6 +713,10 @@ def test_a_tree_that_is_both_dirty_and_stranded_names_the_work_that_has_no_commi
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
     _commit_in(path)
+    # Receipt-first (AC1): without one every tree below would be kept for
+    # NO_RECEIPT, and the ordering *among the shape premises* — which is what
+    # this test is about — would never be reached.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     _detach_and_commit(path, "more.txt")
     (path / "still_unsaved.txt").write_text("not committed anywhere\n")
     ticket.state = TicketState.DONE
@@ -712,6 +747,9 @@ def test_a_checkout_detached_at_an_ancestor_is_still_retired(session, workspace)
     _commit_in(path, "first.txt")
     _commit_in(path, "second.txt")
     git(path, "checkout", "-q", "--detach", "HEAD~1")
+    # lg-external-harness-1026: removing a checkout now has one more premise —
+    # a recorded receipt that the work landed — so this fixture has to earn one.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     ticket.state = TicketState.DONE
     session.add(ticket)
     session.commit()
@@ -743,8 +781,11 @@ def test_every_keep_reason_refuses_the_removal_and_says_so(session, workspace, r
         mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=reason),
         caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
     ):
-        assert retire_worktree(session, service, row) is reason
+        outcome = retire_worktree(session, service, row)
 
+    assert outcome.refusal is reason
+    assert outcome.deleted_nothing is True
+    assert outcome.parked_path == ""
     service.cleanup_worktree.assert_not_called()
     assert path.is_dir()
     refusals = [record for record in caplog.records if record.levelno == logging.WARNING]
@@ -764,13 +805,20 @@ def test_a_removal_that_failed_is_not_reported_as_a_release(session, workspace, 
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
     _commit_in(path)
+    # lg-external-harness-1026: removing a checkout now has one more premise —
+    # a recorded receipt that the work landed — so this fixture has to earn one.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     ticket.state = TicketState.DONE
     session.add(ticket)
     session.commit()
 
     with (
         mock.patch.object(
-            worktree_lifecycle.WorktreeService, "cleanup_worktree", return_value=False
+            worktree_lifecycle.WorktreeService,
+            "cleanup_worktree",
+            side_effect=DirectoryReleaseFailed(
+                "rmtree failed", uncleaned_path=str(path), parked_path=f"{path}.parked"
+            ),
         ),
         caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
     ):
@@ -782,11 +830,11 @@ def test_a_removal_that_failed_is_not_reported_as_a_release(session, workspace, 
 
 
 @pytest.mark.parametrize(
-    ("removed", "expected"),
-    [(True, None), (False, RemovalFailure.CLEANUP_FAILED)],
+    ("failure", "expected"),
+    [(None, None), ("raises", RemovalFailure.CLEANUP_FAILED)],
     ids=["cleanup_succeeded", "cleanup_failed"],
 )
-def test_a_checkout_no_premise_claims_is_handed_to_cleanup(session, workspace, removed, expected):
+def test_a_checkout_no_premise_claims_is_handed_to_cleanup(session, workspace, failure, expected):
     """The other half of the inversion: refusing on `reason is not None` must not
     turn into refusing everything. With every premise satisfied the removal is
     attempted — and then the service's own answer decides. `None` means the
@@ -798,11 +846,538 @@ def test_a_checkout_no_premise_claims_is_handed_to_cleanup(session, workspace, r
     path = _tree_for(session, workspace, ticket)
     row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
     service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
-    service.cleanup_worktree.return_value = removed
+    if failure:
+        service.cleanup_worktree.side_effect = DirectoryReleaseFailed(
+            "rmtree failed", uncleaned_path=str(path), parked_path=str(path) + ".parked"
+        )
 
     with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
-        assert retire_worktree(session, service, row) is expected
+        outcome = retire_worktree(session, service, row)
 
+    assert outcome.refusal is expected
+    assert outcome.deleted_nothing is (expected is not None)
     service.cleanup_worktree.assert_called_once_with(row)
     # The stub did not actually remove it; the call is the assertion.
     assert path.is_dir()
+
+
+# ===========================================================================
+# lg-external-harness-1026 — the receipt gate, the carried answer, and
+# uncertainty that keeps ownership.
+# ===========================================================================
+
+
+def _active_row(session, ticket) -> Worktree:
+    return session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+
+
+def _service(session, workspace):
+    return worktree_lifecycle._service_for(session, workspace.id)
+
+
+def _finished(session, ticket):
+    ticket.state = TicketState.DONE
+    session.add(ticket)
+    session.commit()
+    return ticket
+
+
+# ---------------------------------------------------------------------------
+# AC1 — the receipt is consulted FIRST, before any premise about shape
+# ---------------------------------------------------------------------------
+
+
+def test_a_tree_with_no_receipt_is_refused_even_when_every_shape_premise_holds(session, workspace):
+    """The ticket's subject, in one test.
+
+    Committed, clean, a branch ahead of its base, HEAD on the branch — every
+    observation of *shape* says this checkout is safe to delete, and that is
+    exactly the inference the surveyed harness never makes. Nothing on record
+    says the work finished, so the checkout stays.
+    """
+    ticket = _finished(session, _ticket(session, workspace))
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+
+    outcome = retire_worktree(session, _service(session, workspace), _active_row(session, ticket))
+
+    assert outcome.refusal is KeepReason.NO_RECEIPT
+    assert outcome.deleted_nothing is True
+    assert path.is_dir()
+    assert (path / "work.txt").exists()
+
+
+def test_the_receipt_is_asked_before_the_shape_premises_are(session, workspace):
+    """Order, asserted where it is observable.
+
+    A tree that is dirty *and* unlanded fails two premises. The receipt is the
+    one consulted first, so it is the one reported — and the shape premises are
+    never even run, because an unlanded tree's dirt is not what is keeping it.
+    """
+    ticket = _finished(session, _ticket(session, workspace))
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    (path / "unsaved.txt").write_text("not committed\n")
+
+    with mock.patch.object(worktree_lifecycle, "_is_dirty") as dirty_probe:
+        outcome = retire_worktree(
+            session, _service(session, workspace), _active_row(session, ticket)
+        )
+
+    assert outcome.refusal is KeepReason.NO_RECEIPT
+    dirty_probe.assert_not_called()
+
+
+def test_a_landed_tree_that_every_premise_clears_is_removed(session, workspace):
+    """The other direction, so the gate is not simply "refuse everything"."""
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    grant_receipt(session, ticket, Path(workspace.repo_path))
+    _finished(session, ticket)
+
+    outcome = retire_worktree(session, _service(session, workspace), _active_row(session, ticket))
+
+    assert outcome.refusal is None
+    assert outcome.deleted_nothing is False
+    assert outcome.parked_path == ""
+    assert not path.exists()
+
+
+def test_a_row_whose_directory_is_already_gone_is_settled_without_a_receipt(session, workspace):
+    """The degenerate case, and the one place "receipt first" must not mean
+    "receipt before everything".
+
+    There is no directory, so there is no destructive act to gate: settling the
+    row destroys nothing. Refusing here would pin every leaked row at ACTIVE
+    forever — the exact leak this module was written to close, re-opened by its
+    own safety bar. The absence is established by `directory_state`, not by a
+    premise about what the tree contains.
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    subprocess.run(
+        ["git", "worktree", "remove", "--force", str(path)],
+        cwd=session.get(Workspace, workspace.id).repo_path,
+        check=True,
+        capture_output=True,
+    )
+    _finished(session, ticket)
+    assert not path.exists()
+    assert not ticket.landed_sha
+
+    outcome = retire_worktree(session, _service(session, workspace), _active_row(session, ticket))
+
+    assert outcome.refusal is None
+    assert _row(session, ticket).state == WorktreeState.CLEANUP.value
+
+
+# ---------------------------------------------------------------------------
+# AC7 — the fail-open on an absent claim is bounded by the receipt
+# ---------------------------------------------------------------------------
+
+
+def test_an_empty_claim_with_no_receipt_is_still_refused(session, workspace):
+    """The bound AC7 requires, written as the test it names.
+
+    Reading an empty claim as "no claimant" is the one deliberate fail-open in
+    this change, and on its own it would hand every pre-migration checkout to
+    the reaper. It does not, because the claim is not the only premise: no
+    receipt, no removal, whoever does or does not own the tree.
+    """
+    ticket = _finished(session, _ticket(session, workspace))
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    row = _active_row(session, ticket)
+    row.claim_pid = ""
+    row.claim_birth = ""
+    row.claim_boot_id = ""
+    session.add(row)
+    session.commit()
+
+    outcome = retire_worktree(session, _service(session, workspace), row)
+
+    assert outcome.refusal is KeepReason.NO_RECEIPT
+    assert path.is_dir()
+
+
+def test_a_tree_a_live_claimant_still_holds_is_kept_even_with_a_receipt(session, workspace):
+    """A receipt says the work finished. A live claimant says somebody is still
+    in there. Both are premises and both must hold."""
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    grant_receipt(session, ticket, Path(workspace.repo_path))
+    _finished(session, ticket)
+
+    with mock.patch.object(worktree_lifecycle, "claim_is_live", return_value=ProcessState.ALIVE):
+        outcome = retire_worktree(
+            session, _service(session, workspace), _active_row(session, ticket)
+        )
+
+    assert outcome.refusal is KeepReason.CLAIMANT_LIVE
+    assert path.is_dir()
+
+
+# ---------------------------------------------------------------------------
+# AC11 — uncertainty keeps ownership, and records itself
+# ---------------------------------------------------------------------------
+
+
+def test_the_new_premises_are_all_keep_reasons_and_removal_failure_stays_alone(session):
+    """The vocabulary split, asserted rather than reviewed.
+
+    `KeepReason` is premises. `RemovalFailure` means one thing and must keep
+    meaning only that: every premise held and the removal did not work. A new
+    premise filed under `RemovalFailure` would be grouped, reported and acted
+    on as a broken disk.
+    """
+    members = {member.name for member in KeepReason}
+    assert {
+        "NO_RECEIPT",
+        "RECEIPT_DOES_NOT_COVER",
+        "CLAIM_UNPROVEN",
+        "UNREADABLE",
+        "CLAIMANT_LIVE",
+    } <= members
+    assert [member.name for member in RemovalFailure] == ["CLEANUP_FAILED"]
+
+
+def test_a_stat_the_kernel_refuses_is_a_refusal_and_not_an_absence(session, workspace):
+    """The crash-in-a-sweep failure, and the one it must not become.
+
+    `directory_state` raises on EACCES rather than answering. At the decision
+    site that becomes UNREADABLE: the tree is still owned, nothing is deleted,
+    and the row records *why* nobody could tell. The two wrong answers are
+    "absent" (which deletes) and an uncaught raise (which ends the sweep).
+    """
+    ticket = _finished(session, _ticket(session, workspace))
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    grant_receipt(session, ticket, Path(workspace.repo_path))
+
+    with mock.patch.object(
+        worktree_lifecycle,
+        "directory_state",
+        side_effect=PermissionError(13, "Permission denied"),
+    ):
+        outcome = retire_worktree(
+            session, _service(session, workspace), _active_row(session, ticket)
+        )
+
+    assert outcome.refusal is KeepReason.UNREADABLE
+    assert outcome.deleted_nothing is True
+    assert path.is_dir()
+    assert _active_row(session, ticket).unresolved_reason
+
+
+def test_a_boot_stamp_that_cannot_be_read_is_a_refusal_not_a_free_pass(session, workspace):
+    """`BootIdentityUnavailable` is caught here and nowhere else.
+
+    Catching it inside `process_identity` would mean returning a value, and
+    every value available is one an unset column compares equal to.
+    """
+    ticket = _finished(session, _ticket(session, workspace))
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    grant_receipt(session, ticket, Path(workspace.repo_path))
+
+    with mock.patch.object(
+        worktree_lifecycle, "claim_is_live", side_effect=BootIdentityUnavailable("no sysctl")
+    ):
+        outcome = retire_worktree(
+            session, _service(session, workspace), _active_row(session, ticket)
+        )
+
+    assert outcome.refusal is KeepReason.CLAIM_UNPROVEN
+    assert path.is_dir()
+    assert _active_row(session, ticket).unresolved_reason
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        PermissionError(13, "Permission denied"),
+        OSError(5, "Input/output error"),
+        BootIdentityUnavailable("no sysctl"),
+    ],
+    ids=["eacces", "eio", "no-boot-stamp"],
+)
+def test_no_uncertainty_is_ever_answered_with_false_or_none(session, workspace, broken):
+    """The rule, over every way of not knowing.
+
+    "I could not find out" must never arrive as `False` or `None`, because both
+    of those already mean something else here — and `None` in particular means
+    *the checkout is gone*.
+    """
+    ticket = _finished(session, _ticket(session, workspace))
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    grant_receipt(session, ticket, Path(workspace.repo_path))
+
+    target = "claim_is_live" if isinstance(broken, BootIdentityUnavailable) else "directory_state"
+    with mock.patch.object(worktree_lifecycle, target, side_effect=broken):
+        outcome = retire_worktree(
+            session, _service(session, workspace), _active_row(session, ticket)
+        )
+
+    assert outcome.refusal is not None
+    assert outcome.refusal is not False
+    assert outcome.deleted_nothing is True
+    assert path.is_dir()
+
+
+def test_one_unreadable_tree_does_not_end_the_sweep(session, workspace):
+    """An EACCES raised mid-loop must not cost the rest of the pass.
+
+    This is the failure the stat helper actually buys (the spec measured that
+    `pathlib` never swallowed EACCES in the first place): a raise out of
+    `directory_state` inside `reconcile_worktrees` would abort the loop, and
+    every worktree after the unreadable one would go unvisited — silently,
+    because an aborted sweep and a clean sweep both end with no error.
+    """
+    unreadable_ticket = _ticket(session, workspace, external_id="LG-LOCKED")
+    unreadable = _tree_for(session, workspace, unreadable_ticket)
+    _commit_in(unreadable)
+    grant_receipt(session, unreadable_ticket, Path(workspace.repo_path))
+
+    retirable_ticket = _ticket(session, workspace, external_id="LG-OK")
+    retirable = _tree_for(session, workspace, retirable_ticket)
+    _commit_in(retirable)
+    grant_receipt(session, retirable_ticket, Path(workspace.repo_path))
+
+    for ticket in (unreadable_ticket, retirable_ticket):
+        _finished(session, ticket)
+
+    real_state = worktree_lifecycle.directory_state
+
+    def refuse_the_locked_one(path, *args, **kwargs):
+        if str(path) == str(unreadable):
+            raise PermissionError(13, "Permission denied")
+        return real_state(path, *args, **kwargs)
+
+    with mock.patch.object(
+        worktree_lifecycle, "directory_state", side_effect=refuse_the_locked_one
+    ):
+        settled = reconcile_worktrees(session)
+
+    assert settled == 1, "the sweep kept going past the tree it could not read"
+    assert unreadable.is_dir()
+    assert not retirable.exists()
+    assert _active_row(session, unreadable_ticket).unresolved_reason
+
+
+def test_a_receipt_probe_whose_git_call_failed_refuses_and_records_it(session, workspace):
+    ticket = _finished(session, _ticket(session, workspace))
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    grant_receipt(session, ticket, Path(workspace.repo_path))
+
+    with mock.patch.object(
+        worktree_lifecycle,
+        "resolve_receipt",
+        return_value=Unresolved(reason=KeepReason.NO_RECEIPT, detail="git could not be run"),
+    ):
+        outcome = retire_worktree(
+            session, _service(session, workspace), _active_row(session, ticket)
+        )
+
+    assert outcome.refusal is KeepReason.NO_RECEIPT
+    assert path.is_dir()
+    assert "git could not be run" in _active_row(session, ticket).unresolved_reason
+
+
+# ---------------------------------------------------------------------------
+# AC12 — the answer carries the parked path, and is never a coerced bool
+# ---------------------------------------------------------------------------
+
+
+def test_the_outcome_is_frozen_and_refusal_is_none_means_only_that_it_is_gone(session, workspace):
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    grant_receipt(session, ticket, Path(workspace.repo_path))
+    _finished(session, ticket)
+
+    outcome = retire_worktree(session, _service(session, workspace), _active_row(session, ticket))
+
+    assert isinstance(outcome, RetirementOutcome)
+    with pytest.raises(Exception):
+        outcome.refusal = KeepReason.UNCOMMITTED
+    assert outcome.refusal is None
+    assert not path.exists(), "refusal is None must mean the checkout is gone, and only that"
+
+
+def test_a_failed_removal_answers_cleanup_failed_with_the_parked_path(session, workspace):
+    """Never `refusal=None`, and never without saying where the bytes went.
+
+    The parked path is the whole recovery procedure for an operator: the
+    directory is not where its row says it is, and only this string knows where
+    it is instead.
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    grant_receipt(session, ticket, Path(workspace.repo_path))
+    _finished(session, ticket)
+    parked = f"{path}.parked-deadbeef"
+
+    with mock.patch.object(
+        worktree_lifecycle.WorktreeService,
+        "cleanup_worktree",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed", uncleaned_path=str(path), parked_path=parked
+        ),
+    ):
+        outcome = retire_worktree(
+            session, _service(session, workspace), _active_row(session, ticket)
+        )
+
+    assert outcome.refusal is RemovalFailure.CLEANUP_FAILED
+    assert outcome.refusal is not None
+    assert outcome.deleted_nothing is True
+    assert outcome.parked_path == parked
+    assert _active_row(session, ticket).parked_at == parked
+    assert _active_row(session, ticket).unresolved_reason
+
+
+def test_the_outcome_is_built_by_branching_and_never_by_coercing_a_truthy_value(session, workspace):
+    """A `Mock()` is truthy, and so is every object a service could return.
+
+    `deleted_nothing=bool(not removed)` passes every behavioural test above and
+    silently becomes wrong the day the removal path returns something other
+    than a bool. The outcome is constructed from which branch ran, so a truthy
+    stand-in cannot make a refusal look like a success.
+    """
+    ticket = _finished(session, _ticket(session, workspace))
+    path = _tree_for(session, workspace, ticket)
+    row = _active_row(session, ticket)
+    service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
+    service.cleanup_worktree.return_value = mock.Mock()  # truthy, and meaningless
+
+    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=KeepReason.NO_RECEIPT):
+        refused = retire_worktree(session, service, row)
+    assert refused.refusal is KeepReason.NO_RECEIPT
+    assert refused.deleted_nothing is True
+
+    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
+        removed = retire_worktree(session, service, row)
+    assert removed.refusal is None
+    assert removed.deleted_nothing is False
+    assert path.is_dir()  # the stub removed nothing; the branch is the assertion
+
+
+def test_there_is_no_force_or_override_or_receipts_off_switch_anywhere(session):
+    """The forbidden dual code path, and a `--force` on a safety bar in one.
+
+    A gate with a way around it is a gate nobody has to argue with. The first
+    time a sweep is inconvenient, the switch is what gets used, and the defect
+    this ticket closes comes back wearing a flag.
+    """
+    import inspect
+
+    from loregarden.services import directory_release, worktree_receipt
+
+    for module in (worktree_lifecycle, worktree_receipt, directory_release):
+        source = inspect.getsource(module)
+        for banned in (
+            "force=",
+            "skip_receipt",
+            "ignore_receipt",
+            "receipts_off",
+            "no_receipt_check",
+        ):
+            assert banned not in source, f"{module.__name__} offers a way past the gate: {banned}"
+
+    for name in ("retire_worktree", "release_ticket_worktree", "release_chat_worktree"):
+        parameters = inspect.signature(getattr(worktree_lifecycle, name)).parameters
+        assert not any("force" in p or "override" in p or "receipt" in p for p in parameters), (
+            f"{name} takes an argument that could turn the gate off: {list(parameters)}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# AC13 — every refusal says what it did not delete, and names what it parked
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reason", list(KeepReason), ids=lambda r: r.name)
+def test_every_keep_reason_s_returned_detail_says_nothing_was_deleted(session, workspace, reason):
+    """Asserted on the RETURNED message, never on a log record and never on a
+    docstring. The operator reads the answer, not the source."""
+    ticket = _finished(session, _ticket(session, workspace))
+    path = _tree_for(session, workspace, ticket)
+    row = _active_row(session, ticket)
+    service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
+
+    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=reason):
+        outcome = retire_worktree(session, service, row)
+
+    assert outcome.detail
+    lowered = outcome.detail.lower()
+    assert "nothing" in lowered and "delet" in lowered, (
+        f"{reason.name} does not say nothing was deleted: {outcome.detail!r}"
+    )
+    assert str(path) in outcome.detail, f"{reason.name} does not name the tree it kept"
+
+
+def test_the_no_receipt_detail_names_both_verbs_that_write_a_receipt(session, workspace):
+    """The operator's only exit from a tree the gate will otherwise keep forever.
+
+    A tree whose ticket reached a terminal state without landing or publishing
+    never earns a receipt on its own. That refusal *is* this family's fix
+    (lg-external-harness-489) — and it is only humane if the message says which
+    two verbs end it.
+    """
+    ticket = _finished(session, _ticket(session, workspace))
+    _tree_for(session, workspace, ticket)
+    row = _active_row(session, ticket)
+    service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
+
+    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=KeepReason.NO_RECEIPT):
+        detail = retire_worktree(session, service, row).detail
+
+    lowered = detail.lower()
+    assert "land" in lowered, "the refusal does not name landing the branch"
+    assert "publish" in lowered, "the refusal does not name publishing the tree"
+
+
+def test_each_member_s_detail_is_its_own_and_repeats_no_neighbour_s_sentence(session, workspace):
+    """One shared sentence for five reasons is five reasons nobody can tell
+    apart, which is the state this gate replaces."""
+    ticket = _finished(session, _ticket(session, workspace))
+    _tree_for(session, workspace, ticket)
+    row = _active_row(session, ticket)
+    service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
+
+    details = {}
+    for reason in list(KeepReason) + list(RemovalFailure):
+        with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=reason):
+            details[reason.name] = retire_worktree(session, service, row).detail
+
+    assert len(set(details.values())) == len(details), f"duplicated wording: {details}"
+
+
+def test_an_outcome_with_a_parked_path_names_it_and_says_the_checkout_is_still_owned(
+    session, workspace
+):
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    _commit_in(path)
+    grant_receipt(session, ticket, Path(workspace.repo_path))
+    _finished(session, ticket)
+    parked = f"{path}.parked-cafebabe"
+
+    with mock.patch.object(
+        worktree_lifecycle.WorktreeService,
+        "cleanup_worktree",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed", uncleaned_path=str(path), parked_path=parked
+        ),
+    ):
+        outcome = retire_worktree(
+            session, _service(session, workspace), _active_row(session, ticket)
+        )
+
+    assert parked in outcome.detail
+    assert "own" in outcome.detail.lower()

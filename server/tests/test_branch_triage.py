@@ -1,6 +1,7 @@
 """Tests for branch triage snapshot and diff review."""
 
 import subprocess
+from enum import Enum
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1108,3 +1109,149 @@ def test_branch_activity_endpoint_honours_limit(
     body = res.json()
     assert [c["message"] for c in body["commits"]] == ["commit 2", "commit 1"]
     assert all(c["short_sha"] and c["author"] for c in body["commits"])
+
+
+# ===========================================================================
+# lg-external-harness-1026 / AC22 — the outcome is a typed field, not the
+# absence of an exception.
+# ===========================================================================
+
+
+def _gate_fixture(session, slug: str, root: Path):
+    """A workspace with one ticket worktree the receipt gate will refuse.
+
+    Committed, clean, ahead of its base — every observation of shape says
+    "delete me" — and nothing on record says the work finished.
+
+    Returns plain strings rather than ORM rows: the caller's session closes
+    before the request runs, and a detached instance raises on attribute
+    access rather than failing the assertion you wrote.
+    """
+    from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
+    from loregarden.services.ticket_worktree import resolve_execution_root
+    from tests.worktree_helpers import git as wgit
+    from tests.worktree_helpers import make_repo
+
+    repo = make_repo(root / f"gate-{slug}", name=f"repo-{slug}")
+    ws = Workspace(slug=slug, name=slug, repo_path=str(repo))
+    session.add(ws)
+    session.commit()
+    session.refresh(ws)
+    ticket = Ticket(
+        external_id=f"{slug}-1",
+        workspace_id=ws.id,
+        title="Add the thing",
+        branch=f"loregarden/{slug}-1",
+    )
+    session.add(ticket)
+    session.commit()
+    session.refresh(ticket)
+    run = AgentRun(
+        run_code=f"run-{slug}",
+        ticket_id=ticket.id,
+        workspace_id=ws.id,
+        agent_id="backend_implementer",
+        status=RunStatus.RUNNING,
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    path = resolve_execution_root(session, run, ticket, ws)
+    (path / "work.txt").write_text("real work\n")
+    wgit(path, "add", "-A")
+    wgit(path, "commit", "-q", "-m", "work")
+    return ws.slug, ticket.branch, repo, path
+
+
+def test_the_delete_endpoint_carries_an_explicit_refused_outcome(client, isolated_db, tmp_path):
+    """A 200 whose body says nothing is what let `BranchCleanupModal` count a
+    refusal as a deletion. The outcome is the field the client branches on."""
+    with Session(isolated_db) as session:
+        slug, branch, _repo, path = _gate_fixture(session, "gateone", tmp_path)
+
+    response = client.post(
+        f"/api/workspaces/{slug}/branch-triage/delete",
+        params={"branch": branch},
+        json={"force": True, "remove_worktrees": True},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["outcome"] == "refused"
+    assert body["reason"], "a refusal with no reason cannot be grouped or explained"
+    assert body["reason"] == body["reason"].lower().replace(" ", "_"), (
+        "the reason is a stable key the client groups on, not a rendered sentence"
+    )
+    assert body["detail"]
+    assert body["parked_path"] == ""
+    # The pre-existing keys keep their meaning.
+    assert set(body) >= {"deleted", "already_gone", "removed_worktrees"}
+    assert path.is_dir()
+
+
+def test_the_worktree_remove_endpoint_carries_the_same_three_value_outcome(
+    client, isolated_db, tmp_path
+):
+    with Session(isolated_db) as session:
+        slug, branch, _repo, path = _gate_fixture(session, "gatetwo", tmp_path)
+
+    response = client.post(
+        f"/api/workspaces/{slug}/branch-triage/worktrees/remove",
+        params={"branch": branch},
+        json={"path": str(path)},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["outcome"] == "refused"
+    assert body["reason"] and body["detail"]
+    assert body["parked_path"] == ""
+    assert set(body) >= {"branch", "removed_path"}
+    assert path.is_dir()
+
+
+def test_the_outcome_vocabulary_is_an_enum_and_not_three_string_literals():
+    """The py-organization gate's rule, and the reason behind it: a literal
+    compared in the API layer has nothing behind it when someone types
+    `"refuse"` instead of `"refused"`."""
+    from loregarden.models.domain import enums
+
+    candidates = [
+        member
+        for member in vars(enums).values()
+        if isinstance(member, type)
+        and issubclass(member, Enum)
+        and {m.value for m in member} == {"deleted", "refused", "parked"}
+    ]
+    assert candidates, (
+        "no enum in models/domain/enums.py carries deleted | refused | parked — "
+        "the API would be comparing bare string literals"
+    )
+
+    api_source = (
+        Path(__file__).resolve().parents[1] / "loregarden" / "api" / "branch_triage.py"
+    ).read_text(encoding="utf-8")
+    for literal in ('"refused"', '"parked"', '"deleted"'):
+        assert literal not in api_source, f"{literal} is compared as a bare string in the API layer"
+
+
+def test_a_delete_the_gate_allows_still_reports_deleted(client, isolated_db, tmp_path):
+    """The happy path keeps working, and keeps saying so in the new field."""
+    from tests.worktree_helpers import grant_receipt
+
+    with Session(isolated_db) as session:
+        slug, branch, repo, path = _gate_fixture(session, "gatethree", tmp_path)
+        ticket = session.exec(select(Ticket).where(Ticket.branch == branch)).one()
+        grant_receipt(session, ticket, repo)
+
+    response = client.post(
+        f"/api/workspaces/{slug}/branch-triage/delete",
+        params={"branch": branch},
+        json={"force": True, "remove_worktrees": True},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["outcome"] == "deleted"
+    assert body["parked_path"] == ""
+    assert not path.exists()
