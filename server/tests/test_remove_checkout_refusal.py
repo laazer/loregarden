@@ -643,6 +643,44 @@ def test_a_symlink_under_the_base_cannot_be_used_to_remove_what_it_points_at(
     assert (outside / "payload.txt").read_text() == "not under any base\n"
 
 
+def test_a_symlink_outside_the_base_cannot_be_used_to_remove_what_is_inside(
+    session, workspace, service, tmp_path
+):
+    """AC1 — the inverse direction, which is the one that destroys data.
+
+    The test above records a link *under* the base pointing out. This records
+    a link *outside* the base pointing in, and unlike that one it can pin the
+    member: nothing is attempted, so the answer is exactly OUTSIDE_BASE.
+
+    Resolution follows symlinks, so a resolved-only guard answers "contained"
+    here and admits the row. `git worktree remove --force <link>` then follows
+    the link and deletes the real checkout at the other end — which belongs to
+    a *different*, still-ACTIVE row — after which the dangling link reports
+    `exists() is False`, the `shutil` fallback is skipped, and the row is
+    stamped CLEANUP with the seam answering `None`. The recorded spelling is
+    the only thing that refuses it, which is why containment is checked on
+    both the spelling and the resolution.
+    """
+    service.worktree_base.mkdir(parents=True, exist_ok=True)
+    inside = service.worktree_base / "belongs-to-another-row"
+    inside.mkdir()
+    (inside / "uncommitted.txt").write_text("someone else's unpublished work\n")
+    link = tmp_path / "outside-link"
+    link.symlink_to(inside, target_is_directory=True)
+    row = _row_at(session, workspace, _ticket(session, workspace, external_id="LG-LINK-IN"), link)
+
+    refusal = service.remove_checkout(row)
+
+    assert refusal is CleanupRefusal.OUTSIDE_BASE
+    assert (inside / "uncommitted.txt").read_text() == "someone else's unpublished work\n", (
+        "the link was followed: a resolved-only guard admits a path spelled "
+        "outside the base, and the removal lands on another row's checkout"
+    )
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE
+    assert row.cleaned_at is None
+
+
 # --------------------------------------------------------------------------
 # AC5 — REMOVE_RAISED with nothing patched at all
 #
