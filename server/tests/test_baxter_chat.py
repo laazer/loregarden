@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 from loregarden.agents.executors.permission_bridge import (
     HOME_CHAT_STAGE_KEY,
@@ -11,6 +12,7 @@ from loregarden.agents.executors.permission_bridge import (
 )
 from loregarden.models.domain import (
     AgentRun,
+    BaxterChatSession,
     OrchestrationRun,
     OrchestrationRunStatus,
     RunStatus,
@@ -19,7 +21,9 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.baxter_chat_service import (
+    ChatSessionHasUnpublishedWork,
     build_baxter_chat_prompt,
+    delete_chat_session,
     resolve_references,
 )
 from sqlmodel import Session, select
@@ -1021,7 +1025,6 @@ def test_advisory_prompt_forbids_inventing_a_lookup(db_session: Session):
 
 def _acting_thread_tree(client: TestClient, db: Session, *, commit: bool) -> tuple[str, Path]:
     """A thread with a real checkout of its own, committed or not."""
-    from loregarden.models.domain import BaxterChatSession
     from loregarden.services.chat_worktree import resolve_chat_execution_root
     from tests.worktree_helpers import git
 
@@ -1141,3 +1144,24 @@ def test_a_thread_holding_uncommitted_work_is_the_same_409_with_the_other_reason
     assert "unpublished work" in detail
     assert str(root) in detail
     assert "Could not remove" not in detail
+    # AC22 (lg-external-harness-1167) — the string the clamp was measured
+    # against is the string the operator sees. The measurement in
+    # `client/scripts/measure-toast-clamp.mjs` is run on the service's own
+    # f-string, so it is only valid while the four hops between it and
+    # `.toast__message` leave it alone: `baxter_chat.py` raises
+    # `HTTPException(409, detail=str(exc))`, `http.ts` sets
+    # `ApiError.message = parsed.detail`, `describeError` returns it unchanged
+    # and `ToastHost` renders it as the sole child. Asserting that here rather
+    # than re-reading those lines: the refusal keeps every row and the
+    # directory, so raising it again directly answers the same sentence, and
+    # any prefix, wrapper or truncation the API hop adds shows up as a
+    # difference. Deliberately NOT a copy of the literal — a re-wording
+    # (AC10 leaves the wording open) must not have to be edited in two files.
+    chat = db_session.get(BaxterChatSession, session_id)
+    assert chat is not None
+    with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
+        delete_chat_session(db_session, chat)
+    assert detail == str(caught.value)
+    # And the path is last on the wire too, not only in the service's own
+    # string — this is the assertion that would catch a hop appending to it.
+    assert detail.endswith(str(root)), detail

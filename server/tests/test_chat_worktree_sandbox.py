@@ -451,7 +451,16 @@ def test_deleting_a_thread_whose_head_strands_a_commit_refuses_too(
     with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
         delete_chat_session(session, chat_session)
 
-    assert str(root) in str(caught.value)
+    detail = str(caught.value)
+    # AC12(b) — the OTHER cause that reaches the premise branch. The branch is
+    # one f-string today, but nothing above pins that: this cause's refusal was
+    # asserted only with `in`, which passes for a path sitting in the middle of
+    # the sentence. So it carries the same two structural assertions the
+    # uncommitted cause carries, and a cause-dependent wording cannot slip in
+    # under them (lg-external-harness-1167 AC6/AC7).
+    assert detail.endswith(str(root)), detail
+    assert chat_session_branch(chat_session) not in detail
+    assert "Commit or discard" in detail
     assert session.get(BaxterChatSession, chat_session.id) is not None
     assert root.is_dir()
     assert (root / "interrupted.txt").exists()
@@ -917,6 +926,69 @@ def test_a_premise_hold_refuses_with_the_action_first_and_the_path_last(
     assert session.get(BaxterChatSession, chat_session.id) is not None
     assert root.is_dir()
     assert (root / "new.txt").exists()
+
+
+def test_the_premise_refusals_literal_prefix_holds_no_interpolated_value(
+    session, workspace, chat_session
+):
+    """lg-external-harness-1167 AC6, as a measurement instead of a reading.
+
+    AC6 is stronger than "the path is last": NO interpolated value may appear
+    between the start of the message and the end of the action clause. The pin
+    above asserts `endswith(path)`, which proves only that the path is last —
+    it passes for a wording that opens with some OTHER unbounded per-session
+    value and still pushes the instruction off the clamp. The chat title is the
+    obvious one (operator-authored, no cap anywhere between the sidebar and
+    this message), and the branch is the one this ticket just removed.
+
+    So this asserts the property rather than a wording: two threads whose
+    title, branch and worktree path all differ produce a detail with a
+    BYTE-IDENTICAL literal prefix, and the only thing that differs between the
+    two messages is the trailing path. Any value interpolated ahead of the
+    action clause makes the two prefixes diverge, whatever the wording is, and
+    the test does not have to be re-written when the wording is tightened.
+
+    Deliberately NOT a character count — `overflow-wrap: anywhere` makes line
+    count non-linear in length, so the clamp is measured in
+    `client/scripts/measure-toast-clamp.mjs` and pinned here as ordering.
+    """
+    first_root = resolve_chat_execution_root(
+        session, _run(session, workspace, code="r-prefix-a"), chat_session, workspace
+    )
+    (first_root / "new.txt").write_text("work nobody has seen\n")
+
+    # A second thread, differing in every value the message could reach for:
+    # a much longer title (so a different slug, a different branch, and a
+    # different directory name).
+    other_chat = BaxterChatSession(
+        workspace_id=workspace.id,
+        title="A deliberately much longer thread title than the other one has",
+    )
+    session.add(other_chat)
+    session.commit()
+    session.refresh(other_chat)
+    other_root = resolve_chat_execution_root(
+        session, _run(session, workspace, code="r-prefix-b"), other_chat, workspace
+    )
+    (other_root / "new.txt").write_text("work nobody has seen\n")
+
+    assert str(first_root) != str(other_root)
+    assert chat_session_branch(chat_session) != chat_session_branch(other_chat)
+
+    details = []
+    for thread, root in ((chat_session, first_root), (other_chat, other_root)):
+        with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
+            delete_chat_session(session, thread)
+        detail = str(caught.value)
+        # The path is last (AC6's weaker half), which is what makes the rest of
+        # the string a literal prefix at all.
+        assert detail.endswith(str(root)), detail
+        details.append(detail[: -len(str(root))])
+
+    prefix, other_prefix = details
+    assert prefix == other_prefix, (prefix, other_prefix)
+    # Not vacuous: there IS a prefix, and it carries the action.
+    assert "Commit or discard" in prefix
 
 
 # --------------------------------------------------------------------------
