@@ -234,7 +234,11 @@ describe("terminalCommands", () => {
       expect(outcomes[0].tone).toBe("error");
       expect(outcomes[0].title).toContain("Copy terminal command");
       expect(outcomes[0].message).toContain("could not take integration/x");
-      expect(toasts().some((toast) => toast.duration === 0)).toBe(false);
+      // The in-flight toast is identified by its TONE, not by `duration === 0`.
+      // lg-external-harness-1203 makes an error toast sticky by default, so
+      // `duration === 0` is now also the signature of the failure toast this
+      // test wants to keep — the old assertion would reject the fix.
+      expect(toasts().filter((toast) => toast.tone === "info")).toHaveLength(0);
     });
 
     // lg-milestone-that-917, test-break: the sticky toast is the one piece of
@@ -256,7 +260,9 @@ describe("terminalCommands", () => {
 
       await copyStageTerminalHandoffCommand(baseTicket(), baseStage());
 
-      expect(toasts().filter((toast) => toast.duration === 0)).toHaveLength(0);
+      // Tone, not duration: see the note above. The sticky error toast this
+      // path now raises is the one the operator needs, and it is the one the
+      // `duration === 0` spelling of this assertion used to reject.
       expect(toasts().filter((toast) => toast.tone === "info")).toHaveLength(0);
     });
 
@@ -300,6 +306,27 @@ describe("terminalCommands", () => {
         value: () => {
           throw new Error("copy is not supported");
         },
+        configurable: true,
+      });
+
+      const copied = await copyStageTerminalHandoffCommand(baseTicket(), baseStage());
+
+      expect(copied).toBe(false);
+      const outcomes = toasts().filter((toast) => toast.tone !== "info");
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0].tone).toBe("error");
+    });
+
+    it("S7.4 — reports a refusal that came back as false rather than as a throw", async () => {
+      // The sibling the test above was written for and could not express. A
+      // real browser that declines the write returns `false` from
+      // `execCommand`; only jsdom's absence of it throws. Returning `false`
+      // used to be indistinguishable from a copy, so the operator was told a
+      // command was on their clipboard when nothing was.
+      mockBuildTerminalHandoffCommand.mockResolvedValueOnce(handoffResponse());
+      writeText.mockRejectedValueOnce(new Error("Document is not focused"));
+      Object.defineProperty(document, "execCommand", {
+        value: () => false,
         configurable: true,
       });
 

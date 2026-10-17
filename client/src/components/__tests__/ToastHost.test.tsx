@@ -93,3 +93,38 @@ it("keeps a zero-duration toast up until it is dismissed", () => {
     jest.useRealTimers();
   }
 });
+
+it("S4.3 — a repeat of the same failure refreshes the node rather than replacing it", () => {
+  // UX13. A fresh id would make React key a new element, and the node would go
+  // out from under a pointer mid-selection — which is the whole defect this
+  // ticket is about, re-introduced by the dedupe that was meant to help.
+  render(<ToastHost />);
+  act(() => {
+    pushToast({ tone: "error", title: "Start run failed", message: "worktree is dirty" });
+  });
+  const before = screen.getByRole("alert");
+
+  act(() => {
+    pushToast({ tone: "error", title: "Start run failed", message: "worktree is dirty" });
+  });
+
+  const after = screen.getByRole("alert");
+  expect(after).toBe(before);
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+});
+
+it("S4.3 — a different failure does get its own node", () => {
+  render(<ToastHost />);
+  act(() => {
+    pushToast({ tone: "error", title: "Start run failed", message: "worktree is dirty" });
+  });
+  const first = screen.getByRole("alert");
+
+  act(() => {
+    pushToast({ tone: "error", title: "Delete session failed", message: "a path" });
+  });
+
+  const alerts = screen.getAllByRole("alert");
+  expect(alerts).toHaveLength(2);
+  expect(alerts[0]).toBe(first);
+});
