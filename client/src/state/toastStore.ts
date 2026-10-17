@@ -14,6 +14,15 @@ export interface Toast {
   message: string;
   /** ms on screen before auto-dismiss; 0 keeps it until dismissed. */
   duration: number;
+  /**
+   * Bumped every time this failure is raised again. A repeat keeps its `id`
+   * so React keeps the DOM node — the node must not be remounted under the
+   * operator's pointer mid-selection — and `useAutoDismiss` keys its deadline
+   * on this instead, so the toast still says "still happening" with a fresh
+   * clock. Taken from the monotonic `seq`, never a clock or a random, so the
+   * arithmetic is exact under fake timers.
+   */
+  revision: number;
 }
 
 export interface ToastInput {
@@ -23,9 +32,16 @@ export interface ToastInput {
   duration?: number;
 }
 
-/** Errors stay up longer — they carry a message the operator has to read. */
+/**
+ * An error toast is sticky, and that is a WCAG 2.2.1 (Timing Adjustable, Level
+ * A) requirement rather than a preference: a bounded timer on content the
+ * operator has to read and act on — a refusal naming an 86-character worktree
+ * path they have to get to — fails it, and pause-on-hover mitigates it only for
+ * someone holding a mouse. A caller with a failure that carries nothing to copy
+ * and re-reports itself can still ask for a bounded one.
+ */
 const DEFAULT_DURATION: Record<ToastTone, number> = {
-  error: 9000,
+  error: 0,
   warning: 7000,
   success: 4000,
   info: 5000,
@@ -46,29 +62,40 @@ interface ToastState {
   clear: () => void;
 }
 
-export const useToastStore = create<ToastState>((set) => ({
+export const useToastStore = create<ToastState>((set, get) => ({
   toasts: [],
   push: (input) => {
     const tone = input.tone ?? "error";
-    const toast: Toast = {
-      id: `toast-${++seq}`,
+    const raised = {
       tone,
       title: input.title,
       message: input.message ?? "",
       duration: input.duration ?? DEFAULT_DURATION[tone],
+      revision: ++seq,
     };
-    set((state) => {
-      // A repeated failure replaces its twin rather than stacking: same text,
-      // fresh timer, so the operator sees it is still happening without the
-      // stack filling up with copies.
-      const deduped = state.toasts.filter(
-        (existing) =>
-          existing.tone !== toast.tone ||
-          existing.title !== toast.title ||
-          existing.message !== toast.message,
-      );
-      return { toasts: [...deduped, toast].slice(-MAX_TOASTS) };
-    });
+
+    // A repeated failure refreshes its twin IN PLACE rather than stacking or
+    // being re-raised with a new id: same id, same index, same DOM node — only
+    // `revision` and `duration` move. A new id would remount the node, taking
+    // the message out from under a pointer mid-selection, which is the defect
+    // the dedupe was meant to help with.
+    const existing = get().toasts.find(
+      (toast) =>
+        toast.tone === raised.tone &&
+        toast.title === raised.title &&
+        toast.message === raised.message,
+    );
+    if (existing) {
+      set((state) => ({
+        toasts: state.toasts.map((toast) =>
+          toast.id === existing.id ? { ...toast, ...raised } : toast,
+        ),
+      }));
+      return existing.id;
+    }
+
+    const toast: Toast = { id: `toast-${++seq}`, ...raised };
+    set((state) => ({ toasts: [...state.toasts, toast].slice(-MAX_TOASTS) }));
     return toast.id;
   },
   dismiss: (id) => set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
@@ -136,10 +163,24 @@ export function toastWarning(title: string, error: unknown, fallback: string): s
   return pushToast({ tone: "warning", title, message: describeError(error, fallback) });
 }
 
-export function toastActionFailed(title: string, error: unknown): string {
+export interface ToastActionFailedOptions {
+  /**
+   * ms before the toast expires. Omitted, an error toast is sticky — the one
+   * caller that passes it is `queryCache.onError`, whose cold-cache load
+   * failure carries nothing to copy and re-reports itself on the next poll.
+   */
+  duration?: number;
+}
+
+export function toastActionFailed(
+  title: string,
+  error: unknown,
+  options?: ToastActionFailedOptions,
+): string {
   return pushToast({
     tone: "error",
     title: title.endsWith("failed") ? title : `${title} failed`,
     message: describeError(error),
+    duration: options?.duration,
   });
 }
