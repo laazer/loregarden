@@ -212,6 +212,14 @@ describe("the seams, read off the source", () => {
         let commas = 0;
         for (let i = match.index! + match[0].length; i < text.length && depth > 0; i += 1) {
           const char = text[i];
+          // String and template spans are opaque: a title reads
+          // `Added ${name}, but saving its gates` and its comma is prose, not
+          // an argument separator. Counting it reported a second caller.
+          if (char === '"' || char === "'" || char === "`") {
+            i += 1;
+            while (i < text.length && text[i] !== char) i += text[i] === "\\" ? 2 : 1;
+            continue;
+          }
           if ("([{".includes(char)) depth += 1;
           else if (")]}".includes(char)) depth -= 1;
           else if (char === "," && depth === 1) commas += 1;
