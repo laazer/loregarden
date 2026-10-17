@@ -23,6 +23,19 @@ export interface Toast {
    * arithmetic is exact under fake timers.
    */
   revision: number;
+  /**
+   * The live claims on this toast, used as a set — every entry is a handle
+   * some caller is still holding and will release.
+   *
+   * A toast's identity is its `id`; a caller's handle is a claim, and the two
+   * vocabularies are disjoint (`toast-` / `claim-`). Only `pushClaimed` mints
+   * one, so a fire-and-forget push leaves this empty: a claim nobody holds is
+   * a claim nothing can ever release, and 81 of the tree's 82 push sites
+   * discard what they are handed. `release` drops one claim and takes the
+   * toast only when the set empties; `dismiss` takes the toast outright,
+   * claims and all.
+   */
+  claims: string[];
 }
 
 export interface ToastInput {
@@ -55,16 +68,49 @@ const MAX_TOASTS = 4;
 
 let seq = 0;
 
+/**
+ * A claim id, from the same monotonic `seq` that mints toast ids and
+ * `revision` — never a clock and never `Math.random()`, so the arithmetic
+ * stays exact under fake timers. The `claim-` prefix keeps the two
+ * vocabularies disjoint: no claim can ever be mistaken for a toast id.
+ */
+function mintClaim(): string {
+  return `claim-${++seq}`;
+}
+
 interface ToastState {
   toasts: Toast[];
+  /**
+   * Raise or refresh a toast and walk away, minting NO claim: returns the
+   * toast's own id (the deduped-onto toast's id on a repeat). The route 81 of
+   * the tree's 82 push sites take, every one of which discards the return
+   * value.
+   */
   push: (input: ToastInput) => string;
+  /**
+   * Raise or refresh a toast and keep a handle on it, for a caller that will
+   * release when its action settles: returns THIS CALL's claim id.
+   *
+   * A second function rather than a `{ claimed: true }` option on `push`,
+   * deliberately: an option would make the MEANING of the returned string
+   * depend on an argument value, which TypeScript can only express with
+   * overloads and which no call site asked for.
+   */
+  pushClaimed: (input: ToastInput) => string;
+  /** Give up one claim; removes the toast only when its last claim goes. */
+  release: (claimId: string) => void;
+  /** Take the toast away now, claims and all — the operator's route. */
   dismiss: (id: string) => void;
   clear: () => void;
 }
 
-export const useToastStore = create<ToastState>((set, get) => ({
-  toasts: [],
-  push: (input) => {
+export const useToastStore = create<ToastState>((set, get) => {
+  /**
+   * The one raise path both routes take. `claim` is the claim this call
+   * retains, or `null` for a fire-and-forget push, which mints nothing.
+   * Returns the id of the toast the push landed on.
+   */
+  const raise = (input: ToastInput, claim: string | null): string => {
     const tone = input.tone ?? "error";
     const raised = {
       tone,
@@ -88,34 +134,112 @@ export const useToastStore = create<ToastState>((set, get) => ({
     if (existing) {
       set((state) => ({
         toasts: state.toasts.map((toast) =>
-          toast.id === existing.id ? { ...toast, ...raised } : toast,
+          toast.id === existing.id
+            ? {
+                ...toast,
+                ...raised,
+                // `claims` is set explicitly AFTER the spread, and is
+                // deliberately not a field of `raised`: letting the refreshed
+                // bundle carry the claim set would reset it to this call's
+                // claim alone, and the first caller to settle would again take
+                // a toast its twin is still relying on.
+                //
+                // A fire-and-forget repeat passes the SAME array through
+                // rather than copying it. That is what makes the cost linear:
+                // the unbounded growth this ticket fixes was the dedupe branch
+                // rebuilding a claim array that grew by one per server-driven
+                // event, so N events cost O(N²) and nothing ever released one.
+                // The array is never mutated in place — it is state a zustand
+                // selector has already handed to a renderer.
+                claims: claim === null ? toast.claims : [...toast.claims, claim],
+              }
+            : toast,
         ),
       }));
       return existing.id;
     }
 
-    const toast: Toast = { id: `toast-${++seq}`, ...raised };
+    const toast: Toast = {
+      id: `toast-${++seq}`,
+      ...raised,
+      // A fresh array per toast, never a shared empty constant: two toasts
+      // holding one claim set is one in-place append away from every unclaimed
+      // toast in the stack carrying the next claim minted anywhere.
+      claims: claim === null ? [] : [claim],
+    };
     set((state) => ({ toasts: [...state.toasts, toast].slice(-MAX_TOASTS) }));
     return toast.id;
-  },
-  dismiss: (id) => set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
-  clear: () => set({ toasts: [] }),
-}));
+  };
 
-/** Push a toast from outside React (mutation cache, plain catch blocks). */
+  return {
+    toasts: [],
+    push: (input) => raise(input, null),
+    pushClaimed: (input) => {
+      const claim = mintClaim();
+      raise(input, claim);
+      return claim;
+    },
+    release: (claimId) =>
+      set((state) => {
+        // Only ever maps or filters the EXISTING array, so a claim held past
+        // its toast's removal — by the close button, by a `MAX_TOASTS`
+        // eviction, or by `clear()` — cannot resurrect it, and a claim is
+        // looked up by the toast HOLDING it rather than by its dedupe key or
+        // by any other field, so it cannot take a byte-identical twin raised
+        // after it, and cannot take a toast that holds no claims at all.
+        const holder = state.toasts.find((toast) => toast.claims.includes(claimId));
+        if (!holder) return state;
+
+        const remaining = holder.claims.filter((claim) => claim !== claimId);
+        if (remaining.length === 0) {
+          return { toasts: state.toasts.filter((toast) => toast.id !== holder.id) };
+        }
+        return {
+          toasts: state.toasts.map((toast) =>
+            toast.id === holder.id ? { ...toast, claims: remaining } : toast,
+          ),
+        };
+      }),
+    dismiss: (id) => set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
+    clear: () => set({ toasts: [] }),
+  };
+});
+
+/**
+ * Push a toast from outside React (mutation cache, plain catch blocks) and
+ * walk away. Mints no claim, and returns the toast's own id.
+ *
+ * This is the route for a caller that will not release: it has nothing to take
+ * back, so it is handed the toast's identity rather than a handle on it.
+ */
 export function pushToast(input: ToastInput): string {
   return useToastStore.getState().push(input);
 }
 
 /**
- * Take back a toast pushed from outside React.
+ * Push a toast from outside React and keep a claim on it.
  *
- * The sibling of `pushToast`, for a sticky toast (`duration: 0`) that reports
- * an action still in flight: the caller holds the id and dismisses it when the
- * action settles, on either branch.
+ * The sibling of `pushToast`, for a sticky toast (`duration: 0`) reporting an
+ * action still in flight: the caller holds the claim this returns and passes it
+ * to `releaseToast` when the action settles, on either branch. Only a caller
+ * that will release may mint, so the claim set holds only claims somebody is
+ * still holding.
  */
-export function dismissToast(id: string): void {
-  useToastStore.getState().dismiss(id);
+export function pushClaimedToast(input: ToastInput): string {
+  return useToastStore.getState().pushClaimed(input);
+}
+
+/**
+ * Give up this call's claim on a toast pushed from outside React.
+ *
+ * The sibling of `pushClaimedToast`: the caller holds the CLAIM that returned
+ * and releases it when the action settles, on either branch. The toast goes
+ * when the last caller relying on it releases, so an overlapping twin keeps
+ * its indicator. A claim that no toast holds — stale, unknown, or a toast id —
+ * is a silent no-op.
+ */
+export function releaseToast(claimId: string): void {
+  useToastStore.getState().release(claimId);
 }
 
 /**

@@ -32,7 +32,7 @@ const TITLE = "Delete session failed";
 let seq = 0;
 
 /**
- * A toast as the store holds one. `duration` and `revision` are present
+ * A toast as the store holds one. `duration`, `revision` and `claims` are present
  * because `Toast` requires them and absent from every assertion because the
  * derivation must not read them.
  */
@@ -45,6 +45,10 @@ function toast(fields: { title?: string; message?: string; tone?: ToastTone; id?
     message: fields.message ?? `detail ${seq}`,
     duration: 0,
     revision: seq,
+    // `claims` is empty because the derivation must not read it: a name is
+    // derived from the stack's titles and positions, never from how many
+    // callers are holding the toast (lg-external-harness-1212).
+    claims: [],
   };
 }
 

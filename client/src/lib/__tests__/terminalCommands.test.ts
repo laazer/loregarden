@@ -441,5 +441,73 @@ describe("terminalCommands", () => {
       expect(outcomes).toHaveLength(1);
       expect(outcomes[0].tone).toBe("error");
     });
+
+    it("test-break — a session's worth of copies leaves nothing holding the stack", async () => {
+      // The one production function that uses BOTH routes: its in-flight toast
+      // is claimed, its success and warning toasts are fire-and-forget. A
+      // repeated copy of the same stage produces a byte-identical success
+      // toast, so the fire-and-forget route takes the dedupe branch every time
+      // after the first — the growth path this ticket bounds, reached through
+      // the real caller rather than through the store.
+      //
+      // Twelve rounds, three outcomes each, so the failure and warning arms
+      // dedupe too: the `finally` releases on the refusal branch as well, and a
+      // claim leaked there is invisible to a happy-path loop.
+      for (let round = 0; round < 12; round += 1) {
+        if (round % 3 === 0) {
+          mockBuildTerminalHandoffCommand.mockResolvedValueOnce(handoffResponse());
+        } else if (round % 3 === 1) {
+          mockBuildTerminalHandoffCommand.mockResolvedValueOnce(
+            handoffResponse({ tree_warning: "Worktree left behind" }),
+          );
+        } else {
+          mockBuildTerminalHandoffCommand.mockRejectedValueOnce(new Error("no slots"));
+        }
+
+        await copyStageTerminalHandoffCommand(baseTicket(), baseStage());
+
+        // Checked every round, not only at the end: a leak that the next round
+        // dedupes onto is one the final state cannot distinguish from a bound.
+        expect(toasts().flatMap((toast) => toast.claims)).toEqual([]);
+        expect(toasts().some((toast) => toast.tone === "info")).toBe(false);
+      }
+
+      expect(toasts().length).toBeLessThanOrEqual(4);
+    });
+
+    it("test-break — overlapping copies hold exactly one claim each, and no more", async () => {
+      // The claimed route's own bound. Four concurrent callers dedupe onto one
+      // in-flight toast, so the set is as long as the number of callers still
+      // awaiting the server — never longer, and empty once they settle. An
+      // implementation that appended on the fire-and-forget route too would be
+      // counted here as well, because each caller's success toast lands while
+      // the others are still open.
+      const pending = [0, 1, 2, 3].map(() => deferred<ReturnType<typeof handoffResponse>>());
+      for (const one of pending) mockBuildTerminalHandoffCommand.mockReturnValueOnce(one.promise);
+
+      const ticket = baseTicket();
+      const stage = baseStage({ key: "spec", name: "Specification" });
+      const copying = pending.map(() => copyStageTerminalHandoffCommand(ticket, stage));
+
+      const inFlight = toasts().filter((toast) => toast.tone === "info");
+      expect(inFlight).toHaveLength(1);
+      expect(inFlight[0].claims).toHaveLength(4);
+
+      for (const [at, one] of pending.entries()) {
+        one.settle(handoffResponse());
+        await copying[at];
+
+        const still = toasts().filter((toast) => toast.tone === "info");
+        if (at < pending.length - 1) {
+          expect(still).toHaveLength(1);
+          expect(still[0].id).toBe(inFlight[0].id);
+          expect(still[0].claims).toHaveLength(pending.length - 1 - at);
+        } else {
+          expect(still).toHaveLength(0);
+        }
+      }
+
+      expect(toasts().flatMap((toast) => toast.claims)).toEqual([]);
+    });
   });
 });
