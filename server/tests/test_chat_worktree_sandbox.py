@@ -543,10 +543,13 @@ def test_an_unresolvable_workspace_reports_the_tree_it_leaves_behind(
 # --------------------------------------------------------------------------
 
 
-def _committed_thread_tree(session, workspace, chat_session) -> Path:
+def _committed_thread_tree(session, workspace, chat_session, code="r1") -> Path:
     """A thread whose work is committed on its branch — every premise satisfied,
-    so the only thing left to refuse the removal is the removal itself."""
-    run = _run(session, workspace)
+    so the only thing left to refuse the removal is the removal itself.
+
+    `code` names the run, so a test can build a second committed thread without
+    colliding on `run_code`."""
+    run = _run(session, workspace, code=code)
     root = resolve_chat_execution_root(session, run, chat_session, workspace)
     (root / "published.txt").write_text("committed by the turn\n")
     git(root, "add", "-A")
@@ -1001,6 +1004,186 @@ def test_the_premise_refusals_literal_prefix_holds_no_interpolated_value(
     assert prefix == other_prefix, (prefix, other_prefix)
     # Not vacuous: there IS a prefix, and it carries the action.
     assert "Commit or discard" in prefix
+
+
+# --------------------------------------------------------------------------
+# Adversarial: the failed-removal branch's ordering as a property, not as prose
+# — lg-external-harness-1208, test-break
+#
+# Measured, not argued: with the exact prose pin relaxed the way a tightening
+# relaxes it (AC7 invites one), three mutants of the AC1 wording survive the
+# whole module — the path re-interpolated mid-sentence and also kept last, the
+# chat title interpolated ahead of the action clause, and the instruction
+# dropped. Each is killed below by a property instead, so a later tightening
+# cannot take the ordering with it.
+# --------------------------------------------------------------------------
+
+
+def test_the_failed_removals_literal_prefix_holds_no_interpolated_value(
+    session, workspace, chat_session
+):
+    """lg-external-harness-1208 AC1, as a measurement instead of a reading.
+
+    The sibling of the premise test directly above, for the branch this ticket
+    re-words. AC1 is stronger than "the path is last": NO interpolated value
+    may appear between the start of the message and the end of the action
+    clause. The pin asserts the exact prose, which catches everything — but
+    AC7 explicitly INVITES tightening, and a tightening re-writes that pin, so
+    after one the only ordering assertion left on this branch would be
+    `endswith(path)`. That passes for a wording that names the path twice, and
+    for one that opens with some other unbounded per-session value; the chat
+    title is the obvious one, operator-authored with no cap anywhere between
+    the sidebar and this message.
+
+    So this asserts the property rather than a wording: two threads whose
+    title, branch and worktree path all differ produce a detail with a
+    BYTE-IDENTICAL literal prefix, and the only thing that differs between the
+    two messages is the trailing path. Any value interpolated ahead of the
+    action clause makes the two prefixes diverge, whatever the wording is, and
+    the test does not have to be re-written when the wording is tightened.
+
+    Deliberately NOT a character count — `overflow-wrap: anywhere` makes line
+    count non-linear in length, so the clamp is measured in
+    `client/scripts/measure-toast-clamp.mjs` and pinned here as ordering.
+    """
+    first_root = _committed_thread_tree(session, workspace, chat_session, code="r-raised-a")
+
+    # A second thread, differing in every value the message could reach for:
+    # a much longer title (so a different slug, a different branch, and a
+    # different directory name).
+    other_chat = BaxterChatSession(
+        workspace_id=workspace.id,
+        title="A deliberately much longer thread title than the other one has",
+    )
+    session.add(other_chat)
+    session.commit()
+    session.refresh(other_chat)
+    other_root = _committed_thread_tree(session, workspace, other_chat, code="r-raised-b")
+
+    assert str(first_root) != str(other_root)
+    assert chat_session_branch(chat_session) != chat_session_branch(other_chat)
+
+    details = []
+    for thread, root in ((chat_session, first_root), (other_chat, other_root)):
+        with (
+            mock.patch.object(
+                WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+            ),
+            pytest.raises(ChatSessionHasUnpublishedWork) as caught,
+        ):
+            delete_chat_session(session, thread)
+        detail = str(caught.value)
+        # The path is last (AC1's weaker half), which is what makes the rest of
+        # the string a literal prefix at all.
+        assert detail.endswith(str(root)), detail
+        details.append(detail[: -len(str(root))])
+
+    prefix, other_prefix = details
+    assert prefix == other_prefix, (prefix, other_prefix)
+    # Not vacuous: there IS a prefix, and it carries the action.
+    assert "Clear the path" in prefix
+    # And the path appears once, at the end — not also inside the prefix, which
+    # is the defect this ticket exists to remove.
+    for root in (first_root, other_root):
+        assert str(root) not in prefix
+
+
+def test_the_failed_removal_carries_the_clauses_the_other_two_refusals_assert_absent(
+    session, workspace, chat_session
+):
+    """lg-external-harness-1208 AC5/AC12 — the non-vacuity of four assertions.
+
+    `"Could not remove" not in detail` and `"Clear the path" not in detail`
+    hold five times across the other two branches' tests
+    (`:780`, `:922`, `:923`, `:1083`, and `test_baxter_chat.py:1120,1146`), and
+    every one of them passes vacuously if THIS branch stops saying either. The
+    exact pin above would catch that today, but it is the assertion a
+    tightening re-writes (AC7 invites one), and dropping `Clear the path, then
+    delete again` is the cheapest clamp room there is to buy — it is also
+    AC12's only action, and the whole reason the re-ordering was worth paying
+    two words for.
+
+    So the two clauses are required HERE, positively and separately from the
+    prose pin, and so is the locator: AC12 rules out dropping the path to buy
+    room, because it is the only thing that tells the operator which directory
+    to clear.
+    """
+    root = _committed_thread_tree(session, workspace, chat_session)
+
+    with (
+        mock.patch.object(
+            WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+        ),
+        pytest.raises(ChatSessionHasUnpublishedWork) as caught,
+    ):
+        delete_chat_session(session, chat_session)
+
+    detail = str(caught.value)
+    # What the other two branches assert they are not.
+    assert "Could not remove" in detail
+    assert "Clear the path" in detail
+    # AC12's retry instruction, and AC12's locator.
+    assert "delete again" in detail
+    assert str(root) in detail
+
+
+def test_every_refusal_member_keeps_the_row_and_still_ends_with_the_path(
+    session, workspace, chat_session
+):
+    """lg-external-harness-1208 A2, as a guard instead of an assumption.
+
+    The spec assumes `held.refusal is not None` covers `REMOVE_RAISED` "and any
+    future non-`OUTSIDE_BASE` member", which is what lets this branch be
+    written once for a family. Nothing executes that assumption: the pins above
+    name the two members this enum has today, so narrowing the branch to
+    `is CleanupRefusal.REMOVE_RAISED` changes no test — and the day a third
+    member lands, the narrowed form drops a chat row whose checkout is still on
+    disk, which is the orphan the whole refusal exists to prevent.
+
+    Measured, not argued. Narrowing the branch and adding a third member does
+    NOT drop the row — the `held is not None` branch below catches everything,
+    and `_FAILURE_CLAUSE` is an unguarded lookup that fails loudly by design.
+    What the narrowed form does is hand the new member the PREMISE sentence:
+    "commit or discard this chat's unpublished work" for a cause where there
+    may be no uncommitted work at all, which is the collapse
+    lg-external-harness-954 and -1165 were filed to split apart. Nothing in the
+    module noticed that until this test; the premise wording also ends with the
+    path, so ordering alone does not catch it.
+
+    Enumerated over the enum rather than over a list of members. Three
+    invariants per member, none of them a wording: the delete REFUSES (row,
+    directory and `worktrees` row all survive), the detail ends with the path,
+    and the detail is not the premise sentence. Which words a new member gets
+    is the author's call; that it gets its own, and keeps the ordering, is not.
+    """
+    for index, refusal in enumerate(CleanupRefusal):
+        thread = BaxterChatSession(workspace_id=workspace.id, title=f"Thread {refusal.name}")
+        session.add(thread)
+        session.commit()
+        session.refresh(thread)
+        root = _committed_thread_tree(session, workspace, thread, code=f"r-member-{index}")
+
+        with (
+            mock.patch.object(WorktreeService, "remove_checkout", return_value=refusal),
+            pytest.raises(ChatSessionHasUnpublishedWork) as caught,
+        ):
+            delete_chat_session(session, thread)
+
+        detail = str(caught.value)
+        assert detail.endswith(str(root)), (refusal, detail)
+        # And not the premise branch's words: every member of this enum means a
+        # removal was attempted or refused, so "commit or discard it" is advice
+        # about a condition that may not exist — the collapse
+        # lg-external-harness-954 and -1165 split apart. This is what a member
+        # narrowed out of the branch above falls through to.
+        assert "Commit or discard" not in detail, (refusal, detail)
+        assert "unpublished work" not in detail, (refusal, detail)
+        assert session.get(BaxterChatSession, thread.id) is not None, refusal
+        assert root.is_dir(), refusal
+        assert (
+            session.exec(select(Worktree).where(Worktree.chat_session_id == thread.id)).one().state
+            == WorktreeState.ACTIVE
+        ), refusal
 
 
 # --------------------------------------------------------------------------
