@@ -145,3 +145,64 @@ describe("A2 — a server-driven queue error mints no claim nobody can release",
     expect(useNotificationStore.getState().notifications.length).toBeGreaterThan(0);
   });
 });
+
+// test-break (lg-external-harness-1212). A2 is asserted above through the one
+// arm the filing names. The criterion is about every discarding call site, and
+// `announceQueueEvent` is a single site that reaches three different toasts
+// depending on the event — so the arm under test is chosen by the SERVER, not
+// by the caller. A fix applied to the sticky error path alone would pass the
+// block above and leave the other two minting.
+describe("test-break — no arm of the queue announcer mints a claim, whatever the server sends", () => {
+  const EVENTS = [
+    { type: "error" as const, timestamp: "t", data: { runId: "run-1" } },
+    { type: "error" as const, timestamp: "t", data: { runId: "run-1", message: "no slots" } },
+    {
+      type: "queue_promoted" as const,
+      timestamp: "t",
+      data: { runId: "run-1", slotNumber: 2, ticketTitle: "Bootstrap", stageKey: "implement" },
+    },
+    {
+      type: "run_completed" as const,
+      timestamp: "t",
+      data: { runId: "run-1", status: "succeeded", ticketTitle: "Bootstrap", stageKey: "spec" },
+    },
+    {
+      type: "run_completed" as const,
+      timestamp: "t",
+      data: { runId: "run-1", status: "failed", ticketTitle: "Bootstrap", stageKey: "spec" },
+    },
+    // Nothing at all: every label falls back to a constant, so these are
+    // byte-identical to each other and take the dedupe branch too.
+    { type: "error" as const, timestamp: "t", data: undefined },
+    { type: "run_completed" as const, timestamp: "t", data: undefined },
+  ];
+
+  test("200 rounds of every arm leave a capped stack holding no claims", () => {
+    for (let round = 0; round < 200; round += 1) {
+      for (const event of EVENTS) announceQueueEvent({ ...event });
+
+      const toasts = useToastStore.getState().toasts;
+      // The cap is the only thing bounding the STACK; the claim set inside each
+      // toast is bounded by nobody holding one.
+      expect(toasts.length).toBeLessThanOrEqual(4);
+      expect(toasts.flatMap((t) => t.claims)).toEqual([]);
+    }
+  });
+
+  test("a crash loop alternating two messages still mints nothing", () => {
+    // Two distinct messages keep both toasts live, so each one takes the dedupe
+    // branch on every other event — the interleaving a single-message loop
+    // never produces.
+    for (let i = 0; i < 500; i += 1) {
+      announceQueueEvent({
+        type: "error",
+        timestamp: "t",
+        data: { runId: "run-1", message: i % 2 === 0 ? "no slots" : "lease expired" },
+      });
+    }
+
+    const toasts = useToastStore.getState().toasts;
+    expect(toasts).toHaveLength(2);
+    expect(toasts.flatMap((t) => t.claims)).toEqual([]);
+  });
+});
