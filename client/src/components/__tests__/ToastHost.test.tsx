@@ -128,3 +128,26 @@ it("S4.3 — a different failure does get its own node", () => {
   expect(alerts).toHaveLength(2);
   expect(alerts[0]).toBe(first);
 });
+
+it("S13 — the same failure raised twice still closes on ONE press of the close button", () => {
+  // A regression pin for the shape lg-external-harness-1209 rejected. The
+  // alternative to per-call claim ids was a refcount consulted by `dismiss`,
+  // and `ToastHost` binds one `dismiss` for both the close button and the
+  // auto-dismiss deadline — so a twice-raised failure would have needed two
+  // presses to go away. That is a WCAG 2.2.1 regression on the ticket that
+  // exists to satisfy 2.2.1, and it would ship with every stated criterion
+  // green. This passes today and must keep passing.
+  render(<ToastHost />);
+  act(() => {
+    pushToast({ tone: "error", title: "Start run failed", message: "worktree is dirty" });
+    pushToast({ tone: "error", title: "Start run failed", message: "worktree is dirty" });
+  });
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+
+  act(() => {
+    screen.getByRole("button", { name: "Dismiss: Start run failed" }).click();
+  });
+
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(useToastStore.getState().toasts).toHaveLength(0);
+});
