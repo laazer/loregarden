@@ -310,5 +310,26 @@ describe("terminalCommands", () => {
       expect(outcomes).toHaveLength(1);
       expect(outcomes[0].tone).toBe("error");
     });
+
+    it("S7.4 — reports a refusal that came back as false rather than as a throw", async () => {
+      // The sibling the test above was written for and could not express. A
+      // real browser that declines the write returns `false` from
+      // `execCommand`; only jsdom's absence of it throws. Returning `false`
+      // used to be indistinguishable from a copy, so the operator was told a
+      // command was on their clipboard when nothing was.
+      mockBuildTerminalHandoffCommand.mockResolvedValueOnce(handoffResponse());
+      writeText.mockRejectedValueOnce(new Error("Document is not focused"));
+      Object.defineProperty(document, "execCommand", {
+        value: () => false,
+        configurable: true,
+      });
+
+      const copied = await copyStageTerminalHandoffCommand(baseTicket(), baseStage());
+
+      expect(copied).toBe(false);
+      const outcomes = toasts().filter((toast) => toast.tone !== "info");
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0].tone).toBe("error");
+    });
   });
 });
