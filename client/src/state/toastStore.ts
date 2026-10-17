@@ -23,6 +23,16 @@ export interface Toast {
    * arithmetic is exact under fake timers.
    */
   revision: number;
+  /**
+   * The live per-call claims on this toast, used as a set.
+   *
+   * A toast's identity is its `id`; a caller's handle is a claim. `push`
+   * returns a claim, never an id, because a deduped push refreshes an existing
+   * toast and so cannot hand back anything unique about it. `release` drops one
+   * claim and takes the toast only when the set empties; `dismiss` takes the
+   * toast outright, claims and all.
+   */
+  claims: string[];
 }
 
 export interface ToastInput {
@@ -55,9 +65,23 @@ const MAX_TOASTS = 4;
 
 let seq = 0;
 
+/**
+ * A claim id, from the same monotonic `seq` that mints toast ids and
+ * `revision` — never a clock and never `Math.random()`, so the arithmetic
+ * stays exact under fake timers. The `claim-` prefix keeps the two
+ * vocabularies disjoint: no claim can ever be mistaken for a toast id.
+ */
+function mintClaim(): string {
+  return `claim-${++seq}`;
+}
+
 interface ToastState {
   toasts: Toast[];
+  /** Raise or refresh a toast, and return THIS CALL's claim on it. */
   push: (input: ToastInput) => string;
+  /** Give up one claim; removes the toast only when its last claim goes. */
+  release: (claimId: string) => void;
+  /** Take the toast away now, claims and all — the operator's route. */
   dismiss: (id: string) => void;
   clear: () => void;
 }
@@ -86,18 +110,46 @@ export const useToastStore = create<ToastState>((set, get) => ({
         toast.message === raised.message,
     );
     if (existing) {
+      // `claims` is built explicitly AFTER the spread, and is deliberately not
+      // a field of `raised`: letting the refreshed bundle carry the claim set
+      // would reset it to this call's claim alone, and the first caller to
+      // settle would again take a toast its twin is still relying on — the
+      // defect, for exactly the repeated-failure case the dedupe exists for.
+      const claim = mintClaim();
       set((state) => ({
         toasts: state.toasts.map((toast) =>
-          toast.id === existing.id ? { ...toast, ...raised } : toast,
+          toast.id === existing.id
+            ? { ...toast, ...raised, claims: [...toast.claims, claim] }
+            : toast,
         ),
       }));
-      return existing.id;
+      return claim;
     }
 
-    const toast: Toast = { id: `toast-${++seq}`, ...raised };
+    const toast: Toast = { id: `toast-${++seq}`, ...raised, claims: [mintClaim()] };
     set((state) => ({ toasts: [...state.toasts, toast].slice(-MAX_TOASTS) }));
-    return toast.id;
+    return toast.claims[0];
   },
+  release: (claimId) =>
+    set((state) => {
+      // Only ever maps or filters the EXISTING array, so a claim held past its
+      // toast's removal — by the close button, by a `MAX_TOASTS` eviction, or
+      // by `clear()` — cannot resurrect it, and a claim is looked up by the
+      // toast holding it rather than by its dedupe key, so it cannot take a
+      // byte-identical twin raised after it.
+      const holder = state.toasts.find((toast) => toast.claims.includes(claimId));
+      if (!holder) return state;
+
+      const remaining = holder.claims.filter((claim) => claim !== claimId);
+      if (remaining.length === 0) {
+        return { toasts: state.toasts.filter((toast) => toast.id !== holder.id) };
+      }
+      return {
+        toasts: state.toasts.map((toast) =>
+          toast.id === holder.id ? { ...toast, claims: remaining } : toast,
+        ),
+      };
+    }),
   dismiss: (id) => set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
   clear: () => set({ toasts: [] }),
 }));
@@ -108,14 +160,16 @@ export function pushToast(input: ToastInput): string {
 }
 
 /**
- * Take back a toast pushed from outside React.
+ * Give up this call's claim on a toast pushed from outside React.
  *
  * The sibling of `pushToast`, for a sticky toast (`duration: 0`) that reports
- * an action still in flight: the caller holds the id and dismisses it when the
- * action settles, on either branch.
+ * an action still in flight: the caller holds the CLAIM `pushToast` returned
+ * and releases it when the action settles, on either branch. The toast goes
+ * when the last caller relying on it releases, so an overlapping twin keeps
+ * its indicator.
  */
-export function dismissToast(id: string): void {
-  useToastStore.getState().dismiss(id);
+export function releaseToast(claimId: string): void {
+  useToastStore.getState().release(claimId);
 }
 
 /**

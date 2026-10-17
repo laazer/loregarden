@@ -1,5 +1,5 @@
 import { api, type TicketDetail, type WorkflowStageView } from "../api/client";
-import { dismissToast, pushToast, toastActionFailed, toastWarning } from "../state/toastStore";
+import { pushToast, releaseToast, toastActionFailed, toastWarning } from "../state/toastStore";
 import { copyText } from "./clipboard";
 
 export function isAgentWorkflowTicket(ticket: TicketDetail): boolean {
@@ -116,6 +116,6 @@ export async function copyStageTerminalHandoffCommand(
     // In a `finally`, not at the end of either branch: the request can succeed
     // and the clipboard still refuse, and a sticky toast left there stays on
     // screen forever.
-    dismissToast(preparing);
+    releaseToast(preparing);
   }
 }
