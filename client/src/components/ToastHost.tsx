@@ -1,9 +1,11 @@
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react";
 
+import { useAutoDismiss } from "../hooks/useAutoDismiss";
 import { DURATION, EASE_OUT } from "../lib/motionTokens";
 
 import { type Toast, useToastStore } from "../state/toastStore";
+import { CopyValueButton } from "./CopyValueButton";
 import { IconCloseButton } from "./IconCloseButton";
 import "./ToastHost.css";
 
@@ -14,22 +16,68 @@ const TONE_GLYPH: Record<Toast["tone"], string> = {
   info: "ℹ",
 };
 
+/**
+ * One toast, and the two things that make its message usable.
+ *
+ * The deadline spends only un-interacted time (`useAutoDismiss`), and the copy
+ * control hands the whole message over verbatim — the message is clipped to
+ * four lines on purpose, so the clipboard, not a wider toast, is the route to a
+ * refusal's 86-character worktree path.
+ *
+ * Accepted limit (UX14): with the stack already at `MAX_TOASTS`, a clipboard
+ * refusal's own toast can evict the oldest toast, which may be the one being
+ * copied from. The cap and its drop-oldest order are deliberate and there is no
+ * exemption for the toast under the pointer — the newest failure is the one
+ * tied to what the operator just did, and a pointer-dependent eviction order
+ * would be a new rule nobody asked for.
+ */
 function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string) => void }) {
-  const { id, duration } = toast;
+  const { id, duration, revision } = toast;
+  const root = useRef<HTMLDivElement | null>(null);
+  /**
+   * Whatever held focus when focus FIRST arrived from outside this toast.
+   *
+   * Never overwritten: a keyboard operator who steps out to another control and
+   * back would otherwise be returned to that detour rather than to the place
+   * they were working. Mirrors `useDialogFocusTrap`'s opener handling.
+   */
+  const opener = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
-    if (duration <= 0) return;
-    const timer = setTimeout(() => onDismiss(id), duration);
-    return () => clearTimeout(timer);
-  }, [id, duration, onDismiss]);
+  const dismiss = useCallback(() => onDismiss(id), [onDismiss, id]);
+  const autoDismiss = useAutoDismiss({ duration, revision, onDismiss: dismiss });
+
+  const handleFocus = (event: FocusEvent<HTMLDivElement>) => {
+    autoDismiss.onFocus();
+    if (opener.current !== null) return;
+    const from = event.relatedTarget as HTMLElement | null;
+    if (from && !event.currentTarget.contains(from)) opener.current = from;
+  };
+
+  /**
+   * Dismissal from the toast's own close button, which is the only route that
+   * moves focus. A timer, `clear()` and an eviction all leave focus alone: the
+   * operator is somewhere else, and reaching into that surface is not this
+   * component's business.
+   */
+  const handleClose = () => {
+    const from = opener.current;
+    const hadFocus = root.current !== null && root.current.contains(document.activeElement);
+    onDismiss(id);
+    if (hadFocus && from !== null && document.contains(from)) from.focus();
+  };
 
   return (
     <m.div
+      ref={root}
       className={`toast toast--${toast.tone}`}
       role={toast.tone === "error" || toast.tone === "warning" ? "alert" : "status"}
       initial={{ opacity: 0, x: 16 }}
       animate={{ opacity: 1, x: 0, transition: { duration: DURATION.med, ease: EASE_OUT } }}
       exit={{ opacity: 0, x: 16, transition: { duration: DURATION.fast, ease: EASE_OUT } }}
+      onPointerEnter={autoDismiss.onPointerEnter}
+      onPointerLeave={autoDismiss.onPointerLeave}
+      onFocus={handleFocus}
+      onBlur={autoDismiss.onBlur}
     >
       <span className="toast__glyph" aria-hidden>
         {TONE_GLYPH[toast.tone]}
@@ -38,7 +86,12 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string)
         <div className="toast__title">{toast.title}</div>
         {toast.message ? <div className="toast__message">{toast.message}</div> : null}
       </div>
-      <IconCloseButton onClick={() => onDismiss(id)} aria-label={`Dismiss: ${toast.title}`} />
+      {/* No message, no control: a disabled button is a promise the surface
+          cannot keep, and it costs a tab stop to say so. */}
+      {toast.message ? (
+        <CopyValueButton value={toast.message} what={`message: ${toast.title}`} />
+      ) : null}
+      <IconCloseButton onClick={handleClose} aria-label={`Dismiss: ${toast.title}`} />
     </m.div>
   );
 }
