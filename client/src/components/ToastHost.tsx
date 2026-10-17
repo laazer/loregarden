@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react
 
 import { useAutoDismiss } from "../hooks/useAutoDismiss";
 import { DURATION, EASE_OUT } from "../lib/motionTokens";
+import { toastCopyWhat, toastDismissLabel } from "../lib/toastControlNames";
 
 import { type Toast, useToastStore } from "../state/toastStore";
 import { CopyValueButton } from "./CopyValueButton";
@@ -30,8 +31,21 @@ const TONE_GLYPH: Record<Toast["tone"], string> = {
  * exemption for the toast under the pointer — the newest failure is the one
  * tied to what the operator just did, and a pointer-dependent eviction order
  * would be a new rule nobody asked for.
+ *
+ * Both control names arrive from the parent. The ambiguity they resolve is a
+ * property of the whole stack (UX-D1) and a toast cannot see the stack.
  */
-function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string) => void }) {
+function ToastItem({
+  toast,
+  copyWhat,
+  dismissLabel,
+  onDismiss,
+}: {
+  toast: Toast;
+  copyWhat: string;
+  dismissLabel: string;
+  onDismiss: (id: string) => void;
+}) {
   const { id, duration, revision } = toast;
   const root = useRef<HTMLDivElement | null>(null);
   /**
@@ -89,9 +103,9 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string)
       {/* No message, no control: a disabled button is a promise the surface
           cannot keep, and it costs a tab stop to say so. */}
       {toast.message ? (
-        <CopyValueButton value={toast.message} what={`message: ${toast.title}`} />
+        <CopyValueButton value={toast.message} what={copyWhat} />
       ) : null}
-      <IconCloseButton onClick={handleClose} aria-label={`Dismiss: ${toast.title}`} />
+      <IconCloseButton onClick={handleClose} aria-label={dismissLabel} />
     </m.div>
   );
 }
@@ -156,7 +170,13 @@ export function ToastHost() {
       <AnimatePresence initial={false}>
         {/* ux-ok: no toasts is the resting state and should draw nothing; the stack is a local store, not a load that can fail */}
         {toasts.map((toast) => (
-          <ToastItem key={toast.id} toast={toast} onDismiss={dismiss} />
+          <ToastItem
+            key={toast.id}
+            toast={toast}
+            copyWhat={toastCopyWhat(toast, toasts)}
+            dismissLabel={toastDismissLabel(toast, toasts)}
+            onDismiss={dismiss}
+          />
         ))}
       </AnimatePresence>
     </div>
