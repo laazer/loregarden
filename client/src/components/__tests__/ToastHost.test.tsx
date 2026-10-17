@@ -151,3 +151,27 @@ it("S13 — the same failure raised twice still closes on ONE press of the close
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(useToastStore.getState().toasts).toHaveLength(0);
 });
+
+it("test-break — an overlapping push adds nothing to what the toast announces", () => {
+  // UX5 forbids a "(2)", a counter, or a live claim count rendered anywhere,
+  // and it is only observable here: every store-level assertion for it reads
+  // `tone`/`title`/`message`, which a `ToastItem` appending the claim count to
+  // what it renders leaves untouched. The toast is also in an `aria-live`
+  // region, so text that grows on a second push is re-announced to a screen
+  // reader for an event the operator cannot act on.
+  render(<ToastHost />);
+  act(() => {
+    pushToast({ tone: "info", title: "Preparing terminal command", message: "its worktree", duration: 0 });
+  });
+  const announced = screen.getByRole("status").textContent;
+
+  act(() => {
+    pushToast({ tone: "info", title: "Preparing terminal command", message: "its worktree", duration: 0 });
+  });
+
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(screen.getByRole("status").textContent).toBe(announced);
+  expect(
+    screen.getByRole("button", { name: "Dismiss: Preparing terminal command" }),
+  ).toBeEnabled();
+});

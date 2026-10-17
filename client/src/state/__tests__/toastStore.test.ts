@@ -475,3 +475,210 @@ describe("S9 — the two vocabularies are named", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+// test-break (lg-external-harness-1209). The designed suite releases claims in
+// the order they were minted, which is the one order a claim set that the
+// dedupe branch CLOBBERS still survives: if a repeat keeps only the newest
+// claim, `release(a)` is a no-op and `release(b)` removes the toast — the exact
+// assertions S3 and UX3 make. C2 names that spread-order regression as the one
+// that puts this defect straight back for repeated failures, so it needs a
+// release order that can see it, plus the other identity confusions a claim set
+// makes newly possible.
+describe("test-break — a claim set that only survives one release order", () => {
+  const IN_FLIGHT = {
+    tone: "info" as const,
+    title: "Preparing terminal command",
+    message: "Preparing terminal command for Triage — bringing its worktree up to its target branch.",
+    duration: 0,
+  };
+
+  it("the SECOND caller settling first does not take the first caller's indicator", () => {
+    // S3/UX1 in the other release order. A dedupe branch written
+    // `{ ...toast, ...raised, claims: [claim] }` — or one that lets a `claims`
+    // field inside `raised` overwrite the set — keeps only the newest claim,
+    // so this release empties it and the toast goes while caller A is still
+    // awaiting the server. Green under the correct fix, red under C2's
+    // regression, which the push-order sequences cannot tell apart.
+    const a = store().push({ ...IN_FLIGHT });
+    const b = store().push({ ...IN_FLIGHT });
+    const toastId = toasts()[0].id;
+
+    store().release(b);
+
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0].id).toBe(toastId);
+
+    store().release(a);
+
+    expect(toasts()).toHaveLength(0);
+  });
+
+  it("holds every claim through four refreshes, released in a shuffled order", () => {
+    // Order-independence over a claim set bigger than the pair the criteria
+    // use, in a fixed (not random) order so a failure reproduces exactly. UX3's
+    // board-wide collision is the volume: every open ticket's preparing toast
+    // is this toast's twin, so the live claim count is bounded by how many
+    // callers overlap, not by two.
+    const claims = [0, 1, 2, 3, 4, 5].map(() => store().push({ ...IN_FLIGHT }));
+    const toastId = toasts()[0].id;
+
+    expect(new Set(claims).size).toBe(6);
+    expect(toasts()).toHaveLength(1);
+
+    for (const i of [3, 0, 5, 1, 4]) {
+      store().release(claims[i]);
+      expect(toasts()).toHaveLength(1);
+      expect(toasts()[0].id).toBe(toastId);
+    }
+
+    store().release(claims[2]);
+
+    expect(toasts()).toHaveLength(0);
+  });
+
+  it("keeps both claims when the refresh happens at the cap", () => {
+    // C2 and C3 meet here: the claimed toast is the OLDEST of four, so the
+    // refresh is the one push that must neither evict (S8) nor reset the claim
+    // set (C2). An implementation that appends the refreshed copy and slices
+    // loses the original's claims along with its place.
+    const a = store().push({ ...IN_FLIGHT });
+    for (const n of [1, 2, 3] as const) {
+      store().push({ tone: "error", title: `Action ${n} failed`, message: `detail ${n}` });
+    }
+    const before = ids();
+
+    const b = store().push({ ...IN_FLIGHT });
+
+    expect(ids()).toEqual(before);
+
+    store().release(a);
+    expect(ids()).toEqual(before);
+
+    store().release(b);
+    expect(ids()).toEqual(before.slice(1));
+  });
+
+  it("counts claims per toast, not once for the whole stack", () => {
+    // A single module-level count — or a count on the store rather than on the
+    // Toast — passes every pair-of-claims-on-one-toast sequence in the
+    // criteria. Two different in-flight toasts, two claims each, interleaved:
+    // each toast must outlive its own last claim and nobody else's.
+    const other = { tone: "info" as const, title: "Preparing orchestrate command", duration: 0 };
+    const a1 = store().push({ ...IN_FLIGHT });
+    const b1 = store().push({ ...other });
+    const a2 = store().push({ ...IN_FLIGHT });
+    const b2 = store().push({ ...other });
+    expect(toasts()).toHaveLength(2);
+    const [preparingId, orchestrateId] = ids();
+
+    store().release(a1);
+    store().release(b1);
+    expect(ids()).toEqual([preparingId, orchestrateId]);
+
+    store().release(a2);
+    expect(ids()).toEqual([orchestrateId]);
+
+    store().release(b2);
+    expect(toasts()).toHaveLength(0);
+  });
+
+  it("will not take a toast handed its own id as a claim, or a claim handed to dismiss", () => {
+    // The two vocabularies must not be interchangeable in either direction.
+    // `release(toastId)` is the mistake an implementation that stores claims as
+    // `[toast.id, …]` makes true, and it is also exactly what the filed AC1's
+    // literal `dismiss(a)` would be if `dismiss` ever started consulting
+    // claims — one fix away from the trivially-passing test A3 warns about.
+    const a = store().push({ ...IN_FLIGHT });
+    const b = store().push({ ...IN_FLIGHT });
+    const toastId = toasts()[0].id;
+    expect([a, b]).not.toContain(toastId);
+
+    store().release(toastId);
+    expect(ids()).toEqual([toastId]);
+
+    store().dismiss(a);
+    store().dismiss(b);
+    expect(ids()).toEqual([toastId]);
+
+    store().release(a);
+    store().release(b);
+    expect(toasts()).toHaveLength(0);
+  });
+
+  it("mints claims that never collide with a toast id, over a mixed run", () => {
+    // Determinism and disjointness together (S14, C1). A claim derived from
+    // `toasts.length`, or one that reuses the toast's own id with a suffix the
+    // store later strips, passes the two-claim sequences and starts colliding
+    // once toasts are dismissed and re-pushed under the cap.
+    const claims: string[] = [];
+    for (const n of [1, 2, 3, 4, 5, 6] as const) {
+      claims.push(store().push({ ...IN_FLIGHT }));
+      claims.push(store().push({ tone: "error", title: `Action ${n} failed`, message: `d${n}` }));
+      if (toasts().length > 2) store().dismiss(ids()[0]);
+    }
+
+    expect(new Set(claims).size).toBe(claims.length);
+    for (const id of ids()) expect(claims).not.toContain(id);
+  });
+
+  it("changes nothing the operator can see when one of two callers settles", () => {
+    // UX1 says the indicator spans every caller; UX5/UX6 say an overlapping
+    // push is invisible. The release half of that is unpinned: a `release`
+    // implemented by removing and re-pushing the toast would satisfy every
+    // length assertion in the criteria while moving its place in the stack,
+    // bumping the `revision` `useAutoDismiss` keys its deadline on, and
+    // remounting the DOM node under the operator's pointer.
+    store().push({ tone: "error", title: "Action 1 failed", message: "detail 1" });
+    const a = store().push({ ...IN_FLIGHT });
+    const b = store().push({ ...IN_FLIGHT });
+    const before = toasts()[1];
+    const beforeIds = ids();
+
+    store().release(a);
+
+    expect(ids()).toEqual(beforeIds);
+    const after = toasts()[1];
+    expect([after.id, after.tone, after.title, after.message]).toEqual([
+      before.id,
+      before.tone,
+      before.title,
+      before.message,
+    ]);
+    expect(after.duration).toBe(before.duration);
+    expect(after.revision).toBe(before.revision);
+
+    store().release(b);
+    expect(toasts().map((t) => t.title)).toEqual(["Action 1 failed"]);
+  });
+
+  it("cannot take a fresh twin after its own toast was evicted or cleared", () => {
+    // UX8 pins this for the `dismiss` route only. The other two routes a toast
+    // leaves by (S7) each produce the same trap: the stale claim's dedupe key
+    // is byte-identical to the fresh toast's, so an implementation that looks a
+    // claim up by key rather than by the toast holding it takes a stranger's
+    // toast — on a board where every open ticket's preparing toast is that
+    // twin (UX3).
+    const evicted = store().push({ ...IN_FLIGHT });
+    for (const n of [1, 2, 3, 4] as const) {
+      store().push({ tone: "error", title: `Action ${n} failed`, message: `detail ${n}` });
+    }
+    expect(toasts().map((t) => t.tone)).not.toContain("info");
+
+    store().push({ ...IN_FLIGHT });
+    const freshId = toasts()[toasts().length - 1].id;
+
+    store().release(evicted);
+
+    expect(ids()).toContain(freshId);
+
+    store().clear();
+    const cleared = store().push({ ...IN_FLIGHT });
+    store().clear();
+    store().push({ ...IN_FLIGHT });
+    const afterClearId = toasts()[0].id;
+
+    store().release(cleared);
+
+    expect(ids()).toEqual([afterClearId]);
+  });
+});
