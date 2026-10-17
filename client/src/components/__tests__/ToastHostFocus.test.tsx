@@ -14,7 +14,7 @@
  * anything, so an activeElement assertion passes for the bug.
  */
 
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 
@@ -48,7 +48,7 @@ it("S5.1 — a toast appearing does not take focus from what the operator is typ
     </>,
   );
   const input = screen.getByLabelText("Branch");
-  input.focus();
+  act(() => input.focus());
 
   act(() => {
     pushToast({ tone: "error", title: "Delete session failed", message: "a path" });
@@ -98,7 +98,7 @@ it("S5.2 — and a dialog under it still closes on Escape", async () => {
     pushToast({ tone: "error", title: "Delete session failed", message: "a path" });
   });
 
-  screen.getByRole("button", { name: "Confirm" }).focus();
+  act(() => screen.getByRole("button", { name: "Confirm" }).focus());
   await user.keyboard("{Escape}");
 
   expect(screen.getByText("dialog closed")).toBeInTheDocument();
@@ -107,8 +107,9 @@ it("S5.2 — and a dialog under it still closes on Escape", async () => {
 
 it("S5.3 — focus stays on the copy button after a copy", async () => {
   const writeText = jest.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   const user = userEvent.setup();
+  // After setup(), which installs a clipboard stub of its own.
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
   render(<ToastHost />);
   act(() => {
@@ -130,7 +131,7 @@ it("S5.4 — closing the toast from inside it returns focus to the opener", asyn
     pushToast({ tone: "error", title: "Delete session failed", message: "a path" });
   });
 
-  trigger().focus();
+  act(() => trigger().focus());
   await user.tab(); // into the toast: the copy control is its first stop
   expect(screen.getByRole("button", { name: "Copy message: Delete session failed" })).toHaveFocus();
   await user.tab();
@@ -146,45 +147,44 @@ it("S5.4 — closing the toast from inside it returns focus to the opener", asyn
 it("S5.5 — nothing is focused when the opener has left the document", async () => {
   const user = userEvent.setup();
 
-  function Vanishing() {
-    const [present, setPresent] = useState(true);
+  // The opener is whatever focus came FROM, so the element that has to vanish
+  // is the one focused immediately before Tab entered the toast — not just any
+  // button on the page. Removed by a re-render rather than by a second button,
+  // because a second button would itself become the opener.
+  function Vanishing({ triggerPresent }: { triggerPresent: boolean }) {
     return (
       <>
-        {present ? (
-          <button type="button" onClick={() => setPresent(false)}>
-            Delete chat
-          </button>
-        ) : null}
-        <button type="button" onClick={() => setPresent(false)}>
-          Remove the trigger
-        </button>
+        {triggerPresent ? <button type="button">Delete chat</button> : null}
         <ToastHost />
       </>
     );
   }
 
-  render(<Vanishing />);
+  const view = render(<Vanishing triggerPresent />);
   act(() => {
     pushToast({ tone: "error", title: "Delete session failed", message: "a path" });
   });
 
-  // Tab order is trigger, "Remove the trigger", copy, close.
-  trigger().focus();
+  act(() => trigger().focus());
   await user.tab();
-  await user.tab();
-  await user.tab();
-  const close = screen.getByRole("button", { name: "Dismiss: Delete session failed" });
-  expect(close).toHaveFocus();
+  const copy = screen.getByRole("button", { name: "Copy message: Delete session failed" });
+  expect(copy).toHaveFocus();
 
   // The interaction that dismisses the toast can also unmount the opener.
   act(() => {
-    screen.getByRole("button", { name: "Remove the trigger" }).click();
+    view.rerender(<Vanishing triggerPresent={false} />);
   });
+  expect(screen.queryByRole("button", { name: "Delete chat" })).not.toBeInTheDocument();
 
+  const close = screen.getByRole("button", { name: "Dismiss: Delete session failed" });
   const focusSpy = jest.spyOn(HTMLElement.prototype, "focus");
   try {
-    await user.click(close);
+    // `fireEvent`, not `userEvent`: user-event's click calls `focus()` on the
+    // element it clicks, which would make this spy assertion vacuous — it would
+    // record user-event's own call and never see the toast's.
+    fireEvent.click(close);
     expect(focusSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     focusSpy.mockRestore();
   }
@@ -238,8 +238,7 @@ it("S5.5 — nothing is focused when clear() or an eviction takes a toast away",
   }
 });
 
-it("S5.5 — nothing is focused when focus was never inside the toast", async () => {
-  const user = userEvent.setup();
+it("S5.5 — nothing is focused when focus was never inside the toast", () => {
   render(<Page />);
   act(() => {
     pushToast({ tone: "error", title: "Delete session failed", message: "a path" });
@@ -249,8 +248,9 @@ it("S5.5 — nothing is focused when focus was never inside the toast", async ()
   const focusSpy = jest.spyOn(HTMLElement.prototype, "focus");
   try {
     // A mouse dismissal with focus parked elsewhere entirely: moving it would
-    // be the toast reaching into a surface it was never part of.
-    await user.click(close);
+    // be the toast reaching into a surface it was never part of. `fireEvent`
+    // for the same reason as above.
+    fireEvent.click(close);
     expect(focusSpy).not.toHaveBeenCalled();
   } finally {
     focusSpy.mockRestore();
@@ -298,7 +298,7 @@ describe("S5.6 — UX12, answered and closed", () => {
 
     expect(screen.getByRole("alert")).toBeInTheDocument();
 
-    trigger().focus();
+    act(() => trigger().focus());
     await user.tab();
     expect(screen.getByRole("button", { name: "Copy message: Delete session failed" })).toHaveFocus();
   });

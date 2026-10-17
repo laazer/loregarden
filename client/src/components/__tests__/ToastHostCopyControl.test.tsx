@@ -37,8 +37,20 @@ beforeEach(() => {
   jest.clearAllMocks();
   writeText.mockResolvedValue(undefined);
   useToastStore.getState().clear();
-  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 });
+
+/**
+ * `userEvent.setup()` installs a clipboard stub of its own, so the stub this
+ * file asserts against has to be defined AFTER it. Defined before, every
+ * assertion about what reached the clipboard reads zero calls while the button
+ * still says "Copied" — a test that fails for a reason that has nothing to do
+ * with the criterion.
+ */
+function setupUser() {
+  const user = userEvent.setup();
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  return user;
+}
 
 /** The host under the app's own motion providers, as AppLayout mounts it. */
 function renderHost() {
@@ -101,7 +113,7 @@ describe("S3 — the copy control", () => {
   });
 
   it("S3.3 — puts the whole of toast.message on the clipboard, character for character", async () => {
-    const user = userEvent.setup();
+    const user = setupUser();
     renderHost();
     raiseRefusal();
 
@@ -115,7 +127,7 @@ describe("S3 — the copy control", () => {
   });
 
   it("S3.2 — names its own toast, before and after the copy", async () => {
-    const user = userEvent.setup();
+    const user = setupUser();
     renderHost();
     raiseRefusal();
 
@@ -154,7 +166,7 @@ describe("S3 — the copy control", () => {
   });
 
   it("S3.4 — the control column is copy then close, in DOM and in tab order", async () => {
-    const user = userEvent.setup();
+    const user = setupUser();
     renderHost();
     raiseRefusal();
 
@@ -172,7 +184,7 @@ describe("S3 — the copy control", () => {
         .compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    copy.focus();
+    act(() => copy.focus());
     await user.tab();
     expect(close).toHaveFocus();
   });
@@ -189,7 +201,7 @@ describe("S3 — the copy control", () => {
 
 describe("S7.5 — a clipboard refusal does not take the source toast with it", () => {
   it("adds a second toast and leaves the first one's id untouched", async () => {
-    const user = userEvent.setup();
+    const user = setupUser();
     writeText.mockRejectedValue(new Error("Document is not focused"));
     Object.defineProperty(document, "execCommand", { value: () => false, configurable: true });
 
