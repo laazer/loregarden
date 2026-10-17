@@ -134,3 +134,54 @@ it("dismisses only the toast asked for", () => {
 
   expect(useToastStore.getState().toasts.map((t) => t.id)).toEqual([keep]);
 });
+
+it("S4.2/S4.5 — a refresh at the cap evicts nothing", () => {
+  // The in-place update and the cap meet here. An implementation that appends
+  // the refreshed copy and then slices to MAX_TOASTS keeps the right length
+  // while silently dropping a DIFFERENT failure — the oldest one — and reads
+  // as correct in every test that pushes fewer than four toasts.
+  const ids: string[] = [];
+  for (const n of [1, 2, 3, 4]) {
+    ids.push(useToastStore.getState().push({ title: `Action ${n} failed`, message: `detail ${n}` }));
+  }
+
+  const refreshed = useToastStore.getState().push({ title: "Action 1 failed", message: "detail 1" });
+
+  const toasts = useToastStore.getState().toasts;
+  expect(refreshed).toBe(ids[0]);
+  expect(toasts.map((t) => t.id)).toEqual(ids);
+  expect(toasts.map((t) => t.title)).toEqual([
+    "Action 1 failed",
+    "Action 2 failed",
+    "Action 3 failed",
+    "Action 4 failed",
+  ]);
+});
+
+it("S4.2 — a refresh bumps only its own revision", () => {
+  // `revision` is what `useAutoDismiss` keys its deadline on, so bumping every
+  // toast's revision on any push would restart all four deadlines whenever one
+  // failure repeats — and a toast the operator is reading would get a fresh
+  // clock it did not earn, or lose the pause it did.
+  useToastStore.getState().push({ title: "Untouched", message: "a" });
+  useToastStore.getState().push({ title: "Repeating", message: "b" });
+  const before = useToastStore.getState().toasts.map((t) => t.revision);
+
+  useToastStore.getState().push({ title: "Repeating", message: "b" });
+
+  const after = useToastStore.getState().toasts.map((t) => t.revision);
+  expect(after[0]).toBe(before[0]);
+  expect(after[1]).toBeGreaterThan(before[1]);
+});
+
+it("S4.1 — a dismissed toast's id is not handed out again", () => {
+  // `seq` is monotonic, so this holds by construction — asserted because the
+  // in-place refresh makes ids long-lived, and a counter reset or a
+  // `toasts.length`-derived id would start reusing them. A reused id lands on
+  // React's key for a node the operator is pointing at.
+  const first = useToastStore.getState().push({ title: "One", message: "a" });
+  useToastStore.getState().dismiss(first);
+  const second = useToastStore.getState().push({ title: "Two", message: "b" });
+
+  expect(second).not.toBe(first);
+});

@@ -109,3 +109,49 @@ it("S7.1 — does not reach the fallback at all when the async API worked", asyn
 
   expect(execCommand).not.toHaveBeenCalled();
 });
+
+describe("the clipboard the browser does not give us at all", () => {
+  // `navigator.clipboard` is undefined on an insecure origin, not merely
+  // rejecting — so the property access itself throws a TypeError inside the
+  // same try. Every case above defines it, which leaves the branch the
+  // fallback exists for untested: a developer running the app over plain HTTP,
+  // or any WebView that withholds the async API.
+  function removeClipboard() {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+  }
+
+  it("S7.2 — falls through to the textarea and resolves when that worked", async () => {
+    removeClipboard();
+    setExecCommand(() => true);
+
+    await expect(copyText("a path")).resolves.toBeUndefined();
+
+    expect(writeText).not.toHaveBeenCalled();
+    expect(strayTextareas()).toHaveLength(0);
+  });
+
+  it("S7.1 — rejects, and leaves no textarea, when that is refused too", async () => {
+    removeClipboard();
+    setExecCommand(() => false);
+
+    await expect(copyText("a path")).rejects.toThrow(/clipboard|copy/i);
+
+    expect(strayTextareas()).toHaveLength(0);
+  });
+});
+
+it("S7.1 — a refusal names the clipboard rather than the value it was given", async () => {
+  // `describeError` puts this string in a toast. The message the operator reads
+  // must not be the path they were trying to copy: a rejection carrying the
+  // value reads as though the value were the problem, and an 86-character path
+  // in a toast title is its own defect.
+  writeText.mockRejectedValue(new Error("Document is not focused"));
+  setExecCommand(() => false);
+
+  const thrown: unknown = await copyText("/Users/op/.worktrees/chat-a0a1f1c1").catch(
+    (error: unknown) => error,
+  );
+
+  expect(thrown).toBeInstanceOf(Error);
+  expect((thrown as Error).message).not.toContain("/Users/op");
+});
