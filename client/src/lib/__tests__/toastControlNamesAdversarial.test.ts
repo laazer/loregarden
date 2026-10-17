@@ -49,6 +49,10 @@ function toast(fields: {
     message: fields.message ?? `detail ${fields.id}`,
     duration: 0,
     revision: fields.revision ?? 1,
+    // `claims` is empty because the derivation must not read it: a name is
+    // derived from the stack's titles and positions, never from how many
+    // callers are holding the toast (lg-external-harness-1212).
+    claims: [],
   };
 }
 

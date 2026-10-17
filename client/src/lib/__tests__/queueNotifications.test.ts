@@ -99,3 +99,49 @@ describe("announceQueueEvent", () => {
     );
   });
 });
+
+// lg-external-harness-1212. The trigger is server-driven: `QueueNotificationsHost`
+// is session-mounted on the `queueSocket`, so a crash-looping queue or any retry
+// loop choosing the same `message` drives the rate at which this arm fires, and
+// `announceQueueEvent` discards `pushToast`'s return value.
+describe("A2 — a server-driven queue error mints no claim nobody can release", () => {
+  const QUEUE_ERROR = {
+    type: "error" as const,
+    timestamp: "2026-10-17T03:00:00Z",
+    // No `data.message`, so the constant fallback supplies the text — which is
+    // what makes two events byte-identical and the dedupe branch the path they
+    // take.
+    data: { runId: "run-1" },
+  };
+
+  test("two identical events leave one toast whose claim set is empty", () => {
+    // Verified through the real caller rather than by grep: A2 is a claim about
+    // what the 81 discarding sites do to the store, and `announceQueueEvent` is
+    // the one of them the server can drive.
+    //
+    // Empty, not merely bounded. A cap on appends would bound the COUNT of
+    // unreleasable claims without removing any, so this assertion is what rules
+    // out the filing's "minimal alternative" — A1 and A6 would both pass under
+    // a cap.
+    announceQueueEvent({ ...QUEUE_ERROR });
+    announceQueueEvent({ ...QUEUE_ERROR });
+
+    const toasts = useToastStore.getState().toasts;
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].message).toBe("The queue reported a failure.");
+    expect(toasts[0].duration).toBe(0);
+    expect(toasts[0].claims).toEqual([]);
+  });
+
+  test("a crash loop's worth of them is still one toast holding nothing", () => {
+    for (let i = 0; i < 1000; i += 1) announceQueueEvent({ ...QUEUE_ERROR });
+
+    const toasts = useToastStore.getState().toasts;
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].claims).toEqual([]);
+    // The durable inbox is the surface that is SUPPOSED to accumulate, and it
+    // is unaffected by this ticket: the growth being fixed is inside one toast,
+    // not in the notification log beside it.
+    expect(useNotificationStore.getState().notifications.length).toBeGreaterThan(0);
+  });
+});
