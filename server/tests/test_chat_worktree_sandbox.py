@@ -677,26 +677,36 @@ def test_a_thread_with_no_active_worktree_is_released_outright(session, chat_ses
 def test_a_failed_removal_refuses_the_delete_without_blaming_the_operators_work(
     session, workspace, chat_session
 ):
-    """AC8/AC18 — the words a person actually meets, and the two they must not.
+    """AC8/AC18, and lg-external-harness-1208 AC1/AC6 — the words a person
+    actually meets, in the order the clamp cannot take from them.
 
     This reaches the operator verbatim as a 409 detail in an error toast. The
     premise wording says the thread "still has unpublished work" and to "commit
     or discard it": for a busy file or a permission error there may be no
     uncommitted work at all, and that instruction cannot clear the condition. So
-    the failed-removal detail names the three things the operator can act on —
-    the removal failed, the path, and that the row was kept on purpose — then the
-    one action that clears it.
+    the failed-removal detail names what was not removed, that the row was kept,
+    the one action that clears it — and only then where it is.
 
-    The string is exact because its length is load-bearing: `.toast__message`
-    clamps at 5.8em / 69.6px, four visible lines at 12px/1.45, with no ellipsis
-    and no scrollbar (ToastHost.css). AC18's wording renders 4.02 lines against
-    that clamp with the real 86-char chat path, measured in headless Chromium
-    with IBM Plex Sans loaded; the wording it replaces rendered 5.98 and lost its
-    instruction mid-phrase at "Clear the". Lengthening this message silently cuts
-    its tail, so any change re-runs AC22's measurement rather than counting
-    characters. The log pointer is gone for the same reason: it was the least
-    actionable clause and the most expensive, and `remove_checkout` keeps the
-    cause in its own `logger.error` either way.
+    The ORDERING is the assertion, not a length. `.toast__message` clamps at four
+    visible lines with no ellipsis and no scrollbar (ToastHost.css), and the
+    worktrees base is operator-dependent — `worktree_service` caps the directory
+    NAME but not the base — so a wording that merely fits this machine's paths is
+    one `--worktrees-dir` away from clipping its own instruction. With the whole
+    action clause complete before the first interpolated character, the only
+    thing the clamp can ever eat is the tail of the path, which is why
+    `detail.endswith(str(root))` is pinned separately below. This follows the
+    precedent the `OUTSIDE_BASE` branch and the premise branch already set
+    (lg-external-harness-1165 AC9, lg-external-harness-1167 AC6).
+
+    Deliberately NOT a character count: `overflow-wrap: anywhere` makes line
+    count non-linear in length, so the clamp is MEASURED in
+    `client/scripts/measure-toast-clamp.mjs` (lg-external-harness-1208 AC2/AC13,
+    against real `worktrees` rows) rather than counted here. Tightening the
+    wording is allowed; lengthening the literal prefix, or moving the path
+    forward, re-runs that measurement. `on purpose` and `at` are gone because
+    the reorder has to be paid for — restoring either without re-measuring is
+    the regression this pin exists to catch. The log pointer is gone for the
+    same reason: `remove_checkout` keeps the cause in its own `logger.error`.
     """
     root = _committed_thread_tree(session, workspace, chat_session)
     session.add(BaxterChatMessage(session_id=chat_session.id, role="user", content="do a thing"))
@@ -712,9 +722,11 @@ def test_a_failed_removal_refuses_the_delete_without_blaming_the_operators_work(
 
     detail = str(caught.value)
     assert detail == (
-        f"Could not remove this chat's checkout at {root}. Chat kept on purpose. "
-        "Clear the path, then delete again."
+        f"Could not remove this chat's checkout. Chat kept. Clear the path, then delete again. It is at: {root}"
     )
+    # The ordering, as an assertion and not as a comment: nothing follows the
+    # path, so nothing the clamp cuts is an instruction.
+    assert detail.endswith(str(root)), detail
     assert "unpublished work" not in detail
     assert "Commit or discard" not in detail
     # The point of refusing: the row that owns this directory, and the thread
