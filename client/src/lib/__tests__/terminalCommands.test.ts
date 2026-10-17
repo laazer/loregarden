@@ -173,6 +173,110 @@ describe("terminalCommands", () => {
       expect(toasts().some((toast) => toast.id === inFlight!.id)).toBe(false);
     });
 
+    it("S11/UX1 — two overlapping copies keep the in-flight toast until the LAST one settles", async () => {
+      // The defect this ticket was filed for, through the real surface. Both
+      // calls push a byte-identical in-flight toast, so lg-external-harness-
+      // 1203's dedupe refreshes one toast in place — and before the claim
+      // split, both callers were handed the SAME string, so the first
+      // `finally` took the indicator away while the second was still awaiting
+      // the server's merge.
+      //
+      // The in-flight toast is found by TONE, never by `duration === 0`: an
+      // error toast is sticky by default since 1203, so a duration-based filter
+      // would match the failure toast as well.
+      const first = deferred<ReturnType<typeof handoffResponse>>();
+      const second = deferred<ReturnType<typeof handoffResponse>>();
+      mockBuildTerminalHandoffCommand
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+
+      const ticket = baseTicket();
+      const stage = baseStage({ key: "spec", name: "Specification" });
+      const copyingFirst = copyStageTerminalHandoffCommand(ticket, stage);
+      const copyingSecond = copyStageTerminalHandoffCommand(ticket, stage);
+
+      const inFlight = toasts().filter((toast) => toast.tone === "info");
+      expect(inFlight).toHaveLength(1);
+
+      first.settle(handoffResponse());
+      await copyingFirst;
+
+      // UX1: the second caller is still awaiting the server, and the in-flight
+      // toast is the only thing on screen answering "is it still working?".
+      const stillUp = toasts().filter((toast) => toast.tone === "info");
+      expect(stillUp).toHaveLength(1);
+      expect(stillUp[0].id).toBe(inFlight[0].id);
+
+      second.settle(handoffResponse());
+      await copyingSecond;
+
+      expect(toasts().filter((toast) => toast.tone === "info")).toHaveLength(0);
+    });
+
+    it("test-break — the SECOND copy settling first does not take the first's indicator", async () => {
+      // S11/UX1 in the other settle order, which the designed pair cannot see.
+      // A dedupe branch that resets the claim set keeps only the LAST claim, so
+      // the second caller's `finally` empties it and the indicator goes while
+      // the first caller is still awaiting the server's merge — this ticket's
+      // defect, with the two callers swapped.
+      const first = deferred<ReturnType<typeof handoffResponse>>();
+      const second = deferred<ReturnType<typeof handoffResponse>>();
+      mockBuildTerminalHandoffCommand
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+
+      const ticket = baseTicket();
+      const stage = baseStage({ key: "spec", name: "Specification" });
+      const copyingFirst = copyStageTerminalHandoffCommand(ticket, stage);
+      const copyingSecond = copyStageTerminalHandoffCommand(ticket, stage);
+      const inFlightId = toasts().find((toast) => toast.tone === "info")!.id;
+
+      second.settle(handoffResponse());
+      await copyingSecond;
+
+      const stillUp = toasts().filter((toast) => toast.tone === "info");
+      expect(stillUp).toHaveLength(1);
+      expect(stillUp[0].id).toBe(inFlightId);
+
+      first.settle(handoffResponse());
+      await copyingFirst;
+
+      expect(toasts().filter((toast) => toast.tone === "info")).toHaveLength(0);
+    });
+
+    it("test-break — one caller's failure does not retract the other's indicator", async () => {
+      // The `finally` runs on the refusal branch too (S10), so a failing caller
+      // releases its claim while its twin is still in flight. UX1 is about the
+      // span, not about the happy path: the operator who still has a command
+      // being prepared must keep the only thing on screen that says so, even
+      // once the other attempt has reported its own failure.
+      const failing = deferred<ReturnType<typeof handoffResponse>>();
+      const succeeding = deferred<ReturnType<typeof handoffResponse>>();
+      mockBuildTerminalHandoffCommand
+        .mockReturnValueOnce(failing.promise)
+        .mockReturnValueOnce(succeeding.promise);
+
+      const ticket = baseTicket();
+      const stage = baseStage({ key: "spec", name: "Specification" });
+      const copyingFailing = copyStageTerminalHandoffCommand(ticket, stage);
+      const copyingSucceeding = copyStageTerminalHandoffCommand(ticket, stage);
+      const inFlightId = toasts().find((toast) => toast.tone === "info")!.id;
+
+      failing.reject(new Error("lg-917: the worktree at /tmp/w could not take integration/x"));
+      expect(await copyingFailing).toBe(false);
+
+      expect(toasts().filter((toast) => toast.tone === "error")).toHaveLength(1);
+      const stillUp = toasts().filter((toast) => toast.tone === "info");
+      expect(stillUp).toHaveLength(1);
+      expect(stillUp[0].id).toBe(inFlightId);
+
+      succeeding.settle(handoffResponse());
+      expect(await copyingSucceeding).toBe(true);
+
+      expect(toasts().filter((toast) => toast.tone === "info")).toHaveLength(0);
+      expect(toasts().map((toast) => toast.tone).sort()).toEqual(["error", "success"]);
+    });
+
     it("reports the tree the copied command will run in", async () => {
       // AC16. The operator's question is "can I paste this and trust the tree
       // it will run in?" — so the success toast names the tree and the branch
@@ -244,7 +348,7 @@ describe("terminalCommands", () => {
     // lg-milestone-that-917, test-break: the sticky toast is the one piece of
     // state that can outlive the call. AC15 puts its dismissal in a `finally`,
     // and the tests above only prove that on the two paths that reach the
-    // server's answer — a `dismissToast` placed at the end of the success
+    // server's answer — a `releaseToast` placed at the end of the success
     // branch, or in the `catch` of the API call alone, passes all of them and
     // leaves a toast on screen forever on the path where the request succeeded
     // and the clipboard refused.
