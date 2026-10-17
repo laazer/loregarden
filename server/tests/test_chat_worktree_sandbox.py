@@ -399,6 +399,19 @@ def test_deleting_a_thread_removes_its_published_worktree(session, workspace, ch
 def test_deleting_a_thread_with_uncommitted_work_refuses_and_says_where(
     session, workspace, chat_session
 ):
+    """The refusal names the place the operator has to go — and only that place.
+
+    It used to name the branch as well. lg-external-harness-1167 dropped it:
+    the branch is recoverable from the path (`git -C <path> branch
+    --show-current`) and the path is not recoverable from the branch, because
+    `worktree_service` truncates the slug at 32 chars for the directory while
+    `git_branch.chat_session_branch` truncates at 48 for the branch and the two
+    carry different uuid8 suffixes. Naming it spent up to 62 characters of a
+    four-line clamp ahead of an unbounded path to answer a question the path
+    already answers, and the clamp ate the tail. So there is no branch
+    assertion here, and keeping the branch in the message to satisfy one would
+    re-open the defect.
+    """
     run = _run(session, workspace)
     root = resolve_chat_execution_root(session, run, chat_session, workspace)
     (root / "new.txt").write_text("work nobody has seen\n")
@@ -406,8 +419,8 @@ def test_deleting_a_thread_with_uncommitted_work_refuses_and_says_where(
     with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
         delete_chat_session(session, chat_session)
 
-    assert chat_session_branch(chat_session) in str(caught.value)
     assert str(root) in str(caught.value)
+    assert chat_session_branch(chat_session) not in str(caught.value)
     # And the thread survives, so the operator can still open it and publish.
     assert session.get(BaxterChatSession, chat_session.id) is not None
     assert root.is_dir()
@@ -438,7 +451,16 @@ def test_deleting_a_thread_whose_head_strands_a_commit_refuses_too(
     with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
         delete_chat_session(session, chat_session)
 
-    assert str(root) in str(caught.value)
+    detail = str(caught.value)
+    # AC12(b) — the OTHER cause that reaches the premise branch. The branch is
+    # one f-string today, but nothing above pins that: this cause's refusal was
+    # asserted only with `in`, which passes for a path sitting in the middle of
+    # the sentence. So it carries the same two structural assertions the
+    # uncommitted cause carries, and a cause-dependent wording cannot slip in
+    # under them (lg-external-harness-1167 AC6/AC7).
+    assert detail.endswith(str(root)), detail
+    assert chat_session_branch(chat_session) not in detail
+    assert "Commit or discard" in detail
     assert session.get(BaxterChatSession, chat_session.id) is not None
     assert root.is_dir()
     assert (root / "interrupted.txt").exists()
@@ -845,6 +867,128 @@ def test_a_premise_hold_still_names_the_work_and_what_to_do_with_it(
     assert "Commit or discard" in detail
     assert str(root) in detail
     assert KeepReason.UNCOMMITTED.value not in detail
+
+
+def test_a_premise_hold_refuses_with_the_action_first_and_the_path_last(
+    session, workspace, chat_session
+):
+    """lg-external-harness-1167 AC6/AC7/AC8/AC13 — the premise 409, word for word.
+
+    The third of the three refusals, pinned exactly as the other two are
+    (`:691-695`, `:753-756`), because its length is load-bearing in the same
+    way: `.toast__message` clamps at 5.8em / 69.6px — four visible lines at
+    12px/1.45, no ellipsis, no scrollbar (ToastHost.css), `overflow-wrap:
+    anywhere`. The wording it replaced interpolated the branch AND the path and
+    rendered past that clamp, so what the operator lost was "Commit or discard
+    it, then delete the chat" — the instruction, which is the only half the
+    clamped lines exist to carry (the unclamped toast title already says the
+    delete failed).
+
+    Two assertions, and the second is the one that matters:
+
+    * the exact string, so a re-wording cannot drift silently;
+    * `detail.endswith(str(root))`, which pins the ORDERING rather than a
+      length. The worktrees base is operator-dependent — `worktree_service`
+      caps the directory NAME at 46 chars but not the base — so a wording that
+      merely fits this machine's 86-char path is one `--worktrees-dir` away
+      from clipping the instruction again. With the whole action clause
+      complete before the first interpolated character, the only thing the
+      clamp can ever eat is the tail of the path. This follows the precedent
+      the `OUTSIDE_BASE` branch set 12 lines above it
+      (lg-external-harness-1165).
+
+    Tightening the wording is allowed; lengthening the literal prefix, or
+    moving the path forward, re-runs the AC1 measurement
+    (`client/scripts/measure-toast-clamp.mjs`) rather than counting characters.
+    """
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "new.txt").write_text("work nobody has seen\n")
+
+    with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
+        delete_chat_session(session, chat_session)
+
+    detail = str(caught.value)
+    assert detail == (
+        f"Commit or discard this chat's unpublished work, then delete the chat. It is at: {root}"
+    )
+    # The ordering, as an assertion and not as a comment: nothing follows the
+    # path, so nothing the clamp cuts is an instruction.
+    assert detail.endswith(str(root))
+    # The branch is not in it at all (AC7) — the path answers what it answered.
+    assert chat_session_branch(chat_session) not in detail
+    assert "`" not in detail
+    # The other two messages' clauses, none of which belong here.
+    assert "Could not remove" not in detail
+    assert "Clear the path" not in detail
+    assert "outside the worktrees folder" not in detail
+    # And the refusal still keeps what it exists to keep.
+    assert session.get(BaxterChatSession, chat_session.id) is not None
+    assert root.is_dir()
+    assert (root / "new.txt").exists()
+
+
+def test_the_premise_refusals_literal_prefix_holds_no_interpolated_value(
+    session, workspace, chat_session
+):
+    """lg-external-harness-1167 AC6, as a measurement instead of a reading.
+
+    AC6 is stronger than "the path is last": NO interpolated value may appear
+    between the start of the message and the end of the action clause. The pin
+    above asserts `endswith(path)`, which proves only that the path is last —
+    it passes for a wording that opens with some OTHER unbounded per-session
+    value and still pushes the instruction off the clamp. The chat title is the
+    obvious one (operator-authored, no cap anywhere between the sidebar and
+    this message), and the branch is the one this ticket just removed.
+
+    So this asserts the property rather than a wording: two threads whose
+    title, branch and worktree path all differ produce a detail with a
+    BYTE-IDENTICAL literal prefix, and the only thing that differs between the
+    two messages is the trailing path. Any value interpolated ahead of the
+    action clause makes the two prefixes diverge, whatever the wording is, and
+    the test does not have to be re-written when the wording is tightened.
+
+    Deliberately NOT a character count — `overflow-wrap: anywhere` makes line
+    count non-linear in length, so the clamp is measured in
+    `client/scripts/measure-toast-clamp.mjs` and pinned here as ordering.
+    """
+    first_root = resolve_chat_execution_root(
+        session, _run(session, workspace, code="r-prefix-a"), chat_session, workspace
+    )
+    (first_root / "new.txt").write_text("work nobody has seen\n")
+
+    # A second thread, differing in every value the message could reach for:
+    # a much longer title (so a different slug, a different branch, and a
+    # different directory name).
+    other_chat = BaxterChatSession(
+        workspace_id=workspace.id,
+        title="A deliberately much longer thread title than the other one has",
+    )
+    session.add(other_chat)
+    session.commit()
+    session.refresh(other_chat)
+    other_root = resolve_chat_execution_root(
+        session, _run(session, workspace, code="r-prefix-b"), other_chat, workspace
+    )
+    (other_root / "new.txt").write_text("work nobody has seen\n")
+
+    assert str(first_root) != str(other_root)
+    assert chat_session_branch(chat_session) != chat_session_branch(other_chat)
+
+    details = []
+    for thread, root in ((chat_session, first_root), (other_chat, other_root)):
+        with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
+            delete_chat_session(session, thread)
+        detail = str(caught.value)
+        # The path is last (AC6's weaker half), which is what makes the rest of
+        # the string a literal prefix at all.
+        assert detail.endswith(str(root)), detail
+        details.append(detail[: -len(str(root))])
+
+    prefix, other_prefix = details
+    assert prefix == other_prefix, (prefix, other_prefix)
+    # Not vacuous: there IS a prefix, and it carries the action.
+    assert "Commit or discard" in prefix
 
 
 # --------------------------------------------------------------------------

@@ -476,9 +476,15 @@ def delete_chat_session(session: Session, chat_session: BaxterChatSession) -> No
             "Chat kept on purpose. Clear the path, then delete again."
         )
     if held is not None:
+        # The path is LAST: the toast clamps at four lines with no ellipsis and
+        # the path has no bounded length, so the instruction saying what to do
+        # must survive the cut. Measured, not counted
+        # (lg-external-harness-1167 AC8/AC9) — tightening is allowed, while
+        # lengthening the literal prefix or moving the path forward re-runs
+        # that measurement. The branch is gone: it is recoverable from the
+        # path, and the path is not recoverable from the branch.
         raise ChatSessionHasUnpublishedWork(
-            f"This chat still has unpublished work on `{held.worktree.branch}` at "
-            f"{held.worktree.worktree_path}. Commit or discard it, then delete the chat."
+            f"Commit or discard this chat's unpublished work, then delete the chat. It is at: {held.worktree.worktree_path}"
         )
 
     for message in session.exec(
