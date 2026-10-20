@@ -26,7 +26,6 @@ import pytest
 from loregarden.models.domain import (
     AgentRun,
     RunStatus,
-    Ticket,
     Workspace,
     Worktree,
 )
@@ -35,7 +34,15 @@ from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import KeepReason
 from loregarden.services.worktree_receipt import Receipt, Unresolved, resolve_receipt
 from sqlmodel import Session, select
-from tests.worktree_helpers import git, grant_receipt, land_branch_onto, make_repo
+from tests.worktree_helpers import (
+    git,
+    grant_receipt,
+    land_branch_onto,
+    make_repo,
+)
+from tests.worktree_helpers import (
+    make_ticket_on_id_branch as _ticket,
+)
 
 FORGED_SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -58,19 +65,6 @@ def workspace_fixture(session, repo):
     session.commit()
     session.refresh(ws)
     return ws
-
-
-def _ticket(session, workspace, external_id="LG-1") -> Ticket:
-    ticket = Ticket(
-        external_id=external_id,
-        workspace_id=workspace.id,
-        title="Add the thing",
-        branch=f"loregarden/{external_id.lower()}",
-    )
-    session.add(ticket)
-    session.commit()
-    session.refresh(ticket)
-    return ticket
 
 
 def _tree_for(session, workspace, ticket) -> Path:

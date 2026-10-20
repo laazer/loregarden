@@ -8,7 +8,7 @@ gate and left those alone would read as met while the fan-out loser path went
 on deleting commits from an observation of shape.
 
 So the chokepoint is asserted. Two of the tests below are static: who may call
-`cleanup_worktree` and `release_directory`, and which modules may name
+`remove_checkout` and `release_directory`, and which modules may name
 `worktree remove --force` or `shutil.rmtree` at all. A static test is the right
 instrument here because the defect is *a call site nobody noticed* — a
 behavioural test can only cover the sites someone thought of, which is the same
@@ -123,14 +123,18 @@ def _calls_named(path: Path, name: str) -> bool:
     return False
 
 
-@pytest.mark.parametrize("name", ["cleanup_worktree", "release_directory"])
+@pytest.mark.parametrize("name", ["remove_checkout", "release_directory"])
 def test_only_worktree_lifecycle_calls_the_destructive_half(name: str):
     """The chokepoint in one sentence: there is one caller, and it is the gate.
 
-    `cleanup_worktree` removes a checkout and `release_directory` removes a
+    `remove_checkout` removes a checkout and `release_directory` removes a
     directory. Neither asks whether it should; `retire_worktree` is where that
     question lives. A second caller is the defect this ticket exists to close,
     reintroduced.
+
+    `remove_checkout` is lg-external-harness-1165's name for the seam AC14
+    spells `cleanup_worktree`; the name is 1165's and the contract is 1026's,
+    and the chokepoint is the same chokepoint either way.
     """
     allowed = {"worktree_lifecycle.py", "worktree_service.py", "directory_release.py"}
     offenders = [
@@ -311,17 +315,24 @@ def test_pull_request_merge_reaches_the_gate_and_reports_its_refusal(session, wo
 
 
 # ===========================================================================
-# AC14 — cleanup_worktree raises rather than answering False
+# AC14 — the seam raises rather than answering a value
 # ===========================================================================
 
 
-def test_cleanup_worktree_propagates_the_release_failure_instead_of_answering_false(
+def test_remove_checkout_propagates_the_release_failure_instead_of_answering_a_value(
     session, workspace
 ):
     """`False` meant three different things: outside the base, `worktree
     remove` raised, `rmtree` raised. One of those is a programming error and two
-    are I/O, and the caller could tell none of them apart."""
+    are I/O, and the caller could tell none of them apart.
+
+    lg-external-harness-1165 split them into a returned `CleanupRefusal`, which
+    fixed the vocabulary and left the shape: a value a caller can forget to
+    read. The seam keeps 1165's name, raises, and carries the member on the
+    exception — so the `refusal` below is what 1165 bought and the raise is
+    what 1026 adds."""
     from loregarden.services.directory_release import DirectoryReleaseFailed
+    from loregarden.services.worktree_service import CleanupRefusal
 
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
@@ -331,22 +342,27 @@ def test_cleanup_worktree_propagates_the_release_failure_instead_of_answering_fa
     with mock.patch(
         "loregarden.services.worktree_service.release_directory",
         side_effect=DirectoryReleaseFailed(
-            "rmtree failed", uncleaned_path=str(path), parked_path=f"{path}.parked"
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(path),
+            parked_path=f"{path}.parked",
         ),
     ):
-        with pytest.raises(DirectoryReleaseFailed):
-            service.cleanup_worktree(_row(session, ticket))
+        with pytest.raises(DirectoryReleaseFailed) as caught:
+            service.remove_checkout(_row(session, ticket))
 
+    assert caught.value.refusal is CleanupRefusal.REMOVE_RAISED
+    assert caught.value.parked_path == f"{path}.parked"
     assert _row(session, ticket).state == WorktreeState.ACTIVE.value
 
 
-def test_cleanup_worktree_still_settles_the_row_on_a_release_that_worked(session, workspace):
+def test_remove_checkout_still_settles_the_row_on_a_release_that_worked(session, workspace):
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
     _commit_in(path)
     service = WorktreeService(session, repo_path=workspace.repo_path)
 
-    service.cleanup_worktree(_row(session, ticket))
+    assert service.remove_checkout(_row(session, ticket)) is None
 
     assert not path.exists()
     assert _row(session, ticket).state == WorktreeState.CLEANUP.value

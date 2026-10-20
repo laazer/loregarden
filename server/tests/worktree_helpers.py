@@ -48,20 +48,47 @@ def head_branch(path: Path | str) -> str:
     return git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
 
 
-def make_ticket(session, workspace, external_id: str = "LG-1", title: str = "Add the thing"):
-    """A ticket on its own branch, which is all these tests need one for."""
+def make_ticket(
+    session,
+    workspace,
+    external_id: str = "LG-1",
+    title: str = "Add the thing",
+    branch: str = "",
+):
+    """A ticket on its own branch, which is all these tests need one for.
+
+    `branch` is explicit for the callers that read the branch name back — the
+    removal and receipt tests cut a real ref with it — because the default
+    spelling folds the title in and those tests want the id alone.
+    """
     from loregarden.models.domain import Ticket
 
     ticket = Ticket(
         external_id=external_id,
         workspace_id=workspace.id,
         title=title,
-        branch=f"loregarden/{external_id.lower()}-{title.lower().replace(' ', '-')}",
+        branch=branch or f"loregarden/{external_id.lower()}-{title.lower().replace(' ', '-')}",
     )
     session.add(ticket)
     session.commit()
     session.refresh(ticket)
     return ticket
+
+
+def make_ticket_on_id_branch(session, workspace, external_id: str = "LG-1"):
+    """A ticket whose branch is its id alone: `loregarden/lg-1`.
+
+    The spelling the removal and receipt suites share. One definition rather
+    than one per module, because a receipt is matched on the branch NAME
+    (AC2), so two suites disagreeing about how a test ticket spells its branch
+    is two suites testing slightly different things.
+    """
+    return make_ticket(
+        session,
+        workspace,
+        external_id=external_id,
+        branch=f"loregarden/{external_id.lower()}",
+    )
 
 
 def make_run(session, workspace, ticket, code: str):

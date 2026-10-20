@@ -39,7 +39,7 @@ from loregarden.services.worktree_lifecycle import (
     retire_worktree,
 )
 from loregarden.services.worktree_receipt import Unresolved
-from loregarden.services.worktree_service import WorktreeService
+from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, grant_receipt, make_repo
 
@@ -766,7 +766,7 @@ def test_a_checkout_detached_at_an_ancestor_is_still_retired(session, workspace)
 def test_every_keep_reason_refuses_the_removal_and_says_so(session, workspace, reason, caplog):
     """The vocabulary, not a list of branches — including members not yet written.
 
-    `retire_worktree`'s fallthrough is `cleanup_worktree`, so a `KeepReason`
+    `retire_worktree`'s fallthrough is `remove_checkout`, so a `KeepReason`
     `_keep_reason` can return and `retire_worktree` has no branch for deletes
     the checkout it was meant to protect. Per-member `if`s pass every behavioural
     test in this module and still hold that hazard open for the next member;
@@ -795,7 +795,7 @@ def test_every_keep_reason_refuses_the_removal_and_says_so(session, workspace, r
     assert outcome.refusal is reason
     assert outcome.deleted_nothing is True
     assert outcome.parked_path == ""
-    service.cleanup_worktree.assert_not_called()
+    service.remove_checkout.assert_not_called()
     assert path.is_dir()
     refusals = [record for record in caplog.records if record.levelno == logging.WARNING]
     assert len(refusals) == 1
@@ -811,13 +811,18 @@ def test_a_checkout_no_premise_claims_is_handed_to_cleanup(session, workspace):
     path = _tree_for(session, workspace, ticket)
     row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
     service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
+    # `None` is the settled answer now. A `MagicMock`'s default return is a
+    # truthy `Mock`, which under the new seam is an unknown refusal, so leaving
+    # it unset would make this test assert the opposite of what it is named for.
+    service.remove_checkout.return_value = None
 
     with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
         outcome = retire_worktree(session, service, row)
 
     assert outcome.removed is True
     assert outcome.keep_reason is None
-    service.cleanup_worktree.assert_called_once_with(row)
+    assert outcome.refusal is None
+    service.remove_checkout.assert_called_once_with(row)
     # The stub did not actually remove it; the call is the assertion.
     assert path.is_dir()
 
@@ -825,9 +830,10 @@ def test_a_checkout_no_premise_claims_is_handed_to_cleanup(session, workspace):
 # --------------------------------------------------------------------------
 # A removal that was attempted and failed — lg-external-harness-954
 #
-# `cleanup_worktree` returns False for a path outside the service's base
-# directory and for any exception out of `git worktree remove` plus the
-# `shutil.rmtree` fallback: a permission error, a file another process holds
+# `remove_checkout` returns a `CleanupRefusal` member for a path outside the
+# service's base directory (OUTSIDE_BASE) and for any exception out of `git
+# worktree remove` plus the `shutil.rmtree` fallback (REMOVE_RAISED): a
+# permission error, a file another process holds
 # open. The three premises above all held, so there is no `KeepReason` to
 # report, and the checkout is still on disk. Those two facts together are the
 # answer every caller needs, and the enum could only carry one of them: before
@@ -838,15 +844,20 @@ def test_a_checkout_no_premise_claims_is_handed_to_cleanup(session, workspace):
 # into one answer (CLAUDE.md, *No silent failures*).
 #
 # The lever throughout is a `MagicMock(spec=WorktreeService)` whose
-# `cleanup_worktree` returns False with `_keep_reason` patched to None, because
-# that is the one state in which the distinction exists at all — and the one a
-# wrong field read passes.
+# `remove_checkout` returns a `CleanupRefusal` member with `_keep_reason`
+# patched to None, because that is the one state in which the distinction
+# exists at all — and the one a wrong field read passes. Never `False`:
+# `CleanupRefusal | None` is falsy on success, so a stub still answering
+# `False` would read as a settled row (lg-external-harness-1165 AC21).
 # --------------------------------------------------------------------------
 
-#: The clause `retire_worktree` reports a failed removal with. Carried by the
-#: enum member rather than a module constant since lg-external-harness-1026:
-#: `RemovalFailure` is the vocabulary, and a second spelling of its value is a
-#: second thing to keep in step with it.
+#: The clause `retire_worktree` reports a retryable failed removal with.
+#: Carried by the enum member rather than a module constant since
+#: lg-external-harness-1026 — `RemovalFailure` is the vocabulary and a second
+#: spelling of its value is a second thing to keep in step with it — and its
+#: value stays byte-identical to what lg-external-harness-954 measured against
+#: the four-line toast clamp, which lg-external-harness-1165 AC2/AC10 keep
+#: valid. The constant below asserts that identity rather than restating it.
 REMOVAL_FAILED = RemovalFailure.CLEANUP_FAILED.value
 
 #: Where `release_directory` parks a checkout it is about to delete. Every
@@ -854,20 +865,49 @@ REMOVAL_FAILED = RemovalFailure.CLEANUP_FAILED.value
 #: delete that fails.
 PARKED_SUFFIX = ".parked"
 
+#: Its never-retryable counterpart (lg-external-harness-1165 AC2). A different
+#: clause for a different cause: "removing its checkout failed" invites a retry,
+#: and no retry can move a checkout the service will not touch.
+REMOVAL_REFUSED_OUTSIDE_BASE = "its checkout is outside the worktrees folder"
 
-def _failing_service(path: Path | str = "/nowhere") -> mock.MagicMock:
+#: Which clause each seam refusal is reported with. Keyed on
+#: `CleanupRefusal`, not on `RemovalFailure`: lg-external-harness-1026 answers
+#: both causes with the one member `CLEANUP_FAILED` — a caller branching per
+#: cause is the dual path AC12 forbids — so the member a caller reads is the
+#: same and the *detail* is what still tells an operator which of the two
+#: happened. Mirrors the mapping `retire_worktree` reads, so a `CleanupRefusal`
+#: added without a clause fails the parametrized test below rather than
+#: silently inheriting a sentence written for the other cause.
+FAILURE_CLAUSE = {
+    "REMOVE_RAISED": REMOVAL_FAILED,
+    "OUTSIDE_BASE": REMOVAL_REFUSED_OUTSIDE_BASE,
+}
+
+
+def _failing_service(
+    path: Path | str = "/nowhere",
+    refusal: CleanupRefusal = CleanupRefusal.REMOVE_RAISED,
+) -> mock.MagicMock:
     """A seam that fails the way the real one now does: by raising.
 
-    `cleanup_worktree` returning False was the shape that had no room for a
-    cause. It propagates `DirectoryReleaseFailed` instead, and `retire_worktree`
-    is the one place that catches it — so the stub raises, and every regression
-    below reaches the same branch it always did.
+    Two shapes died here and the resolution keeps what each bought.
+    `cleanup_worktree` returning False had no room for a cause;
+    `remove_checkout` returning a `CleanupRefusal` had room for the cause but
+    not for the parked path, and left "it failed" as a value a caller could
+    forget to read. The seam keeps lg-external-harness-1165's name and raises
+    `DirectoryReleaseFailed` carrying both — the member and the path — and
+    `retire_worktree` is the one place that catches it.
+
+    A containment refusal parks nothing, because nothing was attempted, so it
+    carries an empty `parked_path` rather than a path no rename produced.
     """
     service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
-    service.cleanup_worktree.side_effect = DirectoryReleaseFailed(
+    parked = f"{path}{PARKED_SUFFIX}" if refusal is CleanupRefusal.REMOVE_RAISED else ""
+    service.remove_checkout.side_effect = DirectoryReleaseFailed(
         "rmtree failed",
+        refusal=refusal,
         uncleaned_path=str(path),
-        parked_path=f"{path}{PARKED_SUFFIX}",
+        parked_path=parked,
     )
     return service
 
@@ -888,11 +928,11 @@ def test_a_removal_that_was_tried_and_failed_is_not_reported_as_a_removal(sessio
     with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
         outcome = retire_worktree(session, service, row)
 
-    service.cleanup_worktree.assert_called_once_with(row)
+    service.remove_checkout.assert_called_once_with(row)
     assert outcome.refusal is RemovalFailure.CLEANUP_FAILED
     assert outcome.refusal not in set(KeepReason)
     assert outcome.deleted_nothing is True
-    assert outcome.detail
+    assert REMOVAL_FAILED in outcome.detail
     assert outcome.parked_path == f"{path}{PARKED_SUFFIX}"
     assert path.is_dir()
 
@@ -919,7 +959,7 @@ def test_the_failure_is_reported_once_from_this_module_and_names_the_tree(
 ):
     """AC5/AC16 — observable from here, and exactly once.
 
-    `cleanup_worktree`'s own `logger.error` names the cause but not the
+    `remove_checkout`'s own `logger.error` names the cause but not the
     decision, and a caller reading only this module's records would otherwise
     see a silent success. One record, not two: the warning already exists on
     this branch, and the live mistake is adding a second one beside it or in a
@@ -949,12 +989,12 @@ def test_the_failure_is_reported_once_from_this_module_and_names_the_tree(
 def test_the_services_answer_is_never_passed_through_as_the_removal_flag(session, workspace):
     """AC12 — the outcome is this function's own decision, not the seam's answer.
 
-    A `MagicMock(spec=...)` with no `return_value` set answers with a `Mock`:
-    truthy, but not `True`. Passing that through as a refusal — or coercing it
-    into one — is the shape that makes the field mean "whatever
-    cleanup_worktree said" rather than "the checkout is gone", and 951's own
-    tests pass exactly this mock, so a passthrough would leak a `Mock` where a
-    caller reads `refusal is None`.
+    A `MagicMock(spec=...)` with no `side_effect` set does not raise, which is
+    the seam's success, and answers with a truthy `Mock`. Passing that through
+    as a refusal — or coercing it into one — is the shape that makes the field
+    mean "whatever `remove_checkout` said" rather than "the checkout is gone",
+    and 951's own tests pass exactly this mock, so a passthrough would leak a
+    `Mock` where a caller reads `refusal is None`.
 
     What this cannot catch, verified by mutation rather than assumed: a
     `bool(...)`/`not ...` coercion of a value that is already truthy survives
@@ -974,6 +1014,82 @@ def test_the_services_answer_is_never_passed_through_as_the_removal_flag(session
     assert outcome.refusal is None
     assert outcome.deleted_nothing is False
     assert outcome.parked_path == ""
+
+
+@pytest.mark.parametrize("refusal", list(CleanupRefusal), ids=lambda r: r.name)
+def test_each_seam_refusal_is_reported_with_its_own_clause(session, workspace, refusal):
+    """AC13 — the two causes answer one member and do not share a sentence.
+
+    lg-external-harness-1165 gave the seam a `CleanupRefusal` so a caller could
+    pick words without parsing prose, and 1026 answers every failed removal
+    with the single member `RemovalFailure.CLEANUP_FAILED`, because a caller
+    branching per cause is the dual path AC12 forbids. Both survive here: the
+    *member* a caller reads is the same for either cause, and the *detail* is
+    what still tells an operator which happened — "removing its checkout
+    failed" invites the retry that usually clears it, and no retry can move a
+    checkout outside the worktrees folder.
+
+    The vocabulary, not a list of branches: parametrizing over `CleanupRefusal`
+    means the cause added after these two cannot quietly inherit whichever
+    clause the mapping happens to default to.
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+    service = _failing_service(path, refusal)
+
+    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
+        outcome = retire_worktree(session, service, row)
+
+    service.remove_checkout.assert_called_once_with(row)
+    assert outcome.refusal is RemovalFailure.CLEANUP_FAILED
+    assert outcome.deleted_nothing is True
+    assert FAILURE_CLAUSE[refusal.name] in outcome.detail
+    # The other cause's clause is not also in it: one sentence per cause, which
+    # is what a shared default would quietly break.
+    others = {clause for name, clause in FAILURE_CLAUSE.items() if name != refusal.name}
+    assert not any(clause in outcome.detail for clause in others)
+    assert path.is_dir()
+
+
+def test_the_two_failure_clauses_stay_distinct_and_the_measured_one_unmoved():
+    """AC13 — two causes, two clauses, and the measured string byte-for-byte.
+
+    `RemovalFailure.CLEANUP_FAILED.value` is what lg-external-harness-954
+    measured against the four-line toast clamp, so the retryable path keeps
+    that evidence even though the clause moved into the enum. The
+    never-retryable clause is a second string rather than a reworded first one,
+    because collapsing them is the defect restated one layer up.
+    """
+    assert RemovalFailure.CLEANUP_FAILED.value == "removing its checkout failed"
+    assert (
+        worktree_lifecycle.REMOVAL_REFUSED_OUTSIDE_BASE
+        == "its checkout is outside the worktrees folder"
+    )
+    assert len(set(FAILURE_CLAUSE.values())) == len(FAILURE_CLAUSE)
+    assert set(FAILURE_CLAUSE) == {member.name for member in CleanupRefusal}
+
+
+def test_a_containment_refusal_parks_nothing_and_says_nothing_about_a_park(session, workspace):
+    """AC9/AC13 — nothing was renamed, so no path is named.
+
+    `OUTSIDE_BASE` is decided before the `os.replace`, so there is no parked
+    copy to report. An outcome naming one would send an operator looking for a
+    directory that was never created — the mirror of the defect where a refusal
+    failed to name the directory that was.
+    """
+    ticket = _ticket(session, workspace)
+    path = _tree_for(session, workspace, ticket)
+    row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+    service = _failing_service(path, CleanupRefusal.OUTSIDE_BASE)
+
+    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
+        outcome = retire_worktree(session, service, row)
+
+    assert outcome.refusal is RemovalFailure.CLEANUP_FAILED
+    assert outcome.parked_path == ""
+    assert PARKED_SUFFIX not in outcome.detail
+    assert path.is_dir()
 
 
 def test_the_failure_clause_is_one_module_constant(session, workspace):
@@ -1057,9 +1173,10 @@ def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(
         mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None),
         mock.patch.object(
             WorktreeService,
-            "cleanup_worktree",
+            "remove_checkout",
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(path),
                 parked_path=f"{path}{PARKED_SUFFIX}",
             ),
@@ -1076,7 +1193,7 @@ def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(
 def test_startup_does_not_count_a_vanished_rows_failed_cleanup_as_settled(
     session, workspace, caplog
 ):
-    """AC19 — reconcile's first direct `cleanup_worktree` call stops being discarded.
+    """AC19 — reconcile's first direct `remove_checkout` call stops being discarded.
 
     The directory is gone, so there is no work to lose and the row is stale
     bookkeeping — but if stamping it CLEANUP fails, the row is still ACTIVE and
@@ -1097,9 +1214,10 @@ def test_startup_does_not_count_a_vanished_rows_failed_cleanup_as_settled(
     with (
         mock.patch.object(
             WorktreeService,
-            "cleanup_worktree",
+            "remove_checkout",
             side_effect=DirectoryReleaseFailed(
                 "stamping the row failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(path),
                 parked_path="",
             ),
@@ -1121,9 +1239,9 @@ def test_startup_does_not_count_a_vanished_rows_failed_cleanup_as_settled(
 
 
 def test_startup_says_so_when_a_finished_trees_removal_fails(session, workspace, caplog):
-    """AC19 — reconcile's second direct `cleanup_worktree` call gains its `else`.
+    """AC19 — reconcile's second direct `remove_checkout` call gains its `else`.
 
-    `elif service.cleanup_worktree(worktree): settled += 1` already declines to
+    `elif service.remove_checkout(worktree) is None: settled += 1` already declines to
     count this, so the count was never wrong here — but a False fell out of the
     `elif` with no log and no `kept` entry, which is the one shape *No silent
     failures* names outright: a tree still on disk, reported nowhere, three
@@ -1141,9 +1259,10 @@ def test_startup_says_so_when_a_finished_trees_removal_fails(session, workspace,
         mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None),
         mock.patch.object(
             WorktreeService,
-            "cleanup_worktree",
+            "remove_checkout",
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(path),
                 parked_path=f"{path}{PARKED_SUFFIX}",
             ),
@@ -1163,6 +1282,200 @@ def test_startup_says_so_when_a_finished_trees_removal_fails(session, workspace,
     assert row.id in message
     assert str(path) in message
     assert path.is_dir()
+
+
+# --------------------------------------------------------------------------
+# The boot log reads differently per cause — lg-external-harness-1165 AC3/AC13
+#
+# `reconcile_worktrees` re-examines every ACTIVE row on every boot. A row whose
+# recorded path is outside its service's base is refused before anything is
+# attempted, so it is refused again on the next boot, and the next: a warning
+# identical to the one a busy file produced once says "transient" about a fault
+# only an operator editing the row or the workspace's `repo_path` can clear.
+#
+# AC20 — every count below is scoped to the `loregarden.services.
+# worktree_lifecycle` logger. The `loregarden.services.worktree_service`
+# traceback that AC18 keeps on the REMOVE_RAISED path is a different logger and
+# a different record, and does not violate "one record per row per pass". Do
+# not relax these assertions by widening the filter.
+# --------------------------------------------------------------------------
+
+
+def _out_of_base_row(session, workspace, ticket, tmp_path) -> Worktree:
+    """An ACTIVE row whose recorded path is outside the base and not on disk.
+
+    The deterministic OUTSIDE_BASE recipe, and it needs no relocation of a real
+    directory and no `chmod`: `_keep_reason` returns None for a path that is
+    absent from disk (worktree_lifecycle.py), so the row reaches the seam with
+    no premise refusal, and `remove_checkout` refuses it on the base check
+    before it ever looks at the filesystem.
+    """
+    run = AgentRun(
+        run_code=f"run-outside-{ticket.external_id}",
+        ticket_id=ticket.id,
+        workspace_id=workspace.id,
+        agent_id="backend_implementer",
+        status=RunStatus.RUNNING,
+    )
+    session.add(run)
+    session.commit()
+    row = Worktree(
+        workspace_id=workspace.id,
+        agent_run_id=run.id,
+        ticket_id=ticket.id,
+        worktree_path=str(tmp_path / "somewhere-else" / "tree"),
+        branch=ticket.branch,
+        state=WorktreeState.ACTIVE,
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+def _lifecycle_records(caplog) -> list[logging.LogRecord]:
+    # AC20 — this module's logger only. Widening this filter would let the
+    # service's REMOVE_RAISED traceback count as a second report.
+    return [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and record.name == "loregarden.services.worktree_lifecycle"
+    ]
+
+
+def test_startup_reports_a_permanent_refusal_at_error_naming_the_base_it_is_outside(
+    session, workspace, tmp_path, caplog
+):
+    """AC3/AC13/AC17 — the never-retryable report, with no stub at the seam.
+
+    The real `WorktreeService` answers OUTSIDE_BASE here: nothing was
+    attempted, so there is no transient condition to wait out. The record names
+    the row, the recorded path and the base it falls outside of, which is what
+    a reader needs to fix the row or the workspace's `repo_path` — a boot count
+    tells them nothing, because this one repeats forever.
+    """
+    ticket = _ticket(session, workspace)
+    row = _out_of_base_row(session, workspace, ticket, tmp_path)
+    service = worktree_lifecycle.WorktreeService(
+        session, repo_path=session.get(Workspace, workspace.id).repo_path
+    )
+
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"):
+        assert reconcile_worktrees(session) == 0
+
+    records = _lifecycle_records(caplog)
+    assert len(records) == 1, [r.getMessage() for r in records]
+    assert records[0].levelno == logging.ERROR
+    message = records[0].getMessage()
+    assert row.id in message
+    assert row.worktree_path in message
+    assert str(service.worktree_base) in message
+    # AC13 — it must not borrow the retryable sentence, which invites the retry
+    # that can never work.
+    assert "could not be cleaned up at startup" not in message
+    # AC17 — the row is not counted settled and is left ACTIVE for the operator.
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE
+
+
+def test_startup_tells_the_two_causes_apart_in_one_pass(session, workspace, tmp_path, caplog):
+    """AC3/AC13/AC20 — different records, different levels, one per row.
+
+    Two rows, one pass, one cause each. Separate tests cannot show that a log
+    reader can tell them apart, because each would pass against an
+    implementation that writes the same sentence at the same level for both.
+    The retryable row keeps today's warning verbatim; the permanent one is its
+    own record at `error`.
+    """
+    stuck = _ticket(session, workspace, external_id="LG-STUCK")
+    stuck_path = _tree_for(session, workspace, stuck)
+    _commit_in(stuck_path)
+    stuck.state = TicketState.DONE
+    session.add(stuck)
+    session.commit()
+    stuck_row = session.exec(select(Worktree).where(Worktree.ticket_id == stuck.id)).one()
+
+    outside = _ticket(session, workspace, external_id="LG-OUTSIDE")
+    outside_row = _out_of_base_row(session, workspace, outside, tmp_path)
+
+    real_remove = WorktreeService.remove_checkout
+
+    def raise_only_for_the_stuck_one(self, worktree):
+        if worktree.id == stuck_row.id:
+            return CleanupRefusal.REMOVE_RAISED
+        return real_remove(self, worktree)
+
+    with (
+        mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None),
+        mock.patch.object(
+            WorktreeService,
+            "remove_checkout",
+            autospec=True,
+            side_effect=raise_only_for_the_stuck_one,
+        ),
+        caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
+    ):
+        assert reconcile_worktrees(session) == 0
+
+    records = _lifecycle_records(caplog)
+    # Exactly one record per row per pass (AC13), this module's logger only
+    # (AC20) — not one per row per cause, and not a blanket line for the pass.
+    assert len(records) == 2, [r.getMessage() for r in records]
+    by_row = {}
+    for record in records:
+        message = record.getMessage()
+        if stuck_row.id in message:
+            by_row["retryable"] = record
+        elif outside_row.id in message:
+            by_row["permanent"] = record
+    assert set(by_row) == {"retryable", "permanent"}, [r.getMessage() for r in records]
+
+    retryable, permanent = by_row["retryable"], by_row["permanent"]
+    # Two levels, so a reader scanning levels gets the distinction without
+    # reading the sentence...
+    assert retryable.levelno == logging.WARNING
+    assert permanent.levelno == logging.ERROR
+    # ...and two sentences, so one reading the text gets it too.
+    assert retryable.getMessage() != permanent.getMessage()
+    # Each names its own path and nothing of the other row's (AC13).
+    assert str(stuck_path) in retryable.getMessage()
+    assert outside_row.worktree_path in permanent.getMessage()
+    assert outside_row.worktree_path not in retryable.getMessage()
+    assert str(stuck_path) not in permanent.getMessage()
+    # The retryable sentence is today's, unchanged (AC13).
+    assert "could not be cleaned up at startup" in retryable.getMessage()
+
+
+def test_startup_still_settles_a_row_it_can_settle_beside_one_it_never_will(
+    session, workspace, tmp_path, caplog
+):
+    """AC17 — `settled` counts `None` and nothing else, per row.
+
+    The permanent refusal above repeats every boot. The row beside it must
+    still go, and must still be counted: a pass that returned early, or that
+    counted the refusal, would make the boot count stop meaning "rows that
+    moved" — which is the leaked-row failure reported as its own fix.
+    """
+    gone = _ticket(session, workspace, external_id="LG-GONE")
+    gone_path = _tree_for(session, workspace, gone)
+    _commit_in(gone_path)
+    gone.state = TicketState.DONE
+    session.add(gone)
+    session.commit()
+
+    outside = _ticket(session, workspace, external_id="LG-OUTSIDE")
+    outside_row = _out_of_base_row(session, workspace, outside, tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"):
+        assert reconcile_worktrees(session) == 1
+
+    assert not gone_path.exists()
+    session.refresh(outside_row)
+    assert outside_row.state == WorktreeState.ACTIVE
+    records = _lifecycle_records(caplog)
+    assert len(records) == 1
+    assert outside_row.id in records[0].getMessage()
 
 
 def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
@@ -1197,10 +1510,10 @@ def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
 # --------------------------------------------------------------------------
 # The same failure without the mock, and the batch — lg-external-harness-954
 #
-# Every regression above forces `cleanup_worktree` to answer False, which is
+# Every regression above forces `remove_checkout` to answer a member, which is
 # the method AC20 prescribes and the only way to reach the distinction on a
 # path a premise cannot refuse. It also means nothing above proves the real
-# `cleanup_worktree` ever answers False, or that `retire_worktree` reads the
+# `remove_checkout` ever refuses, or that `retire_worktree` reads the
 # real one the same way it reads the stub: a stub returning False and a
 # function that raises inside and returns False look identical from here only
 # if the seam is really the bool. These exercise the genuine failure, and the
@@ -1213,7 +1526,7 @@ def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
     reason="root ignores the read-only parent, so the removal would succeed",
 )
 def test_a_checkout_the_filesystem_will_not_give_up_is_not_reported_released(session, workspace):
-    """AC1/AC2 with no stub at the seam — the real `cleanup_worktree` failing.
+    """AC1/AC2 with no stub at the seam — the real `remove_checkout` refusing.
 
     `git worktree remove` cannot unlink the directory out of a read-only parent
     and neither can the `shutil.rmtree` fallback, so the real function takes its
@@ -1253,7 +1566,7 @@ def test_reconcile_counts_the_trees_that_went_and_names_only_the_one_that_did_no
     are per-tree answers, not per-run ones. With one failure beside one real
     removal, a `settled += 1` that ignores the bool reports 2, a blanket `else`
     warns about the tree that went as well, and both read as the other
-    tree's story. The successful removal here is the real `cleanup_worktree`,
+    tree's story. The successful removal here is the real `remove_checkout`,
     so the pass is not uniformly stubbed.
     """
     gone = _ticket(session, workspace, external_id="LG-GONE")
@@ -1272,12 +1585,15 @@ def test_reconcile_counts_the_trees_that_went_and_names_only_the_one_that_did_no
     session.commit()
     stuck_row = session.exec(select(Worktree).where(Worktree.ticket_id == stuck.id)).one()
 
-    real_cleanup = WorktreeService.cleanup_worktree
+    real_cleanup = WorktreeService.remove_checkout
 
     def refuse_only_the_stuck_one(self, worktree):
+        # The member, never `False`: `None` is the settled answer now, and
+        # `False` is falsy in exactly the place `None` is.
         if worktree.id == stuck_row.id:
             raise DirectoryReleaseFailed(
                 "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(stuck_path),
                 parked_path=f"{stuck_path}{PARKED_SUFFIX}",
             )
@@ -1286,7 +1602,7 @@ def test_reconcile_counts_the_trees_that_went_and_names_only_the_one_that_did_no
     with (
         mock.patch.object(
             WorktreeService,
-            "cleanup_worktree",
+            "remove_checkout",
             autospec=True,
             side_effect=refuse_only_the_stuck_one,
         ),
@@ -1374,10 +1690,11 @@ def test_a_removal_that_failed_once_is_attempted_again_rather_than_remembered(se
         mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None),
         mock.patch.object(
             WorktreeService,
-            "cleanup_worktree",
+            "remove_checkout",
             autospec=True,
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(path),
                 parked_path=f"{path}{PARKED_SUFFIX}",
             ),
@@ -1760,9 +2077,12 @@ def test_a_failed_removal_answers_cleanup_failed_with_the_parked_path(session, w
 
     with mock.patch.object(
         worktree_lifecycle.WorktreeService,
-        "cleanup_worktree",
+        "remove_checkout",
         side_effect=DirectoryReleaseFailed(
-            "rmtree failed", uncleaned_path=str(path), parked_path=parked
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(path),
+            parked_path=parked,
         ),
     ):
         outcome = retire_worktree(
@@ -1789,7 +2109,7 @@ def test_the_outcome_is_built_by_branching_and_never_by_coercing_a_truthy_value(
     path = _tree_for(session, workspace, ticket)
     row = _active_row(session, ticket)
     service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
-    service.cleanup_worktree.return_value = mock.Mock()  # truthy, and meaningless
+    service.remove_checkout.return_value = mock.Mock()  # truthy, and meaningless
 
     with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=KeepReason.NO_RECEIPT):
         refused = retire_worktree(session, service, row)
@@ -1906,9 +2226,12 @@ def test_an_outcome_with_a_parked_path_names_it_and_says_the_checkout_is_still_o
 
     with mock.patch.object(
         worktree_lifecycle.WorktreeService,
-        "cleanup_worktree",
+        "remove_checkout",
         side_effect=DirectoryReleaseFailed(
-            "rmtree failed", uncleaned_path=str(path), parked_path=parked
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(path),
+            parked_path=parked,
         ),
     ):
         outcome = retire_worktree(

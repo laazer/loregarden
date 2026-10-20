@@ -30,7 +30,7 @@ from loregarden.services.directory_release import DirectoryReleaseFailed
 from loregarden.services.git_branch import chat_session_branch
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.worktree_lifecycle import KeepReason, RemovalFailure
-from loregarden.services.worktree_service import WorktreeService
+from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, make_repo
 
@@ -361,15 +361,19 @@ def test_a_checkout_the_server_could_not_remove_keeps_its_branch(
     """
     chat, _, branch, root = _thread_that_wrote(session, workspace, repo, landed=True)
 
-    # lg-external-harness-1026 migrated the seam: `cleanup_worktree` no longer
-    # answers a bool it has no reason to go with. It raises, and
-    # `retire_worktree` is the one place that catches it — so the stub raises
-    # too, and the shape this test guards is unchanged.
+    # lg-external-harness-1026 migrated the seam: `remove_checkout` no longer
+    # answers a value a caller can forget to read. It raises, carrying
+    # lg-external-harness-1165's `CleanupRefusal` member and the parked path,
+    # and `retire_worktree` is the one place that catches it — so the stub
+    # raises too, and the shape this test guards is unchanged.
     with mock.patch.object(
         WorktreeService,
-        "cleanup_worktree",
+        "remove_checkout",
         side_effect=DirectoryReleaseFailed(
-            "rmtree failed", uncleaned_path=str(root), parked_path=f"{root}.parked"
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(root),
+            parked_path=f"{root}.parked",
         ),
     ):
         result = sweep_chat_branches(session, workspace)
@@ -404,7 +408,7 @@ def test_one_checkout_that_will_not_go_does_not_spare_the_branch_beside_it(
 ):
     """AC4 at the volume the sweep runs at, with a per-tree failure.
 
-    The single-thread failure test above stubs `cleanup_worktree` to False for
+    The single-thread failure test above stubs `remove_checkout` to one refusal for
     the whole sweep, so every answer in that run is the same answer: a sweep
     that bailed on the first tree it could not retire, or that decided one
     tree's fate from another's outcome, passes it unchanged. Here one thread's
@@ -420,9 +424,9 @@ def test_one_checkout_that_will_not_go_does_not_spare_the_branch_beside_it(
     test that happened to create the stuck thread second.
 
     Both threads satisfy every premise and both have landed, which is what makes
-    this the dangerous shape: the only thing separating them is the bool from
-    the seam, and dropping a ref on the wrong side of it leaves a checkout of a
-    branch that exists nowhere.
+    this the dangerous shape: the only thing separating them is whether the
+    seam raised, and dropping a ref on the wrong side of it leaves a checkout
+    of a branch that exists nowhere.
     """
     first, second = ("Will not go", "Went fine") if stuck_first else ("Went fine", "Will not go")
     threads = {}
@@ -437,12 +441,16 @@ def test_one_checkout_that_will_not_go_does_not_spare_the_branch_beside_it(
     stuck_row = session.exec(
         select(Worktree).where(Worktree.chat_session_id == stuck_chat.id)
     ).one()
-    real_cleanup = WorktreeService.cleanup_worktree
+    real_cleanup = WorktreeService.remove_checkout
 
     def refuse_only_the_stuck_one(self, worktree):
+        # Never `False`: the seam raises now, and any value it returns reads
+        # as "the checkout is gone", so a stub that kept returning `False`
+        # would be read as a successful removal.
         if worktree.id == stuck_row.id:
             raise DirectoryReleaseFailed(
                 "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(stuck_root),
                 parked_path=f"{stuck_root}.parked",
             )
@@ -450,7 +458,7 @@ def test_one_checkout_that_will_not_go_does_not_spare_the_branch_beside_it(
 
     with mock.patch.object(
         WorktreeService,
-        "cleanup_worktree",
+        "remove_checkout",
         autospec=True,
         side_effect=refuse_only_the_stuck_one,
     ):
@@ -526,9 +534,12 @@ def test_a_parked_outcome_is_reported_with_its_exact_path_and_keeps_both_refs(
 
     with mock.patch.object(
         WorktreeService,
-        "cleanup_worktree",
+        "remove_checkout",
         side_effect=DirectoryReleaseFailed(
-            "rmtree failed", uncleaned_path=str(root), parked_path=parked
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(root),
+            parked_path=parked,
         ),
     ):
         result = sweep_chat_branches(session, workspace)
