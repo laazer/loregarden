@@ -26,15 +26,13 @@ from pathlib import Path
 
 import pytest
 from loregarden.models.domain import (
-    AgentRun,
-    RunStatus,
     Workspace,
     Worktree,
 )
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_receipt import Receipt, Unresolved, resolve_receipt
 from sqlmodel import Session, select
-from tests.worktree_helpers import git, grant_receipt, make_repo
+from tests.worktree_helpers import git, grant_receipt, make_repo, make_run
 from tests.worktree_helpers import make_ticket_on_id_branch as _ticket
 
 
@@ -58,23 +56,12 @@ def workspace_fixture(session, repo):
     return ws
 
 
-def _run(session, workspace, ticket=None, code="run-1") -> AgentRun:
-    run = AgentRun(
-        run_code=code,
-        ticket_id=ticket.id if ticket else None,
-        workspace_id=workspace.id,
-        agent_id="backend_implementer",
-        status=RunStatus.RUNNING,
-    )
-    session.add(run)
-    session.commit()
-    session.refresh(run)
-    return run
-
-
 def _tree_for(session, workspace, ticket) -> Path:
     return resolve_execution_root(
-        session, _run(session, workspace, ticket, f"run-{ticket.external_id}"), ticket, workspace
+        session,
+        make_run(session, workspace, ticket, f"run-{ticket.external_id}"),
+        ticket,
+        workspace,
     )
 
 

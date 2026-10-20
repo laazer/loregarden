@@ -38,9 +38,6 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import (
-    AgentRun,
-    RunStatus,
-    Ticket,
     TicketState,
     Workspace,
     Worktree,
@@ -56,7 +53,8 @@ from loregarden.services.worktree_lifecycle import (
 )
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
-from tests.worktree_helpers import git, grant_receipt, make_repo
+from tests.worktree_helpers import git, grant_receipt, make_repo, make_run
+from tests.worktree_helpers import make_ticket_on_id_branch as _ticket
 
 SERVER = Path(__file__).resolve().parents[1] / "loregarden"
 
@@ -81,31 +79,13 @@ def workspace_fixture(session, repo):
     return ws
 
 
-def _ticket(session, workspace, external_id="LG-1"):
-    ticket = Ticket(
-        external_id=external_id,
-        workspace_id=workspace.id,
-        title="Add the thing",
-        branch=f"loregarden/{external_id.lower()}",
-    )
-    session.add(ticket)
-    session.commit()
-    session.refresh(ticket)
-    return ticket
-
-
 def _tree_for(session, workspace, ticket) -> Path:
-    run = AgentRun(
-        run_code=f"run-{ticket.external_id}",
-        ticket_id=ticket.id,
-        workspace_id=workspace.id,
-        agent_id="backend_implementer",
-        status=RunStatus.RUNNING,
+    return resolve_execution_root(
+        session,
+        make_run(session, workspace, ticket, f"run-{ticket.external_id}"),
+        ticket,
+        workspace,
     )
-    session.add(run)
-    session.commit()
-    session.refresh(run)
-    return resolve_execution_root(session, run, ticket, workspace)
 
 
 def _row(session, ticket) -> Worktree:

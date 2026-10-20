@@ -465,6 +465,61 @@ test("a second click cannot fire a second rename-then-delete", async () => {
   pending.settle?.(deletedOk("feature/b0"));
 });
 
+test("Escape and the backdrop stay inert while a delete is in flight", async () => {
+  // AC28 says this behaviour "must survive this change", and nothing asserted
+  // it. The release it guards is a rename-then-delete: dismissing the modal
+  // mid-run does not cancel the requests already issued, so the operator would
+  // be left with branches disappearing behind a closed dialog and the refusal
+  // block — the only place the gate's answer is shown — never rendered.
+  const pending: { settle?: (value: unknown) => void } = {};
+  mockDelete.mockImplementation(
+    () => new Promise((resolve) => { pending.settle = resolve; }) as never,
+  );
+  const { onClose } = renderModal([entry({ name: "feature/inflight", ahead: 0 })]);
+  const submit = screen.getByRole("button", { name: /Delete selected/ });
+
+  fireEvent.click(submit);
+  await waitFor(() => expect(submit).toBeDisabled());
+
+  fireEvent.keyDown(document, { key: "Escape" });
+  const backdrop = document.querySelector(".modal-overlay");
+  expect(backdrop).not.toBeNull();
+  fireEvent.click(backdrop!);
+
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+  pending.settle?.(deletedOk("feature/inflight"));
+  // And once it has settled, the dialog is dismissible again — inert while
+  // busy, not inert for good.
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+});
+
+test("a refusal mid-run does not unlock dismissal before the rest have answered", async () => {
+  // The refusal arrives while later branches are still in flight. A `busy`
+  // flag cleared on the first *answer* rather than on the last would reopen
+  // Escape here, and Escape unmounts the block the refusal was just written
+  // into.
+  const held: { settle?: (value: unknown) => void } = {};
+  mockDelete.mockImplementation(async (_slug, branch) =>
+    branch === "feature/first"
+      ? refused(branch)
+      : ((new Promise((resolve) => { held.settle = resolve; })) as never),
+  );
+  const { onClose } = renderModal([
+    entry({ name: "feature/first", ahead: 0 }),
+    entry({ name: "feature/second", ahead: 0 }),
+  ]);
+
+  await deleteSelected();
+  await waitFor(() => expect(mockDelete).toHaveBeenCalledTimes(2));
+
+  fireEvent.keyDown(document, { key: "Escape" });
+
+  expect(onClose).not.toHaveBeenCalled();
+  held.settle?.(deletedOk("feature/second"));
+});
+
 // --- AC29 / AC30 ----------------------------------------------------------
 
 test("the refusal block is announced without stealing focus and without animating in", async () => {

@@ -91,15 +91,20 @@ def make_ticket_on_id_branch(session, workspace, external_id: str = "LG-1"):
     )
 
 
-def make_run(session, workspace, ticket, code: str):
-    """A running implementer run on `ticket`, which is what a worktree hangs off."""
+def make_run(session, workspace, ticket, code: str, agent_id: str = "backend_implementer"):
+    """A running implementer run on `ticket`, which is what a worktree hangs off.
+
+    `ticket` may be None: a Home chat thread's run carries no ticket, and the
+    receipt suites need one of those to reach the chat owner arm. One
+    definition rather than a near-copy per module — the DRY gate counts them.
+    """
     from loregarden.models.domain import AgentRun, RunStatus
 
     run = AgentRun(
         run_code=code,
-        ticket_id=ticket.id,
+        ticket_id=ticket.id if ticket else None,
         workspace_id=workspace.id,
-        agent_id="backend_implementer",
+        agent_id=agent_id,
         status=RunStatus.RUNNING,
     )
     session.add(run)
