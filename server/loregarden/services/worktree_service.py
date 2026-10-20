@@ -756,11 +756,15 @@ class WorktreeService:
         ``PurePath.is_relative_to`` does not normalise ``..``, so a lexical
         check alone admits a path that climbs back out. The lexical arm is
         needed because resolution follows symlinks: a path spelled outside the
-        base that links *into* it resolves inside, and removing that link
-        deletes the real checkout at the other end — another row's uncommitted
-        work. ``release_directory`` judges containment on the resolved path
-        only, which is right for a general release and not sufficient for a
-        row whose recorded spelling is itself evidence.
+        base that links *into* it resolves inside, and the row's recorded
+        spelling is itself evidence — a checkout git created is spelled under
+        the base, so one that is not was not created here.
+
+        The two arms AGREE with ``release_directory`` rather than one covering
+        for the other: it refuses a symlink final component outright, in either
+        direction, because a checkout is a directory and never a link. So
+        neither the outside->inside link this lexical arm catches nor the
+        inside->inside link it cannot see reaches a rename.
 
         Nothing is logged. The raise IS the surfacing, and it carries the cause
         the member cannot: which exception, from which call, with which errno,

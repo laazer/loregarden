@@ -248,3 +248,30 @@ def test_two_releases_in_flight_at_once_never_share_a_parked_name(
     assert len(set(parked)) == 2, f"two live releases shared one parked name: {parked}"
     assert not first.exists() and not second.exists()
     assert held and not any(p.exists() for p in held), "every parked copy is deleted in the end"
+
+
+def test_a_symlink_under_the_base_pointing_at_another_checkout_releases_neither(
+    repo: Path, base: Path, park_root: Path, checkout: Path
+):
+    """The harmful direction of the same link, which nothing else covered.
+
+    `test_a_symlink_under_the_base_cannot_be_used_to_release_what_is_outside_it`
+    aims a link *out* of the base and `remove_checkout`'s lexical arm aims one
+    *in*; both pass with the final component followed. This one points inside
+    to inside, where following it means containment is judged on another row's
+    real checkout and then `os.replace` plus `rmtree` act on it: the link
+    survives, the real tree with its uncommitted work is gone, and the caller
+    is told the release succeeded. A checkout is a directory git created, so a
+    link here is not the thing the gate was asked to release.
+    """
+    (checkout / "uncommitted.txt").write_text("not committed anywhere\n")
+    link = base / "looks-like-its-own-checkout"
+    link.symlink_to(checkout, target_is_directory=True)
+
+    with pytest.raises(DirectoryOutsideBase):
+        release_directory(link, inside=base, park_root=park_root)
+
+    assert checkout.is_dir(), "the real checkout at the other end must survive"
+    assert (checkout / "uncommitted.txt").read_text() == "not committed anywhere\n"
+    assert (checkout / "work.txt").read_text() == "committed work in tree-one\n"
+    assert link.is_symlink(), "nothing may be unlinked on a refusal either"

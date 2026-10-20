@@ -126,16 +126,26 @@ def _resolved_without_probing_it(path: Path) -> Path:
     target, which is precisely the pre-rename probe AC9 forbids: asking adds
     nothing the rename will not answer, and licenses the act on a reply that
     may already be stale. So the *parent* is resolved — a different path, and
-    one the release never touches — ``..`` is flattened textually, and the
-    final component is only followed when ``lstat`` says it is a link, which
-    is the one shape whose destination containment has to be judged on.
+    one the release never touches — and ``..`` is flattened textually.
+
+    The final component is never followed. Following it and judging
+    containment on the destination releases the *destination*: an inside->
+    inside link (``<base>/link`` -> ``<base>/real``) passes containment on
+    ``<base>/real``, so the rename and the ``rmtree`` delete another row's
+    checkout — its uncommitted work included — while the link itself stays on
+    disk and the caller is told the release succeeded. A checkout is a
+    directory git created and never a link, so a link here is not the thing
+    this gate was asked to release, in either direction. It is refused.
     """
     parent = path.parent.resolve()
     candidate = Path(os.path.normpath(parent / path.name))
     # `os.path.islink`, not `Path.is_symlink()`: the latter is implemented
     # with `os.stat` in 3.11 and so probes the live path after all.
     if os.path.islink(candidate):
-        candidate = Path(os.path.realpath(candidate))
+        raise DirectoryOutsideBase(
+            f"{candidate} is a symlink, not a checkout; nothing was attempted",
+            uncleaned_path=str(candidate),
+        )
     return candidate
 
 
@@ -186,8 +196,10 @@ def release_directory(path: Path | str, *, inside: Path | str, park_root: Path |
     `inside` is the directory `path` must be a strict descendant of, compared
     segment-aware on resolved paths — which is what makes a sibling sharing a
     string prefix (``.worktrees-old/x`` against ``.worktrees``) a refusal where
-    the ``str.startswith`` guard this replaces accepted it, and a symlink under
-    the base pointing out of it a refusal too.
+    the ``str.startswith`` guard this replaces accepted it. A symlink is
+    refused outright, whichever side of the base it points at, because what a
+    release acts on must be the directory it was named and not whatever that
+    name currently dereferences to.
 
     `park_root` must be a sibling of `inside` under the same parent, so the
     rename is same-device: a cross-device ``os.replace`` answers EXDEV, which
