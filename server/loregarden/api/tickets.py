@@ -51,6 +51,7 @@ from loregarden.models.domain import (
 from loregarden.services import btw_service
 from loregarden.services.acceptance_criteria import load_checked, load_criteria
 from loregarden.services.artifact_service import list_ticket_artifacts
+from loregarden.services.block_classification import block_message_for
 from loregarden.services.blocked_on import blocked_on_clause, blocked_on_map, waiting_on_map
 from loregarden.services.btw_run_service import schedule_btw_exchange
 from loregarden.services.cli_settings import (
@@ -350,7 +351,6 @@ def _current_error(
 
 
 def _artifacts_grouped(session: Session, ticket: Ticket) -> dict:
-    from loregarden.models.domain import Workspace
     from loregarden.services.artifact_service import (
         _diff_artifact_is_valid,
         _test_artifact_is_valid,
@@ -419,7 +419,7 @@ def _artifacts_grouped(session: Session, ticket: Ticket) -> dict:
     if log_artifacts and _apply_log_artifacts(session, ticket_id, log_artifacts, grouped):
         return grouped
 
-    workspace = session.get(Workspace, ticket.workspace_id)
+    workspace = workspace_for(session, ticket.workspace_id)
     if workspace:
         if not grouped["diff"] or not _diff_artifact_is_valid(grouped["diff"] or {}):
             grouped["diff"] = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
@@ -906,6 +906,7 @@ def get_ticket(ticket_id: str, session: Session = Depends(get_session)) -> Ticke
         last_updated_by=ticket.last_updated_by,
         next_status=ticket.next_status,
         blocking_issues=normalize_timeout_stderr(ticket.blocking_issues),
+        block_message=normalize_timeout_stderr(block_message_for(session, ticket)),
         state_locked=ticket.state_locked,
         workflow_template_slug=template.slug if template else "",
         workflow_template_name=template.name if template else "",
