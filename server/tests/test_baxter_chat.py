@@ -1125,7 +1125,7 @@ def test_an_out_of_base_checkout_is_the_same_409_with_the_never_retryable_words(
     from unittest.mock import patch
 
     from loregarden.services.directory_release import DirectoryOutsideBase
-    from loregarden.services.worktree_service import WorktreeService
+    from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 
     session_id, root = _acting_thread_tree(client, db_session, commit=True)
 
@@ -1134,6 +1134,13 @@ def test_an_out_of_base_checkout_is_the_same_409_with_the_never_retryable_words(
         "remove_checkout",
         side_effect=DirectoryOutsideBase(
             "outside the worktrees folder",
+            # The seam stamps its own vocabulary on the way past
+            # (lg-external-harness-1026 AC14, AC18 migration):
+            # `directory_release` cannot name a `CleanupRefusal` without
+            # importing the module that imports it, and the gate's clause
+            # lookup is unguarded by design — a cause with no clause must fail
+            # loudly rather than inherit the other one's sentence.
+            refusal=CleanupRefusal.OUTSIDE_BASE,
             uncleaned_path=str(root),
             parked_path="",
         ),

@@ -41,6 +41,7 @@ from loregarden.services.target_branch import (
     target_branch_name,
 )
 from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.worktree_receipt import landing_on_record
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -115,7 +116,7 @@ def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandR
         )
 
     if not (
-        outcome.already_contained and _landing_on_record(repo_root, ticket, target, outcome.sha)
+        outcome.already_contained and landing_on_record(repo_root, ticket, target, outcome.sha)
     ):
         _record(session, ticket, outcome.sha, target)
     if outcome.already_contained:
@@ -156,22 +157,6 @@ def landing_would_succeed(session: Session, ticket: Ticket, workspace: Workspace
     if not source_sha or not target_sha:
         return False
     return merge_preview(repo_root, target_sha, source_sha).ok
-
-
-def _landing_on_record(repo_root: Path, ticket: Ticket, target: str, branch_sha: str) -> bool:
-    """Whether the ticket already records the commit that landed this branch.
-
-    `landed_sha` is the commit on the target that first contained the branch:
-    the merge commit when a landing merged it. Re-landing an already-contained
-    branch used to overwrite that with the branch tip, so the same ticket
-    named two different commits depending on how often it was landed (928).
-    """
-    return (
-        bool(ticket.landed_sha)
-        and ticket.landed_branch == target
-        and is_ancestor(repo_root, branch_sha, ticket.landed_sha)
-        and is_ancestor(repo_root, ticket.landed_sha, f"refs/heads/{target}")
-    )
 
 
 def _refresh_branch(repo_root: Path, branch: str, target: str) -> LandResult | None:

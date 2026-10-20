@@ -101,7 +101,11 @@ def _landed(session, workspace, external_id="LG-1"):
     the input for which the gate's next step is the destructive one."""
     ticket = _ticket(session, workspace, external_id)
     path = _tree_for(session, workspace, ticket)
-    (path / "work.txt").write_text("real work\n")
+    # A file per ticket (lg-external-harness-1026 implement, AC18): the receipt
+    # each tree earns lands its work in `main`, so a second tree committing the
+    # same path with the same contents is "nothing to commit" and the FIXTURE
+    # fails rather than the assertion.
+    (path / f"{external_id.lower()}.txt").write_text(f"real work in {external_id}\n")
     git(path, "add", "-A")
     git(path, "commit", "-q", "-m", "work")
     grant_receipt(session, ticket, Path(workspace.repo_path))

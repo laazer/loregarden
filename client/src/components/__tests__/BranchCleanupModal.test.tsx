@@ -146,7 +146,17 @@ test("deletes each selected branch, removing worktrees, and closes when all succ
 test("one branch failing does not stop the rest, and the failure is named", async () => {
   mockDelete.mockImplementation(async (_slug, branch) => {
     if (branch === "feature/a") throw new Error("worktree is locked");
-    return { deleted: branch };
+    // lg-external-harness-1026: the outcome is now a required field, so a
+    // deletion has to say it is one. The assertion below is unchanged.
+    return {
+      deleted: branch,
+      already_gone: false,
+      removed_worktrees: true,
+      outcome: "deleted" as const,
+      reason: "",
+      detail: "",
+      parked_path: "",
+    };
   });
 
   const { onClose } = renderModal([

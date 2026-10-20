@@ -1,6 +1,8 @@
 import { IconCloseButton } from "./IconCloseButton";
 
-import type { BranchTriageEntry } from "../lib/branchTriageApi";
+import type { BranchRemovalOutcome, BranchTriageEntry } from "../lib/branchTriageApi";
+import { removalNotice } from "../lib/branchRemovalNotices";
+import { BranchNoticeRow, BranchRefusalBlock } from "./BranchRemovalNotices";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
 
@@ -8,7 +10,17 @@ interface BranchDeleteConfirmModalProps {
   open: boolean;
   branch: BranchTriageEntry | null;
   isDeleting: boolean;
+  /** A transport or unknown failure — red, as before. */
   error?: string | null;
+  /**
+   * What the receipt gate answered, when it has answered.
+   *
+   * A refusal used to arrive here as `error`, which told the operator it had
+   * gone wrong. It had not: the gate worked and nothing was lost, so the two
+   * are separate props and are styled apart.
+   */
+  outcome?: BranchRemovalOutcome;
+  refusal?: { reason: string; detail: string; parked_path: string } | null;
   onClose: () => void;
   onConfirm: () => void;
 }
@@ -18,6 +30,8 @@ export function BranchDeleteConfirmModal({
   branch,
   isDeleting,
   error,
+  outcome,
+  refusal,
   onClose,
   onConfirm,
 }: BranchDeleteConfirmModalProps) {
@@ -28,6 +42,9 @@ export function BranchDeleteConfirmModal({
 
   const worktreePaths = branch.worktrees.map((item) => item.path).filter(Boolean);
   const removeWorktrees = worktreePaths.length > 0;
+  const notice = refusal
+    ? removalNotice(branch.name, { outcome: outcome ?? "refused", ...refusal }, branch.linked_tickets[0] ?? null)
+    : null;
 
   return (
     <ModalShell open onDismiss={isDeleting ? undefined : onClose} labelledBy="branch-delete-confirm-title" panelClassName="branch-delete-confirm-modal">
@@ -84,11 +101,21 @@ export function BranchDeleteConfirmModal({
           </div>
         ) : null}
 
-        {error ? (
-          <div className="branch-triage-delete-error" style={{ marginTop: 12 }}>
+        {error || (notice && outcome === "parked") ? (
+          <div className="branch-triage-delete-error branch-cleanup-failures" style={{ marginTop: 12 }}>
             {error}
+            {notice && outcome === "parked" ? (
+              <ul>
+                <BranchNoticeRow notice={notice} />
+              </ul>
+            ) : null}
           </div>
         ) : null}
+
+        <BranchRefusalBlock
+          notices={notice && outcome === "refused" ? [notice] : []}
+          pluralNoun="branch(es)"
+        />
       </div>
 
       <div className="modal-footer">

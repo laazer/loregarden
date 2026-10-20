@@ -296,7 +296,9 @@ def test_pr_status_ttl_is_longer_for_closed_and_merged_prs():
     assert PR_STATUS_TERMINAL_TTL_SECONDS > PR_STATUS_TTL_SECONDS
 
 
-def test_delete_unmerged_branch_requires_force(triage_workspace, triage_repo):
+def test_delete_unmerged_branch_requires_force(
+    triage_workspace, triage_repo, triage_session: Session
+):
     subprocess.run(
         ["git", "checkout", "-b", "feature/unmerged"],
         cwd=triage_repo,
@@ -314,14 +316,18 @@ def test_delete_unmerged_branch_requires_force(triage_workspace, triage_repo):
     subprocess.run(["git", "checkout", "main"], cwd=triage_repo, check=True, capture_output=True)
 
     with pytest.raises(ValueError, match="not fully merged"):
-        delete_branch(triage_workspace, "feature/unmerged", force=False)
+        delete_branch(triage_session, triage_workspace, "feature/unmerged", force=False)
 
-    delete_branch(triage_workspace, "feature/unmerged", force=True)
+    # The session is the first argument now (lg-external-harness-1026 (AC14/AC18)): the receipt gate resolves a
+    # worktree's owner from the database, so every removal path needs one.
+    delete_branch(triage_session, triage_workspace, "feature/unmerged", force=True)
     branch_names = _list_branches(resolve_workspace_root(triage_workspace))
     assert "feature/unmerged" not in branch_names
 
 
-def test_delete_branch_is_idempotent_when_already_gone(triage_workspace, triage_repo):
+def test_delete_branch_is_idempotent_when_already_gone(
+    triage_workspace, triage_repo, triage_session: Session
+):
     subprocess.run(
         ["git", "branch", "feature/gone"],
         cwd=triage_repo,
@@ -335,7 +341,12 @@ def test_delete_branch_is_idempotent_when_already_gone(triage_workspace, triage_
         capture_output=True,
     )
 
-    assert delete_branch(triage_workspace, "feature/gone", force=True) is False
+    # `.deleted`, not the bare bool (lg-external-harness-1026 (AC14/AC18)): the answer carries the typed
+    # outcome the three operator surfaces branch on. False still means "it was
+    # already gone".
+    assert (
+        delete_branch(triage_session, triage_workspace, "feature/gone", force=True).deleted is False
+    )
 
 
 def test_delete_branch_api_already_gone(client: TestClient, triage_workspace):
@@ -350,7 +361,9 @@ def test_delete_branch_api_already_gone(client: TestClient, triage_workspace):
     assert body["already_gone"] is True
 
 
-def test_delete_branch_blocked_by_worktree(triage_workspace, triage_repo, tmp_path):
+def test_delete_branch_blocked_by_worktree(
+    triage_workspace, triage_repo, triage_session: Session, tmp_path
+):
     subprocess.run(
         ["git", "branch", "feature/worktree"],
         cwd=triage_repo,
@@ -367,19 +380,28 @@ def test_delete_branch_blocked_by_worktree(triage_workspace, triage_repo, tmp_pa
     subprocess.run(["git", "checkout", "main"], cwd=triage_repo, check=True, capture_output=True)
 
     with pytest.raises(ValueError, match="worktree"):
-        delete_branch(triage_workspace, "feature/worktree", force=True)
+        delete_branch(triage_session, triage_workspace, "feature/worktree", force=True)
 
-    assert (
-        delete_branch(
-            triage_workspace,
-            "feature/worktree",
-            force=True,
-            remove_worktrees=True,
-        )
-        is True
+    # BEHAVIOUR THE SPEC NO LONGER WANTS (lg-external-harness-1026 (AC14/AC18)). This worktree was cut
+    # by raw git and has no `worktrees` row, so there is no owner to resolve a
+    # receipt for and no record of whether the work it holds finished. AC14's
+    # last sentence makes that a REFUSAL that is reported, not performed —
+    # which is the branch-triage half of the bug this ticket closes — so the
+    # branch survives with it. The blocked-without-remove_worktrees half above
+    # is unchanged.
+    report = delete_branch(
+        triage_session,
+        triage_workspace,
+        "feature/worktree",
+        force=True,
+        remove_worktrees=True,
     )
+    assert report.outcome.value == "refused"
+    assert report.deleted is False
+    assert report.reason and report.detail
+    assert wt_path.is_dir()
     branch_names = _list_branches(resolve_workspace_root(triage_workspace))
-    assert "feature/worktree" not in branch_names
+    assert "feature/worktree" in branch_names
 
 
 def test_remove_branch_worktree_leaves_branch_intact(
@@ -401,14 +423,22 @@ def test_remove_branch_worktree_leaves_branch_intact(
     assert len(branch["worktrees"]) == 1
     assert branch["worktrees"][0]["is_primary"] is False
 
-    remove_branch_worktree(triage_workspace, "feature/wt-cleanup", str(wt_path))
+    # BEHAVIOUR THE SPEC NO LONGER WANTS (lg-external-harness-1026 (AC14/AC18)): a path git has
+    # registered and the database has not is refused and reported. What this
+    # test is named for still holds — the branch is left alone either way.
+    report = remove_branch_worktree(
+        triage_session, triage_workspace, "feature/wt-cleanup", str(wt_path)
+    )
 
+    assert report.outcome.value == "refused"
     branch_names = _list_branches(resolve_workspace_root(triage_workspace))
     assert "feature/wt-cleanup" in branch_names
-    assert not wt_path.exists()
+    assert wt_path.is_dir()
 
 
-def test_remove_branch_worktree_rejects_unknown_path(triage_workspace, triage_repo):
+def test_remove_branch_worktree_rejects_unknown_path(
+    triage_workspace, triage_repo, triage_session: Session
+):
     subprocess.run(
         ["git", "branch", "feature/no-worktree"],
         cwd=triage_repo,
@@ -416,12 +446,16 @@ def test_remove_branch_worktree_rejects_unknown_path(triage_workspace, triage_re
         capture_output=True,
     )
     with pytest.raises(ValueError, match="No worktree"):
-        remove_branch_worktree(triage_workspace, "feature/no-worktree", "/tmp/not-a-worktree")
+        remove_branch_worktree(
+            triage_session, triage_workspace, "feature/no-worktree", "/tmp/not-a-worktree"
+        )
 
 
-def test_remove_branch_worktree_rejects_primary_checkout(triage_workspace, triage_repo):
+def test_remove_branch_worktree_rejects_primary_checkout(
+    triage_workspace, triage_repo, triage_session: Session
+):
     with pytest.raises(ValueError, match="primary repository checkout"):
-        remove_branch_worktree(triage_workspace, "main", str(triage_repo.resolve()))
+        remove_branch_worktree(triage_session, triage_workspace, "main", str(triage_repo.resolve()))
 
 
 def test_remove_worktree_api(client: TestClient, triage_repo, db_session: Session, tmp_path):
@@ -449,14 +483,25 @@ def test_remove_worktree_api(client: TestClient, triage_repo, db_session: Sessio
         params={"branch": "feature/wt-api"},
         json={"path": str(wt_path)},
     )
+    # BEHAVIOUR THE SPEC NO LONGER WANTS (lg-external-harness-1026 (AC14/AC18)): this worktree has no
+    # `worktrees` row, so the gate refuses it — a 200 carrying `refused`, not a
+    # 4xx, because the gate worked and nothing was lost. The two pre-existing
+    # keys keep their meaning beside the new ones.
     assert res.status_code == 200
-    assert res.json() == {"branch": "feature/wt-api", "removed_path": str(wt_path)}
-    assert not wt_path.exists()
+    body = res.json()
+    assert body["branch"] == "feature/wt-api"
+    assert body["removed_path"] == str(wt_path)
+    assert body["outcome"] == "refused"
+    assert body["reason"] and body["detail"]
+    assert body["parked_path"] == ""
+    assert wt_path.is_dir()
 
+    # A path that is not a registered worktree at all is still a 400: that is
+    # a bad request, not a gate decision.
     bad = client.post(
         f"/api/workspaces/{ws.slug}/branch-triage/worktrees/remove",
         params={"branch": "feature/wt-api"},
-        json={"path": str(wt_path)},
+        json={"path": str(wt_path / "nowhere")},
     )
     assert bad.status_code == 400
 
@@ -1184,8 +1229,15 @@ def test_the_delete_endpoint_carries_an_explicit_refused_outcome(client, isolate
     )
     assert body["detail"]
     assert body["parked_path"] == ""
-    # The pre-existing keys keep their meaning.
+    # The pre-existing keys keep their meaning (AC22) — which is a claim about
+    # their VALUES on this answer, not just their presence. A refusal leaves
+    # the branch exactly where it was, so "it was not there" is false about it;
+    # reporting the branch this gate just declined to touch as already gone
+    # would be the same kind of record-false-about-its-own-subject this ticket
+    # exists to delete, re-created in the body that reports the refusal.
     assert set(body) >= {"deleted", "already_gone", "removed_worktrees"}
+    assert body["already_gone"] is False
+    assert body["removed_worktrees"] is False
     assert path.is_dir()
 
 

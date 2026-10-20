@@ -1,7 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { removeBranchWorktree, type BranchTriageEntry } from "../lib/branchTriageApi";
-import { describeError } from "../state/toastStore";
+import { describeError, pushToast } from "../state/toastStore";
+import { removalNotice, type BranchRemovalNotice } from "../lib/branchRemovalNotices";
+import { BranchNoticeRow, BranchRefusalBlock } from "./BranchRemovalNotices";
 import { IconCloseButton } from "./IconCloseButton";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
@@ -18,11 +21,27 @@ export function BranchWorktreesModal({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
+  // The gate can refuse this removal, and a refusal is not a failure: it means
+  // nothing was lost. The two are carried apart so they can be styled apart.
+  const [refusals, setRefusals] = useState<BranchRemovalNotice[]>([]);
+  const [parked, setParked] = useState<BranchRemovalNotice | null>(null);
 
   const remove = useMutation({
     meta: { errorTitle: "Remove worktree" },
     mutationFn: (path: string) => removeBranchWorktree(workspaceSlug, branch!.name, path),
-    onSuccess: () => {
+    onSuccess: (result, path) => {
+      const ticket = branch?.linked_tickets[0] ?? null;
+      const notice = removalNotice(path, result, ticket);
+      setRefusals(result.outcome === "refused" ? [notice] : []);
+      setParked(result.outcome === "parked" ? notice : null);
+      if (result.outcome === "parked") {
+        // Survives the operator closing this dialog, which the block does not.
+        pushToast({
+          tone: "error",
+          title: "The checkout is parked, not deleted",
+          message: result.detail || `Parked at ${result.parked_path}`,
+        });
+      }
       qc.invalidateQueries({ queryKey: ["branch-triage", workspaceSlug] });
     },
   });
@@ -65,7 +84,10 @@ export function BranchWorktreesModal({
                   </span>
                 </div>
                 <Button
-                  variant="secondary" className="btn-compact"
+                  variant="secondary" compact
+                  // Every row, not just the row being removed: the release is a
+                  // rename-then-delete, and a second one issued mid-flight has
+                  // no row left to rename.
                   disabled={wt.is_primary || remove.isPending}
                   title={wt.is_primary ? "Can't remove the primary repository checkout" : undefined}
                   onClick={() => {
@@ -73,6 +95,8 @@ export function BranchWorktreesModal({
                       ? `"${wt.path}" has uncommitted changes that will be lost. Delete this worktree anyway?`
                       : `Delete worktree "${wt.path}"?`;
                     if (window.confirm(message)) {
+                      setRefusals([]);
+                      setParked(null);
                       remove.mutate(wt.path);
                     }
                   }}
@@ -84,11 +108,18 @@ export function BranchWorktreesModal({
           </ul>
         )}
 
-        {remove.error ? (
-          <div className="branch-triage-delete-error" style={{ marginTop: 12 }}>
-            {describeError(remove.error, "Failed to remove worktree")}
+        {remove.error || parked ? (
+          <div className="branch-triage-delete-error branch-cleanup-failures" style={{ marginTop: 12 }}>
+            {remove.error ? describeError(remove.error, "Failed to remove worktree") : null}
+            {parked ? (
+              <ul>
+                <BranchNoticeRow notice={parked} />
+              </ul>
+            ) : null}
           </div>
         ) : null}
+
+        <BranchRefusalBlock notices={refusals} pluralNoun="worktree(s)" />
       </div>
     </ModalShell>
   );

@@ -1,7 +1,7 @@
 """Git worktree service for parallel agent execution isolation."""
 
 import logging
-import shutil
+import os
 import subprocess
 from datetime import datetime, timezone
 from enum import Enum
@@ -18,6 +18,13 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.services.branch_takes_target import MergeTurnSeat, take_target
+from loregarden.services.directory_release import (
+    DirectoryOutsideBase,
+    DirectoryReleaseFailed,
+    DirectoryState,
+    directory_state,
+    release_directory,
+)
 from loregarden.services.git_branch import (
     chat_session_branch,
     resolve_ticket_branch,
@@ -25,6 +32,11 @@ from loregarden.services.git_branch import (
 )
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError, require_clean_checkout
+from loregarden.services.process_identity import (
+    BootIdentityUnavailable,
+    ClaimIdentity,
+    claim_fields,
+)
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, select
 
@@ -139,6 +151,11 @@ class WorktreeService:
         self.session = session
         self.repo_path = Path(repo_path).resolve()
         self.worktree_base = self.repo_path.parent / ".worktrees"
+        #: Where a release renames a checkout to before deleting it. A SIBLING
+        #: of the base under the same parent, so `os.replace` is a same-device
+        #: rename: a cross-device one answers EXDEV, which is not atomic and
+        #: would put the check-then-act window straight back.
+        self.park_root = self.repo_path.parent / ".worktrees-releasing"
 
     def create_worktree(
         self,
@@ -201,7 +218,7 @@ class WorktreeService:
         existing = self.active_worktree_for_ticket(ticket.id)
         if existing:
             if Path(existing.worktree_path).is_dir():
-                return existing
+                return self._restamp_claim(existing)
             # Recorded but gone: a manual `git worktree remove`, a wiped temp
             # directory, or a cleanup that crashed halfway. Handing the path
             # back would set a nonexistent cwd on the run.
@@ -243,7 +260,7 @@ class WorktreeService:
         existing = self.active_worktree_for_chat_session(chat_session.id)
         if existing:
             if Path(existing.worktree_path).is_dir():
-                return existing
+                return self._restamp_claim(existing)
             logger.warning(
                 "Worktree %s for chat session %s is missing at %s; cutting a replacement",
                 existing.id,
@@ -284,6 +301,41 @@ class WorktreeService:
         )
         return self.session.exec(stmt).first()
 
+    def _restamp_claim(self, worktree: Worktree) -> Worktree:
+        """Record the process reusing this tree as its claimant.
+
+        A ticket's stages share one tree across processes, and a chat thread's
+        turns do the same, so a claim left at the process that CUT the tree is
+        a claim the next sweep reads as a finished stage's pid — gone, and the
+        tree therefore unclaimed while an agent is writing to it. The claim
+        names whoever is using it now.
+
+        A box that cannot read its own boot stamp must not lose the tree it
+        just cut: an unstampable claim is left as it was, and the gate reads an
+        unreadable or absent claim conservatively. This is the one place the
+        raise is swallowed, and the reason is that the alternative is failing
+        a run over its own bookkeeping.
+        """
+        try:
+            claim = ClaimIdentity.current()
+        except BootIdentityUnavailable:
+            # silent-ok: the claim is bookkeeping, and an unstamped or stale one
+            # is read as unproven by the gate, which keeps the tree — so the
+            # failure cannot license a delete. Logged, never swallowed quietly.
+            logger.warning(
+                "Could not stamp a claim on worktree %s; the gate will treat it as unproven",
+                worktree.id,
+                exc_info=True,
+            )
+            return worktree
+        worktree.claim_pid = str(claim.pid)
+        worktree.claim_birth = claim.birth
+        worktree.claim_boot_id = claim.boot_id
+        self.session.add(worktree)
+        self.session.commit()
+        self.session.refresh(worktree)
+        return worktree
+
     def _retire_missing(self, worktree: Worktree) -> None:
         """Mark a vanished worktree cleaned and free the branch it still holds.
 
@@ -317,15 +369,14 @@ class WorktreeService:
         # silent-ok: cleanup on an already-failing path; the WorktreeRefreshError
         # below carries the merge's own output.
         run_git(["merge", "--abort"], cwd=str(worktree_path), check=False, capture_output=True)
-        # silent-ok: same failing path; a tree that survives the remove is pruned
-        # by the next `worktree add` (see _retire_missing), and the error is raised
-        # either way.
-        run_git(
-            ["worktree", "remove", "--force", str(worktree_path)],
-            cwd=str(self.repo_path),
-            check=False,
-            capture_output=True,
-        )
+        # The forced checkout deletion that used to run here is gone
+        # (lg-external-harness-1026 AC16). It was the one destructive act in
+        # this tree gated on nothing whatsoever — not a premise, not a receipt,
+        # not a glance at the checkout — and its own silent-ok waiver argued it
+        # was unnecessary: the next `worktree add` prunes the metadata either
+        # way. The error below still carries git's own output, and the operator
+        # still has the conflicted tree they need in order to resolve it, with
+        # their uncommitted files in it.
         raise WorktreeRefreshError(
             f"Branch {branch!r} could not take {parent_branch!r} before starting: {detail}"
         )
@@ -404,6 +455,7 @@ class WorktreeService:
                 worktree_path=str(worktree_path),
                 state=WorktreeState.ACTIVE,
                 merge_base=head.stdout.strip(),
+                **claim_fields(ClaimIdentity.current()),
             )
             self.session.add(worktree)
             self.session.commit()
@@ -678,83 +730,88 @@ class WorktreeService:
             )
             return False
 
-    def remove_checkout(self, worktree: Worktree) -> CleanupRefusal | None:
-        """Unlink a worktree's checkout and stamp the row CLEANUP.
+    def remove_checkout(self, worktree: Worktree) -> None:
+        """Release a worktree's checkout and stamp the row CLEANUP.
 
-        Returns ``None`` when the row is settled — which includes "nothing was
-        on disk to unlink", the case `reconcile_worktrees` depends on — and
-        otherwise the :class:`CleanupRefusal` member naming which of the two
-        conditions held. The answer is typed rather than a bool because the two
-        call for opposite operator responses: OUTSIDE_BASE never clears, and
-        telling someone to clear a path is not the remedy for it, while
-        REMOVE_RAISED usually clears on the next attempt.
+        A command, not a question. ``None`` is the whole success case — which
+        includes "nothing was on disk to unlink", the case
+        `reconcile_worktrees` depends on — and every failure RAISES
+        :class:`~loregarden.services.directory_release.DirectoryReleaseFailed`
+        carrying the :class:`CleanupRefusal` member for the cause and the path
+        a failed delete parked the checkout at.
 
-        OUTSIDE_BASE is decided on BOTH the recorded spelling and the resolved
-        path, because each arm admits what the other refuses and only the pair
-        is an invariant. ``is_relative_to`` compares path *parts*, so neither
-        arm accepts the sibling whose name merely extends the base's
+        It used to answer ``False`` for three different things, then a
+        ``CleanupRefusal`` member for two: better vocabulary, same shape — a
+        value a caller can forget to read. All five production readers were
+        truthiness readers of the bool, so a refusal read as a removal.
+        `retire_worktree` is now the one place that catches this.
+
+        OUTSIDE_BASE is decided HERE, on BOTH the recorded spelling and the
+        resolved path, because each arm admits what the other refuses and only
+        the pair is an invariant. ``is_relative_to`` compares path *parts*, so
+        neither arm accepts the sibling whose name merely extends the base's
         (``.worktrees-salvage``) — which the ``str(path).startswith(str(base))``
         guard this replaced did accept. The resolved arm is needed because
         ``PurePath.is_relative_to`` does not normalise ``..``, so a lexical
         check alone admits a path that climbs back out. The lexical arm is
         needed because resolution follows symlinks: a path spelled outside the
-        base that links *into* it resolves inside, and ``git worktree remove
-        --force`` on that link deletes the real checkout at the other end —
-        another row's uncommitted work — after which the dangling link reports
-        ``exists() is False`` and the row would be stamped "settled". Requiring
-        both arms is what makes "nothing outside the base is ever removed"
-        true rather than merely usually true. ``create_worktree`` persists
-        ``str(self.worktree_base / name)``, the base's own spelling, so every
-        legitimately created row satisfies the lexical arm, and each arm
-        compares like against like, so a resolved/unresolved mismatch (macOS
-        ``/var`` vs ``/private/var``) cannot arise.
+        base that links *into* it resolves inside, and removing that link
+        deletes the real checkout at the other end — another row's uncommitted
+        work. ``release_directory`` judges containment on the resolved path
+        only, which is right for a general release and not sufficient for a
+        row whose recorded spelling is itself evidence.
 
-        Nothing is logged for OUTSIDE_BASE: the returned member IS the
-        surfacing, and every caller reports it with the row id and the base
-        directory a reader needs. The raising path keeps its ``exc_info``
-        record, because which exception from which call is the one thing the
-        member cannot carry.
+        Nothing is logged. The raise IS the surfacing, and it carries the cause
+        the member cannot: which exception, from which call, with which errno,
+        as ``__cause__``.
         """
         worktree_path = Path(worktree.worktree_path)
 
-        # Containment, decided on the recorded spelling AND on where the
-        # removal would actually land. Neither arm alone is sufficient: see
-        # the docstring above for the shape each one is the only guard against.
         if not (
             worktree_path.is_relative_to(self.worktree_base)
             and worktree_path.resolve().is_relative_to(self.worktree_base.resolve())
         ):
-            return CleanupRefusal.OUTSIDE_BASE
+            raise DirectoryOutsideBase(
+                f"{worktree.worktree_path!r} is outside {self.worktree_base}; nothing was "
+                "attempted and no retry can change that",
+                refusal=CleanupRefusal.OUTSIDE_BASE,
+                uncleaned_path=worktree.worktree_path,
+            )
 
-        try:
-            if worktree_path.exists():
-                logger.info(f"Removing worktree: {worktree_path}")
-                # silent-ok: removal is verified below — if the path still
-                # exists the shutil fallback removes it, so a failure here has a
-                # real alternate path rather than passing unnoticed
-                run_git(
-                    ["worktree", "remove", "--force", str(worktree_path)],
-                    cwd=str(self.repo_path),
-                    check=False,  # Don't fail if worktree already gone
-                    capture_output=True,
+        # `directory_state` first, so a path the kernel will not describe raises
+        # rather than reading as nothing. It answers ABSENT for a plain file as
+        # well as for a missing path, and a FILE recorded where a checkout
+        # belongs is not nothing — settling the row on it would drop the only
+        # record of a corrupt path — so the release is attempted and the
+        # rename's own answer says what happened. `os.path.lexists` is second
+        # for the reason it cannot be first: it returns False on an EACCES,
+        # which is the swallow `directory_state` exists to prevent.
+        if directory_state(worktree_path) is DirectoryState.PRESENT or os.path.lexists(
+            worktree_path
+        ):
+            logger.info("Removing worktree: %s", worktree_path)
+            try:
+                release_directory(
+                    worktree_path,
+                    inside=self.worktree_base,
+                    park_root=self.park_root,
                 )
+            # The member is this module's vocabulary, stamped on the way past:
+            # `directory_release` cannot name a `CleanupRefusal` without
+            # importing the module that imports it. Two handlers rather than a
+            # type test, so a third cause added to the hierarchy has to choose.
+            except DirectoryOutsideBase as failed:
+                failed.refusal = CleanupRefusal.OUTSIDE_BASE
+                raise
+            except DirectoryReleaseFailed as failed:
+                failed.refusal = CleanupRefusal.REMOVE_RAISED
+                raise
 
-                # Remove directory if still exists
-                if worktree_path.exists():
-                    shutil.rmtree(worktree_path)
-
-            # Update record
-            worktree.state = WorktreeState.CLEANUP
-            worktree.cleaned_at = datetime.now(timezone.utc)
-            self.session.add(worktree)
-            self.session.commit()
-
-            logger.info(f"Cleaned up worktree {worktree.id}")
-            return None
-
-        except Exception as e:
-            logger.error(f"Error cleaning up worktree: {e}", exc_info=True)
-            return CleanupRefusal.REMOVE_RAISED
+        worktree.state = WorktreeState.CLEANUP
+        worktree.cleaned_at = datetime.now(timezone.utc)
+        self.session.add(worktree)
+        self.session.commit()
+        logger.info("Cleaned up worktree %s", worktree.id)
 
     def get_worktree(self, worktree_id: str) -> Worktree | None:
         """Fetch worktree by ID."""

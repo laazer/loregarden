@@ -14,17 +14,20 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TypeVar
 
-from loregarden.models.domain import Ticket, Workspace
+from loregarden.models.domain import RemovalOutcome, Ticket, Workspace, Worktree, WorktreeState
 from loregarden.services.artifact_service import (
     _resolve_upstream_ref,
     branch_diff_manifest,
     capture_branch_file_diff,
     git_base_ref,
 )
+from loregarden.services.branch_landed import branch_work_has_landed
 from loregarden.services.file_editor import _current_branch, _list_branches, _parse_worktrees
 from loregarden.services.git_branch import resolve_ticket_branch, validate_branch_name
 from loregarden.services.git_subprocess import run_gh, run_git
 from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.worktree_lifecycle import KeepReason, Retirement, retire_worktree
+from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -188,42 +191,6 @@ def _branch_ahead_behind(repo_root: Path, base: str, branch: str) -> tuple[int, 
         )
         return 0, 0
     return ahead, behind
-
-
-def _branch_squash_merged(repo_root: Path, base: str, branch: str) -> bool:
-    """Detect a branch whose commits were squashed and merged into base.
-
-    Commit counts compare by SHA, so a branch that was squashed into a single
-    commit on `base` still looks "ahead" even though its changes already landed
-    — the squash commit has a different SHA than the branch's original commits.
-    Treat the branch as merged if every file it touched since the merge-base is
-    byte-identical between the branch tip and `base`. `base...branch` already
-    diffs from the merge-base, so no separate merge-base lookup is needed.
-    """
-    files_proc = _git(repo_root, "diff", "--name-only", f"{base}...{branch}")
-    if files_proc.returncode != 0:
-        return False
-    changed_files = [line for line in (files_proc.stdout or "").splitlines() if line.strip()]
-    if not changed_files:
-        return True
-
-    diff_proc = _git(repo_root, "diff", "--quiet", base, branch, "--", *changed_files)
-    if diff_proc.returncode not in (0, 1):
-        return False
-    return diff_proc.returncode == 0
-
-
-def branch_work_has_landed(repo_root: Path, base: str, branch: str) -> bool:
-    """Public name for :func:`_branch_squash_merged`, for callers that delete.
-
-    The same predicate the cleanup dialog pre-selects on, and the only bar at
-    which removing a ref destroys nothing: the branch's content is already in
-    `base`, so what the ref was keeping reachable is reachable without it.
-    Exported because `chat_branch_sweep` deletes on it unattended, and a sweep
-    reaching into another module's underscore is how a safety bar gets changed
-    by someone who never saw the caller.
-    """
-    return _branch_squash_merged(repo_root, base, branch)
 
 
 def _branch_last_commit(repo_root: Path, branch: str) -> dict[str, str]:
@@ -602,7 +569,7 @@ def branch_triage_snapshot(session: Session, workspace: Workspace) -> dict[str, 
     squash_merged = {
         name
         for name, merged in _map_parallel(
-            lambda name: (name, _branch_squash_merged(repo_root, base, name)),
+            lambda name: (name, branch_work_has_landed(repo_root, base, name)),
             [name for name in branch_names if branch_refs[name].ahead > 0],
         )
         if merged
@@ -853,15 +820,159 @@ def _format_worktree_block_message(branch: str, worktree_paths: list[str]) -> st
     )
 
 
-def _remove_git_worktree(repo_root: Path, worktree_path: str) -> None:
-    proc = _git(repo_root, "worktree", "remove", "--force", worktree_path)
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "worktree remove failed").strip()
-        raise ValueError(detail)
+@dataclass(frozen=True)
+class WorktreeRemoval:
+    """What happened to one checkout branch triage was asked to remove.
+
+    A typed outcome rather than "the call did not raise". The three operator
+    surfaces that reach this read `outcome` and nothing else to decide what to
+    render: `deleted` is green, `refused` is amber and means nothing was lost,
+    `parked` is the loud one and carries the only record of where the bytes
+    went.
+
+    `reason` is the gate's own member name as a snake_case key — a stable thing
+    to group refusals on, where the rendered sentence is not — and is "" on a
+    deletion. `detail` is the gate's sentence, which the surface prints.
+    """
+
+    outcome: RemovalOutcome
+    path: str
+    reason: str = ""
+    detail: str = ""
+    parked_path: str = ""
+
+    def as_payload(self, branch: str) -> dict[str, object]:
+        """The removal endpoint's body.
+
+        Built here and not in the route because the route may not name this
+        vocabulary: a bare `"refused"` or `"deleted"` written in the API layer
+        has nothing behind it the day somebody types `"refuse"`, which is what
+        the py-organization gate is for.
+        """
+        return {
+            "branch": branch,
+            "removed_path": self.path,
+            "outcome": self.outcome.value,
+            "reason": self.reason,
+            "detail": self.detail,
+            "parked_path": self.parked_path,
+        }
 
 
-def remove_branch_worktree(workspace: Workspace, branch: str, path: str) -> None:
-    """Remove a single worktree linked to a branch, leaving the branch itself intact."""
+@dataclass(frozen=True)
+class BranchDeletion:
+    """What happened to a branch, and to the checkouts that were on it.
+
+    `deleted` keeps its old meaning — False is "it was already gone" — and
+    `outcome` is what the client branches on. A removal the receipt gate
+    refused refuses the whole delete: leaving the checkout and taking the
+    branch would drop the only ref keeping its commits reachable, which is the
+    same mistake as force-deleting a fan-out loser's branch.
+    """
+
+    outcome: RemovalOutcome
+    deleted: bool
+    removed_worktrees: bool = False
+    reason: str = ""
+    detail: str = ""
+    parked_path: str = ""
+
+    def as_payload(self, branch: str) -> dict[str, object]:
+        """The delete endpoint's body, with the three pre-existing keys intact.
+
+        `deleted` is still the branch name and `already_gone` still means "it
+        was not there"; `outcome` is the new field the client branches on. Here
+        rather than in the route for the reason `WorktreeRemoval.as_payload`
+        gives.
+
+        `already_gone` is read against the outcome and not from `deleted`
+        alone, because a refusal also leaves `deleted` False — and answering
+        "it was already gone" for a branch the gate just refused to touch, and
+        which is therefore still right there, is a payload that is false about
+        its own subject. That is the failure this ticket exists to remove, so
+        it may not be reintroduced in the body that reports it.
+        """
+        gone = self.outcome is RemovalOutcome.DELETED and not self.deleted
+        return {
+            "deleted": branch,
+            "already_gone": gone,
+            "removed_worktrees": self.removed_worktrees,
+            "outcome": self.outcome.value,
+            "reason": self.reason,
+            "detail": self.detail,
+            "parked_path": self.parked_path,
+        }
+
+
+def _reason_key(outcome: Retirement) -> str:
+    """The gate's refusal as the key a client groups on, or "" for a deletion.
+
+    The member's NAME, lowercased: `no_receipt`, `cleanup_failed`. Not the
+    value, which is operator copy and changes when the copy is tightened, and
+    not the rendered sentence, which is what grouping on prose would mean.
+    """
+    return "" if outcome.refusal is None else outcome.refusal.name.lower()
+
+
+def _as_removal(path: str, outcome: Retirement) -> WorktreeRemoval:
+    """One gate answer, in the shape the API and the three surfaces read."""
+    if outcome.refusal is None:
+        return WorktreeRemoval(outcome=RemovalOutcome.DELETED, path=path)
+    return WorktreeRemoval(
+        outcome=RemovalOutcome.PARKED if outcome.parked_path else RemovalOutcome.REFUSED,
+        path=path,
+        reason=_reason_key(outcome),
+        # The member's own words in front of the gate's sentence. The `reason`
+        # key beside it is what a client GROUPS on; this is what it renders,
+        # and a reader of one line needs to know which premise fired before
+        # they read what it did about it.
+        detail=f"{outcome.refusal.value} — {outcome.detail}",
+        parked_path=outcome.parked_path,
+    )
+
+
+def _release_checkout(
+    session: Session, workspace: Workspace, repo_root: Path, path: str
+) -> WorktreeRemoval:
+    """Remove one checkout through the receipt gate, or report why not.
+
+    A path git has registered and the `worktrees` table does not is a tree
+    whose completion cannot be proved: there is no owner to resolve a receipt
+    for, no claim to read and no row to record the refusal on. It is REPORTED,
+    not performed — removing it anyway is the branch-triage half of exactly the
+    bug this gate closes, and it is the half the three operator surfaces
+    actually reach.
+    """
+    row = session.exec(
+        select(Worktree)
+        .where(Worktree.worktree_path == path)
+        .where(Worktree.state == WorktreeState.ACTIVE)
+    ).first()
+    if row is None:
+        return WorktreeRemoval(
+            outcome=RemovalOutcome.REFUSED,
+            path=path,
+            reason=KeepReason.NO_RECEIPT.name.lower(),
+            detail=(
+                f"Nothing was deleted: {path} has no worktrees row, so there is no record "
+                "of whose work it holds or whether that work finished. Land the branch, or "
+                "publish the tree, from the ticket that owns it."
+            ),
+        )
+    service = WorktreeService(session, repo_path=str(repo_root))
+    return _as_removal(path, retire_worktree(session, service, row))
+
+
+def remove_branch_worktree(
+    session: Session, workspace: Workspace, branch: str, path: str
+) -> WorktreeRemoval:
+    """Remove a single worktree linked to a branch, leaving the branch intact.
+
+    Through the gate (lg-external-harness-1026 AC14). It used to force the
+    removal with git's own plumbing on whatever path it was handed, which is a
+    destructive act reached from an observation of shape: git says a checkout
+    is registered there, so it must be safe to delete.
+    """
     validate_branch_name(branch)
     repo_root = resolve_workspace_root(workspace)
     if not _is_git_repo(repo_root):
@@ -875,24 +986,86 @@ def remove_branch_worktree(workspace: Workspace, branch: str, path: str) -> None
     if path == main_repo_path:
         raise ValueError("Cannot remove the primary repository checkout")
 
-    _remove_git_worktree(repo_root, path)
+    return _release_checkout(session, workspace, repo_root, path)
+
+
+def _release_checkouts_on(
+    session: Session,
+    workspace: Workspace,
+    repo_root: Path,
+    worktree_paths: list[str],
+    *,
+    branch: str,
+    current: str | None,
+) -> BranchDeletion | None:
+    """Release every checkout on `branch`, or the first refusal that stopped it.
+
+    `None` means every checkout is gone and the caller may take the branch.
+    Anything else is the gate's own answer, passed through unchanged — the
+    whole delete refuses, because taking the branch while a checkout stays
+    drops the only ref keeping its commits reachable.
+    """
+    main_repo_path = str(repo_root.resolve())
+    for path in worktree_paths:
+        if path == main_repo_path and branch == current:
+            raise ValueError(
+                "Cannot delete the currently checked-out branch. Checkout another branch first."
+            )
+        removal = _release_checkout(session, workspace, repo_root, path)
+        if removal.outcome is not RemovalOutcome.DELETED:
+            return BranchDeletion(
+                outcome=removal.outcome,
+                deleted=False,
+                reason=removal.reason,
+                detail=removal.detail,
+                parked_path=removal.parked_path,
+            )
+    return None
+
+
+def _branch_delete_failure(
+    repo_root: Path,
+    branch: str,
+    proc: subprocess.CompletedProcess[str],
+    worktree_paths: list[str],
+) -> BranchDeletion:
+    """What a non-zero `git branch -d` meant, as an answer or a raise.
+
+    Only one exit is not a failure: git saying the branch is not there, which
+    is the already-gone answer. Everything else keeps git's own words rather
+    than a sentence of ours written over them.
+    """
+    detail = (proc.stderr or proc.stdout or "delete failed").strip()
+    if "not found" in detail.lower():
+        return BranchDeletion(outcome=RemovalOutcome.DELETED, deleted=False)
+    if "used by worktree" in detail.lower():
+        match_paths = worktree_paths or worktree_paths_for_branch(repo_root, branch)
+        if match_paths:
+            raise ValueError(_format_worktree_block_message(branch, match_paths))
+    raise ValueError(detail)
 
 
 def delete_branch(
+    session: Session,
     workspace: Workspace,
     branch: str,
     *,
     force: bool = False,
     remove_worktrees: bool = False,
-) -> bool:
-    """Delete a local branch. Returns True if the branch was removed, False if already gone."""
+) -> BranchDeletion:
+    """Delete a local branch, and the checkouts on it when asked.
+
+    Refuses the whole operation when the receipt gate refuses any of those
+    checkouts: the branch is the last thing keeping its commits reachable, so
+    dropping it while the checkout stays is how a refusal buys nothing.
+    """
     validate_branch_name(branch)
     repo_root = resolve_workspace_root(workspace)
     if not _is_git_repo(repo_root):
         raise ValueError("Workspace is not a git repository")
 
     if not _branch_exists(repo_root, branch):
-        return False
+        return BranchDeletion(outcome=RemovalOutcome.DELETED, deleted=False)
 
     current = _current_branch(repo_root)
     main_repo_path = str(repo_root.resolve())
@@ -907,26 +1080,21 @@ def delete_branch(
         raise ValueError(_format_worktree_block_message(branch, worktree_paths))
 
     if worktree_paths and remove_worktrees:
-        for path in worktree_paths:
-            if path == main_repo_path and branch == current:
-                raise ValueError(
-                    "Cannot delete the currently checked-out branch. Checkout another branch first."
-                )
-            _remove_git_worktree(repo_root, path)
+        refused = _release_checkouts_on(
+            session, workspace, repo_root, worktree_paths, branch=branch, current=current
+        )
+        if refused is not None:
+            return refused
 
     base = git_base_ref(repo_root)
     if base and branch == base:
         raise ValueError("Cannot delete the base branch")
 
-    args = ["branch", "-D" if force else "-d", branch]
-    proc = _git(repo_root, *args)
+    proc = _git(repo_root, "branch", "-D" if force else "-d", branch)
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "delete failed").strip()
-        if "not found" in detail.lower():
-            return False
-        if "used by worktree" in detail.lower():
-            match_paths = worktree_paths or worktree_paths_for_branch(repo_root, branch)
-            if match_paths:
-                raise ValueError(_format_worktree_block_message(branch, match_paths))
-        raise ValueError(detail)
-    return True
+        return _branch_delete_failure(repo_root, branch, proc, worktree_paths)
+    return BranchDeletion(
+        outcome=RemovalOutcome.DELETED,
+        deleted=True,
+        removed_worktrees=bool(worktree_paths and remove_worktrees),
+    )

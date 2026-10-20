@@ -646,6 +646,9 @@ def test_the_premise_asks_git_which_commits_only_this_checkout_reaches(session, 
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
     _commit_in(path)
+    # lg-external-harness-1026 implement (AC18): the receipt is the FIRST premise, so a
+    # fixture whose subject is a premise further down the chain has to earn one.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     _detach_and_commit(path, "more.txt")
     ticket.state = TicketState.DONE
     session.add(ticket)
@@ -677,6 +680,9 @@ def test_a_ref_count_git_answers_with_something_other_than_a_number_keeps_the_tr
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
     _commit_in(path)
+    # lg-external-harness-1026 implement (AC18): the receipt is the FIRST premise, so a
+    # fixture whose subject is a premise further down the chain has to earn one.
+    grant_receipt(session, ticket, Path(workspace.repo_path))
     ticket.state = TicketState.DONE
     session.add(ticket)
     session.commit()
@@ -819,9 +825,12 @@ def test_a_checkout_no_premise_claims_is_handed_to_cleanup(session, workspace):
     with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
         outcome = retire_worktree(session, service, row)
 
-    assert outcome.removed is True
-    assert outcome.keep_reason is None
+    # `refusal is None` is the whole answer now (lg-external-harness-1026 AC12,
+    # AC18): `removed` and `keep_reason` are deleted rather than kept beside it,
+    # because a second signal is the dual path AC12 forbids. Same claim, read
+    # off the one field that carries it.
     assert outcome.refusal is None
+    assert outcome.deleted_nothing is False
     service.remove_checkout.assert_called_once_with(row)
     # The stub did not actually remove it; the call is the assertion.
     assert path.is_dir()
@@ -1403,7 +1412,15 @@ def test_startup_tells_the_two_causes_apart_in_one_pass(session, workspace, tmp_
 
     def raise_only_for_the_stuck_one(self, worktree):
         if worktree.id == stuck_row.id:
-            return CleanupRefusal.REMOVE_RAISED
+            # Raised, not returned (lg-external-harness-1026 AC14, AC18): the
+            # seam is a command, and a value a caller can forget to read is the
+            # defect one shape along from the bool.
+            raise DirectoryReleaseFailed(
+                "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
+                uncleaned_path=str(stuck_path),
+                parked_path=f"{stuck_path}{PARKED_SUFFIX}",
+            )
         return real_remove(self, worktree)
 
     with (
@@ -1460,6 +1477,9 @@ def test_startup_still_settles_a_row_it_can_settle_beside_one_it_never_will(
     gone = _ticket(session, workspace, external_id="LG-GONE")
     gone_path = _tree_for(session, workspace, gone)
     _commit_in(gone_path)
+    # lg-external-harness-1026 implement (AC18): the receipt is the FIRST premise, so a
+    # fixture whose subject is a premise further down the chain has to earn one.
+    grant_receipt(session, gone, Path(workspace.repo_path))
     gone.state = TicketState.DONE
     session.add(gone)
     session.commit()
@@ -1862,6 +1882,16 @@ def test_a_tree_a_live_claimant_still_holds_is_kept_even_with_a_receipt(session,
     _commit_in(path)
     grant_receipt(session, ticket, Path(workspace.repo_path))
     _finished(session, ticket)
+    # The claim has to name ANOTHER process (lg-external-harness-1026
+    # implement, AC18): a tree is claimed by the process that cut it, and that
+    # is this one, which also retires it — so a self-claim is deliberately not
+    # a live claimant, or no server would ever release a tree it had cut. The
+    # assertion below is unchanged; only the fixture now describes the case it
+    # is named for.
+    foreign = _active_row(session, ticket)
+    foreign.claim_pid = "99999"
+    session.add(foreign)
+    session.commit()
 
     with mock.patch.object(worktree_lifecycle, "claim_is_live", return_value=ProcessState.ALIVE):
         outcome = retire_worktree(
@@ -1996,7 +2026,10 @@ def test_one_unreadable_tree_does_not_end_the_sweep(session, workspace):
 
     retirable_ticket = _ticket(session, workspace, external_id="LG-OK")
     retirable = _tree_for(session, workspace, retirable_ticket)
-    _commit_in(retirable)
+    # A file of its own: the first tree's `work.txt` is in `main` by now (its
+    # receipt landed it), so committing the same name and contents here is
+    # "nothing to commit" and the fixture fails rather than the assertion.
+    _commit_in(retirable, "retirable.txt")
     grant_receipt(session, retirable_ticket, Path(workspace.repo_path))
 
     for ticket in (unreadable_ticket, retirable_ticket):

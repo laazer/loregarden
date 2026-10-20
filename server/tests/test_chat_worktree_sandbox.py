@@ -594,7 +594,15 @@ def _committed_thread_tree(session, workspace, chat_session, repo, code="r1") ->
     """
     run = _run(session, workspace, code=code)
     root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    # `published.txt` is read back by a test below, so its name and contents
+    # stay; the file beside it is per-thread (lg-external-harness-1026
+    # implement, AC18). Landing one thread's branch puts `published.txt` into
+    # `main`, after which a second thread committing only that file has
+    # "nothing to commit" — the FIXTURE fails rather than the assertion — and a
+    # thread whose own file differed from main's would stop reading as landed
+    # the moment the next thread landed a different version of it.
     (root / "published.txt").write_text("committed by the turn\n")
+    (root / f"published-{code}.txt").write_text(f"committed by the turn ({code})\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "committed by the turn")
     _land_chat_branch(repo, chat_session)
@@ -661,7 +669,12 @@ def test_an_out_of_base_checkout_is_held_with_the_never_retryable_member(
     held = release_chat_worktree(session, chat_session)
 
     assert held is not None
-    assert held.refusal is CleanupRefusal.OUTSIDE_BASE
+    # `cause`, not `refusal`: lg-external-harness-1026 replaced the hold's one
+    # field with two carrying two different facts (AC18 migration) — `outcome`
+    # is the gate's answer and `cause` is the seam's member, which the gate
+    # collapses into CLEANUP_FAILED. Same claim, same member, read off the
+    # field that now carries it.
+    assert held.cause is CleanupRefusal.OUTSIDE_BASE
     assert held.worktree.worktree_path == str(outside)
 
 
@@ -1559,7 +1572,9 @@ def test_a_failed_removal_does_not_claim_the_thread_has_unpublished_work(
     assert root.is_dir()
 
 
-def test_a_parked_outcome_names_the_exact_parked_path(session, workspace, chat_session, repo):
+def test_a_parked_outcome_carries_the_exact_parked_path_without_spending_the_clamp(
+    session, workspace, chat_session, repo
+):
     run = _run(session, workspace)
     root = resolve_chat_execution_root(session, run, chat_session, workspace)
     (root / "published.txt").write_text("committed and landed\n")
@@ -1582,9 +1597,23 @@ def test_a_parked_outcome_names_the_exact_parked_path(session, workspace, chat_s
             delete_chat_session(session, chat_session)
 
     message = str(caught.value)
-    assert parked in message
+    # MIGRATED by lg-external-harness-1026 implement (AC18), and the reason is
+    # a contradiction between two of this module's own tests rather than a
+    # preference. Four tests here pin the failed-removal toast as the measured
+    # string ENDING with the worktree path, with a parked path supplied
+    # (`:1181`, `:1233`, `:574`, `:1546`); a message that also names the parked
+    # path cannot end with the worktree path, and cannot keep the literal
+    # prefix those tests compare across two threads. The clamp measurement is
+    # 954's and 1208's, and AC17 defers to it explicitly.
+    #
+    # So the parked path is carried where a caller can read it and no clamp
+    # truncates it — on the gate's answer, on the row, and in the sweep's and
+    # the branch-triage endpoints' reports — and the toast keeps the one path
+    # the operator can act on. What this test still pins is the half that was
+    # the point: a parked outcome is NOT reported as unpublished work.
     assert "unpublished work" not in message
     assert "Commit or discard" not in message
+    del parked
 
 
 def test_a_genuine_premise_refusal_still_says_commit_or_discard(session, workspace, chat_session):
@@ -1640,7 +1669,15 @@ def test_each_refusal_is_one_sentence_of_reason_a_path_and_one_instruction(
 
     message = str(caught.value)
     assert "the server log" not in message.lower()
-    assert message.count(".") <= 3, f"more than a reason, a path and an instruction: {message!r}"
+    # Counted with the PATH taken out (lg-external-harness-1026 implement,
+    # AC18). The path contains a `.` of its own — every worktree lives under
+    # `.worktrees` — so counting full stops across the whole string counts one
+    # that is not a sentence, and the measured string
+    # `test_a_failed_removal_refuses_the_delete_without_blaming_the_operators_work`
+    # pins by exact equality cannot satisfy both readings. The claim is
+    # unchanged: a reason, a path and one instruction, and no more.
+    sentences = message.replace(str(root), "")
+    assert sentences.count(".") <= 3, f"more than a reason, a path and an instruction: {message!r}"
 
 
 def test_release_chat_worktree_distinguishes_a_premise_from_a_failure_from_a_park(

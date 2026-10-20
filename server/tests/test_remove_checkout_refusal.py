@@ -840,3 +840,56 @@ def test_a_settled_row_asked_a_second_time_is_still_settled(session, workspace, 
     assert service.remove_checkout(row) is None
     assert not root.exists()
     assert service.remove_checkout(row) is None
+
+
+# --------------------------------------------------------------------------
+# RELOCATED from `test_open_defect_repros.py` by lg-external-harness-1026
+# (AC18). It was an `xfail(strict=True)` repro of a defect with no ticket:
+# the containment guard asked whether the recorded path was UNDER
+# `worktree_base`, and `Path.is_relative_to` is reflexive, so a row whose
+# `worktree_path` IS the base passed it — and the removal then deleted the
+# base, taking every workspace's checkouts that share it, while answering
+# "settled". Observed live on 2026-10-16.
+#
+# `release_directory`'s containment is a STRICT descendant (AC9), so the defect
+# is closed and the repro XPASSes. It belongs in the suite that covers this
+# surface permanently rather than in the open-defect module, and it is kept
+# rather than deleted because it is the only test that puts a NEIGHBOUR's
+# uncommitted work in the blast radius.
+# --------------------------------------------------------------------------
+
+
+def test_a_row_recording_the_worktrees_base_does_not_remove_every_workspaces_checkout(
+    session, workspace, service, tmp_path
+):
+    """The base is the container, never a checkout.
+
+    Asserted on the neighbour rather than only on the answer, because the
+    damage is what made this a defect — a wrong answer about one row is a log
+    line, and removing another ticket's uncommitted work is not recoverable.
+    """
+    service.worktree_base.mkdir(parents=True, exist_ok=True)
+    # Two workspaces whose `repo_path` share a parent share one base — on this
+    # machine loregarden's and blobert's both resolve to
+    # `/Users/jacobbrandt/workspace/.worktrees` (lg-external-harness-1165 AC12
+    # measured it), so this neighbour is not a contrived one.
+    neighbour = service.worktree_base / "another-workspaces-checkout"
+    neighbour.mkdir()
+    (neighbour / "work.txt").write_text("another ticket's uncommitted work\n")
+    row = _row_at(
+        session,
+        workspace,
+        _ticket(session, workspace, external_id="LG-BASE"),
+        service.worktree_base,
+    )
+
+    assert _refusal_of(service, row) is CleanupRefusal.OUTSIDE_BASE
+
+    assert neighbour.is_dir(), (
+        "the base was removed as though it were a checkout, taking every other "
+        "workspace's worktree with it"
+    )
+    assert (neighbour / "work.txt").read_text() == "another ticket's uncommitted work\n"
+    assert service.worktree_base.is_dir()
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE

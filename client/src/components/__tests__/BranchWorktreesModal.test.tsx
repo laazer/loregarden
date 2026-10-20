@@ -134,7 +134,13 @@ test("a refused removal renders amber and leaves the worktree in the list", asyn
   expect(document.querySelector(".branch-triage-delete-error")).not.toBeInTheDocument();
   // AC27: the list's own empty state must not be pressed into reporting this.
   // A refused removal leaves the worktree in the list, which is the point.
-  expect(screen.getByText(PATH_ONE)).toBeInTheDocument();
+  //
+  // Asserted on the row rather than on a unique `getByText`: AC23 requires the
+  // refusal to render that same path in its own selectable `<code>` (pinned
+  // below), so the path is deliberately on screen twice and a uniqueness query
+  // would be asserting the opposite of the criterion next to it.
+  expect(document.querySelectorAll(".branch-worktrees-row")).toHaveLength(1);
+  expect(screen.getAllByText(PATH_ONE).length).toBeGreaterThan(0);
   expect(
     screen.queryByText("No worktrees are checked out for this branch."),
   ).not.toBeInTheDocument();

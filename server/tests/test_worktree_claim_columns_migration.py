@@ -130,10 +130,13 @@ def test_the_migration_id_is_registered_once_and_chains_onto_a_real_predecessor(
     from loregarden.db.versions import REGISTRY
 
     entries = REGISTRY.registered()
-    ids = [entry.migration_id for entry in entries]
+    # `VersionedMigration.id`, not `.migration_id`: the registry's own field
+    # name (lg-external-harness-1026 implement, AC18 — the assertion is
+    # unchanged, only the attribute it reads).
+    ids = [entry.id for entry in entries]
     assert ids.count(worktree_claim_identity.MIGRATION_ID) == 1
 
-    mine = next(e for e in entries if e.migration_id == worktree_claim_identity.MIGRATION_ID)
+    mine = next(e for e in entries if e.id == worktree_claim_identity.MIGRATION_ID)
     assert mine.after in ids, (
         f"after={mine.after!r} names no registered migration — re-read the newest "
         "id on origin/main at implement time"

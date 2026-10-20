@@ -9,7 +9,9 @@ import {
   type CleanupCandidate,
 } from "../lib/branchCleanup";
 import { deleteBranchTriage, type BranchTriageEntry } from "../lib/branchTriageApi";
-import { describeError } from "../state/toastStore";
+import { describeError, pushToast } from "../state/toastStore";
+import { removalNotice, type BranchRemovalNotice } from "../lib/branchRemovalNotices";
+import { BranchNoticeRow, BranchRefusalBlock } from "./BranchRemovalNotices";
 import { IconCloseButton } from "./IconCloseButton";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
@@ -21,8 +23,14 @@ interface BranchCleanupFailure {
 }
 
 interface BranchCleanupResult {
+  /** Only the branches the gate answered `deleted` for. */
   deleted: string[];
+  /** Transport failures — the red block, as before. */
   failures: BranchCleanupFailure[];
+  /** `parked` outcomes: every premise held, the delete did not finish. Also red. */
+  parked: BranchRemovalNotice[];
+  /** `refused` outcomes: the gate worked and nothing was lost. Amber. */
+  refusals: BranchRemovalNotice[];
 }
 
 /**
@@ -112,8 +120,12 @@ function BranchCleanupModalBody({
   const [selected, setSelected] = useState<Set<string>>(
     () => defaultCleanupSelection(cleanupCandidates(branches)),
   );
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<
+    { done: number; total: number; refused: number } | null
+  >(null);
   const [failures, setFailures] = useState<BranchCleanupFailure[]>([]);
+  const [parked, setParked] = useState<BranchRemovalNotice[]>([]);
+  const [refusals, setRefusals] = useState<BranchRemovalNotice[]>([]);
 
   // A branch that disappeared from the snapshot (deleted here or elsewhere)
   // must not stay ticked, or the next run would try to delete it again.
@@ -131,20 +143,49 @@ function BranchCleanupModalBody({
       const byName = new Map(candidates.map((item) => [item.entry.name, item]));
       const deleted: string[] = [];
       const failed: BranchCleanupFailure[] = [];
-      setProgress({ done: 0, total: names.length });
+      const held: BranchRemovalNotice[] = [];
+      const kept: BranchRemovalNotice[] = [];
+      setProgress({ done: 0, total: names.length, refused: 0 });
       for (const name of names) {
+        const entry = byName.get(name)?.entry;
+        const ticket = entry?.linked_tickets[0] ?? null;
         try {
-          await deleteBranchTriage(workspaceSlug, name, true, (byName.get(name)?.worktreeCount ?? 0) > 0);
-          deleted.push(name);
+          const result = await deleteBranchTriage(
+            workspaceSlug,
+            name,
+            true,
+            (byName.get(name)?.worktreeCount ?? 0) > 0,
+          );
+          // The outcome is a field. A 200 whose body says `refused` deleted
+          // nothing, and counting it as a deletion is what this branch of the
+          // ticket exists to stop.
+          if (result.outcome === "refused") {
+            kept.push(removalNotice(name, result, ticket));
+          } else if (result.outcome === "parked") {
+            held.push(removalNotice(name, result, ticket));
+            // The parked path IS the recovery procedure, and this modal is
+            // about to close over it.
+            pushToast({
+              tone: "error",
+              title: `${name}: the checkout is parked, not deleted`,
+              message: result.detail || `Parked at ${result.parked_path}`,
+            });
+          } else {
+            deleted.push(name);
+          }
         } catch (error) {
           // silent-ok: not swallowed — the failure is recorded per branch and
           // rendered in the dialog, so the remaining branches still get their
           // turn instead of one locked worktree ending the run.
           failed.push({ branch: name, message: describeError(error, "Failed to delete branch") });
         }
-        setProgress((current) => ({ done: (current?.done ?? 0) + 1, total: names.length }));
+        setProgress((current) => ({
+          done: (current?.done ?? 0) + 1,
+          total: names.length,
+          refused: kept.length,
+        }));
       }
-      return { deleted, failures: failed };
+      return { deleted, failures: failed, parked: held, refusals: kept };
     },
     onSettled: () => {
       setProgress(null);
@@ -152,8 +193,11 @@ function BranchCleanupModalBody({
     },
     onSuccess: (result) => {
       setFailures(result.failures);
+      setParked(result.parked);
+      setRefusals(result.refusals);
       if (result.deleted.length) onBranchesDeleted?.(result.deleted);
-      if (!result.failures.length) onClose();
+      // Anything the operator still has a decision about keeps the dialog up.
+      if (!result.failures.length && !result.parked.length && !result.refusals.length) onClose();
     },
   });
 
@@ -286,10 +330,11 @@ function BranchCleanupModalBody({
           </p>
         ) : null}
 
-        {failures.length ? (
+        {failures.length || parked.length ? (
           <div className="branch-triage-delete-error branch-cleanup-failures">
             <div className="modal-section-title">
-              {failures.length} branch{failures.length === 1 ? "" : "es"} could not be deleted
+              {failures.length + parked.length} branch
+              {failures.length + parked.length === 1 ? "" : "es"} could not be deleted
             </div>
             <ul>
               {failures.map((failure) => (
@@ -297,15 +342,22 @@ function BranchCleanupModalBody({
                   <code>{failure.branch}</code> — {failure.message}
                 </li>
               ))}
+              {parked.map((notice) => (
+                <BranchNoticeRow key={notice.label} notice={notice} />
+              ))}
             </ul>
           </div>
         ) : null}
+
+        <BranchRefusalBlock notices={refusals} pluralNoun="branch(es)" />
       </div>
 
       <div className="modal-footer">
         <span className="branch-cleanup-status" aria-live="polite">
           {progress
-            ? `Deleting ${progress.done} of ${progress.total}…`
+            ? `Deleting ${progress.done} of ${progress.total}…${
+                progress.refused ? ` · ${progress.refused} refused` : ""
+              }`
             : `${selected.size} selected${
                 selectedWorktrees
                   ? ` · ${selectedWorktrees} worktree${selectedWorktrees === 1 ? "" : "s"}`
@@ -320,6 +372,8 @@ function BranchCleanupModalBody({
           disabled={isDeleting || selected.size === 0}
           onClick={() => {
             setFailures([]);
+            setParked([]);
+            setRefusals([]);
             remove.mutate(
               candidates
                 .filter((item) => selected.has(item.entry.name))
