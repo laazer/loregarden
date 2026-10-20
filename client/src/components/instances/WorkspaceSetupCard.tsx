@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { localInstancesApi } from "../../api/localInstancesApi";
@@ -8,6 +9,7 @@ import type { WorkspaceSummary } from "../../api/types";
 import { INITIALIZABLE_REPOSITORY_STATES, type RepositoryState } from "../../api/workspaceRepositoryTypes";
 import { INTEGRATION_KEY, WORKSPACE_TEMPLATES_KEY } from "../../hooks/useLocalInstances";
 import { NotThisTarget } from "../../lib/agentActions/registry";
+import { workspaceDashboardPath } from "../../lib/appNavigation";
 import { useAgentAction } from "../../lib/agentActions/useAgentAction";
 import { pushToast, toastActionFailed } from "../../state/toastStore";
 import { WorkspaceGatePresetsPanel } from "../workspaces/WorkspaceGatePresetsPanel";
@@ -150,6 +152,17 @@ export function WorkspaceSetupCard({ workspace, summary, archiving, onArchive }:
               {workspace.file_error ? "templates broken" : `${launchable} ${launchable === 1 ? "template" : "templates"}`}
             </Chip>
           </span>
+          {/* A link inside <summary> follows the link without toggling the card
+              (HTML's summary activation skips interactive descendants). The
+              card's own toggle still opens setup; this is the way to the
+              workspace itself, visible without opening anything. */}
+          <Link
+            to={workspaceDashboardPath(workspace.slug)}
+            className="btn-secondary btn-compact instances-setup-open"
+            aria-label={`Open ${workspace.name} dashboard`}
+          >
+            Open dashboard
+          </Link>
         </summary>
         <div className="instances-setup-body">
           {repoProblem && (
