@@ -37,7 +37,7 @@ _COLUMNS = {
 }
 
 
-@migration("20261020_worktree_claim_identity", after="20261015_ux_answers_required")
+@migration("20261020_worktree_claim_identity", after="20261020_fix_coverage_lanes")
 def m_worktree_claim_identity(conn: Connection) -> None:
     """Add the claim and evidence columns, guarding each of them.
 

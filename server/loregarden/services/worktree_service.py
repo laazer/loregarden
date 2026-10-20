@@ -37,6 +37,7 @@ from loregarden.services.process_identity import (
     ClaimIdentity,
     claim_fields,
 )
+from loregarden.services.publish_ref import comparison_ref
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, select
 
@@ -504,9 +505,9 @@ class WorktreeService:
                 )
 
             # Try dry-run merge to detect conflicts
-            # git merge --no-commit --no-ff origin/target_branch
+            # git merge --no-commit --no-ff <target as comparison_ref names it>
             result = run_git(
-                ["merge", "--no-commit", "--no-ff", f"origin/{target_branch}"],
+                ["merge", "--no-commit", "--no-ff", comparison_ref(target_branch)],
                 cwd=str(worktree_path),
                 capture_output=True,
                 text=True,
