@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { removeBranchWorktree, type BranchTriageEntry } from "../lib/branchTriageApi";
+import { useRestoreFocusOnSettle } from "../hooks/useRestoreFocusOnSettle";
 import { describeError, pushToast } from "../state/toastStore";
 import { removalNotice, type BranchRemovalNotice } from "../lib/branchRemovalNotices";
 import { BranchNoticeRow, BranchRefusalBlock } from "./BranchRemovalNotices";
@@ -45,6 +46,9 @@ export function BranchWorktreesModal({
       qc.invalidateQueries({ queryKey: ["branch-triage", workspaceSlug] });
     },
   });
+  // Every row's Delete is disabled while any removal is pending, so the pressed
+  // one is blurred; it gets focus back when the gate answers.
+  const rememberActivated = useRestoreFocusOnSettle(remove.isPending);
 
   if (!open || !branch) {
     // Closed but mounted: the shell plays its exit with the last content it drew.
@@ -90,11 +94,12 @@ export function BranchWorktreesModal({
                   // no row left to rename.
                   disabled={wt.is_primary || remove.isPending}
                   title={wt.is_primary ? "Can't remove the primary repository checkout" : undefined}
-                  onClick={() => {
+                  onClick={(event) => {
                     const message = wt.dirty
                       ? `"${wt.path}" has uncommitted changes that will be lost. Delete this worktree anyway?`
                       : `Delete worktree "${wt.path}"?`;
                     if (window.confirm(message)) {
+                      rememberActivated(event.currentTarget);
                       setRefusals([]);
                       setParked(null);
                       remove.mutate(wt.path);

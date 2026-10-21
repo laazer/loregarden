@@ -1,3 +1,4 @@
+import { useRestoreFocusOnSettle } from "../hooks/useRestoreFocusOnSettle";
 import { IconCloseButton } from "./IconCloseButton";
 
 import type { BranchRemovalOutcome, BranchTriageEntry } from "../lib/branchTriageApi";
@@ -35,6 +36,10 @@ export function BranchDeleteConfirmModal({
   onClose,
   onConfirm,
 }: BranchDeleteConfirmModalProps) {
+  // The confirm is disabled for the duration of the delete, which blurs it;
+  // focus returns to it when the gate answers, refusal or parked alike.
+  const rememberActivated = useRestoreFocusOnSettle(isDeleting);
+
   if (!open || !branch) {
     // Closed but mounted: the shell plays its exit with the last content it drew.
     return <ModalShell open={false} onDismiss={undefined} labelledBy="branch-delete-confirm-title">{null}</ModalShell>;
@@ -126,7 +131,10 @@ export function BranchDeleteConfirmModal({
           variant="primary"
           className="branch-delete-confirm-submit"
           disabled={isDeleting}
-          onClick={onConfirm}
+          onClick={(event) => {
+            rememberActivated(event.currentTarget);
+            onConfirm();
+          }}
         >
           {isDeleting
             ? "Deleting…"

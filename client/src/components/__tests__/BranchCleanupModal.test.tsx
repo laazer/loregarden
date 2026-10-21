@@ -554,3 +554,42 @@ test("the refusal block is announced without stealing focus and without animatin
   expect(block.style.animation).toBe("");
   expect(block.className).not.toMatch(/enter|fade|slide/i);
 });
+
+test.each([
+  ["refused", refused("feature/kept")],
+  ["parked", parked("feature/kept", "/repo/.worktrees-releasing/9ab1")],
+])("focus returns to the submit after a %s run, not to the document body", async (_outcome, answer) => {
+  // jsdom does not blur a focused element when it goes `disabled`; a browser
+  // does, and on the real surface that left `document.activeElement` on BODY
+  // once the gate's answer landed — so the next Tab reached the close X and
+  // then ~250 branch rows before the operator could retry. The explicit blur
+  // below IS that browser step; the assertion afterwards is about what puts
+  // focus back.
+  const pending: { settle?: (value: unknown) => void } = {};
+  mockDelete.mockImplementation(
+    () => new Promise((resolve) => { pending.settle = resolve; }) as never,
+  );
+  renderModal([entry({ name: "feature/kept", ahead: 0 })]);
+  const submit = screen.getByRole("button", { name: /Delete selected/ });
+  submit.focus();
+
+  fireEvent.click(submit);
+  await waitFor(() => expect(submit).toBeDisabled());
+  blurAsABrowserWould();
+  expect(document.activeElement).toBe(document.body);
+
+  pending.settle?.(answer);
+
+  await waitFor(() => expect(submit).toBeEnabled());
+  expect(document.activeElement).toBe(submit);
+});
+
+/**
+ * jsdom keeps focus on a button that goes `disabled`; a browser blurs it, and
+ * that blur is the whole reason AC29's focus clause was false on the real
+ * surface. Moving focus to the body is that step, written out.
+ */
+function blurAsABrowserWould() {
+  document.body.setAttribute("tabindex", "-1");
+  document.body.focus();
+}

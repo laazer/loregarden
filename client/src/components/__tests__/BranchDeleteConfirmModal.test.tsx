@@ -159,3 +159,65 @@ test("the confirm button stays disabled while the delete is in flight", () => {
 
   expect(screen.getByRole("button", { name: /Deleting/ })).toBeDisabled();
 });
+
+test.each(["refused", "parked"])(
+  "focus returns to the confirm once a %s answer settles",
+  (outcome) => {
+    // The confirm is disabled for the duration of the delete, which a browser
+    // blurs (jsdom does not — hence the explicit blur). AC29 wants the control
+    // the operator pressed still focused when the answer arrives, so a retry
+    // needs no walk back through the dialog.
+    const { rerender } = render(
+      <BranchDeleteConfirmModal
+        open
+        branch={branchWith()}
+        isDeleting={false}
+        onClose={jest.fn()}
+        onConfirm={jest.fn()}
+      />,
+    );
+    const submit = screen.getByRole("button", { name: /delete/i });
+    submit.focus();
+    fireEvent.click(submit);
+
+    rerender(
+      <BranchDeleteConfirmModal
+        open
+        branch={branchWith()}
+        isDeleting
+        onClose={jest.fn()}
+        onConfirm={jest.fn()}
+      />,
+    );
+    blurAsABrowserWould();
+    expect(document.activeElement).toBe(document.body);
+
+    rerender(
+      <BranchDeleteConfirmModal
+        open
+        branch={branchWith()}
+        isDeleting={false}
+        outcome={outcome as "refused" | "parked"}
+        refusal={{
+          reason: outcome === "parked" ? "cleanup_failed" : "no_receipt",
+          detail: "Nothing was deleted.",
+          parked_path: outcome === "parked" ? PARKED : "",
+        }}
+        onClose={jest.fn()}
+        onConfirm={jest.fn()}
+      />,
+    );
+
+    expect(document.activeElement).toBe(submit);
+  },
+);
+
+/**
+ * jsdom keeps focus on a button that goes `disabled`; a browser blurs it, and
+ * that blur is the whole reason AC29's focus clause was false on the real
+ * surface. Moving focus to the body is that step, written out.
+ */
+function blurAsABrowserWould() {
+  document.body.setAttribute("tabindex", "-1");
+  document.body.focus();
+}

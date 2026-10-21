@@ -9,6 +9,7 @@ import {
   type CleanupCandidate,
 } from "../lib/branchCleanup";
 import { deleteBranchTriage, type BranchTriageEntry } from "../lib/branchTriageApi";
+import { useRestoreFocusOnSettle } from "../hooks/useRestoreFocusOnSettle";
 import { describeError, pushToast } from "../state/toastStore";
 import { removalNotice, type BranchRemovalNotice } from "../lib/branchRemovalNotices";
 import { BranchNoticeRow, BranchRefusalBlock } from "./BranchRemovalNotices";
@@ -202,6 +203,9 @@ function BranchCleanupModalBody({
   });
 
   const isDeleting = remove.isPending;
+  // The submit is disabled for the run, which blurs it; focus comes back to it
+  // when the run settles so a retry needs no walk back through the branch list.
+  const rememberActivated = useRestoreFocusOnSettle(isDeleting);
   useEffect(() => {
     onBusyChange(isDeleting);
   }, [isDeleting, onBusyChange]);
@@ -370,7 +374,8 @@ function BranchCleanupModalBody({
         <Button
           variant="primary" className="branch-delete-confirm-submit"
           disabled={isDeleting || selected.size === 0}
-          onClick={() => {
+          onClick={(event) => {
+            rememberActivated(event.currentTarget);
             setFailures([]);
             setParked([]);
             setRefusals([]);

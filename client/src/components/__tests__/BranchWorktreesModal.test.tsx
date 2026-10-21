@@ -255,3 +255,40 @@ test("a successful removal shows no refusal block", async () => {
   await waitFor(() => expect(mockRemove).toHaveBeenCalled());
   expect(refusalBlock()).not.toBeInTheDocument();
 });
+
+test.each([
+  ["refused", refused(PATH_ONE)],
+  ["parked", parkedResult(PATH_ONE)],
+])("focus returns to the pressed row Delete after a %s removal", async (_outcome, answer) => {
+  // Every row's Delete is disabled while any removal is pending (AC28), so a
+  // browser blurs the one that was pressed. jsdom does not, so the blur here
+  // is that step; what is asserted is that focus comes back to the same
+  // control rather than landing on the document body.
+  const pending: { settle?: (value: unknown) => void } = {};
+  mockRemove.mockImplementation(
+    () => new Promise((resolve) => { pending.settle = resolve; }) as never,
+  );
+  renderModal(branchWith([PATH_ONE, PATH_TWO]));
+  const row = screen.getAllByRole("button", { name: /^Delete/ })[0];
+  row.focus();
+
+  fireEvent.click(row);
+  await waitFor(() => expect(row).toBeDisabled());
+  blurAsABrowserWould();
+  expect(document.activeElement).toBe(document.body);
+
+  pending.settle?.(answer);
+
+  await waitFor(() => expect(row).toBeEnabled());
+  expect(document.activeElement).toBe(row);
+});
+
+/**
+ * jsdom keeps focus on a button that goes `disabled`; a browser blurs it, and
+ * that blur is the whole reason AC29's focus clause was false on the real
+ * surface. Moving focus to the body is that step, written out.
+ */
+function blurAsABrowserWould() {
+  document.body.setAttribute("tabindex", "-1");
+  document.body.focus();
+}
