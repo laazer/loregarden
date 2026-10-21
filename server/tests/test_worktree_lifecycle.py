@@ -1202,13 +1202,20 @@ def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(
 def test_startup_does_not_count_a_vanished_rows_failed_cleanup_as_settled(
     session, workspace, caplog
 ):
-    """AC19 — reconcile's first direct `remove_checkout` call stops being discarded.
+    """AC19 — reconcile's first direct seam call stops being discarded.
 
     The directory is gone, so there is no work to lose and the row is stale
     bookkeeping — but if stamping it CLEANUP fails, the row is still ACTIVE and
     the count must not claim otherwise. Counting it anyway reports "reconciled
     1" every boot for a row that never moves, which is the leaked-row failure
     this module exists to close, reported as its own fix.
+
+    The seam this path calls is `settle_absent_checkout`, not `remove_checkout`
+    (lg-external-harness-1026 AC9): an absence the gate OBSERVED may not
+    license a rename-then-delete of whatever the recorded path holds by the
+    time the release runs, so the vanished-row arm judges containment and
+    stamps the row with the destructive half left out. Same claim, same
+    assertion — the failing call is the one this arm actually makes.
     """
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
@@ -1223,7 +1230,7 @@ def test_startup_does_not_count_a_vanished_rows_failed_cleanup_as_settled(
     with (
         mock.patch.object(
             WorktreeService,
-            "remove_checkout",
+            "settle_absent_checkout",
             side_effect=DirectoryReleaseFailed(
                 "stamping the row failed",
                 refusal=CleanupRefusal.REMOVE_RAISED,

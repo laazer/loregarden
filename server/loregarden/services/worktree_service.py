@@ -731,21 +731,8 @@ class WorktreeService:
             )
             return False
 
-    def remove_checkout(self, worktree: Worktree) -> None:
-        """Release a worktree's checkout and stamp the row CLEANUP.
-
-        A command, not a question. ``None`` is the whole success case — which
-        includes "nothing was on disk to unlink", the case
-        `reconcile_worktrees` depends on — and every failure RAISES
-        :class:`~loregarden.services.directory_release.DirectoryReleaseFailed`
-        carrying the :class:`CleanupRefusal` member for the cause and the path
-        a failed delete parked the checkout at.
-
-        It used to answer ``False`` for three different things, then a
-        ``CleanupRefusal`` member for two: better vocabulary, same shape — a
-        value a caller can forget to read. All five production readers were
-        truthiness readers of the bool, so a refusal read as a removal.
-        `retire_worktree` is now the one place that catches this.
+    def _refuse_if_outside_base(self, worktree: Worktree) -> Path:
+        """The recorded path, or a raise saying it is not ours to touch.
 
         OUTSIDE_BASE is decided HERE, on BOTH the recorded spelling and the
         resolved path, because each arm admits what the other refuses and only
@@ -766,12 +753,17 @@ class WorktreeService:
         neither the outside->inside link this lexical arm catches nor the
         inside->inside link it cannot see reaches a rename.
 
+        Judged on the RECORDED SPELLING before anything is read off the disk,
+        which is why it is this method and not part of the release: a row whose
+        checkout is already gone still has to be told apart from a row whose
+        recorded path was never under this workspace's base, and only the
+        second is a fault no boot will settle.
+
         Nothing is logged. The raise IS the surfacing, and it carries the cause
         the member cannot: which exception, from which call, with which errno,
         as ``__cause__``.
         """
         worktree_path = Path(worktree.worktree_path)
-
         if not (
             worktree_path.is_relative_to(self.worktree_base)
             and worktree_path.resolve().is_relative_to(self.worktree_base.resolve())
@@ -782,6 +774,68 @@ class WorktreeService:
                 refusal=CleanupRefusal.OUTSIDE_BASE,
                 uncleaned_path=worktree.worktree_path,
             )
+        return worktree_path
+
+    def _mark_cleaned(self, worktree: Worktree) -> None:
+        """Stamp the row CLEANUP: this workspace no longer owns a checkout here."""
+        worktree.state = WorktreeState.CLEANUP
+        worktree.cleaned_at = datetime.now(timezone.utc)
+        self.session.add(worktree)
+        self.session.commit()
+        logger.info("Cleaned up worktree %s", worktree.id)
+
+    def settle_absent_checkout(self, worktree: Worktree) -> None:
+        """Stamp the row CLEANUP for a checkout the gate found ABSENT.
+
+        The row half of :meth:`remove_checkout` with the destructive half left
+        out, and the reason it exists is AC9. The gate stats the recorded path
+        once to ask whether there is a checkout to gate at all; an ABSENT
+        answer means there is nothing to gate, and that answer was then being
+        spent on a rename-then-delete of whatever the path held when the
+        release ran — which is the check-then-act window one level up from the
+        one `release_directory` closed. A row stays ACTIVE while its checkout
+        is missing, `resolve_execution_root` REUSES that row and recreates the
+        checkout, and `reconcile_worktrees` runs on a timer: so the sweep read
+        absent, a new run cut a checkout into the same recorded path, and the
+        sweep deleted it, having consulted no receipt, no claim and no premise.
+
+        Only the rename-then-delete is skipped. The containment judgement still
+        runs, because it is made on the row's RECORDED SPELLING rather than on
+        anything read off the disk, and an absent-but-out-of-base row is a
+        permanent fault an operator has to clear rather than stale bookkeeping
+        a boot can settle.
+        """
+        self._refuse_if_outside_base(worktree)
+        self._mark_cleaned(worktree)
+
+    def remove_checkout(self, worktree: Worktree) -> None:
+        """Release a worktree's checkout and stamp the row CLEANUP.
+
+        A command, not a question. ``None`` is the whole success case — which
+        includes "nothing was on disk to unlink", the case
+        `reconcile_worktrees` depends on — and every failure RAISES
+        :class:`~loregarden.services.directory_release.DirectoryReleaseFailed`
+        carrying the :class:`CleanupRefusal` member for the cause and the path
+        a failed delete parked the checkout at.
+
+        It used to answer ``False`` for three different things, then a
+        ``CleanupRefusal`` member for two: better vocabulary, same shape — a
+        value a caller can forget to read. All five production readers were
+        truthiness readers of the bool, so a refusal read as a removal.
+        `retire_worktree` is now the one place that catches this.
+
+        Only reached for a checkout the gate OBSERVED, which is what makes the
+        release here legitimate: see :meth:`settle_absent_checkout` for the
+        absent half and why an absence may not license a rename-then-delete.
+
+        Containment is judged by :meth:`_refuse_if_outside_base`, before
+        anything is read off the disk.
+
+        Nothing is logged. The raise IS the surfacing, and it carries the cause
+        the member cannot: which exception, from which call, with which errno,
+        as ``__cause__``.
+        """
+        worktree_path = self._refuse_if_outside_base(worktree)
 
         # `directory_state` first, so a path the kernel will not describe raises
         # rather than reading as nothing. It answers ABSENT for a plain file as
@@ -812,11 +866,7 @@ class WorktreeService:
                 failed.refusal = CleanupRefusal.REMOVE_RAISED
                 raise
 
-        worktree.state = WorktreeState.CLEANUP
-        worktree.cleaned_at = datetime.now(timezone.utc)
-        self.session.add(worktree)
-        self.session.commit()
-        logger.info("Cleaned up worktree %s", worktree.id)
+        self._mark_cleaned(worktree)
 
     def get_worktree(self, worktree_id: str) -> Worktree | None:
         """Fetch worktree by ID."""

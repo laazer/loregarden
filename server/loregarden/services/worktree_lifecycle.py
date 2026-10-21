@@ -267,11 +267,14 @@ def _keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
     crash looks like from the outside. A tree that is also dirty reports the
     receipt, because an unlanded tree's dirt is not what is keeping it.
 
-    The one thing asked before the receipt is whether there is a directory at
-    all, and that is not a premise about what the tree contains: with nothing
-    on disk there is no destructive act to gate, and refusing here would pin
-    every leaked row at ACTIVE forever — the exact leak this module was written
-    to close, re-opened by its own safety bar.
+    Only asked about a checkout the caller has already OBSERVED. Whether there
+    is a directory at all is not a premise about what the tree contains — with
+    nothing on disk there is no destructive act to gate, and refusing there
+    would pin every leaked row at ACTIVE forever — so that reading is taken
+    once, by `_observed_state`, and is carried to the removal rather than
+    re-taken here. Re-stating it as a stat of its own is what gave an absence
+    read HERE the power to license a release of whatever the path held by the
+    time the rename ran (AC9).
 
     The rest are ordered by what the operator can act on. Uncommitted work is
     destroyed outright, so it is said first; a stranded commit survives in the
@@ -279,11 +282,10 @@ def _keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
     recovery; an empty branch is last, because when a tree also holds one of
     the other two, its emptiness is a consequence rather than the cause.
     """
-    path = Path(worktree.worktree_path) if worktree.worktree_path else None
-    if path is None or directory_state(path) is DirectoryState.ABSENT:
-        return None
-    if _claim_state(worktree) is ProcessState.ALIVE:
-        return KeepReason.CLAIMANT_LIVE
+    path = Path(worktree.worktree_path)
+    claimed = _claim_refusal(_claim_state(worktree))
+    if claimed is not None:
+        return claimed
     receipt = resolve_receipt(session, worktree)
     if not isinstance(receipt, Receipt):  # py-org: allow-isinstance - a two-member answer
         return receipt.reason
@@ -294,6 +296,33 @@ def _keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
     if not _has_preserved_commits(path, worktree):
         return KeepReason.NOTHING_COMMITTED
     return None
+
+
+#: What each answer about the claim means for the tree. A mapping over the
+#: whole of `ProcessState` rather than a test for the one member somebody
+#: thought of: `_claim_state` answering ALIVE used to be the only reading, so
+#: UNKNOWN — which `liveness` returns when `ps` could not answer at all, and
+#: whose own docstring says "none may read it as GONE" — fell through every
+#: premise about the claim and reached the rename. GONE is the ONE answer that
+#: releases a tree, and a member added later gets CLAIM_UNPROVEN by default,
+#: because the fallthrough in this module is the destructive step (AC11).
+_CLAIM_REFUSAL: dict[ProcessState, KeepReason | None] = {
+    ProcessState.ALIVE: KeepReason.CLAIMANT_LIVE,
+    ProcessState.UNKNOWN: KeepReason.CLAIM_UNPROVEN,
+    ProcessState.GONE: None,
+}
+
+
+def _claim_refusal(state: ProcessState | None) -> KeepReason | None:
+    """The premise this claim reading refuses with, or `None` for nobody holding it.
+
+    `None` in means an EMPTY claim — the deliberate fail-open `_claim_state`
+    documents — and is not the same question as GONE, which is a claim that was
+    read and whose process has exited. Both release; neither is uncertainty.
+    """
+    if state is None:
+        return None
+    return _CLAIM_REFUSAL.get(state, KeepReason.CLAIM_UNPROVEN)
 
 
 #: The never-retryable counterpart of `RemovalFailure.CLEANUP_FAILED`: the
@@ -311,6 +340,31 @@ _FAILURE_CLAUSE: dict[CleanupRefusal, str] = {
     CleanupRefusal.REMOVE_RAISED: RemovalFailure.CLEANUP_FAILED.value,
     CleanupRefusal.OUTSIDE_BASE: REMOVAL_REFUSED_OUTSIDE_BASE,
 }
+
+
+def _failure_clause(cause: object | None) -> str:
+    """The sentence a failed removal is reported with, for any cause at all.
+
+    Looked up by membership and never indexed blind, for the reason
+    `_clause_for` gives three functions down: a cause nobody wrote a clause for
+    must still answer a REFUSAL. `DirectoryReleaseFailed.refusal` defaults to
+    `None` — "left for the seam to stamp", per its own docstring — so an
+    unstamped raise is representable without anybody writing a bug, and a third
+    `CleanupRefusal` member is one line away. `_FAILURE_CLAUSE[None]` raised
+    `KeyError` out of `_remove`, which is the one place AC14 says catches, and
+    *loudly* on that path means ending the sweep with every remaining row
+    unvisited — the thing AC11 forbids in the same breath as the inherited
+    sentence.
+
+    The fallback is `CLEANUP_FAILED`'s own wording rather than a neighbour's:
+    it says the removal was attempted and did not happen, which is true of
+    every cause that reaches here, and `_refusal_detail` still names the path
+    that was not deleted and the one a parked copy went to (AC13).
+    """
+    if cause in _FAILURE_CLAUSE:
+        return _FAILURE_CLAUSE[cause]
+    return RemovalFailure.CLEANUP_FAILED.value
+
 
 #: What each premise says to the operator, beyond naming itself. One home for
 #: the per-reason wording, read by the returned `detail`, by `retire_worktree`'s
@@ -521,36 +575,92 @@ def _settle(session: Session, service: WorktreeService, worktree: Worktree) -> R
     and silently become wrong the day the removal path answers something other
     than a bool.
     """
-    refusal = _premise_or_uncertainty(session, worktree)
+    try:
+        observed = _observed_state(worktree)
+    except OSError:
+        return _unreadable(session, worktree)
+    refusal = _premise_or_uncertainty(session, worktree, observed)
     if refusal is not None:
         return _refused(
             session, worktree, refusal, _premise_clause(session, worktree, refusal), parked_path=""
         )
-    return _remove(session, service, worktree)
+    return _remove(session, service, worktree, observed=observed)
 
 
-def _remove(session: Session, service: WorktreeService, worktree: Worktree) -> Retirement:
+def _remove(
+    session: Session,
+    service: WorktreeService,
+    worktree: Worktree,
+    *,
+    observed: DirectoryState,
+) -> Retirement:
     """Hand the checkout to the seam, every premise having held.
 
     The one place `DirectoryReleaseFailed` is caught, and it is caught per row.
+
+    `observed` is this pass's OWN reading of the recorded path, and it decides
+    which half of the seam runs. An absence is not a licence: a row stays
+    ACTIVE while its checkout is missing, `resolve_execution_root` reuses that
+    row and recreates the checkout, and this sweep runs on a timer — so an
+    ABSENT reading spent on a rename-then-delete deletes whatever a later run
+    cut into the same path, having asked no premise about it (AC9). The row is
+    still settled, and containment is still judged; only the destructive half
+    is skipped.
     """
     try:
-        service.remove_checkout(worktree)
+        if observed is DirectoryState.PRESENT:
+            service.remove_checkout(worktree)
+        else:
+            service.settle_absent_checkout(worktree)
     except DirectoryReleaseFailed as failed:
         return _refused(
             session,
             worktree,
             RemovalFailure.CLEANUP_FAILED,
-            _FAILURE_CLAUSE[failed.refusal],
+            _failure_clause(failed.refusal),
             parked_path=failed.parked_path,
             cause=failed.refusal,
         )
+    # ORDERED AFTER the arm above, because `DirectoryReleaseFailed` subclasses
+    # `OSError` and the reversed order would swallow every parked outcome into
+    # a premise refusal that names no path. The seam reads the filesystem for
+    # itself before releasing, and that read raises on any errno that is not
+    # ENOENT/ENOTDIR — the same uncertainty about the same path the decision
+    # site converts, so it answers the same way here rather than escaping
+    # `_remove`, `_settle_one` and the sweep loop and ending the pass with
+    # every remaining row unvisited (AC11).
+    except OSError:
+        return _unreadable(session, worktree)
     settled = Retirement(refusal=None, deleted_nothing=False, parked_path="", detail="")
     _record_refusal(session, worktree, settled)
     return settled
 
 
-def _premise_or_uncertainty(session: Session, worktree: Worktree) -> KeepReason | None:
+def _unreadable(session: Session, worktree: Worktree) -> Retirement:
+    """Keep a tree the kernel would not describe, and record that it was asked.
+
+    One home for the conversion, read by both entry points: a stat that will
+    not answer is one step short of a delete, and the two callers must not
+    drift into answering it differently.
+    """
+    logger.warning(
+        "Worktree %s at %s: the filesystem would not say whether it is there",
+        worktree.id,
+        worktree.worktree_path,
+        exc_info=True,
+    )
+    return _refused(
+        session,
+        worktree,
+        KeepReason.UNREADABLE,
+        _clause_for(KeepReason.UNREADABLE),
+        parked_path="",
+    )
+
+
+def _premise_or_uncertainty(
+    session: Session, worktree: Worktree, observed: DirectoryState
+) -> KeepReason | None:
     """`_keep_reason`, with the two raises it is allowed to make converted here.
 
     Uncertainty is converted AT THE DECISION SITE and never inside
@@ -559,6 +669,8 @@ def _premise_or_uncertainty(session: Session, worktree: Worktree) -> KeepReason 
     empty-string-compares-equal bug the throw prevents — `""` compares equal to
     an unstamped column, and `False` is what a delete was once licensed by.
     """
+    if observed is DirectoryState.ABSENT:
+        return None
     try:
         return _keep_reason(session, worktree)
     except (_ClaimUnreadable, BootIdentityUnavailable):
@@ -769,27 +881,21 @@ def reconcile_worktrees(session: Session) -> int:
             continue
 
         try:
-            on_disk = _on_disk(worktree)
+            observed = _observed_state(worktree)
         except OSError:
             kept.setdefault(KeepReason.UNREADABLE, []).append(worktree)
-            _refused(
-                session,
-                worktree,
-                KeepReason.UNREADABLE,
-                _clause_for(KeepReason.UNREADABLE),
-                parked_path="",
-            )
+            _unreadable(session, worktree)
             continue
 
-        if not on_disk:
+        if observed is DirectoryState.ABSENT:
             logger.info("Worktree %s is recorded active but gone from disk", worktree.id)
-            settled += _settle_one(session, service, worktree)
+            settled += _settle_one(session, service, worktree, observed=observed)
             continue
 
         ticket = session.get(Ticket, worktree.ticket_id) if worktree.ticket_id else None
         if not ticket or ticket.state not in StateMachine.TERMINAL_TICKET_STATES:
             continue
-        reason = _premise_or_uncertainty(session, worktree)
+        reason = _premise_or_uncertainty(session, worktree, observed)
         if reason is not None:
             kept.setdefault(reason, []).append(worktree)
             _refused(
@@ -803,7 +909,7 @@ def reconcile_worktrees(session: Session) -> int:
         # `_remove` rather than `_settle`: the premises were just read, for the
         # grouped summary above, and asking the repository a second time per
         # row doubles a boot's git calls for an answer that cannot have changed.
-        settled += _settle_one(session, service, worktree)
+        settled += _settle_one(session, service, worktree, observed=observed)
 
     if kept:
         logger.warning(_kept_summary(kept))
@@ -812,21 +918,34 @@ def reconcile_worktrees(session: Session) -> int:
     return settled
 
 
-def _on_disk(worktree: Worktree) -> bool:
-    """Whether there is a checkout to remove. Raises when the kernel will not say."""
+def _observed_state(worktree: Worktree) -> DirectoryState:
+    """What is at the recorded path. Raises when the kernel will not say.
+
+    Taken ONCE per pass and carried to the removal, rather than taken at the
+    decision site and taken again by the seam: two readings of the same path
+    are two chances to disagree, and the disagreement AC9 names is the one
+    where the gate reads absent, concludes there is nothing to gate, and the
+    seam then finds a checkout and releases it with no premise consulted.
+    """
     if not worktree.worktree_path:
-        return False
-    return directory_state(Path(worktree.worktree_path)) is DirectoryState.PRESENT
+        return DirectoryState.ABSENT
+    return directory_state(Path(worktree.worktree_path))
 
 
-def _settle_one(session: Session, service: WorktreeService, worktree: Worktree) -> int:
+def _settle_one(
+    session: Session,
+    service: WorktreeService,
+    worktree: Worktree,
+    *,
+    observed: DirectoryState,
+) -> int:
     """Remove one checkout for the sweep. Returns 1 when the row moved.
 
     `settled` counts `None` and nothing else, per row: a pass that counted a
     refusal would make the boot count stop meaning "rows that moved", which is
     the leaked-row failure reported as its own fix.
     """
-    outcome = _remove(session, service, worktree)
+    outcome = _remove(session, service, worktree, observed=observed)
     if outcome.refusal is None:
         return 1
     _report_failed_cleanup(worktree, outcome.cause, service.worktree_base)
