@@ -43,7 +43,7 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
-from loregarden.services import worktree_lifecycle
+from loregarden.services import worktree_lifecycle, worktree_service
 from loregarden.services.directory_release import DirectoryReleaseFailed
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import (
@@ -336,3 +336,88 @@ def test_no_module_reaches_the_destructive_half_under_another_name(name: str):
     ]
 
     assert offenders == [], f"{name} is reached outside the gate from: {offenders}"
+
+
+# ---------------------------------------------------------------------------
+# AC11 — the SECOND stat, on the removal path, where no handler was waiting
+# ---------------------------------------------------------------------------
+
+
+def _refuse_only(broken_path: Path):
+    """A `directory_state` that raises EACCES for one path and answers for the rest.
+
+    The real function for every other path, so the fixture cannot pass by
+    disabling the stat everywhere — the other trees in the sweep still have to
+    be stat'ed, released and settled for the assertions below to mean anything.
+    """
+    real_state = worktree_service.directory_state
+
+    def answer(path, *args, **kwargs):
+        if str(path) == str(broken_path):
+            raise PermissionError(13, "Permission denied", str(broken_path))
+        return real_state(path, *args, **kwargs)
+
+    return answer
+
+
+def test_a_stat_the_kernel_refuses_on_the_REMOVAL_path_is_a_refusal_not_a_raise(session, workspace):
+    """AC11 converts a `directory_state` raise at the decision site. There are TWO.
+
+    `_premise_or_uncertainty` wraps `_keep_reason`, which stats the path once to
+    ask whether there is a checkout at all. Once every premise holds, the
+    removal path stats it AGAIN — inside `remove_checkout`, before the release —
+    and that second reading is the one with no handler around it: `_remove`
+    catches `DirectoryReleaseFailed` only, so a bare `PermissionError`, `EIO` or
+    `ENAMETOOLONG` from the second stat escapes `retire_worktree` entirely.
+
+    Both stats are the same uncertainty about the same path, so both must answer
+    the same way: UNREADABLE, nothing deleted, recorded on the row. A raise out
+    of `retire_worktree` is not that answer — it is the seam's safety bar
+    becoming the thing that ends the pass (see the sweep test below), and it is
+    what `test_a_second_refusal_replaces_the_first_reason_rather_than_keeping_it`
+    above cannot catch, because it patches the decision site's stat.
+    """
+    ticket, path = _landed(session, workspace)
+
+    with mock.patch.object(worktree_service, "directory_state", side_effect=_refuse_only(path)):
+        outcome = retire_worktree(session, _service(session, workspace), _row(session, ticket))
+
+    assert outcome.refusal is KeepReason.UNREADABLE
+    assert outcome.deleted_nothing is True
+    assert path.is_dir(), "the checkout the kernel would not describe was released anyway"
+    settled = _row(session, ticket)
+    assert settled.state == WorktreeState.ACTIVE.value, "ownership was released on an unknown"
+    assert settled.unresolved_reason, "the refusal was not recorded on the row"
+
+
+@pytest.mark.parametrize("position", ["first", "last"])
+def test_a_removal_path_stat_raise_mid_sweep_does_not_end_the_sweep_either(
+    session, workspace, position: str
+):
+    """The same arrangement as the decision-site sweep test, one stat later.
+
+    `reconcile_worktrees` guards its own `_on_disk` stat and converts the
+    decision site's, and its docstring claims "every refusal is handled INSIDE
+    the loop, per row". The removal path's stat is the one that is not: it
+    escapes `_settle_one`, escapes the loop, and ends the pass with every
+    remaining ACTIVE row unvisited — silently, because an aborted pass and a
+    clean pass both finish with no error. Both positions, because a loop that
+    aborts on the raise still settles everything inserted before the bad row.
+    """
+    names = ["LG-A", "LG-B", "LG-C"]
+    trees = {name: _landed(session, workspace, external_id=name) for name in names}
+    broken = "LG-A" if position == "first" else "LG-C"
+    broken_path = trees[broken][1]
+
+    with mock.patch.object(
+        worktree_service, "directory_state", side_effect=_refuse_only(broken_path)
+    ):
+        settled = reconcile_worktrees(session)
+
+    assert settled == 2, f"the sweep stopped early with the bad row {position}"
+    assert broken_path.is_dir()
+    assert _row(session, trees[broken][0]).unresolved_reason, "the kept row recorded no reason"
+    for name in names:
+        if name == broken:
+            continue
+        assert not trees[name][1].exists(), f"{name} was never visited"

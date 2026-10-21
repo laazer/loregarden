@@ -31,12 +31,13 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import (
     BaxterChatSession,
+    ProcessState,
     TicketState,
     Workspace,
     Worktree,
 )
-from loregarden.services import worktree_lifecycle, worktree_service
-from loregarden.services.process_identity import ClaimIdentity
+from loregarden.services import process_identity, worktree_lifecycle, worktree_service
+from loregarden.services.process_identity import ClaimIdentity, IdentityReading
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import (
     KeepReason,
@@ -47,6 +48,14 @@ from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, grant_receipt, make_repo, make_run
 from tests.worktree_helpers import make_ticket_on_id_branch as _ticket
+
+#: A pid this test suite never runs under, with a birth stamp that is not a
+#: date any `ps` would print: the claim has to name ANOTHER process, because a
+#: self-claim is deliberately not a live claimant (the process that cuts a tree
+#: is the one that retires it).
+_FOREIGN_PID = 99999
+_FOREIGN_BIRTH = "Mon Oct 20 11:02:03 2026"
+_BOOT_UNDER_TEST = "boot-under-test"
 
 UNCERTAINTY = (
     KeepReason.NO_RECEIPT,
@@ -306,3 +315,74 @@ def test_a_chat_thread_s_tree_is_stamped_with_the_claim_that_cut_it(session, wor
     assert reused is not None and reused.id == row.id
     assert reused.claim_pid == str(mine.pid), "reuse re-stamps the claim; it does not inherit it"
     assert reused.claim_boot_id == mine.boot_id
+
+
+# ---------------------------------------------------------------------------
+# AC5/AC11 — the claim has THREE answers, and only one of them licenses a delete
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reading", "expected_refusal"),
+    [
+        (IdentityReading(ProcessState.ALIVE, _FOREIGN_BIRTH), KeepReason.CLAIMANT_LIVE),
+        (IdentityReading(ProcessState.UNKNOWN), KeepReason.CLAIM_UNPROVEN),
+        (IdentityReading(ProcessState.GONE), None),
+    ],
+    ids=["alive", "unknown", "gone"],
+)
+def test_the_claim_s_three_states_are_read_and_only_gone_releases_the_tree(
+    session, workspace, reading, expected_refusal
+):
+    """`ProcessState` has three members and the gate must answer all three.
+
+    `liveness` answers UNKNOWN when `ps` could not answer at all — a timeout on
+    a loaded box, a `ps` that would not run — and its own docstring says "every
+    caller decides for itself what an unanswered question means; none may read
+    it as GONE". A gate that tests only `is ProcessState.ALIVE` is reading it as
+    GONE by omission: UNKNOWN is neither ALIVE nor `None`, so it falls through
+    every premise about the claim and, with a receipt on record and a clean
+    tree, reaches the rename-then-delete. That is a checkout a live process may
+    still be writing to, released because the machine was too busy to say so.
+
+    AC11 names this answer: uncertainty keeps ownership, as CLAIM_UNPROVEN, and
+    is recorded on the row. The parametrization is over the whole vocabulary
+    rather than over the two states somebody thought of, because the member
+    that goes unread is always the one nobody wrote a case for.
+
+    The seam stubbed is `process_identity.identify` — the one `ps` reading —
+    and only for the claiming pid, so `ClaimIdentity.current()` still answers
+    honestly and the self-claim arm of `_claim_state` is exercised rather than
+    bypassed. `boot_identity` is stubbed per AC4; `subprocess.run` never is.
+    """
+    ticket, path = _retirable(session, workspace)
+    row = _active_row(session, ticket)
+    row.claim_pid = str(_FOREIGN_PID)
+    row.claim_birth = _FOREIGN_BIRTH
+    row.claim_boot_id = _BOOT_UNDER_TEST
+    session.add(row)
+    session.commit()
+
+    real_identify = process_identity.identify
+
+    def only_the_claimant(pid: int) -> IdentityReading:
+        return reading if pid == _FOREIGN_PID else real_identify(pid)
+
+    with (
+        mock.patch.object(process_identity, "identify", side_effect=only_the_claimant),
+        mock.patch.object(process_identity, "boot_identity", return_value=_BOOT_UNDER_TEST),
+    ):
+        outcome = retire_worktree(
+            session, _service(session, workspace), _active_row(session, ticket)
+        )
+
+    assert outcome.refusal is expected_refusal
+    settled = _active_row(session, ticket)
+    if expected_refusal is None:
+        assert not path.exists(), "a claim nothing holds is the one state that releases the tree"
+        return
+    assert path.is_dir(), (
+        f"the checkout of a tree whose claimant read {reading.state.value!r} was DELETED"
+    )
+    assert outcome.deleted_nothing is True
+    assert settled.unresolved_reason, "the refusal was not recorded on the row"
