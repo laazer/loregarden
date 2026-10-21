@@ -419,6 +419,72 @@ test("a double-digit run shows ten rows and hides the rest behind a disclosure",
   expect(refusalBlock()!.querySelectorAll("li")).toHaveLength(13);
 });
 
+// --- AC21 -----------------------------------------------------------------
+//
+// Measured on the sandbox at fffd661a with 110 branches selected and all 110
+// refused: `.branch-cleanup-refusals` had a viewport top of 13223px in an
+// 1100px viewport, 13,035px below the modal body's scroll position and behind
+// 214 branch rows. Nothing above the fold said the gate refused anything, so
+// the screen answered "nothing happened" to a question the operator had just
+// asked. The block is information with a decision attached; it goes first.
+
+test("the gate's answer is above the branch list, not behind it", async () => {
+  mockDelete.mockImplementation(async (_slug, branch) => refused(branch));
+  renderModal(
+    Array.from({ length: 13 }, (_unused, index) => entry({ name: `feature/b${index}`, ahead: 0 })),
+  );
+
+  await deleteSelected();
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+
+  const categories = document.querySelector(".branch-cleanup-categories")!;
+  const branchList = document.querySelector(".branch-cleanup-branches")!;
+  // DOCUMENT_POSITION_FOLLOWING: the compared node comes after `block`.
+  expect(block.compareDocumentPosition(categories) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy();
+  expect(block.compareDocumentPosition(branchList) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy();
+});
+
+test("a parked or failed block is above the branch list too", async () => {
+  mockDelete.mockImplementation(async (_slug, branch) =>
+    parked(branch, `/tmp/.worktrees-releasing/${branch.replace("/", "-")}`),
+  );
+  renderModal([entry({ name: "feature/b0", ahead: 0 }), entry({ name: "feature/b1", ahead: 0 })]);
+
+  await deleteSelected();
+  const block = await waitFor(() => {
+    const found = document.querySelector(".branch-cleanup-failures");
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+
+  const categories = document.querySelector(".branch-cleanup-categories")!;
+  expect(block.compareDocumentPosition(categories) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy();
+});
+
+test("the footer keeps the refused count once the run is at rest", async () => {
+  mockDelete.mockImplementation(async (_slug, branch) => refused(branch));
+  renderModal(
+    Array.from({ length: 3 }, (_unused, index) => entry({ name: `feature/b${index}`, ahead: 0 })),
+  );
+
+  await deleteSelected();
+  await waitFor(() => expect(refusalBlock()).toBeInTheDocument());
+
+  // At rest the status reverts to the selection summary. Without the refused
+  // count it reads "3 selected" — the same words it showed before the run.
+  const status = document.querySelector(".branch-cleanup-status")!;
+  expect(status.textContent).not.toMatch(/Deleting/);
+  expect(status.textContent).toMatch(/3 selected/);
+  expect(status.textContent).toMatch(/3 refused/);
+});
+
 // --- AC26 -----------------------------------------------------------------
 
 test("the footer status accrues refusals while the run is still going", async () => {
