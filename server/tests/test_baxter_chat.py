@@ -1031,8 +1031,8 @@ def _acting_thread_tree(client: TestClient, db: Session, *, commit: bool) -> tup
     every caller here refuses on `NO_RECEIPT` and never reaches the seam the
     test is about. `commit=False` is the premise refusal and stays unlanded.
     """
+    from loregarden.services.branch_names import chat_session_branch
     from loregarden.services.chat_worktree import resolve_chat_execution_root
-    from loregarden.services.git_branch import chat_session_branch
     from tests.worktree_helpers import git
 
     session_id = _new_session(client)

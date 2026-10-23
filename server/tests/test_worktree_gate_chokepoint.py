@@ -151,6 +151,13 @@ def test_only_worktree_lifecycle_calls_the_destructive_half(name: str):
         "services/branch_triage_service.py",
         "services/stage_fanout_service.py",
         "services/pull_request_merge.py",
+        # lg-external-harness-1452. The checkout self-repair reached from the
+        # live stage-dispatch path: it force-removed any tree git called a
+        # linked worktree, on no premise but that shape. Four strings in the
+        # module tripped this census when the ticket was filed — the call, the
+        # `"worktree remove failed"` error text, the operator remedy that
+        # recommended the same command, and the docstring defending it.
+        "services/git_branch.py",
     ],
 )
 def test_no_service_removes_a_checkout_behind_the_gate_s_back(module: str):

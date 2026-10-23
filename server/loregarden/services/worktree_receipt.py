@@ -47,7 +47,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.artifact_service import git_base_ref
 from loregarden.services.branch_landed import branch_work_has_landed
-from loregarden.services.git_branch import resolve_ticket_branch
+from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.git_merge_noco import is_ancestor, rev
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.workspace_paths import resolve_workspace_root

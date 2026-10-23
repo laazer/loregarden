@@ -17,6 +17,11 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
+from loregarden.services.branch_names import (
+    chat_session_branch,
+    resolve_ticket_branch,
+    validate_branch_name,
+)
 from loregarden.services.branch_takes_target import MergeTurnSeat, take_target
 from loregarden.services.directory_release import (
     DirectoryOutsideBase,
@@ -24,11 +29,6 @@ from loregarden.services.directory_release import (
     DirectoryState,
     directory_state,
     release_directory,
-)
-from loregarden.services.git_branch import (
-    chat_session_branch,
-    resolve_ticket_branch,
-    validate_branch_name,
 )
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError, require_clean_checkout
@@ -804,8 +804,15 @@ class WorktreeService:
         anything read off the disk, and an absent-but-out-of-base row is a
         permanent fault an operator has to clear rather than stale bookkeeping
         a boot can settle.
+
+        A row recording NO path is the one shape that judgement has nothing to
+        judge: there is no spelling to place inside or outside the base, and
+        nothing on disk that stamping the row could reach. Refusing it left a
+        row claiming a checkout at nowhere, reported by every pass and settled
+        by none (lg-external-harness-1452).
         """
-        self._refuse_if_outside_base(worktree)
+        if worktree.worktree_path:
+            self._refuse_if_outside_base(worktree)
         self._mark_cleaned(worktree)
 
     def remove_checkout(self, worktree: Worktree) -> None:

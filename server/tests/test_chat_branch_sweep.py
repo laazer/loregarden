@@ -24,10 +24,10 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
+from loregarden.services.branch_names import chat_session_branch
 from loregarden.services.chat_branch_sweep import sweep_all_chat_branches, sweep_chat_branches
 from loregarden.services.chat_worktree import resolve_chat_execution_root
 from loregarden.services.directory_release import DirectoryReleaseFailed
-from loregarden.services.git_branch import chat_session_branch
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.worktree_lifecycle import KeepReason, RemovalFailure
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
