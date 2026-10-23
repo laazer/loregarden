@@ -16,7 +16,11 @@ from loregarden.models.domain import (
 )
 from loregarden.services import branch_names
 from loregarden.services.branch_takes_target import MergeTurnSeat, bring_tree_along, take_target
-from loregarden.services.checkout_release import WorktreeRemoval, release_checkout
+from loregarden.services.checkout_release import (
+    RETIREMENT_ROUTE,
+    WorktreeRemoval,
+    release_checkout,
+)
 from loregarden.services.git_merge_noco import is_ancestor
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.git_trees import is_main_working_tree, main_working_tree
@@ -135,12 +139,9 @@ def _checkout_failure_message(
 #: the gate's own premise and the remedy all follow on later lines.
 _PREMISE_VERDICT = "Nothing was deleted; the branch is still held by another checkout."
 _ERROR_VERDICT = "Nothing was deleted; the worktree gate could not finish its check."
-#: What actually retires a checkout, said once. The destructive command is not
-#: an option this module offers, in a note or anywhere else (AC11).
-_RETIREMENT_ROUTE = (
-    "To retire that tree for good, land the branch or publish the tree from the "
-    "ticket that owns it."
-)
+#: `RETIREMENT_ROUTE` is the gate's own sentence, printed once per note: the
+#: supported way to retire a checkout, which the destructive command this
+#: module no longer names is not (AC11).
 
 
 def _kept_note(locked_at: str, report: WorktreeRemoval) -> str:
@@ -158,7 +159,11 @@ def _kept_note(locked_at: str, report: WorktreeRemoval) -> str:
         lines.append(report.detail.strip())
     if report.parked_path:
         lines.append(f"A copy of it was parked at {report.parked_path}.")
-    lines.append(_RETIREMENT_ROUTE)
+    if RETIREMENT_ROUTE not in report.detail:
+        # The `no_receipt` shape already ends in it, and printing the same
+        # sentence twice in four lines is how a reader learns to skip the end
+        # of the message. The other shapes do not, so it is added for them.
+        lines.append(RETIREMENT_ROUTE)
     return "\n".join(lines)
 
 
@@ -174,7 +179,7 @@ def _unanswered_note(locked_at: str, failure: Exception) -> str:
             _ERROR_VERDICT,
             f"Kept the checkout at {locked_at} and everything in it.",
             f"The gate raised {type(failure).__name__}: {failure}",
-            _RETIREMENT_ROUTE,
+            RETIREMENT_ROUTE,
         ]
     )
 

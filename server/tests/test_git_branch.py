@@ -1,5 +1,6 @@
 """Git branch helpers."""
 
+import contextlib
 import logging
 import subprocess
 from pathlib import Path
@@ -2076,11 +2077,19 @@ def a_linked_worktree_holding_the_branch_fixture(tmp_path: Path) -> _LockedCheck
 def test_a_checkout_the_gate_has_no_receipt_for_survives_the_self_repair(
     a_linked_worktree_holding_the_branch: _LockedCheckout, session
 ) -> None:
-    """The refusal raises; the removal did not. Neither is the subject here —
-    the surviving bytes are."""
+    """The subject is the surviving bytes, so the control flow is suppressed.
+
+    The refusal raises and the removal did not, and neither is what this test
+    measures. Deliberately NOT `pytest.raises`: mutate the call site back to
+    `run_git(["worktree", "remove", "--force", locked_at])` and the dispatch
+    succeeds, so a `raises` wrapper fails on "DID NOT RAISE" — the test
+    reporting a difference in control flow while the destroyed work it exists
+    to notice goes unmentioned. AC4 asks for the surviving-file assertion to
+    be the one that breaks.
+    """
     world = a_linked_worktree_holding_the_branch
 
-    with pytest.raises(ValueError):
+    with contextlib.suppress(ValueError):
         ensure_ticket_branch(world.execution_root, world.ticket, session=session)
 
     missing = [str(path) for path in world.files if not path.exists()]

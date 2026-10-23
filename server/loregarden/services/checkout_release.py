@@ -24,6 +24,12 @@ from loregarden.services.worktree_lifecycle import KeepReason, Retirement, retir
 from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select
 
+#: How a checkout is actually retired, said once. Both the gate's own refusal
+#: and the stage-dispatch self-repair's note print it, so an operator who was
+#: told "nothing was deleted" is never left to find the supported route
+#: themselves — and one spelling means the two cannot drift apart.
+RETIREMENT_ROUTE = "Land the branch, or publish the tree, from the ticket that owns it."
+
 
 @dataclass(frozen=True)
 class WorktreeRemoval:
@@ -117,8 +123,7 @@ def no_receipt(path: str) -> WorktreeRemoval:
         reason=KeepReason.NO_RECEIPT.name.lower(),
         detail=(
             f"Nothing was deleted: {path} has no worktrees row, so there is no record "
-            "of whose work it holds or whether that work finished. Land the branch, or "
-            "publish the tree, from the ticket that owns it."
+            f"of whose work it holds or whether that work finished. {RETIREMENT_ROUTE}"
         ),
     )
 
