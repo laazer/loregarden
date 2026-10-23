@@ -57,6 +57,7 @@ class McpTool(StrEnum):
     CREATE_MEMORY_RELATION = "loregarden_create_memory_relation"
     CHECK_ORGANIZATION = "loregarden_check_organization"
     DOCTOR = "loregarden_doctor"
+    DISK_USAGE = "loregarden_disk_usage"
     FETCH_REFERENCE = "loregarden_fetch_reference"
     SEARCH_REFERENCE = "loregarden_search_reference"
     SURVEY_QUEUE = "loregarden_survey_queue"
@@ -82,6 +83,7 @@ class McpTool(StrEnum):
     MARK_NEEDS_PERSON = "loregarden_mark_needs_person"
     ADD_INITIATIVE_MEMBER = "loregarden_add_initiative_member"
     REMOVE_INITIATIVE_MEMBER = "loregarden_remove_initiative_member"
+    PROPOSE_FEATURE_CRITERIA = "loregarden_propose_feature_criteria"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -241,6 +243,8 @@ READ_ONLY_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.MEMORY_STATUS,
         McpTool.SEARCH_MEMORY,
         McpTool.DOCTOR,
+        # Names and sizes from the disk scan; `rescan` walks metadata only.
+        McpTool.DISK_USAGE,
         McpTool.DOCKER_CAPACITY_STATUS,
         McpTool.GET_INITIATIVE_PLAN,
         McpTool.LIST_INSTANCES,
@@ -265,6 +269,8 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.APPEND_CHECKPOINT,
         # Files a *pending* proposal only; a person accepting it is the write.
         McpTool.PROPOSE_INITIATIVE_SCHEDULE,
+        # Same: chat feature-loop criteria are drafts until the operator accepts them.
+        McpTool.PROPOSE_FEATURE_CRITERIA,
         # A tag that keeps the autopilot away from a ticket; it starts nothing.
         McpTool.MARK_NEEDS_PERSON,
         McpTool.APPEND_LEARNING,
