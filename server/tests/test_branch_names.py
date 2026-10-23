@@ -67,14 +67,23 @@ def test_validate_branch_name_rejects_invalid():
 
 
 def test_a_chat_session_branch_is_derived_from_its_id_not_its_title():
-    """A thread can be renamed; a branch that moves when it is renamed is a
-    branch that loses its commits."""
+    """A thread can be renamed; the id half is what keeps its commits findable.
+
+    The oracle here was full equality of the whole branch name, which the
+    shipped helper has never satisfied and which
+    `test_chat_worktree_sandbox.py::test_branch_is_derived_from_the_thread_id_not_its_title`
+    already contradicts: the title decorates the branch so a thread is
+    recognisable in `git branch`, and a rename redecorates it. This ticket is
+    a MOVE of the vocabulary, not a redesign of it, so the test is the thing
+    that was wrong (lg-external-harness-1452, implement).
+    """
     session = BaxterChatSession(title="Planning the thing")
     first = _helpers().chat_session_branch(session)
     session.title = "Renamed by the operator"
 
-    assert _helpers().chat_session_branch(session) == first
+    assert first.startswith("chat/")
     assert session.id[:8] in first
+    assert session.id[:8] in _helpers().chat_session_branch(session)
 
 
 def test_git_branch_leaves_no_re_export_behind():

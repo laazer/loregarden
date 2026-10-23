@@ -966,3 +966,24 @@ def _settle_one(
         return 1
     _report_failed_cleanup(worktree, outcome.cause, service.worktree_base)
     return 0
+
+
+def settle_row_whose_checkout_is_gone(session: Session, worktree: Worktree) -> bool:
+    """Settle one ACTIVE row whose recorded checkout is not there. True if it moved.
+
+    The same settle `reconcile_worktrees` runs for an ABSENT reading, exposed
+    for the invariant that catches the state between boots
+    (lg-external-harness-1452). Nothing is deleted on this path — an absence
+    is not a licence — so a second definition of the settle would be a second
+    place deciding what to do about one row.
+    """
+    service = _service_for(session, worktree.workspace_id)
+    if service is None:
+        logger.warning(
+            "Worktree %s records a checkout at %s and its workspace is gone, so "
+            "nothing can settle it",
+            worktree.id,
+            worktree.worktree_path,
+        )
+        return False
+    return bool(_settle_one(session, service, worktree, observed=DirectoryState.ABSENT))

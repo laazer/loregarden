@@ -26,7 +26,7 @@ from enum import Enum
 from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
-from loregarden.services.git_branch import resolve_ticket_branch
+from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.git_merge_noco import (
     describe_signing,
     is_ancestor,

@@ -19,7 +19,6 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
     Worktree,
-    WorktreeState,
 )
 from loregarden.services.artifact_service import (
     _resolve_upstream_ref,
@@ -28,9 +27,15 @@ from loregarden.services.artifact_service import (
     git_base_ref,
 )
 from loregarden.services.branch_landed import landed_branches
-from loregarden.services.checkout_guard import checkout_removal_refusal
+from loregarden.services.branch_names import resolve_ticket_branch, validate_branch_name
+from loregarden.services.checkout_release import (
+    WorktreeRemoval,
+    checkout_refusal,
+    no_receipt,
+    release_checkout,
+    retire_checkout,
+)
 from loregarden.services.file_editor import _current_branch, _list_branches, _parse_worktrees
-from loregarden.services.git_branch import resolve_ticket_branch, validate_branch_name
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.github_pr_listing import (
     GhPage,
@@ -40,8 +45,6 @@ from loregarden.services.github_pr_listing import (
 )
 from loregarden.services.publish_ref import branch_for_pr_head
 from loregarden.services.workspace_paths import resolve_workspace_root
-from loregarden.services.worktree_lifecycle import KeepReason, Retirement, retire_worktree
-from loregarden.services.worktree_service import WorktreeService
 from pydantic import BaseModel, Field, TypeAdapter
 from sqlmodel import Session, select
 
@@ -805,63 +808,6 @@ def _format_worktree_block_message(branch: str, worktree_paths: list[str]) -> st
 
 
 @dataclass(frozen=True)
-class WorktreeRemoval:
-    """What happened to one checkout branch triage was asked to remove.
-
-    A typed outcome rather than "the call did not raise". The three operator
-    surfaces that reach this read `outcome` and nothing else to decide what to
-    render: `deleted` is green, `refused` is amber and means nothing was lost,
-    `parked` is the loud one and carries the only record of where the bytes
-    went.
-
-    `reason` is the gate's own member name as a snake_case key — a stable thing
-    to group refusals on, where the rendered sentence is not — and is "" on a
-    deletion. `detail` is the gate's sentence, which the surface prints.
-    """
-
-    outcome: RemovalOutcome
-    path: str
-    reason: str = ""
-    detail: str = ""
-    parked_path: str = ""
-
-    def as_payload(self, branch: str) -> dict[str, object]:
-        """The removal endpoint's body.
-
-        Built here and not in the route because the route may not name this
-        vocabulary: a bare `"refused"` or `"deleted"` written in the API layer
-        has nothing behind it the day somebody types `"refuse"`, which is what
-        the py-organization gate is for.
-        """
-        return {
-            "branch": branch,
-            "removed_path": self.path,
-            "outcome": self.outcome.value,
-            "reason": self.reason,
-            "detail": self.detail,
-            "parked_path": self.parked_path,
-        }
-
-
-def _unregenerable_refusal(path: str) -> str | None:
-    """What removing the checkout at `path` would lose that no receipt speaks for.
-
-    `checkout_guard` asks the one question the receipt gate cannot. A receipt
-    says the branch's work landed; it says nothing about an `.env`, a database
-    or a key git was told to ignore, which `git status` never lists and which
-    is exactly what somebody keeps in a worktree and nowhere else. It also
-    names the repository's main checkout, and fails closed when git cannot say
-    which checkout that is.
-
-    Read-only, and a refusal only: an absence here licenses nothing, because
-    the removal is still gated on the receipt (AC9). Machine -> Disk asks the
-    same module, so the two surfaces cannot hold different bars for one
-    directory.
-    """
-    return checkout_removal_refusal(Path(path))
-
-
-@dataclass(frozen=True)
 class BranchDeletion:
     """What happened to a branch, and to the checkouts that were on it.
 
@@ -906,100 +852,6 @@ class BranchDeletion:
         }
 
 
-def _reason_key(outcome: Retirement) -> str:
-    """The gate's refusal as the key a client groups on, or "" for a deletion.
-
-    The member's NAME, lowercased: `no_receipt`, `cleanup_failed`. Not the
-    value, which is operator copy and changes when the copy is tightened, and
-    not the rendered sentence, which is what grouping on prose would mean.
-    """
-    return "" if outcome.refusal is None else outcome.refusal.name.lower()
-
-
-def _as_removal(path: str, outcome: Retirement) -> WorktreeRemoval:
-    """One gate answer, in the shape the API and the three surfaces read."""
-    if outcome.refusal is None:
-        return WorktreeRemoval(outcome=RemovalOutcome.DELETED, path=path)
-    return WorktreeRemoval(
-        outcome=RemovalOutcome.PARKED if outcome.parked_path else RemovalOutcome.REFUSED,
-        path=path,
-        reason=_reason_key(outcome),
-        # The member's own words in front of the gate's sentence. The `reason`
-        # key beside it is what a client GROUPS on; this is what it renders,
-        # and a reader of one line needs to know which premise fired before
-        # they read what it did about it.
-        detail=f"{outcome.refusal.value} — {outcome.detail}",
-        parked_path=outcome.parked_path,
-    )
-
-
-def _no_receipt(path: str) -> WorktreeRemoval:
-    """The refusal for a checkout the `worktrees` table does not know about."""
-    return WorktreeRemoval(
-        outcome=RemovalOutcome.REFUSED,
-        path=path,
-        reason=KeepReason.NO_RECEIPT.name.lower(),
-        detail=(
-            f"Nothing was deleted: {path} has no worktrees row, so there is no record "
-            "of whose work it holds or whether that work finished. Land the branch, or "
-            "publish the tree, from the ticket that owns it."
-        ),
-    )
-
-
-def _checkout_refusal(
-    session: Session, path: str
-) -> tuple[Worktree | None, WorktreeRemoval | None]:
-    """The owner row for `path`, or the refusal that needs no removal attempted.
-
-    A path git has registered and the `worktrees` table does not is a tree
-    whose completion cannot be proved: there is no owner to resolve a receipt
-    for, no claim to read and no row to record the refusal on. It is REPORTED,
-    not performed — removing it anyway is the branch-triage half of exactly the
-    bug this gate closes, and it is the half the three operator surfaces
-    actually reach.
-
-    `_unregenerable_refusal` is the second one, and the reason it is read here
-    rather than at the removal: both are answers about one tree that a caller
-    holding several of them can read before it destroys any of them.
-    """
-    row = session.exec(
-        select(Worktree)
-        .where(Worktree.worktree_path == path)
-        .where(Worktree.state == WorktreeState.ACTIVE)
-    ).first()
-    if row is None:
-        return None, _no_receipt(path)
-    lost = _unregenerable_refusal(path)
-    if lost is not None:
-        return row, WorktreeRemoval(
-            outcome=RemovalOutcome.REFUSED,
-            path=path,
-            # The tree holds content that exists nowhere else, which is what
-            # this member says; a second spelling of it would be a vocabulary
-            # with nothing behind it.
-            reason=KeepReason.UNCOMMITTED.name.lower(),
-            detail=f"Nothing was deleted: {lost}",
-        )
-    return row, None
-
-
-def _retire(session: Session, repo_root: Path, row: Worktree, path: str) -> WorktreeRemoval:
-    """The removal itself, through the receipt gate and nowhere else."""
-    service = WorktreeService(session, repo_path=str(repo_root))
-    return _as_removal(path, retire_worktree(session, service, row))
-
-
-def _release_checkout(session: Session, repo_root: Path, path: str) -> WorktreeRemoval:
-    """Remove one checkout through the receipt gate, or report why not."""
-    row, refusal = _checkout_refusal(session, path)
-    if refusal is not None:
-        return refusal
-    if row is None:  # unreachable: a missing row is a refusal above
-        return _no_receipt(path)
-    return _retire(session, repo_root, row, path)
-
-
 def remove_branch_worktree(
     session: Session, workspace: Workspace, branch: str, path: str
 ) -> WorktreeRemoval:
@@ -1023,7 +875,7 @@ def remove_branch_worktree(
     if path == main_repo_path:
         raise ValueError("Cannot remove the primary repository checkout")
 
-    return _release_checkout(session, repo_root, path)
+    return release_checkout(session, repo_root, path)
 
 
 def _as_deletion(removal: WorktreeRemoval) -> BranchDeletion:
@@ -1055,14 +907,14 @@ def _release_checkouts_on(
     """
     cleared: list[tuple[str, Worktree]] = []
     for path in worktree_paths:
-        row, refusal = _checkout_refusal(session, path)
+        row, refusal = checkout_refusal(session, path)
         if refusal is not None:
             return _as_deletion(refusal)
         if row is None:  # unreachable: a missing row is a refusal above
-            return _as_deletion(_no_receipt(path))
+            return _as_deletion(no_receipt(path))
         cleared.append((path, row))
     for path, row in cleared:
-        removal = _retire(session, repo_root, row, path)
+        removal = retire_checkout(session, repo_root, row, path)
         if removal.outcome is not RemovalOutcome.DELETED:
             return _as_deletion(removal)
     return None

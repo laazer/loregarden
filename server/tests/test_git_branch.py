@@ -3,6 +3,7 @@
 import logging
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 from unittest import mock
 
 import pytest
@@ -2000,3 +2001,92 @@ def test_a_released_tree_whose_retry_still_fails_keeps_both_halves_of_the_story(
     assert "worktree remove" not in message and "--force" not in message, (
         "no path out of this function recommends the destructive command (AC11)"
     )
+
+
+# ---------------------------------------------------------------------------
+# AC6. The ticket's reproduction, moved here from
+# `test_open_defect_repros.py` now that it XPASSes: `git init`, a branch, a
+# linked worktree on it, an untracked file and an uncommitted edit, and no
+# `worktrees` row for any of it. Verified by hand on 2026-10-21 against the
+# code this ticket replaced — `git -C main worktree remove --force ../agent`
+# exits 0 and the directory, the untracked file and the tracked edit are all
+# gone.
+#
+# It overlaps AC4's test above deliberately: that one drives the fixtures this
+# module shares, this one drives the world the defect was reported from, with
+# the dispatch standing in a third worktree left on another branch.
+# ---------------------------------------------------------------------------
+
+
+class _LockedCheckout(NamedTuple):
+    """The reproduction's world: a dispatch root, a tree holding the branch, and
+    the two files the force-removal took without a word."""
+
+    execution_root: Path
+    holder: Path
+    ticket: Ticket
+    files: dict[Path, str]
+
+
+@pytest.fixture(name="a_linked_worktree_holding_the_branch")
+def a_linked_worktree_holding_the_branch_fixture(tmp_path: Path) -> _LockedCheckout:
+    """Built in a fixture, not in the test body.
+
+    It was an `xfail(strict=True)` repro, and `xfail` absorbs failures in the
+    call phase — so a repro whose setup broke would have reported XFAIL and
+    proved nothing. A fixture error is an ERROR, which `xfail` does not
+    swallow. Kept that way after the move: the shape is the reason it was
+    trustworthy as a repro.
+    """
+    main = tmp_path / "main"
+    main.mkdir()
+    _init_repo(main)
+    (main / "f").write_text("tracked\n", encoding="utf-8")
+    _git(["add", "-A"], cwd=main)
+    _git(["commit", "-m", "f"], cwd=main)
+
+    branch = "loregarden/lg-1452"
+    holder = tmp_path / ".worktrees" / "agent"
+    holder.parent.mkdir(parents=True, exist_ok=True)
+    _git(["worktree", "add", "-q", "-b", branch, str(holder)], cwd=main)
+    untracked = holder / "draft.txt"
+    untracked.write_text("an agent was mid-stage here\n", encoding="utf-8")
+    tracked = holder / "f"
+    tracked.write_text("tracked\nedited, never committed\n", encoding="utf-8")
+
+    # The dispatch runs from the ticket's own worktree, left on another branch,
+    # which is where it meets the lock (779).
+    execution_root = tmp_path / "ticket-worktree"
+    _git(["worktree", "add", "-q", "-b", "other", str(execution_root)], cwd=main)
+
+    return _LockedCheckout(
+        execution_root=execution_root,
+        holder=holder,
+        ticket=Ticket(
+            external_id="lg-1452",
+            branch=branch,
+            work_item_type=WorkItemType.TASK,
+            title="Holder",
+            workspace_id="w",
+        ),
+        files={untracked: untracked.read_text(), tracked: tracked.read_text()},
+    )
+
+
+def test_a_checkout_the_gate_has_no_receipt_for_survives_the_self_repair(
+    a_linked_worktree_holding_the_branch: _LockedCheckout, session
+) -> None:
+    """The refusal raises; the removal did not. Neither is the subject here —
+    the surviving bytes are."""
+    world = a_linked_worktree_holding_the_branch
+
+    with pytest.raises(ValueError):
+        ensure_ticket_branch(world.execution_root, world.ticket, session=session)
+
+    missing = [str(path) for path in world.files if not path.exists()]
+    assert world.holder.is_dir(), (
+        f"the self-repair removed {world.holder}, a checkout no receipt spoke for"
+    )
+    assert missing == [], f"the self-repair destroyed work nothing can regenerate: {missing}"
+    for path, content in world.files.items():
+        assert path.read_text() == content, f"{path} did not survive byte-identical"

@@ -34,6 +34,7 @@ from loregarden.services.baxter_chat_service import (
     ChatSessionHasUnpublishedWork,
     delete_chat_session,
 )
+from loregarden.services.branch_names import chat_session_branch
 from loregarden.services.chat_publish import TurnPublishOutcome, publish_chat_turn
 from loregarden.services.chat_worktree import (
     resolve_chat_execution_root,
@@ -45,7 +46,6 @@ from loregarden.services.git_automation import (
     StepResult,
     subject_for_chat_session,
 )
-from loregarden.services.git_branch import chat_session_branch
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.triage_service import TRIAGE_CLI_PROFILE
 from loregarden.services.worktree_lifecycle import (

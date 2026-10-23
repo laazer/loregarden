@@ -50,8 +50,8 @@ from loregarden.models.domain import (
     Worktree,
 )
 from loregarden.services import stage_fanout_groups as groups
+from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.dependency_hold import refuse_held_dispatch
-from loregarden.services.git_branch import resolve_ticket_branch
 from loregarden.services.git_commit_push_service import commit_all_dirty_in
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService

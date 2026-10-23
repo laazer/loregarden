@@ -92,10 +92,27 @@ def _row(session, workspace, *, path: str, external_id: str) -> Worktree:
     return row
 
 
+def _under_the_base(workspace, name: str) -> str:
+    """A path where the control plane actually cuts checkouts.
+
+    `WorktreeService.worktree_base` is ``repo.parent / ".worktrees"``, and a
+    recorded path outside it is refused OUTSIDE_BASE as a permanent fault an
+    operator must clear — deliberately, so an absent-but-out-of-base row is
+    told apart from stale bookkeeping. The design built these fixtures in
+    `tmp_path` directly, which made every repair assertion in this module
+    unsatisfiable for a reason that has nothing to do with the invariant; it
+    is the same correction the test-design stage made to `test_git_branch`'s
+    `scratchpad` (lg-external-harness-1452, implement).
+    """
+    return str(Path(workspace.repo_path).parent / ".worktrees" / name)
+
+
 @pytest.fixture(name="orphan")
 def orphan_fixture(session, workspace, tmp_path) -> Worktree:
     """The state: the row says ACTIVE, and nothing is at the path it records."""
-    return _row(session, workspace, path=str(tmp_path / "gone"), external_id="lg-orphan")
+    return _row(
+        session, workspace, path=_under_the_base(workspace, "gone"), external_id="lg-orphan"
+    )
 
 
 @pytest.fixture(name="live")
@@ -143,7 +160,12 @@ def test_a_cleanup_row_with_no_directory_is_not_a_violation(
 ):
     """Only ACTIVE rows claim a checkout. A settled row saying nothing is there
     is the row agreeing with the disk, which is the goal state, not the bug."""
-    row = _row(session, workspace, path=str(tmp_path / "already-gone"), external_id="lg-settled")
+    row = _row(
+        session,
+        workspace,
+        path=_under_the_base(workspace, "already-gone"),
+        external_id="lg-settled",
+    )
     row.state = WorktreeState.CLEANUP
     session.add(row)
     session.commit()
@@ -181,8 +203,12 @@ def test_the_invariant_is_registered_scheduled_and_honest_about_its_reentry(INVA
 @pytest.fixture(name="two_orphans")
 def two_orphans_fixture(session, workspace, tmp_path) -> list[Worktree]:
     return [
-        _row(session, workspace, path=str(tmp_path / "gone-a"), external_id="lg-orphan-a"),
-        _row(session, workspace, path=str(tmp_path / "gone-b"), external_id="lg-orphan-b"),
+        _row(
+            session, workspace, path=_under_the_base(workspace, "gone-a"), external_id="lg-orphan-a"
+        ),
+        _row(
+            session, workspace, path=_under_the_base(workspace, "gone-b"), external_id="lg-orphan-b"
+        ),
     ]
 
 
@@ -227,7 +253,8 @@ def test_a_recorded_path_that_is_a_file_is_not_a_checkout(INVARIANT, session, wo
     calls it healthy and leaves the row ACTIVE forever, which is the stale
     state this invariant exists to clear.
     """
-    stump = tmp_path / "was-a-worktree"
+    stump = Path(_under_the_base(workspace, "was-a-worktree"))
+    stump.parent.mkdir(parents=True, exist_ok=True)
     stump.write_text("not a checkout\n", encoding="utf-8")
     row = _row(session, workspace, path=str(stump), external_id="lg-stump")
 
@@ -263,7 +290,7 @@ def test_two_active_rows_at_one_path_are_both_settled(INVARIANT, session, worksp
     forever, which is the sweep-that-nobody-reads failure the invariant
     registry replaced.
     """
-    gone = str(tmp_path / "gone-twice")
+    gone = _under_the_base(workspace, "gone-twice")
     rows = [
         _row(session, workspace, path=gone, external_id="lg-dup-a"),
         _row(session, workspace, path=gone, external_id="lg-dup-b"),
