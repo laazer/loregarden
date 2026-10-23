@@ -108,9 +108,18 @@ def test_branch_names_imports_nothing_that_could_close_the_cycle():
     source = (
         Path(__file__).resolve().parents[1] / "loregarden" / "services" / "branch_names.py"
     ).read_text(encoding="utf-8")
-    reached = {
-        node.module
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.ImportFrom) and node.module
-    }
+    # Both statement forms. `ast.ImportFrom` alone misses
+    # `import loregarden.services.worktree_service`, which closes the cycle
+    # exactly as well as the `from` spelling does and is the spelling a later
+    # edit reaches for when the `from` one is the only one under test.
+    # lg-external-harness-1452, test-break.
+    reached: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            reached.add(node.module)
+        elif isinstance(node, ast.Import):
+            reached.update(alias.name for alias in node.names)
     assert not [m for m in reached if m.startswith("loregarden.services")], reached
+    assert reached <= {"re", "loregarden.models.domain"} | {
+        m for m in reached if m.startswith("loregarden.models")
+    }, f"a leaf reaches only `re` and the domain models; it also reaches {reached}"

@@ -46,6 +46,7 @@ def _grant_the_gate_its_premises(
     tree: Path,
     branch: str,
     external_id: str,
+    outside_the_base: bool = False,
 ) -> Worktree:
     """Give the checkout at `tree` a `worktrees` row and a landing receipt.
 
@@ -61,8 +62,10 @@ def _grant_the_gate_its_premises(
     `WorktreeService.worktree_base`, and a path outside it is refused
     OUTSIDE_BASE before any premise is read.
     """
-    assert tree.is_relative_to(repo_root.parent / ".worktrees"), (
-        f"fixture: {tree} is outside the worktree base the gate releases inside"
+    inside = tree.is_relative_to(repo_root.parent / ".worktrees")
+    assert inside is not outside_the_base, (
+        f"fixture: {tree} is {'inside' if inside else 'outside'} the worktree base, "
+        f"and the caller asked for the other one"
     )
     workspace = Workspace(slug=external_id, name=external_id, repo_path=str(repo_root))
     session.add(workspace)
@@ -1138,11 +1141,30 @@ def test_git_branch_holds_no_second_answer_to_may_this_checkout_be_removed():
     """
     import ast
 
-    assert "Worktree" not in GIT_BRANCH_SOURCE, "no `worktrees` query lives here"
-    assert "select(" not in GIT_BRANCH_SOURCE, "no `worktrees` query lives here"
+    #: A query, named as the three calls it is actually made of, rather than as
+    #: the substring `"Worktree"`. The constraint is "no `worktrees` query in
+    #: this module", and the spec requires `git_branch` to read
+    #: `WorktreeRemoval` — so a census spelled as a substring forbids the
+    #: annotation the ticket asks for and drives the implementation towards an
+    #: unannotated one. lg-external-harness-1452, test-break.
+    tree = ast.parse(GIT_BRANCH_SOURCE)
+    imported = {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for alias in node.names
+    }
+    assert not imported & {"select", "Worktree", "WorktreeState", "WorktreeService"}, (
+        f"a `worktrees` query's ingredients are imported here: {sorted(imported)}"
+    )
+    issued = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) in {"exec", "scalars"}
+    ]
+    assert issued == [], f"a query is issued here, at lines {issued}"
     assert "has no worktrees row" not in GIT_BRANCH_SOURCE, "one spelling, in the gate"
 
-    tree = ast.parse(GIT_BRANCH_SOURCE)
     body = next(
         ast.get_source_segment(GIT_BRANCH_SOURCE, node)
         for node in ast.walk(tree)
@@ -1175,11 +1197,17 @@ def test_the_gate_is_imported_at_module_level_and_the_app_still_imports():
         is importlib.import_module("loregarden.services.checkout_release").release_checkout
     )
 
-    tree = ast.parse(GIT_BRANCH_SOURCE)
+    # Inside a function body, not merely indented: a module-level
+    # `if TYPE_CHECKING:` block is an indented import and is not the thing
+    # CLAUDE.md forbids, so a col_offset census would reject an
+    # implementation the ticket permits. lg-external-harness-1452, test-break.
+    module = ast.parse(GIT_BRANCH_SOURCE)
     nested = [
         node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Import, ast.ImportFrom)) and node.col_offset != 0
+        for func in ast.walk(module)
+        if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for node in ast.walk(func)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
     ]
     assert nested == [], f"function-local imports at lines {nested}"
 
@@ -1565,3 +1593,410 @@ def test_a_detached_tree_that_already_has_the_target_is_still_put_back(
     ), "a detached tree is owed the fix-up, and the fix-up is only on the slow path"
     assert _head(target_tree) == on_the_branch
     assert _asking(git_processes, "checkout") != [], git_processes
+
+
+# ---------------------------------------------------------------------------
+# lg-external-harness-1452, test-break. The adversarial half: the cases the
+# design above either measured against a test constant instead of the produced
+# message, or exercised only through a mocked gate.
+#
+# Four of them come from one observation. Every refusal test above is built on
+# the `no_receipt` shape, and `no_receipt` is the ONE refusal whose detail the
+# gate composes without a premise member in front of it. Measured against the
+# real gate on 2026-10-23, the other two reachable shapes read:
+#
+#   uncommitted    "Nothing was deleted: It has uncommitted or untracked
+#                   changes that exist nowhere else."
+#   cleanup_failed "removing its checkout failed — Nothing was deleted:
+#                   <88-char path> is still owned — its checkout is outside
+#                   the worktrees folder."
+#
+# The second one opens with a premise and puts the path 55 characters in. A
+# note composed as "the no-receipt sentence, reworded" passes every test above
+# and clips both of these on the clamp AC10 is sized to.
+# ---------------------------------------------------------------------------
+
+
+def _any_removal(git_calls: list[list[str]]) -> list[list[str]]:
+    """Every removal `git_branch` issued, by any spelling.
+
+    `_forced_removals` matches `["worktree", "remove", "--force"]` exactly, so
+    a `_try_free_worktree_lock` that dropped the `--force` — or pruned, or
+    moved the tree aside — reads as having removed nothing. AC1 is "removes
+    nothing itself", not "does not pass `--force`".
+    """
+    verbs = {"remove", "prune", "move", "repair"}
+    return [call for call in git_calls if any(arg in verbs for arg in call)]
+
+
+@pytest.fixture(name="receipted_scratchpad")
+def receipted_scratchpad_fixture(session, main_checkout: Path, scratchpad: Path) -> Worktree:
+    """The scratchpad with every premise the gate asks for: a row and a landing.
+
+    The releasable case, so a test can then break exactly one premise and
+    watch the gate refuse for a reason that is not `no_receipt`.
+    """
+    return _grant_the_gate_its_premises(
+        session,
+        repo_root=main_checkout,
+        tree=scratchpad,
+        branch=TICKET_BRANCH,
+        external_id="lg-break-receipted",
+    )
+
+
+def _refusal_from_the_real_gate(session, repo_root: Path, path: Path):
+    """What the gate answers for `path`, asked before the dispatch asks it.
+
+    Safe to ask twice: a refusal writes no row and removes nothing, so the
+    second answer is the first. This is how a test can assert the gate's own
+    sentence reaches the operator *verbatim* without restating it — a restated
+    sentence is a test that passes when the two drift apart.
+    """
+    from loregarden.services.checkout_release import release_checkout
+
+    return release_checkout(session, repo_root, str(path))
+
+
+def test_the_produced_first_line_is_itself_inside_the_teaser_budget(
+    main_checkout, execution_root, scratchpad, unreceipted_scratchpad, held_ticket, session
+):
+    """AC10, measured on the message instead of on a constant.
+
+    The design asserts `PREMISE_VERDICT in first` and `len(PREMISE_VERDICT) <=
+    80`. Both hold for a first line reading `"Nothing was deleted; the branch
+    is still held by another checkout. See /very/long/path for what was
+    kept."` — the second clause is past the ellipsis in `TicketAttention` and
+    past the clamp in the toast, which is the whole defect -1167 and -1208
+    closed. So the subject is the length of the line the code produced, and
+    whether it is one sentence.
+    """
+    with pytest.raises(ValueError) as raised:
+        ensure_ticket_branch(execution_root, held_ticket, session=session)
+
+    first = str(raised.value).splitlines()[0]
+    assert len(first) <= FIRST_LINE_BUDGET, (
+        f"the first line is {len(first)} characters, past the {FIRST_LINE_BUDGET} "
+        f"the clamp allows: {first!r}"
+    )
+    assert first.strip() == PREMISE_VERDICT, (
+        "one sentence carrying the verdict, and nothing trailing it (AC10)"
+    )
+
+
+def test_the_error_first_line_is_itself_inside_the_teaser_budget(
+    main_checkout, execution_root, scratchpad, unreceipted_scratchpad, held_ticket, session
+):
+    """AC10 + AC12(b), the same measurement on the other verdict."""
+    from loregarden.services import git_branch as git_branch_mod
+
+    with (
+        mock.patch.object(
+            git_branch_mod, "release_checkout", side_effect=RuntimeError("the gate exploded")
+        ),
+        pytest.raises(ValueError) as raised,
+    ):
+        ensure_ticket_branch(execution_root, held_ticket, session=session)
+
+    first = str(raised.value).splitlines()[0]
+    assert len(first) <= FIRST_LINE_BUDGET, f"{len(first)} characters: {first!r}"
+    assert first.strip() == ERROR_VERDICT
+
+
+def test_git_branch_issues_no_removal_of_any_spelling(
+    main_checkout, execution_root, scratchpad, unreceipted_scratchpad, held_ticket, session
+):
+    """AC1/AC5, behaviourally rather than by grepping the source.
+
+    The census in `test_worktree_gate_chokepoint.py` and the one above both
+    read `git_branch.py` as text, and text is what an implementer edits. A
+    `run_git(["worktree", "remove", locked_at])` with no `--force` satisfies
+    `'"worktree", "remove"' not in source`? No — but it does satisfy
+    `_forced_removals`, and a `shutil.rmtree` satisfies both of this module's
+    behavioural assertions. So: no removal argv at all, and no tree deleted
+    out from under the gate.
+    """
+    import shutil
+
+    removed: list[str] = []
+    with (
+        mock.patch.object(shutil, "rmtree", side_effect=lambda *a, **k: removed.append(str(a))),
+        pytest.raises(ValueError),
+    ):
+        ensure_ticket_branch(execution_root, held_ticket, session=session)
+
+    assert removed == [], f"`git_branch` deleted a tree directly: {removed}"
+
+
+def test_a_removal_argv_of_any_spelling_is_a_failure(
+    main_checkout,
+    execution_root,
+    scratchpad,
+    unreceipted_scratchpad,
+    held_ticket,
+    git_calls,
+    session,
+):
+    """The other half of the one above: the argv census, widened past `--force`."""
+    with pytest.raises(ValueError):
+        ensure_ticket_branch(execution_root, held_ticket, session=session)
+
+    assert _any_removal(git_calls) == [], (
+        "`git_branch` issues no removal, prune, move or repair of its own (AC1)"
+    )
+    assert scratchpad.is_dir()
+
+
+def test_a_refusal_the_gate_words_differently_still_leads_with_the_verdict(
+    main_checkout, execution_root, scratchpad, receipted_scratchpad, held_ticket, session
+):
+    """AC3 + AC10 on the `uncommitted` shape — the likeliest real one.
+
+    A tree with a row and a landing, and an agent mid-stage in it. This is the
+    refusal an operator actually meets: the control plane knows whose tree it
+    is, and there is unpushed work in it. Its sentence is NOT the no-receipt
+    one, so a note that reworded that single sentence rather than composing
+    around whatever the gate said passes every refusal test in the design and
+    fails here.
+    """
+    (scratchpad / "in-flight.txt").write_text("an agent was mid-stage here\n", encoding="utf-8")
+    expected = _refusal_from_the_real_gate(session, main_checkout, scratchpad)
+    assert expected.reason == "uncommitted", f"fixture: got {expected.reason!r}"
+
+    with pytest.raises(ValueError) as raised:
+        ensure_ticket_branch(execution_root, held_ticket, session=session)
+
+    message = str(raised.value)
+    assert message.splitlines()[0].strip() == PREMISE_VERDICT
+    assert expected.detail in message, "the gate's own sentence, verbatim, on a later line (AC3)"
+    assert scratchpad.is_dir()
+    assert (scratchpad / "in-flight.txt").read_text(encoding="utf-8") == (
+        "an agent was mid-stage here\n"
+    )
+    session.refresh(receipted_scratchpad)
+    assert receipted_scratchpad.state == WorktreeState.ACTIVE.value, (
+        "a refusal settles nothing: the row still speaks for a checkout that is still there"
+    )
+
+
+def test_an_ignored_file_nothing_regenerates_keeps_the_tree_and_is_named(
+    main_checkout, execution_root, scratchpad, receipted_scratchpad, held_ticket, session
+):
+    """The premise `git status` cannot see, through this path.
+
+    An `.env` is invisible to every shape check and is exactly what somebody
+    keeps in a worktree and nowhere else. `git worktree remove --force` took
+    it without a word. The gate names it, so the note has to carry that name:
+    it is the only way the operator learns which file is holding the branch.
+    """
+    (scratchpad / ".gitignore").write_text(".env\n", encoding="utf-8")
+    _git(["add", "-A"], cwd=scratchpad)
+    _git(["commit", "-m", "ignore .env"], cwd=scratchpad)
+    secret = scratchpad / ".env"
+    secret.write_text("TOKEN=keep-me\n", encoding="utf-8")
+    expected = _refusal_from_the_real_gate(session, main_checkout, scratchpad)
+    assert ".env" in expected.detail, f"fixture: got {expected.detail!r}"
+
+    with pytest.raises(ValueError) as raised:
+        ensure_ticket_branch(execution_root, held_ticket, session=session)
+
+    message = str(raised.value)
+    assert message.splitlines()[0].strip() == PREMISE_VERDICT
+    assert expected.detail in message
+    assert secret.read_text(encoding="utf-8") == "TOKEN=keep-me\n"
+
+
+def test_a_refusal_whose_detail_already_opens_with_a_path_is_still_readable(
+    tmp_path, main_checkout, execution_root, held_ticket, session
+):
+    """AC10's worst input, which is a real one.
+
+    The `cleanup_failed` refusal reads `"removing its checkout failed —
+    Nothing was deleted: <path> is still owned — its checkout is outside the
+    worktrees folder."` Measured 2026-10-23: 55 characters before the path,
+    and live paths are 87–88. Composed as "the gate's detail, with a heading"
+    the operator reads a premise and a path and never reaches the remedy.
+    """
+    outside = tmp_path / "elsewhere" / "stale"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    _git(["worktree", "add", "-q", "-b", TICKET_BRANCH, str(outside)], cwd=main_checkout)
+    row = _grant_the_gate_its_premises(
+        session,
+        repo_root=main_checkout,
+        tree=outside,
+        branch=TICKET_BRANCH,
+        external_id="lg-break-outside",
+        outside_the_base=True,
+    )
+    expected = _refusal_from_the_real_gate(session, main_checkout, outside)
+    assert expected.reason == "cleanup_failed", f"fixture: got {expected.reason!r}"
+
+    with pytest.raises(ValueError) as raised:
+        ensure_ticket_branch(execution_root, held_ticket, session=session)
+
+    message = str(raised.value)
+    first = message.splitlines()[0]
+    assert first.strip() == PREMISE_VERDICT
+    assert len(first) <= FIRST_LINE_BUDGET
+    assert expected.detail in message
+    assert outside.is_dir()
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE.value
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError("the gate exploded"),
+        OSError("Errno 5: the filesystem would not say"),
+        ValueError("the gate was handed something it could not read"),
+    ],
+    ids=["runtime", "os", "value"],
+)
+def test_every_kind_of_gate_failure_is_reported_as_one(
+    main_checkout,
+    execution_root,
+    scratchpad,
+    unreceipted_scratchpad,
+    held_ticket,
+    session,
+    caplog,
+    failure,
+):
+    """AC12(b), against a handler narrowed to one exception type.
+
+    `except RuntimeError` passes the design's single ERROR test and lets an
+    `OperationalError` — which R1 names as the live failure mode if this lands
+    before 1026's migration — escape as itself, past the composed note and
+    past the log line. The `ValueError` case is the nastier one: it is the type
+    `ensure_ticket_branch` raises on purpose, so an unreported one reads to
+    every caller as a refusal that was decided rather than a check that died.
+    """
+    from loregarden.services import git_branch as git_branch_mod
+
+    with (
+        mock.patch.object(git_branch_mod, "release_checkout", side_effect=failure),
+        caplog.at_level(logging.WARNING),
+        pytest.raises(ValueError) as raised,
+    ):
+        ensure_ticket_branch(execution_root, held_ticket, session=session)
+
+    message = str(raised.value)
+    assert message.splitlines()[0].strip() == ERROR_VERDICT
+    assert str(failure) in message, "the failure's own words reach the operator (AC12b)"
+    assert "has no worktrees row" not in message
+    assert any(record.levelno >= logging.WARNING for record in caplog.records)
+    assert scratchpad.is_dir()
+
+
+def test_two_identical_dispatches_refuse_identically(
+    main_checkout, execution_root, scratchpad, unreceipted_scratchpad, held_ticket, session
+):
+    """Determinism, and the retry an operator actually performs.
+
+    The documented remedy ends "then retry the run", so the second answer is
+    read as often as the first. A refusal that removed nothing has nothing to
+    make the second pass differ — unless it wrote a row, mutated one, or
+    cached a decision, each of which is a silent state change on a path whose
+    contract is that it changes nothing.
+    """
+    notes = []
+    for _ in range(2):
+        with pytest.raises(ValueError) as raised:
+            ensure_ticket_branch(execution_root, held_ticket, session=session)
+        notes.append(str(raised.value))
+
+    assert notes[0] == notes[1], "the second refusal is not the first"
+    assert scratchpad.is_dir()
+    for path, content in unreceipted_scratchpad.items():
+        assert Path(path).read_text(encoding="utf-8") == content
+    assert session.exec(select(Worktree)).all() == []
+
+
+def test_a_locking_path_spelled_through_a_symlink_is_refused_not_removed(
+    tmp_path, main_checkout, execution_root, scratchpad, held_ticket, session
+):
+    """R7/A2, as behaviour rather than as an accepted risk in prose.
+
+    The lookup key is path equality with no normalization layer (A1), so a
+    `locked_at` spelled through a symlinked parent matches no row and refuses.
+    That is the safe direction, and it is the direction a test has to pin:
+    "normalize the path until it matches a row" is the plausible follow-up
+    change, and it re-opens the hole from the other side.
+    """
+    from loregarden.models.domain import BranchHolder
+    from loregarden.services import git_branch as git_branch_mod
+
+    _grant_the_gate_its_premises(
+        session,
+        repo_root=main_checkout,
+        tree=scratchpad,
+        branch=TICKET_BRANCH,
+        external_id="lg-break-symlink",
+    )
+    link = tmp_path / "linked-worktrees"
+    link.symlink_to(tmp_path / ".worktrees")
+    spelled_through_the_link = link / scratchpad.name
+
+    repaired, note = git_branch_mod._try_free_worktree_lock(
+        execution_root,
+        TICKET_BRANCH,
+        str(spelled_through_the_link),
+        holder=BranchHolder.LINKED_WORKTREE,
+        session=session,
+    )
+
+    assert repaired is False
+    assert note.strip()
+    assert scratchpad.is_dir(), "an unrecognised spelling refuses; it does not remove"
+
+
+def test_a_released_tree_whose_retry_still_fails_keeps_both_halves_of_the_story(
+    main_checkout, execution_root, scratchpad, receipted_scratchpad, held_ticket, session
+):
+    """The branch no test in the design reaches at all.
+
+    `ensure_ticket_branch` has a third outcome: the gate DELETED the tree, the
+    checkout was retried, and the retry failed anyway. It composes
+    `f"{repair_note} Retry still failed."` — so whatever the repair note says
+    is read there too, and a note written only for the refusal case lands in a
+    sentence about a success. The operator needs both halves: the tree was
+    released (so they do not go looking for it) and the branch is still not
+    checked out (so they know the stage is still blocked).
+
+    The gate is also asked exactly once. A retry loop that re-asks it is how a
+    path that refuses correctly on Monday removes something on Tuesday.
+    """
+    from loregarden.models.domain import RemovalOutcome
+    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.checkout_release import WorktreeRemoval, release_checkout
+
+    asked: list[str] = []
+
+    def release_then_leave_the_branch_held(session_, repo_root, path):
+        asked.append(path)
+        released = release_checkout(session_, repo_root, path)
+        assert released.outcome is RemovalOutcome.DELETED, f"fixture: {released.reason!r}"
+        # The tree is gone, and something else takes the branch before the
+        # retry gets to it — a racing dispatch, a person, a resolver.
+        _git(
+            ["worktree", "add", "-q", str(Path(path).parent / "racer"), TICKET_BRANCH],
+            cwd=main_checkout,
+        )
+        return WorktreeRemoval(outcome=RemovalOutcome.DELETED, path=path)
+
+    with (
+        mock.patch.object(
+            git_branch_mod, "release_checkout", side_effect=release_then_leave_the_branch_held
+        ),
+        pytest.raises(ValueError) as raised,
+    ):
+        ensure_ticket_branch(execution_root, held_ticket, session=session)
+
+    message = str(raised.value)
+    assert len(asked) == 1, f"the gate was asked {len(asked)} times; once is the contract"
+    assert "Retry still failed" in message, "the stage is still blocked, and says so"
+    assert not scratchpad.exists(), "the release did happen, and the note may not deny it"
+    assert "worktree remove" not in message and "--force" not in message, (
+        "no path out of this function recommends the destructive command (AC11)"
+    )

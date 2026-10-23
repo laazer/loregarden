@@ -199,3 +199,146 @@ def test_the_payload_three_surfaces_read_is_unchanged(session, workspace, repo, 
         "parked_path",
     }
     assert payload["outcome"] == RemovalOutcome.REFUSED.value
+
+
+# ---------------------------------------------------------------------------
+# lg-external-harness-1452, test-break. The lookup key, adversarially.
+#
+# A1 states path equality with no normalization layer, measured: 0 of 184 live
+# `worktrees.worktree_path` values differ from their own realpath. A2 states
+# that a `locked_at` spelled some other way refuses, "which is the safe
+# direction". Both are assumptions written in prose on the ticket, and neither
+# had a test. The plausible follow-up change — normalize until a row matches —
+# re-opens the hole from the other side, and would pass every test above.
+# ---------------------------------------------------------------------------
+
+
+def test_a_path_spelled_through_a_symlinked_parent_finds_no_row(session, workspace, repo):
+    """A2. The row holds one spelling, and another spelling is not that row.
+
+    Refusing is the safe direction: the tree stays, the operator is told, and
+    the remedy still frees the branch (R7). Removing it would mean resolving a
+    path until it matched *something* and then deleting what it matched.
+    """
+    from loregarden.services.checkout_release import release_checkout
+
+    row = _receipted(session, workspace, repo)
+    tree = Path(row.worktree_path)
+    link = repo.parent / "linked-worktrees"
+    link.symlink_to(repo.parent / ".worktrees")
+
+    report = release_checkout(session, repo, str(link / tree.name))
+
+    assert report.outcome is RemovalOutcome.REFUSED
+    assert report.reason == "no_receipt"
+    assert tree.is_dir(), "the tree the row does speak for was removed under another name"
+
+
+def test_a_trailing_separator_is_a_different_path_and_refuses(session, workspace, repo):
+    """A1, at its boundary. `str(tree) + "/"` is not `str(tree)`.
+
+    Pinned rather than assumed: a caller that joined a path and left the
+    separator on gets a refusal, not somebody else's receipt.
+    """
+    from loregarden.services.checkout_release import release_checkout
+
+    row = _receipted(session, workspace, repo)
+    tree = Path(row.worktree_path)
+
+    report = release_checkout(session, repo, str(tree) + "/")
+
+    assert report.outcome is RemovalOutcome.REFUSED
+    assert report.reason == "no_receipt"
+    assert tree.is_dir()
+
+
+def test_a_row_that_is_no_longer_active_speaks_for_nothing(session, workspace, repo):
+    """The `state == ACTIVE` half of the lookup, which the design never breaks.
+
+    A settled row is the control plane's record that it is *done* with that
+    checkout. Reading it as a receipt would let a tree be released twice — the
+    second time on the strength of the first release's own bookkeeping.
+    """
+    from loregarden.services.checkout_release import release_checkout
+
+    row = _receipted(session, workspace, repo)
+    tree = Path(row.worktree_path)
+    row.state = WorktreeState.CLEANUP
+    session.add(row)
+    session.commit()
+
+    report = release_checkout(session, repo, str(tree))
+
+    assert report.outcome is RemovalOutcome.REFUSED
+    assert report.reason == "no_receipt"
+    assert tree.is_dir()
+
+
+def test_a_receipt_for_one_tree_does_not_license_another_on_the_same_branch(
+    session, workspace, repo, stray
+):
+    """The key is the path, not the branch.
+
+    git lets only one checkout hold a branch, so the two trees here cannot be
+    on one ref — but the `worktrees` row carries its own `branch` column, and
+    a row recording `feature/stray` at some other path is a row that exists.
+    A lookup that matched on that column would hand the stray tree a receipt
+    granted for a different directory, which is the defect with one extra step.
+    """
+    from loregarden.services.checkout_release import release_checkout
+
+    row = _receipted(session, workspace, repo)
+    row.branch = "feature/stray"
+    session.add(row)
+    session.commit()
+
+    report = release_checkout(session, repo, str(stray))
+
+    assert report.outcome is RemovalOutcome.REFUSED
+    assert report.reason == "no_receipt"
+    assert stray.is_dir()
+    assert (stray / "draft.txt").read_text() == "nobody has seen this\n"
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE.value, "and the other row is untouched"
+
+
+def test_an_ignored_file_nothing_regenerates_refuses_a_fully_receipted_tree(
+    session, workspace, repo
+):
+    """The premise `git status --porcelain` cannot see.
+
+    An `.env` is ignored, so every shape check calls the tree clean; it is
+    also the file somebody keeps in a worktree and nowhere else. The receipt
+    says the *branch's* work landed and says nothing about this. A gate that
+    stopped asking would pass every other test in this module.
+    """
+    from loregarden.services.checkout_release import release_checkout
+
+    row = _receipted(session, workspace, repo)
+    tree = Path(row.worktree_path)
+    (tree / ".gitignore").write_text(".env\n")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-q", "-m", "ignore .env")
+    (tree / ".env").write_text("TOKEN=keep-me\n")
+
+    report = release_checkout(session, repo, str(tree))
+
+    assert report.outcome is RemovalOutcome.REFUSED
+    assert ".env" in report.detail, "the operator learns which file is holding the branch"
+    assert (tree / ".env").read_text() == "TOKEN=keep-me\n"
+
+
+def test_asking_twice_about_a_refused_tree_answers_twice_the_same(session, workspace, repo, stray):
+    """Determinism. A refusal writes nothing, so it has nothing to drift on."""
+    from loregarden.services.checkout_release import release_checkout
+
+    first = release_checkout(session, repo, str(stray))
+    second = release_checkout(session, repo, str(stray))
+
+    assert (first.outcome, first.reason, first.detail) == (
+        second.outcome,
+        second.reason,
+        second.detail,
+    )
+    assert session.exec(select(Worktree)).all() == []
+    assert stray.is_dir()

@@ -163,3 +163,121 @@ def test_the_invariant_is_registered_scheduled_and_honest_about_its_reentry(INVA
         "the legitimate way in is an operator removing a checkout outside the control plane"
     )
     assert isinstance(INVARIANT.since, date)
+
+
+# ---------------------------------------------------------------------------
+# lg-external-harness-1452, test-break. The detector's edges.
+#
+# The design proves the detector on one orphan beside one live row, which is
+# the shape AC2 describes. Three things it does not pin: the count (a repair
+# that settles the first row and returns `len(violations)` reads as correct at
+# n=1), what "absent" means for a path that exists and is not a checkout, and
+# what a row recording no path at all does. The last one is not hypothetical:
+# `Path("").exists()` is False, so an empty `worktree_path` is a violation
+# whose "go and look at it" names nothing.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(name="two_orphans")
+def two_orphans_fixture(session, workspace, tmp_path) -> list[Worktree]:
+    return [
+        _row(session, workspace, path=str(tmp_path / "gone-a"), external_id="lg-orphan-a"),
+        _row(session, workspace, path=str(tmp_path / "gone-b"), external_id="lg-orphan-b"),
+    ]
+
+
+def test_the_repair_counts_every_row_it_settled(INVARIANT, session, two_orphans, live):
+    """n>1, because n=1 cannot tell a count from a constant.
+
+    `return 1`, `return len(violations)` and a loop that settles the first row
+    and breaks all agree at one violation. The reconcile pass reports this
+    number to the operator, so a count that is not the number of rows settled
+    is a silent failure wearing a receipt.
+    """
+    repaired = INVARIANT.repair(session, list(INVARIANT.detect(session)))
+
+    assert repaired == 2
+    for orphan in two_orphans:
+        session.refresh(orphan)
+        assert orphan.state == WorktreeState.CLEANUP.value
+    session.refresh(live)
+    assert live.state == WorktreeState.ACTIVE.value
+
+
+def test_the_detector_answers_the_same_twice(INVARIANT, session, two_orphans, live):
+    """Determinism, and order-independence of the answer.
+
+    Two passes of the reconcile timer over an unchanged database must list the
+    same rows. A detector reading `.first()`, or iterating a set, can pick a
+    different subject each pass — which turns one state into a stream of
+    findings an operator cannot tell from several.
+    """
+    first = sorted(v.subject_id for v in INVARIANT.detect(session))
+    second = sorted(v.subject_id for v in INVARIANT.detect(session))
+
+    assert first == second
+    assert first == sorted(row.id for row in two_orphans)
+
+
+def test_a_recorded_path_that_is_a_file_is_not_a_checkout(INVARIANT, session, workspace, tmp_path):
+    """ "Absent" is about a checkout, not about `os.path.exists`.
+
+    A file where a checkout should be is the state after something wrote over
+    the path, and it is as un-usable as an empty one — but an `exists()` test
+    calls it healthy and leaves the row ACTIVE forever, which is the stale
+    state this invariant exists to clear.
+    """
+    stump = tmp_path / "was-a-worktree"
+    stump.write_text("not a checkout\n", encoding="utf-8")
+    row = _row(session, workspace, path=str(stump), external_id="lg-stump")
+
+    assert [v.subject_id for v in INVARIANT.detect(session)] == [row.id]
+
+
+def test_a_row_recording_no_path_at_all_is_a_violation_that_names_itself(
+    INVARIANT, session, workspace
+):
+    """The empty string, which `Path("").exists()` already calls False.
+
+    So it is already detected; the question is whether the finding is
+    readable. "go and look at ''" is not something a person can act on, so the
+    finding has to name the row or its ticket instead of only the path.
+    """
+    row = _row(session, workspace, path="", external_id="lg-pathless")
+
+    violations = list(INVARIANT.detect(session))
+
+    assert [v.subject_id for v in violations] == [row.id]
+    assert row.id in violations[0].detail or row.ticket_id in violations[0].detail, (
+        "a finding about a row with no path has to name the row"
+    )
+    assert INVARIANT.repair(session, violations) == 1
+    assert list(INVARIANT.detect(session)) == []
+
+
+def test_two_active_rows_at_one_path_are_both_settled(INVARIANT, session, workspace, tmp_path):
+    """Duplicates, because nothing in the schema forbids them.
+
+    A detector that groups by path, or a repair that settles "the row for this
+    path", leaves the second one ACTIVE — and the next pass reports it again,
+    forever, which is the sweep-that-nobody-reads failure the invariant
+    registry replaced.
+    """
+    gone = str(tmp_path / "gone-twice")
+    rows = [
+        _row(session, workspace, path=gone, external_id="lg-dup-a"),
+        _row(session, workspace, path=gone, external_id="lg-dup-b"),
+    ]
+
+    assert INVARIANT.repair(session, list(INVARIANT.detect(session))) == 2
+    for row in rows:
+        session.refresh(row)
+        assert row.state == WorktreeState.CLEANUP.value
+    assert list(INVARIANT.detect(session)) == []
+
+
+def test_the_repair_of_nothing_settles_nothing(INVARIANT, session, live):
+    """The empty input, which the reconcile pass hands it on every healthy tick."""
+    assert INVARIANT.repair(session, []) == 0
+    session.refresh(live)
+    assert live.state == WorktreeState.ACTIVE.value
