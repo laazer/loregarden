@@ -675,21 +675,23 @@ test("a worktree the server keeps says why, from the server's own response", asy
   mockDelete.mockImplementation(actual.deleteBranchTriage);
   const refusal =
     "Nothing was deleted: It has uncommitted or untracked changes that exist nowhere else.";
+  const body = {
+    deleted: "feature/b",
+    already_gone: false,
+    removed_worktrees: false,
+    outcome: "refused",
+    reason: "uncommitted",
+    detail: refusal,
+    parked_path: "",
+  };
   const realFetch = globalThis.fetch;
+  // Both readers the wrapper uses: `json()` on a 2xx, `text()` on anything else.
   globalThis.fetch = jest.fn().mockResolvedValue({
     ok: true,
     status: 200,
     statusText: "OK",
-    text: async () =>
-      JSON.stringify({
-        deleted: "feature/b",
-        already_gone: false,
-        removed_worktrees: false,
-        outcome: "refused",
-        reason: "uncommitted",
-        detail: refusal,
-        parked_path: "",
-      }),
+    json: async () => body,
+    text: async () => JSON.stringify(body),
   }) as unknown as typeof fetch;
 
   try {
@@ -702,11 +704,14 @@ test("a worktree the server keeps says why, from the server's own response", asy
     ]);
     await deleteSelected();
 
-    expect(
-      await screen.findByText(
-        (_unused, el) => el?.tagName === "LI" && el.textContent?.includes(refusal) === true,
-      ),
-    ).toBeInTheDocument();
+    const row = await screen.findByText(
+      (_unused, el) => el?.tagName === "LI" && el.textContent?.includes(refusal) === true,
+    );
+    // A 200 refusal is the gate working, so it lands in the amber refusal block
+    // (UI AC25), never in the red block a transport failure uses (UI AC22).
+    expect(row.closest(".branch-cleanup-refusals")).not.toBeNull();
+    expect(row.closest(".branch-triage-delete-error")).toBeNull();
+    expect(document.querySelector(".branch-triage-delete-error")).not.toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
   } finally {
     globalThis.fetch = realFetch;
