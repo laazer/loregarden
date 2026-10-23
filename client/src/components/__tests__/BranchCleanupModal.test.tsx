@@ -659,3 +659,56 @@ function blurAsABrowserWould() {
   document.body.setAttribute("tabindex", "-1");
   document.body.focus();
 }
+
+// --- the wire, not a mock of it ------------------------------------------
+
+test("a worktree the server keeps says why, from the server's own response", async () => {
+  // Every test above mocks `deleteBranchTriage`, so none of them pins the wire
+  // contract: this one goes through the real request wrapper and asserts the
+  // server's own sentence reaches the dialog intact. The body is what the
+  // delete endpoint sends when the gate refuses — a 200 carrying `outcome:
+  // "refused"`, not a 4xx, because the gate worked and nothing was lost — and
+  // `detail` is the refusal `checkout_guard` wrote for a checkout holding work
+  // that exists nowhere else.
+  const actual =
+    jest.requireActual<typeof import("../../lib/branchTriageApi")>("../../lib/branchTriageApi");
+  mockDelete.mockImplementation(actual.deleteBranchTriage);
+  const refusal =
+    "Nothing was deleted: It has uncommitted or untracked changes that exist nowhere else.";
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    text: async () =>
+      JSON.stringify({
+        deleted: "feature/b",
+        already_gone: false,
+        removed_worktrees: false,
+        outcome: "refused",
+        reason: "uncommitted",
+        detail: refusal,
+        parked_path: "",
+      }),
+  }) as unknown as typeof fetch;
+
+  try {
+    const { onClose } = renderModal([
+      entry({
+        name: "feature/b",
+        ahead: 0,
+        worktrees: [{ path: "/wt/b", label: "b", dirty: false, is_primary: false }],
+      }),
+    ]);
+    await deleteSelected();
+
+    expect(
+      await screen.findByText(
+        (_unused, el) => el?.tagName === "LI" && el.textContent?.includes(refusal) === true,
+      ),
+    ).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

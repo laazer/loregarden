@@ -9,12 +9,15 @@ import { TicketGithubIssue } from './TicketGithubIssue';
 import { TicketRelations } from './TicketRelations';
 import { STATE_LABELS } from './UpdateStateModal';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
+import { useDialogDismiss } from '../hooks/useDialogDismiss';
+import { TicketModalApprovals } from './TicketModalApprovals';
 import { AddToTabMenu } from './AddToTabMenu';
 import { MarkdownContent } from './chat/MarkdownContent';
 import { CopyValueButton } from './CopyValueButton';
 import { TicketCriteriaEditor, TicketCriteriaView } from './TicketCriteriaChecklist';
 import { criteriaDrafts, draftChecked, draftCriteria, type CriterionDraft } from '../lib/criterionDrafts';
 import './TicketDetailsModal.css';
+import { Button } from "./ui/Button";
 import { Select } from "./ui/Select";
 
 const STATE_OPTIONS = Object.keys(STATE_LABELS) as TicketState[];
@@ -60,6 +63,8 @@ export interface TicketDetailsModalProps {
   /** Saves which criteria are checked off, from read mode. Rejects when it failed. */
   onSaveChecks?: (checked: string[]) => Promise<void>;
   isSavingChecks?: boolean;
+  /** Leaves the modal for the ticket's own page. Omitted where the modal is opened from that page. */
+  onOpenTicket?: () => void;
 }
 
 type ModalMode = 'view' | 'edit';
@@ -126,6 +131,7 @@ export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
   onSave,
   onSaveChecks,
   isSavingChecks = false,
+  onOpenTicket,
 }) => {
   const [mode, setMode] = useState<ModalMode>('view');
   const [draft, setDraft] = useState<EditDraft | null>(null);
@@ -151,22 +157,22 @@ export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
 
   const editing = mode === 'edit' && draft !== null && ticket !== null;
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      // Escape backs out one level: out of the editor first, then out of the modal.
-      if (editing) {
-        if (isSaving) return;
-        setMode('view');
-        setDraft(null);
-        return;
-      }
-      onClose?.();
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose, editing, isSaving]);
+  // Escape backs out one level: out of the editor first, then out of the modal.
+  // Through the dismiss stack, so a Reject or Ignore dialog opened from an
+  // approval card above this one takes the press instead of closing both.
+  useDialogDismiss(
+    isOpen
+      ? () => {
+          if (editing) {
+            if (isSaving) return;
+            setMode('view');
+            setDraft(null);
+            return;
+          }
+          onClose?.();
+        }
+      : null,
+  );
 
   if (!isOpen) {
     return null;
@@ -349,6 +355,8 @@ export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
                 </div>
               </div>
 
+              <TicketModalApprovals ticket={ticket} criteria={criteria} />
+
               <div className="state-card">
                 <div className="state-label">Description</div>
                 {asDisplayString(ticket.description).trim() ? (
@@ -411,9 +419,16 @@ export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
               </button>
             </>
           ) : (
-            <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
-              Close
-            </button>
+            <>
+              <Button variant="secondary" onClick={onClose} disabled={busy}>
+                Close
+              </Button>
+              {onOpenTicket ? (
+                <Button variant="primary" onClick={onOpenTicket} disabled={busy || !ticket}>
+                  Open ticket
+                </Button>
+              ) : null}
+            </>
           )}
         </div>
       </div>

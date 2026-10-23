@@ -2,33 +2,47 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import subprocess
 import time
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TypeVar
 
-from loregarden.models.domain import RemovalOutcome, Ticket, Workspace, Worktree, WorktreeState
+from loregarden.models.domain import (
+    PrListingState,
+    RemovalOutcome,
+    Ticket,
+    Workspace,
+    Worktree,
+    WorktreeState,
+)
 from loregarden.services.artifact_service import (
     _resolve_upstream_ref,
     branch_diff_manifest,
     capture_branch_file_diff,
     git_base_ref,
 )
-from loregarden.services.branch_landed import branch_work_has_landed
+from loregarden.services.branch_landed import landed_branches
+from loregarden.services.checkout_guard import checkout_removal_refusal
 from loregarden.services.file_editor import _current_branch, _list_branches, _parse_worktrees
 from loregarden.services.git_branch import resolve_ticket_branch, validate_branch_name
-from loregarden.services.git_subprocess import run_gh, run_git
+from loregarden.services.git_subprocess import run_git
+from loregarden.services.github_pr_listing import (
+    GhPage,
+    GitHubReadError,
+    PullRequestStates,
+    list_pull_requests,
+)
 from loregarden.services.publish_ref import branch_for_pr_head
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_lifecycle import KeepReason, Retirement, retire_worktree
 from loregarden.services.worktree_service import WorktreeService
+from pydantic import BaseModel, Field, TypeAdapter
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -37,15 +51,22 @@ STALE_DAYS = 30
 RECENT_COMMIT_LIMIT = 8
 COMMIT_SHA_RE = re.compile(r"^(?:HEAD|[0-9a-fA-F]{7,40})$")
 AGENT_BRANCH_PREFIXES = ("loregarden/", "agent/")
-PR_STATUS_TTL_SECONDS = 120
-PR_STATUS_TERMINAL_TTL_SECONDS = 600
-PR_STATUS_TERMINAL_STATES = ("closed", "merged")
-PR_STATUS_MAX_WORKERS = 6
-PR_LIST_LIMIT = 500
 BRANCH_SCAN_MAX_WORKERS = 8
 REF_FIELD_SEP = "\x1f"
+#: The branch snapshot reads local git only. On 2026-10-21, at 223 branches and
+#: 47 worktrees, it took 4.8s in-process (3.6s of it the squash-merge check over
+#: 212 ahead branches) and 7-10s through the API. The budget is half a browser's
+#: 30s navigation timeout; a test holds the snapshot to it with no remote call.
+SNAPSHOT_BUDGET_SECONDS = 15.0
+#: The whole listing, every page, in one `gh` process. 674 PRs read in
+#: 3.2-4.6s on 2026-10-21; past this GitHub is stalling, and the page says
+#: PR status is unavailable rather than waiting on it.
+PR_LISTING_TIMEOUT_SECONDS = 25.0
+PR_LISTING_TTL_SECONDS = 120
 
-_pr_status_cache: dict[tuple[str, str], tuple[float, dict[str, Any] | None]] = {}
+_PR_FIELDS = "number headRefName state isDraft url title"
+
+_pr_listing_cache: dict[str, tuple[float, PrListing]] = {}
 
 _T = TypeVar("_T")
 _R = TypeVar("_R")
@@ -211,170 +232,140 @@ def _worktree_dirty(worktree_path: str) -> bool:
     return proc.returncode == 0 and bool((proc.stdout or "").strip())
 
 
-def _fetch_pr_status_live(repo_root: Path, branch: str) -> dict[str, Any] | None:
-    """Look up the PR associated with a branch via the `gh` CLI (network call)."""
-    try:
-        proc = run_gh(
-            ["pr", "view", branch, "--json", "state,url,number,isDraft,title"],
-            cwd=repo_root,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0:
-        return None
-    try:
-        data = json.loads(proc.stdout or "{}")
-    except ValueError:
-        return None
-    if not data:
-        return None
-    return _serialize_pr_row(data)
+class _GhPullRequest(BaseModel):
+    number: int
+    head_ref_name: str = Field(alias="headRefName")
+    state: str
+    is_draft: bool = Field(alias="isDraft")
+    url: str
+    title: str
 
 
-def _serialize_pr_row(row: dict[str, Any]) -> dict[str, Any]:
+_PR_PAGES = TypeAdapter(list[GhPage[_GhPullRequest]])
+
+
+@dataclass(frozen=True)
+class PrListing:
+    """A repository's pull requests keyed by head branch, and whether that is all of them.
+
+    ``state`` comes from GitHub's ``pageInfo.hasNextPage`` on the last page read,
+    not from comparing a row count with the number asked for: a page holding
+    exactly ``first`` rows says nothing about whether more remain.
+    """
+
+    state: PrListingState
+    by_head: dict[str, dict[str, Any]]
+    listed_count: int
+    #: GitHub's own count, from the first page; None when no page was read.
+    total_count: int | None
+    reason: str = ""
+
+
+def _serialize_pr(pr: _GhPullRequest) -> dict[str, Any]:
     return {
-        "state": str(row.get("state", "")).lower(),
-        "is_draft": bool(row.get("isDraft")),
-        "url": row.get("url", ""),
-        "number": row.get("number"),
-        "title": row.get("title", ""),
+        "state": pr.state.lower(),
+        "is_draft": pr.is_draft,
+        "url": pr.url,
+        "number": pr.number,
+        "title": pr.title,
     }
 
 
-def _pr_row_rank(row: dict[str, Any]) -> tuple[int, int]:
+def _pr_rank(pr: _GhPullRequest) -> tuple[int, int]:
     """Rank PRs sharing a head branch the way `gh pr view` picks one: open, then newest."""
-    state = str(row.get("state", "")).lower()
-    try:
-        number = int(row.get("number") or 0)
-    except (TypeError, ValueError):
-        # silent-ok: sort key only; a gh row with no numeric number ranks last
-        number = 0
-    return (0 if state == "open" else 1, -number)
+    return (0 if pr.state.lower() == "open" else 1, -pr.number)
 
 
-def _fetch_pr_list(repo_root: Path) -> tuple[dict[str, dict[str, Any]], bool]:
-    """Every PR in one `gh` call, keyed by head branch.
+def _fetch_pr_listing(repo_root: Path) -> PrListing:
+    """Every PR in the repository, and whether GitHub said that is all of them.
 
-    Returns the mapping plus whether the listing is exhaustive. A truncated page
-    (or a failed call) means a branch missing from the mapping may still have a
-    PR, so the caller falls back to a per-branch lookup for those rather than
-    reporting "no PR".
+    Completeness is the last page's `hasNextPage`, which GitHub sets, and never
+    the number of rows: a page holding exactly as many rows as were asked for
+    says nothing about whether more remain.
     """
     try:
-        proc = run_gh(
-            [
-                "pr",
-                "list",
-                "--state",
-                "all",
-                "--limit",
-                str(PR_LIST_LIMIT),
-                "--json",
-                "headRefName,state,url,number,isDraft,title",
-            ],
-            cwd=repo_root,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        logger.warning(
-            "`gh pr list` failed in %s; falling back to per-branch lookups",
+        listing = list_pull_requests(
             repo_root,
-            exc_info=True,
+            _PR_FIELDS,
+            _PR_PAGES,
+            states=PullRequestStates.ALL,
+            timeout_seconds=PR_LISTING_TIMEOUT_SECONDS,
         )
-        return {}, False
-    if proc.returncode != 0:
-        logger.warning(
-            "`gh pr list` exited %s in %s; falling back to per-branch lookups: %s",
-            proc.returncode,
-            repo_root,
-            (proc.stderr or "").strip(),
-        )
-        return {}, False
-    try:
-        rows = json.loads(proc.stdout or "[]")
-    except ValueError:
-        logger.warning(
-            "Unparseable `gh pr list` JSON in %s; falling back to per-branch lookups",
-            repo_root,
-            exc_info=True,
-        )
-        return {}, False
-    if not isinstance(rows, list):
-        logger.warning("`gh pr list` returned %s, not a list; falling back", type(rows).__name__)
-        return {}, False
-
-    best: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        head = branch_for_pr_head(str(row.get("headRefName") or ""))
-        if not head:
-            continue
+    except GitHubReadError as exc:
+        return PrListing(PrListingState.UNAVAILABLE, {}, 0, None, str(exc))
+    best: dict[str, _GhPullRequest] = {}
+    for pr in listing.pull_requests:
+        head = branch_for_pr_head(pr.head_ref_name)
         current = best.get(head)
-        if current is None or _pr_row_rank(row) < _pr_row_rank(current):
-            best[head] = row
-    return {head: _serialize_pr_row(row) for head, row in best.items()}, len(rows) < PR_LIST_LIMIT
+        if head and (current is None or _pr_rank(pr) < _pr_rank(current)):
+            best[head] = pr
+    listed = len(listing.pull_requests)
+    if listing.state is PrListingState.INCOMPLETE:
+        return PrListing(
+            PrListingState.INCOMPLETE,
+            _serialize_heads(best),
+            listed,
+            listing.total_count,
+            "GitHub reported more pages after the last one returned",
+        )
+    return PrListing(PrListingState.COMPLETE, _serialize_heads(best), listed, listing.total_count)
 
 
-def _pr_status_ttl(value: dict[str, Any] | None) -> int:
-    """Closed/merged PRs are done changing, so cache them far longer than open ones."""
-    if value and value.get("state") in PR_STATUS_TERMINAL_STATES:
-        return PR_STATUS_TERMINAL_TTL_SECONDS
-    return PR_STATUS_TTL_SECONDS
+def _serialize_heads(best: dict[str, _GhPullRequest]) -> dict[str, dict[str, Any]]:
+    return {head: _serialize_pr(pr) for head, pr in best.items()}
 
 
-def _branch_pr_statuses(repo_root: Path, branches: list[str]) -> dict[str, dict[str, Any] | None]:
-    """Resolve PR status for each branch, serving from a TTL cache where possible."""
+def _pr_listing(repo_root: Path) -> PrListing:
+    """`_fetch_pr_listing`, served from a TTL cache when the cached read was complete.
+
+    Only a complete listing is cached: a partial one is a failure to report,
+    and the next request should try again rather than repeat it.
+    """
+    key = str(repo_root)
     now = time.monotonic()
-    results: dict[str, dict[str, Any] | None] = {}
-    stale: list[str] = []
+    cached = _pr_listing_cache.get(key)
+    if cached and now - cached[0] < PR_LISTING_TTL_SECONDS:
+        return cached[1]
+    listing = _fetch_pr_listing(repo_root)
+    if listing.state is PrListingState.COMPLETE:
+        _pr_listing_cache[key] = (now, listing)
+    else:
+        logger.warning(
+            "PR listing for %s is %s: read %d of %s PRs (%s); branches outside it show PR "
+            "status unknown",
+            repo_root,
+            listing.state.value,
+            listing.listed_count,
+            "unknown" if listing.total_count is None else listing.total_count,
+            listing.reason,
+        )
+    return listing
 
-    for name in branches:
-        cached = _pr_status_cache.get((str(repo_root), name))
-        if cached and now - cached[0] < _pr_status_ttl(cached[1]):
-            results[name] = cached[1]
-        else:
-            stale.append(name)
 
-    if not stale:
-        return results
+def branch_pull_requests(workspace: Workspace) -> dict[str, Any]:
+    """PR status for the workspace's local branches, and whether it is all of it.
 
-    listed, exhaustive = _fetch_pr_list(repo_root)
-    unresolved: list[str] = []
-    for name in stale:
-        if name in listed:
-            value = listed[name]
-        elif exhaustive:
-            value = None
-        else:
-            unresolved.append(name)
-            continue
-        _pr_status_cache[(str(repo_root), name)] = (now, value)
-        results[name] = value
-
-    if not unresolved:
-        return results
-
-    with ThreadPoolExecutor(max_workers=min(PR_STATUS_MAX_WORKERS, len(unresolved))) as pool:
-        future_map = {
-            pool.submit(_fetch_pr_status_live, repo_root, name): name for name in unresolved
-        }
-        for future in as_completed(future_map):
-            name = future_map[future]
-            try:
-                value = future.result()
-            except Exception:  # noqa: BLE001 - future.result() re-raises whatever the worker raised
-                logger.warning(
-                    "PR status lookup failed for branch %s; reporting unknown",
-                    name,
-                    exc_info=True,
-                )
-                value = None
-            _pr_status_cache[(str(repo_root), name)] = (now, value)
-            results[name] = value
-
-    return results
+    Separate from `branch_triage_snapshot` so the page paints from local git
+    without waiting on GitHub. When ``state`` is ``complete``, a branch absent
+    from ``pull_requests`` has no PR; otherwise its status is unknown.
+    """
+    repo_root = resolve_workspace_root(workspace)
+    if not _is_git_repo(repo_root):
+        listing = PrListing(PrListingState.UNAVAILABLE, {}, 0, None, "not a git repository")
+        branch_names: list[str] = []
+    else:
+        listing = _pr_listing(repo_root)
+        branch_names = _list_branches(repo_root)
+    return {
+        "workspace_slug": workspace.slug,
+        "state": listing.state.value,
+        "listed_count": listing.listed_count,
+        "total_count": listing.total_count,
+        "reason": listing.reason,
+        "pull_requests": {
+            name: listing.by_head[name] for name in branch_names if name in listing.by_head
+        },
+    }
 
 
 def _ticket_branch_map(session: Session, workspace_id: str) -> dict[str, list[dict[str, str]]]:
@@ -565,18 +556,11 @@ def branch_triage_snapshot(session: Session, workspace: Workspace) -> dict[str, 
         read_refs = _branch_refs_per_branch(repo_root, base, branch_names)
     branch_refs = {name: read_refs.get(name) or _unknown_branch_ref() for name in branch_names}
 
-    # Only branches that still look ahead can be squash-merged, and the check is
-    # two git calls each — so it runs on the pool, over that subset alone.
-    squash_merged = {
-        name
-        for name, merged in _map_parallel(
-            lambda name: (name, branch_work_has_landed(repo_root, base, name)),
-            [name for name in branch_names if branch_refs[name].ahead > 0],
-        )
-        if merged
-    }
-
-    pr_statuses = _branch_pr_statuses(repo_root, [name for name in branch_names if name != base])
+    # Only branches that still look ahead can be squash-merged; `landed_branches`
+    # recomputes only those whose answer the base or tip can have changed.
+    squash_merged = landed_branches(
+        repo_root, base, [name for name in branch_names if branch_refs[name].ahead > 0]
+    )
 
     branches: list[dict[str, Any]] = []
     issue_count = 0
@@ -637,7 +621,6 @@ def branch_triage_snapshot(session: Session, workspace: Workspace) -> dict[str, 
                 "linked_tickets": linked,
                 "last_commit": last,
                 "issues": issues,
-                "pr": pr_statuses.get(name),
             }
         )
 
@@ -860,6 +843,24 @@ class WorktreeRemoval:
         }
 
 
+def _unregenerable_refusal(path: str) -> str | None:
+    """What removing the checkout at `path` would lose that no receipt speaks for.
+
+    `checkout_guard` asks the one question the receipt gate cannot. A receipt
+    says the branch's work landed; it says nothing about an `.env`, a database
+    or a key git was told to ignore, which `git status` never lists and which
+    is exactly what somebody keeps in a worktree and nowhere else. It also
+    names the repository's main checkout, and fails closed when git cannot say
+    which checkout that is.
+
+    Read-only, and a refusal only: an absence here licenses nothing, because
+    the removal is still gated on the receipt (AC9). Machine -> Disk asks the
+    same module, so the two surfaces cannot hold different bars for one
+    directory.
+    """
+    return checkout_removal_refusal(Path(path))
+
+
 @dataclass(frozen=True)
 class BranchDeletion:
     """What happened to a branch, and to the checkouts that were on it.
@@ -932,10 +933,24 @@ def _as_removal(path: str, outcome: Retirement) -> WorktreeRemoval:
     )
 
 
-def _release_checkout(
-    session: Session, workspace: Workspace, repo_root: Path, path: str
-) -> WorktreeRemoval:
-    """Remove one checkout through the receipt gate, or report why not.
+def _no_receipt(path: str) -> WorktreeRemoval:
+    """The refusal for a checkout the `worktrees` table does not know about."""
+    return WorktreeRemoval(
+        outcome=RemovalOutcome.REFUSED,
+        path=path,
+        reason=KeepReason.NO_RECEIPT.name.lower(),
+        detail=(
+            f"Nothing was deleted: {path} has no worktrees row, so there is no record "
+            "of whose work it holds or whether that work finished. Land the branch, or "
+            "publish the tree, from the ticket that owns it."
+        ),
+    )
+
+
+def _checkout_refusal(
+    session: Session, path: str
+) -> tuple[Worktree | None, WorktreeRemoval | None]:
+    """The owner row for `path`, or the refusal that needs no removal attempted.
 
     A path git has registered and the `worktrees` table does not is a tree
     whose completion cannot be proved: there is no owner to resolve a receipt
@@ -943,6 +958,10 @@ def _release_checkout(
     not performed — removing it anyway is the branch-triage half of exactly the
     bug this gate closes, and it is the half the three operator surfaces
     actually reach.
+
+    `_unregenerable_refusal` is the second one, and the reason it is read here
+    rather than at the removal: both are answers about one tree that a caller
+    holding several of them can read before it destroys any of them.
     """
     row = session.exec(
         select(Worktree)
@@ -950,18 +969,35 @@ def _release_checkout(
         .where(Worktree.state == WorktreeState.ACTIVE)
     ).first()
     if row is None:
-        return WorktreeRemoval(
+        return None, _no_receipt(path)
+    lost = _unregenerable_refusal(path)
+    if lost is not None:
+        return row, WorktreeRemoval(
             outcome=RemovalOutcome.REFUSED,
             path=path,
-            reason=KeepReason.NO_RECEIPT.name.lower(),
-            detail=(
-                f"Nothing was deleted: {path} has no worktrees row, so there is no record "
-                "of whose work it holds or whether that work finished. Land the branch, or "
-                "publish the tree, from the ticket that owns it."
-            ),
+            # The tree holds content that exists nowhere else, which is what
+            # this member says; a second spelling of it would be a vocabulary
+            # with nothing behind it.
+            reason=KeepReason.UNCOMMITTED.name.lower(),
+            detail=f"Nothing was deleted: {lost}",
         )
+    return row, None
+
+
+def _retire(session: Session, repo_root: Path, row: Worktree, path: str) -> WorktreeRemoval:
+    """The removal itself, through the receipt gate and nowhere else."""
     service = WorktreeService(session, repo_path=str(repo_root))
     return _as_removal(path, retire_worktree(session, service, row))
+
+
+def _release_checkout(session: Session, repo_root: Path, path: str) -> WorktreeRemoval:
+    """Remove one checkout through the receipt gate, or report why not."""
+    row, refusal = _checkout_refusal(session, path)
+    if refusal is not None:
+        return refusal
+    if row is None:  # unreachable: a missing row is a refusal above
+        return _no_receipt(path)
+    return _retire(session, repo_root, row, path)
 
 
 def remove_branch_worktree(
@@ -987,40 +1023,48 @@ def remove_branch_worktree(
     if path == main_repo_path:
         raise ValueError("Cannot remove the primary repository checkout")
 
-    return _release_checkout(session, workspace, repo_root, path)
+    return _release_checkout(session, repo_root, path)
+
+
+def _as_deletion(removal: WorktreeRemoval) -> BranchDeletion:
+    """One checkout's refusal, as the whole delete's answer, passed through unchanged."""
+    return BranchDeletion(
+        outcome=removal.outcome,
+        deleted=False,
+        reason=removal.reason,
+        detail=removal.detail,
+        parked_path=removal.parked_path,
+    )
 
 
 def _release_checkouts_on(
-    session: Session,
-    workspace: Workspace,
-    repo_root: Path,
-    worktree_paths: list[str],
-    *,
-    branch: str,
-    current: str | None,
+    session: Session, repo_root: Path, worktree_paths: list[str]
 ) -> BranchDeletion | None:
-    """Release every checkout on `branch`, or the first refusal that stopped it.
+    """Release every checkout on the branch, or the first refusal that stopped it.
 
     `None` means every checkout is gone and the caller may take the branch.
     Anything else is the gate's own answer, passed through unchanged — the
     whole delete refuses, because taking the branch while a checkout stays
     drops the only ref keeping its commits reachable.
+
+    Two passes. A delete that stops halfway has already destroyed checkouts for
+    a branch it then keeps, so every refusal that can be read without touching
+    a tree is read for all of them first; only then is anything removed. The
+    receipt itself is resolved inside the gate, at the removal, where it is
+    re-verified in git.
     """
-    main_repo_path = str(repo_root.resolve())
+    cleared: list[tuple[str, Worktree]] = []
     for path in worktree_paths:
-        if path == main_repo_path and branch == current:
-            raise ValueError(
-                "Cannot delete the currently checked-out branch. Checkout another branch first."
-            )
-        removal = _release_checkout(session, workspace, repo_root, path)
+        row, refusal = _checkout_refusal(session, path)
+        if refusal is not None:
+            return _as_deletion(refusal)
+        if row is None:  # unreachable: a missing row is a refusal above
+            return _as_deletion(_no_receipt(path))
+        cleared.append((path, row))
+    for path, row in cleared:
+        removal = _retire(session, repo_root, row, path)
         if removal.outcome is not RemovalOutcome.DELETED:
-            return BranchDeletion(
-                outcome=removal.outcome,
-                deleted=False,
-                reason=removal.reason,
-                detail=removal.detail,
-                parked_path=removal.parked_path,
-            )
+            return _as_deletion(removal)
     return None
 
 
@@ -1068,28 +1112,11 @@ def delete_branch(
     if not _branch_exists(repo_root, branch):
         return BranchDeletion(outcome=RemovalOutcome.DELETED, deleted=False)
 
-    current = _current_branch(repo_root)
-    main_repo_path = str(repo_root.resolve())
     worktree_paths = worktree_paths_for_branch(repo_root, branch)
-
-    if branch == current and main_repo_path in worktree_paths:
-        raise ValueError(
-            "Cannot delete the currently checked-out branch. Checkout another branch first."
-        )
-
-    if worktree_paths and not remove_worktrees:
-        raise ValueError(_format_worktree_block_message(branch, worktree_paths))
-
-    if worktree_paths and remove_worktrees:
-        refused = _release_checkouts_on(
-            session, workspace, repo_root, worktree_paths, branch=branch, current=current
-        )
-        if refused is not None:
-            return refused
-
-    base = git_base_ref(repo_root)
-    if base and branch == base:
-        raise ValueError("Cannot delete the base branch")
+    _refuse_branch_delete(repo_root, branch, worktree_paths, remove_worktrees=remove_worktrees)
+    refused = _release_checkouts_on(session, repo_root, worktree_paths)
+    if refused is not None:
+        return refused
 
     proc = _git(repo_root, "branch", "-D" if force else "-d", branch)
     if proc.returncode != 0:
@@ -1099,3 +1126,25 @@ def delete_branch(
         deleted=True,
         removed_worktrees=bool(worktree_paths and remove_worktrees),
     )
+
+
+_CHECKED_OUT = "Cannot delete the currently checked-out branch. Checkout another branch first."
+
+
+def _refuse_branch_delete(
+    repo_root: Path, branch: str, worktree_paths: list[str], *, remove_worktrees: bool
+) -> None:
+    """Every reason `delete_branch` would stop, raised before the first removal.
+
+    A delete that stops halfway has already destroyed checkouts for a branch
+    it then keeps, so nothing is removed until every worktree has passed.
+    """
+    main_repo_path = str(repo_root.resolve())
+    if main_repo_path in worktree_paths:
+        # The primary checkout has this branch out, which makes it the current one.
+        raise ValueError(_CHECKED_OUT)
+    base = git_base_ref(repo_root)
+    if base and branch == base:
+        raise ValueError("Cannot delete the base branch")
+    if worktree_paths and not remove_worktrees:
+        raise ValueError(_format_worktree_block_message(branch, worktree_paths))
