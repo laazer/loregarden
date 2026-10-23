@@ -1024,8 +1024,15 @@ def test_advisory_prompt_forbids_inventing_a_lookup(db_session: Session):
 
 
 def _acting_thread_tree(client: TestClient, db: Session, *, commit: bool) -> tuple[str, Path]:
-    """A thread with a real checkout of its own, committed or not."""
+    """A thread with a real checkout of its own, committed or not.
+
+    A commit is landed into the base as a squash merge would, because
+    lg-external-harness-1026 made the receipt the FIRST premise: without it
+    every caller here refuses on `NO_RECEIPT` and never reaches the seam the
+    test is about. `commit=False` is the premise refusal and stays unlanded.
+    """
     from loregarden.services.chat_worktree import resolve_chat_execution_root
+    from loregarden.services.git_branch import chat_session_branch
     from tests.worktree_helpers import git
 
     session_id = _new_session(client)
@@ -1048,6 +1055,9 @@ def _acting_thread_tree(client: TestClient, db: Session, *, commit: bool) -> tup
     if commit:
         git(root, "add", "-A")
         git(root, "commit", "-q", "-m", "committed by the turn")
+        branch = chat_session_branch(chat)
+        git(Path(workspace.repo_path), "merge", "-q", "--squash", branch)
+        git(Path(workspace.repo_path), "commit", "-q", "-m", f"squash: {branch}")
     return session_id, root
 
 
@@ -1063,12 +1073,20 @@ def test_a_checkout_that_will_not_go_is_a_409_that_does_not_blame_the_operator(
     """
     from unittest.mock import patch
 
+    from loregarden.services.directory_release import DirectoryReleaseFailed
     from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 
     session_id, root = _acting_thread_tree(client, db_session, commit=True)
 
     with patch.object(
-        WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+        WorktreeService,
+        "remove_checkout",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(root),
+            parked_path=f"{root}.parked",
+        ),
     ):
         res = client.delete(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}")
 
@@ -1106,11 +1124,27 @@ def test_an_out_of_base_checkout_is_the_same_409_with_the_never_retryable_words(
     """
     from unittest.mock import patch
 
+    from loregarden.services.directory_release import DirectoryOutsideBase
     from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 
     session_id, root = _acting_thread_tree(client, db_session, commit=True)
 
-    with patch.object(WorktreeService, "remove_checkout", return_value=CleanupRefusal.OUTSIDE_BASE):
+    with patch.object(
+        WorktreeService,
+        "remove_checkout",
+        side_effect=DirectoryOutsideBase(
+            "outside the worktrees folder",
+            # The seam stamps its own vocabulary on the way past
+            # (lg-external-harness-1026 AC14, AC18 migration):
+            # `directory_release` cannot name a `CleanupRefusal` without
+            # importing the module that imports it, and the gate's clause
+            # lookup is unguarded by design — a cause with no clause must fail
+            # loudly rather than inherit the other one's sentence.
+            refusal=CleanupRefusal.OUTSIDE_BASE,
+            uncleaned_path=str(root),
+            parked_path="",
+        ),
+    ):
         res = client.delete(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}")
 
     assert res.status_code == 409

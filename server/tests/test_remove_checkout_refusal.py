@@ -10,11 +10,21 @@ clear a path in the case where clearing the path is not the remedy, and
 `reconcile_worktrees` logged the same transient-sounding warning on every boot,
 forever, for a row no boot can settle.
 
+lg-external-harness-1026 kept this seam's NAME and changed its contract: a
+value a caller can forget to read is the same defect one shape along from the
+bool, so the seam RAISES `DirectoryReleaseFailed` and `retire_worktree` is the
+one place that catches it. The member 1165 bought travels ON the exception,
+beside the parked path 1026 needs, so every assertion here reads the same
+vocabulary it always did — through `_refusal_of` rather than off a return
+value. `None` is still the whole success case, because a command that returns
+normally said everything there is to say.
+
 Everything here exercises the REAL service (lg-external-harness-1165 AC5): no
-`mock.patch.object(WorktreeService, ...)` at the seam, and no stubbed bool. The
-two conditions are forced from outside — a row whose recorded path is outside
-the base, and a patched `worktree_service.shutil.rmtree` — because a stub
-returning a member would prove only that the test can construct one.
+`mock.patch.object(WorktreeService, ...)` at the seam, and no stubbed answer.
+The two conditions are forced from outside — a row whose recorded path is
+outside the base, and a patched `directory_release.shutil.rmtree` (the delete
+moved there with `release_directory`, 1026 AC9/AC14) — because a stub raising
+a member would prove only that the test can construct one.
 """
 
 from __future__ import annotations
@@ -30,18 +40,43 @@ from fastapi.testclient import TestClient
 from loregarden.models.domain import (
     AgentRun,
     RunStatus,
-    Ticket,
     Workspace,
     Worktree,
     WorktreeState,
 )
+from loregarden.services import directory_release as directory_release_module
 from loregarden.services import worktree_service as worktree_service_module
+from loregarden.services.directory_release import DirectoryReleaseFailed
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
-from tests.worktree_helpers import git, make_repo
+from tests.worktree_helpers import (
+    git,
+    grant_receipt,
+    make_repo,
+)
+from tests.worktree_helpers import (
+    make_ticket_on_id_branch as _ticket,
+)
 
 SERVICE_LOGGER = "loregarden.services.worktree_service"
+RELEASE_LOGGER = "loregarden.services.directory_release"
+
+
+def _refusal_of(service: WorktreeService, row: Worktree) -> CleanupRefusal:
+    """The member the seam raised with, for a row it refuses.
+
+    One helper rather than a `pytest.raises` block at every site, because the
+    thing each test below is about is WHICH member — and a raise spelled out
+    seventeen times is seventeen places to get the exception type wrong.
+
+    Asserts the raise happened: a seam that answered the member instead of
+    raising it would otherwise make every caller here fail on a confusing
+    `AttributeError` three lines later rather than on the contract.
+    """
+    with pytest.raises(DirectoryReleaseFailed) as caught:
+        service.remove_checkout(row)
+    return caught.value.refusal
 
 
 @pytest.fixture(name="session")
@@ -67,19 +102,6 @@ def workspace_fixture(session, repo):
 @pytest.fixture(name="service")
 def service_fixture(session, repo):
     return WorktreeService(session, repo_path=str(repo))
-
-
-def _ticket(session, workspace, external_id="LG-1") -> Ticket:
-    ticket = Ticket(
-        external_id=external_id,
-        workspace_id=workspace.id,
-        title="Add the thing",
-        branch=f"loregarden/{external_id.lower()}",
-    )
-    session.add(ticket)
-    session.commit()
-    session.refresh(ticket)
-    return ticket
 
 
 def _run(session, workspace, ticket, code="r1") -> AgentRun:
@@ -130,9 +152,10 @@ def _row_at(session, workspace, ticket, path: Path) -> Worktree:
 def test_a_checkout_that_goes_answers_none(session, workspace, service):
     """AC1 — `None` is "the row is settled", and it is the whole success case.
 
-    Asserted as `is None` rather than falsiness: `CleanupRefusal | None` is
-    falsy on a member too, which is exactly the inversion the rename exists to
-    stop a caller from writing by accident.
+    Asserted as `is None` rather than as "it did not raise": the seam is a
+    command, so a caller that read its answer for anything would be reading a
+    value with no meaning, and the day it grows one the `None` is the pin that
+    notices.
     """
     ticket = _ticket(session, workspace)
     root, row = _real_tree(session, workspace, ticket)
@@ -194,7 +217,7 @@ def test_a_recorded_path_outside_the_base_is_refused_without_attempting_anything
         return worktree_service_module.run_git(args, **kwargs)
 
     with mock.patch.object(worktree_service_module, "run_git", spying_run_git):
-        refusal = service.remove_checkout(row)
+        refusal = _refusal_of(service, row)
 
     assert refusal is CleanupRefusal.OUTSIDE_BASE
     assert calls == [], f"the guard must refuse before touching git; got {calls}"
@@ -223,9 +246,11 @@ def test_a_removal_that_raises_answers_remove_raised(session, workspace, service
     row = _row_at(session, workspace, ticket, stray)
 
     with mock.patch.object(
-        worktree_service_module.shutil, "rmtree", side_effect=OSError(16, "Device or resource busy")
+        directory_release_module.shutil,
+        "rmtree",
+        side_effect=OSError(16, "Device or resource busy"),
     ) as rmtree:
-        refusal = service.remove_checkout(row)
+        refusal = _refusal_of(service, row)
 
     assert refusal is CleanupRefusal.REMOVE_RAISED
     rmtree.assert_called_once()
@@ -255,10 +280,10 @@ def test_the_two_refusals_are_not_the_same_answer(session, workspace, service, t
     raised_row = _row_at(session, workspace, raised_ticket, stray)
 
     with mock.patch.object(
-        worktree_service_module.shutil, "rmtree", side_effect=PermissionError("nope")
+        directory_release_module.shutil, "rmtree", side_effect=PermissionError("nope")
     ):
-        raised = service.remove_checkout(raised_row)
-    outside_refusal = service.remove_checkout(outside_row)
+        raised = _refusal_of(service, raised_row)
+    outside_refusal = _refusal_of(service, outside_row)
 
     assert raised is not outside_refusal
     assert {raised, outside_refusal} == set(CleanupRefusal)
@@ -313,6 +338,11 @@ def test_cleanup_refusal_is_not_merged_into_keep_reason():
         "UNCOMMITTED",
         "STRANDED_HEAD",
         "NOTHING_COMMITTED",
+        "NO_RECEIPT",
+        "RECEIPT_DOES_NOT_COVER",
+        "CLAIM_UNPROVEN",
+        "UNREADABLE",
+        "CLAIMANT_LIVE",
     ]
     assert not {member.value for member in CleanupRefusal} & {member.value for member in KeepReason}
 
@@ -320,12 +350,13 @@ def test_cleanup_refusal_is_not_merged_into_keep_reason():
 def test_the_service_has_no_attribute_named_cleanup_worktree():
     """AC14 — the rename is load-bearing, so no alias may survive.
 
-    `CleanupRefusal | None` is falsy on success and all five production readers
-    were truthiness readers, so a caller left on the old name would silently
-    invert: a refusal would read as a removal. The rename turns every one of
-    them into an `AttributeError`, and every unmigrated
-    `mock.patch.object(WorktreeService, "cleanup_worktree", ...)` into a "does
-    not have the attribute" error. A compatibility alias would hand that back.
+    All five production readers were truthiness readers of a bool, so a caller
+    left on the old name would silently invert: a refusal would read as a
+    removal. The rename turns every one of them into an `AttributeError`, and
+    every unmigrated `mock.patch.object(WorktreeService, "cleanup_worktree",
+    ...)` into a "does not have the attribute" error. A compatibility alias
+    would hand that back — and so would an alias re-added for
+    lg-external-harness-1026, whose AC14 names the old spelling.
     """
     assert not hasattr(WorktreeService, "cleanup_worktree")
     assert callable(WorktreeService.remove_checkout)
@@ -346,21 +377,27 @@ def test_the_route_handler_keeps_its_own_name():
 def test_shutil_is_imported_at_module_level(session, workspace, service):
     """AC19 — the repo's import rule, and what makes AC5's recipe possible.
 
-    With `import shutil` inside the removal body there is no module attribute
-    to patch, so the only way to force the raising path was a `chmod` recipe
-    that is flaky under root and on some filesystems. Asserted on the module
+    With `import shutil` inside the delete body there is no module attribute to
+    patch, so the only way to force the raising path was a `chmod` recipe that
+    is flaky under root and on some filesystems. Asserted on the module
     attribute and on the source, because a function-local import re-added later
     would leave the module attribute in place and quietly stop being the thing
-    the removal calls.
+    the delete calls.
+
+    Asserted on `directory_release`, where lg-external-harness-1026 AC9/AC14
+    moved the delete, and on `worktree_service` as well: the seam keeps the row
+    update, so a `shutil` left behind there is a second delete path beside the
+    chokepoint.
     """
-    assert worktree_service_module.shutil.__name__ == "shutil"
-    source = Path(worktree_service_module.__file__).read_text()
-    body_imports = [
-        line
-        for line in source.splitlines()
-        if line.strip().startswith(("import shutil", "from shutil")) and line.startswith(" ")
-    ]
-    assert body_imports == [], f"hoist these to module level: {body_imports}"
+    assert directory_release_module.shutil.__name__ == "shutil"
+    for module in (directory_release_module, worktree_service_module):
+        source = Path(module.__file__).read_text()
+        body_imports = [
+            line
+            for line in source.splitlines()
+            if line.strip().startswith(("import shutil", "from shutil")) and line.startswith(" ")
+        ]
+        assert body_imports == [], f"hoist these to module level: {body_imports}"
 
 
 # --------------------------------------------------------------------------
@@ -383,7 +420,7 @@ def test_the_out_of_base_refusal_is_not_also_logged_by_the_service(
     row = _row_at(session, workspace, ticket, tmp_path / "outside" / "tree")
 
     with caplog.at_level(logging.WARNING, logger=SERVICE_LOGGER):
-        assert service.remove_checkout(row) is CleanupRefusal.OUTSIDE_BASE
+        assert _refusal_of(service, row) is CleanupRefusal.OUTSIDE_BASE
 
     records = [
         record
@@ -394,32 +431,43 @@ def test_the_out_of_base_refusal_is_not_also_logged_by_the_service(
 
 
 def test_the_raising_removal_keeps_its_traceback(session, workspace, service, caplog):
-    """AC18 — the exception detail is the one thing the member cannot carry.
+    """AC18 + 1026 AC10 — the detail the member cannot carry, on the raise.
 
-    OUTSIDE_BASE loses its record because the return value says everything
-    there is to say. REMOVE_RAISED does not: which exception, from which call,
-    with which errno, lives only in the traceback. That record is the detail,
-    not a duplicate of the caller's sentence, and it is on a different logger
-    from the caller's (AC20).
+    OUTSIDE_BASE needed no record because the answer said everything there is
+    to say. REMOVE_RAISED does: which exception, from which call, with which
+    errno. 1165 kept that in a `logger.error(..., exc_info=True)` because a
+    returned member had nowhere to put it; 1026's raise does, as `__cause__`,
+    and that is strictly better than a log line — a caller can report it, and
+    nothing has to find the record that matches the row.
+
+    So the record is GONE here and the cause is asserted instead. The one
+    surviving ERROR record in this family belongs to `directory_release` and
+    only to the case the exception cannot describe: a park that could not be
+    restored, where the bytes are at a path only the log knows (AC10). A
+    successful restore, which is this test, logs nothing.
     """
     ticket = _ticket(session, workspace)
     service.worktree_base.mkdir(parents=True, exist_ok=True)
     stray = service.worktree_base / "stray-tree"
     stray.mkdir()
     row = _row_at(session, workspace, ticket, stray)
+    busy = OSError(16, "busy")
 
     with (
-        mock.patch.object(
-            worktree_service_module.shutil, "rmtree", side_effect=OSError(16, "busy")
-        ),
-        caplog.at_level(logging.ERROR, logger=SERVICE_LOGGER),
+        mock.patch.object(directory_release_module.shutil, "rmtree", side_effect=busy),
+        caplog.at_level(logging.ERROR),
+        pytest.raises(DirectoryReleaseFailed) as caught,
     ):
-        assert service.remove_checkout(row) is CleanupRefusal.REMOVE_RAISED
+        service.remove_checkout(row)
 
-    records = [record for record in caplog.records if record.name == SERVICE_LOGGER]
-    assert len(records) == 1
-    assert records[0].levelno == logging.ERROR
-    assert records[0].exc_info is not None, "the traceback is the whole point of keeping this"
+    assert caught.value.refusal is CleanupRefusal.REMOVE_RAISED
+    assert caught.value.__cause__ is busy, "the original failure travels, not a summary of it"
+    records = [
+        record
+        for record in caplog.records
+        if record.name in {SERVICE_LOGGER, RELEASE_LOGGER} and record.levelno >= logging.ERROR
+    ]
+    assert records == [], [record.getMessage() for record in records]
 
 
 # --------------------------------------------------------------------------
@@ -455,14 +503,23 @@ def test_no_cleanup_refusal_vocabulary_reaches_the_client():
 def _route_row(
     db_session: Session, root: Path, slug: str, *, outside: bool
 ) -> tuple[Worktree, Path]:
-    """A workspace and an ACTIVE row for the route to act on.
+    """A workspace and an ACTIVE row for the route to act on, WITH a receipt.
 
-    `outside=True` records a path the service refuses outright; otherwise the
-    row points at a directory under the base that is not a registered
-    worktree, so the `shutil.rmtree` fallback is reached and can be made to
-    raise. Slug and directory are per-call: two of these live in one test, and
-    a shared workspace slug is a unique-constraint failure dressed up as a
-    route bug.
+    `outside=True` records a path the service refuses outright, and records it
+    ABSENT: lg-external-harness-1026's `_keep_reason` runs before the seam, and
+    a directory under no git repository answers "dirty" (a non-zero `git
+    status` fails closed), so an outside path that EXISTS is refused by a
+    premise and never reaches the arm this is about. Otherwise the row points
+    at a real registered worktree with a commit, which the premises pass and
+    whose delete can be made to raise.
+
+    The receipt is granted either way, because 1026 made it the FIRST premise:
+    without it every row here refuses on `NO_RECEIPT` and the route reports
+    that instead of the cause under test.
+
+    Slug and directory are per-call: two of these live in one test, and a
+    shared workspace slug is a unique-constraint failure dressed up as a route
+    bug.
     """
     root.mkdir(parents=True, exist_ok=True)
     repo = make_repo(root, name=slug)
@@ -471,11 +528,22 @@ def _route_row(
     db_session.commit()
     db_session.refresh(workspace)
     ticket = _ticket(db_session, workspace, external_id=f"LG-{slug.upper()}")
-    base = repo.parent / ".worktrees"
-    base.mkdir(parents=True, exist_ok=True)
-    path = (root / "outside-the-base") if outside else (base / f"{slug}-tree")
-    path.mkdir(parents=True, exist_ok=True)
-    return _row_at(db_session, workspace, ticket, path), path
+    if outside:
+        base = repo.parent / ".worktrees"
+        base.mkdir(parents=True, exist_ok=True)
+        path = root / "outside-the-base"
+        git(repo, "branch", ticket.branch)
+        grant_receipt(db_session, ticket, repo)
+        return _row_at(db_session, workspace, ticket, path), path
+
+    run = _run(db_session, workspace, ticket, code="r-route")
+    path = resolve_execution_root(db_session, run, ticket, workspace)
+    (path / "work.txt").write_text("real work\n")
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "work")
+    grant_receipt(db_session, ticket, repo)
+    row = db_session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+    return row, path
 
 
 def test_the_cleanup_route_answers_200_when_the_row_settles(
@@ -511,7 +579,7 @@ def test_the_cleanup_route_names_which_cause_refused_it(
 
     outside_res = client.post(f"/api/parallel/worktree/{outside_row.id}/cleanup")
     with mock.patch.object(
-        worktree_service_module.shutil, "rmtree", side_effect=OSError(16, "busy")
+        directory_release_module.shutil, "rmtree", side_effect=OSError(16, "busy")
     ):
         raised_res = client.post(f"/api/parallel/worktree/{raised_row.id}/cleanup")
 
@@ -582,7 +650,7 @@ def test_every_way_a_recorded_path_escapes_the_base_is_outside_base(
         session, workspace, _ticket(session, workspace, external_id=f"LG-{shape}"), target
     )
 
-    refusal = service.remove_checkout(row)
+    refusal = _refusal_of(service, row)
 
     assert refusal is CleanupRefusal.OUTSIDE_BASE
     assert (target / "not-ours.txt").read_text() == "another process owns this\n", (
@@ -611,7 +679,7 @@ def test_a_row_with_no_recorded_path_is_refused_as_permanently_as_one_outside(
     session.add(row)
     session.commit()
 
-    assert service.remove_checkout(row) is CleanupRefusal.OUTSIDE_BASE
+    assert _refusal_of(service, row) is CleanupRefusal.OUTSIDE_BASE
     session.refresh(row)
     assert row.state == WorktreeState.ACTIVE
 
@@ -636,7 +704,7 @@ def test_a_symlink_under_the_base_cannot_be_used_to_remove_what_it_points_at(
     link.symlink_to(outside, target_is_directory=True)
     row = _row_at(session, workspace, _ticket(session, workspace, external_id="LG-LINK"), link)
 
-    refusal = service.remove_checkout(row)
+    refusal = _refusal_of(service, row)
 
     assert refusal is not None, "a removal that lands outside the base is not a settled row"
     assert refusal in set(CleanupRefusal)
@@ -669,7 +737,7 @@ def test_a_symlink_outside_the_base_cannot_be_used_to_remove_what_is_inside(
     link.symlink_to(inside, target_is_directory=True)
     row = _row_at(session, workspace, _ticket(session, workspace, external_id="LG-LINK-IN"), link)
 
-    refusal = service.remove_checkout(row)
+    refusal = _refusal_of(service, row)
 
     assert refusal is CleanupRefusal.OUTSIDE_BASE
     assert (inside / "uncommitted.txt").read_text() == "someone else's unpublished work\n", (
@@ -701,7 +769,7 @@ def test_a_real_filesystem_error_out_of_the_real_removal_is_remove_raised(
 
     This is the same member as the patched-`rmtree` test and a different
     claim: that the handler catches what the filesystem actually raises, and
-    that it still reports the traceback when nothing in the test arranged the
+    that it still carries the cause when nothing in the test arranged the
     exception. A `side_effect` proves the branch exists; this proves the branch
     is reachable from the outside.
     """
@@ -712,16 +780,23 @@ def test_a_real_filesystem_error_out_of_the_real_removal_is_remove_raised(
         session, workspace, _ticket(session, workspace, external_id="LG-FILE"), not_a_tree
     )
 
-    with caplog.at_level(logging.ERROR, logger=SERVICE_LOGGER):
-        refusal = service.remove_checkout(row)
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(DirectoryReleaseFailed) as caught:
+            service.remove_checkout(row)
 
-    assert refusal is CleanupRefusal.REMOVE_RAISED
+    assert caught.value.refusal is CleanupRefusal.REMOVE_RAISED
     assert not_a_tree.is_file(), "nothing was removed, so the row still owns the path"
     session.refresh(row)
     assert row.state == WorktreeState.ACTIVE
-    errors = [r for r in caplog.records if r.name == SERVICE_LOGGER and r.levelno >= logging.ERROR]
-    assert len(errors) == 1
-    assert errors[0].exc_info is not None
+    # The real filesystem's own error, carried rather than summarised, and no
+    # log record: the raise is the surfacing (1026 AC10).
+    assert isinstance(caught.value.__cause__, OSError)
+    errors = [
+        r
+        for r in caplog.records
+        if r.name in {SERVICE_LOGGER, RELEASE_LOGGER} and r.levelno >= logging.ERROR
+    ]
+    assert errors == [], [r.getMessage() for r in errors]
 
 
 # --------------------------------------------------------------------------
@@ -746,7 +821,7 @@ def test_the_same_condition_answers_the_same_member_however_often_it_is_asked(
     outside.mkdir(parents=True)
     row = _row_at(session, workspace, _ticket(session, workspace, external_id="LG-STABLE"), outside)
 
-    answers = [service.remove_checkout(row) for _ in range(attempt)]
+    answers = [_refusal_of(service, row) for _ in range(attempt)]
 
     assert answers == [CleanupRefusal.OUTSIDE_BASE] * attempt
     assert outside.is_dir()
@@ -765,3 +840,56 @@ def test_a_settled_row_asked_a_second_time_is_still_settled(session, workspace, 
     assert service.remove_checkout(row) is None
     assert not root.exists()
     assert service.remove_checkout(row) is None
+
+
+# --------------------------------------------------------------------------
+# RELOCATED from `test_open_defect_repros.py` by lg-external-harness-1026
+# (AC18). It was an `xfail(strict=True)` repro of a defect with no ticket:
+# the containment guard asked whether the recorded path was UNDER
+# `worktree_base`, and `Path.is_relative_to` is reflexive, so a row whose
+# `worktree_path` IS the base passed it — and the removal then deleted the
+# base, taking every workspace's checkouts that share it, while answering
+# "settled". Observed live on 2026-10-16.
+#
+# `release_directory`'s containment is a STRICT descendant (AC9), so the defect
+# is closed and the repro XPASSes. It belongs in the suite that covers this
+# surface permanently rather than in the open-defect module, and it is kept
+# rather than deleted because it is the only test that puts a NEIGHBOUR's
+# uncommitted work in the blast radius.
+# --------------------------------------------------------------------------
+
+
+def test_a_row_recording_the_worktrees_base_does_not_remove_every_workspaces_checkout(
+    session, workspace, service, tmp_path
+):
+    """The base is the container, never a checkout.
+
+    Asserted on the neighbour rather than only on the answer, because the
+    damage is what made this a defect — a wrong answer about one row is a log
+    line, and removing another ticket's uncommitted work is not recoverable.
+    """
+    service.worktree_base.mkdir(parents=True, exist_ok=True)
+    # Two workspaces whose `repo_path` share a parent share one base — on this
+    # machine loregarden's and blobert's both resolve to
+    # `/Users/jacobbrandt/workspace/.worktrees` (lg-external-harness-1165 AC12
+    # measured it), so this neighbour is not a contrived one.
+    neighbour = service.worktree_base / "another-workspaces-checkout"
+    neighbour.mkdir()
+    (neighbour / "work.txt").write_text("another ticket's uncommitted work\n")
+    row = _row_at(
+        session,
+        workspace,
+        _ticket(session, workspace, external_id="LG-BASE"),
+        service.worktree_base,
+    )
+
+    assert _refusal_of(service, row) is CleanupRefusal.OUTSIDE_BASE
+
+    assert neighbour.is_dir(), (
+        "the base was removed as though it were a checkout, taking every other "
+        "workspace's worktree with it"
+    )
+    assert (neighbour / "work.txt").read_text() == "another ticket's uncommitted work\n"
+    assert service.worktree_base.is_dir()
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE

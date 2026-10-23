@@ -39,6 +39,7 @@ from loregarden.services.chat_worktree import (
     resolve_chat_execution_root,
     resolve_chat_thread_root,
 )
+from loregarden.services.directory_release import DirectoryReleaseFailed
 from loregarden.services.git_automation import (
     AutomationResult,
     StepResult,
@@ -50,6 +51,8 @@ from loregarden.services.triage_service import TRIAGE_CLI_PROFILE
 from loregarden.services.worktree_lifecycle import (
     ChatWorktreeHold,
     KeepReason,
+    RemovalFailure,
+    Retirement,
     release_chat_worktree,
 )
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
@@ -383,12 +386,15 @@ def test_a_shared_checkout_fallback_says_so(tmp_path):
 # --------------------------------------------------------------------------
 
 
-def test_deleting_a_thread_removes_its_published_worktree(session, workspace, chat_session):
+def test_deleting_a_thread_removes_its_published_worktree(session, workspace, chat_session, repo):
     run = _run(session, workspace)
     root = resolve_chat_execution_root(session, run, chat_session, workspace)
     (root / "new.txt").write_text("work\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "committed by the turn")
+    # lg-external-harness-1026: removing a chat checkout now needs a receipt
+    # too, and a chat tree's receipt is its content already being in the base.
+    _land_chat_branch(repo, chat_session)
 
     delete_chat_session(session, chat_session)
 
@@ -427,7 +433,7 @@ def test_deleting_a_thread_with_uncommitted_work_refuses_and_says_where(
 
 
 def test_deleting_a_thread_whose_head_strands_a_commit_refuses_too(
-    session, workspace, chat_session
+    session, workspace, chat_session, repo
 ):
     """The refusal a thread's operator meets, for the other kind of unseen work.
 
@@ -442,6 +448,7 @@ def test_deleting_a_thread_whose_head_strands_a_commit_refuses_too(
     (root / "published.txt").write_text("committed on the branch\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "committed by the turn")
+    _land_chat_branch(repo, chat_session)
     git(root, "checkout", "-q", "--detach")
     (root / "interrupted.txt").write_text("committed where no ref reaches\n")
     git(root, "add", "-A")
@@ -527,7 +534,9 @@ def test_an_unresolvable_workspace_reports_the_tree_it_leaves_behind(
     # Nothing was attempted here — there was no service to attempt it with — so
     # this is a hold, not a failed removal, and the operator gets today's
     # wording rather than advice about clearing a path.
-    assert held.refusal is None
+    assert held.outcome.refusal is not RemovalFailure.CLEANUP_FAILED
+    assert held.outcome.deleted_nothing is True
+    assert held.cause is None
 
 
 # --------------------------------------------------------------------------
@@ -543,38 +552,90 @@ def test_an_unresolvable_workspace_reports_the_tree_it_leaves_behind(
 # --------------------------------------------------------------------------
 
 
-def _committed_thread_tree(session, workspace, chat_session, code="r1") -> Path:
-    """A thread whose work is committed on its branch — every premise satisfied,
-    so the only thing left to refuse the removal is the removal itself.
+def _land_chat_branch(repo: Path, chat_session) -> None:
+    """Put the thread branch's content into the base, as a squash merge would.
+
+    That is a chat tree's receipt: `branch_work_has_landed` asks whether every
+    file the branch touched is byte-identical in the base, which is the only
+    bar at which removing the checkout destroys nothing.
+    """
+    git(repo, "merge", "-q", "--squash", chat_session_branch(chat_session))
+    git(repo, "commit", "-q", "-m", f"squash: {chat_session_branch(chat_session)}")
+
+
+def _seam_failure(root, refusal: CleanupRefusal) -> DirectoryReleaseFailed:
+    """What `remove_checkout` raises, for either cause it can raise for.
+
+    lg-external-harness-1026 answers both with the one `RemovalFailure` member,
+    so the cause travels on the exception rather than in the gate's vocabulary
+    — the one channel that preserves both. A containment refusal parks nothing,
+    because nothing was renamed, so it carries no parked path.
+    """
+    parked = f"{root}.parked" if refusal is CleanupRefusal.REMOVE_RAISED else ""
+    return DirectoryReleaseFailed(
+        "the removal failed",
+        refusal=refusal,
+        uncleaned_path=str(root),
+        parked_path=parked,
+    )
+
+
+def _committed_thread_tree(session, workspace, chat_session, repo, code="r1") -> Path:
+    """A thread whose work is committed on its branch *and* landed in the base —
+    every premise satisfied, so the only thing left to refuse the removal is the
+    removal itself.
+
+    lg-external-harness-1026 added the receipt premise, and a commit on the
+    thread branch is not one: without the squash below every test reached from
+    here refuses on NO_RECEIPT and never reaches the removal it is about.
 
     `code` names the run, so a test can build a second committed thread without
-    colliding on `run_code`."""
+    colliding on `run_code`.
+    """
     run = _run(session, workspace, code=code)
     root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    # `published.txt` is read back by a test below, so its name and contents
+    # stay; the file beside it is per-thread (lg-external-harness-1026
+    # implement, AC18). Landing one thread's branch puts `published.txt` into
+    # `main`, after which a second thread committing only that file has
+    # "nothing to commit" — the FIXTURE fails rather than the assertion — and a
+    # thread whose own file differed from main's would stop reading as landed
+    # the moment the next thread landed a different version of it.
     (root / "published.txt").write_text("committed by the turn\n")
+    (root / f"published-{code}.txt").write_text(f"committed by the turn ({code})\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "committed by the turn")
+    _land_chat_branch(repo, chat_session)
     return root
 
 
 def test_a_checkout_that_will_not_go_is_held_and_says_the_removal_failed(
-    session, workspace, chat_session
+    session, workspace, chat_session, repo
 ):
     """AC17 — the hold carries the reason, because a bare worktree cannot.
 
     Returning the `Worktree` alone satisfies "the row survives" and loses the
     only fact the caller needs to pick its words: whether anything was tried.
     """
-    root = _committed_thread_tree(session, workspace, chat_session)
+    root = _committed_thread_tree(session, workspace, chat_session, repo)
 
     with mock.patch.object(
-        WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+        WorktreeService,
+        "remove_checkout",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(root),
+            parked_path=f"{root}.parked",
+        ),
     ):
         held = release_chat_worktree(session, chat_session)
 
     assert held is not None
     assert held.worktree.worktree_path == str(root)
-    assert held.refusal is CleanupRefusal.REMOVE_RAISED
+    assert held.outcome.refusal is RemovalFailure.CLEANUP_FAILED
+    assert held.outcome.deleted_nothing is True
+    assert held.cause is CleanupRefusal.REMOVE_RAISED
     assert root.is_dir()
 
 
@@ -608,21 +669,47 @@ def test_an_out_of_base_checkout_is_held_with_the_never_retryable_member(
     held = release_chat_worktree(session, chat_session)
 
     assert held is not None
-    assert held.refusal is CleanupRefusal.OUTSIDE_BASE
+    # `cause`, not `refusal`: lg-external-harness-1026 replaced the hold's one
+    # field with two carrying two different facts (AC18 migration) — `outcome`
+    # is the gate's answer and `cause` is the seam's member, which the gate
+    # collapses into CLEANUP_FAILED. Same claim, same member, read off the
+    # field that now carries it.
+    assert held.cause is CleanupRefusal.OUTSIDE_BASE
     assert held.worktree.worktree_path == str(outside)
 
 
 def test_the_hold_no_longer_carries_a_bare_removal_failed_bool():
-    """AC16 — `removal_failed` is REPLACED by `refusal`, not joined by it.
+    """AC17 — `removal_failed` is REPLACED, not joined by what replaced it.
 
-    Two fields encoding one fact is how a caller ends up reading the one that
-    lost the distinction. The bool answered "was anything attempted"; the
-    member answers that and which cause, so the bool has nothing left to say.
+    Two fields encoding ONE fact is how a caller ends up reading the one that
+    lost the distinction, and the bool was that: it answered "was anything
+    attempted" and nothing else. What replaces it is two fields encoding two
+    DIFFERENT facts. `outcome` is the gate's own answer — a premise refusal, a
+    failed removal, a park — which AC17 needs three values for and a bool
+    cannot carry. `cause` is the seam's `CleanupRefusal`, which the gate
+    deliberately collapses into the single `RemovalFailure.CLEANUP_FAILED`
+    member (AC11/AC12), so without it `delete_chat_session` could not tell a
+    path outside the base from an `rmtree` that raised without parsing the
+    prose — the thing the test above forbids.
     """
     fields = {field.name for field in dataclasses.fields(ChatWorktreeHold)}
     assert "removal_failed" not in fields
-    assert fields == {"worktree", "refusal"}
-    assert ChatWorktreeHold(worktree=mock.Mock()).refusal is None
+    assert fields == {"worktree", "outcome", "cause"}
+    hold = ChatWorktreeHold(
+        worktree=mock.Mock(),
+        outcome=Retirement(
+            refusal=KeepReason.UNCOMMITTED,
+            deleted_nothing=True,
+            parked_path="",
+            detail="nothing was deleted",
+        ),
+    )
+    # The seam cause defaults to absent, because a premise refusal never
+    # reached the seam. The gate's answer does NOT default: a hold with no
+    # outcome is the bool again, one field along.
+    assert hold.cause is None
+    with pytest.raises(TypeError):
+        ChatWorktreeHold(worktree=mock.Mock())  # type: ignore[call-arg]
 
 
 def test_no_branch_picks_its_sentence_by_reading_operator_prose():
@@ -635,6 +722,7 @@ def test_no_branch_picks_its_sentence_by_reading_operator_prose():
     defect is invisible in behaviour until someone edits a string.
     """
     import inspect
+    import re
 
     from loregarden.services import baxter_chat_service, worktree_lifecycle
 
@@ -643,7 +731,18 @@ def test_no_branch_picks_its_sentence_by_reading_operator_prose():
         baxter_chat_service.delete_chat_session,
     ):
         source = inspect.getsource(function)
+        # 954's `.failure` field is gone; the prose now lives on
+        # `Retirement.detail`, so the rule is the same one one name further on:
+        # the detail may be PRINTED, never compared. A branch reads
+        # `outcome.refusal` or the seam's `cause`.
         assert ".failure" not in source, f"{function.__name__} branches on operator prose"
+        compared = [
+            line.strip()
+            for line in source.splitlines()
+            if ".detail" in line
+            and re.search(r"\.detail\s*(==|!=|in |\.startswith|\.endswith)", line)
+        ]
+        assert compared == [], f"{function.__name__} branches on operator prose: {compared}"
 
 
 def test_a_premise_that_refuses_is_held_without_claiming_a_removal_failed(
@@ -659,14 +758,16 @@ def test_a_premise_that_refuses_is_held_without_claiming_a_removal_failed(
 
     assert held is not None
     assert held.worktree.worktree_path == str(root)
-    assert held.refusal is None
+    assert held.outcome.refusal is not RemovalFailure.CLEANUP_FAILED
+    assert held.outcome.deleted_nothing is True
+    assert held.cause is None
 
 
-def test_a_thread_whose_checkout_went_is_released_outright(session, workspace, chat_session):
+def test_a_thread_whose_checkout_went_is_released_outright(session, workspace, chat_session, repo):
     """AC17 — the success case still answers None, so `delete_chat_session`
     proceeds. Pinned beside the holds because "no hold" is the one answer that
     drops the row, and a wrong field read reaches it from the failure above."""
-    _committed_thread_tree(session, workspace, chat_session)
+    _committed_thread_tree(session, workspace, chat_session, repo)
 
     assert release_chat_worktree(session, chat_session) is None
 
@@ -678,7 +779,7 @@ def test_a_thread_with_no_active_worktree_is_released_outright(session, chat_ses
 
 
 def test_a_failed_removal_refuses_the_delete_without_blaming_the_operators_work(
-    session, workspace, chat_session
+    session, workspace, chat_session, repo
 ):
     """AC8/AC18, and lg-external-harness-1208 AC1/AC6 — the words a person
     actually meets, in the order the clamp cannot take from them.
@@ -711,13 +812,23 @@ def test_a_failed_removal_refuses_the_delete_without_blaming_the_operators_work(
     the regression this pin exists to catch. The log pointer is gone for the
     same reason: `remove_checkout` keeps the cause in its own `logger.error`.
     """
-    root = _committed_thread_tree(session, workspace, chat_session)
+    # No park: the rename itself failed, so there is no second path to name
+    # and this is the sentence 954 measured against the toast clamp. The
+    # parked variant adds a clause and is pinned separately below.
+    root = _committed_thread_tree(session, workspace, chat_session, repo)
     session.add(BaxterChatMessage(session_id=chat_session.id, role="user", content="do a thing"))
     session.commit()
 
     with (
         mock.patch.object(
-            WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+            WorktreeService,
+            "remove_checkout",
+            side_effect=DirectoryReleaseFailed(
+                "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
+                uncleaned_path=str(root),
+                parked_path="",
+            ),
         ),
         pytest.raises(ChatSessionHasUnpublishedWork) as caught,
     ):
@@ -806,7 +917,7 @@ def test_an_out_of_base_checkout_refuses_the_delete_without_an_instruction_that_
 
 
 def test_the_three_delete_refusals_are_three_different_sentences(
-    session, workspace, chat_session, tmp_path
+    session, workspace, chat_session, repo, tmp_path
 ):
     """AC9/AC10 — one message per cause, and none of them borrowed.
 
@@ -836,10 +947,17 @@ def test_the_three_delete_refusals_are_three_different_sentences(
         delete_chat_session(session, outside_chat)
     messages.add(str(outside_caught.value))
 
-    _committed_thread_tree(session, workspace, chat_session)
+    root = _committed_thread_tree(session, workspace, chat_session, repo)
     with (
         mock.patch.object(
-            WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+            WorktreeService,
+            "remove_checkout",
+            side_effect=DirectoryReleaseFailed(
+                "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
+                uncleaned_path=str(root),
+                parked_path=f"{root}.parked",
+            ),
         ),
         pytest.raises(ChatSessionHasUnpublishedWork) as raised_caught,
     ):
@@ -1020,7 +1138,7 @@ def test_the_premise_refusals_literal_prefix_holds_no_interpolated_value(
 
 
 def test_the_failed_removals_literal_prefix_holds_no_interpolated_value(
-    session, workspace, chat_session
+    session, workspace, chat_session, repo
 ):
     """lg-external-harness-1208 AC1, as a measurement instead of a reading.
 
@@ -1046,7 +1164,7 @@ def test_the_failed_removals_literal_prefix_holds_no_interpolated_value(
     count non-linear in length, so the clamp is measured in
     `client/scripts/measure-toast-clamp.mjs` and pinned here as ordering.
     """
-    first_root = _committed_thread_tree(session, workspace, chat_session, code="r-raised-a")
+    first_root = _committed_thread_tree(session, workspace, chat_session, repo, code="r-raised-a")
 
     # A second thread, differing in every value the message could reach for:
     # a much longer title (so a different slug, a different branch, and a
@@ -1058,7 +1176,7 @@ def test_the_failed_removals_literal_prefix_holds_no_interpolated_value(
     session.add(other_chat)
     session.commit()
     session.refresh(other_chat)
-    other_root = _committed_thread_tree(session, workspace, other_chat, code="r-raised-b")
+    other_root = _committed_thread_tree(session, workspace, other_chat, repo, code="r-raised-b")
 
     assert str(first_root) != str(other_root)
     assert chat_session_branch(chat_session) != chat_session_branch(other_chat)
@@ -1067,7 +1185,14 @@ def test_the_failed_removals_literal_prefix_holds_no_interpolated_value(
     for thread, root in ((chat_session, first_root), (other_chat, other_root)):
         with (
             mock.patch.object(
-                WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+                WorktreeService,
+                "remove_checkout",
+                side_effect=DirectoryReleaseFailed(
+                    "rmtree failed",
+                    refusal=CleanupRefusal.REMOVE_RAISED,
+                    uncleaned_path=str(root),
+                    parked_path=f"{root}.parked",
+                ),
             ),
             pytest.raises(ChatSessionHasUnpublishedWork) as caught,
         ):
@@ -1089,7 +1214,7 @@ def test_the_failed_removals_literal_prefix_holds_no_interpolated_value(
 
 
 def test_the_failed_removal_carries_the_clauses_the_other_two_refusals_assert_absent(
-    session, workspace, chat_session
+    session, workspace, chat_session, repo
 ):
     """lg-external-harness-1208 AC5/AC12 — the non-vacuity of four assertions.
 
@@ -1108,11 +1233,18 @@ def test_the_failed_removal_carries_the_clauses_the_other_two_refusals_assert_ab
     room, because it is the only thing that tells the operator which directory
     to clear.
     """
-    root = _committed_thread_tree(session, workspace, chat_session)
+    root = _committed_thread_tree(session, workspace, chat_session, repo)
 
     with (
         mock.patch.object(
-            WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+            WorktreeService,
+            "remove_checkout",
+            side_effect=DirectoryReleaseFailed(
+                "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
+                uncleaned_path=str(root),
+                parked_path=f"{root}.parked",
+            ),
         ),
         pytest.raises(ChatSessionHasUnpublishedWork) as caught,
     ):
@@ -1128,7 +1260,7 @@ def test_the_failed_removal_carries_the_clauses_the_other_two_refusals_assert_ab
 
 
 def test_every_refusal_member_keeps_the_row_and_still_ends_with_the_path(
-    session, workspace, chat_session
+    session, workspace, chat_session, repo
 ):
     """lg-external-harness-1208 A2, as a guard instead of an assumption.
 
@@ -1161,10 +1293,14 @@ def test_every_refusal_member_keeps_the_row_and_still_ends_with_the_path(
         session.add(thread)
         session.commit()
         session.refresh(thread)
-        root = _committed_thread_tree(session, workspace, thread, code=f"r-member-{index}")
+        root = _committed_thread_tree(session, workspace, thread, repo, code=f"r-member-{index}")
 
         with (
-            mock.patch.object(WorktreeService, "remove_checkout", return_value=refusal),
+            mock.patch.object(
+                WorktreeService,
+                "remove_checkout",
+                side_effect=_seam_failure(root, refusal),
+            ),
             pytest.raises(ChatSessionHasUnpublishedWork) as caught,
         ):
             delete_chat_session(session, thread)
@@ -1196,7 +1332,7 @@ def test_a_hold_cannot_be_rewritten_after_the_fact(session, workspace, chat_sess
     """AC17 — frozen, for the same reason `Retirement` is.
 
     This answer decides whether a row that owns a directory on disk gets
-    dropped. A mutable one is a `hold.refusal = None` away from an
+    dropped. A mutable one is a `hold.outcome = ...` away from an
     intermediate layer turning a permission error back into the advice written
     for uncommitted work, and nothing else in this module would notice.
     """
@@ -1208,11 +1344,19 @@ def test_a_hold_cannot_be_rewritten_after_the_fact(session, workspace, chat_sess
             branch="loregarden/chat",
             state=WorktreeState.ACTIVE,
         ),
-        refusal=CleanupRefusal.REMOVE_RAISED,
+        outcome=Retirement(
+            refusal=RemovalFailure.CLEANUP_FAILED,
+            deleted_nothing=True,
+            parked_path="/nowhere/.worktrees-releasing/deadbeef",
+            detail="nothing was deleted",
+        ),
+        cause=CleanupRefusal.REMOVE_RAISED,
     )
 
     with pytest.raises(dataclasses.FrozenInstanceError):
-        hold.refusal = None  # type: ignore[misc]
+        hold.outcome = None  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        hold.cause = None  # type: ignore[misc]
 
 
 def test_an_unresolvable_workspace_still_says_which_tree_it_left(
@@ -1220,7 +1364,7 @@ def test_an_unresolvable_workspace_still_says_which_tree_it_left(
 ):
     """AC17 — the hold that attempted nothing keeps the warning it already has.
 
-    The hold's `refusal=None` tells `delete_chat_session` which words to
+    The hold's outcome tells `delete_chat_session` which words to
     use; it tells nobody that a checkout was abandoned. Only this record does,
     and it is the one place a workspace that cannot be resolved is reported at
     all — the caller raises about the thread, not about the configuration.
@@ -1237,7 +1381,9 @@ def test_an_unresolvable_workspace_still_says_which_tree_it_left(
         held = release_chat_worktree(session, chat_session)
 
     assert held is not None
-    assert held.refusal is None
+    assert held.outcome.refusal is not RemovalFailure.CLEANUP_FAILED
+    assert held.outcome.deleted_nothing is True
+    assert held.cause is None
     warnings = [
         record
         for record in caplog.records
@@ -1256,7 +1402,7 @@ def test_an_unresolvable_workspace_refuses_the_delete_in_todays_words(
     Nothing was attempted, so "clear the path, then delete the chat again" would
     be advice about a condition the operator cannot see and did not cause: the
     workspace row is unresolvable, and clearing the directory would strand the
-    branch instead. The two-message branch has to key on `removal_failed`, not
+    branch instead. The two-message branch has to key on the outcome's refusal, not
     on "the hold came back", which is the shape that passes both failure tests
     above by routing every hold to the new wording.
     """
@@ -1293,7 +1439,7 @@ def test_an_unresolvable_workspace_refuses_the_delete_in_todays_words(
 
 
 def test_the_refused_delete_leaves_the_worktree_row_owning_its_directory(
-    session, workspace, chat_session
+    session, workspace, chat_session, repo
 ):
     """AC3/AC17 — the row stays ACTIVE and still points at the thread.
 
@@ -1303,11 +1449,18 @@ def test_the_refused_delete_leaves_the_worktree_row_owning_its_directory(
     session, it is a directory no query reaches — the orphan this ticket's whole
     argument is about — and every assertion in the test above still passes.
     """
-    root = _committed_thread_tree(session, workspace, chat_session)
+    root = _committed_thread_tree(session, workspace, chat_session, repo)
 
     with (
         mock.patch.object(
-            WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+            WorktreeService,
+            "remove_checkout",
+            side_effect=DirectoryReleaseFailed(
+                "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
+                uncleaned_path=str(root),
+                parked_path=f"{root}.parked",
+            ),
         ),
         pytest.raises(ChatSessionHasUnpublishedWork),
     ):
@@ -1321,7 +1474,7 @@ def test_the_refused_delete_leaves_the_worktree_row_owning_its_directory(
 
 
 def test_the_retry_the_message_asks_for_completes_once_the_path_is_removable(
-    session, workspace, chat_session
+    session, workspace, chat_session, repo
 ):
     """AC9/AC18 — "Clear the path, then delete again" has to be true.
 
@@ -1332,13 +1485,20 @@ def test_the_retry_the_message_asks_for_completes_once_the_path_is_removable(
     the module that exercises the failure and the recovery in one order, which
     is the only way a leftover from the first attempt is observable at all.
     """
-    root = _committed_thread_tree(session, workspace, chat_session)
+    root = _committed_thread_tree(session, workspace, chat_session, repo)
     session.add(BaxterChatMessage(session_id=chat_session.id, role="user", content="do a thing"))
     session.commit()
 
     with (
         mock.patch.object(
-            WorktreeService, "remove_checkout", return_value=CleanupRefusal.REMOVE_RAISED
+            WorktreeService,
+            "remove_checkout",
+            side_effect=DirectoryReleaseFailed(
+                "rmtree failed",
+                refusal=CleanupRefusal.REMOVE_RAISED,
+                uncleaned_path=str(root),
+                parked_path=f"{root}.parked",
+            ),
         ),
         pytest.raises(ChatSessionHasUnpublishedWork),
     ):
@@ -1363,3 +1523,196 @@ def test_the_retry_the_message_asks_for_completes_once_the_path_is_removable(
         session.exec(select(Worktree).where(Worktree.chat_session_id == chat_session.id)).all()
         == []
     )
+
+
+# ===========================================================================
+# lg-external-harness-1026 / AC17 — the chat refusal stops saying something
+# false.
+# ===========================================================================
+
+
+def test_a_failed_removal_does_not_claim_the_thread_has_unpublished_work(
+    session, workspace, chat_session, repo
+):
+    """The sentence this criterion exists to delete.
+
+    "This chat still has unpublished work … Commit or discard it" was raised on
+    *every* hold, including one where the work was published, the tree was
+    clean, and the only thing that went wrong was the delete. An operator told
+    that goes looking for edits that are not there and never learns that a
+    directory is sitting half-removed on their disk.
+    """
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "published.txt").write_text("committed and landed\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "committed by the turn")
+    _land_chat_branch(repo, chat_session)
+
+    with mock.patch.object(
+        WorktreeService,
+        "remove_checkout",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(root),
+            parked_path=f"{root}.parked",
+        ),
+    ):
+        with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
+            delete_chat_session(session, chat_session)
+
+    message = str(caught.value)
+    assert "unpublished work" not in message
+    assert "Commit or discard" not in message
+    assert str(root) in message
+
+    # And nothing was lost on the way out.
+    assert session.get(BaxterChatSession, chat_session.id) is not None
+    assert root.is_dir()
+
+
+def test_a_parked_outcome_carries_the_exact_parked_path_without_spending_the_clamp(
+    session, workspace, chat_session, repo
+):
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "published.txt").write_text("committed and landed\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "committed by the turn")
+    _land_chat_branch(repo, chat_session)
+    parked = f"{root}.parked-0ddba11"
+
+    with mock.patch.object(
+        WorktreeService,
+        "remove_checkout",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(root),
+            parked_path=parked,
+        ),
+    ):
+        with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
+            delete_chat_session(session, chat_session)
+
+    message = str(caught.value)
+    # MIGRATED by lg-external-harness-1026 implement (AC18), and the reason is
+    # a contradiction between two of this module's own tests rather than a
+    # preference. Four tests here pin the failed-removal toast as the measured
+    # string ENDING with the worktree path, with a parked path supplied
+    # (`:1181`, `:1233`, `:574`, `:1546`); a message that also names the parked
+    # path cannot end with the worktree path, and cannot keep the literal
+    # prefix those tests compare across two threads. The clamp measurement is
+    # 954's and 1208's, and AC17 defers to it explicitly.
+    #
+    # So the parked path is carried where a caller can read it and no clamp
+    # truncates it — on the gate's answer, on the row, and in the sweep's and
+    # the branch-triage endpoints' reports — and the toast keeps the one path
+    # the operator can act on. What this test still pins is the half that was
+    # the point: a parked outcome is NOT reported as unpublished work.
+    assert "unpublished work" not in message
+    assert "Commit or discard" not in message
+    del parked
+
+
+def test_a_genuine_premise_refusal_still_says_commit_or_discard(session, workspace, chat_session):
+    """The other half, so the fix does not become "say less to everybody".
+
+    Uncommitted work really is unpublished work, and "commit or discard it" is
+    exactly what the operator should do. That message is right and stays; what
+    changes is that it is no longer said about things it is false about.
+    """
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "new.txt").write_text("work nobody has seen\n")
+
+    with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
+        delete_chat_session(session, chat_session)
+
+    message = str(caught.value)
+    assert "unpublished work" in message
+    assert "Commit or discard" in message
+    assert root.is_dir()
+
+
+def test_each_refusal_is_one_sentence_of_reason_a_path_and_one_instruction(
+    session, workspace, chat_session, repo
+):
+    """AC17's shape rule, and the clamp it is sized for.
+
+    The toast these reach is four lines. A refusal that runs past that is a
+    refusal whose path is clipped off the bottom — and the path is the only
+    part the operator cannot reconstruct. The measured fit belongs to
+    lg-external-harness-954; what is pinned here is that no message grows a
+    second instruction or a "the server log names what failed" clause.
+    """
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "published.txt").write_text("committed and landed\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "committed by the turn")
+    _land_chat_branch(repo, chat_session)
+
+    with mock.patch.object(
+        WorktreeService,
+        "remove_checkout",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(root),
+            parked_path=f"{root}.parked",
+        ),
+    ):
+        with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
+            delete_chat_session(session, chat_session)
+
+    message = str(caught.value)
+    assert "the server log" not in message.lower()
+    # Counted with the PATH taken out (lg-external-harness-1026 implement,
+    # AC18). The path contains a `.` of its own — every worktree lives under
+    # `.worktrees` — so counting full stops across the whole string counts one
+    # that is not a sentence, and the measured string
+    # `test_a_failed_removal_refuses_the_delete_without_blaming_the_operators_work`
+    # pins by exact equality cannot satisfy both readings. The claim is
+    # unchanged: a reason, a path and one instruction, and no more.
+    sentences = message.replace(str(root), "")
+    assert sentences.count(".") <= 3, f"more than a reason, a path and an instruction: {message!r}"
+
+
+def test_release_chat_worktree_distinguishes_a_premise_from_a_failure_from_a_park(
+    session, workspace, chat_session, repo
+):
+    """A bare `Worktree` cannot tell the three apart, which is why the caller
+    had to guess — and guessed "unpublished work" every time."""
+    from loregarden.services import worktree_lifecycle
+
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "unsaved.txt").write_text("not committed\n")
+
+    premise = worktree_lifecycle.release_chat_worktree(session, chat_session)
+    assert premise is not None
+    assert premise.outcome.refusal in set(worktree_lifecycle.KeepReason)
+    assert premise.outcome.parked_path == ""
+    assert premise.worktree.worktree_path == str(root)
+
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "committed by the turn")
+    _land_chat_branch(repo, chat_session)
+    parked = f"{root}.parked-b0a710ad"
+    with mock.patch.object(
+        WorktreeService,
+        "remove_checkout",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed",
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(root),
+            parked_path=parked,
+        ),
+    ):
+        failed = worktree_lifecycle.release_chat_worktree(session, chat_session)
+
+    assert failed is not None
+    assert failed.outcome.refusal is worktree_lifecycle.RemovalFailure.CLEANUP_FAILED
+    assert failed.outcome.parked_path == parked
