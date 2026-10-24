@@ -185,7 +185,6 @@ def _unanswered_note(locked_at: str, failure: Exception) -> str:
 
 
 def _try_free_worktree_lock(
-    repo_root: Path,
     branch: str,
     locked_at: str,
     *,
@@ -208,10 +207,11 @@ def _try_free_worktree_lock(
 
     Only a `LINKED_WORKTREE` is even a candidate: the decision is about the
     tree holding the branch, never about which tree the dispatch was standing
-    in, which is what `repo_root` answers now that it is routinely the
-    ticket's own worktree (lg-milestone-that-916). That early return asks the
-    gate nothing, so it has no answer to report — `_held_branch_message`
-    alone carries the explanation, and this is the one empty note (AC12a).
+    in (lg-milestone-that-916). The receipt gate names its own containment
+    base from the checkout's workspace row, not from a caller-supplied path
+    (lg-external-harness-1488). That early return asks the gate nothing, so
+    it has no answer to report — `_held_branch_message` alone carries the
+    explanation, and this is the one empty note (AC12a).
     """
     if holder is not BranchHolder.LINKED_WORKTREE:
         logger.warning(
@@ -222,7 +222,7 @@ def _try_free_worktree_lock(
         return False, ""
 
     try:
-        report = release_checkout(session, repo_root, locked_at)
+        report = release_checkout(session, locked_at)
     except Exception as failure:  # noqa: BLE001 - reported in the note and logged below
         # Not narrowed: the gate reads the database and the filesystem, so its
         # failures range from OperationalError to OSError, and a `ValueError`
@@ -442,7 +442,7 @@ def ensure_ticket_branch(
         holder = _classify_holder(locked_at, main_tree)
 
         repaired, repair_note = _try_free_worktree_lock(
-            repo_root, branch, locked_at, holder=holder, session=session
+            branch, locked_at, holder=holder, session=session
         )
         if not repaired:
             raise ValueError(

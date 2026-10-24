@@ -519,6 +519,62 @@ def test_a_stale_linked_worktree_is_still_removed_and_the_checkout_retried(
     assert row.state == WorktreeState.CLEANUP.value
 
 
+def test_a_locking_checkout_nested_under_worktrees_is_released_and_the_branch_checks_out(
+    tmp_path, session
+):
+    """AC3. Production geometry the sibling fixtures hide.
+
+    Live dispatch stands in the ticket's own worktree, which already lives
+    under `.worktrees/`. Scoping the receipt gate from that path names
+    ``<ws_parent>/.worktrees/.worktrees`` as the base, so every real locking
+    checkout is OUTSIDE_BASE and self-repair never reaches DELETED.
+
+    These paths are local, not the shared `execution_root` / `scratchpad`
+    fixtures: those sit at ``tmp_path/ticket-worktree`` beside
+    ``tmp_path/primary``, so both parents are ``tmp_path`` and the lie never
+    fires. `_grant_the_gate_its_premises` is called with ``repo_root=main``
+    only — never the nested dispatch root — because planting
+    ``Workspace.repo_path`` on the nested tree is the same formula as the bug.
+    """
+    main = tmp_path / "loregarden"
+    main.mkdir()
+    _init_repo(main)
+
+    dispatch_root = tmp_path / ".worktrees" / "ticket-mine"
+    dispatch_root.parent.mkdir(parents=True, exist_ok=True)
+    _git(["worktree", "add", "-q", "-b", "other", str(dispatch_root)], cwd=main)
+
+    locked = tmp_path / ".worktrees" / "scratchpad"
+    branch = "loregarden/nested-lock"
+    _git(["worktree", "add", "-q", "-b", branch, str(locked)], cwd=main)
+
+    assert dispatch_root.is_relative_to(main.parent / ".worktrees")
+    row = _grant_the_gate_its_premises(
+        session,
+        repo_root=main,
+        tree=locked,
+        branch=branch,
+        external_id="lg-1488-nested",
+    )
+    workspace = session.get(Workspace, row.workspace_id)
+    assert workspace is not None
+    assert workspace.repo_path == str(main)
+
+    ticket = Ticket(
+        external_id="lg-1488-nested-dispatch",
+        branch=branch,
+        work_item_type=WorkItemType.TASK,
+        title="Nested dispatch",
+        workspace_id="w",
+    )
+
+    assert ensure_ticket_branch(dispatch_root, ticket, session=session) == branch
+    assert not locked.exists(), "the locking checkout is released through the gate"
+    assert _git(["branch", "--show-current"], cwd=dispatch_root).stdout.strip() == branch
+    session.refresh(row)
+    assert row.state == WorktreeState.CLEANUP.value
+
+
 def test_a_topology_git_cannot_identify_removes_nothing(
     main_checkout,
     execution_root,
@@ -1087,7 +1143,6 @@ def test_the_only_empty_note_is_the_holder_that_was_never_a_candidate(
     from loregarden.services import git_branch as git_branch_mod
 
     repaired, note = git_branch_mod._try_free_worktree_lock(
-        main_holds_the_branch,
         TICKET_BRANCH,
         str(main_holds_the_branch),
         holder=BranchHolder.MAIN_WORKING_TREE,
@@ -1106,7 +1161,6 @@ def test_a_refused_linked_worktree_never_returns_an_empty_note(
     from loregarden.services import git_branch as git_branch_mod
 
     repaired, note = git_branch_mod._try_free_worktree_lock(
-        execution_root,
         TICKET_BRANCH,
         str(scratchpad),
         holder=BranchHolder.LINKED_WORKTREE,
@@ -1647,7 +1701,7 @@ def receipted_scratchpad_fixture(session, main_checkout: Path, scratchpad: Path)
     )
 
 
-def _refusal_from_the_real_gate(session, repo_root: Path, path: Path):
+def _refusal_from_the_real_gate(session, path: Path):
     """What the gate answers for `path`, asked before the dispatch asks it.
 
     Safe to ask twice: a refusal writes no row and removes nothing, so the
@@ -1657,7 +1711,7 @@ def _refusal_from_the_real_gate(session, repo_root: Path, path: Path):
     """
     from loregarden.services.checkout_release import release_checkout
 
-    return release_checkout(session, repo_root, str(path))
+    return release_checkout(session, str(path))
 
 
 def test_the_produced_first_line_is_itself_inside_the_teaser_budget(
@@ -1762,7 +1816,7 @@ def test_a_refusal_the_gate_words_differently_still_leads_with_the_verdict(
     fails here.
     """
     (scratchpad / "in-flight.txt").write_text("an agent was mid-stage here\n", encoding="utf-8")
-    expected = _refusal_from_the_real_gate(session, main_checkout, scratchpad)
+    expected = _refusal_from_the_real_gate(session, scratchpad)
     assert expected.reason == "uncommitted", f"fixture: got {expected.reason!r}"
 
     with pytest.raises(ValueError) as raised:
@@ -1796,7 +1850,7 @@ def test_an_ignored_file_nothing_regenerates_keeps_the_tree_and_is_named(
     _git(["commit", "-m", "ignore .env"], cwd=scratchpad)
     secret = scratchpad / ".env"
     secret.write_text("TOKEN=keep-me\n", encoding="utf-8")
-    expected = _refusal_from_the_real_gate(session, main_checkout, scratchpad)
+    expected = _refusal_from_the_real_gate(session, scratchpad)
     assert ".env" in expected.detail, f"fixture: got {expected.detail!r}"
 
     with pytest.raises(ValueError) as raised:
@@ -1830,7 +1884,7 @@ def test_a_refusal_whose_detail_already_opens_with_a_path_is_still_readable(
         external_id="lg-break-outside",
         outside_the_base=True,
     )
-    expected = _refusal_from_the_real_gate(session, main_checkout, outside)
+    expected = _refusal_from_the_real_gate(session, outside)
     assert expected.reason == "cleanup_failed", f"fixture: got {expected.reason!r}"
 
     with pytest.raises(ValueError) as raised:
@@ -1941,7 +1995,6 @@ def test_a_locking_path_spelled_through_a_symlink_is_refused_not_removed(
     spelled_through_the_link = link / scratchpad.name
 
     repaired, note = git_branch_mod._try_free_worktree_lock(
-        execution_root,
         TICKET_BRANCH,
         str(spelled_through_the_link),
         holder=BranchHolder.LINKED_WORKTREE,
@@ -1975,9 +2028,9 @@ def test_a_released_tree_whose_retry_still_fails_keeps_both_halves_of_the_story(
 
     asked: list[str] = []
 
-    def release_then_leave_the_branch_held(session_, repo_root, path):
+    def release_then_leave_the_branch_held(session_, path):
         asked.append(path)
-        released = release_checkout(session_, repo_root, path)
+        released = release_checkout(session_, path)
         assert released.outcome is RemovalOutcome.DELETED, f"fixture: {released.reason!r}"
         # The tree is gone, and something else takes the branch before the
         # retry gets to it — a racing dispatch, a person, a resolver.
@@ -2099,3 +2152,82 @@ def test_a_checkout_the_gate_has_no_receipt_for_survives_the_self_repair(
     assert missing == [], f"the self-repair destroyed work nothing can regenerate: {missing}"
     for path, content in world.files.items():
         assert path.read_text() == content, f"{path} did not survive byte-identical"
+
+
+# ---------------------------------------------------------------------------
+# lg-external-harness-1488, test-break. The operator note, on the dispatch path.
+#
+# AC1 pins WORKSPACE_GONE on `retire_checkout`. TicketAttention and the
+# reader never see that object — they see the ValueError
+# `_checkout_failure_message` prepends `_kept_note` onto. A gone-workspace
+# that is REFUSED at the seam and then composed as `_ERROR_VERDICT` (the
+# None-service AttributeError leaking into `_try_free_worktree_lock`'s
+# handler) is a decided premise reported as a gate crash.
+# ---------------------------------------------------------------------------
+
+
+_WORKSPACE_GONE_CLAUSE = "the workspace that cut this checkout is no longer on record, so the worktrees folder cannot be named"
+
+
+def test_a_gone_workspace_on_the_dispatch_path_leads_with_the_premise_verdict(tmp_path, session):
+    """AC8/AC9, through `ensure_ticket_branch`. Nested geometry, `_service_for`
+    returns None. First line stays 1452's `_PREMISE_VERDICT`; the unique clause
+    and `RETIREMENT_ROUTE` follow; `_ERROR_VERDICT` does not appear.
+
+    # CHECKPOINT: same FK-safe `_service_for` stub as AC1. Paths are local, not
+    the sibling `execution_root` / `scratchpad` fixtures.
+    """
+    from loregarden.services import checkout_release as checkout_release_mod
+    from loregarden.services.checkout_release import RETIREMENT_ROUTE
+
+    main = tmp_path / "loregarden"
+    main.mkdir()
+    _init_repo(main)
+
+    dispatch_root = tmp_path / ".worktrees" / "ticket-mine"
+    dispatch_root.parent.mkdir(parents=True, exist_ok=True)
+    _git(["worktree", "add", "-q", "-b", "other", str(dispatch_root)], cwd=main)
+
+    locked = tmp_path / ".worktrees" / "scratchpad"
+    branch = "loregarden/gone-ws-lock"
+    _git(["worktree", "add", "-q", "-b", branch, str(locked)], cwd=main)
+
+    assert dispatch_root.is_relative_to(main.parent / ".worktrees")
+    row = _grant_the_gate_its_premises(
+        session,
+        repo_root=main,
+        tree=locked,
+        branch=branch,
+        external_id="lg-1488-gone-dispatch",
+    )
+    workspace = session.get(Workspace, row.workspace_id)
+    assert workspace is not None
+    assert workspace.repo_path == str(main)
+
+    ticket = Ticket(
+        external_id="lg-1488-gone-dispatch-ticket",
+        branch=branch,
+        work_item_type=WorkItemType.TASK,
+        title="Gone workspace dispatch",
+        workspace_id="w",
+    )
+
+    with (
+        mock.patch.object(checkout_release_mod, "_service_for", return_value=None, create=True),
+        pytest.raises(ValueError) as raised,
+    ):
+        ensure_ticket_branch(dispatch_root, ticket, session=session)
+
+    message = str(raised.value)
+    first = message.splitlines()[0]
+    assert first.strip() == PREMISE_VERDICT
+    assert len(first) <= FIRST_LINE_BUDGET
+    assert _WORKSPACE_GONE_CLAUSE in message
+    assert RETIREMENT_ROUTE in message
+    assert ERROR_VERDICT not in message
+    assert "outside the worktrees folder" not in message
+    assert locked.is_dir()
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE.value
+    assert row.unresolved_reason
+    assert _WORKSPACE_GONE_CLAUSE in row.unresolved_reason

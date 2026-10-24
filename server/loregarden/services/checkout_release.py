@@ -19,10 +19,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from loregarden.models.domain import RemovalOutcome, Worktree, WorktreeState
+from loregarden.services import worktree_lifecycle
 from loregarden.services.checkout_guard import checkout_removal_refusal
 from loregarden.services.worktree_lifecycle import KeepReason, Retirement, retire_worktree
-from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select
+
+# Bound, not imported: py-organization rejects `from ... import _name`, and AC1
+# forbids promoting either helper. Tests patch these names on this module.
+_REASON_CLAUSE = worktree_lifecycle._REASON_CLAUSE
+_refused = worktree_lifecycle._refused
+_service_for = worktree_lifecycle._service_for
 
 #: How a checkout is actually retired, said once. Both the gate's own refusal
 #: and the stage-dispatch self-repair's note print it, so an operator who was
@@ -163,17 +169,33 @@ def checkout_refusal(session: Session, path: str) -> tuple[Worktree | None, Work
     return row, None
 
 
-def retire_checkout(session: Session, repo_root: Path, row: Worktree, path: str) -> WorktreeRemoval:
-    """The removal itself, through the receipt gate and nowhere else."""
-    service = WorktreeService(session, repo_path=str(repo_root))
+def retire_checkout(session: Session, row: Worktree, path: str) -> WorktreeRemoval:
+    """The removal itself, through the receipt gate and nowhere else.
+
+    Containment is judged against the workspace that cut this checkout, not
+    against the caller's path. On the live dispatch path the caller is the
+    ticket's own worktree, already under `.worktrees/`, and scoping the gate
+    from that path names `<ws_parent>/.worktrees/.worktrees` as the base
+    (lg-external-harness-1488).
+    """
+    service = _service_for(session, row.workspace_id)
+    if service is None:
+        outcome = _refused(
+            session,
+            row,
+            KeepReason.WORKSPACE_GONE,
+            _REASON_CLAUSE[KeepReason.WORKSPACE_GONE],
+            parked_path="",
+        )
+        return _as_removal(path, outcome)
     return _as_removal(path, retire_worktree(session, service, row))
 
 
-def release_checkout(session: Session, repo_root: Path, path: str) -> WorktreeRemoval:
+def release_checkout(session: Session, path: str) -> WorktreeRemoval:
     """Remove one checkout through the receipt gate, or report why not."""
     row, refusal = checkout_refusal(session, path)
     if refusal is not None:
         return refusal
     if row is None:  # unreachable: a missing row is a refusal above
         return no_receipt(path)
-    return retire_checkout(session, repo_root, row, path)
+    return retire_checkout(session, row, path)

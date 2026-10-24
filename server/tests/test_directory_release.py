@@ -991,7 +991,7 @@ def _owned_checkout(session, workspace, repo: Path, external_id: str) -> tuple[W
     return row, path
 
 
-def _release_through_the_seam(session, repo: Path, path: Path):
+def _release_through_the_seam(session, path: Path):
     """Drive the real endpoint path, keeping the exception and the Retirement.
 
     Nothing is stubbed: both patches are pass-throughs over the real functions,
@@ -1018,7 +1018,7 @@ def _release_through_the_seam(session, repo: Path, path: Path):
         mock.patch.object(worktree_service, "release_directory", side_effect=capture_release),
         mock.patch.object(checkout_release, "retire_worktree", side_effect=capture_retire),
     ):
-        removal = release_checkout(session, repo, str(path))
+        removal = release_checkout(session, str(path))
     return removal, kept
 
 
@@ -1116,7 +1116,7 @@ def test_a_failed_rmtree_whose_restore_succeeded_reports_restored_and_no_parked_
     row, path = _owned_checkout(session, workspace, repo, "LG-RESTORED")
 
     with mock.patch("shutil.rmtree", side_effect=OSError(errno.EIO, "I/O error")):
-        removal, kept = _release_through_the_seam(session, repo, path)
+        removal, kept = _release_through_the_seam(session, path)
 
     failure = kept["failure"]
     assert failure.disposition is ReleaseDisposition.RESTORED
@@ -1160,7 +1160,7 @@ def test_a_failed_rmtree_whose_restore_also_failed_reports_still_parked_with_the
     with caplog.at_level(logging.ERROR):
         with mock.patch("os.replace", side_effect=replace):
             with mock.patch("shutil.rmtree", side_effect=OSError(errno.EIO, "I/O error")):
-                removal, kept = _release_through_the_seam(session, repo, path)
+                removal, kept = _release_through_the_seam(session, path)
 
     failure = kept["failure"]
     assert failure.disposition is ReleaseDisposition.STILL_PARKED
@@ -1205,7 +1205,7 @@ def test_a_failed_prune_whose_restore_succeeded_reports_intact_and_never_deletes
         directory_release, "run_git", side_effect=_prune_exits_non_zero(directory_release.run_git)
     ):
         with mock.patch("shutil.rmtree", deletes):
-            removal, kept = _release_through_the_seam(session, repo, path)
+            removal, kept = _release_through_the_seam(session, path)
 
     failure = kept["failure"]
     assert failure.disposition is ReleaseDisposition.INTACT

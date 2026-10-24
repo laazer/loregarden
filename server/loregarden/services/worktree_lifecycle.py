@@ -404,6 +404,9 @@ _REASON_CLAUSE: dict[KeepReason, str] = {
     ),
     KeepReason.CLAIM_UNPROVEN: "nobody could prove who holds it, so it is treated as held",
     KeepReason.UNREADABLE: "the filesystem would not say whether it is there",
+    KeepReason.WORKSPACE_GONE: (
+        "the workspace that cut this checkout is no longer on record, so the worktrees folder cannot be named"
+    ),
     KeepReason.CLAIMANT_LIVE: "an agent is still working in it",
 }
 

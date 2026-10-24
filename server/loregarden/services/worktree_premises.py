@@ -43,6 +43,10 @@ class KeepReason(StrEnum):
     CLAIM_UNPROVEN = "its claim cannot be read"
     #: The filesystem would not say whether the checkout is there.
     UNREADABLE = "its checkout cannot be read"
+    #: The workspace that cut this checkout is no longer on record, so the
+    #: worktrees folder cannot be named. A construction failure of the
+    #: service, not a tree-shape premise — not consulted by `_keep_reason`.
+    WORKSPACE_GONE = "its workspace is gone"
     #: The process that claimed it is still running.
     CLAIMANT_LIVE = "the process that claimed it is still running"
 
