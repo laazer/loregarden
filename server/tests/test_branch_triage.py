@@ -201,7 +201,7 @@ def test_delete_unmerged_branch_requires_force(
     )
     subprocess.run(["git", "checkout", "main"], cwd=triage_repo, check=True, capture_output=True)
 
-    with pytest.raises(ValueError, match="not fully merged"):
+    with pytest.raises(ValueError, match="1 commit that no other branch, tag or remote has"):
         delete_branch(triage_session, triage_workspace, "feature/unmerged", force=False)
 
     # The session is the first argument now (lg-external-harness-1026 (AC14/AC18)): the receipt gate resolves a

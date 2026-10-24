@@ -11,6 +11,10 @@ import type { BranchTriageEntry } from "../../lib/branchTriageApi";
  * looking exactly like a transport failure: red, and silent about what to do
  * next. A refusal means the gate worked and nothing was lost, which is a
  * different thing to tell someone.
+ *
+ * #690 — a branch whose commits exist nowhere else is discarded only after
+ * the person ticks a box that names them. Without the tick the confirm stays
+ * disabled, and the server would refuse anyway.
  */
 
 const mockNavigate = jest.fn();
@@ -26,43 +30,41 @@ jest.mock("../../state/toastStore", () => ({
 
 const PARKED = "/repo/.worktrees-releasing/8c2d44f1";
 
-function branchWith(
-  linked: BranchTriageEntry["linked_tickets"] = [],
-): BranchTriageEntry {
+function entry(overrides: Partial<BranchTriageEntry> = {}): BranchTriageEntry {
   return {
     name: "feature/x",
     is_current: false,
     is_base: false,
     squash_merged: false,
+    commits_only_here: 0,
     ahead: 2,
     behind: 0,
     dirty: false,
     upstream: null,
     diff_options: [],
-    worktrees: [
-      { path: "/repo/.worktrees/tree-one", label: "tree-one", dirty: false, is_primary: false },
-    ],
-    linked_tickets: linked,
+    worktrees: [],
+    linked_tickets: [],
     last_commit: { date: new Date().toISOString(), message: "work" },
     issues: [],
     pr: null,
+    ...overrides,
   };
 }
 
 function renderModal(props: Record<string, unknown> = {}) {
   const onClose = jest.fn();
   const onConfirm = jest.fn();
-  render(
+  const view = render(
     <BranchDeleteConfirmModal
       open
-      branch={branchWith()}
+      branch={entry()}
       isDeleting={false}
       onClose={onClose}
       onConfirm={onConfirm}
       {...props}
     />,
   );
-  return { onClose, onConfirm };
+  return { onClose, onConfirm, rerender: view.rerender };
 }
 
 function refusalBlock(): HTMLElement | null {
@@ -95,9 +97,11 @@ test("a refusal with a linked ticket ends in a named control", () => {
   render(
     <BranchDeleteConfirmModal
       open
-      branch={branchWith([
-        { id: "uuid-lg-demo-3", external_id: "lg-demo-3", title: "t", state: "in_progress" },
-      ])}
+      branch={entry({
+        linked_tickets: [
+          { id: "uuid-lg-demo-3", external_id: "lg-demo-3", title: "t", state: "in_progress" },
+        ],
+      })}
       isDeleting={false}
       onClose={jest.fn()}
       onConfirm={jest.fn()}
@@ -170,7 +174,7 @@ test.each(["refused", "parked"])(
     const { rerender } = render(
       <BranchDeleteConfirmModal
         open
-        branch={branchWith()}
+        branch={entry()}
         isDeleting={false}
         onClose={jest.fn()}
         onConfirm={jest.fn()}
@@ -183,7 +187,7 @@ test.each(["refused", "parked"])(
     rerender(
       <BranchDeleteConfirmModal
         open
-        branch={branchWith()}
+        branch={entry()}
         isDeleting
         onClose={jest.fn()}
         onConfirm={jest.fn()}
@@ -195,7 +199,7 @@ test.each(["refused", "parked"])(
     rerender(
       <BranchDeleteConfirmModal
         open
-        branch={branchWith()}
+        branch={entry()}
         isDeleting={false}
         outcome={outcome as "refused" | "parked"}
         refusal={{
@@ -211,6 +215,38 @@ test.each(["refused", "parked"])(
     expect(document.activeElement).toBe(submit);
   },
 );
+
+test("commits that exist nowhere else are discarded only after the person ticks the box naming them", () => {
+  const { onConfirm } = renderModal({ branch: entry({ commits_only_here: 2 }) });
+
+  const submit = screen.getByRole("button", { name: "Delete branch" });
+  expect(submit).toBeDisabled();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Discard 2 commits with the branch" }));
+  expect(submit).toBeEnabled();
+  fireEvent.click(submit);
+
+  expect(onConfirm).toHaveBeenCalledWith(true);
+});
+
+test("a branch whose commits all live elsewhere deletes without a discard", () => {
+  const { onConfirm } = renderModal({ branch: entry({ commits_only_here: 0 }) });
+
+  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  expect(screen.getByText(/deleting the branch loses none/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Delete branch" }));
+
+  expect(onConfirm).toHaveBeenCalledWith(false);
+});
+
+test("an unknown count is treated as commits that would be lost", () => {
+  renderModal({ branch: entry({ commits_only_here: null }) });
+
+  expect(screen.getByRole("button", { name: "Delete branch" })).toBeDisabled();
+  expect(
+    screen.getByRole("checkbox", { name: "Delete anyway, discarding any commits only this branch has" }),
+  ).toBeInTheDocument();
+});
 
 /**
  * jsdom keeps focus on a button that goes `disabled`; a browser blurs it, and

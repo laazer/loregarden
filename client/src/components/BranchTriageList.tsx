@@ -106,8 +106,15 @@ export function BranchTriageList({
 
   const remove = useMutation({
     meta: { errorTitle: "Delete branch" },
-    mutationFn: ({ branch, removeWorktrees }: { branch: string; removeWorktrees: boolean }) =>
-      deleteBranchTriage(workspaceSlug, branch, true, removeWorktrees),
+    mutationFn: ({
+      branch,
+      removeWorktrees,
+      discardCommits,
+    }: {
+      branch: string;
+      removeWorktrees: boolean;
+      discardCommits: boolean;
+    }) => deleteBranchTriage(workspaceSlug, branch, discardCommits, removeWorktrees),
     onSuccess: (result, { branch, removeWorktrees }) => {
       if (result.outcome === "refused" || result.outcome === "parked") {
         // Nothing was deleted, so the dialog stays up holding the gate's answer
@@ -191,12 +198,13 @@ export function BranchTriageList({
             setBranchPendingDelete(null);
           }
         }}
-        onConfirm={() => {
+        onConfirm={(discardCommits) => {
           if (!branchPendingDelete) return;
           setDeleteVerdict(null);
           remove.mutate({
             branch: branchPendingDelete.name,
             removeWorktrees: branchNeedsWorktreeRemoval(branchPendingDelete),
+            discardCommits,
           });
         }}
       />
