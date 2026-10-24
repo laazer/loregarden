@@ -1156,6 +1156,7 @@ def test_the_premise_vocabulary_is_closed_and_the_failure_stays_alone():
         "RECEIPT_DOES_NOT_COVER",
         "CLAIM_UNPROVEN",
         "UNREADABLE",
+        "WORKSPACE_GONE",
         "CLAIMANT_LIVE",
     ]
     assert [member.name for member in RemovalFailure] == ["CLEANUP_FAILED"]

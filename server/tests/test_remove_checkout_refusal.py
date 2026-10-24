@@ -342,6 +342,7 @@ def test_cleanup_refusal_is_not_merged_into_keep_reason():
         "RECEIPT_DOES_NOT_COVER",
         "CLAIM_UNPROVEN",
         "UNREADABLE",
+        "WORKSPACE_GONE",
         "CLAIMANT_LIVE",
     ]
     assert not {member.value for member in CleanupRefusal} & {member.value for member in KeepReason}

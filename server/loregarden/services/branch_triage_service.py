@@ -886,7 +886,7 @@ def remove_branch_worktree(
     if path == main_repo_path:
         raise ValueError("Cannot remove the primary repository checkout")
 
-    return release_checkout(session, repo_root, path)
+    return release_checkout(session, path)
 
 
 def _as_deletion(removal: WorktreeRemoval) -> BranchDeletion:
@@ -900,9 +900,7 @@ def _as_deletion(removal: WorktreeRemoval) -> BranchDeletion:
     )
 
 
-def _release_checkouts_on(
-    session: Session, repo_root: Path, worktree_paths: list[str]
-) -> BranchDeletion | None:
+def _release_checkouts_on(session: Session, worktree_paths: list[str]) -> BranchDeletion | None:
     """Release every checkout on the branch, or the first refusal that stopped it.
 
     `None` means every checkout is gone and the caller may take the branch.
@@ -925,7 +923,7 @@ def _release_checkouts_on(
             return _as_deletion(no_receipt(path))
         cleared.append((path, row))
     for path, row in cleared:
-        removal = retire_checkout(session, repo_root, row, path)
+        removal = retire_checkout(session, row, path)
         if removal.outcome is not RemovalOutcome.DELETED:
             return _as_deletion(removal)
     return None
@@ -986,7 +984,7 @@ def delete_branch(
     _refuse_branch_delete(
         repo_root, branch, worktree_paths, remove_worktrees=remove_worktrees, force=force
     )
-    refused = _release_checkouts_on(session, repo_root, worktree_paths)
+    refused = _release_checkouts_on(session, worktree_paths)
     if refused is not None:
         return refused
 
