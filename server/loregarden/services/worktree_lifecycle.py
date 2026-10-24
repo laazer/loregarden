@@ -40,6 +40,7 @@ from loregarden.models.domain import (
 from loregarden.services.directory_release import (
     DirectoryReleaseFailed,
     DirectoryState,
+    ReleaseDisposition,
     directory_state,
 )
 from loregarden.services.git_subprocess import run_git
@@ -359,7 +360,7 @@ _FAILURE_CLAUSE: dict[CleanupRefusal, str] = {
 
 
 def _failure_clause(cause: object | None) -> str:
-    """The sentence a failed removal is reported with, for any cause at all.
+    """The clause `_refusal_detail` interpolates into INTACT and STILL_PARKED.
 
     Looked up by membership and never indexed blind, for the reason
     `_clause_for` gives three functions down: a cause nobody wrote a clause for
@@ -374,8 +375,9 @@ def _failure_clause(cause: object | None) -> str:
 
     The fallback is `CLEANUP_FAILED`'s own wording rather than a neighbour's:
     it says the removal was attempted and did not happen, which is true of
-    every cause that reaches here, and `_refusal_detail` still names the path
-    that was not deleted and the one a parked copy went to (AC13).
+    every cause that reaches here. RESTORED skips this clause: that mapping
+    entry has no `{clause}` slot, and `_remove` still looks the clause up
+    rather than passing an empty one.
     """
     if cause in _FAILURE_CLAUSE:
         return _FAILURE_CLAUSE[cause]
@@ -418,26 +420,48 @@ def _reason_detail(reason: KeepReason, worktree: Worktree) -> str:
     return clause
 
 
+#: Operator sentence per `ReleaseDisposition`. A mapping rather than a branch
+#: per member so a later member has no sentence and fails loudly. `parked_path`
+#: interpolates into STILL_PARKED as a name, never as the discriminator.
+#: RESTORED has no `{clause}` slot — that branch skips `_FAILURE_CLAUSE`.
+#: `None` (premises, `_unreadable`) uses the INTACT template; emptiness is not
+#: RESTORED.
+_INTACT_REFUSAL = "Nothing was deleted: {path} is still owned — {clause}."
+_REFUSAL_SENTENCE: dict[ReleaseDisposition | None, str] = {
+    None: _INTACT_REFUSAL,
+    ReleaseDisposition.INTACT: _INTACT_REFUSAL,
+    ReleaseDisposition.STILL_PARKED: (
+        "Nothing was deleted: {path} is still owned, and its checkout is parked at "
+        "{parked_path} — {clause}."
+    ),
+    ReleaseDisposition.RESTORED: (
+        "The directory is still at {path} and is still owned, but part of it may be gone "
+        "and git no longer lists it as a worktree — delete it again, or remove the "
+        "directory by hand."
+    ),
+}
+
+
 def _refusal_detail(
-    refusal: RetirementRefusal, worktree: Worktree, *, parked_path: str, clause: str
+    refusal: RetirementRefusal,
+    worktree: Worktree,
+    *,
+    parked_path: str,
+    clause: str,
+    disposition: ReleaseDisposition | None = None,
 ) -> str:
     """The words a refusal is REPORTED in: what was not deleted, and where it is.
 
     Asserted on by callers and by tests, which is why it is built here and not
-    in a log record: the operator reads the answer, not the source. Every
-    refusal states that nothing was deleted and names the tree it kept; an
-    outcome that parked a copy names that exact path and says the checkout is
-    still owned, because that path is the whole recovery procedure.
+    in a log record: the operator reads the answer, not the source. Selected
+    from `_REFUSAL_SENTENCE` by `ReleaseDisposition`, never from whether
+    `parked_path` is set. RESTORED interpolates `{path}` only; INTACT and
+    `None` interpolate `{path}` and `{clause}`; STILL_PARKED interpolates the
+    parked path as a name. A later member with no mapping entry fails loudly.
     """
     path = worktree.worktree_path or worktree.id
-    detail = f"Nothing was deleted: {path} is still owned — {clause}."
-    if parked_path:
-        detail = (
-            f"Nothing was deleted: {path} is still owned, and its checkout is parked at "
-            f"{parked_path} — {clause}."
-        )
     del refusal
-    return detail
+    return _REFUSAL_SENTENCE[disposition].format(path=path, parked_path=parked_path, clause=clause)
 
 
 @dataclass(frozen=True)
@@ -529,13 +553,20 @@ def _refused(
     *,
     parked_path: str,
     cause: CleanupRefusal | None = None,
+    disposition: ReleaseDisposition | None = None,
 ) -> Retirement:
     """Build and record one refusal. The only place a `Retirement` refuses."""
     outcome = Retirement(
         refusal=refusal,
         deleted_nothing=True,
         parked_path=parked_path,
-        detail=_refusal_detail(refusal, worktree, parked_path=parked_path, clause=clause),
+        detail=_refusal_detail(
+            refusal,
+            worktree,
+            parked_path=parked_path,
+            clause=clause,
+            disposition=disposition,
+        ),
         cause=cause,
     )
     _record_refusal(session, worktree, outcome)
@@ -636,6 +667,7 @@ def _remove(
             _failure_clause(failed.refusal),
             parked_path=failed.parked_path,
             cause=failed.refusal,
+            disposition=failed.disposition,
         )
     # ORDERED AFTER the arm above, because `DirectoryReleaseFailed` subclasses
     # `OSError` and the reversed order would swallow every parked outcome into
