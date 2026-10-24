@@ -26,7 +26,7 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.services import worktree_lifecycle
-from loregarden.services.directory_release import DirectoryReleaseFailed
+from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.process_identity import BootIdentityUnavailable
 from loregarden.services.ticket_worktree import resolve_execution_root
@@ -914,6 +914,7 @@ def _failing_service(
     parked = f"{path}{PARKED_SUFFIX}" if refusal is CleanupRefusal.REMOVE_RAISED else ""
     service.remove_checkout.side_effect = DirectoryReleaseFailed(
         "rmtree failed",
+        disposition=ReleaseDisposition.STILL_PARKED if parked else ReleaseDisposition.INTACT,
         refusal=refusal,
         uncleaned_path=str(path),
         parked_path=parked,
@@ -1185,6 +1186,7 @@ def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(
             "remove_checkout",
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(path),
                 parked_path=f"{path}{PARKED_SUFFIX}",
@@ -1233,6 +1235,7 @@ def test_startup_does_not_count_a_vanished_rows_failed_cleanup_as_settled(
             "settle_absent_checkout",
             side_effect=DirectoryReleaseFailed(
                 "stamping the row failed",
+                disposition=ReleaseDisposition.RESTORED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(path),
                 parked_path="",
@@ -1278,6 +1281,7 @@ def test_startup_says_so_when_a_finished_trees_removal_fails(session, workspace,
             "remove_checkout",
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(path),
                 parked_path=f"{path}{PARKED_SUFFIX}",
@@ -1424,6 +1428,7 @@ def test_startup_tells_the_two_causes_apart_in_one_pass(session, workspace, tmp_
             # defect one shape along from the bool.
             raise DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(stuck_path),
                 parked_path=f"{stuck_path}{PARKED_SUFFIX}",
@@ -1620,6 +1625,7 @@ def test_reconcile_counts_the_trees_that_went_and_names_only_the_one_that_did_no
         if worktree.id == stuck_row.id:
             raise DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(stuck_path),
                 parked_path=f"{stuck_path}{PARKED_SUFFIX}",
@@ -1721,6 +1727,7 @@ def test_a_removal_that_failed_once_is_attempted_again_rather_than_remembered(se
             autospec=True,
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(path),
                 parked_path=f"{path}{PARKED_SUFFIX}",
@@ -2120,6 +2127,7 @@ def test_a_failed_removal_answers_cleanup_failed_with_the_parked_path(session, w
         "remove_checkout",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED if parked else ReleaseDisposition.INTACT,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(path),
             parked_path=parked,
@@ -2269,6 +2277,7 @@ def test_an_outcome_with_a_parked_path_names_it_and_says_the_checkout_is_still_o
         "remove_checkout",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED if parked else ReleaseDisposition.INTACT,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(path),
             parked_path=parked,

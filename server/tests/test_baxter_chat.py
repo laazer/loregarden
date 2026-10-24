@@ -1073,7 +1073,7 @@ def test_a_checkout_that_will_not_go_is_a_409_that_does_not_blame_the_operator(
     """
     from unittest.mock import patch
 
-    from loregarden.services.directory_release import DirectoryReleaseFailed
+    from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
     from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 
     session_id, root = _acting_thread_tree(client, db_session, commit=True)
@@ -1083,6 +1083,7 @@ def test_a_checkout_that_will_not_go_is_a_409_that_does_not_blame_the_operator(
         "remove_checkout",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(root),
             parked_path=f"{root}.parked",
@@ -1124,7 +1125,7 @@ def test_an_out_of_base_checkout_is_the_same_409_with_the_never_retryable_words(
     """
     from unittest.mock import patch
 
-    from loregarden.services.directory_release import DirectoryOutsideBase
+    from loregarden.services.directory_release import DirectoryOutsideBase, ReleaseDisposition
     from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 
     session_id, root = _acting_thread_tree(client, db_session, commit=True)
@@ -1134,6 +1135,7 @@ def test_an_out_of_base_checkout_is_the_same_409_with_the_never_retryable_words(
         "remove_checkout",
         side_effect=DirectoryOutsideBase(
             "outside the worktrees folder",
+            disposition=ReleaseDisposition.INTACT,
             # The seam stamps its own vocabulary on the way past
             # (lg-external-harness-1026 AC14, AC18 migration):
             # `directory_release` cannot name a `CleanupRefusal` without

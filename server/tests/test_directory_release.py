@@ -26,21 +26,37 @@ to convert it, so a sweep loop is not crashed by a stat nobody thought about.
 from __future__ import annotations
 
 import errno
+import json
 import logging
 import os
+import shutil
 import stat
+import subprocess
 from pathlib import Path
 from unittest import mock
 
 import pytest
+from loregarden.models.domain import TicketState, Workspace, Worktree, WorktreeState
+from loregarden.services import checkout_release, directory_release, worktree_service
+from loregarden.services.checkout_release import release_checkout
 from loregarden.services.directory_release import (
     DirectoryOutsideBase,
     DirectoryReleaseFailed,
     DirectoryState,
+    ReleaseDisposition,
     directory_state,
     release_directory,
 )
-from tests.worktree_helpers import git, make_repo
+from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
+from sqlmodel import Session, select
+from tests.worktree_helpers import (
+    git,
+    grant_receipt,
+    make_repo,
+    make_run,
+    make_ticket_on_id_branch,
+)
 
 
 @pytest.fixture(name="repo")
@@ -65,6 +81,27 @@ def park_root_fixture(repo: Path) -> Path:
     would put the check-then-act window straight back.
     """
     return repo.parent / ".worktrees-releasing"
+
+
+@pytest.fixture(name="session")
+def session_fixture(isolated_db):
+    """A session on a throwaway database, for the arms driven through the seam.
+
+    AC5 asks for the row and the payload as well as the exception, and both of
+    those only exist on the other side of `retire_worktree` — so three of the
+    tests below need a real `worktrees` row rather than a path alone.
+    """
+    with Session(isolated_db) as session:
+        yield session
+
+
+@pytest.fixture(name="workspace")
+def workspace_fixture(session, repo: Path):
+    ws = Workspace(slug="proj", name="proj", repo_path=str(repo))
+    session.add(ws)
+    session.commit()
+    session.refresh(ws)
+    return ws
 
 
 @pytest.fixture(name="checkout")
@@ -327,9 +364,19 @@ def test_a_containment_refusal_is_a_directory_release_failure(
 # ---------------------------------------------------------------------------
 
 
-def test_an_rmtree_that_fails_raises_carrying_the_original_error_and_both_paths(
+def test_an_rmtree_that_fails_raises_carrying_the_original_error_and_the_end_state(
     repo: Path, base: Path, park_root: Path, checkout: Path
 ):
+    """The three `parked_path` assertions this test used to make were REWRITTEN,
+    not deleted (lg-external-harness-1413 AC-M).
+
+    They asserted a truthy `parked_path` and the park path inside
+    `str(failure)` for a case whose `os.replace` back SUCCEEDED — so they
+    pinned a report that named a path which no longer existed, for a checkout
+    sitting exactly where its row says it is. The spec no longer wants that:
+    the recovered arm reports `RESTORED` and carries no park path, and the
+    disposition is what tells a reader which end state this is.
+    """
     boom = OSError(errno.EIO, "I/O error")
 
     with mock.patch("shutil.rmtree", side_effect=boom):
@@ -339,9 +386,9 @@ def test_an_rmtree_that_fails_raises_carrying_the_original_error_and_both_paths(
     failure = caught.value
     assert failure.__cause__ is boom, "the original failure is the cause, not a summary of it"
     assert failure.uncleaned_path
-    assert failure.parked_path
-    assert failure.parked_path != failure.uncleaned_path
-    assert failure.parked_path in str(failure)
+    assert failure.disposition is ReleaseDisposition.RESTORED
+    assert failure.parked_path == ""
+    assert str(park_root) not in str(failure)
 
 
 def test_a_failed_rmtree_puts_the_directory_back_where_it_was(
@@ -385,6 +432,7 @@ def test_a_restore_that_also_fails_logs_exactly_one_error_naming_the_parked_path
                 with pytest.raises(DirectoryReleaseFailed) as caught:
                     release_directory(checkout, inside=base, park_root=park_root)
 
+    assert caught.value.disposition is ReleaseDisposition.STILL_PARKED
     assert caught.value.parked_path == parked[0]
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1, f"expected exactly one ERROR record, got {len(errors)}"
@@ -426,3 +474,661 @@ def test_a_park_root_on_another_device_is_refused_rather_than_silently_copied(
     assert checkout.is_dir()
     assert isinstance(caught.value.__cause__, OSError)
     assert caught.value.__cause__.errno == errno.EXDEV
+
+
+# ---------------------------------------------------------------------------
+# AC1 / AC5 (lg-external-harness-1413) — the raise reports what is TRUE of the
+# bytes, not how far the attempt got
+#
+# The defect these pin: `_restore` answered `None` whether it put the tree back
+# or not, so the raise named a park path that no longer existed for a checkout
+# sitting exactly where its row says it is — the COMMON case. And the prune and
+# the delete shared one `try`, so a pruned, partly-deleted tree and an
+# untouched, still-registered one came out of one handler wearing one sentence.
+#
+# Every test below asserts on RETURNED VALUES. None asserts on the wording of
+# `_restore`'s ERROR record: a mutant that collapses the three dispositions
+# leaves that record untouched, so a test reading its prose would pass while
+# the defect is live (ticket Constraint 5). Its COUNT and the presence of the
+# park path in it are existing behaviour and are still asserted.
+# ---------------------------------------------------------------------------
+
+
+def _prune_exits_non_zero(real_run_git):
+    """`git worktree prune` exiting non-zero, every other git call left real.
+
+    A non-zero exit rather than a patched `_prune_metadata`: the raise under
+    test is the one `_prune_metadata` builds from git's own exit status, and a
+    stubbed helper would prove nothing about that conversion.
+    """
+
+    def run(args, **kwargs):
+        if list(args[:2]) == ["worktree", "prune"]:
+            return subprocess.CompletedProcess(
+                args=["git", *args],
+                returncode=1,
+                stdout="",
+                stderr="fatal: could not prune\n",
+            )
+        return real_run_git(args, **kwargs)
+
+    return run
+
+
+def _fail_the_second_replace():
+    """The claim succeeds; the restore does not. Returns (side_effect, parked)."""
+    parked: list[str] = []
+    real_replace = os.replace
+
+    def replace_once_then_fail(src, dst, **kwargs):
+        if not parked:
+            parked.append(str(dst))
+            return real_replace(src, dst, **kwargs)
+        raise OSError(errno.EIO, "the restore failed too")
+
+    return replace_once_then_fail, parked
+
+
+def _record_the_claim():
+    """Every `os.replace` left real, with the name the claim minted recorded.
+
+    The arms whose restore SUCCEEDS carry no park path and leave nothing under
+    the park root, so this is the only honest way for a test to name the path
+    those arms must not mention.
+    """
+    parked: list[str] = []
+    real_replace = os.replace
+
+    def replace(src, dst, **kwargs):
+        if not parked:
+            parked.append(str(dst))
+        return real_replace(src, dst, **kwargs)
+
+    return replace, parked
+
+
+# --- the eight arms that raise, each driven through the real function -------
+
+
+def _arm_symlink(repo: Path, base: Path, park_root: Path, checkout: Path):
+    outside = repo.parent / "elsewhere-for-the-link"
+    outside.mkdir(exist_ok=True)
+    link = base / "looks-like-a-checkout"
+    link.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(DirectoryReleaseFailed) as caught:
+        release_directory(link, inside=base, park_root=park_root)
+    return caught.value, ""
+
+
+def _arm_outside_base(repo: Path, base: Path, park_root: Path, checkout: Path):
+    sibling = repo.parent / ".worktrees-old" / "x"
+    sibling.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(DirectoryReleaseFailed) as caught:
+        release_directory(sibling, inside=base, park_root=park_root)
+    return caught.value, ""
+
+
+def _arm_park_root_mkdir(repo: Path, base: Path, park_root: Path, checkout: Path):
+    with mock.patch.object(Path, "mkdir", side_effect=OSError(errno.EACCES, "denied")):
+        with pytest.raises(DirectoryReleaseFailed) as caught:
+            release_directory(checkout, inside=base, park_root=park_root)
+    return caught.value, ""
+
+
+def _arm_claiming_replace(repo: Path, base: Path, park_root: Path, checkout: Path):
+    with mock.patch("os.replace", side_effect=OSError(errno.EXDEV, "cross-device link")):
+        with pytest.raises(DirectoryReleaseFailed) as caught:
+            release_directory(checkout, inside=base, park_root=park_root)
+    return caught.value, ""
+
+
+def _arm_prune_restore_ok(repo: Path, base: Path, park_root: Path, checkout: Path):
+    replace, parked = _record_the_claim()
+    with mock.patch.object(
+        directory_release, "run_git", side_effect=_prune_exits_non_zero(directory_release.run_git)
+    ):
+        with mock.patch("os.replace", side_effect=replace):
+            with pytest.raises(DirectoryReleaseFailed) as caught:
+                release_directory(checkout, inside=base, park_root=park_root)
+    return caught.value, parked[0]
+
+
+def _arm_prune_restore_fails(repo: Path, base: Path, park_root: Path, checkout: Path):
+    replace, parked = _fail_the_second_replace()
+    with mock.patch.object(
+        directory_release, "run_git", side_effect=_prune_exits_non_zero(directory_release.run_git)
+    ):
+        with mock.patch("os.replace", side_effect=replace):
+            with pytest.raises(DirectoryReleaseFailed) as caught:
+                release_directory(checkout, inside=base, park_root=park_root)
+    return caught.value, parked[0]
+
+
+def _arm_delete_restore_ok(repo: Path, base: Path, park_root: Path, checkout: Path):
+    replace, parked = _record_the_claim()
+    with mock.patch("os.replace", side_effect=replace):
+        with mock.patch("shutil.rmtree", side_effect=OSError(errno.EIO, "I/O error")):
+            with pytest.raises(DirectoryReleaseFailed) as caught:
+                release_directory(checkout, inside=base, park_root=park_root)
+    return caught.value, parked[0]
+
+
+def _arm_delete_restore_fails(repo: Path, base: Path, park_root: Path, checkout: Path):
+    replace, parked = _fail_the_second_replace()
+    with mock.patch("os.replace", side_effect=replace):
+        with mock.patch("shutil.rmtree", side_effect=OSError(errno.EIO, "I/O error")):
+            with pytest.raises(DirectoryReleaseFailed) as caught:
+                release_directory(checkout, inside=base, park_root=park_root)
+    return caught.value, parked[0]
+
+
+#: Every arm of `release_directory` that raises, and the disposition each must
+#: report. Kept as one table because the IFF invariant (AC1.5) is a statement
+#: about the WHOLE set: a per-arm test cannot say "and no other arm leaks a
+#: park path", which is the mutant this is here to kill.
+RAISING_ARMS = {
+    "symlink refusal": (_arm_symlink, "INTACT"),
+    "outside the base": (_arm_outside_base, "INTACT"),
+    "park-root mkdir failed": (_arm_park_root_mkdir, "INTACT"),
+    "the claiming rename failed": (_arm_claiming_replace, "INTACT"),
+    "prune raised, restore worked": (_arm_prune_restore_ok, "INTACT"),
+    "prune raised, restore failed too": (_arm_prune_restore_fails, "STILL_PARKED"),
+    "delete raised, restore worked": (_arm_delete_restore_ok, "RESTORED"),
+    "delete raised, restore failed too": (_arm_delete_restore_fails, "STILL_PARKED"),
+}
+
+#: The four that never moved the bytes — before or at the claiming rename.
+BEFORE_THE_RENAME = [
+    "symlink refusal",
+    "outside the base",
+    "park-root mkdir failed",
+    "the claiming rename failed",
+]
+
+
+# --- AC1.1 ------------------------------------------------------------------
+
+
+def test_release_disposition_has_exactly_three_members():
+    """AC1.1 — three end states, and a fourth member is a fourth sentence.
+
+    Pinned by name AND by value, because the value reaches no API here but is
+    the string a later ticket's payload will carry, and renaming it quietly
+    would move that vocabulary without anyone choosing to.
+    """
+    assert len(ReleaseDisposition) == 3
+    assert {m.name: m.value for m in ReleaseDisposition} == {
+        "INTACT": "intact",
+        "RESTORED": "restored",
+        "STILL_PARKED": "still-parked",
+    }
+
+
+# --- AC1.2 ------------------------------------------------------------------
+
+
+def test_the_disposition_is_required_and_has_no_default():
+    """AC1.2 — no default, so no construction site can forget to decide.
+
+    The compatibility posture is internal: a default would let a caller keep
+    the old shape and report an end state nobody chose, which is the inference
+    this whole change deletes. Every construction site must say which of the
+    three it means, and a missed one is a `TypeError` at construction rather
+    than a wrong answer in a payload.
+    """
+    with pytest.raises(TypeError):
+        DirectoryReleaseFailed("the release failed")
+    with pytest.raises(TypeError):
+        DirectoryOutsideBase("outside the base")
+
+    failure = DirectoryReleaseFailed(
+        "the release failed", disposition=ReleaseDisposition.INTACT, uncleaned_path="/w/x"
+    )
+    assert failure.disposition is ReleaseDisposition.INTACT
+    assert failure.refusal is None, "the seam's vocabulary is still the seam's to stamp"
+
+
+def test_the_disposition_is_keyword_only():
+    """AC1.2 — positionally it is not reachable, so no call site can pass it
+    second by accident and have the message become the disposition."""
+    with pytest.raises(TypeError):
+        DirectoryReleaseFailed("the release failed", ReleaseDisposition.INTACT)
+
+
+def test_the_class_docstring_states_the_iff_invariant():
+    """AC1.2 — the invariant is a docstring plus AC1.5's test, not an assert.
+
+    Asserted on the docstring and not on a validator because there IS no
+    validator: the exception must construct on any combination, so that a
+    future arm is caught by the parametrized test over real arms rather than
+    by a runtime check that would turn a reporting bug into a second crash on
+    an already-failing path.
+    """
+    doc = (DirectoryReleaseFailed.__doc__ or "").lower()
+    assert "if and only if" in doc or "iff" in doc
+    assert "still_parked" in doc or "still-parked" in doc
+
+
+def test_the_module_does_not_import_the_seams_vocabulary():
+    """AC1.2 — `worktree_service` imports this module, so the reverse is a cycle.
+
+    The disposition is this module's own vocabulary precisely so that it can be
+    required here without reaching for the caller's enum.
+    """
+    source = Path(directory_release.__file__).read_text()
+    assert "CleanupRefusal" not in source.replace(
+        "`~loregarden.services.worktree_service.CleanupRefusal`", ""
+    ).replace("CleanupRefusal` cannot be", "")
+    assert not hasattr(directory_release, "CleanupRefusal")
+
+
+# --- AC1.3 ------------------------------------------------------------------
+
+
+def test_restore_returns_the_disposition_it_was_given_when_it_put_the_tree_back(
+    base: Path, park_root: Path
+):
+    """AC1.3 — `on_success` is the caller's half of the answer.
+
+    Which end state a recovered failure left behind depends on WHICH syscall
+    raised, and `_restore` cannot know that — so the caller names it and
+    `_restore` returns it, or overrides it with the one fact only it has.
+    """
+    park_root.mkdir(parents=True, exist_ok=True)
+    for on_success in (ReleaseDisposition.INTACT, ReleaseDisposition.RESTORED):
+        parked = park_root / f"parked-{on_success.name.lower()}"
+        parked.mkdir()
+        target = base / f"back-{on_success.name.lower()}"
+
+        assert directory_release._restore(parked, target, on_success=on_success) is on_success
+        assert target.is_dir(), "the tree really was put back"
+
+
+def test_restore_returns_still_parked_when_it_could_not_put_the_tree_back(
+    base: Path, park_root: Path, caplog
+):
+    """AC1.3 — the one fact only `_restore` has, and the record it already writes.
+
+    Asserted on the RETURN value, and on the record's count and the path inside
+    it, never on its wording: the mutant that collapses the dispositions leaves
+    the wording untouched.
+    """
+    park_root.mkdir(parents=True, exist_ok=True)
+    parked = park_root / "unmovable"
+    parked.mkdir()
+    target = base / "never-arrives"
+
+    with caplog.at_level(logging.ERROR):
+        with mock.patch("os.replace", side_effect=OSError(errno.EIO, "I/O error")):
+            answer = directory_release._restore(
+                parked, target, on_success=ReleaseDisposition.RESTORED
+            )
+
+    assert answer is ReleaseDisposition.STILL_PARKED
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert str(parked) in errors[0].getMessage()
+
+
+def test_a_release_that_worked_needs_no_restore_and_logs_no_error(
+    repo: Path, base: Path, park_root: Path, checkout: Path, caplog
+):
+    """AC1.3 — the ERROR record is still only ever the failed-restore arm.
+
+    The success path is unchanged by the split, and the split must not have
+    turned the prune into a reported failure for a tree it pruned fine.
+    """
+    with caplog.at_level(logging.ERROR):
+        release_directory(checkout, inside=base, park_root=park_root)
+
+    assert not checkout.exists()
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+# --- AC1.4 ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("arm", BEFORE_THE_RENAME)
+def test_every_refusal_before_the_rename_reports_intact(
+    arm: str, repo: Path, base: Path, park_root: Path, checkout: Path
+):
+    """AC1.4 — nothing moved, so nothing is restored and nothing is parked.
+
+    Driven through the real `release_directory` for each arm rather than by
+    constructing the exception, because what is under test is which value the
+    PRODUCTION site stamps. Four separate arms rather than one example: each is
+    a distinct raise with its own keyword list, and a sweep that updates three
+    of them is exactly the miss this parametrization catches.
+    """
+    drive, expected = RAISING_ARMS[arm]
+    assert expected == "INTACT", "fixture: this list is the never-moved-the-bytes set"
+
+    failure, parked = drive(repo, base, park_root, checkout)
+
+    assert parked == "", "fixture: these arms never reach the claiming rename"
+    assert failure.disposition is ReleaseDisposition.INTACT
+    assert failure.parked_path == ""
+
+
+def test_the_seams_outside_base_refusal_reports_intact_too(session, workspace, tmp_path):
+    """AC1.4 — the fifth site, which a grep of `directory_release.py` misses.
+
+    `worktree_service` raises `DirectoryOutsideBase` itself, on the RECORDED
+    spelling, before anything is read off the disk. Nothing was attempted, so
+    the bytes and git's registration are both intact — and the seam's own
+    `refusal` member is untouched by this change.
+    """
+    ticket = make_ticket_on_id_branch(session, workspace, external_id="LG-OUT")
+    run = make_run(session, workspace, ticket, "run-outside")
+    row = Worktree(
+        workspace_id=workspace.id,
+        agent_run_id=run.id,
+        ticket_id=ticket.id,
+        worktree_path=str(tmp_path / "somewhere-else" / "tree"),
+        branch=ticket.branch,
+        state=WorktreeState.ACTIVE,
+    )
+    session.add(row)
+    session.commit()
+    service = WorktreeService(session, repo_path=workspace.repo_path)
+
+    with pytest.raises(DirectoryOutsideBase) as caught:
+        service.remove_checkout(row)
+
+    assert caught.value.disposition is ReleaseDisposition.INTACT
+    assert caught.value.parked_path == ""
+    assert caught.value.refusal is CleanupRefusal.OUTSIDE_BASE
+
+
+# --- AC1.5 ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("arm", list(RAISING_ARMS))
+def test_parked_path_is_non_empty_iff_the_disposition_is_still_parked(
+    arm: str, repo: Path, base: Path, park_root: Path, checkout: Path
+):
+    """AC1.5 — the invariant, over every arm that raises, both directions.
+
+    The defect was a `parked_path` stamped unconditionally: the only arm for
+    which it is TRUE is the one where the `os.replace` back failed. Stated as
+    an equivalence rather than as "it is empty here", so a mutant that leaves
+    it set on one arm fails, and so does a mutant that clears it on the one
+    arm where it is the only record of where the bytes went.
+    """
+    drive, expected = RAISING_ARMS[arm]
+
+    failure, _parked = drive(repo, base, park_root, checkout)
+
+    assert failure.disposition is ReleaseDisposition[expected]
+    assert bool(failure.parked_path) == (failure.disposition is ReleaseDisposition.STILL_PARKED), (
+        f"{arm}: disposition {failure.disposition} with parked_path {failure.parked_path!r}"
+    )
+
+
+@pytest.mark.parametrize("arm", list(RAISING_ARMS))
+def test_the_park_path_appears_in_the_message_only_when_it_is_still_there(
+    arm: str, repo: Path, base: Path, park_root: Path, checkout: Path
+):
+    """AC5 — "nowhere in the answer" includes `str(failure)`.
+
+    Today's single message interpolates the park root for every failed delete,
+    including the ones it recovered from — so an operator reads a path that no
+    longer exists, for a checkout sitting where its row says it is. The
+    recovered arms must not name it at all.
+    """
+    drive, _expected = RAISING_ARMS[arm]
+
+    failure, parked = drive(repo, base, park_root, checkout)
+
+    # The PARK PATH — `park_root/<uuid4().hex>` — and not the park root, which
+    # the mkdir arm names for a reason that is still true: it is reporting the
+    # directory it could not create.
+    named = bool(parked) and parked in str(failure)
+    assert named == (failure.disposition is ReleaseDisposition.STILL_PARKED), (
+        f"{arm}: {str(failure)!r}"
+    )
+
+
+# --- AC1.6 ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("arm", ["delete raised, restore worked", "prune raised, restore worked"])
+def test_the_park_path_is_never_stat_ed_after_the_restore_returns(
+    arm: str, repo: Path, base: Path, park_root: Path, checkout: Path
+):
+    """AC1.6 — the disposition is a returned value, never a reading of the disk.
+
+    `parked.exists()` is the simplest-looking way to decide this, and it is a
+    check-then-act on a path another process may be moving — the defect class
+    this module exists to delete. It is also INVISIBLE to a behavioural test:
+    after a restore that worked the park path really is gone, so a stat-based
+    implementation answers correctly here and wrongly the day the stat loses
+    the race.
+
+    So the window is instrumented instead. The moment the RESTORING
+    `os.replace` is entered, the module is deciding the disposition; from there
+    on nothing may read the park path off the filesystem. `_prune_metadata`
+    probing `<parked>/.git` happens before that moment and is the module's own
+    business, not a decision about the end state.
+    """
+    drive, _expected = RAISING_ARMS[arm]
+    probes: list[tuple[bool, str]] = []
+    deciding = {"yes": False}
+    true_replace = os.replace
+    real = {
+        "stat": os.stat,
+        "lstat": os.lstat,
+        "exists": os.path.exists,
+        "path_exists": Path.exists,
+    }
+
+    def watched_replace(src, dst, **kwargs):
+        # The claim moves the checkout TO the park root; the restore moves it
+        # FROM there. The second direction is the decision window.
+        if str(src).startswith(str(park_root)):
+            deciding["yes"] = True
+        return true_replace(src, dst, **kwargs)
+
+    def probe(name):
+        def wrapper(subject, *rest, **kwargs):
+            probes.append((deciding["yes"], str(subject)))
+            return real[name](subject, *rest, **kwargs)
+
+        return wrapper
+
+    with (
+        mock.patch("os.replace", side_effect=watched_replace),
+        mock.patch("os.stat", side_effect=probe("stat")),
+        mock.patch("os.lstat", side_effect=probe("lstat")),
+        mock.patch("os.path.exists", side_effect=probe("exists")),
+        mock.patch.object(Path, "exists", probe("path_exists")),
+    ):
+        failure, parked = drive(repo, base, park_root, checkout)
+
+    assert deciding["yes"], "fixture: this arm must actually reach the restoring rename"
+    assert failure.disposition is not ReleaseDisposition.STILL_PARKED
+    late = [path for seen, path in probes if seen and path.startswith(parked)]
+    assert late == [], f"the park path was probed to decide the disposition: {late}"
+
+
+# ---------------------------------------------------------------------------
+# AC5 — pinned on a real filesystem, and driven through the seam so the row
+# and the payload are covered too
+# ---------------------------------------------------------------------------
+
+
+def _owned_checkout(session, workspace, repo: Path, external_id: str) -> tuple[Worktree, Path]:
+    """A real checkout with a real receipt: every premise of removal holding.
+
+    Built the honest way — a real `git worktree`, a real commit, and the
+    branch really merged into `main` — because the subject below is the
+    RELEASE, and a fixture that faked the receipt would be gated before it got
+    there.
+    """
+    ticket = make_ticket_on_id_branch(session, workspace, external_id=external_id)
+    run = make_run(session, workspace, ticket, f"run-{external_id}")
+    path = resolve_execution_root(session, run, ticket, workspace)
+    (path / "work.txt").write_text("committed work\n")
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "work")
+    grant_receipt(session, ticket, Path(workspace.repo_path))
+    ticket.state = TicketState.DONE
+    session.add(ticket)
+    session.commit()
+    row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
+    return row, path
+
+
+def _release_through_the_seam(session, repo: Path, path: Path):
+    """Drive the real endpoint path, keeping the exception and the Retirement.
+
+    Nothing is stubbed: both patches are pass-throughs over the real functions,
+    there only so the test can read the two values the public answer does not
+    hand back. The answer itself — `WorktreeRemoval`, and the row it wrote — is
+    the real one.
+    """
+    kept: dict[str, object] = {}
+    real_release = worktree_service.release_directory
+    real_retire = checkout_release.retire_worktree
+
+    def capture_release(*args, **kwargs):
+        try:
+            return real_release(*args, **kwargs)
+        except DirectoryReleaseFailed as failure:
+            kept["failure"] = failure
+            raise
+
+    def capture_retire(session_, service, row):
+        kept["outcome"] = real_retire(session_, service, row)
+        return kept["outcome"]
+
+    with (
+        mock.patch.object(worktree_service, "release_directory", side_effect=capture_release),
+        mock.patch.object(checkout_release, "retire_worktree", side_effect=capture_retire),
+    ):
+        removal = release_checkout(session, repo, str(path))
+    return removal, kept
+
+
+def test_a_failed_rmtree_whose_restore_succeeded_reports_restored_and_no_parked_path(
+    session, workspace, repo: Path, park_root: Path
+):
+    """AC5.1 — (i) the common case, which IS the defect.
+
+    `_prune_metadata` runs for real and succeeds; `shutil.rmtree` is made to
+    raise; the `os.replace` back is left alone, so it succeeds. The bytes are
+    back where the row says they are — possibly partly deleted, since the
+    delete got part way — git's registration has been pruned, and there is no
+    park path, because there is nothing parked.
+
+    Today this arm answers with the park path the rename minted, which by the
+    time anybody reads it does not exist. Driven through the seam as well, so
+    the three places that carry the string — the `Retirement`, the `worktrees`
+    row and the removal payload — are all covered in the one exercise.
+    """
+    row, path = _owned_checkout(session, workspace, repo, "LG-RESTORED")
+
+    with mock.patch("shutil.rmtree", side_effect=OSError(errno.EIO, "I/O error")):
+        removal, kept = _release_through_the_seam(session, repo, path)
+
+    failure = kept["failure"]
+    assert failure.disposition is ReleaseDisposition.RESTORED
+    assert failure.parked_path == ""
+    assert str(park_root) not in str(failure)
+    assert failure.uncleaned_path == str(path.resolve())
+
+    # The bytes, at the path the row names.
+    assert path.is_dir()
+    assert (path / "work.txt").read_text() == "committed work\n"
+
+    # The answer, the row and the payload — none of them naming a park path.
+    assert kept["outcome"].parked_path == ""
+    session.refresh(row)
+    assert row.parked_at == ""
+    payload = removal.as_payload(row.branch)
+    assert payload["parked_path"] == ""
+    assert str(park_root) not in json.dumps(payload)
+
+
+def test_a_failed_rmtree_whose_restore_also_failed_reports_still_parked_with_the_path(
+    session, workspace, repo: Path, caplog
+):
+    """AC5.2 — (ii) the worst case, and it must stay loud.
+
+    The `os.replace` back raises too, so the bytes are under the park root and
+    that string is the only thing that knows where. It is carried in all three
+    places, and the single ERROR record still fires exactly once with the path
+    in it — asserted on the COUNT and on the path, never on the wording, so
+    that the mutant which collapses the dispositions cannot be caught here by
+    accident and reported as caught.
+    """
+    row, path = _owned_checkout(session, workspace, repo, "LG-PARKED")
+    replace, parked = _fail_the_second_replace()
+
+    with caplog.at_level(logging.ERROR):
+        with mock.patch("os.replace", side_effect=replace):
+            with mock.patch("shutil.rmtree", side_effect=OSError(errno.EIO, "I/O error")):
+                removal, kept = _release_through_the_seam(session, repo, path)
+
+    failure = kept["failure"]
+    assert failure.disposition is ReleaseDisposition.STILL_PARKED
+    assert failure.parked_path == parked[0]
+    assert Path(parked[0]).is_dir(), "the bytes really are where the answer says"
+    assert parked[0] in str(failure)
+
+    assert kept["outcome"].parked_path == parked[0]
+    session.refresh(row)
+    assert row.parked_at == parked[0]
+    assert removal.as_payload(row.branch)["parked_path"] == parked[0]
+
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1, [r.getMessage() for r in errors]
+    assert parked[0] in errors[0].getMessage()
+
+
+def test_a_failed_prune_whose_restore_succeeded_reports_intact_and_never_deletes(
+    session, workspace, repo: Path, park_root: Path
+):
+    """AC5.3 — (iii) the arm the shared `try` hid.
+
+    `git worktree prune` exits non-zero, so `_prune_metadata` raises — and
+    `shutil.rmtree` therefore NEVER RUNS. Nothing was deleted and nothing was
+    pruned: the bytes are intact and git still lists the tree. That is
+    `INTACT`, not `RESTORED`, and the two are only distinguishable because the
+    prune and the delete have separate `try` blocks.
+
+    This is the test that kills the mutant putting them back in one block:
+    under that mutant this arm reports `RESTORED`.
+    """
+    row, path = _owned_checkout(session, workspace, repo, "LG-INTACT")
+    deletes = mock.MagicMock(wraps=shutil.rmtree)
+
+    with mock.patch.object(
+        directory_release, "run_git", side_effect=_prune_exits_non_zero(directory_release.run_git)
+    ):
+        with mock.patch("shutil.rmtree", deletes):
+            removal, kept = _release_through_the_seam(session, repo, path)
+
+    failure = kept["failure"]
+    assert failure.disposition is ReleaseDisposition.INTACT
+    assert deletes.call_count == 0, "the prune raised, so the delete must never have run"
+
+    # Nothing anywhere names a park path.
+    assert failure.parked_path == ""
+    assert str(park_root) not in str(failure)
+    assert kept["outcome"].parked_path == ""
+    session.refresh(row)
+    assert row.parked_at == ""
+    payload = removal.as_payload(row.branch)
+    assert payload["parked_path"] == ""
+    assert str(park_root) not in json.dumps(payload)
+
+    # The bytes, intact at the path the row names.
+    assert (path / "work.txt").read_text() == "committed work\n"
+
+    # And git's registration, intact: the prune never applied, so the tree is
+    # still listed and still usable. This is the half that `RESTORED` would be
+    # false about, and it is the reason the two members are not one.
+    listed = git(repo, "worktree", "list").stdout
+    assert str(path.resolve()) in listed
+    assert subprocess.run(["git", "status"], cwd=path, capture_output=True).returncode == 0

@@ -27,6 +27,7 @@ from loregarden.services.directory_release import (
     DirectoryOutsideBase,
     DirectoryReleaseFailed,
     DirectoryState,
+    ReleaseDisposition,
     directory_state,
     release_directory,
 )
@@ -771,6 +772,7 @@ class WorktreeService:
             raise DirectoryOutsideBase(
                 f"{worktree.worktree_path!r} is outside {self.worktree_base}; nothing was "
                 "attempted and no retry can change that",
+                disposition=ReleaseDisposition.INTACT,
                 refusal=CleanupRefusal.OUTSIDE_BASE,
                 uncleaned_path=worktree.worktree_path,
             )

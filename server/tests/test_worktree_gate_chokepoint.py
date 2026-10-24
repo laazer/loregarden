@@ -338,7 +338,7 @@ def test_remove_checkout_propagates_the_release_failure_instead_of_answering_a_v
     read. The seam keeps 1165's name, raises, and carries the member on the
     exception — so the `refusal` below is what 1165 bought and the raise is
     what 1026 adds."""
-    from loregarden.services.directory_release import DirectoryReleaseFailed
+    from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
     from loregarden.services.worktree_service import CleanupRefusal
 
     ticket = _ticket(session, workspace)
@@ -350,6 +350,7 @@ def test_remove_checkout_propagates_the_release_failure_instead_of_answering_a_v
         "loregarden.services.worktree_service.release_directory",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(path),
             parked_path=f"{path}.parked",

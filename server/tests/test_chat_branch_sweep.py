@@ -27,7 +27,7 @@ from loregarden.models.domain import (
 from loregarden.services.branch_names import chat_session_branch
 from loregarden.services.chat_branch_sweep import sweep_all_chat_branches, sweep_chat_branches
 from loregarden.services.chat_worktree import resolve_chat_execution_root
-from loregarden.services.directory_release import DirectoryReleaseFailed
+from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.worktree_lifecycle import KeepReason, RemovalFailure
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
@@ -371,6 +371,7 @@ def test_a_checkout_the_server_could_not_remove_keeps_its_branch(
         "remove_checkout",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(root),
             parked_path=f"{root}.parked",
@@ -450,6 +451,7 @@ def test_one_checkout_that_will_not_go_does_not_spare_the_branch_beside_it(
         if worktree.id == stuck_row.id:
             raise DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(stuck_root),
                 parked_path=f"{stuck_root}.parked",
@@ -537,6 +539,7 @@ def test_a_parked_outcome_is_reported_with_its_exact_path_and_keeps_both_refs(
         "remove_checkout",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED if parked else ReleaseDisposition.INTACT,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(root),
             parked_path=parked,
