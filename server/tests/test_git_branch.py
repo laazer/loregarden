@@ -1143,7 +1143,6 @@ def test_the_only_empty_note_is_the_holder_that_was_never_a_candidate(
     from loregarden.services import git_branch as git_branch_mod
 
     repaired, note = git_branch_mod._try_free_worktree_lock(
-        main_holds_the_branch,
         TICKET_BRANCH,
         str(main_holds_the_branch),
         holder=BranchHolder.MAIN_WORKING_TREE,
@@ -1162,7 +1161,6 @@ def test_a_refused_linked_worktree_never_returns_an_empty_note(
     from loregarden.services import git_branch as git_branch_mod
 
     repaired, note = git_branch_mod._try_free_worktree_lock(
-        execution_root,
         TICKET_BRANCH,
         str(scratchpad),
         holder=BranchHolder.LINKED_WORKTREE,
@@ -1703,7 +1701,7 @@ def receipted_scratchpad_fixture(session, main_checkout: Path, scratchpad: Path)
     )
 
 
-def _refusal_from_the_real_gate(session, repo_root: Path, path: Path):
+def _refusal_from_the_real_gate(session, path: Path):
     """What the gate answers for `path`, asked before the dispatch asks it.
 
     Safe to ask twice: a refusal writes no row and removes nothing, so the
@@ -1713,7 +1711,7 @@ def _refusal_from_the_real_gate(session, repo_root: Path, path: Path):
     """
     from loregarden.services.checkout_release import release_checkout
 
-    return release_checkout(session, repo_root, str(path))
+    return release_checkout(session, str(path))
 
 
 def test_the_produced_first_line_is_itself_inside_the_teaser_budget(
@@ -1818,7 +1816,7 @@ def test_a_refusal_the_gate_words_differently_still_leads_with_the_verdict(
     fails here.
     """
     (scratchpad / "in-flight.txt").write_text("an agent was mid-stage here\n", encoding="utf-8")
-    expected = _refusal_from_the_real_gate(session, main_checkout, scratchpad)
+    expected = _refusal_from_the_real_gate(session, scratchpad)
     assert expected.reason == "uncommitted", f"fixture: got {expected.reason!r}"
 
     with pytest.raises(ValueError) as raised:
@@ -1852,7 +1850,7 @@ def test_an_ignored_file_nothing_regenerates_keeps_the_tree_and_is_named(
     _git(["commit", "-m", "ignore .env"], cwd=scratchpad)
     secret = scratchpad / ".env"
     secret.write_text("TOKEN=keep-me\n", encoding="utf-8")
-    expected = _refusal_from_the_real_gate(session, main_checkout, scratchpad)
+    expected = _refusal_from_the_real_gate(session, scratchpad)
     assert ".env" in expected.detail, f"fixture: got {expected.detail!r}"
 
     with pytest.raises(ValueError) as raised:
@@ -1886,7 +1884,7 @@ def test_a_refusal_whose_detail_already_opens_with_a_path_is_still_readable(
         external_id="lg-break-outside",
         outside_the_base=True,
     )
-    expected = _refusal_from_the_real_gate(session, main_checkout, outside)
+    expected = _refusal_from_the_real_gate(session, outside)
     assert expected.reason == "cleanup_failed", f"fixture: got {expected.reason!r}"
 
     with pytest.raises(ValueError) as raised:
@@ -1997,7 +1995,6 @@ def test_a_locking_path_spelled_through_a_symlink_is_refused_not_removed(
     spelled_through_the_link = link / scratchpad.name
 
     repaired, note = git_branch_mod._try_free_worktree_lock(
-        execution_root,
         TICKET_BRANCH,
         str(spelled_through_the_link),
         holder=BranchHolder.LINKED_WORKTREE,
@@ -2031,9 +2028,9 @@ def test_a_released_tree_whose_retry_still_fails_keeps_both_halves_of_the_story(
 
     asked: list[str] = []
 
-    def release_then_leave_the_branch_held(session_, repo_root, path):
+    def release_then_leave_the_branch_held(session_, path):
         asked.append(path)
-        released = release_checkout(session_, repo_root, path)
+        released = release_checkout(session_, path)
         assert released.outcome is RemovalOutcome.DELETED, f"fixture: {released.reason!r}"
         # The tree is gone, and something else takes the branch before the
         # retry gets to it — a racing dispatch, a person, a resolver.

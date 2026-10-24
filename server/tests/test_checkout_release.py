@@ -121,7 +121,7 @@ def test_a_path_with_no_active_row_is_refused_with_no_receipt(session, workspace
     """
     from loregarden.services.checkout_release import release_checkout
 
-    report = release_checkout(session, repo, str(stray))
+    report = release_checkout(session, str(stray))
 
     assert report.outcome is RemovalOutcome.REFUSED
     assert report.reason == "no_receipt"
@@ -139,7 +139,7 @@ def test_a_receipted_checkout_is_released_and_its_row_settled(session, workspace
     row = _receipted(session, workspace, repo)
     tree = Path(row.worktree_path)
 
-    report = release_checkout(session, repo, str(tree))
+    report = release_checkout(session, str(tree))
 
     assert report.outcome is RemovalOutcome.DELETED
     assert report.reason == ""
@@ -156,7 +156,7 @@ def test_uncommitted_work_is_refused_even_with_a_receipt_on_record(session, work
     tree = Path(row.worktree_path)
     (tree / "in-flight.txt").write_text("an agent was mid-stage here\n")
 
-    report = release_checkout(session, repo, str(tree))
+    report = release_checkout(session, str(tree))
 
     assert report.outcome is RemovalOutcome.REFUSED
     assert tree.is_dir()
@@ -178,7 +178,7 @@ def test_branch_triage_and_the_self_repair_read_one_definition(session, workspac
     through_triage = branch_triage_service.remove_branch_worktree(
         session, workspace, "feature/stray", str(stray)
     )
-    through_the_seam = checkout_release.release_checkout(session, repo, str(stray))
+    through_the_seam = checkout_release.release_checkout(session, str(stray))
 
     assert through_triage.outcome is through_the_seam.outcome
     assert through_triage.reason == through_the_seam.reason
@@ -189,7 +189,7 @@ def test_the_payload_three_surfaces_read_is_unchanged(session, workspace, repo, 
     """`as_payload`'s keys are a wire contract; the move may not touch them."""
     from loregarden.services.checkout_release import release_checkout
 
-    payload = release_checkout(session, repo, str(stray)).as_payload("feature/stray")
+    payload = release_checkout(session, str(stray)).as_payload("feature/stray")
 
     assert set(payload) == {
         "branch",
@@ -228,7 +228,7 @@ def test_a_path_spelled_through_a_symlinked_parent_finds_no_row(session, workspa
     link = repo.parent / "linked-worktrees"
     link.symlink_to(repo.parent / ".worktrees")
 
-    report = release_checkout(session, repo, str(link / tree.name))
+    report = release_checkout(session, str(link / tree.name))
 
     assert report.outcome is RemovalOutcome.REFUSED
     assert report.reason == "no_receipt"
@@ -246,7 +246,7 @@ def test_a_trailing_separator_is_a_different_path_and_refuses(session, workspace
     row = _receipted(session, workspace, repo)
     tree = Path(row.worktree_path)
 
-    report = release_checkout(session, repo, str(tree) + "/")
+    report = release_checkout(session, str(tree) + "/")
 
     assert report.outcome is RemovalOutcome.REFUSED
     assert report.reason == "no_receipt"
@@ -268,7 +268,7 @@ def test_a_row_that_is_no_longer_active_speaks_for_nothing(session, workspace, r
     session.add(row)
     session.commit()
 
-    report = release_checkout(session, repo, str(tree))
+    report = release_checkout(session, str(tree))
 
     assert report.outcome is RemovalOutcome.REFUSED
     assert report.reason == "no_receipt"
@@ -293,7 +293,7 @@ def test_a_receipt_for_one_tree_does_not_license_another_on_the_same_branch(
     session.add(row)
     session.commit()
 
-    report = release_checkout(session, repo, str(stray))
+    report = release_checkout(session, str(stray))
 
     assert report.outcome is RemovalOutcome.REFUSED
     assert report.reason == "no_receipt"
@@ -322,7 +322,7 @@ def test_an_ignored_file_nothing_regenerates_refuses_a_fully_receipted_tree(
     git(tree, "commit", "-q", "-m", "ignore .env")
     (tree / ".env").write_text("TOKEN=keep-me\n")
 
-    report = release_checkout(session, repo, str(tree))
+    report = release_checkout(session, str(tree))
 
     assert report.outcome is RemovalOutcome.REFUSED
     assert ".env" in report.detail, "the operator learns which file is holding the branch"
@@ -333,8 +333,8 @@ def test_asking_twice_about_a_refused_tree_answers_twice_the_same(session, works
     """Determinism. A refusal writes nothing, so it has nothing to drift on."""
     from loregarden.services.checkout_release import release_checkout
 
-    first = release_checkout(session, repo, str(stray))
-    second = release_checkout(session, repo, str(stray))
+    first = release_checkout(session, str(stray))
+    second = release_checkout(session, str(stray))
 
     assert (first.outcome, first.reason, first.detail) == (
         second.outcome,
