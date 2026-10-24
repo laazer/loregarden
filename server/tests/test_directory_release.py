@@ -25,6 +25,8 @@ to convert it, so a sweep loop is not crashed by a stat nobody thought about.
 
 from __future__ import annotations
 
+import dataclasses
+import enum
 import errno
 import json
 import logging
@@ -37,7 +39,12 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import TicketState, Workspace, Worktree, WorktreeState
-from loregarden.services import checkout_release, directory_release, worktree_service
+from loregarden.services import (
+    checkout_release,
+    directory_release,
+    worktree_lifecycle,
+    worktree_service,
+)
 from loregarden.services.checkout_release import release_checkout
 from loregarden.services.directory_release import (
     DirectoryOutsideBase,
@@ -48,6 +55,11 @@ from loregarden.services.directory_release import (
     release_directory,
 )
 from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.worktree_lifecycle import (
+    REMOVAL_REFUSED_OUTSIDE_BASE,
+    KeepReason,
+    RemovalFailure,
+)
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
 from tests.worktree_helpers import (
@@ -1010,6 +1022,81 @@ def _release_through_the_seam(session, path: Path):
     return removal, kept
 
 
+# ---------------------------------------------------------------------------
+# lg-external-harness-1414 — operator sentences keyed on ReleaseDisposition
+# ---------------------------------------------------------------------------
+
+#: U+2014. AC7/AC13/STILL_PARKED copy is settled; do not paraphrase or reopen.
+_EM_DASH = "\u2014"
+_CLEANUP_FAILED = RemovalFailure.CLEANUP_FAILED.value
+_UNREADABLE_CLAUSE = "the filesystem would not say whether it is there"
+#: A member ReleaseDisposition does not have. Stands in for the fourth sentence
+#: somebody adds, without editing the production enum to find out (AC3).
+_LATER_DISPOSITION = enum.Enum("LaterReleaseDisposition", {"ORPHANED": "orphaned"}).ORPHANED
+
+
+def _owned_name(row: Worktree) -> str:
+    """`{path}` in the operator sentence: worktree_path, or the row id."""
+    return row.worktree_path or row.id
+
+
+def _ac7_restored(path: str) -> str:
+    """AC7 — RESTORED, verbatim. No `{clause}` slot."""
+    return (
+        f"The directory is still at {path} and is still owned, but part of it may be gone "
+        f"and git no longer lists it as a worktree {_EM_DASH} delete it again, or remove "
+        f"the directory by hand."
+    )
+
+
+def _ac13_intact_remove_raised(path: str) -> str:
+    """AC13 — INTACT + REMOVE_RAISED, verbatim."""
+    return f"Nothing was deleted: {path} is still owned {_EM_DASH} {_CLEANUP_FAILED}."
+
+
+def _still_parked_sentence(path: str, parked_path: str) -> str:
+    """Today's STILL_PARKED sentence; parked_path interpolates as a name."""
+    return (
+        f"Nothing was deleted: {path} is still owned, and its checkout is parked at "
+        f"{parked_path} {_EM_DASH} {_CLEANUP_FAILED}."
+    )
+
+
+def _prefixed_payload(detail: str) -> str:
+    """checkout_release._as_removal :113 — refusal.value, then the gate sentence."""
+    return f"{_CLEANUP_FAILED} {_EM_DASH} {detail}"
+
+
+def _assert_remove_raised_row(session, row, outcome, removal, *, parked: str, detail: str):
+    """AC2 + AC3 oracles on Retirement, the worktrees row, and the payload.
+
+    Verbatim detail belongs on Retirement.detail and unresolved_reason.
+    payload['detail'] is prefix + remainder, never equality with AC7.
+    """
+    assert outcome.refusal is RemovalFailure.CLEANUP_FAILED
+    assert outcome.cause is CleanupRefusal.REMOVE_RAISED
+    assert outcome.parked_path == parked
+    assert outcome.detail == detail
+    assert "disposition" not in {f.name for f in dataclasses.fields(type(outcome))}
+    session.refresh(row)
+    assert row.parked_at == parked
+    assert row.unresolved_reason == detail
+    payload = removal.as_payload(row.branch)
+    assert payload["parked_path"] == parked
+    assert payload["detail"] == _prefixed_payload(detail)
+    return payload
+
+
+def _assert_not_the_restored_sentence(detail: str, park_root: Path) -> None:
+    """AC13/AC14 — INTACT (and None) must not claim a restore that did not happen."""
+    assert "part of it may be gone" not in detail
+    assert "git no longer lists" not in detail
+    assert "parked" not in detail
+    assert str(park_root) not in detail
+    assert "Open " not in detail
+    assert "land the branch" not in detail
+
+
 def test_a_failed_rmtree_whose_restore_succeeded_reports_restored_and_no_parked_path(
     session, workspace, repo: Path, park_root: Path
 ):
@@ -1041,13 +1128,18 @@ def test_a_failed_rmtree_whose_restore_succeeded_reports_restored_and_no_parked_
     assert path.is_dir()
     assert (path / "work.txt").read_text() == "committed work\n"
 
-    # The answer, the row and the payload — none of them naming a park path.
-    assert kept["outcome"].parked_path == ""
-    session.refresh(row)
-    assert row.parked_at == ""
-    payload = removal.as_payload(row.branch)
-    assert payload["parked_path"] == ""
+    # AC7 — the operator sentence, keyed on RESTORED, not on empty parked_path.
+    outcome = kept["outcome"]
+    detail = _ac7_restored(_owned_name(row))
+    payload = _assert_remove_raised_row(session, row, outcome, removal, parked="", detail=detail)
     assert str(park_root) not in json.dumps(payload)
+    assert not detail.startswith("Nothing was deleted")
+    assert _CLEANUP_FAILED not in detail
+    assert "parked" not in detail
+    assert str(park_root) not in detail
+    assert "Open " not in detail
+    assert "land the branch" not in detail
+    assert payload["detail"].count(_CLEANUP_FAILED) == 1
 
 
 def test_a_failed_rmtree_whose_restore_also_failed_reports_still_parked_with_the_path(
@@ -1076,10 +1168,16 @@ def test_a_failed_rmtree_whose_restore_also_failed_reports_still_parked_with_the
     assert Path(parked[0]).is_dir(), "the bytes really are where the answer says"
     assert parked[0] in str(failure)
 
-    assert kept["outcome"].parked_path == parked[0]
-    session.refresh(row)
-    assert row.parked_at == parked[0]
-    assert removal.as_payload(row.branch)["parked_path"] == parked[0]
+    # AC3 — parked_path interpolates into today's sentence as a name, never as
+    # a discriminator. Do not assert on the ERROR record's wording: that
+    # mutant-collapsing surface survives every disposition-collapsing change.
+    outcome = kept["outcome"]
+    detail = _still_parked_sentence(_owned_name(row), parked[0])
+    payload = _assert_remove_raised_row(
+        session, row, outcome, removal, parked=parked[0], detail=detail
+    )
+    assert parked[0] in payload["detail"]
+    assert _CLEANUP_FAILED in detail
 
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1, [r.getMessage() for r in errors]
@@ -1113,15 +1211,16 @@ def test_a_failed_prune_whose_restore_succeeded_reports_intact_and_never_deletes
     assert failure.disposition is ReleaseDisposition.INTACT
     assert deletes.call_count == 0, "the prune raised, so the delete must never have run"
 
-    # Nothing anywhere names a park path.
+    # Nothing anywhere names a park path. AC13 — same emptiness as RESTORED,
+    # different sentence: nothing was deleted, git still lists it.
     assert failure.parked_path == ""
     assert str(park_root) not in str(failure)
-    assert kept["outcome"].parked_path == ""
-    session.refresh(row)
-    assert row.parked_at == ""
-    payload = removal.as_payload(row.branch)
-    assert payload["parked_path"] == ""
+    outcome = kept["outcome"]
+    detail = _ac13_intact_remove_raised(_owned_name(row))
+    payload = _assert_remove_raised_row(session, row, outcome, removal, parked="", detail=detail)
     assert str(park_root) not in json.dumps(payload)
+    _assert_not_the_restored_sentence(detail, park_root)
+    assert payload["detail"].count(_CLEANUP_FAILED) == 2
 
     # The bytes, intact at the path the row names.
     assert (path / "work.txt").read_text() == "committed work\n"
@@ -1132,3 +1231,300 @@ def test_a_failed_prune_whose_restore_succeeded_reports_intact_and_never_deletes
     listed = git(repo, "worktree", "list").stdout
     assert str(path.resolve()) in listed
     assert subprocess.run(["git", "status"], cwd=path, capture_output=True).returncode == 0
+
+
+def test_a_park_root_mkdir_failure_reports_intact_with_the_remove_raised_sentence(
+    session, workspace, repo: Path, park_root: Path
+):
+    """AC13 — park-root mkdir: INTACT, parked_path="", REMOVE_RAISED.
+
+    Reuses `_arm_park_root_mkdir`'s Path.mkdir patch around the seam, not a
+    copy of that function and not `_failing_service`. Same emptiness as
+    RESTORED; the sentence must be AC13, not AC7.
+    """
+    row, path = _owned_checkout(session, workspace, repo, "LG-MKDIR")
+
+    with mock.patch.object(Path, "mkdir", side_effect=OSError(errno.EACCES, "denied")):
+        removal, kept = _release_through_the_seam(session, repo, path)
+
+    failure = kept["failure"]
+    assert failure.disposition is ReleaseDisposition.INTACT
+    assert failure.parked_path == ""
+    detail = _ac13_intact_remove_raised(_owned_name(row))
+    payload = _assert_remove_raised_row(
+        session, row, kept["outcome"], removal, parked="", detail=detail
+    )
+    _assert_not_the_restored_sentence(detail, park_root)
+    assert payload["detail"].count(_CLEANUP_FAILED) == 2
+    assert path.is_dir()
+
+
+def test_a_claiming_replace_failure_reports_intact_with_the_remove_raised_sentence(
+    session, workspace, repo: Path, park_root: Path
+):
+    """AC13 — claiming os.replace: INTACT, parked_path="", REMOVE_RAISED.
+
+    Reuses `_arm_claiming_replace`'s os.replace patch around the seam. A
+    mutant that keys AC7 on `parked_path == ""` fails here, on the prune
+    arm, and on mkdir — three empty INTACT arms, not one example.
+    """
+    row, path = _owned_checkout(session, workspace, repo, "LG-CLAIM")
+
+    with mock.patch("os.replace", side_effect=OSError(errno.EXDEV, "cross-device link")):
+        removal, kept = _release_through_the_seam(session, repo, path)
+
+    failure = kept["failure"]
+    assert failure.disposition is ReleaseDisposition.INTACT
+    assert failure.parked_path == ""
+    detail = _ac13_intact_remove_raised(_owned_name(row))
+    payload = _assert_remove_raised_row(
+        session, row, kept["outcome"], removal, parked="", detail=detail
+    )
+    _assert_not_the_restored_sentence(detail, park_root)
+    assert payload["detail"].count(_CLEANUP_FAILED) == 2
+    assert path.is_dir()
+
+
+@pytest.mark.parametrize(
+    "disposition",
+    [ReleaseDisposition.RESTORED, ReleaseDisposition.INTACT],
+    ids=["RESTORED", "INTACT"],
+)
+def test_an_empty_parked_path_on_restored_or_intact_clears_a_stale_parked_at(
+    disposition: ReleaseDisposition, session, workspace, repo: Path, park_root: Path
+):
+    """AC2 — empty parked_path CLEARS a previously-set worktrees.parked_at.
+
+    Production already assigns `worktree.parked_at = outcome.parked_path` at
+    `_record_refusal:519`. This seeds a stale path, drives an INTACT or
+    RESTORED raise through the seam, and asserts the column is `""`. Both
+    dispositions: a clearer that only fires on one of them is the miss.
+    Independent variable is ReleaseDisposition, not bool(parked_path).
+    """
+    row, path = _owned_checkout(session, workspace, repo, f"LG-STALE-{disposition.name}")
+    stale = str(park_root / "stale-parked-that-is-gone")
+    row.parked_at = stale
+    session.add(row)
+    session.commit()
+
+    if disposition is ReleaseDisposition.RESTORED:
+        with mock.patch("shutil.rmtree", side_effect=OSError(errno.EIO, "I/O error")):
+            removal, kept = _release_through_the_seam(session, repo, path)
+    else:
+        with mock.patch.object(
+            directory_release,
+            "run_git",
+            side_effect=_prune_exits_non_zero(directory_release.run_git),
+        ):
+            removal, kept = _release_through_the_seam(session, repo, path)
+
+    failure = kept["failure"]
+    assert failure.disposition is disposition
+    assert failure.parked_path == ""
+    session.refresh(row)
+    assert row.parked_at == ""
+    assert kept["outcome"].parked_path == ""
+    assert removal.as_payload(row.branch)["parked_path"] == ""
+
+
+def test_an_unreadable_refusal_with_empty_parked_path_is_not_the_restored_sentence(
+    session, workspace, repo: Path, park_root: Path
+):
+    """AC3 — disposition is None (premises, `_unreadable`); emptiness is not RESTORED.
+
+    `_observed_state` raising OSError is the real None path: `_unreadable`
+    calls `_refused(..., parked_path="")` with no disposition. The INTACT
+    template keeps the clause it was given. A mutant that infers RESTORED
+    from `parked_path == ""` rewrites this as AC7.
+    """
+    row, path = _owned_checkout(session, workspace, repo, "LG-UNREADABLE")
+
+    with mock.patch.object(
+        worktree_lifecycle, "_observed_state", side_effect=OSError(errno.EACCES, "denied")
+    ):
+        removal, kept = _release_through_the_seam(session, repo, path)
+
+    assert "failure" not in kept
+    outcome = kept["outcome"]
+    named = _owned_name(row)
+    detail = f"Nothing was deleted: {named} is still owned {_EM_DASH} {_UNREADABLE_CLAUSE}."
+    assert outcome.refusal is KeepReason.UNREADABLE
+    assert outcome.parked_path == ""
+    assert outcome.detail == detail
+    session.refresh(row)
+    assert row.parked_at == ""
+    assert row.unresolved_reason == detail
+    _assert_not_the_restored_sentence(detail, park_root)
+    assert removal.as_payload(row.branch)["parked_path"] == ""
+
+
+def test_an_unmapped_release_disposition_fails_loudly_instead_of_inheriting_intact(
+    session, workspace, repo: Path
+):
+    """AC3 — a later ReleaseDisposition member has no sentence.
+
+    No silent INTACT fallback. The raise is injected at `release_directory`
+    with a member the production enum does not have, then driven through
+    `retire_worktree` so `_remove` must pass `failed.disposition` into the
+    mapping. Today's two-state `if parked_path:` swallows it as INTACT.
+    """
+    _row, path = _owned_checkout(session, workspace, repo, "LG-LATER")
+    failed = DirectoryReleaseFailed(
+        "a later disposition has no sentence",
+        disposition=_LATER_DISPOSITION,
+        uncleaned_path=str(path),
+        parked_path="",
+    )
+    failed.refusal = CleanupRefusal.REMOVE_RAISED
+
+    def raise_later(*_args, **_kwargs):
+        raise failed
+
+    with mock.patch.object(worktree_service, "release_directory", side_effect=raise_later):
+        with pytest.raises((KeyError, LookupError, ValueError)):
+            _release_through_the_seam(session, repo, path)
+
+
+def _inject_release_failed(
+    session,
+    repo: Path,
+    path: Path,
+    *,
+    disposition: object,
+    parked_path: str = "",
+    exc_type: type[DirectoryReleaseFailed] = DirectoryReleaseFailed,
+):
+    """Raise a constructed DirectoryReleaseFailed from `release_directory`.
+
+    The independent variable is the exception's `disposition` (and the
+    parked_path it carries), never `bool(parked_path)` inferred by the fixture.
+    `remove_checkout` still stamps refusal from the exception type.
+    """
+    failed = exc_type(
+        "injected release failure",
+        disposition=disposition,
+        uncleaned_path=str(path),
+        parked_path=parked_path,
+    )
+
+    def raise_it(*_args, **_kwargs):
+        raise failed
+
+    with mock.patch.object(worktree_service, "release_directory", side_effect=raise_it):
+        return _release_through_the_seam(session, repo, path)
+
+
+@pytest.mark.parametrize(
+    ("disposition", "parked"),
+    [
+        (ReleaseDisposition.RESTORED, "/injected/parked-that-is-not-a-discriminator"),
+        (ReleaseDisposition.INTACT, "/injected/parked-that-is-not-a-discriminator"),
+        (ReleaseDisposition.STILL_PARKED, ""),
+    ],
+    ids=["RESTORED-with-a-parked-name", "INTACT-with-a-parked-name", "STILL_PARKED-with-empty"],
+)
+def test_the_operator_sentence_follows_disposition_not_whether_parked_path_is_set(
+    disposition: ReleaseDisposition, parked: str, session, workspace, repo: Path, park_root: Path
+):
+    """AC3 — parked_path is a name, never the discriminator.
+
+    # CHECKPOINT: DirectoryReleaseFailed constructs on any combination. A leftover
+    `if parked_path:` after a RESTORED special-case passes every IFF-satisfying
+    arm the designer pinned. These three contradict the IFF on purpose: non-empty
+    parked_path must not force the parked sentence, and empty must not forbid it.
+    Wording only — parked_at still follows `failed.parked_path` at :519.
+    """
+    row, path = _owned_checkout(session, workspace, repo, f"LG-DISC-{disposition.name}")
+    named = _owned_name(row)
+
+    removal, kept = _inject_release_failed(
+        session, repo, path, disposition=disposition, parked_path=parked
+    )
+
+    failure = kept["failure"]
+    assert failure.disposition is disposition
+    outcome = kept["outcome"]
+    if disposition is ReleaseDisposition.RESTORED:
+        detail = _ac7_restored(named)
+        assert _CLEANUP_FAILED not in detail
+        assert "parked" not in detail
+        assert parked not in detail
+        assert str(park_root) not in detail
+    elif disposition is ReleaseDisposition.INTACT:
+        detail = _ac13_intact_remove_raised(named)
+        _assert_not_the_restored_sentence(detail, park_root)
+        assert parked not in detail
+    else:
+        detail = _still_parked_sentence(named, parked)
+        assert "and its checkout is parked at" in detail
+        assert _CLEANUP_FAILED in detail
+        assert not detail.startswith("The directory is still at")
+    assert outcome.detail == detail
+    assert outcome.cause is CleanupRefusal.REMOVE_RAISED
+    session.refresh(row)
+    assert row.unresolved_reason == detail
+    payload = removal.as_payload(row.branch)
+    assert payload["detail"] == _prefixed_payload(detail)
+
+
+def test_an_unmapped_release_disposition_fails_loudly_even_when_parked_path_is_set(
+    session, workspace, repo: Path
+):
+    """AC3 — leftover `if parked_path:` swallows an unknown member as the parked sentence.
+
+    The empty-path unmapped test is not enough: today's two-state switch only
+    inherits INTACT when parked_path is empty. A mapping that still branches on
+    `if parked_path:` first would raise on the empty arm and silently format
+    the parked template here.
+    """
+    _row, path = _owned_checkout(session, workspace, repo, "LG-LATER-PARKED")
+
+    with pytest.raises((KeyError, LookupError, ValueError)):
+        _inject_release_failed(
+            session,
+            repo,
+            path,
+            disposition=_LATER_DISPOSITION,
+            parked_path="/injected/parked-for-an-unknown-member",
+        )
+
+
+def test_an_outside_base_intact_refusal_keeps_its_own_clause_not_the_restored_sentence(
+    session, workspace, repo: Path, park_root: Path
+):
+    """A3 — OUTSIDE_BASE keeps today's clause-appending INTACT template.
+
+    AC13 verbatim is the three REMOVE_RAISED INTACT arms only. A mutant that
+    hardcodes AC13 (or AC7) for every empty parked_path would pass those three
+    and rewrite this one. Driven through the seam without `_failing_service`.
+    """
+    row, path = _owned_checkout(session, workspace, repo, "LG-OUTSIDE")
+    named = _owned_name(row)
+    detail = (
+        f"Nothing was deleted: {named} is still owned {_EM_DASH} {REMOVAL_REFUSED_OUTSIDE_BASE}."
+    )
+
+    removal, kept = _inject_release_failed(
+        session,
+        repo,
+        path,
+        disposition=ReleaseDisposition.INTACT,
+        exc_type=DirectoryOutsideBase,
+    )
+
+    failure = kept["failure"]
+    assert failure.disposition is ReleaseDisposition.INTACT
+    assert failure.parked_path == ""
+    outcome = kept["outcome"]
+    assert outcome.refusal is RemovalFailure.CLEANUP_FAILED
+    assert outcome.cause is CleanupRefusal.OUTSIDE_BASE
+    assert outcome.detail == detail
+    session.refresh(row)
+    assert row.unresolved_reason == detail
+    assert row.parked_at == ""
+    _assert_not_the_restored_sentence(detail, park_root)
+    assert _CLEANUP_FAILED not in detail
+    payload = removal.as_payload(row.branch)
+    assert payload["detail"] == _prefixed_payload(detail)
+    assert payload["detail"].count(_CLEANUP_FAILED) == 1
+    assert REMOVAL_REFUSED_OUTSIDE_BASE in payload["detail"]
