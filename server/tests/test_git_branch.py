@@ -2155,3 +2155,82 @@ def test_a_checkout_the_gate_has_no_receipt_for_survives_the_self_repair(
     assert missing == [], f"the self-repair destroyed work nothing can regenerate: {missing}"
     for path, content in world.files.items():
         assert path.read_text() == content, f"{path} did not survive byte-identical"
+
+
+# ---------------------------------------------------------------------------
+# lg-external-harness-1488, test-break. The operator note, on the dispatch path.
+#
+# AC1 pins WORKSPACE_GONE on `retire_checkout`. TicketAttention and the
+# reader never see that object — they see the ValueError
+# `_checkout_failure_message` prepends `_kept_note` onto. A gone-workspace
+# that is REFUSED at the seam and then composed as `_ERROR_VERDICT` (the
+# None-service AttributeError leaking into `_try_free_worktree_lock`'s
+# handler) is a decided premise reported as a gate crash.
+# ---------------------------------------------------------------------------
+
+
+_WORKSPACE_GONE_CLAUSE = "the workspace that cut this checkout is no longer on record, so the worktrees folder cannot be named"
+
+
+def test_a_gone_workspace_on_the_dispatch_path_leads_with_the_premise_verdict(tmp_path, session):
+    """AC8/AC9, through `ensure_ticket_branch`. Nested geometry, `_service_for`
+    returns None. First line stays 1452's `_PREMISE_VERDICT`; the unique clause
+    and `RETIREMENT_ROUTE` follow; `_ERROR_VERDICT` does not appear.
+
+    # CHECKPOINT: same FK-safe `_service_for` stub as AC1. Paths are local, not
+    the sibling `execution_root` / `scratchpad` fixtures.
+    """
+    from loregarden.services import checkout_release as checkout_release_mod
+    from loregarden.services.checkout_release import RETIREMENT_ROUTE
+
+    main = tmp_path / "loregarden"
+    main.mkdir()
+    _init_repo(main)
+
+    dispatch_root = tmp_path / ".worktrees" / "ticket-mine"
+    dispatch_root.parent.mkdir(parents=True, exist_ok=True)
+    _git(["worktree", "add", "-q", "-b", "other", str(dispatch_root)], cwd=main)
+
+    locked = tmp_path / ".worktrees" / "scratchpad"
+    branch = "loregarden/gone-ws-lock"
+    _git(["worktree", "add", "-q", "-b", branch, str(locked)], cwd=main)
+
+    assert dispatch_root.is_relative_to(main.parent / ".worktrees")
+    row = _grant_the_gate_its_premises(
+        session,
+        repo_root=main,
+        tree=locked,
+        branch=branch,
+        external_id="lg-1488-gone-dispatch",
+    )
+    workspace = session.get(Workspace, row.workspace_id)
+    assert workspace is not None
+    assert workspace.repo_path == str(main)
+
+    ticket = Ticket(
+        external_id="lg-1488-gone-dispatch-ticket",
+        branch=branch,
+        work_item_type=WorkItemType.TASK,
+        title="Gone workspace dispatch",
+        workspace_id="w",
+    )
+
+    with (
+        mock.patch.object(checkout_release_mod, "_service_for", return_value=None, create=True),
+        pytest.raises(ValueError) as raised,
+    ):
+        ensure_ticket_branch(dispatch_root, ticket, session=session)
+
+    message = str(raised.value)
+    first = message.splitlines()[0]
+    assert first.strip() == PREMISE_VERDICT
+    assert len(first) <= FIRST_LINE_BUDGET
+    assert _WORKSPACE_GONE_CLAUSE in message
+    assert RETIREMENT_ROUTE in message
+    assert ERROR_VERDICT not in message
+    assert "outside the worktrees folder" not in message
+    assert locked.is_dir()
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE.value
+    assert row.unresolved_reason
+    assert _WORKSPACE_GONE_CLAUSE in row.unresolved_reason
