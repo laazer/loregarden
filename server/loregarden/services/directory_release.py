@@ -14,7 +14,9 @@ loser of a race learns by failing rather than by having been told yes earlier.
 base", for "``worktree remove`` raised" and for "``rmtree`` raised" alike, and
 a ``False`` read as "not removed" while the directory was in fact half gone.
 Every failure here raises, and the raise carries the original error as
-``__cause__``, what was not cleaned, and where it was parked.
+``__cause__``, what was not cleaned, and a :class:`ReleaseDisposition` saying
+what is true of the bytes and of git's record of them at that moment — with a
+park path only on the one arm where the bytes really are still parked.
 
 :func:`directory_state` is the other half: ENOENT and ENOTDIR are the only
 absences, and every other ``OSError`` is raised rather than answered. Measured
@@ -63,6 +65,34 @@ class DirectoryState(StrEnum):
     ABSENT = "absent"
 
 
+class ReleaseDisposition(StrEnum):
+    """What is true of the bytes, and of git's record of them, at the raise.
+
+    Named for the OBSERVABLE END STATE and never for how far the attempt got,
+    so that no member is false about an arm it covers and no caller has to
+    infer anything from a field being empty.
+
+    ``INTACT``
+        The directory is whole at ``uncleaned_path``, git's worktree
+        registration still names that path, and ``parked_path`` is empty.
+        Nothing was deleted and nothing was pruned: either the release was
+        refused before the claiming rename, or the prune raised — in which
+        case ``shutil.rmtree`` never ran — and the rename back succeeded.
+    ``RESTORED``
+        The directory is back at ``uncleaned_path`` and may be PARTLY DELETED,
+        git's registration has been PRUNED, and ``parked_path`` is empty. The
+        prune succeeded, the delete raised, and the rename back succeeded.
+    ``STILL_PARKED``
+        The bytes are not at ``uncleaned_path`` at all: the rename back failed,
+        and ``parked_path`` is the only thing on the system that records where
+        they went.
+    """
+
+    INTACT = "intact"
+    RESTORED = "restored"
+    STILL_PARKED = "still-parked"
+
+
 class DirectoryReleaseFailed(OSError):
     """A release was attempted and the directory is still somewhere on disk.
 
@@ -70,6 +100,12 @@ class DirectoryReleaseFailed(OSError):
     ``__cause__``, the path that was not cleaned, and the parked name the
     rename produced — which, when a restore also failed, is the only thing
     that knows where the bytes went.
+
+    ``disposition`` says which: ``parked_path`` is non-empty if and only if
+    the disposition is ``STILL_PARKED``. There is no validator — the exception
+    must construct on any combination, because a runtime check on an
+    already-failing path turns a reporting bug into a second crash — so that
+    invariant is this sentence plus a parametrized test over the real arms.
 
     ``refusal`` is the caller's own vocabulary, left for the seam to stamp:
     :class:`~loregarden.services.worktree_service.CleanupRefusal` cannot be
@@ -82,11 +118,13 @@ class DirectoryReleaseFailed(OSError):
         self,
         message: str,
         *,
+        disposition: ReleaseDisposition,
         refusal: object | None = None,
         uncleaned_path: str = "",
         parked_path: str = "",
     ) -> None:
         super().__init__(message)
+        self.disposition = disposition
         self.refusal = refusal
         self.uncleaned_path = uncleaned_path
         self.parked_path = parked_path
@@ -144,6 +182,7 @@ def _resolved_without_probing_it(path: Path) -> Path:
     if os.path.islink(candidate):
         raise DirectoryOutsideBase(
             f"{candidate} is a symlink, not a checkout; nothing was attempted",
+            disposition=ReleaseDisposition.INTACT,
             uncleaned_path=str(candidate),
         )
     return candidate
@@ -216,6 +255,7 @@ def release_directory(path: Path | str, *, inside: Path | str, park_root: Path |
     if not _contained(target, base):
         raise DirectoryOutsideBase(
             f"{path} is not inside {inside}, so nothing was attempted",
+            disposition=ReleaseDisposition.INTACT,
             uncleaned_path=str(target),
         )
 
@@ -225,6 +265,7 @@ def release_directory(path: Path | str, *, inside: Path | str, park_root: Path |
     except OSError as exc:
         raise DirectoryReleaseFailed(
             f"{target} was not released: its park root {park_root} could not be made",
+            disposition=ReleaseDisposition.INTACT,
             uncleaned_path=str(target),
         ) from exc
 
@@ -235,22 +276,54 @@ def release_directory(path: Path | str, *, inside: Path | str, park_root: Path |
     except OSError as exc:
         raise DirectoryReleaseFailed(
             f"{target} was not released: the rename that claims it failed",
+            disposition=ReleaseDisposition.INTACT,
             uncleaned_path=str(target),
+        ) from exc
+
+    # The prune and the delete are attempted SEPARATELY because they do not
+    # fail into the same end state. A prune that raises means `shutil.rmtree`
+    # never ran, so the tree is whole and still registered; a delete that
+    # raises means the registration is already gone and the bytes may be part
+    # way through being removed. One handler could only tell one of those two
+    # stories, and it would be false about the other.
+    try:
+        _prune_metadata(parked)
+    except OSError as exc:
+        disposition = _restore(parked, target, on_success=ReleaseDisposition.INTACT)
+        raise DirectoryReleaseFailed(
+            _failure_message(target, parked, disposition),
+            disposition=disposition,
+            uncleaned_path=str(target),
+            parked_path=str(parked) if disposition is ReleaseDisposition.STILL_PARKED else "",
         ) from exc
 
     try:
-        _prune_metadata(parked)
         shutil.rmtree(parked)
     except OSError as exc:
-        _restore(parked, target)
+        disposition = _restore(parked, target, on_success=ReleaseDisposition.RESTORED)
         raise DirectoryReleaseFailed(
-            f"{target} was not deleted; its checkout is parked at {parked}",
+            _failure_message(target, parked, disposition),
+            disposition=disposition,
             uncleaned_path=str(target),
-            parked_path=str(parked),
+            parked_path=str(parked) if disposition is ReleaseDisposition.STILL_PARKED else "",
         ) from exc
 
 
-def _restore(parked: Path, target: Path) -> None:
+def _failure_message(target: Path, parked: Path, disposition: ReleaseDisposition) -> str:
+    """What to say about a release that failed after the claiming rename.
+
+    Only the ``STILL_PARKED`` sentence names the park root: on the other two
+    the rename back succeeded, so that name points at nothing and reading it
+    sends whoever is holding the failure to a path that is not there.
+    """
+    if disposition is ReleaseDisposition.STILL_PARKED:
+        return f"{target} was not deleted and is not back either; it is parked at {parked}"
+    if disposition is ReleaseDisposition.RESTORED:
+        return f"{target} was not deleted; it was put back where it was, possibly partly removed"
+    return f"{target} was not deleted; nothing was removed and it is where it was"
+
+
+def _restore(parked: Path, target: Path, *, on_success: ReleaseDisposition) -> ReleaseDisposition:
     """Put the tree back where its row says it is, or say loudly where it is not.
 
     A tree left under the park root is a tree no row points at and no sweeper
@@ -260,9 +333,14 @@ def _restore(parked: Path, target: Path) -> None:
 
     The one ERROR record in this module, and it means one thing: the checkout
     is not where its row says it is and only this string knows where it went.
-    A failure the restore recovered from is reported by the raise, which
-    carries both paths — spending this record on it would retire the record
+    A failure the restore recovered from is reported by the raise, which says
+    so in its own words — spending this record on it would retire the record
     before the day it matters.
+
+    Returns `on_success` when the tree is back where its row says it is, and
+    ``STILL_PARKED`` when it is not. The caller reports the end state from this
+    answer and from which syscall raised, never by stat-ing the park path: that
+    would be a check-then-act on a path another process may be moving.
     """
     try:
         os.replace(parked, target)
@@ -274,3 +352,5 @@ def _restore(parked: Path, target: Path) -> None:
             parked,
             exc_info=True,
         )
+        return ReleaseDisposition.STILL_PARKED
+    return on_success
