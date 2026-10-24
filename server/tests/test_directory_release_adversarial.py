@@ -36,6 +36,7 @@ import pytest
 from loregarden.services import directory_release
 from loregarden.services.directory_release import (
     DirectoryReleaseFailed,
+    ReleaseDisposition,
     release_directory,
 )
 from tests.worktree_helpers import git, make_repo
@@ -200,8 +201,11 @@ def test_a_failure_that_put_the_tree_back_does_not_log_the_park_path_at_error(
     record on a condition with nothing to recover, and the record stops being
     read before the day it matters.
 
-    The restored case still raises, and the raise carries both paths. That is
-    where a recovered failure is reported.
+    The restored case still raises, and the raise reports `RESTORED` — the end
+    state, with no park path, because there is nothing parked. That is where a
+    recovered failure is reported (lg-external-harness-1413 AC-M: the
+    assertion below used to require the park path here, and the spec no longer
+    wants it).
     """
     parked: list[str] = []
     real_replace = os.replace
@@ -218,7 +222,8 @@ def test_a_failure_that_put_the_tree_back_does_not_log_the_park_path_at_error(
                     release_directory(checkout, inside=base, park_root=park_root)
 
     assert checkout.is_dir(), "fixture: this is the case where the restore worked"
-    assert caught.value.parked_path == parked[0]
+    assert caught.value.disposition is ReleaseDisposition.RESTORED
+    assert caught.value.parked_path == ""
     spurious = [
         r.getMessage()
         for r in caplog.records

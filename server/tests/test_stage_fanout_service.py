@@ -260,7 +260,7 @@ def test_a_losing_branch_survives_a_failed_worktree_removal(
     import logging
 
     from loregarden.services import stage_fanout_service
-    from loregarden.services.directory_release import DirectoryReleaseFailed
+    from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
     from loregarden.services.git_subprocess import run_git as real_run_git
     from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 
@@ -293,6 +293,11 @@ def test_a_losing_branch_survives_a_failed_worktree_removal(
         if worktree.branch == failing_branch:
             raise DirectoryReleaseFailed(
                 "the removal failed",
+                disposition=(
+                    ReleaseDisposition.STILL_PARKED
+                    if refusal is CleanupRefusal.REMOVE_RAISED
+                    else ReleaseDisposition.INTACT
+                ),
                 refusal=refusal,
                 uncleaned_path=worktree.worktree_path,
                 parked_path=(

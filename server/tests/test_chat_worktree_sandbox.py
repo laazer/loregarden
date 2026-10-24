@@ -40,7 +40,7 @@ from loregarden.services.chat_worktree import (
     resolve_chat_execution_root,
     resolve_chat_thread_root,
 )
-from loregarden.services.directory_release import DirectoryReleaseFailed
+from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
 from loregarden.services.git_automation import (
     AutomationResult,
     StepResult,
@@ -574,6 +574,7 @@ def _seam_failure(root, refusal: CleanupRefusal) -> DirectoryReleaseFailed:
     parked = f"{root}.parked" if refusal is CleanupRefusal.REMOVE_RAISED else ""
     return DirectoryReleaseFailed(
         "the removal failed",
+        disposition=ReleaseDisposition.STILL_PARKED if parked else ReleaseDisposition.INTACT,
         refusal=refusal,
         uncleaned_path=str(root),
         parked_path=parked,
@@ -624,6 +625,7 @@ def test_a_checkout_that_will_not_go_is_held_and_says_the_removal_failed(
         "remove_checkout",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(root),
             parked_path=f"{root}.parked",
@@ -825,6 +827,7 @@ def test_a_failed_removal_refuses_the_delete_without_blaming_the_operators_work(
             "remove_checkout",
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.RESTORED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(root),
                 parked_path="",
@@ -954,6 +957,7 @@ def test_the_three_delete_refusals_are_three_different_sentences(
             "remove_checkout",
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(root),
                 parked_path=f"{root}.parked",
@@ -1189,6 +1193,7 @@ def test_the_failed_removals_literal_prefix_holds_no_interpolated_value(
                 "remove_checkout",
                 side_effect=DirectoryReleaseFailed(
                     "rmtree failed",
+                    disposition=ReleaseDisposition.STILL_PARKED,
                     refusal=CleanupRefusal.REMOVE_RAISED,
                     uncleaned_path=str(root),
                     parked_path=f"{root}.parked",
@@ -1241,6 +1246,7 @@ def test_the_failed_removal_carries_the_clauses_the_other_two_refusals_assert_ab
             "remove_checkout",
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(root),
                 parked_path=f"{root}.parked",
@@ -1457,6 +1463,7 @@ def test_the_refused_delete_leaves_the_worktree_row_owning_its_directory(
             "remove_checkout",
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(root),
                 parked_path=f"{root}.parked",
@@ -1495,6 +1502,7 @@ def test_the_retry_the_message_asks_for_completes_once_the_path_is_removable(
             "remove_checkout",
             side_effect=DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(root),
                 parked_path=f"{root}.parked",
@@ -1554,6 +1562,7 @@ def test_a_failed_removal_does_not_claim_the_thread_has_unpublished_work(
         "remove_checkout",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(root),
             parked_path=f"{root}.parked",
@@ -1588,6 +1597,7 @@ def test_a_parked_outcome_carries_the_exact_parked_path_without_spending_the_cla
         "remove_checkout",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED if parked else ReleaseDisposition.INTACT,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(root),
             parked_path=parked,
@@ -1659,6 +1669,7 @@ def test_each_refusal_is_one_sentence_of_reason_a_path_and_one_instruction(
         "remove_checkout",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(root),
             parked_path=f"{root}.parked",
@@ -1706,6 +1717,7 @@ def test_release_chat_worktree_distinguishes_a_premise_from_a_failure_from_a_par
         "remove_checkout",
         side_effect=DirectoryReleaseFailed(
             "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED if parked else ReleaseDisposition.INTACT,
             refusal=CleanupRefusal.REMOVE_RAISED,
             uncleaned_path=str(root),
             parked_path=parked,

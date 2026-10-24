@@ -45,7 +45,11 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.services import process_identity, worktree_lifecycle, worktree_service
-from loregarden.services.directory_release import DirectoryReleaseFailed, DirectoryState
+from loregarden.services.directory_release import (
+    DirectoryReleaseFailed,
+    DirectoryState,
+    ReleaseDisposition,
+)
 from loregarden.services.process_identity import IdentityReading
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import (
@@ -259,6 +263,7 @@ def test_a_release_failure_mid_sweep_does_not_end_the_sweep_either(session, work
         if worktree.worktree_path == str(first_path):
             raise DirectoryReleaseFailed(
                 "rmtree failed",
+                disposition=ReleaseDisposition.STILL_PARKED,
                 refusal=CleanupRefusal.REMOVE_RAISED,
                 uncleaned_path=str(first_path),
                 parked_path=f"{first_path}.parked-deadbeef",
@@ -582,7 +587,12 @@ def _release_failure(cause):
     without anybody writing a bug, and a cause nobody wrote a clause for is one
     enum member away.
     """
-    failed = DirectoryReleaseFailed("the release failed", uncleaned_path="/w/x", parked_path="/p/y")
+    failed = DirectoryReleaseFailed(
+        "the release failed",
+        disposition=ReleaseDisposition.STILL_PARKED,
+        uncleaned_path="/w/x",
+        parked_path="/p/y",
+    )
     failed.refusal = cause
     return failed
 
