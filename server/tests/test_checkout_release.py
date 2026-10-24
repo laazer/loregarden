@@ -15,6 +15,7 @@ the fields three operator surfaces read are unchanged, and a path the
 from __future__ import annotations
 
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from loregarden.models.domain import (
@@ -342,3 +343,122 @@ def test_asking_twice_about_a_refused_tree_answers_twice_the_same(session, works
     )
     assert session.exec(select(Worktree)).all() == []
     assert stray.is_dir()
+
+
+_WORKSPACE_GONE_CLAUSE = "the workspace that cut this checkout is no longer on record, so the worktrees folder cannot be named"
+_OUTSIDE_BASE_SENTENCE = "outside the worktrees folder"
+
+
+def _active_row_without_a_landing(
+    session, workspace, repo: Path, *, tree: Path, branch: str, external_id: str
+) -> Worktree:
+    """An ACTIVE checkout the table knows, with no landing on the owner.
+
+    AC4: the real premise is NO_RECEIPT. A successful DELETE (`reason==""`)
+    would miss the lying OUTSIDE_BASE sentence this pin exists to catch.
+    """
+    ticket = Ticket(
+        external_id=external_id,
+        workspace_id=workspace.id,
+        title=f"Owner of {branch}",
+        branch=branch,
+        state=TicketState.IN_PROGRESS,
+    )
+    session.add(ticket)
+    session.commit()
+    session.refresh(ticket)
+    run = AgentRun(
+        run_code=f"run-{external_id}",
+        ticket_id=ticket.id,
+        workspace_id=workspace.id,
+        agent_id="backend_implementer",
+        status=RunStatus.RUNNING,
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    tree.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "worktree", "add", "-q", "-b", branch, str(tree))
+    row = Worktree(
+        workspace_id=workspace.id,
+        agent_run_id=run.id,
+        ticket_id=ticket.id,
+        parent_branch="main",
+        worktree_path=str(tree),
+        branch=branch,
+        state=WorktreeState.ACTIVE,
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+def test_an_in_base_checkout_is_not_told_it_is_outside_the_worktrees_folder(session, tmp_path):
+    """AC4. Nested-geometry checkout, in the owning workspace's worktrees base.
+
+    ACTIVE row, no landing: the real premise is NO_RECEIPT. After `repo_root`
+    is dropped, containment is judged from that row's workspace, so an in-base
+    path cannot be told it is outside the worktrees folder. A DELETED outcome
+    (`reason==""`) fails this test — the lying refusal would never be re-tested.
+    """
+    from loregarden.services.checkout_release import release_checkout
+
+    main = make_repo(tmp_path, "loregarden")
+    workspace = Workspace(slug="lg-1488-ac4", name="lg-1488-ac4", repo_path=str(main))
+    session.add(workspace)
+    session.commit()
+    session.refresh(workspace)
+    tree = tmp_path / ".worktrees" / "unreceipted"
+    _active_row_without_a_landing(
+        session,
+        workspace,
+        main,
+        tree=tree,
+        branch="loregarden/unreceipted",
+        external_id="lg-1488-ac4",
+    )
+
+    report = release_checkout(session, str(tree))
+
+    assert report.outcome is RemovalOutcome.REFUSED
+    assert report.reason == "no_receipt"
+    assert report.reason not in {"", "cleanup_failed"}
+    assert _OUTSIDE_BASE_SENTENCE not in report.detail
+    assert tree.is_dir()
+
+
+def test_retire_checkout_refuses_when_the_rows_workspace_is_gone(session, workspace, repo):
+    """AC1. A receipted row whose workspace is no longer on record.
+
+    `_service_for` returns None; the gate refuses with WORKSPACE_GONE, records
+    `unresolved_reason`, and deletes nothing. Not UNREADABLE, not CLEANUP_FAILED,
+    not the OUTSIDE_BASE sentence.
+
+    The workspace row stays: `PRAGMA foreign_keys=ON` rejects a missing
+    `workspace_id` on the worktree, and `_refused` could not write
+    `unresolved_reason` on a dangling FK. Chat already stubs this seam the
+    same way. `create=True` so the test collects before checkout_release
+    imports `_service_for`.
+    """
+    from loregarden.services import checkout_release as checkout_release_mod
+    from loregarden.services.checkout_release import retire_checkout
+
+    row = _receipted(session, workspace, repo)
+    tree = Path(row.worktree_path)
+
+    with mock.patch.object(checkout_release_mod, "_service_for", return_value=None, create=True):
+        report = retire_checkout(session, row, str(tree))
+
+    assert report.outcome is RemovalOutcome.REFUSED
+    assert report.reason == "workspace_gone"
+    assert report.reason not in {"unreadable", "cleanup_failed"}
+    assert "Nothing was deleted" in report.detail
+    assert _WORKSPACE_GONE_CLAUSE in report.detail
+    assert _OUTSIDE_BASE_SENTENCE not in report.detail
+    assert tree.is_dir()
+    session.refresh(row)
+    assert row.state == WorktreeState.ACTIVE.value
+    assert row.unresolved_reason
+    assert _WORKSPACE_GONE_CLAUSE in row.unresolved_reason
+    assert _OUTSIDE_BASE_SENTENCE not in row.unresolved_reason

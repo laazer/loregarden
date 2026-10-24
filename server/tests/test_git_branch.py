@@ -519,6 +519,62 @@ def test_a_stale_linked_worktree_is_still_removed_and_the_checkout_retried(
     assert row.state == WorktreeState.CLEANUP.value
 
 
+def test_a_locking_checkout_nested_under_worktrees_is_released_and_the_branch_checks_out(
+    tmp_path, session
+):
+    """AC3. Production geometry the sibling fixtures hide.
+
+    Live dispatch stands in the ticket's own worktree, which already lives
+    under `.worktrees/`. Scoping the receipt gate from that path names
+    ``<ws_parent>/.worktrees/.worktrees`` as the base, so every real locking
+    checkout is OUTSIDE_BASE and self-repair never reaches DELETED.
+
+    These paths are local, not the shared `execution_root` / `scratchpad`
+    fixtures: those sit at ``tmp_path/ticket-worktree`` beside
+    ``tmp_path/primary``, so both parents are ``tmp_path`` and the lie never
+    fires. `_grant_the_gate_its_premises` is called with ``repo_root=main``
+    only — never the nested dispatch root — because planting
+    ``Workspace.repo_path`` on the nested tree is the same formula as the bug.
+    """
+    main = tmp_path / "loregarden"
+    main.mkdir()
+    _init_repo(main)
+
+    dispatch_root = tmp_path / ".worktrees" / "ticket-mine"
+    dispatch_root.parent.mkdir(parents=True, exist_ok=True)
+    _git(["worktree", "add", "-q", "-b", "other", str(dispatch_root)], cwd=main)
+
+    locked = tmp_path / ".worktrees" / "scratchpad"
+    branch = "loregarden/nested-lock"
+    _git(["worktree", "add", "-q", "-b", branch, str(locked)], cwd=main)
+
+    assert dispatch_root.is_relative_to(main.parent / ".worktrees")
+    row = _grant_the_gate_its_premises(
+        session,
+        repo_root=main,
+        tree=locked,
+        branch=branch,
+        external_id="lg-1488-nested",
+    )
+    workspace = session.get(Workspace, row.workspace_id)
+    assert workspace is not None
+    assert workspace.repo_path == str(main)
+
+    ticket = Ticket(
+        external_id="lg-1488-nested-dispatch",
+        branch=branch,
+        work_item_type=WorkItemType.TASK,
+        title="Nested dispatch",
+        workspace_id="w",
+    )
+
+    assert ensure_ticket_branch(dispatch_root, ticket, session=session) == branch
+    assert not locked.exists(), "the locking checkout is released through the gate"
+    assert _git(["branch", "--show-current"], cwd=dispatch_root).stdout.strip() == branch
+    session.refresh(row)
+    assert row.state == WorktreeState.CLEANUP.value
+
+
 def test_a_topology_git_cannot_identify_removes_nothing(
     main_checkout,
     execution_root,
