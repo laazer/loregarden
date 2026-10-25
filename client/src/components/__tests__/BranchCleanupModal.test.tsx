@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -236,6 +239,31 @@ function parked(branch: string, path: string) {
   };
 }
 
+/** Live-max checkout path, 2026-10-24. Interpolated into 1414's RESTORED sentence. */
+const RESTORED_PATH =
+  "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-blob-procedural-sdf-4-8e77a3e8";
+const WRITE_A_RECEIPT =
+  "Land the branch or publish the tree — those are the two things that write the receipt this delete needs.";
+
+function restoredSentence(path: string) {
+  return (
+    `The directory is still at ${path} and is still owned, but part of it may be gone ` +
+    `and git no longer lists it as a worktree — delete it again, or remove the directory by hand.`
+  );
+}
+
+function restored(branch: string, path = RESTORED_PATH) {
+  return {
+    deleted: branch,
+    already_gone: false,
+    removed_worktrees: false,
+    outcome: "refused" as const,
+    reason: "cleanup_failed",
+    detail: restoredSentence(path),
+    parked_path: "",
+  };
+}
+
 const ticket = (external_id: string) => ({
   id: `uuid-${external_id}`,
   external_id,
@@ -245,6 +273,10 @@ const ticket = (external_id: string) => ({
 
 function refusalBlock(): HTMLElement | null {
   return document.querySelector(".branch-cleanup-refusals");
+}
+
+function refusalHeading(): HTMLElement | null {
+  return document.querySelector(".branch-cleanup-refusals .modal-section-title");
 }
 
 async function deleteSelected() {
@@ -742,3 +774,126 @@ test("a branch holding the only copy of its commits is flagged, never pre-select
 
   await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("demo", "feature/unpushed", false, false));
 });
+
+// ===========================================================================
+// lg-external-harness-1415 — restored 200 chrome, mixed heading, CSS wrap.
+// Keep the 1026 no_receipt names above unmodified.
+// ===========================================================================
+
+test("a restored cleanup_failed 200 is amber, does not toast, and the heading drops the tail", async () => {
+  expect(RESTORED_PATH).toHaveLength(88);
+  mockDelete.mockResolvedValue(restored("feature/kept"));
+  renderModal([
+    entry({ name: "feature/kept", ahead: 0, linked_tickets: [ticket("lg-demo-7")] }),
+  ]);
+
+  await deleteSelected();
+
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+  expect(document.querySelector(".branch-triage-delete-error")).not.toBeInTheDocument();
+  expect(block).toHaveAttribute("role", "status");
+  expect(block).toHaveAttribute("aria-live", "polite");
+  expect(pushToast).not.toHaveBeenCalled();
+  expect(block.querySelector(".branch-cleanup-refusal-parked-label")).not.toBeInTheDocument();
+  expect([...block.querySelectorAll("code")].map((node) => node.textContent)).not.toContain(
+    RESTORED_PATH,
+  );
+  const detail = block.querySelector(".branch-cleanup-refusal-detail");
+  expect(detail?.textContent).toContain(RESTORED_PATH);
+  expect(detail?.textContent).toContain(restoredSentence(RESTORED_PATH));
+  const heading = refusalHeading();
+  expect(heading).toBeInTheDocument();
+  expect(heading!.textContent?.replace(/\s+/g, " ").trim()).toBe("1 branch(es) refused");
+  expect(heading!.textContent).not.toMatch(/nothing was deleted/i);
+  expect(block.textContent).toMatch(/Cleanup failed/);
+  expect(screen.queryByRole("button", { name: "Open lg-demo-7" })).not.toBeInTheDocument();
+  expect(block.textContent).not.toContain(WRITE_A_RECEIPT);
+  expect(block.textContent).not.toContain("Land the branch");
+  expect(block.textContent).not.toContain("publish the tree");
+  expect(screen.queryByRole("button", { name: /^Retry$/i })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Delete selected/ })).toBeEnabled();
+});
+
+test("a mixed no_receipt and cleanup_failed run drops the heading tail", async () => {
+  mockDelete.mockImplementation(async (_slug, branch) =>
+    branch === "feature/restored" ? restored(branch) : refused(branch),
+  );
+  renderModal([
+    entry({ name: "feature/restored", ahead: 0 }),
+    entry({ name: "feature/kept", ahead: 0 }),
+  ]);
+
+  await deleteSelected();
+
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+  expect(document.querySelectorAll(".branch-cleanup-refusals")).toHaveLength(1);
+  const heading = refusalHeading();
+  expect(heading).toBeInTheDocument();
+  expect(heading!.textContent?.replace(/\s+/g, " ").trim()).toBe("2 branch(es) refused");
+  expect(heading!.textContent).not.toMatch(/nothing was deleted/i);
+  expect(block.textContent).toMatch(/Cleanup failed/);
+  expect(block.textContent).toMatch(/No receipt/);
+  expect(block.textContent).toContain(WRITE_A_RECEIPT);
+  expect(block.textContent).toContain(restoredSentence(RESTORED_PATH));
+});
+
+test("a parked cleanup_failed 200 with a linked ticket does not end in Open <ticket>", async () => {
+  const path = "/repo/.worktrees-releasing/9f2c1ab4";
+  mockDelete.mockResolvedValue(parked("feature/stuck", path));
+  renderModal([
+    entry({ name: "feature/stuck", ahead: 0, linked_tickets: [ticket("lg-demo-7")] }),
+  ]);
+
+  await deleteSelected();
+
+  await waitFor(() =>
+    expect(document.querySelector(".branch-triage-delete-error")).toBeInTheDocument(),
+  );
+  expect(screen.queryByRole("button", { name: "Open lg-demo-7" })).not.toBeInTheDocument();
+  expect(document.body.textContent).not.toContain(WRITE_A_RECEIPT);
+});
+
+test("the refusal CSS wraps the path token and does not clamp the sentence", () => {
+  const css = readFileSync(join(__dirname, "..", "BranchTriagePanel.css"), "utf8");
+  const code = declarationsFor(css, ".branch-cleanup-refusal code");
+  const row = declarationsFor(css, ".branch-cleanup-refusal");
+  const detail = declarationsFor(css, ".branch-cleanup-refusal-detail");
+  const block = declarationsFor(css, ".branch-cleanup-refusals");
+
+  expect(code.some((line) => /word-break:\s*break-all/.test(line))).toBe(true);
+  expect(row.some((line) => /overflow-wrap:\s*anywhere/.test(line))).toBe(true);
+  expect(row.some((line) => /min-width:\s*0/.test(line))).toBe(true);
+  expect(detail.some((line) => /overflow-wrap:\s*anywhere/.test(line))).toBe(true);
+  expect(detail.some((line) => /min-width:\s*0/.test(line))).toBe(true);
+  expect(row.some((line) => /word-break:\s*break-all/.test(line))).toBe(false);
+  for (const decls of [row, detail, block]) {
+    expect(decls.some((line) => /max-height/.test(line))).toBe(false);
+    expect(decls.some((line) => /line-clamp/.test(line))).toBe(false);
+    expect(decls.some((line) => /overflow:\s*hidden/.test(line))).toBe(false);
+  }
+});
+
+function declarationsFor(css: string, selector: string): string[] {
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const found: string[] = [];
+  for (const match of stripped.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    const names = match[1].split(",").map((part) => part.trim());
+    if (names.includes(selector)) {
+      found.push(
+        ...match[2]
+          .split(";")
+          .map((line) => line.trim())
+          .filter(Boolean),
+      );
+    }
+  }
+  return found;
+}

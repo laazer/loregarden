@@ -31,10 +31,13 @@ from loregarden.services.branch_triage_service import (
     delete_branch,
     remove_branch_worktree,
 )
+from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
 from loregarden.services.file_editor import _list_branches
 from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select
 from tests.repo_templates import from_template
+from tests.worktree_helpers import grant_receipt
 
 
 def _init_repo(path: Path) -> None:
@@ -1193,3 +1196,74 @@ def test_a_delete_the_gate_allows_still_reports_deleted(client, isolated_db, tmp
     assert body["outcome"] == "deleted"
     assert body["parked_path"] == ""
     assert not path.exists()
+
+
+# ===========================================================================
+# lg-external-harness-1415 / R-HOP — both HTTP endpoints answer REFUSED vs
+# PARKED from empty-vs-nonempty parked_path. Already true at
+# checkout_release._as_removal; this pin drives RESTORED / STILL_PARKED
+# through the two writers the client calls. Expected green on HEAD.
+# Legal IFF pairs only. Do not patch _as_removal.
+# ===========================================================================
+
+_STILL_PARKED_PATH = "/tmp/.worktrees-releasing/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "disposition", "parked_path", "expected_outcome"),
+    [
+        ("remove", ReleaseDisposition.RESTORED, "", "refused"),
+        ("remove", ReleaseDisposition.STILL_PARKED, _STILL_PARKED_PATH, "parked"),
+        ("delete", ReleaseDisposition.RESTORED, "", "refused"),
+        ("delete", ReleaseDisposition.STILL_PARKED, _STILL_PARKED_PATH, "parked"),
+    ],
+    ids=[
+        "remove-restored-empty",
+        "remove-still-parked-path",
+        "delete-restored-empty",
+        "delete-still-parked-path",
+    ],
+)
+def test_both_endpoints_answer_refused_vs_parked_from_parked_path_emptiness(
+    client, isolated_db, tmp_path, endpoint, disposition, parked_path, expected_outcome
+):
+    """R-HOP: grant_receipt so retire_checkout / _as_removal actually runs.
+
+    Patch WorktreeService.remove_checkout to raise DirectoryReleaseFailed.
+    INTACT is the same hop as RESTORED (empty parked_path → refused); no third
+    body. Disposition is not a wire field.
+    """
+    slug_key = f"hop{endpoint}{disposition.name[:4].lower()}"
+    with Session(isolated_db) as session:
+        slug, branch, repo, path = _gate_fixture(session, slug_key, tmp_path)
+        ticket = session.exec(select(Ticket).where(Ticket.branch == branch)).one()
+        grant_receipt(session, ticket, repo)
+
+    failure = DirectoryReleaseFailed(
+        "rmtree failed",
+        disposition=disposition,
+        uncleaned_path=str(path),
+        parked_path=parked_path,
+    )
+    with patch.object(WorktreeService, "remove_checkout", side_effect=failure):
+        if endpoint == "remove":
+            response = client.post(
+                f"/api/workspaces/{slug}/branch-triage/worktrees/remove",
+                params={"branch": branch},
+                json={"path": str(path)},
+            )
+        else:
+            response = client.post(
+                f"/api/workspaces/{slug}/branch-triage/delete",
+                params={"branch": branch},
+                json={"force": True, "remove_worktrees": True},
+            )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["outcome"] == expected_outcome
+    assert body["parked_path"] == parked_path
+    assert body["reason"] == "cleanup_failed"
+    assert "disposition" not in body
+    for value in body.values():
+        assert value not in {"intact", "restored", "still-parked"}
