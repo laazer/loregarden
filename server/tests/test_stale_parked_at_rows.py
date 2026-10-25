@@ -223,6 +223,7 @@ def test_a_cleanup_row_with_a_vanished_parked_at_is_a_violation(
     session.refresh(row)
     assert row.state == WorktreeState.CLEANUP.value
     assert row.parked_at == ""
+    assert row.unresolved_reason == _AC14_SENTENCE.format(worktree_path=row.worktree_path)
 
 
 def test_the_invariant_is_registered_scheduled_and_honest_about_its_reentry(INVARIANT):
@@ -280,6 +281,7 @@ def test_the_repair_counts_every_row_it_cleared(INVARIANT, session, two_stale, l
         session.refresh(row)
         assert row.parked_at == ""
         assert row.state == WorktreeState.ACTIVE.value
+        assert row.unresolved_reason == _AC14_SENTENCE.format(worktree_path=row.worktree_path)
     session.refresh(live_park)
     assert live_park.parked_at != ""
 
@@ -394,6 +396,7 @@ def test_two_rows_at_one_vanished_parked_at_are_both_cleared(
         session.refresh(row)
         assert row.parked_at == ""
         assert row.state == WorktreeState.ACTIVE.value
+        assert row.unresolved_reason == _AC14_SENTENCE.format(worktree_path=row.worktree_path)
     assert list(INVARIANT.detect(session)) == []
 
 
@@ -544,3 +547,328 @@ def test_an_unreadable_worktree_path_is_kept_not_cleared(
         assert row.parked_at != ""
     finally:
         locked.chmod(stat.S_IRWXU)
+
+
+# ---------------------------------------------------------------------------
+# lg-external-harness-1416, test-break. Named mutants 1–5 and the edges the
+# design suite only pins as a side effect of a happier fixture.
+#
+# Mutants (revert with sed, never `git checkout --`):
+# 1. Repair calls settle_row_whose_checkout_is_gone — state becomes CLEANUP.
+# 2. Detector uses os.path.exists — file-at-parked_at and OSError-skip die.
+# 3. Detector keys on parked_at PRESENT — the live park copy is "repaired".
+# 4. Census rewritten as a _record_refusal path test — a planted assignment
+#    in another module still passes.
+# 5. Repair writes parked_at="" but leaves unresolved_reason.
+# ---------------------------------------------------------------------------
+
+_CENSUS_FILE = Path(__file__).resolve().parent / "test_worktree_lifecycle.py"
+_CENSUS_TEST = "test_every_writer_of_parked_at_sets_it_only_from_an_unrestored_release"
+_EXISTS_PROBES = frozenset({"exists", "lexists", "is_dir", "isdir"})
+
+
+def test_a_live_park_copy_is_left_alone(INVARIANT, session, live_park):
+    """Mutant 3. The invariant *name* reads as the opposite of the bad state.
+
+    A detector that fires when parked_at is PRESENT 'repairs' the only locator
+    of a live park copy. live_park is a companion in the design tests; this
+    one is the negative by itself, so a looser `stale.id in subject_ids`
+    cannot hide it.
+    """
+    assert list(INVARIANT.detect(session)) == []
+    assert INVARIANT.repair(session, list(INVARIANT.detect(session))) == 0
+    session.refresh(live_park)
+    assert live_park.parked_at != ""
+    assert live_park.state == WorktreeState.ACTIVE.value
+    assert Path(live_park.parked_at).is_dir()
+
+
+@pytest.mark.parametrize("state", list(WorktreeState), ids=lambda s: s.value)
+def test_every_worktree_state_with_a_vanished_parked_at_is_cleared_in_place(
+    INVARIANT, session, workspace, tmp_path, state: WorktreeState
+):
+    """AC14.2 / mutant 1. No WorktreeState filter. CLEANUP was the design's
+    one extra; an ACTIVE|CLEANUP select still misses MERGED and FAILED.
+
+    Repair must not stamp CLEANUP over a live recovered checkout.
+    """
+    row = _row(
+        session,
+        workspace,
+        path=_checkout(tmp_path, f"state-{state.value}"),
+        parked_at=_vanished(tmp_path, f"state-{state.value}.parked"),
+        external_id=f"lg-state-{state.value}",
+        state=state,
+    )
+
+    assert [v.subject_id for v in INVARIANT.detect(session)] == [row.id]
+    assert INVARIANT.repair(session, list(INVARIANT.detect(session))) == 1
+    session.refresh(row)
+    assert row.state == state.value
+    assert row.parked_at == ""
+    assert row.unresolved_reason == _AC14_SENTENCE.format(worktree_path=row.worktree_path)
+
+
+def test_a_file_at_worktree_path_is_not_this_invariant(INVARIANT, session, workspace, tmp_path):
+    """Mutant 2, the other path. directory_state calls a file ABSENT.
+
+    exists() on worktree_path would call it PRESENT, fire, and 'repair' a row
+    whose checkout is not a directory — 1452's state, not this one.
+    """
+    stump = tmp_path / "checkouts" / "was-a-checkout"
+    stump.parent.mkdir(parents=True, exist_ok=True)
+    stump.write_text("not a checkout\n", encoding="utf-8")
+    row = _row(
+        session,
+        workspace,
+        path=str(stump),
+        parked_at=_vanished(tmp_path, "file-checkout.parked"),
+        external_id="lg-file-checkout",
+    )
+
+    assert list(INVARIANT.detect(session)) == []
+    session.refresh(row)
+    assert row.parked_at != ""
+
+
+def test_both_paths_absent_is_not_this_invariant(INVARIANT, session, workspace, tmp_path):
+    """PRESENT is required. Two vanished paths are not a recovered checkout."""
+    row = _row(
+        session,
+        workspace,
+        path=_vanished(tmp_path, "gone-checkout"),
+        parked_at=_vanished(tmp_path, "gone-park"),
+        external_id="lg-both-gone",
+    )
+
+    assert list(INVARIANT.detect(session)) == []
+    session.refresh(row)
+    assert row.parked_at != ""
+
+
+def test_a_symlink_loop_at_parked_at_is_kept_not_cleared(
+    INVARIANT, session, workspace, tmp_path, caplog
+):
+    """Mutant 2. ELOOP is an errno the kernel will not explain.
+
+    exists() returns False and would fire. The chmod-unreadable case is
+    EACCES; an implementer who special-cases that errno and uses exists()
+    for the rest still treats a loop as absence.
+    """
+    park = tmp_path / "parks"
+    park.mkdir()
+    left = park / "loop-a"
+    right = park / "loop-b"
+    left.symlink_to(right)
+    right.symlink_to(left)
+    row = _row(
+        session,
+        workspace,
+        path=_checkout(tmp_path, "loop-park"),
+        parked_at=str(left),
+        external_id="lg-loop-park",
+    )
+
+    with caplog.at_level(logging.WARNING):
+        found = [v.subject_id for v in INVARIANT.detect(session)]
+    assert found == []
+    assert any(record.exc_info for record in caplog.records), (
+        "OSError skip must log at warning with exc_info"
+    )
+    session.refresh(row)
+    assert row.parked_at == str(left)
+
+
+def test_a_symlink_to_a_park_directory_is_a_live_locator(INVARIANT, session, workspace, tmp_path):
+    """os.stat follows the link; a directory at the other end is PRESENT."""
+    real = Path(_vanished(tmp_path, "real-park"))
+    real.mkdir(parents=True)
+    link = tmp_path / "parks" / "linked-park"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real)
+    row = _row(
+        session,
+        workspace,
+        path=_checkout(tmp_path, "linked-park"),
+        parked_at=str(link),
+        external_id="lg-linked-park",
+    )
+
+    assert list(INVARIANT.detect(session)) == []
+    session.refresh(row)
+    assert row.parked_at == str(link)
+
+
+def test_whitespace_parked_at_is_non_empty_and_is_a_violation(
+    INVARIANT, session, workspace, tmp_path
+):
+    """# CHECKPOINT: spec selects non-empty parked_at. Do not strip.
+
+    directory_state of whitespace is ABSENT; a PRESENT checkout makes this
+    the bad state, not an empty locator.
+    """
+    row = _row(
+        session,
+        workspace,
+        path=_checkout(tmp_path, "whitespace-park"),
+        parked_at="   ",
+        external_id="lg-whitespace-park",
+    )
+
+    assert [v.subject_id for v in INVARIANT.detect(session)] == [row.id]
+
+
+def test_the_adapter_does_not_repair_rows_it_was_not_handed(INVARIANT, session, stale):
+    """# CHECKPOINT: re-detect intersects the handed list, like 1452.
+
+    Ignoring the list and sweeping every current violation would still
+    converge, but `clear_vanished_parked_at(session, [])` returns 0, and
+    empty input to the adapter must too.
+    """
+    assert INVARIANT.repair(session, []) == 0
+    session.refresh(stale)
+    assert stale.parked_at != ""
+    assert stale.unresolved_reason == "stale parked locator"
+
+
+def test_repair_writes_both_fields_before_it_commits(INVARIANT, session, stale):
+    """Mutant 5 / R8. A commit that clears parked_at must already hold the sentence.
+
+    Two commits — parked_at first, unresolved_reason later — leave a crash
+    window where the locator is gone and the sentence is the old one.
+    """
+    snapshots: list[tuple[str, str]] = []
+    inner = session.commit
+
+    def _spy(*args: object, **kwargs: object) -> None:
+        snapshots.append((stale.parked_at, stale.unresolved_reason))
+        inner(*args, **kwargs)
+
+    session.commit = _spy
+    INVARIANT.repair(session, list(INVARIANT.detect(session)))
+    sentence = _AC14_SENTENCE.format(worktree_path=stale.worktree_path)
+    cleared = [(parked, reason) for parked, reason in snapshots if parked == ""]
+    assert cleared, "repair must commit parked_at=''"
+    assert all(reason == sentence for _, reason in cleared), (
+        "a commit that clears parked_at must also carry the AC14 sentence"
+    )
+
+
+def test_the_detector_does_not_probe_with_exists():
+    """Mutant 2. Absent is directory_state's answer, not exists()/is_dir()."""
+    tree = ast.parse(_MODULE.read_text(encoding="utf-8"), filename=str(_MODULE))
+    hits: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in _EXISTS_PROBES:
+            hits.append(node.attr)
+        if isinstance(node, ast.Name) and node.id in _EXISTS_PROBES:
+            hits.append(node.id)
+        if isinstance(node, ast.alias) and node.name in _EXISTS_PROBES:
+            hits.append(node.name)
+    assert hits == [], f"detector must not probe with exists()/is_dir(): {hits}"
+
+
+def test_the_clearer_interpolates_worktree_path_only():
+    """AC14.4. Do not use `or worktree.id`. Path is PRESENT, so non-empty."""
+    tree = ast.parse(_MODULE.read_text(encoding="utf-8"), filename=str(_MODULE))
+    fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "clear_vanished_parked_at"
+    )
+    text = ast.unparse(fn)
+    assert "worktree_path" in text
+    assert "or worktree.id" not in text
+    assert "or row.id" not in text
+
+
+def test_the_refusal_sentence_table_gains_no_ac14_member():
+    """AC14.4. Adding the sentence to _REFUSAL_SENTENCE would fire it on RESTORED."""
+    from loregarden.services.directory_release import ReleaseDisposition
+    from loregarden.services.worktree_lifecycle import _REFUSAL_SENTENCE
+
+    assert set(_REFUSAL_SENTENCE) == {
+        None,
+        ReleaseDisposition.INTACT,
+        ReleaseDisposition.STILL_PARKED,
+        ReleaseDisposition.RESTORED,
+    }
+    assert all("parked copy is gone" not in sentence for sentence in _REFUSAL_SENTENCE.values())
+
+
+def test_the_parked_at_census_is_an_ast_walk_not_a_path_test():
+    """Mutant 4. A _record_refusal path test still passes with a planted
+    `foo.parked_at = "x"` in another module.
+    """
+    src = _CENSUS_FILE.read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == _CENSUS_TEST
+    )
+    called: set[str] = set()
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name):
+            called.add(node.func.id)
+        elif isinstance(node.func, ast.Attribute):
+            called.add(node.func.attr)
+    assert "_parked_at_stores" in called
+    assert "_is_outcome_parked_path" in called
+    assert "_is_empty_string" in called
+    assert "_record_refusal" not in called
+    assert "retire_worktree" not in called
+    walker = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_parked_at_stores"
+    )
+    walker_src = ast.unparse(walker)
+    assert "ast.Assign" in walker_src
+    assert "ast.AnnAssign" in walker_src
+    assert "ast.AugAssign" in walker_src
+    assert "db/versions/" in walker_src
+
+
+def test_a_planted_parked_at_assignment_is_visible_to_the_census_walker():
+    """Mutant 4. The walker the census uses must see `foo.parked_at = "x"`."""
+    from tests.test_worktree_lifecycle import _enclosing_function, _parked_at_targets
+
+    snippet = "def throwaway(foo):\n    foo.parked_at = 'x'\n"
+    tree = ast.parse(snippet)
+    hits: list[tuple[str | None, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        if any(_parked_at_targets(target) for target in node.targets):
+            hits.append((_enclosing_function(tree, node.lineno), ast.unparse(node.value)))
+    assert hits == [("throwaway", "'x'")]
+
+
+def test_the_live_path_writer_predicate_rejects_a_literal_and_an_empty_string():
+    """AC14.5. `_record_refusal` copies `outcome.parked_path`, not a literal."""
+    from tests.test_worktree_lifecycle import _is_empty_string, _is_outcome_parked_path
+
+    literal = ast.parse("x.parked_at = 'parked'").body[0].value
+    empty = ast.parse("x.parked_at = ''").body[0].value
+    copied = ast.parse("x.parked_at = outcome.parked_path").body[0].value
+    assert not _is_outcome_parked_path(literal)
+    assert not _is_outcome_parked_path(empty)
+    assert _is_outcome_parked_path(copied)
+    assert _is_empty_string(empty)
+    assert not _is_empty_string(copied)
+    assert not _is_empty_string(literal)
+
+
+def test_the_census_does_not_treat_a_comment_or_a_field_default_as_a_writer():
+    """AC14.5. No text-grep (`baxter_chat_service.py:499` is a comment).
+    Skip class-body AnnAssign (`git_tables.py:143`). Skip `db/versions/`.
+    """
+    from tests.test_worktree_lifecycle import _parked_at_stores
+
+    relatives = {relative for relative, _func, _value in _parked_at_stores()}
+    assert not any(path.startswith("db/versions/") for path in relatives)
+    assert "models/domain/git_tables.py" not in relatives
+    assert not any("baxter_chat_service" in path for path in relatives)

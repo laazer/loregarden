@@ -110,6 +110,25 @@ def test_a_report_only_invariant_must_say_what_a_person_does():
         Invariant(**{**probe.__dict__, "repair": None})
 
 
+def test_an_expected_invariant_may_omit_prevented_by():
+    """AC14.6. Do not change Invariant.__post_init__: EXPECTED still does not
+    require the field. A pointer that is set is existence-checked; one that
+    is not set is still legal.
+    """
+    invariant = Invariant(
+        name="probe_invariant",
+        ticket="lg-probe-1",
+        statement="probe rows do not exist",
+        detect=lambda _session: [],
+        repair=lambda _session, _violations: 0,
+        reentry=InvariantReentry.EXPECTED,
+        since=date(2026, 9, 1),
+        prevented_by="",
+        expected_because="the world moves",
+    )
+    assert invariant.prevented_by == ""
+
+
 # ---- backlog versus re-entry ------------------------------------------------
 
 SINCE = date(2026, 9, 1)
