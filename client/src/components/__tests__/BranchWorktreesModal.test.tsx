@@ -35,6 +35,18 @@ const mockRemove = removeBranchWorktree as jest.MockedFunction<typeof removeBran
 const PATH_ONE = "/repo/.worktrees/tree-one";
 const PATH_TWO = "/repo/.worktrees/tree-two";
 const PARKED = "/repo/.worktrees-releasing/3f1c8a92";
+/** Live-max checkout path, 2026-10-24. Interpolated into 1414's RESTORED sentence. */
+const RESTORED_PATH =
+  "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-blob-procedural-sdf-4-8e77a3e8";
+const WRITE_A_RECEIPT =
+  "Land the branch or publish the tree — those are the two things that write the receipt this delete needs.";
+
+function restoredSentence(path: string) {
+  return (
+    `The directory is still at ${path} and is still owned, but part of it may be gone ` +
+    `and git no longer lists it as a worktree — delete it again, or remove the directory by hand.`
+  );
+}
 
 function branchWith(
   paths: string[] = [PATH_ONE],
@@ -92,6 +104,17 @@ function parkedResult(path: string) {
   };
 }
 
+function restoredResult(path: string) {
+  return {
+    branch: "feature/x",
+    removed_path: path,
+    outcome: "refused" as const,
+    reason: "cleanup_failed",
+    detail: restoredSentence(path),
+    parked_path: "",
+  };
+}
+
 function renderModal(branch: BranchTriageEntry) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const onClose = jest.fn();
@@ -109,6 +132,10 @@ function deleteRow(index = 0) {
 
 function refusalBlock(): HTMLElement | null {
   return document.querySelector(".branch-cleanup-refusals");
+}
+
+function refusalHeading(): HTMLElement | null {
+  return document.querySelector(".branch-cleanup-refusals .modal-section-title");
 }
 
 beforeEach(() => {
@@ -293,3 +320,76 @@ function blurAsABrowserWould() {
   document.body.setAttribute("tabindex", "-1");
   document.body.focus();
 }
+
+const linkedTicket: BranchTriageEntry["linked_tickets"] = [
+  { id: "uuid-lg-demo-9", external_id: "lg-demo-9", title: "t", state: "in_progress" },
+];
+
+// --- lg-external-harness-1415 / R-TOAST, R-ROW, R-HEADING -----------------
+
+test("a restored cleanup_failed 200 is amber, does not toast, and the heading drops the tail", async () => {
+  expect(RESTORED_PATH).toHaveLength(88);
+  mockRemove.mockResolvedValue(restoredResult(RESTORED_PATH));
+  renderModal(branchWith([RESTORED_PATH], linkedTicket));
+
+  deleteRow();
+
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+  expect(document.querySelector(".branch-triage-delete-error")).not.toBeInTheDocument();
+  expect(block).toHaveAttribute("role", "status");
+  expect(block).toHaveAttribute("aria-live", "polite");
+  expect(pushToast).not.toHaveBeenCalled();
+  expect(block.querySelector(".branch-cleanup-refusal-parked-label")).not.toBeInTheDocument();
+  const heading = refusalHeading();
+  expect(heading).toBeInTheDocument();
+  expect(heading!.textContent?.replace(/\s+/g, " ").trim()).toBe("1 worktree(s) refused");
+  expect(heading!.textContent).not.toMatch(/nothing was deleted/i);
+  expect(block.textContent).toContain(restoredSentence(RESTORED_PATH));
+  expect(screen.queryByRole("button", { name: "Open lg-demo-9" })).not.toBeInTheDocument();
+  expect(block.textContent).not.toContain(WRITE_A_RECEIPT);
+  expect(block.textContent).not.toContain("Land the branch");
+  expect(block.textContent).not.toContain("publish the tree");
+  expect(screen.queryByRole("button", { name: /^Retry$/i })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Delete$/ })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: /Deleting/ })).not.toBeInTheDocument();
+});
+
+test("a parked cleanup_failed 200 with a linked ticket does not end in Open <ticket>", async () => {
+  mockRemove.mockResolvedValue(parkedResult(PATH_ONE));
+  renderModal(branchWith([PATH_ONE], linkedTicket));
+
+  deleteRow();
+
+  await waitFor(() =>
+    expect(document.querySelector(".branch-triage-delete-error")).toBeInTheDocument(),
+  );
+  expect(screen.queryByRole("button", { name: "Open lg-demo-9" })).not.toBeInTheDocument();
+  expect(document.body.textContent).not.toContain(WRITE_A_RECEIPT);
+});
+
+test("a restored cleanup_failed 200 with no linked ticket does not end in WRITE_A_RECEIPT", async () => {
+  // Kill (d) no-ticket half: designer pinned Open-absent with a ticket. HEAD
+  // always appends WRITE_A_RECEIPT when ticket is null, which is the false
+  // receipt-gate ending AC8 removes.
+  mockRemove.mockResolvedValue(restoredResult(RESTORED_PATH));
+  renderModal(branchWith([RESTORED_PATH]));
+
+  deleteRow();
+
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+  expect(block.textContent).toContain(restoredSentence(RESTORED_PATH));
+  expect(block.textContent).not.toContain(WRITE_A_RECEIPT);
+  expect(screen.queryByRole("button", { name: /^Open / })).not.toBeInTheDocument();
+  const details = [...block.querySelectorAll(".branch-cleanup-refusal-detail")].map(
+    (node) => node.textContent,
+  );
+  expect(details.filter((text) => text === WRITE_A_RECEIPT)).toHaveLength(0);
+});

@@ -784,6 +784,8 @@ a.branch-triage-badge:hover {
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .branch-cleanup-refusal-head {
@@ -797,9 +799,15 @@ a.branch-triage-badge:hover {
   font-family: var(--mono);
   font-size: 11px;
   color: var(--tx);
+  word-break: break-all;
 }
 
 .branch-cleanup-refusal-parked-label,
 .branch-cleanup-refusal-detail {
   color: var(--txm);
+}
+
+.branch-cleanup-refusal-detail {
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
