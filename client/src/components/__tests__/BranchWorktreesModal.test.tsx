@@ -57,6 +57,7 @@ function branchWith(
     is_current: false,
     is_base: false,
     squash_merged: false,
+    commits_only_here: 0,
     ahead: 2,
     behind: 0,
     dirty: false,
