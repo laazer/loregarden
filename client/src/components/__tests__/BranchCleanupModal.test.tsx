@@ -861,6 +861,77 @@ test("a parked cleanup_failed 200 with a linked ticket does not end in Open <tic
   expect(document.body.textContent).not.toContain(WRITE_A_RECEIPT);
 });
 
+test("a restored cleanup_failed 200 with no linked ticket does not end in WRITE_A_RECEIPT", async () => {
+  mockDelete.mockResolvedValue(restored("feature/kept"));
+  renderModal([entry({ name: "feature/kept", ahead: 0 })]);
+
+  await deleteSelected();
+
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+  expect(block.textContent).toContain(restoredSentence(RESTORED_PATH));
+  expect(block.textContent).not.toContain(WRITE_A_RECEIPT);
+  expect(screen.queryByRole("button", { name: /^Open / })).not.toBeInTheDocument();
+});
+
+test("a mixed run keeps WRITE_A_RECEIPT on the no_receipt row only", async () => {
+  // Kill (d) mixed: the designer mixed test asserts WRITE_A_RECEIPT on the
+  // whole block, so a cleanup_failed row that also appends it still passes.
+  mockDelete.mockImplementation(async (_slug, branch) =>
+    branch === "feature/restored" ? restored(branch) : refused(branch),
+  );
+  renderModal([
+    entry({ name: "feature/restored", ahead: 0 }),
+    entry({ name: "feature/kept", ahead: 0 }),
+  ]);
+
+  await deleteSelected();
+
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+  const groups = [...block.querySelectorAll(".branch-cleanup-refusal-group")];
+  const cleanup = groups.find((group) => /Cleanup failed/.test(group.textContent ?? ""));
+  const receipt = groups.find((group) => /No receipt/.test(group.textContent ?? ""));
+  expect(cleanup).toBeTruthy();
+  expect(receipt).toBeTruthy();
+  expect(cleanup!.textContent).toContain(restoredSentence(RESTORED_PATH));
+  expect(cleanup!.textContent).not.toContain(WRITE_A_RECEIPT);
+  expect(receipt!.textContent).toContain(WRITE_A_RECEIPT);
+});
+
+test("cleanup_failed skips the receipt ending even when detail names landing and publishing", async () => {
+  // Discriminator is the reason key, never a substring of detail. A restored
+  // failure whose detail happens to name the two verbs is still not a
+  // receipt-gate miss.
+  mockDelete.mockResolvedValue({
+    ...restored("feature/kept"),
+    detail: "Nothing was deleted. Land the branch or publish the tree first.",
+  });
+  renderModal([
+    entry({ name: "feature/kept", ahead: 0, linked_tickets: [ticket("lg-demo-7")] }),
+  ]);
+
+  await deleteSelected();
+
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+  expect(screen.queryByRole("button", { name: "Open lg-demo-7" })).not.toBeInTheDocument();
+  const details = [...block.querySelectorAll(".branch-cleanup-refusal-detail")].map(
+    (node) => node.textContent,
+  );
+  expect(details.filter((text) => text === WRITE_A_RECEIPT)).toHaveLength(0);
+  expect(refusalHeading()!.textContent).not.toMatch(/nothing was deleted/i);
+});
+
 test("the refusal CSS wraps the path token and does not clamp the sentence", () => {
   const css = readFileSync(join(__dirname, "..", "BranchTriagePanel.css"), "utf8");
   const code = declarationsFor(css, ".branch-cleanup-refusal code");
@@ -874,6 +945,9 @@ test("the refusal CSS wraps the path token and does not clamp the sentence", () 
   expect(detail.some((line) => /overflow-wrap:\s*anywhere/.test(line))).toBe(true);
   expect(detail.some((line) => /min-width:\s*0/.test(line))).toBe(true);
   expect(row.some((line) => /word-break:\s*break-all/.test(line))).toBe(false);
+  // break-all on the detail would smash the restored sentence at every
+  // character. Wrap the 88-character token with overflow-wrap, not break-all.
+  expect(detail.some((line) => /word-break:\s*break-all/.test(line))).toBe(false);
   for (const decls of [row, detail, block]) {
     expect(decls.some((line) => /max-height/.test(line))).toBe(false);
     expect(decls.some((line) => /line-clamp/.test(line))).toBe(false);

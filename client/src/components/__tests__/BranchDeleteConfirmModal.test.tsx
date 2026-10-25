@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 import { BranchDeleteConfirmModal } from "../BranchDeleteConfirmModal";
 import type { BranchTriageEntry } from "../../lib/branchTriageApi";
+import { pushToast } from "../../state/toastStore";
 
 /**
  * lg-external-harness-1026 — the single-branch confirm dialog, once the gate
@@ -82,6 +83,7 @@ function refusalHeading(): HTMLElement | null {
 
 beforeEach(() => {
   mockNavigate.mockReset();
+  (pushToast as jest.Mock).mockReset();
 });
 
 test("a refusal renders amber and says plainly that nothing was deleted", () => {
@@ -286,4 +288,7 @@ test("a cleanup_failed refusal heading drops the nothing-was-deleted tail", () =
   expect(heading!.textContent).not.toMatch(/nothing was deleted/i);
   expect(refusalBlock()?.textContent).toContain(RESTORED_DETAIL);
   expect(screen.queryByRole("button", { name: /^Retry$/i })).not.toBeInTheDocument();
+  // AC9: Confirm is not a toast site. BranchTriageList owns that mutation's
+  // toast; a second one would clamp the restored sentence.
+  expect(pushToast).not.toHaveBeenCalled();
 });

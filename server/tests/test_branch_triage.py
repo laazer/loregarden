@@ -1267,3 +1267,49 @@ def test_both_endpoints_answer_refused_vs_parked_from_parked_path_emptiness(
     assert "disposition" not in body
     for value in body.values():
         assert value not in {"intact", "restored", "still-parked"}
+
+
+def test_the_hop_pin_does_not_treat_an_illegal_iff_pair_as_the_restored_pin():
+    """Kill (c): RESTORED + nonempty parked_path asserting parked looks pinned
+    while a production RESTORED that leaked a path would toast a vanished
+    directory. Legal IFF only. INTACT is the same hop as RESTORED — no third
+    body. Do not patch _as_removal.
+
+    # CHECKPOINT: inspect the parametrize table, do not construct the illegal
+    pairs as HTTP cases — that is the false pin this kill exists to refuse.
+    """
+    marks = test_both_endpoints_answer_refused_vs_parked_from_parked_path_emptiness.pytestmark
+    parametrize = next(mark for mark in marks if mark.name == "parametrize")
+    _argnames, rows = parametrize.args
+    endpoints: set[str] = set()
+    dispositions: set[ReleaseDisposition] = set()
+    for endpoint, disposition, parked_path, expected_outcome in rows:
+        endpoints.add(endpoint)
+        dispositions.add(disposition)
+        if disposition is ReleaseDisposition.RESTORED:
+            assert parked_path == "", (
+                "RESTORED pin must use empty parked_path; nonempty would assert "
+                "parked from the hop and hide a leaked path toasting a vanished dir"
+            )
+            assert expected_outcome == "refused"
+        elif disposition is ReleaseDisposition.STILL_PARKED:
+            assert parked_path, "STILL_PARKED pin must carry a nonempty parked_path"
+            assert expected_outcome == "parked"
+        else:
+            raise AssertionError(
+                f"illegal disposition {disposition!r}: INTACT is the same hop as "
+                "RESTORED — no third body; do not construct RESTORED+nonempty or "
+                "STILL_PARKED+empty"
+            )
+    assert endpoints == {"remove", "delete"}
+    assert dispositions == {ReleaseDisposition.RESTORED, ReleaseDisposition.STILL_PARKED}
+
+    hop_src = (
+        Path(__file__)
+        .read_text(encoding="utf-8")
+        .split("def test_both_endpoints_answer_refused_vs_parked_from_parked_path_emptiness", 1)[1]
+    )
+    hop_src = hop_src.split("\ndef ", 1)[0]
+    assert 'patch.object(WorktreeService, "remove_checkout"' in hop_src
+    assert '"_as_removal"' not in hop_src
+    assert "'_as_removal'" not in hop_src

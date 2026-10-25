@@ -369,3 +369,26 @@ test("a parked cleanup_failed 200 with a linked ticket does not end in Open <tic
   expect(screen.queryByRole("button", { name: "Open lg-demo-9" })).not.toBeInTheDocument();
   expect(document.body.textContent).not.toContain(WRITE_A_RECEIPT);
 });
+
+test("a restored cleanup_failed 200 with no linked ticket does not end in WRITE_A_RECEIPT", async () => {
+  // Kill (d) no-ticket half: designer pinned Open-absent with a ticket. HEAD
+  // always appends WRITE_A_RECEIPT when ticket is null, which is the false
+  // receipt-gate ending AC8 removes.
+  mockRemove.mockResolvedValue(restoredResult(RESTORED_PATH));
+  renderModal(branchWith([RESTORED_PATH]));
+
+  deleteRow();
+
+  const block = await waitFor(() => {
+    const found = refusalBlock();
+    expect(found).toBeInTheDocument();
+    return found!;
+  });
+  expect(block.textContent).toContain(restoredSentence(RESTORED_PATH));
+  expect(block.textContent).not.toContain(WRITE_A_RECEIPT);
+  expect(screen.queryByRole("button", { name: /^Open / })).not.toBeInTheDocument();
+  const details = [...block.querySelectorAll(".branch-cleanup-refusal-detail")].map(
+    (node) => node.textContent,
+  );
+  expect(details.filter((text) => text === WRITE_A_RECEIPT)).toHaveLength(0);
+});
