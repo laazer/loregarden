@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 import { BranchDeleteConfirmModal } from "../BranchDeleteConfirmModal";
 import type { BranchTriageEntry } from "../../lib/branchTriageApi";
+import { pushToast } from "../../state/toastStore";
 
 /**
  * lg-external-harness-1026 — the single-branch confirm dialog, once the gate
@@ -29,6 +30,11 @@ jest.mock("../../state/toastStore", () => ({
 }));
 
 const PARKED = "/repo/.worktrees-releasing/8c2d44f1";
+const RESTORED_PATH =
+  "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-blob-procedural-sdf-4-8e77a3e8";
+const RESTORED_DETAIL =
+  `The directory is still at ${RESTORED_PATH} and is still owned, but part of it may be gone ` +
+  `and git no longer lists it as a worktree — delete it again, or remove the directory by hand.`;
 
 function entry(overrides: Partial<BranchTriageEntry> = {}): BranchTriageEntry {
   return {
@@ -71,8 +77,13 @@ function refusalBlock(): HTMLElement | null {
   return document.querySelector(".branch-cleanup-refusals");
 }
 
+function refusalHeading(): HTMLElement | null {
+  return document.querySelector(".branch-cleanup-refusals .modal-section-title");
+}
+
 beforeEach(() => {
   mockNavigate.mockReset();
+  (pushToast as jest.Mock).mockReset();
 });
 
 test("a refusal renders amber and says plainly that nothing was deleted", () => {
@@ -257,3 +268,27 @@ function blurAsABrowserWould() {
   document.body.setAttribute("tabindex", "-1");
   document.body.focus();
 }
+
+// --- lg-external-harness-1415 / R-HEADING ---------------------------------
+
+test("a cleanup_failed refusal heading drops the nothing-was-deleted tail", () => {
+  renderModal({
+    outcome: "refused",
+    refusal: {
+      reason: "cleanup_failed",
+      detail: RESTORED_DETAIL,
+      parked_path: "",
+    },
+  });
+
+  const heading = refusalHeading();
+  expect(heading).toBeInTheDocument();
+  expect(heading!.textContent).toMatch(/refused/);
+  expect(heading!.textContent?.replace(/\s+/g, " ").trim()).toBe("1 branch(es) refused");
+  expect(heading!.textContent).not.toMatch(/nothing was deleted/i);
+  expect(refusalBlock()?.textContent).toContain(RESTORED_DETAIL);
+  expect(screen.queryByRole("button", { name: /^Retry$/i })).not.toBeInTheDocument();
+  // AC9: Confirm is not a toast site. BranchTriageList owns that mutation's
+  // toast; a second one would clamp the restored sentence.
+  expect(pushToast).not.toHaveBeenCalled();
+});

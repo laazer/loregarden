@@ -27,8 +27,8 @@ const WRITE_A_RECEIPT =
 
 /**
  * The row's own ending: a control where there is a ticket to open, the two
- * verbs where there is not. A refusal that ends in prose tells the operator
- * what happened and not what to do about it.
+ * verbs where there is not — except cleanup_failed, which is not a receipt
+ * miss, so the row ends at notice.detail.
  */
 export function BranchNoticeRow({ notice }: { notice: BranchRemovalNotice }) {
   const navigate = useNavigate();
@@ -47,7 +47,7 @@ export function BranchNoticeRow({ notice }: { notice: BranchRemovalNotice }) {
       {notice.detail ? (
         <span className="branch-cleanup-refusal-detail">{notice.detail}</span>
       ) : null}
-      {ticket ? (
+      {notice.reason === "cleanup_failed" ? null : ticket ? (
         <Button variant="secondary" compact onClick={() => navigate(ticketPath(ticket.id))}>
           Open {ticket.external_id}
         </Button>
@@ -59,11 +59,12 @@ export function BranchNoticeRow({ notice }: { notice: BranchRemovalNotice }) {
 }
 
 /**
- * The amber block: the gate refused, so nothing was lost.
+ * The amber block: a refused outcome, not a transport error.
  *
  * Deliberately not the red `.branch-triage-delete-error` block a transport
- * failure uses. A refusal means the safety bar worked, and styling it as a
- * failure is how an operator learns to force past one. It is announced
+ * failure uses. A no_receipt refusal means the safety bar worked; a
+ * cleanup_failed refusal may have unlinked part of the tree, so the heading
+ * drops "nothing was deleted" when any row is that reason. It is announced
  * politely and takes no focus, so a retry needs no re-navigation, and it has
  * no entrance animation: the modal is already on screen and this is
  * information wanted now rather than a thing to watch arrive.
@@ -86,12 +87,13 @@ export function BranchRefusalBlock({
   const groups = groupNoticesByReason(notices)
     .map((group) => ({ ...group, visible: group.items.filter((item) => shown.has(item)) }))
     .filter((group) => group.visible.length > 0);
+  const heading = notices.some((notice) => notice.reason === "cleanup_failed")
+    ? `${notices.length} ${pluralNoun} refused`
+    : `${notices.length} ${pluralNoun} refused — nothing was deleted`;
 
   return (
     <div className="branch-cleanup-refusals" role="status" aria-live="polite">
-      <div className="modal-section-title">
-        {notices.length} {pluralNoun} refused — nothing was deleted
-      </div>
+      <div className="modal-section-title">{heading}</div>
       {groups.map((group) => (
         <div key={group.reason} className="branch-cleanup-refusal-group">
           <div className="branch-cleanup-refusal-reason">
