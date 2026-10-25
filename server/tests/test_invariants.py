@@ -76,12 +76,15 @@ def _test_functions(path: Path) -> set[str]:
 
 @pytest.mark.parametrize(
     "invariant",
-    [i for i in INVARIANTS if i.reentry is InvariantReentry.DEFECT],
+    [i for i in INVARIANTS if i.prevented_by],
     ids=lambda i: i.name,
 )
 def test_every_defect_invariant_points_at_a_prevention_test_that_exists(invariant: Invariant):
     """`prevented_by` is the claim a re-entry falsifies, so it must name a real test.
 
+    DEFECT requires the field; EXPECTED may set it. Parametrize on
+    `bool(invariant.prevented_by)` so an EXPECTED pointer cannot rot either.
+    `__post_init__` is unchanged: EXPECTED still does not require the field.
     The test itself runs with the suite; this only proves the pointer is not stale,
     which a rename would otherwise make silently.
     """
