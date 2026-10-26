@@ -1054,3 +1054,235 @@ def test_plan_and_capture_stay_in_artifact_service():
     assert artifact_service._ticket_diff_plan.__module__ == "loregarden.services.artifact_service"
     assert hasattr(artifact_service, "_capture_from_plan")
     assert artifact_service._capture_from_plan.__module__ == "loregarden.services.artifact_service"
+
+
+# ---------------------------------------------------------------------------
+# test-break — mutations the design suite still lets through
+# ---------------------------------------------------------------------------
+
+
+def test_ticket_diff_plan_encodes_skip_separately_from_against_none(
+    session, workspace, ticket, repo
+):
+    """R2: skip is a third state. against=None is no-parent (vs-main is correct).
+
+    An implementer who encodes skip as against=None makes skip+valid-stored
+    indistinguishable from no-parent reuse, and skip+absent-stored fall through
+    to vs-main. # CHECKPOINT
+    """
+    unset = artifact_service._ticket_diff_plan(session, ticket=ticket, workspace=workspace)
+    assert unset.skip is False
+    assert unset.against is None
+    assert unset.path == repo
+
+    _active_tree(session, workspace, ticket, repo, parent_branch="integration/lg-root-1")
+    with mock.patch.object(artifact_service, "live_diff_base", return_value=None) as live:
+        skipped = artifact_service._ticket_diff_plan(session, ticket=ticket, workspace=workspace)
+    live.assert_called_once()
+    assert skipped.skip is True
+    assert skipped.against is None
+
+
+def test_capture_from_plan_three_states(tmp_path):
+    """R2: skip → None (no capture); against set → kwargs; else omit against=."""
+    graph = _ticket_local_graph(tmp_path)
+    ws = _capture_ws(graph.repo)
+    plan_cls = artifact_service._TicketDiffPlan
+
+    with mock.patch.object(
+        artifact_service, "capture_git_diff", return_value=_TICKET_LOCAL
+    ) as capture:
+        skipped = artifact_service._capture_from_plan(
+            ws, plan_cls(path=graph.checkout, against=None, skip=True)
+        )
+    assert skipped is None
+    capture.assert_not_called()
+
+    with mock.patch.object(
+        artifact_service, "capture_git_diff", return_value=_TICKET_LOCAL
+    ) as capture:
+        against = artifact_service._capture_from_plan(
+            ws, plan_cls(path=graph.checkout, against=_FAKE_SHA, skip=False)
+        )
+    capture.assert_called_once()
+    args, kwargs = capture.call_args
+    assert args == (ws, graph.checkout)
+    assert kwargs == {"against": _FAKE_SHA}
+    assert against == _TICKET_LOCAL
+
+    with mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture:
+        omitted = artifact_service._capture_from_plan(
+            ws, plan_cls(path=graph.checkout, against=None, skip=False)
+        )
+    capture.assert_called_once()
+    args, kwargs = capture.call_args
+    assert args == (ws, graph.checkout)
+    assert "against" not in kwargs
+    assert omitted == _CAPTURED
+
+
+def test_refresh_overwrites_a_stored_vs_main_diff(session, tmp_path):
+    """R3 + R4: reuse lives only in ensure. refresh recaptures stored vs-main."""
+    graph = _ticket_local_graph(tmp_path)
+    workspace = _graph_workspace(session, graph.repo)
+    ticket = make_ticket(session, workspace)
+    run, _row = _bind_worktree(session, workspace, ticket, graph)
+    _plant_vs_main(session, ticket)
+    refresh_execution_artifacts(session, ticket=ticket, run=run, workspace=workspace)
+    rows = _diff_rows(session, ticket)
+    assert len(rows) == 1
+    payload = json.loads(rows[0].content_json)
+    paths = _section_paths(payload)
+    assert rows[0].title != "client/package.json"
+    assert rows[0].title == str(payload.get("file") or "git diff")
+    assert "ticket.py" in paths
+    assert "server/foo.py" in paths
+    assert "sibling.txt" not in paths
+    assert "client/package.json" not in paths
+    assert payload["range"] == graph.merge_base
+    assert payload["range"] != "main"
+
+
+def test_refresh_has_no_stored_row_reuse_gate(session, workspace, ticket, repo):
+    """R4: matching stored.range still recaptures on refresh. # CHECKPOINT"""
+    run, row = _active_tree(session, workspace, ticket, repo, parent_branch="integration/lg-root-1")
+    stored = {
+        "file": "ticket.py",
+        "range": _FAKE_SHA,
+        "sections": [{"path": "ticket.py", "add": 1, "del": 0, "lines": []}],
+    }
+    session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.DIFF,
+            title="ticket.py",
+            content_json=json.dumps(stored),
+        )
+    )
+    session.commit()
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=_FAKE_SHA),
+        mock.patch.object(
+            artifact_service, "capture_git_diff", return_value=_TICKET_LOCAL
+        ) as capture,
+    ):
+        refresh_execution_artifacts(session, ticket=ticket, run=run, workspace=workspace)
+    capture.assert_called_once()
+    args, kwargs = capture.call_args
+    assert args == (workspace, Path(row.worktree_path))
+    assert kwargs == {"against": _FAKE_SHA}
+
+
+@pytest.mark.parametrize("stored_range", ["master", "origin/main"])
+def test_sha_inequality_recaptures_without_special_casing_main(
+    session, workspace, ticket, repo, stored_range
+):
+    """R4: recapture is SHA inequality, not `range == 'main'`."""
+    _active_tree(session, workspace, ticket, repo, parent_branch="integration/lg-root-1")
+    stored = {
+        "file": "client/package.json",
+        "range": stored_range,
+        "sections": [{"path": "client/package.json", "add": 1, "del": 0, "lines": []}],
+    }
+    session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.DIFF,
+            title="client/package.json",
+            content_json=json.dumps(stored),
+        )
+    )
+    session.commit()
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=_FAKE_SHA),
+        mock.patch.object(
+            artifact_service, "capture_git_diff", return_value=_TICKET_LOCAL
+        ) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    capture.assert_called_once()
+    assert capture.call_args.kwargs == {"against": _FAKE_SHA}
+    assert result == _TICKET_LOCAL
+    rows = _diff_rows(session, ticket)
+    assert len(rows) == 1
+    assert rows[0].title == "ticket.py"
+
+
+def test_invalid_stored_diff_with_a_live_sha_recaptures(session, workspace, ticket, repo):
+    """R4: empty sections + against is SHA → recapture, not skip-to-None."""
+    _active_tree(session, workspace, ticket, repo, parent_branch="integration/lg-root-1")
+    session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.DIFF,
+            title="old.py",
+            content_json=json.dumps({"file": "old.py", "range": "main", "sections": []}),
+        )
+    )
+    session.commit()
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=_FAKE_SHA),
+        mock.patch.object(
+            artifact_service, "capture_git_diff", return_value=_TICKET_LOCAL
+        ) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    capture.assert_called_once()
+    assert capture.call_args.kwargs == {"against": _FAKE_SHA}
+    assert result == _TICKET_LOCAL
+
+
+def test_against_set_never_calls_git_base_ref(tmp_path):
+    """R1: against-set has no fallback to git_base_ref / _PREFERRED_BASE / vs-index."""
+    empty_root = tmp_path / "empty"
+    dirty_root = tmp_path / "dirty"
+    empty_root.mkdir()
+    dirty_root.mkdir()
+    empty_graph = _ticket_local_graph(empty_root, commit_ticket=False, dirty_foo=False)
+    dirty_graph = _ticket_local_graph(dirty_root)
+    staged = empty_graph.checkout / "staged.txt"
+    staged.write_text("staged vs-index bait\n")
+    git(empty_graph.checkout, "add", "--", "staged.txt")
+    staged.unlink()
+    empty_ws = _capture_ws(empty_graph.repo)
+    dirty_ws = _capture_ws(dirty_graph.repo)
+    with mock.patch.object(artifact_service, "git_base_ref", return_value="main") as base:
+        empty = capture_git_diff(empty_ws, empty_graph.checkout, against=empty_graph.merge_base)
+        failed = capture_git_diff(empty_ws, empty_graph.checkout, against="this-ref-does-not-exist")
+        hit = capture_git_diff(dirty_ws, dirty_graph.checkout, against=dirty_graph.merge_base)
+    assert empty is None
+    assert failed is None
+    assert hit is not None
+    assert hit["range"] == dirty_graph.merge_base
+    base.assert_not_called()
+
+
+def test_short_sha_against_is_emitted_as_range_without_expansion(tmp_path):
+    """R1: no SHA-shape check and no rev-parse rewrite. range is the string passed."""
+    graph = _ticket_local_graph(tmp_path)
+    ws = _capture_ws(graph.repo)
+    short = graph.merge_base[:7]
+    diff = capture_git_diff(ws, graph.checkout, against=short)
+    assert diff is not None
+    assert diff["range"] == short
+    assert diff["range"] != graph.merge_base
+    assert "ticket.py" in _section_paths(diff)
+    assert "server/foo.py" in _section_paths(diff)
+
+
+def test_ensure_reuses_after_recapture_on_the_same_sha(session, tmp_path):
+    """R4 order: first ensure recaptures vs-main; second ensure reuses that SHA."""
+    graph = _ticket_local_graph(tmp_path)
+    workspace = _graph_workspace(session, graph.repo)
+    ticket = make_ticket(session, workspace)
+    _bind_worktree(session, workspace, ticket, graph)
+    _plant_vs_main(session, ticket)
+    first = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    assert first is not None
+    assert first["range"] == graph.merge_base
+    with mock.patch.object(artifact_service, "capture_git_diff", wraps=capture_git_diff) as capture:
+        second = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    capture.assert_not_called()
+    assert second is not None
+    assert second["range"] == graph.merge_base
+    assert _section_paths(second) == _section_paths(first)
