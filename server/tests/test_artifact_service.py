@@ -799,12 +799,23 @@ def test_capture_git_diff_against_set_git_failure_returns_none_not_vs_main(tmp_p
 
 
 def test_capture_git_diff_against_set_empty_stat_returns_none_not_vs_main(tmp_path):
-    """AC-R1.3 empty stat vs SHA → None; no vs-main / vs-index fallback."""
+    """AC-R1.3 empty stat vs SHA → None; no vs-main / vs-index fallback.
+
+    A fully clean tree is not enough: today's empty-stat path at
+    `_stat_and_patch(cwd, None)` is vs-index, which is also empty then.
+    Stage a file and delete it from the worktree so vs-index is nonempty
+    while `git diff <SHA>` stays empty — falling through yields
+    range='working tree', not None.
+    """
     graph = _ticket_local_graph(tmp_path, commit_ticket=False, dirty_foo=False)
     ws = _capture_ws(graph.repo)
     omitted = capture_git_diff(ws, graph.checkout)
     assert omitted is not None
     assert "sibling.txt" in _section_paths(omitted)
+    staged = graph.checkout / "staged.txt"
+    staged.write_text("staged vs-index bait\n")
+    git(graph.checkout, "add", "--", "staged.txt")
+    staged.unlink()
     empty = capture_git_diff(ws, graph.checkout, against=graph.merge_base)
     assert empty is None
 
@@ -815,8 +826,10 @@ def test_against_omitted_none_or_empty_keeps_vs_main_payload(tmp_path):
     ws = _capture_ws(graph.repo)
     omitted = capture_git_diff(ws, graph.checkout)
     assert omitted is not None
-    assert capture_git_diff(ws, graph.checkout, against=None) is not None
-    assert capture_git_diff(ws, graph.checkout, against="") is not None
+    assert capture_git_diff(ws, graph.checkout, against=None) == omitted
+    assert capture_git_diff(ws, graph.checkout, against="") == omitted
+    assert omitted["range"] != graph.merge_base
+    assert "sibling.txt" in _section_paths(omitted)
 
 
 def test_whitespace_against_is_against_set_not_omitted(tmp_path):
@@ -880,11 +893,17 @@ def test_refresh_on_integration_parent_upserts_ticket_local_title(session, tmp_p
     rows = _diff_rows(session, ticket)
     assert len(rows) == 1
     payload = json.loads(rows[0].content_json)
+    paths = _section_paths(payload)
     assert rows[0].title != "client/package.json"
     assert rows[0].title == str(payload.get("file") or "git diff")
-    assert rows[0].title in _section_paths(payload)
-    assert "client/package.json" not in _section_paths(payload)
+    assert rows[0].title in paths
+    assert "ticket.py" in paths
+    assert "server/foo.py" in paths
+    assert "sibling.txt" not in paths
+    assert "later_sibling.txt" not in paths
+    assert "client/package.json" not in paths
     assert payload["range"] == graph.merge_base
+    assert payload["range"] != _FROZEN_COLUMN
 
 
 def test_stored_vs_main_diff_is_recaptured_for_an_integration_parent(session, tmp_path):
@@ -899,10 +918,14 @@ def test_stored_vs_main_diff_is_recaptured_for_an_integration_parent(session, tm
     capture.assert_called_once()
     assert capture.call_args.kwargs["against"] == graph.merge_base
     assert result is not None
+    paths = _section_paths(result)
     assert result["range"] == graph.merge_base
     assert result["range"] != "main"
     assert result["file"] != "client/package.json"
-    assert "client/package.json" not in _section_paths(result)
+    assert "ticket.py" in paths
+    assert "server/foo.py" in paths
+    assert "sibling.txt" not in paths
+    assert "client/package.json" not in paths
     rows = _diff_rows(session, ticket)
     assert len(rows) == 1
     assert rows[0].title != "client/package.json"
