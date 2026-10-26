@@ -345,8 +345,9 @@ def test_a_long_message_with_an_unclosed_bracket_keeps_most_of_itself(
 # settles that row and writes parked_at="", destroying the only locator of the
 # bytes. After the skip lands: move both tests into
 # test_worktree_rows_have_their_checkout.py, drop these markers, and add green
-# tests there for OSError-on-parked_at (keep), file-at-parked_at (still settle),
-# and vanished parked_at (still settle). Empty parked_at is already covered —
+# tests there for OSError-on-parked_at (keep). File-at-parked_at and vanished
+# parked_at are already green in that file (test-break; they pass today because
+# the census never reads parked_at). Empty parked_at is already covered —
 # cite, do not duplicate:
 # test_the_detector_lists_an_active_row_whose_checkout_is_gone,
 # test_the_repair_settles_the_row_and_leaves_the_live_checkout_alone,
@@ -454,3 +455,63 @@ def test_reconcile_worktrees_leaves_a_still_parked_row(still_parked_row: _StillP
 
     _assert_still_parked_untouched(row, park)
     assert settled == 0
+
+
+@pytest.fixture
+def still_parked_empty_worktree_path(isolated_db, tmp_path: Path) -> Iterator[_StillParked]:
+    """STILL_PARKED via the empty-path `gone.append`, not the ABSENT-directory one.
+
+    Test-design's fixture records a non-empty missing checkout. Collapsing the
+    two append sites is the spec; a skip wired only after `directory_state is
+    ABSENT` still settles `worktree_path=""` and wipes parked_at. Do not stat
+    the empty checkout — `directory_state("")` can be cwd PRESENT.
+    """
+    from loregarden.services.directory_release import DirectoryState, directory_state
+    from tests.test_worktree_rows_have_their_checkout import _row, _under_the_base
+    from tests.worktree_helpers import make_repo
+
+    with Session(isolated_db) as session:
+        workspace = Workspace(slug="proj", name="proj", repo_path=str(make_repo(tmp_path)))
+        session.add(workspace)
+        session.commit()
+        session.refresh(workspace)
+
+        park = _under_the_base(workspace, "parked")
+        Path(park).mkdir(parents=True, exist_ok=True)
+        row = _row(session, workspace, path="", external_id="lg-still-parked-empty")
+        row.parked_at = park
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+
+        if row.worktree_path:
+            raise RuntimeError(f"fixture: worktree_path is not empty: {row.worktree_path!r}")
+        if directory_state(park) is not DirectoryState.PRESENT:
+            raise RuntimeError(f"fixture: parked_at is not a live directory: {park}")
+        if not row.parked_at:
+            raise RuntimeError("fixture: parked_at was not stored on the row")
+
+        yield _StillParked(session=session, row=row, park_path=park)
+
+
+@_STILL_PARKED_OPEN
+def test_a_still_parked_row_with_empty_worktree_path_is_not_listed_and_repair_is_a_noop(
+    still_parked_empty_worktree_path: _StillParked,
+) -> None:
+    """The other gone.append site. Skip-only-on-ABSENT-directory still wipes this row."""
+    from loregarden.services.invariant_registry import ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT
+    from loregarden.services.orphaned_worktree_rows import rows_without_their_checkout
+
+    session = still_parked_empty_worktree_path.session
+    row = still_parked_empty_worktree_path.row
+    park = still_parked_empty_worktree_path.park_path
+
+    listed = rows_without_their_checkout(session)
+    violations = list(ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT.detect(session))
+    repaired = ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT.repair(session, violations)
+    session.refresh(row)
+
+    _assert_still_parked_untouched(row, park)
+    assert listed == []
+    assert [v.subject_id for v in violations] == []
+    assert repaired == 0

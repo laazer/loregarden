@@ -308,3 +308,179 @@ def test_the_repair_of_nothing_settles_nothing(INVARIANT, session, live):
     assert INVARIANT.repair(session, []) == 0
     session.refresh(live)
     assert live.state == WorktreeState.ACTIVE.value
+
+
+# ---------------------------------------------------------------------------
+# lg-external-harness-1593, test-break. Mutants of the live-park skip.
+#
+# Test-design's two xfails pin STILL_PARKED (parked_at DirectoryState.PRESENT)
+# at both census sites. The six specified mutants, and which test kills each:
+#
+# 1. skip whenever parked_at is non-empty without stating PRESENT
+#    → file + vanished below (both writers)
+# 2. os.path.exists / Path.exists (a file reads present)
+#    → file below; vanished does not exist, so exists() would still settle it
+# 3. skip only in repair / _settle_one, detect still lists
+#    → test_a_still_parked_row_is_not_listed_and_repair_is_a_noop (xfail)
+# 4. OSError treated as ABSENT and settled
+#    → implement adds test_oserror_stating_parked_at_keeps_the_row (fails today)
+# 5. directory_state(parked_at) with no empty guard
+#    → test_empty_parked_at_is_not_stated below. AC3 citations still cover the
+#      unpatched empty-parked_at path; they do not kill this mutant on Darwin
+#      (os.stat("") is ENOENT → ABSENT). Path("") is cwd PRESENT.
+# 6. skip only in rows_without_their_checkout, reconcile_worktrees still wipes
+#    → test_reconcile_worktrees_leaves_a_still_parked_row (xfail)
+#
+# Do not expand into 1416 (worktree_path PRESENT + parked_at ABSENT).
+# ---------------------------------------------------------------------------
+
+
+def _gone_checkout_with_park(session, workspace, *, park: str, slug: str) -> Worktree:
+    """ACTIVE, recorded checkout missing, parked_at set. Settle would not refuse OUTSIDE_BASE."""
+    row = _row(
+        session,
+        workspace,
+        path=_under_the_base(workspace, f"{slug}-gone"),
+        external_id=f"lg-{slug}",
+    )
+    row.parked_at = park
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+def test_a_file_at_parked_at_is_still_listed_and_settled(INVARIANT, session, workspace):
+    """AC8 / mutants 1+2. A file is DirectoryState.ABSENT; exists() calls it present.
+
+    Two rows so repair and boot are independent: repair re-detects only the ids
+    it was handed, then reconcile_worktrees must still settle the other.
+    """
+    from loregarden.services.orphaned_worktree_rows import rows_without_their_checkout
+    from loregarden.services.worktree_lifecycle import reconcile_worktrees
+
+    park_repair = Path(_under_the_base(workspace, "park-file-repair"))
+    park_boot = Path(_under_the_base(workspace, "park-file-boot"))
+    park_repair.parent.mkdir(parents=True, exist_ok=True)
+    park_repair.write_text("not a directory\n", encoding="utf-8")
+    park_boot.write_text("not a directory\n", encoding="utf-8")
+    row_repair = _gone_checkout_with_park(
+        session, workspace, park=str(park_repair), slug="park-file-repair"
+    )
+    row_boot = _gone_checkout_with_park(
+        session, workspace, park=str(park_boot), slug="park-file-boot"
+    )
+
+    listed = {row.id for row in rows_without_their_checkout(session)}
+    assert listed == {row_repair.id, row_boot.id}
+
+    repair_violations = [v for v in INVARIANT.detect(session) if v.subject_id == row_repair.id]
+    assert INVARIANT.repair(session, repair_violations) == 1
+    session.refresh(row_repair)
+    session.refresh(row_boot)
+    assert row_repair.state == WorktreeState.CLEANUP.value
+    assert row_repair.parked_at == ""
+    assert park_repair.is_file()
+    assert row_boot.state == WorktreeState.ACTIVE.value
+    assert row_boot.parked_at == str(park_boot)
+
+    assert reconcile_worktrees(session) == 1
+    session.refresh(row_boot)
+    assert row_boot.state == WorktreeState.CLEANUP.value
+    assert row_boot.parked_at == ""
+    assert park_boot.is_file()
+
+
+def test_a_vanished_parked_at_is_still_listed_and_settled(INVARIANT, session, workspace):
+    """AC9 / mutant 1. Non-empty parked_at that is ABSENT is still 1452's settle.
+
+    A skip on `if parked_at:` without stating PRESENT keeps this row forever.
+    exists() would agree it is gone, so this does not kill mutant 2; the file
+    test does.
+    """
+    from loregarden.services.orphaned_worktree_rows import rows_without_their_checkout
+    from loregarden.services.worktree_lifecycle import reconcile_worktrees
+
+    park_repair = _under_the_base(workspace, "park-vanished-repair")
+    park_boot = _under_the_base(workspace, "park-vanished-boot")
+    Path(park_repair).parent.mkdir(parents=True, exist_ok=True)
+    row_repair = _gone_checkout_with_park(
+        session, workspace, park=park_repair, slug="park-vanished-repair"
+    )
+    row_boot = _gone_checkout_with_park(
+        session, workspace, park=park_boot, slug="park-vanished-boot"
+    )
+
+    listed = {row.id for row in rows_without_their_checkout(session)}
+    assert listed == {row_repair.id, row_boot.id}
+
+    repair_violations = [v for v in INVARIANT.detect(session) if v.subject_id == row_repair.id]
+    assert INVARIANT.repair(session, repair_violations) == 1
+    session.refresh(row_repair)
+    session.refresh(row_boot)
+    assert row_repair.state == WorktreeState.CLEANUP.value
+    assert row_repair.parked_at == ""
+    assert row_boot.state == WorktreeState.ACTIVE.value
+    assert row_boot.parked_at == park_boot
+
+    assert reconcile_worktrees(session) == 1
+    session.refresh(row_boot)
+    assert row_boot.state == WorktreeState.CLEANUP.value
+    assert row_boot.parked_at == ""
+
+
+def _empty_park_arg(path: object) -> bool:
+    """True for the empty parked_at the predicate must not stat.
+
+    `directory_state("")` is ENOENT here. `directory_state(Path(""))` stats cwd
+    as PRESENT — the wrapping `_observed_state` already uses. Either argument
+    is a dropped empty guard.
+    """
+    if path is None or path == "":
+        return True
+    return Path(path) == Path("")
+
+
+def test_empty_parked_at_is_not_stated(INVARIANT, session, workspace):
+    """Mutant 5. # CHECKPOINT: AC3 did not fail under a dropped empty guard.
+
+    Patch `directory_state` so an empty parked_at reads PRESENT. If the skip
+    stats it, 1452's original row is kept; if the empty guard holds, it is
+    still listed and still settled.
+    """
+    from unittest import mock
+
+    from loregarden.services import orphaned_worktree_rows, worktree_lifecycle
+    from loregarden.services.directory_release import DirectoryState, directory_state
+    from loregarden.services.orphaned_worktree_rows import rows_without_their_checkout
+    from loregarden.services.worktree_lifecycle import reconcile_worktrees
+
+    def present_if_empty(path, *args, **kwargs):
+        if _empty_park_arg(path):
+            return DirectoryState.PRESENT
+        return directory_state(path, *args, **kwargs)
+
+    gone_repair = _under_the_base(workspace, "empty-park-repair")
+    gone_boot = _under_the_base(workspace, "empty-park-boot")
+    row_repair = _row(session, workspace, path=gone_repair, external_id="lg-empty-park-repair")
+    row_boot = _row(session, workspace, path=gone_boot, external_id="lg-empty-park-boot")
+    assert row_repair.parked_at == ""
+    assert row_boot.parked_at == ""
+
+    with (
+        mock.patch.object(orphaned_worktree_rows, "directory_state", side_effect=present_if_empty),
+        mock.patch.object(worktree_lifecycle, "directory_state", side_effect=present_if_empty),
+    ):
+        listed = {row.id for row in rows_without_their_checkout(session)}
+        assert listed == {row_repair.id, row_boot.id}
+
+        repair_violations = [v for v in INVARIANT.detect(session) if v.subject_id == row_repair.id]
+        assert INVARIANT.repair(session, repair_violations) == 1
+        session.refresh(row_repair)
+        session.refresh(row_boot)
+        assert row_repair.state == WorktreeState.CLEANUP.value
+        assert row_boot.state == WorktreeState.ACTIVE.value
+
+        assert reconcile_worktrees(session) == 1
+        session.refresh(row_boot)
+        assert row_boot.state == WorktreeState.CLEANUP.value
