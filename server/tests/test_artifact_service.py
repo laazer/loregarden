@@ -934,6 +934,61 @@ def test_stored_vs_main_diff_is_recaptured_for_an_integration_parent(session, tm
     assert stored["range"] == graph.merge_base
 
 
+def test_artifacts_grouped_recaptures_stored_vs_main_for_an_integration_parent(session, tmp_path):
+    """R2 grouped twin: plant vs-main with sections; _artifacts_grouped recaptures.
+
+    Covering only ensure_diff_artifact is not done. Must fail on the
+    sections-only short-circuit in api.tickets._artifacts_grouped.
+    """
+    from loregarden.api.tickets import _artifacts_grouped
+
+    graph = _ticket_local_graph(tmp_path)
+    workspace = _graph_workspace(session, graph.repo)
+    ticket = make_ticket(session, workspace)
+    _bind_worktree(session, workspace, ticket, graph)
+    _plant_vs_main(session, ticket)
+    with mock.patch.object(artifact_service, "capture_git_diff", wraps=capture_git_diff) as capture:
+        grouped = _artifacts_grouped(session, ticket)
+    capture.assert_called_once()
+    assert capture.call_args.kwargs["against"] == graph.merge_base
+    result = grouped["diff"]
+    assert result is not None
+    paths = _section_paths(result)
+    assert result["range"] == graph.merge_base
+    assert result["range"] != "main"
+    assert result["file"] != "client/package.json"
+    assert result["file"] in {"ticket.py", "server/foo.py"}
+    assert "ticket.py" in paths
+    assert "server/foo.py" in paths
+    assert "sibling.txt" not in paths
+    assert "later_sibling.txt" not in paths
+    assert "client/package.json" not in paths
+    assert "untracked.txt" not in paths
+    rows = _diff_rows(session, ticket)
+    assert len(rows) == 1
+    assert rows[0].title != "client/package.json"
+    assert rows[0].title in {"ticket.py", "server/foo.py"}
+    assert rows[0].title == str(result.get("file") or "git diff")
+    stored = json.loads(rows[0].content_json)
+    assert stored["range"] == graph.merge_base
+
+
+def test_build_verify_context_parent_ahead_names_ticket_local_paths(session, tmp_path):
+    """R3 pin: claimed change names ticket-local paths, not sibling vs-main files."""
+    from loregarden.agents.verify_context import build_verify_context
+
+    graph = _ticket_local_graph(tmp_path)
+    workspace = _graph_workspace(session, graph.repo)
+    ticket = make_ticket(session, workspace)
+    _bind_worktree(session, workspace, ticket, graph)
+    _plant_vs_main(session, ticket)
+    text = build_verify_context(session, ticket, workspace)
+    assert "ticket.py" in text
+    assert "sibling.txt" not in text
+    assert "later_sibling.txt" not in text
+    assert "client/package.json" not in text
+
+
 def test_matching_sha_reuses_stored_row(session, workspace, ticket, repo):
     """AC-R4 valid stored + stored.range == plan.against → reuse, no capture."""
     _active_tree(session, workspace, ticket, repo, parent_branch="integration/lg-root-1")
