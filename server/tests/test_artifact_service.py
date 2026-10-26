@@ -939,20 +939,58 @@ def test_artifacts_grouped_recaptures_stored_vs_main_for_an_integration_parent(s
 
     Covering only ensure_diff_artifact is not done. Must fail on the
     sections-only short-circuit in api.tickets._artifacts_grouped.
+
+    Cheats this refuses (test-break). Recapture is the proof — inspect.getsource
+    that the if is gone is not enough. # CHECKPOINT
+    (a) plant without sections — bait is _diff_artifact_is_valid
+    (b) call ensure then grouped — pre-state is still vs-main
+    (c) skip _bind_worktree — worktree row is the integration parent
+    (d) assert only grouped['diff'] is not None — recapture assertions below
+    (e) plant a log so the live-run early return skips ensure
+    (f) parent-ahead only on build_verify_context — this test never calls it
+    (g) inspect.getsource that the if is gone — recapture runs first
     """
     from loregarden.api.tickets import _artifacts_grouped
 
     graph = _ticket_local_graph(tmp_path)
+    assert graph.merge_base != "main"
+    assert graph.parent != "main"
     workspace = _graph_workspace(session, graph.repo)
     ticket = make_ticket(session, workspace)
-    _bind_worktree(session, workspace, ticket, graph)
-    _plant_vs_main(session, ticket)
+    _run, tree = _bind_worktree(session, workspace, ticket, graph)
+    planted = _plant_vs_main(session, ticket)
+
+    # (a) bait: sections-only valid vs-main. Empty sections would call ensure today.
+    assert planted["range"] == "main"
+    assert planted["file"] == "client/package.json"
+    assert artifact_service._diff_artifact_is_valid(planted)
+
+    # (c) integration parent worktree, not the shared checkout.
+    assert tree.parent_branch == graph.parent
+    assert Path(tree.worktree_path) == graph.checkout
+
+    # (e) no log rows: make_run is RUNNING; a log trips the L440-441 early return.
+    logs = session.exec(
+        select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.LOG)
+    ).all()
+    assert logs == []
+
+    # (b) stored row is still the plant — ensure has not run yet.
+    pre = _diff_rows(session, ticket)
+    assert len(pre) == 1
+    assert pre[0].title == "client/package.json"
+    assert json.loads(pre[0].content_json)["range"] == "main"
+
     with mock.patch.object(artifact_service, "capture_git_diff", wraps=capture_git_diff) as capture:
         grouped = _artifacts_grouped(session, ticket)
+
+    # (e) did not take the live-log early return
+    assert grouped.get("live") != "Agent running…"
     capture.assert_called_once()
-    assert capture.call_args.kwargs["against"] == graph.merge_base
+    assert capture.call_args.args[1] == graph.checkout
+    assert capture.call_args.kwargs == {"against": graph.merge_base}
     result = grouped["diff"]
-    assert result is not None
+    assert result is not None  # (d) not sufficient alone
     paths = _section_paths(result)
     assert result["range"] == graph.merge_base
     assert result["range"] != "main"
@@ -973,8 +1011,28 @@ def test_artifacts_grouped_recaptures_stored_vs_main_for_an_integration_parent(s
     assert stored["range"] == graph.merge_base
 
 
+def test_artifacts_grouped_hoists_ensure_and_keeps_tests_and_log_paths():
+    """R1 hoist + R5 leave-alones. Not the recapture chokepoint. # CHECKPOINT
+
+    inspect.getsource that the if is gone is not enough — see the grouped twin.
+    """
+    from loregarden.api import tickets as tickets_api
+
+    assert tickets_api.ensure_diff_artifact is ensure_diff_artifact
+    assert tickets_api.ensure_test_artifact is artifact_service.ensure_test_artifact
+    assert tickets_api._test_artifact_is_valid is artifact_service._test_artifact_is_valid
+    grouped_src = inspect.getsource(tickets_api._artifacts_grouped)
+    assert "from loregarden.services.artifact_service import" not in grouped_src
+    assert "_diff_artifact_is_valid" not in grouped_src
+    assert "_test_artifact_is_valid" in grouped_src
+    assert "_apply_log_artifacts" in grouped_src
+
+
 def test_build_verify_context_parent_ahead_names_ticket_local_paths(session, tmp_path):
-    """R3 pin: claimed change names ticket-local paths, not sibling vs-main files."""
+    """R3 pin: claimed change names ticket-local paths, not sibling vs-main files.
+
+    Pin, not the chokepoint — 1609 ensure already makes this pass on HEAD. (f)
+    """
     from loregarden.agents.verify_context import build_verify_context
 
     graph = _ticket_local_graph(tmp_path)
