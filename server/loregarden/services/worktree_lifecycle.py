@@ -408,6 +408,9 @@ _REASON_CLAUSE: dict[KeepReason, str] = {
         "the workspace that cut this checkout is no longer on record, so the worktrees folder cannot be named"
     ),
     KeepReason.CLAIMANT_LIVE: "an agent is still working in it",
+    KeepReason.PARKED_CHECKOUT: (
+        "the recorded checkout is gone, but parked_at still names a live directory"
+    ),
 }
 
 
@@ -629,6 +632,19 @@ def _settle(session: Session, service: WorktreeService, worktree: Worktree) -> R
         observed = _observed_state(worktree)
     except OSError:
         return _unreadable(session, worktree)
+    if observed is DirectoryState.ABSENT and parked_at_holds_live_directory(worktree):
+        # Hand-built: `_refused` writes parked_path onto the row, and "" is the wipe.
+        return Retirement(
+            refusal=KeepReason.PARKED_CHECKOUT,
+            deleted_nothing=True,
+            parked_path="",
+            detail=_refusal_detail(
+                KeepReason.PARKED_CHECKOUT,
+                worktree,
+                parked_path="",
+                clause=_clause_for(KeepReason.PARKED_CHECKOUT),
+            ),
+        )
     refusal = _premise_or_uncertainty(session, worktree, observed)
     if refusal is not None:
         return _refused(
