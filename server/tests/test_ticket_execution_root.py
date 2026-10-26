@@ -9,6 +9,7 @@ import dataclasses
 import inspect
 from dataclasses import fields, is_dataclass
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from loregarden.models.domain import Ticket, Workspace, Worktree, WorktreeState
@@ -362,3 +363,62 @@ def test_no_worktree_row_is_the_workspace_root_with_unset_parent(session, worksp
     assert checkout.path == repo
     assert checkout.parent_branch == ""
     assert resolve_ticket_root(session, ticket, workspace) == repo
+
+
+def test_a_worktree_path_that_is_a_file_unsets_parent_branch(session, workspace, ticket, repo):
+    """R5: spec is `is_dir()`. A file at worktree_path is not a checkout. # CHECKPOINT"""
+    _, resolve_ticket_checkout = _checkout_types()
+    run = make_run(session, workspace, ticket, "r1")
+    not_a_tree = repo.parent / "not-a-tree"
+    not_a_tree.write_text("a file, not a directory\n")
+    session.add(
+        Worktree(
+            workspace_id=workspace.id,
+            agent_run_id=run.id,
+            ticket_id=ticket.id,
+            parent_branch="integration/lg-root-1",
+            worktree_path=str(not_a_tree),
+            branch=ticket.branch,
+            state=WorktreeState.ACTIVE,
+        )
+    )
+    session.commit()
+    assert not_a_tree.exists()
+    assert not not_a_tree.is_dir()
+
+    checkout = resolve_ticket_checkout(session, ticket, workspace)
+
+    assert checkout.path == repo
+    assert checkout.parent_branch == ""
+    assert resolve_ticket_root(session, ticket, workspace) == repo
+
+
+def test_a_merged_worktree_does_not_carry_its_parent_branch(session, workspace, ticket, repo):
+    """R5: one ACTIVE lookup. A MERGED row is not a checkout. # CHECKPOINT"""
+    _, resolve_ticket_checkout = _checkout_types()
+    run = make_run(session, workspace, ticket, "r1")
+    service = WorktreeService(session, repo_path=str(repo))
+    row = service.get_or_create_for_ticket(ticket, run.id, parent_branch="main")
+    assert row is not None
+    row.state = WorktreeState.MERGED
+    session.add(row)
+    session.commit()
+
+    checkout = resolve_ticket_checkout(session, ticket, workspace)
+
+    assert checkout.path == repo
+    assert checkout.parent_branch == ""
+    assert resolve_ticket_root(session, ticket, workspace) == repo
+
+
+def test_resolve_ticket_checkout_makes_one_active_worktree_lookup(session, workspace, ticket, repo):
+    """R5: one WorktreeService.active_worktree_for_ticket lookup, not a second query."""
+    from loregarden.services.ticket_worktree import resolve_ticket_checkout
+
+    with mock.patch.object(
+        WorktreeService, "active_worktree_for_ticket", return_value=None
+    ) as lookup:
+        checkout = resolve_ticket_checkout(session, ticket, workspace)
+    lookup.assert_called_once_with(ticket.id)
+    assert checkout.path == repo
+    assert checkout.parent_branch == ""

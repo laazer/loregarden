@@ -367,3 +367,95 @@ def test_leave_alone_surfaces_do_not_import_parent_ref():
             ):
                 offenders.append(str(path.relative_to(client_src)))
     assert offenders == []
+
+
+# ---------------------------------------------------------------------------
+# test-break — mutations the design suite still lets through
+# ---------------------------------------------------------------------------
+
+
+def test_parent_comparison_ref_is_the_verbatim_rev_parse_loop_not_rev():
+    """R2: do not rewrite onto git_merge_noco.rev (that probe is ref^{commit} and a SHA)."""
+    source = _PARENT_REF_PATH.read_text(encoding="utf-8")
+    assert "dict.fromkeys((comparison_ref(parent_branch), parent_branch))" in source
+    assert "rev-parse" in source
+    assert "--verify" in source
+    assert "--quiet" in source
+    assert "cwd=str(repo_root)" in source
+    assert "check=False" in source
+    assert "{commit}" not in source
+    assert "return probe.stdout" not in source
+
+
+def test_live_diff_base_source_asks_merge_base_for_head_and_the_named_ref():
+    """R3: merge_base(repo_root, 'HEAD', named) — never parent_branch, never Exception."""
+    source = _PARENT_REF_PATH.read_text(encoding="utf-8")
+    head_named = (
+        'merge_base(repo_root, "HEAD", named)' in source
+        or "merge_base(repo_root, 'HEAD', named)" in source
+    )
+    assert head_named
+    assert "except RuntimeError" in source
+    assert "except Exception" not in source
+    assert "merge_base(repo_root, 'HEAD', parent_branch)" not in source
+    assert 'merge_base(repo_root, "HEAD", parent_branch)' not in source
+
+
+def test_live_diff_base_uses_the_named_ref_when_origin_main_and_local_main_diverge(
+    tmp_path,
+):
+    """R2+R3: origin/main behind local main → SHA is merge-base HEAD origin/main.
+
+    Passing parent_branch into merge_base picks the local tip instead.
+    """
+    repo = _init_repo(tmp_path / "repo")
+    origin_tip = _commit(repo, "client/package.json", '{"name":"app"}\n', "main package")
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "fetch", "-q", "origin")
+    local_tip = _commit(repo, "later.txt", "later\n", "local main advances")
+    checkout = tmp_path / "ticket"
+    git(repo, "worktree", "add", "-q", "-b", _TICKET, str(checkout), "main")
+    _commit(checkout, "ticket.py", "print('ticket')\n", "ticket work")
+
+    parent_ref = _parent_ref()
+    named = parent_ref.parent_comparison_ref(checkout, "main")
+    assert named == "origin/main"
+    against_origin = git(checkout, "merge-base", "HEAD", "origin/main").stdout.strip()
+    against_local = git(checkout, "merge-base", "HEAD", "main").stdout.strip()
+    assert against_origin != against_local
+    assert against_origin == origin_tip
+    assert against_local == local_tip
+
+    result = parent_ref.live_diff_base(checkout, "main")
+    assert result == against_origin
+    assert result != against_local
+    assert result != "main"
+    assert result != "origin/main"
+    assert result != local_tip
+    assert _SHA.fullmatch(result or "")
+
+
+def test_live_diff_base_does_not_call_merge_base_when_the_parent_cannot_be_named(
+    tmp_path,
+):
+    """R3: naming miss is fail-closed — do not probe merge_base with the raw branch."""
+    repo = make_repo(tmp_path)
+    with mock.patch("loregarden.services.parent_ref.merge_base") as merge:
+        result = _parent_ref().live_diff_base(repo, "release/deleted-after-the-merge")
+    assert result is None
+    merge.assert_not_called()
+
+
+def test_live_diff_base_treats_a_none_sha_as_fail_closed(tmp_path, caplog):
+    """R3: `if not sha` covers None as well as ''. # CHECKPOINT"""
+    repo = make_repo(tmp_path)
+    with (
+        mock.patch("loregarden.services.parent_ref.merge_base", return_value=None),
+        caplog.at_level(logging.WARNING, logger="loregarden.services.parent_ref"),
+    ):
+        result = _parent_ref().live_diff_base(repo, "main")
+    assert result is None
+    assert any(record.levelno == logging.WARNING for record in caplog.records)

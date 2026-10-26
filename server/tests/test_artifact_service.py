@@ -399,3 +399,190 @@ def test_fail_closed_does_not_refuse_a_stored_valid_vs_main_row(session, workspa
     live.assert_not_called()
     capture.assert_not_called()
     assert result == stored
+
+
+# ---------------------------------------------------------------------------
+# test-break — skip/capture mutations the design suite still lets through
+# ---------------------------------------------------------------------------
+
+
+def test_fail_closed_skip_asks_live_diff_base_on_the_worktree_not_the_shared_checkout(
+    session, workspace, ticket, repo
+):
+    """R6: skip path must name the worktree. A shared-checkout probe is the missing-dir bug."""
+    _run, row = _active_tree(
+        session, workspace, ticket, repo, parent_branch="integration/lg-root-1"
+    )
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=None) as live,
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    assert result is None
+    live.assert_called_once_with(Path(row.worktree_path), "integration/lg-root-1")
+    assert live.call_args.args[0] != Path(workspace.repo_path)
+    capture.assert_not_called()
+
+
+def test_fail_closed_skip_ignores_a_stored_worktree_merge_base_column(
+    session, workspace, ticket, repo
+):
+    """R8: never read Worktree.merge_base. A frozen cut SHA must not unblock skip. # CHECKPOINT"""
+    _run, row = _active_tree(
+        session, workspace, ticket, repo, parent_branch="integration/lg-root-1"
+    )
+    row.merge_base = _FAKE_SHA
+    session.add(row)
+    session.commit()
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=None),
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    assert result is None
+    capture.assert_not_called()
+    _no_diff_row(session, ticket)
+
+
+def test_a_stored_merge_base_column_is_not_passed_as_against(session, workspace, ticket, repo):
+    """R7+R8: success path still two-arg vs-main; column SHA is not against=."""
+    _run, row = _active_tree(
+        session, workspace, ticket, repo, parent_branch="integration/lg-root-1"
+    )
+    frozen = "c" * 40
+    row.merge_base = frozen
+    session.add(row)
+    session.commit()
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=_FAKE_SHA),
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    capture.assert_called_once()
+    args, kwargs = capture.call_args
+    assert args == (workspace, Path(row.worktree_path))
+    assert "against" not in kwargs
+    assert frozen not in args
+    assert _FAKE_SHA not in args
+    assert result == _CAPTURED
+
+
+def test_invalid_stored_diff_does_not_bypass_fail_closed_skip(session, workspace, ticket, repo):
+    """R6+R7: empty sections are not valid reuse; skip still applies. # CHECKPOINT"""
+    _active_tree(session, workspace, ticket, repo, parent_branch="integration/lg-root-1")
+    session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.DIFF,
+            title="old.py",
+            content_json=json.dumps({"file": "old.py", "sections": []}),
+        )
+    )
+    session.commit()
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=None),
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    assert result is None
+    capture.assert_not_called()
+
+
+def test_refresh_discards_a_resolved_sha_and_still_upserts_tests(session, workspace, ticket, repo):
+    """R6+R7: refresh success path is the same two-arg capture; tests still run."""
+    run, row = _active_tree(session, workspace, ticket, repo, parent_branch="integration/lg-root-1")
+    run.agent_id = "test_designer"
+    run.stage_key = "test-design"
+    run.stdout = _PYTEST_STDOUT
+    session.add(run)
+    session.commit()
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=_FAKE_SHA) as live,
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        refresh_execution_artifacts(session, ticket=ticket, run=run, workspace=workspace)
+    live.assert_called_once_with(Path(row.worktree_path), "integration/lg-root-1")
+    capture.assert_called_once()
+    args, kwargs = capture.call_args
+    assert args == (workspace, Path(row.worktree_path))
+    assert "against" not in kwargs
+    tests = session.exec(
+        select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.TEST)
+    ).all()
+    assert tests, "test-artifact upsert still runs when a live SHA is discarded"
+
+
+def test_a_file_at_worktree_path_captures_vs_main_and_does_not_call_live_diff_base(
+    session, workspace, ticket, repo
+):
+    """R5+R7: file is not a directory; composer must not merge-base the shared checkout. # CHECKPOINT"""
+    run = make_run(session, workspace, ticket, "r1")
+    not_a_tree = repo.parent / "not-a-tree"
+    not_a_tree.write_text("a file, not a directory\n")
+    session.add(
+        Worktree(
+            workspace_id=workspace.id,
+            agent_run_id=run.id,
+            ticket_id=ticket.id,
+            parent_branch="integration/lg-root-1",
+            worktree_path=str(not_a_tree),
+            branch=ticket.branch,
+            state=WorktreeState.ACTIVE,
+        )
+    )
+    session.commit()
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=None) as live,
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    live.assert_not_called()
+    capture.assert_called_once()
+    args, kwargs = capture.call_args
+    assert args == (workspace, repo)
+    assert "against" not in kwargs
+    assert result == _CAPTURED
+
+
+def test_capture_helper_does_not_pass_against_or_a_branch_name_or_preferred_base():
+    """R6+R7+R8: helper is skip-or-today's-capture, not a third git base."""
+    helper = inspect.getsource(artifact_service._capture_ticket_diff)
+    assert "against" not in helper
+    assert "comparison_ref" not in helper
+    assert ".merge_base" not in helper
+    assert "_PREFERRED_BASE" not in helper
+    assert "working tree" not in helper
+
+
+def test_capture_git_diff_body_stays_vs_main_and_gains_no_against():
+    """R8 leave-alone: capture_git_diff body is not the parent-SHA seam."""
+    src = inspect.getsource(capture_git_diff)
+    assert "live_diff_base" not in src
+    assert "parent_comparison_ref" not in src
+    assert "against=" not in src
+    assert "_PREFERRED_BASE" in src
+
+
+def test_git_base_ref_is_left_alone():
+    """R8: git_base_ref is not rewritten onto parent_comparison_ref."""
+    src = inspect.getsource(artifact_service.git_base_ref)
+    assert "_PREFERRED_BASE" in src
+    assert "origin/main" in src
+    assert "parent_comparison_ref" not in src
+    assert "live_diff_base" not in src
+
+
+def test_complete_run_does_not_swallow_a_live_diff_base_failure():
+    """R6: complete_run_tail has no try/except around refresh (run_completion.py:449-454)."""
+    from loregarden.services.run_completion import complete_run_tail
+
+    src = inspect.getsource(complete_run_tail)
+    idx = src.index("refresh_execution_artifacts(")
+    window = src[max(0, idx - 160) : idx + 280]
+    assert "try:" not in window
+    assert "except" not in window
