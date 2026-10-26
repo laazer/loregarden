@@ -211,7 +211,10 @@ def test_settle_skip_is_absent_conjunct_and_sits_before_remove():
     """
     source = inspect.getsource(_settle)
     assert "parked_at_holds_live_directory" in source
-    assert "DirectoryState.ABSENT" in source
+    assert "is DirectoryState.ABSENT" in source
+    assert source.count("parked_at_holds_live_directory") == 1
+    assert "os.path.exists" not in source
+    assert "Path.exists" not in source
     observed_at = source.index("_observed_state")
     predicate_at = source.index("parked_at_holds_live_directory")
     premise_at = source.index("_premise_or_uncertainty")
@@ -312,8 +315,12 @@ def test_a_present_checkout_with_a_leftover_live_park_is_not_the_still_parked_sk
     if directory_state(park) is not DirectoryState.PRESENT:
         raise RuntimeError(f"fixture: leftover parked_at is not a live directory: {park}")
 
-    outcome = _retire(session, workspace, row)
-    session.refresh(row)
+    with mock.patch.object(
+        worktree_lifecycle, "_keep_reason", wraps=worktree_lifecycle._keep_reason
+    ) as keep_reason:
+        outcome = _retire(session, workspace, row)
+        session.refresh(row)
+        keep_reason.assert_called()
 
     parked_checkout = getattr(KeepReason, "PARKED_CHECKOUT", None)
     assert outcome.refusal is not parked_checkout
@@ -454,3 +461,114 @@ def test_parked_checkout_is_not_consulted_by_keep_reason():
     """AC8: no `_keep_reason` / `_premise_or_uncertainty` case. Those run on PRESENT."""
     assert "PARKED_CHECKOUT" not in inspect.getsource(_keep_reason)
     assert "PARKED_CHECKOUT" not in inspect.getsource(worktree_lifecycle._premise_or_uncertainty)
+
+
+def test_empty_path_keep_calls_the_live_park_predicate(session, workspace, still_parked_empty_path):
+    """Mutant: skip on empty `worktree_path` without asking the park predicate.
+
+    Empty path is already ABSENT via `_observed_state`. A branch that returns
+    keep because the path is empty never states parked_at, so a vanished or
+    empty park would also keep. The skip must still call the predicate.
+    """
+    park = still_parked_empty_path.parked_at
+    with mock.patch.object(
+        worktree_lifecycle,
+        "parked_at_holds_live_directory",
+        wraps=worktree_lifecycle.parked_at_holds_live_directory,
+    ) as predicate:
+        outcome = _retire(session, workspace, still_parked_empty_path)
+        session.refresh(still_parked_empty_path)
+        predicate.assert_called()
+    _assert_parked_checkout_keep(outcome, still_parked_empty_path, park)
+
+
+def test_empty_worktree_path_and_empty_parked_at_is_still_settled(session, workspace):
+    """Mutant: skip on empty `worktree_path` alone. That is 1452, not STILL_PARKED."""
+    row = _active_row_with_park(session, workspace, path="", park="", slug="empty-path-empty-park")
+    if row.worktree_path:
+        raise RuntimeError(f"fixture: worktree_path is not empty: {row.worktree_path!r}")
+    if row.parked_at:
+        raise RuntimeError(f"fixture: parked_at is not empty: {row.parked_at!r}")
+
+    outcome = _retire(session, workspace, row)
+    session.refresh(row)
+
+    assert outcome.refusal is None
+    assert row.state == WorktreeState.CLEANUP.value
+    assert row.parked_at == ""
+
+
+def test_empty_worktree_path_and_a_file_at_parked_at_is_still_settled(session, workspace):
+    """Mutant: skip on empty path + nonempty parked_at without directory_state."""
+    park = Path(_under_the_base(workspace, "empty-path-park-file"))
+    park.parent.mkdir(parents=True, exist_ok=True)
+    park.write_text("not a directory\n", encoding="utf-8")
+    row = _active_row_with_park(
+        session, workspace, path="", park=str(park), slug="empty-path-park-file"
+    )
+    if row.worktree_path:
+        raise RuntimeError(f"fixture: worktree_path is not empty: {row.worktree_path!r}")
+    if directory_state(str(park)) is not DirectoryState.ABSENT:
+        raise RuntimeError(f"fixture: parked_at file is not ABSENT: {park}")
+
+    outcome = _retire(session, workspace, row)
+    session.refresh(row)
+
+    assert outcome.refusal is None
+    assert row.state == WorktreeState.CLEANUP.value
+    assert row.parked_at == ""
+    assert park.is_file()
+
+
+def test_empty_worktree_path_and_vanished_parked_at_is_still_settled(session, workspace):
+    """Mutant: skip on empty path + nonempty parked_at without stating it."""
+    park = _under_the_base(workspace, "empty-path-park-vanished")
+    Path(park).parent.mkdir(parents=True, exist_ok=True)
+    row = _active_row_with_park(
+        session, workspace, path="", park=park, slug="empty-path-park-vanished"
+    )
+    if row.worktree_path:
+        raise RuntimeError(f"fixture: worktree_path is not empty: {row.worktree_path!r}")
+    if directory_state(park) is not DirectoryState.ABSENT:
+        raise RuntimeError(f"fixture: vanished parked_at is not ABSENT: {park}")
+
+    outcome = _retire(session, workspace, row)
+    session.refresh(row)
+
+    assert outcome.refusal is None
+    assert row.state == WorktreeState.CLEANUP.value
+    assert row.parked_at == ""
+    assert directory_state(park) is DirectoryState.ABSENT
+
+
+def test_live_park_skip_is_not_inside_remove_or_record_refusal():
+    """AC2: skip lives in `_settle`. Do not edit the callees or the predicate body."""
+    from loregarden.services.worktree_service import WorktreeService
+
+    forbidden = (
+        worktree_lifecycle._remove,
+        worktree_lifecycle._record_refusal,
+        worktree_lifecycle._settle_one,
+        worktree_lifecycle.settle_row_whose_checkout_is_gone,
+        WorktreeService.settle_absent_checkout,
+    )
+    for fn in forbidden:
+        source = inspect.getsource(fn)
+        assert "PARKED_CHECKOUT" not in source
+        assert "parked_at_holds_live_directory" not in source
+    predicate_body = inspect.getsource(worktree_lifecycle.parked_at_holds_live_directory)
+    assert "PARKED_CHECKOUT" not in predicate_body
+    assert "Retirement" not in predicate_body
+
+
+def test_worktree_state_has_no_still_parked_member():
+    """AC2: STILL_PARKED is a row shape, not a WorktreeState."""
+    assert "STILL_PARKED" not in [member.name for member in WorktreeState]
+
+
+def test_settle_does_not_add_a_keep_still_parked_helper():
+    """The four-field Retirement inline is the whole skip. No new helper."""
+    source = inspect.getsource(worktree_lifecycle)
+    for name in ("_keep_still_parked", "_skip_live_park"):
+        assert not hasattr(worktree_lifecycle, name)
+        assert f"def {name}" not in source
