@@ -44,13 +44,13 @@ from loregarden.services.directory_release import (
     directory_state,
 )
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.parent_ref import parent_comparison_ref
 from loregarden.services.process_identity import (
     BootIdentityUnavailable,
     ClaimIdentity,
     claim_is_live,
     parse_claim,
 )
-from loregarden.services.publish_ref import comparison_ref
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_premises import (
     KeepReason,
@@ -106,17 +106,7 @@ def _base_ref(path: Path, parent_branch: str) -> str | None:
     so its local ref is the branch (`publish_ref.comparison_ref`). The local
     branch is also the fallback for a repository with no remote.
     """
-    for ref in dict.fromkeys((comparison_ref(parent_branch), parent_branch)):
-        probe = run_git(
-            ["rev-parse", "--verify", "--quiet", ref],
-            cwd=str(path),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if probe.returncode == 0:
-            return ref
-    return None
+    return parent_comparison_ref(path, parent_branch)
 
 
 def _rev(path: Path, ref: str) -> str:

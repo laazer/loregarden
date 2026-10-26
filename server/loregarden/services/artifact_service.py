@@ -25,9 +25,10 @@ from loregarden.services.block_classification import BLOCKING_POINTER_PHRASE
 from loregarden.services.block_settlement import settle_block
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.log_storage import read_log_lines
+from loregarden.services.parent_ref import live_diff_base
 from loregarden.services.run_concurrency import find_active_run
 from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.ticket_worktree import resolve_ticket_checkout
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, select
@@ -1090,6 +1091,24 @@ def record_blocking_issue(
     return f"{pointer} {BLOCKING_POINTER_PHRASE} for details."
 
 
+def _capture_ticket_diff(
+    session: Session,
+    *,
+    ticket: Ticket,
+    workspace: Workspace,
+) -> dict[str, Any] | None:
+    """Capture this ticket's diff, or skip when a named parent has no live base.
+
+    parent_branch set and live_diff_base returning None is fail-closed: do not
+    fall back to main. A resolved SHA is discarded here; capture stays vs-main
+    until a later ticket wires it through.
+    """
+    checkout = resolve_ticket_checkout(session, ticket, workspace)
+    if checkout.parent_branch and live_diff_base(checkout.path, checkout.parent_branch) is None:
+        return None
+    return capture_git_diff(workspace, checkout.path)
+
+
 def refresh_execution_artifacts(
     session: Session,
     *,
@@ -1098,7 +1117,7 @@ def refresh_execution_artifacts(
     workspace: Workspace,
 ) -> None:
     """Update diff/test artifacts after an agent run completes."""
-    diff = capture_git_diff(workspace, resolve_ticket_root(session, ticket, workspace))
+    diff = _capture_ticket_diff(session, ticket=ticket, workspace=workspace)
     if diff and diff.get("sections"):
         _upsert_artifact(
             session,
@@ -1147,7 +1166,7 @@ def ensure_diff_artifact(
         if _diff_artifact_is_valid(stored):
             return stored
 
-    diff = capture_git_diff(workspace, resolve_ticket_root(session, ticket, workspace))
+    diff = _capture_ticket_diff(session, ticket=ticket, workspace=workspace)
     if diff and diff.get("sections"):
         _upsert_artifact(
             session,

@@ -9,6 +9,7 @@ import dataclasses
 import inspect
 from dataclasses import fields, is_dataclass
 from pathlib import Path
+from typing import get_type_hints
 from unittest import mock
 
 import pytest
@@ -309,7 +310,7 @@ def test_ticket_worktree_does_not_import_parent_ref_or_return_worktree():
     assert "live_diff_base" not in source
     annotations = inspect.signature(ticket_worktree.resolve_ticket_checkout).return_annotation
     assert "Worktree" not in str(annotations)
-    assert inspect.signature(ticket_worktree.resolve_ticket_root).return_annotation is Path
+    assert get_type_hints(ticket_worktree.resolve_ticket_root)["return"] is Path
 
 
 def test_an_active_worktree_directory_carries_its_parent_branch(session, workspace, ticket, repo):
@@ -353,7 +354,7 @@ def test_a_missing_worktree_directory_unsets_parent_branch(session, workspace, t
     assert checkout.parent_branch == ""
     root = resolve_ticket_root(session, ticket, workspace)
     assert root == repo
-    assert root.__class__ is Path
+    assert isinstance(root, Path)  # py-org: allow-isinstance — Path is PosixPath on this host
 
 
 def test_no_worktree_row_is_the_workspace_root_with_unset_parent(session, workspace, ticket, repo):
