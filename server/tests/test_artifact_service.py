@@ -1,6 +1,20 @@
+import inspect
 import json
+from pathlib import Path
+from unittest import mock
 
-from loregarden.services.artifact_service import capture_git_diff, parse_test_output
+import pytest
+from loregarden.models.domain import Artifact, ArtifactKind, Workspace, Worktree, WorktreeState
+from loregarden.services import artifact_service
+from loregarden.services.artifact_service import (
+    capture_git_diff,
+    ensure_diff_artifact,
+    parse_test_output,
+    refresh_execution_artifacts,
+)
+from loregarden.services.worktree_service import WorktreeService
+from sqlmodel import Session, select
+from tests.worktree_helpers import git, make_repo, make_run, make_ticket
 
 
 def test_parse_pytest_output():
@@ -125,3 +139,263 @@ def test_extract_pytest_from_stream_json():
 def test_rejects_json_garbage_rows():
     garbage = '{"type":"user","message":{"content":"npm FAILED"}}\n'
     assert parse_test_output(garbage, cmd="claude --output-format stream-json") is None
+
+
+# ---------------------------------------------------------------------------
+# R6 / R7 — composer skip vs still-capture (no against=)
+# ---------------------------------------------------------------------------
+
+_FAKE_SHA = "a" * 40
+_CAPTURED = {
+    "file": "ticket.py",
+    "add": "+1",
+    "del": "−0",
+    "files": "1 file changed",
+    "range": "main",
+    "sections": [{"path": "ticket.py", "add": 1, "del": 0, "lines": []}],
+}
+_PYTEST_STDOUT = (
+    "tests/test_foo.py::test_ok PASSED\n"
+    "======================= 1 passed, 0 warning in 0.01s ========================\n"
+)
+
+
+@pytest.fixture(name="session")
+def session_fixture(isolated_db):
+    with Session(isolated_db) as session:
+        yield session
+
+
+@pytest.fixture(name="repo")
+def repo_fixture(tmp_path):
+    return make_repo(tmp_path)
+
+
+@pytest.fixture(name="workspace")
+def workspace_fixture(session, repo):
+    ws = Workspace(slug="proj", name="proj", repo_path=str(repo))
+    session.add(ws)
+    session.commit()
+    session.refresh(ws)
+    return ws
+
+
+@pytest.fixture(name="ticket")
+def ticket_fixture(session, workspace):
+    return make_ticket(session, workspace)
+
+
+def _active_tree(session, workspace, ticket, repo, *, parent_branch: str = "main"):
+    if parent_branch and parent_branch != "main":
+        git(repo, "branch", parent_branch, "main")
+    run = make_run(session, workspace, ticket, "r1")
+    service = WorktreeService(session, repo_path=str(repo))
+    row = service.get_or_create_for_ticket(ticket, run.id, parent_branch=parent_branch)
+    assert row is not None
+    assert Path(row.worktree_path).is_dir()
+    return run, row
+
+
+def _no_diff_row(session, ticket) -> None:
+    existing = session.exec(
+        select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.DIFF)
+    ).all()
+    assert existing == [], "skip tests must have no stored valid diff or they pass vacuously"
+
+
+def test_both_composers_call_the_private_capture_helper():
+    """AC-R6.1 One helper, not a duplicated if in each composer."""
+    helper = inspect.getsource(artifact_service._capture_ticket_diff)
+    ensure = inspect.getsource(ensure_diff_artifact)
+    refresh = inspect.getsource(refresh_execution_artifacts)
+    assert "_capture_ticket_diff(" in ensure
+    assert "_capture_ticket_diff(" in refresh
+    assert "live_diff_base" in helper
+    assert "capture_git_diff(" in helper
+    assert "live_diff_base" not in ensure
+    assert "live_diff_base" not in refresh
+    assert "capture_git_diff(" not in ensure
+    assert "capture_git_diff(" not in refresh
+
+
+def test_capture_git_diff_signature_has_no_against_parameter():
+    """AC-R7.3 Do not add capture_git_diff(against=)."""
+    assert list(inspect.signature(capture_git_diff).parameters) == ["workspace", "repo_root"]
+
+
+def test_ensure_diff_artifact_skips_capture_when_live_diff_base_is_none(
+    session, workspace, ticket, repo
+):
+    """AC-R6.2 parent_branch set + live_diff_base None → None, capture not called."""
+    _active_tree(session, workspace, ticket, repo, parent_branch="integration/lg-root-1")
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=None) as live,
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    assert result is None
+    live.assert_called_once()
+    capture.assert_not_called()
+    _no_diff_row(session, ticket)
+
+
+def test_refresh_execution_artifacts_skips_diff_capture_but_still_upserts_tests(
+    session, workspace, ticket, repo
+):
+    """AC-R6.3 Same skip around diff capture only; test-artifact upsert still runs."""
+    run, _row = _active_tree(
+        session, workspace, ticket, repo, parent_branch="integration/lg-root-1"
+    )
+    run.agent_id = "test_designer"
+    run.stage_key = "test-design"
+    run.stdout = _PYTEST_STDOUT
+    session.add(run)
+    session.commit()
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=None) as live,
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        refresh_execution_artifacts(session, ticket=ticket, run=run, workspace=workspace)
+    live.assert_called_once()
+    capture.assert_not_called()
+    _no_diff_row(session, ticket)
+    tests = session.exec(
+        select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.TEST)
+    ).all()
+    assert tests, "test-artifact upsert still runs when diff capture is skipped"
+
+
+def test_orm_default_main_parent_is_set_and_takes_the_live_base_path(
+    session, workspace, ticket, repo
+):
+    """R5/R6: ORM default 'main' is set — fail-closed skip, not treated as unset."""
+    _active_tree(session, workspace, ticket, repo, parent_branch="main")
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=None),
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    assert result is None
+    capture.assert_not_called()
+
+
+def test_no_worktree_still_captures_vs_main(session, workspace, ticket, repo):
+    """AC-R7.1 no worktree / parent_branch '' → capture_git_diff as today."""
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=_FAKE_SHA) as live,
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    live.assert_not_called()
+    capture.assert_called_once()
+    args, kwargs = capture.call_args
+    assert args == (workspace, repo)
+    assert "against" not in kwargs
+    assert result == _CAPTURED
+
+
+def test_empty_parent_branch_on_a_directory_worktree_still_captures(
+    session, workspace, ticket, repo
+):
+    """AC-R7.1 Empty parent_branch means unset; omit the live-base path."""
+    _run, row = _active_tree(session, workspace, ticket, repo, parent_branch="main")
+    row.parent_branch = ""
+    session.add(row)
+    session.commit()
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=_FAKE_SHA) as live,
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    live.assert_not_called()
+    capture.assert_called_once()
+    args, kwargs = capture.call_args
+    assert args == (workspace, Path(row.worktree_path))
+    assert "against" not in kwargs
+    assert result == _CAPTURED
+
+
+def test_a_resolved_live_base_sha_is_discarded_and_capture_stays_vs_main(
+    session, workspace, ticket, repo
+):
+    """AC-R7.2 parent_branch set AND live_diff_base returns a SHA → still vs-main."""
+    _run, row = _active_tree(
+        session, workspace, ticket, repo, parent_branch="integration/lg-root-1"
+    )
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=_FAKE_SHA) as live,
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    live.assert_called_once()
+    assert live.call_args.args == (Path(row.worktree_path), "integration/lg-root-1")
+    capture.assert_called_once()
+    args, kwargs = capture.call_args
+    assert args == (workspace, Path(row.worktree_path))
+    assert "against" not in kwargs
+    assert _FAKE_SHA not in args
+    assert result == _CAPTURED
+
+
+def test_missing_dir_captures_vs_main_and_does_not_call_live_diff_base(
+    session, workspace, ticket, repo
+):
+    """AC-R7.4 Missing-dir checkout → capture is called; live_diff_base is not."""
+    run = make_run(session, workspace, ticket, "r1")
+    gone = repo.parent / "gone-worktree"
+    session.add(
+        Worktree(
+            workspace_id=workspace.id,
+            agent_run_id=run.id,
+            ticket_id=ticket.id,
+            parent_branch="integration/lg-root-1",
+            worktree_path=str(gone),
+            branch=ticket.branch,
+            state=WorktreeState.ACTIVE,
+        )
+    )
+    session.commit()
+    _no_diff_row(session, ticket)
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=None) as live,
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    live.assert_not_called()
+    capture.assert_called_once()
+    args, kwargs = capture.call_args
+    assert args == (workspace, repo)
+    assert "against" not in kwargs
+    assert result == _CAPTURED
+
+
+def test_fail_closed_does_not_refuse_a_stored_valid_vs_main_row(session, workspace, ticket, repo):
+    """R7: stored sections-nonempty reuse stays; skip does not recapture it."""
+    _active_tree(session, workspace, ticket, repo, parent_branch="integration/lg-root-1")
+    stored = {
+        "file": "old.py",
+        "range": "main",
+        "sections": [{"path": "old.py", "add": 1, "del": 0, "lines": []}],
+    }
+    session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.DIFF,
+            title="old.py",
+            content_json=json.dumps(stored),
+        )
+    )
+    session.commit()
+    with (
+        mock.patch.object(artifact_service, "live_diff_base", return_value=None) as live,
+        mock.patch.object(artifact_service, "capture_git_diff", return_value=_CAPTURED) as capture,
+    ):
+        result = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+    live.assert_not_called()
+    capture.assert_not_called()
+    assert result == stored
