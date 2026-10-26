@@ -316,12 +316,12 @@ def test_resolve_adapter_env_override(tmp_path, monkeypatch):
     assert "local_runner" in " ".join(inv.argv)
 
 
-def test_agent_registry_cli_adapters():
+def test_agent_registry_has_no_cli_adapter():
+    """R1.1 — a role is role_file + timeout (+ default_model). No declared CLI."""
     from loregarden.agents.registry import AGENTS
 
-    assert AGENTS["planner"]["adapter"] == "claude"
-    assert AGENTS["backend_implementer"]["adapter"] == "cursor"
-    assert AGENTS["frontend_implementer"]["adapter"] == "cursor"
+    for agent_id, cfg in AGENTS.items():
+        assert "adapter" not in cfg, f"{agent_id} still declares a CLI"
 
 
 def test_resolve_claude_model_precedence(tmp_path, monkeypatch):

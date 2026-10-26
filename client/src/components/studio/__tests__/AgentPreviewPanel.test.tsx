@@ -10,7 +10,6 @@ const preview: StudioAgentPreview = {
   profile: {
     description: "Reviews staged diffs against acceptance criteria.",
     model: "claude-3.7-sonnet",
-    provider: "claude",
     default_skill: "review",
     timeout: 600,
     always_apply: null,
@@ -30,6 +29,23 @@ describe("AgentPreviewPanel", () => {
     expect(screen.getByRole("button", { name: /expand/i })).toBeEnabled();
     expect(container.querySelector(".studio-preview-terminal-dot")).not.toBeInTheDocument();
     expect(container.querySelector(".studio-preview-chip--active")).toBeInTheDocument();
+    expect(screen.queryByText("Provider")).not.toBeInTheDocument();
+    expect(screen.queryByText("Claude Code")).not.toBeInTheDocument();
+  });
+
+  it("does not render Provider as an em dash", () => {
+    render(<AgentPreviewPanel preview={preview} loading={false} slug="preview-bot" />);
+    expect(screen.queryByText("Provider")).not.toBeInTheDocument();
+    expect(screen.queryByText("—")).not.toBeInTheDocument();
+  });
+
+  it("keeps empty and loading copy", () => {
+    const { rerender } = render(<AgentPreviewPanel preview={undefined} loading={false} />);
+    expect(
+      screen.getByText("Select or edit an agent to see the assembled prompt."),
+    ).toBeInTheDocument();
+    rerender(<AgentPreviewPanel preview={undefined} loading />);
+    expect(screen.getByText("Updating preview…")).toBeInTheDocument();
   });
 
   it("opens the full preview modal when expand is clicked", () => {

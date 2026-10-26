@@ -216,14 +216,13 @@ def test_effective_credits_the_ticket_tier_when_it_wins():
     assert effective["effort_source"] == "ticket"
 
 
-def test_effective_names_the_agent_tier_when_nothing_pins_a_provider():
-    """With no env/ticket/workspace pin each stage runs on its own agent's adapter;
-    reporting the global setting claimed a provider ("local") no run used."""
+def test_effective_names_process_default_when_nothing_pins_a_provider():
+    """R6 — inherit is settings.cli_adapter (local), source process — never agent."""
     effective = resolve_runtime_effective(_workspace(cli_adapter="default"))
 
-    assert effective["cli_adapter"] == ""
-    assert effective["cli_adapter_source"] == "agent"
-    assert effective["supports_model"] is False
+    assert effective["cli_adapter"] == "local"
+    assert effective["cli_adapter_source"] == "process"
+    assert effective["cli_adapter_source"] != "agent"
 
 
 def test_effective_credits_the_ticket_adapter_over_the_workspace_pin():
