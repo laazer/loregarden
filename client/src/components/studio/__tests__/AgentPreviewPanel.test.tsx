@@ -39,6 +39,17 @@ describe("AgentPreviewPanel", () => {
     expect(screen.queryByText("—")).not.toBeInTheDocument();
   });
 
+  it("ignores a leftover provider field on the profile", () => {
+    const leftover = {
+      ...preview,
+      profile: { ...preview.profile, provider: "cursor" },
+    } as StudioAgentPreview;
+    render(<AgentPreviewPanel preview={leftover} loading={false} slug="preview-bot" />);
+    expect(screen.queryByText("Provider")).not.toBeInTheDocument();
+    expect(screen.queryByText("Cursor Agent")).not.toBeInTheDocument();
+    expect(screen.queryByText("—")).not.toBeInTheDocument();
+  });
+
   it("keeps empty and loading copy", () => {
     const { rerender } = render(<AgentPreviewPanel preview={undefined} loading={false} />);
     expect(

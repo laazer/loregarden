@@ -72,8 +72,12 @@ function mockStudioApis() {
   });
   mockedApi.mcpServers.mockResolvedValue([]);
   mockedApi.studioAgents.mockResolvedValue([
-    studioAgent({ slug: "planner", name: "Planner", built_in: true }),
-    studioAgent({ slug: "reviewer", name: "Reviewer", built_in: false, default_model: "" }),
+    // Leftover `adapter: cursor` must not key the Default model list (R8.2).
+    { ...studioAgent({ slug: "planner", name: "Planner", built_in: true }), adapter: "cursor" },
+    {
+      ...studioAgent({ slug: "reviewer", name: "Reviewer", built_in: false, default_model: "" }),
+      adapter: "cursor",
+    },
   ]);
   mockedApi.studioWorkflows.mockResolvedValue([]);
   mockedApi.skills.mockResolvedValue(["plan", "implement"]);
@@ -259,5 +263,37 @@ describe("Studio Agents Default model five states (R9)", () => {
     const label = screen.getByText("Default model");
     expect(label.tagName).toBe("LABEL");
     expect(label).toHaveAttribute("for", model.getAttribute("id"));
+  });
+
+  it("keeps a stored value on the Select while runtimeOptions is still loading", async () => {
+    mockedApi.runtimeOptions.mockReturnValue(new Promise(() => {}));
+    mockedApi.studioAgents.mockResolvedValue([
+      studioAgent({
+        slug: "reviewer",
+        name: "Reviewer",
+        built_in: false,
+        default_model: "claude-opus-legacy",
+      }),
+    ]);
+    renderStudio("/studio/agents/reviewer");
+    const model = await screen.findByLabelText("Default model");
+    expect(model.tagName).toBe("SELECT");
+    expect(model).toHaveValue("claude-opus-legacy");
+    expect(within(model).getByRole("option", { name: "claude-opus-legacy" })).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Model id")).toBeNull();
+  });
+
+  it("Create agent payload has no adapter", async () => {
+    const user = userEvent.setup();
+    mockedApi.createStudioAgent.mockResolvedValue(
+      studioAgent({ slug: "new-role", name: "New role", built_in: false }),
+    );
+    renderStudio();
+    await screen.findByLabelText("Default model");
+    await user.type(screen.getByLabelText("Name"), "New role");
+    await user.click(screen.getByRole("button", { name: "Create agent" }));
+    await waitFor(() => expect(mockedApi.createStudioAgent).toHaveBeenCalled());
+    const payload = mockedApi.createStudioAgent.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload).not.toHaveProperty("adapter");
   });
 });

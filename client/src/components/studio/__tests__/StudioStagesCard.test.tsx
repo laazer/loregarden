@@ -27,8 +27,8 @@ const EXIT_ACTION_REQUIREMENTS: StudioExitActionRequirementCatalog = {
 };
 
 const AGENTS = [
-  { slug: "planner", name: "Planner", built_in: true },
-  { slug: "backend_implementer", name: "Backend Implementer", built_in: true },
+  { slug: "planner", name: "Planner", built_in: true, adapter: "cursor" },
+  { slug: "backend_implementer", name: "Backend Implementer", built_in: true, adapter: "cursor" },
 ] as never[];
 
 const CLAUDE_RUNTIME = {
