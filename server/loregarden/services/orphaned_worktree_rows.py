@@ -18,7 +18,10 @@ from collections.abc import Sequence
 
 from loregarden.models.domain import Worktree, WorktreeState
 from loregarden.services.directory_release import DirectoryState, directory_state
-from loregarden.services.worktree_lifecycle import settle_row_whose_checkout_is_gone
+from loregarden.services.worktree_lifecycle import (
+    parked_at_holds_live_directory,
+    settle_row_whose_checkout_is_gone,
+)
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -39,21 +42,21 @@ def rows_without_their_checkout(session: Session) -> list[Worktree]:
     ).all()
     gone: list[Worktree] = []
     for row in rows:
-        if not row.worktree_path:
-            gone.append(row)
+        if row.worktree_path:
+            try:
+                if directory_state(row.worktree_path) is not DirectoryState.ABSENT:
+                    continue
+            except OSError:
+                logger.warning(
+                    "Worktree %s at %s: the filesystem would not say whether it is there",
+                    row.id,
+                    row.worktree_path,
+                    exc_info=True,
+                )
+                continue
+        if parked_at_holds_live_directory(row):
             continue
-        try:
-            observed = directory_state(row.worktree_path)
-        except OSError:
-            logger.warning(
-                "Worktree %s at %s: the filesystem would not say whether it is there",
-                row.id,
-                row.worktree_path,
-                exc_info=True,
-            )
-            continue
-        if observed is DirectoryState.ABSENT:
-            gone.append(row)
+        gone.append(row)
     return gone
 
 

@@ -939,6 +939,8 @@ def reconcile_worktrees(session: Session) -> int:
             continue
 
         if observed is DirectoryState.ABSENT:
+            if parked_at_holds_live_directory(worktree):
+                continue
             logger.info("Worktree %s is recorded active but gone from disk", worktree.id)
             settled += _settle_one(session, service, worktree, observed=observed)
             continue
@@ -967,6 +969,29 @@ def reconcile_worktrees(session: Session) -> int:
     if settled:
         logger.info("Reconciled %d orphaned worktree(s) at startup", settled)
     return settled
+
+
+def parked_at_holds_live_directory(worktree: Worktree) -> bool:
+    """True when `parked_at` still names a directory — the bytes are there.
+
+    A reading, not a settle. Called after the recorded checkout is already
+    gone. Empty `parked_at` is the original hand-removed checkout and must
+    not be stated: `directory_state("")` can read cwd as PRESENT.
+    """
+    parked_at = worktree.parked_at
+    if not parked_at:
+        return False
+    try:
+        observed = directory_state(parked_at)
+    except OSError:
+        logger.warning(
+            "Worktree %s parked_at %s: the filesystem would not say whether it is there",
+            worktree.id,
+            parked_at,
+            exc_info=True,
+        )
+        return True
+    return observed is DirectoryState.PRESENT
 
 
 def _observed_state(worktree: Worktree) -> DirectoryState:

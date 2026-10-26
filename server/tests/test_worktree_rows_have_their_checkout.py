@@ -321,15 +321,15 @@ def test_the_repair_of_nothing_settles_nothing(INVARIANT, session, live):
 # 2. os.path.exists / Path.exists (a file reads present)
 #    → file below; vanished does not exist, so exists() would still settle it
 # 3. skip only in repair / _settle_one, detect still lists
-#    → test_a_still_parked_row_is_not_listed_and_repair_is_a_noop (xfail)
+#    → test_a_still_parked_row_is_not_listed_and_repair_is_a_noop
 # 4. OSError treated as ABSENT and settled
-#    → implement adds test_oserror_stating_parked_at_keeps_the_row (fails today)
+#    → test_oserror_stating_parked_at_keeps_the_row
 # 5. directory_state(parked_at) with no empty guard
 #    → test_empty_parked_at_is_not_stated below. AC3 citations still cover the
 #      unpatched empty-parked_at path; they do not kill this mutant on Darwin
 #      (os.stat("") is ENOENT → ABSENT). Path("") is cwd PRESENT.
 # 6. skip only in rows_without_their_checkout, reconcile_worktrees still wipes
-#    → test_reconcile_worktrees_leaves_a_still_parked_row (xfail)
+#    → test_reconcile_worktrees_leaves_a_still_parked_row
 #
 # Do not expand into 1416 (worktree_path PRESENT + parked_at ABSENT).
 # ---------------------------------------------------------------------------
@@ -348,6 +348,141 @@ def _gone_checkout_with_park(session, workspace, *, park: str, slug: str) -> Wor
     session.commit()
     session.refresh(row)
     return row
+
+
+def _assert_still_parked_untouched(row: Worktree, park_path: str) -> None:
+    """The parked_at/state assertion the skip must satisfy, not setup."""
+    assert row.state == WorktreeState.ACTIVE.value
+    assert row.parked_at == park_path
+    assert Path(park_path).is_dir()
+
+
+@pytest.fixture(name="still_parked")
+def still_parked_fixture(session, workspace) -> Worktree:
+    """ACTIVE, checkout gone, parked_at a live directory under the worktree base.
+
+    Fixture, not test body: a broken setup must ERROR, not look like a skip.
+    """
+    from loregarden.services.directory_release import DirectoryState, directory_state
+
+    park = _under_the_base(workspace, "still-parked-park")
+    Path(park).mkdir(parents=True, exist_ok=True)
+    row = _gone_checkout_with_park(session, workspace, park=park, slug="still-parked")
+    if directory_state(row.worktree_path) is not DirectoryState.ABSENT:
+        raise RuntimeError(f"fixture: recorded checkout is not ABSENT: {row.worktree_path}")
+    if directory_state(park) is not DirectoryState.PRESENT:
+        raise RuntimeError(f"fixture: parked_at is not a live directory: {park}")
+    return row
+
+
+def test_a_still_parked_row_is_not_listed_and_repair_is_a_noop(INVARIANT, session, still_parked):
+    """AC1/AC2: detect returns []; repair leaves ACTIVE + live parked_at on disk."""
+    from loregarden.services.orphaned_worktree_rows import rows_without_their_checkout
+
+    park = still_parked.parked_at
+    listed = rows_without_their_checkout(session)
+    violations = list(INVARIANT.detect(session))
+    repaired = INVARIANT.repair(session, violations)
+    session.refresh(still_parked)
+
+    _assert_still_parked_untouched(still_parked, park)
+    assert listed == []
+    assert [v.subject_id for v in violations] == []
+    assert repaired == 0
+
+
+def test_reconcile_worktrees_leaves_a_still_parked_row(session, still_parked):
+    """AC7: boot census is the same no-op; skip before the gone-from-disk log and _settle_one."""
+    from loregarden.services.worktree_lifecycle import reconcile_worktrees
+
+    park = still_parked.parked_at
+    settled = reconcile_worktrees(session)
+    session.refresh(still_parked)
+
+    _assert_still_parked_untouched(still_parked, park)
+    assert settled == 0
+
+
+@pytest.fixture(name="still_parked_empty_path")
+def still_parked_empty_path_fixture(session, workspace) -> Worktree:
+    """STILL_PARKED via the empty-path census, not the ABSENT-directory one.
+
+    A skip wired only after `directory_state is ABSENT` still settles
+    `worktree_path=""` and wipes parked_at. Do not stat the empty checkout.
+    """
+    from loregarden.services.directory_release import DirectoryState, directory_state
+
+    park = _under_the_base(workspace, "still-parked-empty-park")
+    Path(park).mkdir(parents=True, exist_ok=True)
+    row = _row(session, workspace, path="", external_id="lg-still-parked-empty")
+    row.parked_at = park
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    if row.worktree_path:
+        raise RuntimeError(f"fixture: worktree_path is not empty: {row.worktree_path!r}")
+    if directory_state(park) is not DirectoryState.PRESENT:
+        raise RuntimeError(f"fixture: parked_at is not a live directory: {park}")
+    return row
+
+
+def test_a_still_parked_row_with_empty_worktree_path_is_not_listed_and_repair_is_a_noop(
+    INVARIANT, session, still_parked_empty_path
+):
+    """The collapsed empty-path append site. Skip-only-on-ABSENT-directory still wipes this row."""
+    from loregarden.services.orphaned_worktree_rows import rows_without_their_checkout
+
+    park = still_parked_empty_path.parked_at
+    listed = rows_without_their_checkout(session)
+    violations = list(INVARIANT.detect(session))
+    repaired = INVARIANT.repair(session, violations)
+    session.refresh(still_parked_empty_path)
+
+    _assert_still_parked_untouched(still_parked_empty_path, park)
+    assert listed == []
+    assert [v.subject_id for v in violations] == []
+    assert repaired == 0
+
+
+def test_oserror_stating_parked_at_keeps_the_row(INVARIANT, session, workspace, caplog):
+    """AC4 / mutant 4. Unreadable parked_at is keep, not ABSENT."""
+    import errno
+    import logging
+    from unittest import mock
+
+    from loregarden.services import worktree_lifecycle
+    from loregarden.services.directory_release import directory_state
+    from loregarden.services.orphaned_worktree_rows import rows_without_their_checkout
+    from loregarden.services.worktree_lifecycle import reconcile_worktrees
+
+    park = _under_the_base(workspace, "park-unreadable")
+    Path(park).mkdir(parents=True, exist_ok=True)
+    row = _gone_checkout_with_park(session, workspace, park=park, slug="park-unreadable")
+
+    def raise_on_park(path, *args, **kwargs):
+        if Path(path) == Path(park):
+            raise OSError(errno.EACCES, "permission denied", str(path))
+        return directory_state(path, *args, **kwargs)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
+        mock.patch.object(worktree_lifecycle, "directory_state", side_effect=raise_on_park),
+    ):
+        listed = rows_without_their_checkout(session)
+        assert listed == []
+        repaired = INVARIANT.repair(session, list(INVARIANT.detect(session)))
+        session.refresh(row)
+        _assert_still_parked_untouched(row, park)
+        assert repaired == 0
+
+        settled = reconcile_worktrees(session)
+        session.refresh(row)
+        _assert_still_parked_untouched(row, park)
+        assert settled == 0
+
+    warnings = [record for record in caplog.records if record.levelno >= logging.WARNING]
+    assert warnings
+    assert any(record.exc_info is not None for record in warnings)
 
 
 def test_a_file_at_parked_at_is_still_listed_and_settled(INVARIANT, session, workspace):
