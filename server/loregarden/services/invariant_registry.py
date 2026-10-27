@@ -32,6 +32,10 @@ from loregarden.services.orphaned_worktree_rows import (
     settle_rows_without_their_checkout,
 )
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
+from loregarden.services.stale_parked_at_rows import (
+    clear_vanished_parked_at,
+    rows_whose_parked_at_is_gone,
+)
 from loregarden.services.temp_workspaces import archive_workspaces, temp_workspaces
 from loregarden.services.terminal_stage_sweep import (
     finish_cleared_landings,
@@ -435,6 +439,56 @@ ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT = Invariant(
     ),
 )
 
+
+def _rows_whose_parked_at_is_gone(session: Session) -> list[Violation]:
+    """`entered_at` is None: nothing stamps the moment a park copy left.
+
+    The finding names both paths, because that is what a person goes and looks
+    at — and the row and its ticket too, because a vanished locator with no
+    ticket attached is still a false record.
+    """
+    return [
+        Violation(
+            subject_id=row.id,
+            ticket_id=row.ticket_id,
+            entered_at=None,
+            detail=f"worktree row {row.id} (ticket {row.ticket_id}) records parked_at "
+            f"'{row.parked_at}', which is gone, while the checkout at "
+            f"'{row.worktree_path}' is present",
+        )
+        for row in rows_whose_parked_at_is_gone(session)
+    ]
+
+
+def _clear_vanished_parked_at(session: Session, violations: Sequence[Violation]) -> int:
+    # Re-detect rather than trust the list: clearing parked_at is a write, and
+    # the reading that justified it must be this pass's. A PRESENT parked_at
+    # at repair time is skipped — that locator is live.
+    wanted = {v.subject_id for v in violations}
+    return clear_vanished_parked_at(
+        session, [row for row in rows_whose_parked_at_is_gone(session) if row.id in wanted]
+    )
+
+
+WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH = Invariant(
+    name="worktree_parked_at_names_a_live_path",
+    ticket="lg-external-harness-1416",
+    statement="no worktrees row records a parked_at that is gone while its checkout is present",
+    detect=_rows_whose_parked_at_is_gone,
+    repair=_clear_vanished_parked_at,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 10, 25),
+    expected_because=(
+        "directory_release._restore's ERROR record asks a person to move it back by hand "
+        "before the next sweep; doing that leaves parked_at naming a path that is gone "
+        "while worktree_path is present"
+    ),
+    prevented_by=(
+        "server/tests/test_worktree_lifecycle.py"
+        "::test_every_writer_of_parked_at_sets_it_only_from_an_unrestored_release"
+    ),
+)
+
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
     EXHAUSTED_GATES_BLOCK,
@@ -447,4 +501,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     HELD_TICKETS_RESUME,
     LANDED_WORK_IS_COMMITTED,
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
+    WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )

@@ -57,6 +57,7 @@ from loregarden.services.invariant_registry import (
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     PUBLISH_CARDS_CLOSE,
     TICKET_BRANCHES_HOLD_HISTORY,
+    WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
@@ -199,6 +200,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # directory and left the row is closed; an operator removing a checkout by
     # hand is the way in that stays, so this settles it on the timer.
     _invariant(ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT),
+    # A row whose parked_at names a path that is gone while the checkout is
+    # present: directory_release._restore asked a person to move it back by
+    # hand, they did, and the locator still points at the vanished park copy
+    # (lg-external-harness-1416). The checkout is still owned; clear the
+    # false locator, do not settle the row.
+    _invariant(WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH),
 )
 
 
