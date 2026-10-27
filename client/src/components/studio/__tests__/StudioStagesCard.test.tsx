@@ -15,7 +15,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
-import type { StudioExitActionRequirementCatalog } from "../../../api/client";
+import type { RuntimeOptions, StudioExitActionRequirementCatalog } from "../../../api/client";
 import { StudioStagesCard } from "../StudioStagesCard";
 import { emptyStage, type StudioWorkflowDraft } from "../studioWorkflowHelpers";
 
@@ -31,7 +31,8 @@ const AGENTS = [
   { slug: "backend_implementer", name: "Backend Implementer", built_in: true, adapter: "cursor" },
 ] as never[];
 
-const CLAUDE_RUNTIME = {
+const CLAUDE_RUNTIME: RuntimeOptions = {
+  cli_adapters: [],
   claude_models: [
     { id: "", label: "Default (Claude Code profile)" },
     { id: "claude-opus-5", label: "Claude Opus 5 (pinned)" },
@@ -41,6 +42,9 @@ const CLAUDE_RUNTIME = {
     { id: "", label: "Default (Cursor profile)" },
     { id: "gpt-5", label: "GPT-5" },
   ],
+  codex_models: [],
+  lmstudio_models: [],
+  opencode_models: [],
 };
 
 function draftWith(...stages: StudioWorkflowDraft["stages"]): StudioWorkflowDraft {
@@ -54,7 +58,7 @@ function draftWith(...stages: StudioWorkflowDraft["stages"]): StudioWorkflowDraf
 function renderCard(
   initial: StudioWorkflowDraft,
   readOnly = false,
-  runtimeOptions: typeof CLAUDE_RUNTIME | undefined = undefined,
+  runtimeOptions: RuntimeOptions | undefined = undefined,
 ) {
   const seen: StudioWorkflowDraft[] = [];
   function Host() {

@@ -73,12 +73,13 @@ function mockStudioApis() {
   mockedApi.mcpServers.mockResolvedValue([]);
   mockedApi.studioAgents.mockResolvedValue([
     // Leftover `adapter: cursor` must not key the Default model list (R8.2).
+    // Inject via unknown: StudioAgent has no adapter field (R1).
     { ...studioAgent({ slug: "planner", name: "Planner", built_in: true }), adapter: "cursor" },
     {
       ...studioAgent({ slug: "reviewer", name: "Reviewer", built_in: false, default_model: "" }),
       adapter: "cursor",
     },
-  ] as StudioAgent[]);
+  ] as unknown as StudioAgent[]);
   mockedApi.studioWorkflows.mockResolvedValue([]);
   mockedApi.skills.mockResolvedValue(["plan", "implement"]);
   mockedApi.workspaces.mockResolvedValue([]);
@@ -179,7 +180,7 @@ describe("Studio Agents Runtime (R8)", () => {
       adapter: "cursor",
       default_skill: "review",
       mcp_tools: [],
-    } as StudioGeneratedAgent);
+    } as unknown as StudioGeneratedAgent);
     renderStudio();
     await screen.findByLabelText("Describe what to generate");
     await user.type(screen.getByLabelText("Describe what to generate"), "i18n reviewer");
