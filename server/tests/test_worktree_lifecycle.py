@@ -7,6 +7,7 @@ uncommitted changes is kept, and a tree whose ticket is still unfinished is
 left for the resume path.
 """
 
+import ast
 import dataclasses
 import logging
 import os
@@ -2291,3 +2292,108 @@ def test_an_outcome_with_a_parked_path_names_it_and_says_the_checkout_is_still_o
 
     assert parked in outcome.detail
     assert "own" in outcome.detail.lower()
+
+
+# ---------------------------------------------------------------------------
+# AC14.5 — every parked_at store is the live-path writer or the vanished clearer
+# ---------------------------------------------------------------------------
+
+_PACKAGE = Path(__file__).resolve().parents[1] / "loregarden"
+_LIVE_PATH_WRITER = ("services/worktree_lifecycle.py", "_record_refusal")
+_CLEARER = ("services/stale_parked_at_rows.py", "clear_vanished_parked_at")
+
+
+def _parked_at_targets(target: ast.AST) -> list[ast.Attribute]:
+    if isinstance(target, ast.Attribute) and target.attr == "parked_at":
+        return [target]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        found: list[ast.Attribute] = []
+        for elt in target.elts:
+            found.extend(_parked_at_targets(elt))
+        return found
+    return []
+
+
+def _enclosing_function(tree: ast.AST, lineno: int) -> str | None:
+    inner: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        end = node.end_lineno or node.lineno
+        if node.lineno <= lineno <= end and (inner is None or node.lineno >= inner.lineno):
+            inner = node
+    return None if inner is None else inner.name
+
+
+def _is_outcome_parked_path(value: ast.AST | None) -> bool:
+    return (
+        isinstance(value, ast.Attribute)
+        and value.attr == "parked_path"
+        and isinstance(value.value, ast.Name)
+        and value.value.id == "outcome"
+    )
+
+
+def _is_empty_string(value: ast.AST | None) -> bool:
+    return isinstance(value, ast.Constant) and value.value == ""
+
+
+def _parked_at_stores() -> list[tuple[str, str | None, ast.AST | None]]:
+    """Every `*.parked_at =` under server/loregarden, except class-field AnnAssign."""
+    found: list[tuple[str, str | None, ast.AST | None]] = []
+    for path in sorted(_PACKAGE.rglob("*.py")):
+        relative = path.relative_to(_PACKAGE).as_posix()
+        if relative.startswith("db/versions/"):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+        class_ann = {
+            id(stmt)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ClassDef)
+            for stmt in node.body
+            if isinstance(stmt, ast.AnnAssign)
+        }
+        for node in ast.walk(tree):
+            value: ast.AST | None
+            targets: list[ast.Attribute]
+            if isinstance(node, ast.Assign):
+                targets = [t for target in node.targets for t in _parked_at_targets(target)]
+                value = node.value
+            elif isinstance(node, ast.AnnAssign):
+                if id(node) in class_ann:
+                    continue
+                targets = _parked_at_targets(node.target)
+                value = node.value
+            elif isinstance(node, ast.AugAssign):
+                targets = _parked_at_targets(node.target)
+                value = node.value
+            else:
+                continue
+            if not targets:
+                continue
+            found.append((relative, _enclosing_function(tree, node.lineno), value))
+    return found
+
+
+def test_every_writer_of_parked_at_sets_it_only_from_an_unrestored_release():
+    """AST census of writers, not a path test. A planted assignment in any
+    other module fails. Allow-list: `_record_refusal` copies `outcome.parked_path`
+    (the only setter of a live path) and `clear_vanished_parked_at` writes "".
+    """
+    stores = _parked_at_stores()
+    allowed: set[tuple[str, str | None]] = set()
+    offenders: list[str] = []
+    for relative, func, value in stores:
+        live = (relative, func) == _LIVE_PATH_WRITER and _is_outcome_parked_path(value)
+        clearer = (relative, func) == _CLEARER and _is_empty_string(value)
+        if live or clearer:
+            allowed.add((relative, func))
+            continue
+        rhs = ast.unparse(value) if value is not None else "<empty>"
+        offenders.append(f"{relative}:{func}:{rhs}")
+    assert not offenders, (
+        f"parked_at is written outside the live-path writer and the vanished clearer: {offenders}"
+    )
+    assert allowed == {_LIVE_PATH_WRITER, _CLEARER}, (
+        f"both allow-listed sites must exist; found {sorted(allowed)}"
+    )
