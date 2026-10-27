@@ -31,6 +31,7 @@ from loregarden.services.orphaned_worktree_rows import (
     rows_without_their_checkout,
     settle_rows_without_their_checkout,
 )
+from loregarden.services.reference_survey.inbox import cleared_cards, close_cards
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
 from loregarden.services.stale_parked_at_rows import (
     clear_vanished_parked_at,
@@ -41,6 +42,7 @@ from loregarden.services.terminal_stage_sweep import (
     finish_cleared_landings,
     tickets_whose_landing_cleared,
 )
+from loregarden.services.ticket_dependencies import ancestor_waits, drop_ancestor_waits
 from loregarden.services.tree_publish_scheduler import (
     close_held_cards,
     published_cards_held,
@@ -231,6 +233,48 @@ PUBLISH_CARDS_CLOSE = Invariant(
 )
 
 
+def _cleared_survey_cards(session: Session) -> list[Violation]:
+    """`entered_at` is the later clone or dispatch that cleared the card's cause."""
+    return [
+        Violation(
+            subject_id=item.card.id,
+            ticket_id=None,
+            entered_at=item.cleared_at,
+            detail=f"{item.card.title}: {item.because}",
+        )
+        for item in cleared_cards(session)
+    ]
+
+
+def _close_survey_cards(session: Session, violations: Sequence[Violation]) -> int:
+    wanted = {v.subject_id for v in violations}
+    closed = 0
+    for item in cleared_cards(session):
+        if item.card.id in wanted:
+            closed += close_cards(
+                session, [item.card], reason=f"Closed by the survey: {item.because}."
+            )
+    return closed
+
+
+SURVEY_CARDS_CLOSE = Invariant(
+    name="survey_cards_close_with_their_cause",
+    ticket="lg-reference-sources-1613",
+    statement=(
+        "no reference-survey exception card stays pending once a later clone or dispatch "
+        "on its source cleared what it reported"
+    ),
+    detect=_cleared_survey_cards,
+    repair=_close_survey_cards,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 10, 27),
+    prevented_by=(
+        "server/tests/test_survey_card_clearing.py"
+        "::test_every_success_path_closes_the_cards_it_clears"
+    ),
+)
+
+
 def _twinned(session: Session) -> list[Violation]:
     return [
         Violation(
@@ -370,6 +414,41 @@ CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS = Invariant(
     ),
 )
 
+
+def _ancestor_waits(session: Session) -> list[Violation]:
+    return [
+        Violation(
+            subject_id=item.edge.id,
+            ticket_id=item.dependent.id,
+            entered_at=item.edge.created_at,
+            detail=(f"{item.dependent.external_id} waits on ancestor {item.ancestor.external_id}"),
+        )
+        for item in ancestor_waits(session)
+    ]
+
+
+def _drop_ancestor_waits(session: Session, violations: Sequence[Violation]) -> int:
+    wanted = {v.subject_id for v in violations}
+    return drop_ancestor_waits(
+        session, [item for item in ancestor_waits(session) if item.edge.id in wanted]
+    )
+
+
+NO_TICKET_DEPENDS_ON_AN_ANCESTOR = Invariant(
+    name="no_ticket_depends_on_an_ancestor",
+    ticket="lg-milestone-that-1604",
+    statement=(
+        "no ticket waits on its parent or any further ancestor; a parent is done only "
+        "when its children are, so that edge deadlocks both"
+    ),
+    detect=_ancestor_waits,
+    repair=_drop_ancestor_waits,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 10, 26),
+    prevented_by=("server/tests/test_ticket_dependencies.py::test_add_dependency_rejects_a_parent"),
+)
+
+
 LANDED_WORK_IS_COMMITTED = Invariant(
     name="landed_work_is_committed",
     ticket="lg-milestone-that-1314",
@@ -495,10 +574,12 @@ INVARIANTS: tuple[Invariant, ...] = (
     EVERY_BLOCK_IS_SETTLED,
     LANDING_BLOCKS_CLEAR,
     PUBLISH_CARDS_CLOSE,
+    SURVEY_CARDS_CLOSE,
     TICKET_BRANCHES_HOLD_HISTORY,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     HELD_TICKETS_RESUME,
+    NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     LANDED_WORK_IS_COMMITTED,
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,

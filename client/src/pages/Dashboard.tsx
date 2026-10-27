@@ -8,6 +8,7 @@ import { canRunStage } from "../lib/stageRunPolicy";
 import { DashboardActiveTickets } from "../components/DashboardActiveTickets";
 import { CopyValueButton } from "../components/CopyValueButton";
 import { DashboardTicketDetailsButton } from "../components/DashboardTicketDetailsButton";
+import { TicketGithubSyncButton } from "../components/TicketGithubSyncButton";
 import { PrioBars } from "../components/PrioBars";
 import { TicketPaneFilters } from "../components/TicketPaneFilters";
 import { ArtifactPaneBody } from "../components/dashboard/ArtifactPaneBody";
@@ -755,6 +756,7 @@ export function Dashboard() {
               </CopyValueButton>
             )}
             <div style={{ flex: 1 }} />
+            {selectedId && <TicketGithubSyncButton ticketId={selectedId} />}
             {selectedId && <DashboardTicketDetailsButton ticketId={selectedId} />}
             <PaneHideButton
               pane="workflow"
@@ -767,7 +769,7 @@ export function Dashboard() {
               <div style={{ flex: 1, overflowY: "auto", padding: "20px 22px" }}>
                 <div style={{ display: "flex", gap: 12, marginBottom: 14 }}>
                   <PrioBars priority={sel.priority} size="md" />
-                  <h1 style={{ margin: 0, fontFamily: "var(--dp)", fontSize: 19, fontWeight: 600 }}>
+                  <h1 style={{ margin: 0, fontFamily: "var(--ui)", fontSize: "var(--fs-title)", fontWeight: 600 }}>
                     {sel.title}
                   </h1>
                 </div>

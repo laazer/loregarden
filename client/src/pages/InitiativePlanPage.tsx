@@ -195,11 +195,6 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
   return (
     <div className="plan-page">
       <PageTopbar
-        leading={
-          <Button variant="secondary" compact onClick={() => navigateToPage("initiatives")}>
-            ← All initiatives
-          </Button>
-        }
         title={
           <span className="plan-topbar-title" title={data?.title}>
             {data ? data.title : "Initiative"}
@@ -243,7 +238,7 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
                   disabled={!data.milestones.length || planner.isBusy}
                   title={
                     data.milestones.length
-                      ? "Ask the planner to propose a schedule"
+                      ? "Ask Baxter to propose a schedule"
                       : "Attach a milestone to this initiative first"
                   }
                   onClick={draftSchedule}

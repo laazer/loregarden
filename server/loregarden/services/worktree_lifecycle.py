@@ -44,13 +44,13 @@ from loregarden.services.directory_release import (
     directory_state,
 )
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.parent_ref import parent_comparison_ref
 from loregarden.services.process_identity import (
     BootIdentityUnavailable,
     ClaimIdentity,
     claim_is_live,
     parse_claim,
 )
-from loregarden.services.publish_ref import comparison_ref
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_premises import (
     KeepReason,
@@ -106,17 +106,7 @@ def _base_ref(path: Path, parent_branch: str) -> str | None:
     so its local ref is the branch (`publish_ref.comparison_ref`). The local
     branch is also the fallback for a repository with no remote.
     """
-    for ref in dict.fromkeys((comparison_ref(parent_branch), parent_branch)):
-        probe = run_git(
-            ["rev-parse", "--verify", "--quiet", ref],
-            cwd=str(path),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if probe.returncode == 0:
-            return ref
-    return None
+    return parent_comparison_ref(path, parent_branch)
 
 
 def _rev(path: Path, ref: str) -> str:
@@ -408,6 +398,9 @@ _REASON_CLAUSE: dict[KeepReason, str] = {
         "the workspace that cut this checkout is no longer on record, so the worktrees folder cannot be named"
     ),
     KeepReason.CLAIMANT_LIVE: "an agent is still working in it",
+    KeepReason.PARKED_CHECKOUT: (
+        "the recorded checkout is gone, but parked_at still names a live directory"
+    ),
 }
 
 
@@ -629,6 +622,19 @@ def _settle(session: Session, service: WorktreeService, worktree: Worktree) -> R
         observed = _observed_state(worktree)
     except OSError:
         return _unreadable(session, worktree)
+    if observed is DirectoryState.ABSENT and parked_at_holds_live_directory(worktree):
+        # Hand-built: `_refused` writes parked_path onto the row, and "" is the wipe.
+        return Retirement(
+            refusal=KeepReason.PARKED_CHECKOUT,
+            deleted_nothing=True,
+            parked_path="",
+            detail=_refusal_detail(
+                KeepReason.PARKED_CHECKOUT,
+                worktree,
+                parked_path="",
+                clause=_clause_for(KeepReason.PARKED_CHECKOUT),
+            ),
+        )
     refusal = _premise_or_uncertainty(session, worktree, observed)
     if refusal is not None:
         return _refused(
@@ -939,6 +945,8 @@ def reconcile_worktrees(session: Session) -> int:
             continue
 
         if observed is DirectoryState.ABSENT:
+            if parked_at_holds_live_directory(worktree):
+                continue
             logger.info("Worktree %s is recorded active but gone from disk", worktree.id)
             settled += _settle_one(session, service, worktree, observed=observed)
             continue
@@ -967,6 +975,29 @@ def reconcile_worktrees(session: Session) -> int:
     if settled:
         logger.info("Reconciled %d orphaned worktree(s) at startup", settled)
     return settled
+
+
+def parked_at_holds_live_directory(worktree: Worktree) -> bool:
+    """True when `parked_at` still names a directory — the bytes are there.
+
+    A reading, not a settle. Called after the recorded checkout is already
+    gone. Empty `parked_at` is the original hand-removed checkout and must
+    not be stated: `directory_state("")` can read cwd as PRESENT.
+    """
+    parked_at = worktree.parked_at
+    if not parked_at:
+        return False
+    try:
+        observed = directory_state(parked_at)
+    except OSError:
+        logger.warning(
+            "Worktree %s parked_at %s: the filesystem would not say whether it is there",
+            worktree.id,
+            parked_at,
+            exc_info=True,
+        )
+        return True
+    return observed is DirectoryState.PRESENT
 
 
 def _observed_state(worktree: Worktree) -> DirectoryState:

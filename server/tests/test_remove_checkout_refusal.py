@@ -344,6 +344,7 @@ def test_cleanup_refusal_is_not_merged_into_keep_reason():
         "UNREADABLE",
         "WORKSPACE_GONE",
         "CLAIMANT_LIVE",
+        "PARKED_CHECKOUT",
     ]
     assert not {member.value for member in CleanupRefusal} & {member.value for member in KeepReason}
 

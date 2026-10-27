@@ -49,6 +49,10 @@ class KeepReason(StrEnum):
     WORKSPACE_GONE = "its workspace is gone"
     #: The process that claimed it is still running.
     CLAIMANT_LIVE = "the process that claimed it is still running"
+    #: The recorded checkout is gone and `parked_at` still names a live
+    #: directory. A census skip, not a tree-shape premise — not consulted by
+    #: `_keep_reason`.
+    PARKED_CHECKOUT = "its checkout is parked"
 
 
 class RemovalFailure(StrEnum):

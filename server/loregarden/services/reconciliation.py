@@ -55,7 +55,9 @@ from loregarden.services.invariant_registry import (
     LANDED_WORK_IS_COMMITTED,
     LANDING_BLOCKS_CLEAR,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
+    NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     PUBLISH_CARDS_CLOSE,
+    SURVEY_CARDS_CLOSE,
     TICKET_BRANCHES_HOLD_HISTORY,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
@@ -172,6 +174,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A publish card closed only when a later publish succeeded, so one whose PR
     # a person merged by hand stayed open in a tree with nothing left to land.
     _invariant(PUBLISH_CARDS_CLOSE),
+    # A survey card closed only by a click, so "clone failed" stayed pending for
+    # days after the next pass cloned without trouble. The feeder now closes
+    # them as it succeeds; this catches any it did not.
+    _invariant(SURVEY_CARDS_CLOSE),
     # Report-only: work left in a finished ticket's tree is a person's call to
     # commit or discard. Reads `git status` of the trees `worktree_lifecycle`
     # kept, which is a handful, not one per ticket.
@@ -194,6 +200,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # a later one; last overall, so every settler and landing above has run.
     SweepStep("mark_parked_waits", mark_parked_waits),
     _invariant(HELD_TICKETS_RESUME),
+    # After holds resume: dropping a parent-edge must not unpark a ticket whose
+    # only remaining wait was the illegal one (release requires an edge).
+    _invariant(NO_TICKET_DEPENDS_ON_AN_ANCESTOR),
     # An active row whose recorded checkout is gone: the control plane goes on
     # believing a checkout is there, and `resolve_execution_root` reuses the
     # row (lg-external-harness-1452). The self-repair that destroyed the

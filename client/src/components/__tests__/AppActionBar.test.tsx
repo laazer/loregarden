@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
@@ -33,6 +33,12 @@ const mockApi = apiClient.api as unknown as { runtimeOptions: jest.Mock; ticket:
 function renderBar(ui: ReactElement = <AppActionBar />) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+}
+
+/** The sheet opens when the composer takes focus, as it does for a person. */
+function openSheet() {
+  const composer = screen.getByRole("textbox");
+  act(() => composer.focus());
 }
 
 function bind(overrides: Partial<ReturnType<typeof useActiveChatSession>>) {
@@ -161,6 +167,7 @@ it("carries the auto-approve choice into the turn it was set for", () => {
   );
 
   renderBar();
+  openSheet();
   fireEvent.click(screen.getByRole("button", { name: "Auto-approve" }));
   fireEvent.change(screen.getByPlaceholderText("Message about this ticket…"), {
     target: { value: "run the tests" },
@@ -180,6 +187,7 @@ it("sends a quick opener while collapsed", () => {
   );
 
   renderBar();
+  openSheet();
   fireEvent.click(
     screen.getByRole("button", { name: "What is blocking this ticket?" }),
   );
@@ -197,6 +205,7 @@ it("offers shipping the work when the conversation sits on its own branch", () =
   );
 
   renderBar();
+  openSheet();
   fireEvent.click(screen.getByRole("button", { name: "Commit, push, and open a PR" }));
 
   expect(bound.send).toHaveBeenCalledWith("Commit, push, and open a PR", {
@@ -224,6 +233,7 @@ it("keeps the quick prompts once the thread is open", () => {
   useUiStore.setState({ copilotOpen: true });
 
   renderBar();
+  openSheet();
 
   expect(
     screen.getByRole("button", { name: "What is blocking this ticket?" }),
@@ -241,6 +251,7 @@ it("answers the reply on screen rather than repeating the openers", () => {
   useUiStore.setState({ copilotOpen: true });
 
   renderBar();
+  openSheet();
   fireEvent.click(screen.getByRole("button", { name: "Yes, go ahead" }));
 
   expect(bound.send).toHaveBeenCalledWith("Yes, go ahead", { autoApprove: false, skill: "" });
@@ -390,6 +401,7 @@ describe("the run-logs toggle", () => {
     );
 
     renderBar();
+    openSheet();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Run logs" })).toBeEnabled(),
     );
@@ -440,6 +452,7 @@ describe("the run-logs toggle", () => {
     );
 
     renderBar();
+    openSheet();
 
     await waitFor(() => expect(mockApi.ticket).toHaveBeenCalled());
     expect(screen.getByRole("button", { name: "Run logs" })).toBeDisabled();
@@ -568,6 +581,7 @@ describe("the chat options", () => {
     );
 
     renderBar();
+    openSheet();
 
     expect(await screen.findByRole("button", { name: /Model · Workspace default/i })).toBeInTheDocument();
   });
@@ -616,63 +630,6 @@ describe("the chat options", () => {
     renderBar();
 
     expect(await screen.findByRole("button", { name: /Model · Workspace default/i })).toBeDisabled();
-  });
-
-  it("starts a fresh thread and shows it", () => {
-    const bound = archive();
-    mockResolver.mockReturnValue(
-      bind({
-        session: session({ kind: "baxter-home" }),
-        label: "Baxter · loregarden",
-        ticketId: null,
-        archive: bound,
-      }),
-    );
-    useUiStore.setState({ copilotHistoryOpen: true });
-
-    renderBar();
-    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
-
-    expect(bound.startNewChat).toHaveBeenCalled();
-    // Started behind a collapsed dock, the new thread is invisible; and the
-    // archive rail would sit over it.
-    expect(useUiStore.getState().copilotOpen).toBe(true);
-    expect(useUiStore.getState().copilotHistoryOpen).toBe(false);
-  });
-
-  it("opens the archive in the dock rather than behind it", () => {
-    mockResolver.mockReturnValue(
-      bind({
-        session: session({ kind: "baxter-home" }),
-        label: "Baxter · loregarden",
-        ticketId: null,
-        archive: archive(),
-      }),
-    );
-
-    renderBar();
-    fireEvent.click(screen.getByRole("button", { name: "History" }));
-
-    expect(useUiStore.getState().copilotHistoryOpen).toBe(true);
-    expect(useUiStore.getState().copilotOpen).toBe(true);
-  });
-
-  it("closes the archive again without collapsing the thread", () => {
-    mockResolver.mockReturnValue(
-      bind({
-        session: session({ kind: "baxter-home" }),
-        label: "Baxter · loregarden",
-        ticketId: null,
-        archive: archive(),
-      }),
-    );
-    useUiStore.setState({ copilotOpen: true, copilotHistoryOpen: true });
-
-    renderBar();
-    fireEvent.click(screen.getByRole("button", { name: "History" }));
-
-    expect(useUiStore.getState().copilotHistoryOpen).toBe(false);
-    expect(useUiStore.getState().copilotOpen).toBe(true);
   });
 });
 
@@ -825,12 +782,12 @@ describe("suggestions on a screen that composes for its own thread", () => {
   });
 });
 
-describe("the agent switch", () => {
+describe("Baxter's modes, seen from the bar", () => {
   function agents(overrides: Partial<ChatAgents> = {}): ChatAgents {
     return {
       options: [
-        { id: "planner", label: "Planner", description: "Dates and pace" },
-        { id: "baxter", label: "Baxter", description: "The tickets underneath" },
+        { id: "planner", label: "Plan", description: "Dates and pace" },
+        { id: "baxter", label: "Triage", description: "The tickets underneath" },
       ],
       active: "planner",
       select: jest.fn(),
@@ -841,66 +798,37 @@ describe("the agent switch", () => {
   function bindPlanner(overrides: Partial<ReturnType<typeof useActiveChatSession>> = {}) {
     return bind({
       session: session({ kind: "initiative-planner", id: "init1" }),
-      label: "Initiative planner",
+      label: "init-tinkercg-build-1",
       ticketId: null,
       agents: agents(),
-      assistantLabel: "Planner",
+      assistantLabel: "Baxter",
       promptKind: INITIATIVE_PLANNING,
       ...overrides,
     });
   }
 
-  it("is absent where only one agent answers", () => {
-    mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
+  it("leaves the mode switch to the dock's head", () => {
+    // The bar is one line on every page; the mode belongs with the thread it
+    // switches, which the dock head carries.
+    mockResolver.mockReturnValue(bindPlanner());
     renderBar();
 
-    expect(screen.queryByRole("radiogroup", { name: "Agent" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
   });
 
-  it("composes for the bound agent, with its openers, and names it", () => {
+  it("composes for the bound mode, with its openers, and names Baxter", () => {
     const bound = session({ kind: "initiative-planner", id: "init1" });
     mockResolver.mockReturnValue(bindPlanner({ session: bound }));
     renderBar();
 
-    expect(screen.getByRole("radio", { name: "Planner" })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByRole("radio", { name: "Baxter" })).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByRole("button", { name: "Expand Planner" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Expand Baxter" })).toBeInTheDocument();
+    openSheet();
     const [opener] = TRY_ASKING[INITIATIVE_PLANNING];
     fireEvent.click(screen.getByRole("button", { name: opener }));
     expect(bound.send).toHaveBeenCalledWith(opener, expect.objectContaining({ autoApprove: false }));
     expect(
       screen.queryByRole("button", { name: TRY_ASKING[INITIATIVE_TRIAGE][0] }),
     ).not.toBeInTheDocument();
-  });
-
-  it("switches on a click, and by arrow keys as a radio group does", () => {
-    const select = jest.fn();
-    mockResolver.mockReturnValue(bindPlanner({ agents: agents({ select }) }));
-    renderBar();
-
-    fireEvent.click(screen.getByRole("radio", { name: "Baxter" }));
-    expect(select).toHaveBeenLastCalledWith("baxter");
-
-    const planner = screen.getByRole("radio", { name: "Planner" });
-    expect(planner).toHaveAttribute("tabindex", "0");
-    expect(screen.getByRole("radio", { name: "Baxter" })).toHaveAttribute("tabindex", "-1");
-    fireEvent.keyDown(planner, { key: "ArrowLeft" });
-    expect(select).toHaveBeenLastCalledWith("baxter");
-  });
-
-  it("holds the switch while a turn runs, so the reply lands where it was asked", () => {
-    const select = jest.fn();
-    mockResolver.mockReturnValue(
-      bindPlanner({
-        session: session({ kind: "initiative-planner", id: "init1", isBusy: true }),
-        agents: agents({ select }),
-      }),
-    );
-    renderBar();
-
-    expect(screen.getByRole("radio", { name: "Baxter" })).toBeDisabled();
-    fireEvent.keyDown(screen.getByRole("radio", { name: "Planner" }), { key: "ArrowRight" });
-    expect(select).not.toHaveBeenCalled();
   });
 
   it("says why the agent cannot take a message rather than offering a dead composer", () => {
@@ -911,7 +839,13 @@ describe("the agent switch", () => {
 
     const input = screen.getByPlaceholderText(/Attach a milestone/);
     expect(input).toBeDisabled();
-    expect(screen.getByRole("button", { name: TRY_ASKING[INITIATIVE_PLANNING][0] })).toBeDisabled();
+    // A disabled composer takes no focus, so its sheet of one-click replies
+    // never opens: no dead buttons. Baxter still opens, so the dock head's mode
+    // switch stays reachable.
+    expect(
+      screen.queryByRole("button", { name: TRY_ASKING[INITIATIVE_PLANNING][0] }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Expand Baxter" })).toBeEnabled();
   });
 });
 
