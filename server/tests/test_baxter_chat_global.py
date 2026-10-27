@@ -59,7 +59,7 @@ def captured_turn(monkeypatch) -> dict[str, object]:
     monkeypatch.setattr(
         baxter_chat_service,
         "get_agent",
-        lambda _id: {"adapter": "cursor", "mcp_tools": ["loregarden_get_ticket"]},
+        lambda _id: {"mcp_tools": ["loregarden_get_ticket"]},
     )
     monkeypatch.setattr(agent_turn_runner, "run_cli_agent_turn", fake_run)
     return captured
