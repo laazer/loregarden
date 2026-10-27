@@ -38,7 +38,14 @@ class _FakeClock:
         self.now += seconds
 
 
-def _run(session: Session, ticket: Ticket, *, agent_id="planner", status=RunStatus.RUNNING):
+def _run(
+    session: Session,
+    ticket: Ticket,
+    *,
+    agent_id="planner",
+    status=RunStatus.RUNNING,
+    adapter="claude",
+):
     run = AgentRun(
         run_code="run_steer",
         ticket_id=ticket.id,
@@ -46,6 +53,7 @@ def _run(session: Session, ticket: Ticket, *, agent_id="planner", status=RunStat
         agent_id=agent_id,
         stage_key="plan",
         status=status,
+        runtime_exit_action_snapshot_json=json.dumps({"adapter": adapter}) if adapter else "",
     )
     session.add(run)
     session.commit()
@@ -85,7 +93,7 @@ def test_a_cursor_selected_run_is_refused_with_the_reason(db_session: Session, m
     workspace.cli_adapter = "cursor"
     db_session.add(workspace)
     db_session.commit()
-    run = _run(db_session, ticket, agent_id="planner")
+    run = _run(db_session, ticket, agent_id="planner", adapter="cursor")
 
     refusal = steer_refusal(run)
     assert "cursor" in refusal
@@ -113,7 +121,7 @@ def test_an_unpinned_inherit_run_is_unsteerable_as_local(db_session: Session, mo
     workspace.cli_adapter = "default"
     db_session.add(workspace)
     db_session.commit()
-    run = _run(db_session, ticket, agent_id="planner")
+    run = _run(db_session, ticket, agent_id="planner", adapter="")
     refusal = steer_refusal(run)
     assert "cannot receive input" in refusal
     assert "local" in refusal
@@ -256,7 +264,7 @@ def test_a_broken_stdin_does_not_kill_the_run(db_session: Session):
 
 def test_the_api_reports_why_a_run_cannot_be_steered(client, db_session: Session):
     ticket = db_session.exec(select(Ticket)).first()
-    run = _run(db_session, ticket, agent_id="backend_implementer")
+    run = _run(db_session, ticket, agent_id="backend_implementer", adapter="cursor")
 
     listing = client.get(f"/api/runs/{run.id}/messages")
     assert listing.status_code == 200

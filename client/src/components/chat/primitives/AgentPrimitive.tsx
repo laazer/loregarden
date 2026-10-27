@@ -16,7 +16,6 @@ function draftPreview(part: AgentPart): StudioAgentPreview {
     profile: {
       description: String(draft.description ?? ""),
       model: String(draft.model ?? ""),
-      provider: String(draft.adapter ?? draft.provider ?? ""),
       default_skill: String(draft.default_skill ?? ""),
       timeout: Number(draft.timeout ?? 600),
       always_apply: null,

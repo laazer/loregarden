@@ -319,7 +319,7 @@ def test_r7_pipeline_callers_stop_passing_a_declared_cli():
     leftover = []
     for rel in callers:
         text = (root / rel).read_text(encoding="utf-8")
-        if "agent.get(" in text and "adapter" in text:
+        if 'agent.get("adapter"' in text or "agent.get('adapter'" in text:
             leftover.append(rel)
         if "agent_adapter=" in text:
             leftover.append(rel)

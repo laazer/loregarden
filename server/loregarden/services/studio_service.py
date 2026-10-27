@@ -293,7 +293,6 @@ _AGENT_SNAPSHOT_FIELDS = (
     "name",
     "description",
     "role_body",
-    "adapter",
     "default_model",
     "timeout",
     "default_skill",
@@ -324,7 +323,6 @@ _AGENT_UPDATE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("name", "name"),
     ("description", "description"),
     ("role_body", "role_body"),
-    ("adapter", "adapter"),
     ("default_model", "default_model"),
     ("timeout", "timeout"),
     ("default_skill", "default_skill"),
@@ -548,7 +546,6 @@ def seed_builtin_agents(session: Session) -> list[str]:
             name=str(cfg.get("name", slug)),
             description=excerpt or "",
             role_body=role_body,
-            adapter=str(cfg.get("adapter", "claude")),
             # Registry pins model under `claude_model` (e.g. triage→haiku); wire it
             # into default_model, which is the key the executor actually reads.
             default_model=str(cfg.get("claude_model", "") or cfg.get("default_model", "")),
@@ -691,7 +688,6 @@ def _studio_agent_dict(agent: StudioAgent) -> dict:
         "tool_grants": parse_tool_grants(agent.tool_grants_json),
         "name": agent.name,
         "role_body": ensure_studio_role_preamble(agent.role_body),
-        "adapter": agent.adapter,
         "default_model": agent.default_model,
         "timeout": agent.timeout,
         "default_skill": agent.default_skill,
@@ -762,7 +758,6 @@ def _preview_agent_cfg(body: StudioAgentPreviewRequest) -> dict:
     return {
         "name": body.name,
         "role_body": ensure_studio_role_preamble(body.role_body),
-        "adapter": body.adapter,
         "timeout": body.timeout,
         "default_skill": body.default_skill,
         "mcp_enabled": body.mcp_enabled,
@@ -779,7 +774,6 @@ def preview_agent_markdown(body: StudioAgentPreviewRequest) -> StudioAgentPrevie
     metadata = StudioAgentPreviewProfile(
         description=role_frontmatter.get("description") or body.description.strip(),
         model=role_frontmatter.get("model") or "",
-        provider=body.adapter or "claude",
         default_skill=body.default_skill or "",
         timeout=body.timeout,
         always_apply=frontmatter_bool(role_frontmatter.get("alwaysApply")),
@@ -946,7 +940,6 @@ class StudioService:
             name=body.name.strip(),
             description=body.description.strip(),
             role_body=ensure_studio_role_preamble(body.role_body),
-            adapter=body.adapter or "claude",
             default_model=body.default_model,
             timeout=body.timeout,
             default_skill=body.default_skill,

@@ -9,7 +9,7 @@ from unittest import mock
 import pytest
 from loregarden.agents.cli_adapters import CliInvocation
 from loregarden.agents.executors.dispatch_warnings import maybe_warn_adapter_override
-from loregarden.models.domain import AgentRun, Workspace, WorkspaceRuntimeSettings
+from loregarden.models.domain import AgentRun, Workspace
 from loregarden.services.cli_settings import adapter_override_warning, adapter_pin_source
 
 
@@ -78,8 +78,6 @@ def test_executor_writes_the_drop_warning_into_the_run_log():
         streamer=streamer,
         run=run,
         agent={"default_model": "opus"},
-        workspace=Workspace(slug="ws", name="ws", cli_adapter="cursor"),
-        ticket_runtime=WorkspaceRuntimeSettings(),
         stage_def=None,
         invocation=CliInvocation(argv=["cursor-agent"], adapter="cursor"),
     )
@@ -101,8 +99,6 @@ def test_executor_is_silent_when_the_role_has_no_model_pin():
         streamer=streamer,
         run=run,
         agent={"default_model": ""},
-        workspace=Workspace(slug="ws", name="ws", cli_adapter="cursor"),
-        ticket_runtime=WorkspaceRuntimeSettings(),
         stage_def=None,
         invocation=CliInvocation(argv=["cursor-agent"], adapter="cursor"),
     )
@@ -119,8 +115,6 @@ def test_maybe_warn_does_not_read_agent_adapter():
         streamer=streamer,
         run=run,
         agent={"adapter": "claude", "default_model": ""},
-        workspace=Workspace(slug="ws", name="ws", cli_adapter="cursor"),
-        ticket_runtime=WorkspaceRuntimeSettings(),
         stage_def=None,
         invocation=CliInvocation(argv=["cursor-agent"], adapter="cursor"),
     )

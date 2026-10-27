@@ -69,7 +69,6 @@ function renderCard(
           id: a.slug,
           label: a.name,
         }))}
-        agents={AGENTS}
         skills={["plan", "implement"]}
         exitActionRequirements={EXIT_ACTION_REQUIREMENTS}
         runtimeOptions={runtimeOptions}

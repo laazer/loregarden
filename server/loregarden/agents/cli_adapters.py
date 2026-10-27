@@ -411,7 +411,6 @@ def _claude_terminal_handoff_invocation(
 def resolve_terminal_handoff_invocation(
     *,
     agent_id: str,
-    adapter: str,
     prompt: str,
     prompt_file: Path,
     skill_name: str,
@@ -436,7 +435,7 @@ def resolve_terminal_handoff_invocation(
     if override is not None:
         return override
 
-    selected = resolve_effective_adapter(agent_adapter=adapter, workspace=workspace)
+    selected = resolve_effective_adapter(workspace=workspace)
     model = resolve_model_for_adapter(selected, workspace)
     effort = resolve_effort_for_adapter(selected, workspace)
 
@@ -832,7 +831,6 @@ def _lmstudio_invocation(
 def resolve_cli_invocation(
     *,
     agent_id: str,
-    adapter: str,
     prompt: str,
     prompt_file: Path,
     skill_name: str,
@@ -867,10 +865,8 @@ def resolve_cli_invocation(
     if override is not None:
         return _as_supervised(override, run_id)
 
-    selected = resolve_effective_adapter(
-        agent_adapter=adapter, workspace=workspace, ticket_adapter=ticket_adapter
-    )
-    pins_apply = adapter_model_pins_apply(agent_adapter=adapter, selected_adapter=selected)
+    selected = resolve_effective_adapter(workspace=workspace, ticket_adapter=ticket_adapter)
+    pins_apply = adapter_model_pins_apply(pin_adapter=CliAdapter.CLAUDE, selected_adapter=selected)
     model = resolve_model_for_adapter(
         selected,
         workspace,
@@ -1103,9 +1099,9 @@ def build_triage_invocation(
     if override is not None:
         return override
 
-    selected = resolve_effective_adapter(agent_adapter=adapter, workspace=workspace)
-    # Workspace already carries any triage/studio runtime overrides. Stage/agent
-    # pins are not a one-shot concern — same resolver, empty pin tiers.
+    selected = (adapter or "").strip() or resolve_effective_adapter(workspace=workspace)
+    # `adapter` is the already-selected harness (chat callers resolve first).
+    # Empty means re-resolve: env → ticket → workspace → process default.
     model = resolve_model_for_adapter(selected, workspace)
     effort = resolve_effort_for_adapter(selected, workspace)
     triage_user_prompt = user_prompt or os.environ.get(

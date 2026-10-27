@@ -27,7 +27,6 @@ from loregarden.models.domain import (
     Ticket,
     WorkflowStageDef,
     Workspace,
-    WorkspaceRuntimeSettings,
 )
 from loregarden.models.domain.enums import CliAdapter
 from loregarden.services.baxter_chat_service import home_chat_adapter
@@ -122,14 +121,14 @@ def test_r2_leftover_role_cli_does_not_steer_unpinned_pipeline():
     # CHECKPOINT: ticket studio stays on the pipeline seam, so leftover claude
     on the role must not keep inherit sessions off process-default local.
     """
+    from loregarden.services.ticket_studio_service import (
+        _assert_adapter_can_read_extra_dirs,
+    )
+
     with mock.patch(
-        "loregarden.services.ticket_studio_service.get_agent",
+        "loregarden.agents.registry.get_agent",
         side_effect=_leftover_cursor,
     ):
-        from loregarden.services.ticket_studio_service import (
-            _assert_adapter_can_read_extra_dirs,
-        )
-
         with pytest.raises(ValueError, match="local"):
             _assert_adapter_can_read_extra_dirs(_workspace(cli_adapter="default"))
 
@@ -206,8 +205,6 @@ def test_r4_stage_model_drop_outranks_the_role_default():
         streamer=streamer,
         run=run,
         agent={"adapter": "claude", "default_model": "opus"},
-        workspace=_workspace(cli_adapter="cursor"),
-        ticket_runtime=WorkspaceRuntimeSettings(),
         stage_def=stage,
         invocation=CliInvocation(argv=["cursor-agent"], adapter="cursor"),
     )
@@ -305,7 +302,11 @@ def test_r6_source_label_includes_process_default():
 
 
 def test_r8_runtime_model_select_hardcodes_claude_not_a_role_cli():
-    src = (REPO / "client" / "src" / "pages" / "StudioPage.tsx").read_text(encoding="utf-8")
+    page = (REPO / "client" / "src" / "pages" / "StudioPage.tsx").read_text(encoding="utf-8")
+    helpers = (
+        REPO / "client" / "src" / "components" / "studio" / "studioWorkflowHelpers.ts"
+    ).read_text(encoding="utf-8")
+    src = page + helpers
     assert "modelOptionsForAdapter('claude'" in src or 'modelOptionsForAdapter("claude"' in src
     assert "agentDraft.adapter" not in src
     assert "selectedAgent?.adapter" not in src
@@ -316,9 +317,13 @@ def test_r8_runtime_model_select_hardcodes_claude_not_a_role_cli():
 
 
 def test_r10_stage_model_hardcodes_claude_not_stage_agent_adapter():
-    src = (REPO / "client" / "src" / "components" / "studio" / "StudioStagesCard.tsx").read_text(
+    card = (REPO / "client" / "src" / "components" / "studio" / "StudioStagesCard.tsx").read_text(
         encoding="utf-8"
     )
+    helpers = (
+        REPO / "client" / "src" / "components" / "studio" / "studioWorkflowHelpers.ts"
+    ).read_text(encoding="utf-8")
+    src = card + helpers
     assert "modelOptionsForAdapter('claude'" in src or 'modelOptionsForAdapter("claude"' in src
     assert "stageAgent?.adapter" not in src
     assert "stageAgent.adapter" not in src
@@ -340,7 +345,7 @@ def test_r7_steer_prefers_dispatch_snapshot_over_leftover_role_and_drifted_works
     db_session, monkeypatch
 ):
     monkeypatch.setattr(
-        "loregarden.services.run_steering.get_agent",
+        "loregarden.agents.registry.get_agent",
         _leftover_cursor,
     )
     from loregarden.models.domain.enums import RunStatus
@@ -369,7 +374,7 @@ def test_r7_reconstructed_invocation_prefers_dispatch_snapshot_when_workspace_dr
     db_session, monkeypatch
 ):
     monkeypatch.setattr(
-        "loregarden.services.run_resupervise.get_agent",
+        "loregarden.agents.registry.get_agent",
         _leftover_cursor,
     )
     from loregarden.services.run_resupervise import _reconstructed_invocation

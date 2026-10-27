@@ -91,7 +91,6 @@ def test_claude_invocation_carries_effort_flag(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="claude",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -111,7 +110,6 @@ def test_ticket_effort_overrides_workspace_in_invocation(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="claude",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -131,7 +129,6 @@ def test_claude_invocation_omits_flag_when_unset(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="claude",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -149,7 +146,6 @@ def test_cursor_invocation_folds_effort_into_model_id(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="cursor",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -169,7 +165,6 @@ def test_lmstudio_invocation_passes_effort_argument(tmp_path):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="lmstudio",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",

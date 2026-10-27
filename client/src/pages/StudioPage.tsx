@@ -29,26 +29,23 @@ import { isStudioNewResource, studioPath } from "../lib/appNavigation";
 import { errorStatus } from "../state/toastStore";
 import { useUiStore } from "../state/uiStore";
 import { StudioStagesCard } from "../components/studio/StudioStagesCard";
-import { emptyStage, modelOptionsForAdapter } from "../components/studio/studioWorkflowHelpers";
+import {
+  claudePinModelOptions,
+  emptyStage,
+  ROLE_DEFAULT_MODEL_EMPTY_LABEL,
+  ROLE_DEFAULT_MODEL_HINT,
+} from "../components/studio/studioWorkflowHelpers";
 import { AddToTabMenu } from "../components/AddToTabMenu";
 import { Input } from "../components/ui/Input";
 import { Select } from "../components/ui/Select";
 import { Textarea } from "../components/ui/Textarea";
 import { useRuntimeOptionsQuery } from "../hooks/useRuntimeOptionsQuery";
 
-const ADAPTERS = [
-  { id: "claude", label: "Claude Code" },
-  { id: "cursor", label: "Cursor Agent" },
-  { id: "lmstudio", label: "LM Studio" },
-  { id: "local", label: "Local runner" },
-];
-
 const EMPTY_AGENT = {
   slug: "",
   name: "",
   description: "",
   role_body: "",
-  adapter: "claude",
   default_model: "",
   timeout: 600,
   default_skill: "",
@@ -163,6 +160,10 @@ export function StudioPage() {
   const isAgentReadOnly = Boolean(selectedAgent?.read_only);
   const isWorkflowReadOnly = Boolean(selectedWorkflow?.read_only || selectedWorkflow?.built_in);
   const isEditingCustomAgent = Boolean(selectedAgentSlug && !isAgentReadOnly);
+  const agentDefaultModel =
+    isAgentReadOnly || (selectedAgent != null && agentDraft.slug !== selectedAgent.slug)
+      ? selectedAgent?.default_model ?? ""
+      : agentDraft.default_model;
 
   const agentOptions = useMemo(() => (agents.data ?? []).map((a) => ({ id: a.slug, label: a.name })), [agents.data]);
 
@@ -178,7 +179,6 @@ export function StudioPage() {
           name: selectedAgent.name,
           description: selectedAgent.description,
           role_body: selectedAgent.role_body,
-          adapter: selectedAgent.adapter,
           default_model: selectedAgent.default_model,
           timeout: selectedAgent.timeout,
           default_skill: selectedAgent.default_skill,
@@ -191,7 +191,6 @@ export function StudioPage() {
           name: agentDraft.name || "Preview Agent",
           description: agentDraft.description,
           role_body: agentDraft.role_body,
-          adapter: agentDraft.adapter,
           default_model: agentDraft.default_model,
           timeout: agentDraft.timeout,
           default_skill: agentDraft.default_skill,
@@ -251,7 +250,6 @@ export function StudioPage() {
         name: generated.name,
         description: generated.description,
         role_body: generated.role_body,
-        adapter: generated.adapter || draft.adapter,
         default_skill: generated.default_skill || draft.default_skill,
         mcp_tools: generated.mcp_tools.length ? generated.mcp_tools : draft.mcp_tools,
         mcp_enabled: generated.mcp_tools.length ? true : draft.mcp_enabled,
@@ -337,7 +335,6 @@ export function StudioPage() {
       name: agent.name,
       description: agent.description,
       role_body: agent.role_body,
-      adapter: agent.adapter,
       default_model: agent.default_model,
       timeout: agent.timeout,
       default_skill: agent.default_skill,
@@ -436,7 +433,6 @@ export function StudioPage() {
       name: `${agent.name} (copy)`,
       description: agent.description,
       role_body: agent.role_body,
-      adapter: agent.adapter,
       default_model: agent.default_model,
       timeout: agent.timeout,
       default_skill: agent.default_skill,
@@ -755,22 +751,6 @@ export function StudioPage() {
                   <span className="studio-card-title">Runtime</span>
                 </div>
                 <div className="studio-field-row" style={{ marginBottom: 0 }}>
-                  <div className="studio-field" style={{ flex: 1.3 }}>
-                    <label htmlFor={`${fieldId}-agent-provider`} className="studio-field-label">Provider</label>
-                    <Select
-                      id={`${fieldId}-agent-provider`}
-                      className="studio-select"
-                      value={isAgentReadOnly ? selectedAgent?.adapter ?? "claude" : agentDraft.adapter}
-                      disabled={isAgentReadOnly}
-                      onChange={(e) => setAgentDraft({ ...agentDraft, adapter: e.target.value })}
-                    >
-                      {ADAPTERS.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
                   <div className="studio-field">
                     <label htmlFor={`${fieldId}-agent-skill`} className="studio-field-label">Default skill</label>
                     <Select
@@ -790,40 +770,27 @@ export function StudioPage() {
                   </div>
                   <div className="studio-field">
                     <label htmlFor={`${fieldId}-agent-model`} className="studio-field-label">Default model</label>
-                    {(() => {
-                      const adapter = isAgentReadOnly ? selectedAgent?.adapter ?? "claude" : agentDraft.adapter;
-                      const value = isAgentReadOnly
-                        ? selectedAgent?.default_model ?? ""
-                        : agentDraft.default_model;
-                      const modelOptions = modelOptionsForAdapter(adapter, runtimeOptions.data);
-                      if (modelOptions) {
-                        return (
-                          <Select
-                            id={`${fieldId}-agent-model`}
-                            className="studio-select mono"
-                            value={value}
-                            disabled={isAgentReadOnly}
-                            onChange={(e) => setAgentDraft({ ...agentDraft, default_model: e.target.value })}
-                          >
-                            {modelOptions.map((opt) => (
-                              <option key={opt.id || "default"} value={opt.id}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </Select>
-                        );
-                      }
-                      return (
-                        <Input
-                          id={`${fieldId}-agent-model`}
-                          className="studio-input mono"
-                          placeholder="Model id"
-                          value={value}
-                          readOnly={isAgentReadOnly}
-                          onChange={(e) => setAgentDraft({ ...agentDraft, default_model: e.target.value })}
-                        />
-                      );
-                    })()}
+                    <Select
+                      id={`${fieldId}-agent-model`}
+                      className="studio-select mono"
+                      value={agentDefaultModel}
+                      disabled={isAgentReadOnly}
+                      aria-describedby={`${fieldId}-agent-model-hint`}
+                      onChange={(e) => setAgentDraft({ ...agentDraft, default_model: e.target.value })}
+                    >
+                      {claudePinModelOptions(
+                        runtimeOptions.data,
+                        agentDefaultModel,
+                        ROLE_DEFAULT_MODEL_EMPTY_LABEL,
+                      ).map((opt) => (
+                        <option key={opt.id || "default"} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                    <p id={`${fieldId}-agent-model-hint`} className="studio-card-hint" style={{ margin: "4px 0 0" }}>
+                      {ROLE_DEFAULT_MODEL_HINT}
+                    </p>
                   </div>
                   <div className="studio-field" style={{ flex: 0.8 }}>
                     <label htmlFor={`${fieldId}-agent-timeout`} className="studio-field-label">Timeout (s)</label>
@@ -1085,7 +1052,6 @@ export function StudioPage() {
                 setWorkflowDraft={setWorkflowDraft}
                 isWorkflowReadOnly={isWorkflowReadOnly}
                 agentOptions={agentOptions}
-                agents={agents.data ?? []}
                 skills={skills.data ?? []}
                 exitActionRequirements={exitActionRequirements.data}
                 runtimeOptions={runtimeOptions.data}

@@ -6,7 +6,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api, type StudioAgent, type StudioGeneratedAgent } from "../../api/client";
 import { createQueryClient } from "../../api/queryClient";
 import { studioAgent } from "../../test/mcpFixtures";
 import { useToastStore } from "../../state/toastStore";
@@ -78,7 +78,7 @@ function mockStudioApis() {
       ...studioAgent({ slug: "reviewer", name: "Reviewer", built_in: false, default_model: "" }),
       adapter: "cursor",
     },
-  ]);
+  ] as StudioAgent[]);
   mockedApi.studioWorkflows.mockResolvedValue([]);
   mockedApi.skills.mockResolvedValue(["plan", "implement"]);
   mockedApi.workspaces.mockResolvedValue([]);
@@ -145,10 +145,10 @@ describe("Studio Agents Runtime (R8)", () => {
     renderStudio();
     const model = await screen.findByLabelText("Default model");
     expect(model.tagName).toBe("SELECT");
+    expect(await within(model).findByRole("option", { name: "Claude Opus 5 (pinned)" })).toBeInTheDocument();
     const options = within(model).getAllByRole("option");
     expect(options[0]).toHaveValue("");
     expect(options[0]).toHaveTextContent("No pin — run uses the selected harness default");
-    expect(within(model).getByRole("option", { name: "Claude Opus 5 (pinned)" })).toBeInTheDocument();
     expect(within(model).queryByRole("option", { name: "GPT-5" })).toBeNull();
     expect(within(model).queryByRole("option", { name: "Default (Claude Code profile)" })).toBeNull();
   });
@@ -179,7 +179,7 @@ describe("Studio Agents Runtime (R8)", () => {
       adapter: "cursor",
       default_skill: "review",
       mcp_tools: [],
-    });
+    } as StudioGeneratedAgent);
     renderStudio();
     await screen.findByLabelText("Describe what to generate");
     await user.type(screen.getByLabelText("Describe what to generate"), "i18n reviewer");
@@ -235,9 +235,9 @@ describe("Studio Agents Default model five states (R9)", () => {
     expect(model.tagName).toBe("SELECT");
     expect(within(model).getByRole("option", { name: /No pin/ })).toBeInTheDocument();
     await waitFor(() => {
-      expect(useToastStore.getState().toasts.some((t) => t.title === "Load runtime options")).toBe(
-        true,
-      );
+      expect(
+        useToastStore.getState().toasts.some((t) => t.title === "Load runtime options failed"),
+      ).toBe(true);
     });
   });
 
@@ -276,6 +276,7 @@ describe("Studio Agents Default model five states (R9)", () => {
       }),
     ]);
     renderStudio("/studio/agents/reviewer");
+    expect(await screen.findByDisplayValue("Reviewer")).toBeInTheDocument();
     const model = await screen.findByLabelText("Default model");
     expect(model.tagName).toBe("SELECT");
     expect(model).toHaveValue("claude-opus-legacy");
