@@ -66,17 +66,24 @@ from loregarden.services.chat_wait import (
     continuation_blocks,
     outstanding_for,
     register,
+    take_continuation,
     thread_key,
 )
 from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_waits
 from loregarden.services.process_identity import identify, session_of
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
+from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY, new_run_code
 from loregarden.services.triage_run_service import (
     TriageConflictError,
     cancel_triage_turn,
     start_triage_run,
 )
-from loregarden.services.triage_service import TRIAGE_AGENT_ID, triage_run_status, triage_snapshot
+from loregarden.services.triage_service import (
+    TRIAGE_AGENT_ID,
+    build_triage_prompt,
+    list_triage_messages,
+    triage_run_status,
+    triage_snapshot,
+)
 from sqlmodel import Session, col, select
 from tests.factories import make_workspace_ticket
 
@@ -134,6 +141,32 @@ def _log(tmp_path: Path, *, body: str = "ok\n", rc: int | None = 0) -> Path:
     return path
 
 
+def _succeed_run(db_session: Session, run: AgentRun) -> None:
+    """Origin turn finished: run SUCCEEDED and its pending assistant settled."""
+    run.status = RunStatus.SUCCEEDED
+    db_session.add(run)
+    home = db_session.exec(
+        select(BaxterChatMessage).where(
+            BaxterChatMessage.run_id == run.id,
+            BaxterChatMessage.status == "pending",
+        )
+    ).first()
+    if home is not None:
+        home.status = "complete"
+        db_session.add(home)
+    branch = db_session.exec(
+        select(BranchTriageMessage).where(
+            BranchTriageMessage.run_id == run.id,
+            BranchTriageMessage.status == "pending",
+        )
+    ).first()
+    if branch is not None:
+        branch.status = "complete"
+        db_session.add(branch)
+    db_session.commit()
+    db_session.refresh(run)
+
+
 def _stamp_agent(run: AgentRun, pid: int, db_session: Session) -> None:
     reading = identify(pid)
     run.agent_pid = pid
@@ -168,9 +201,42 @@ def _home_session(db_session: Session, workspace: Workspace) -> BaxterChatSessio
     return chat
 
 
-def _running_home(db_session: Session, workspace: Workspace) -> AgentRun:
+def _bind_pending_home(
+    db_session: Session, chat: BaxterChatSession, run: AgentRun
+) -> BaxterChatMessage:
+    message = BaxterChatMessage(
+        session_id=chat.id,
+        role="assistant",
+        content="",
+        status="pending",
+        run_id=run.id,
+    )
+    db_session.add(message)
+    db_session.commit()
+    db_session.refresh(message)
+    return message
+
+
+def _bind_pending_branch(
+    db_session: Session, workspace: Workspace, run: AgentRun, *, branch: str
+) -> BranchTriageMessage:
+    message = BranchTriageMessage(
+        workspace_id=workspace.id,
+        branch=branch,
+        role="assistant",
+        content="",
+        status="pending",
+        run_id=run.id,
+    )
+    db_session.add(message)
+    db_session.commit()
+    db_session.refresh(message)
+    return message
+
+
+def _running_home(db_session: Session, workspace: Workspace, chat: BaxterChatSession) -> AgentRun:
     run = AgentRun(
-        run_code="run_wait_home",
+        run_code=new_run_code(),
         ticket_id=None,
         workspace_id=workspace.id,
         agent_id=TRIAGE_AGENT_ID,
@@ -182,12 +248,13 @@ def _running_home(db_session: Session, workspace: Workspace) -> AgentRun:
     db_session.commit()
     db_session.refresh(run)
     _stamp_agent(run, os.getpid(), db_session)
+    _bind_pending_home(db_session, chat, run)
     return run
 
 
-def _running_branch(db_session: Session, workspace: Workspace) -> AgentRun:
+def _running_branch(db_session: Session, workspace: Workspace, *, branch: str = BRANCH) -> AgentRun:
     run = AgentRun(
-        run_code="run_wait_branch",
+        run_code=new_run_code(),
         ticket_id=None,
         workspace_id=workspace.id,
         agent_id=TRIAGE_AGENT_ID,
@@ -199,6 +266,7 @@ def _running_branch(db_session: Session, workspace: Workspace) -> AgentRun:
     db_session.commit()
     db_session.refresh(run)
     _stamp_agent(run, os.getpid(), db_session)
+    _bind_pending_branch(db_session, workspace, run, branch=branch)
     return run
 
 
@@ -539,7 +607,7 @@ def test_missing_log_path_and_command_and_locator_are_named_refusals(db_session,
 
 def test_home_and_branch_locators_bind_their_surfaces(db_session, workspace, tmp_path):
     chat = _home_session(db_session, workspace)
-    _running_home(db_session, workspace)
+    _running_home(db_session, workspace, chat)
     _running_branch(db_session, workspace)
     log_path = _log(tmp_path)
     with _child(new_session=True) as home_child, _child(new_session=True) as branch_child:
@@ -566,6 +634,44 @@ def test_home_and_branch_locators_bind_their_surfaces(db_session, workspace, tmp
             outstanding_for(db_session, ChatSurface.BRANCH_TRIAGE, key).surface
             is ChatSurface.BRANCH_TRIAGE
         )
+
+
+def test_home_register_on_a_session_without_this_threads_running_turn_is_refused(
+    db_session, workspace, tmp_path
+):
+    session_a = _home_session(db_session, workspace)
+    session_b = _home_session(db_session, workspace)
+    _running_home(db_session, workspace, session_b)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as child:
+        result = register(
+            db_session,
+            pid=child.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            chat_session_id=session_a.id,
+        )
+    assert result["ok"] is False
+    assert result["error_kind"] == ChatWaitRefuseReason.NO_IN_FLIGHT_TURN.value
+    assert outstanding_for(db_session, ChatSurface.HOME, session_a.id) is None
+
+
+def test_branch_register_on_a_branch_without_this_branchs_running_turn_is_refused(
+    db_session, workspace, tmp_path
+):
+    _running_branch(db_session, workspace, branch="other-branch")
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as child:
+        result = register(
+            db_session,
+            pid=child.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            workspace_slug=workspace.slug,
+            branch=BRANCH,
+        )
+    assert result["ok"] is False
+    assert result["error_kind"] == ChatWaitRefuseReason.NO_IN_FLIGHT_TURN.value
 
 
 def test_start_triage_raises_in_flight_conflict_while_a_wait_is_outstanding(
@@ -601,7 +707,7 @@ def test_start_home_and_branch_raise_in_flight_conflict_while_waiting(
     db_session, workspace, tmp_path
 ):
     chat = _home_session(db_session, workspace)
-    home_run = _running_home(db_session, workspace)
+    home_run = _running_home(db_session, workspace, chat)
     branch_run = _running_branch(db_session, workspace)
     log_path = _log(tmp_path)
     with _child(new_session=True) as home_child, _child(new_session=True) as branch_child:
@@ -626,10 +732,8 @@ def test_start_home_and_branch_raise_in_flight_conflict_while_waiting(
             )["ok"]
             is True
         )
-        home_run.status = RunStatus.SUCCEEDED
-        branch_run.status = RunStatus.SUCCEEDED
-        db_session.add_all([home_run, branch_run])
-        db_session.commit()
+        _succeed_run(db_session, home_run)
+        _succeed_run(db_session, branch_run)
         with pytest.raises(BaxterChatConflictError):
             start_baxter_chat_turn(db_session, chat, "next")
         with pytest.raises(BranchTriageConflictError):
@@ -760,21 +864,32 @@ def test_triage_register_then_child_exit_starts_second_agent_run(db_session, tic
     assert continuation.stage_key == TRIAGE_STAGE_KEY
     assert continuation.id != origin.id
     assert continuation.auto_approve is True
-    prompt = continuation.prompt if hasattr(continuation, "prompt") else None
-    # The continuation prompt lives on the turn builder; the AgentRun must exist
-    # and the wait must have been dropped as continued.
     wait = db_session.exec(select(ChatWait).where(ChatWait.origin_run_id == origin.id)).one()
     assert wait.status is ChatWaitStatus.CONTINUED
+    assert wait.continuation_run_id == continuation.id
+    payload = take_continuation(db_session, continuation.id)
+    assert payload is not None
+    assert payload.exit_code == 0
+    assert "push ok" in payload.log_tail
+    extra = continuation_blocks(
+        payload.exit_code, payload.log_tail, payload.command, payload.log_path
+    )
+    prompt = build_triage_prompt(
+        ticket,
+        list_triage_messages(db_session, ticket.id),
+        "",
+        session=db_session,
+        extra_sections=extra,
+    )
+    assert "Exit code: 0" in prompt
+    assert "push ok" in prompt
+    assert "operator did not send a message" in prompt.lower()
     users = db_session.exec(
         select(TriageMessage).where(
             TriageMessage.ticket_id == ticket.id, TriageMessage.role == "user"
         )
     ).all()
     assert users == []
-    blocks = continuation_blocks(0, "push ok\n", COMMAND, str(log_path))
-    assert any("0" in block for block in blocks)
-    if prompt:
-        assert "0" in prompt
 
 
 @pytest.mark.parametrize("rc", [1, None])
@@ -811,7 +926,7 @@ def test_home_continuation_binds_home_chat_stage_and_pending_assistant(
     db_session, workspace, tmp_path
 ):
     chat = _home_session(db_session, workspace)
-    origin = _running_home(db_session, workspace)
+    origin = _running_home(db_session, workspace, chat)
     log_path = _log(tmp_path, rc=0)
     with _child(new_session=True) as child:
         assert (
@@ -824,14 +939,14 @@ def test_home_continuation_binds_home_chat_stage_and_pending_assistant(
             )["ok"]
             is True
         )
-        origin.status = RunStatus.SUCCEEDED
-        db_session.add(origin)
-        db_session.commit()
+        _succeed_run(db_session, origin)
         child.kill()
         child.wait()
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
     home_runs = db_session.exec(
-        select(AgentRun).where(AgentRun.stage_key == HOME_CHAT_STAGE_KEY)
+        select(AgentRun)
+        .where(AgentRun.stage_key == HOME_CHAT_STAGE_KEY)
+        .order_by(col(AgentRun.created_at).asc())
     ).all()
     assert len(home_runs) == 2
     pending = db_session.exec(
@@ -866,14 +981,14 @@ def test_branch_continuation_binds_branch_triage_stage(db_session, workspace, tm
             )["ok"]
             is True
         )
-        origin.status = RunStatus.SUCCEEDED
-        db_session.add(origin)
-        db_session.commit()
+        _succeed_run(db_session, origin)
         child.kill()
         child.wait()
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
     branch_runs = db_session.exec(
-        select(AgentRun).where(AgentRun.stage_key == BRANCH_TRIAGE_STAGE_KEY)
+        select(AgentRun)
+        .where(AgentRun.stage_key == BRANCH_TRIAGE_STAGE_KEY)
+        .order_by(col(AgentRun.created_at).asc())
     ).all()
     assert len(branch_runs) == 2
     pending = db_session.exec(
@@ -1003,7 +1118,7 @@ def test_cancel_triage_after_miss_writes_stop_without_a_direct_cancel_wait_call(
 
 def test_home_and_branch_stop_write_system_copy(db_session, workspace, tmp_path):
     chat = _home_session(db_session, workspace)
-    home_run = _running_home(db_session, workspace)
+    home_run = _running_home(db_session, workspace, chat)
     branch_run = _running_branch(db_session, workspace)
     log_path = _log(tmp_path)
     with _child(new_session=True) as home_child, _child(new_session=True) as branch_child:
@@ -1028,10 +1143,8 @@ def test_home_and_branch_stop_write_system_copy(db_session, workspace, tmp_path)
             )["ok"]
             is True
         )
-        home_run.status = RunStatus.SUCCEEDED
-        branch_run.status = RunStatus.SUCCEEDED
-        db_session.add_all([home_run, branch_run])
-        db_session.commit()
+        _succeed_run(db_session, home_run)
+        _succeed_run(db_session, branch_run)
         assert cancel_baxter_chat_turn(db_session, chat) is None
         assert cancel_branch_triage_turn(db_session, workspace, BRANCH) is None
         home_msg = db_session.exec(
@@ -1266,7 +1379,7 @@ def test_snapshot_is_waiting_with_payload_and_null_active_ids(db_session, ticket
 
 def test_home_and_branch_snapshots_wait_the_same_way(db_session, workspace, tmp_path):
     chat = _home_session(db_session, workspace)
-    home_run = _running_home(db_session, workspace)
+    home_run = _running_home(db_session, workspace, chat)
     branch_run = _running_branch(db_session, workspace)
     log_path = _log(tmp_path)
     with _child(new_session=True) as home_child, _child(new_session=True) as branch_child:
@@ -1285,10 +1398,8 @@ def test_home_and_branch_snapshots_wait_the_same_way(db_session, workspace, tmp_
             workspace_slug=workspace.slug,
             branch=BRANCH,
         )
-        home_run.status = RunStatus.SUCCEEDED
-        branch_run.status = RunStatus.SUCCEEDED
-        db_session.add_all([home_run, branch_run])
-        db_session.commit()
+        _succeed_run(db_session, home_run)
+        _succeed_run(db_session, branch_run)
         home_status, home_turn = baxter_chat_run_status(db_session, chat)
         branch_status, branch_turn = branch_triage_run_status(db_session, workspace.id, BRANCH)
         assert home_status == "waiting"
@@ -1302,7 +1413,7 @@ def test_switching_home_archive_sessions_does_not_cancel_the_wait_left_behind(
 ):
     first = _home_session(db_session, workspace)
     second = _home_session(db_session, workspace)
-    origin = _running_home(db_session, workspace)
+    origin = _running_home(db_session, workspace, first)
     log_path = _log(tmp_path)
     with _child(new_session=True) as child:
         assert (
@@ -1315,9 +1426,7 @@ def test_switching_home_archive_sessions_does_not_cancel_the_wait_left_behind(
             )["ok"]
             is True
         )
-        origin.status = RunStatus.SUCCEEDED
-        db_session.add(origin)
-        db_session.commit()
+        _succeed_run(db_session, origin)
         assert cancel_baxter_chat_turn(db_session, second) is None
         assert outstanding_for(db_session, ChatSurface.HOME, first.id) is not None
         assert outstanding_for(db_session, ChatSurface.HOME, second.id) is None

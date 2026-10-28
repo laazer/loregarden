@@ -22,6 +22,7 @@ from loregarden.models.domain import (
     BaxterChatScope,
     BaxterChatSession,
     ChatSurface,
+    ChatWait,
     RunStatus,
     Workspace,
 )
@@ -45,6 +46,7 @@ from loregarden.services.chat_publish import publish_chat_turn
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
 from loregarden.services.chat_wait import (
+    attach_continuation_run,
     cancel_wait,
     continuation_blocks,
     outstanding_for,
@@ -131,7 +133,7 @@ def start_baxter_chat_turn(
 
 
 def start_baxter_chat_continuation(
-    session: Session, chat_session: BaxterChatSession, *, origin: AgentRun
+    session: Session, chat_session: BaxterChatSession, *, origin: AgentRun, wait: ChatWait
 ) -> AgentRun:
     """Mint a Home continuation run and pending assistant. No user row."""
     run = AgentRun(
@@ -156,6 +158,7 @@ def start_baxter_chat_continuation(
     session.commit()
     session.refresh(run)
     session.refresh(assistant)
+    attach_continuation_run(session, wait, run.id)
     if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
         schedule_baxter_chat_turn(assistant.id)
     return run
@@ -243,7 +246,7 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
                         run.started_at = datetime.now(timezone.utc)
                         session.add(run)
                         session.commit()
-                payload = take_continuation(assistant.run_id) if assistant.run_id else None
+                payload = take_continuation(session, assistant.run_id) if assistant.run_id else None
                 extra = (
                     continuation_blocks(
                         payload.exit_code,

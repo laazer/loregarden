@@ -25,12 +25,9 @@ from loregarden.services.baxter_chat_run_service import start_baxter_chat_contin
 from loregarden.services.branch_triage_run_service import start_branch_triage_continuation
 from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CONTINUATIONS,
-    ContinuationPayload,
     boot_unknown_copy,
     cap_copy,
-    continuation_blocks,
     continued_count,
-    remember_continuation,
     settle_wait,
     timeout_copy,
 )
@@ -78,15 +75,10 @@ def _continue_or_cap(session: Session, wait: ChatWait) -> None:
             message=cap_copy(wait.command, wait.log_path),
         )
         return
-    exit_code = _exit_code(wait.log_path)
-    log_tail = _log_tail(wait.log_path)
-    continuation_blocks(exit_code, log_tail, wait.command, wait.log_path)
-    payload = ContinuationPayload(
-        exit_code=exit_code,
-        log_tail=log_tail,
-        command=wait.command,
-        log_path=wait.log_path,
-    )
+    wait.exit_code = _exit_code(wait.log_path)
+    wait.log_tail = _log_tail(wait.log_path)
+    session.add(wait)
+    session.commit()
     origin = session.get(AgentRun, wait.origin_run_id)
     if origin is None:
         logger.warning("Chat wait %s origin run %s is gone", wait.id, wait.origin_run_id)
@@ -108,7 +100,6 @@ def _continue_or_cap(session: Session, wait: ChatWait) -> None:
             message=boot_unknown_copy(wait.command, wait.log_path),
         )
         return
-    remember_continuation(run.id, payload)
     settle_wait(
         session,
         wait,
@@ -122,19 +113,19 @@ def _start_continuation(session: Session, wait: ChatWait, origin: AgentRun) -> A
         ticket = session.get(Ticket, wait.thread_key)
         if ticket is None:
             return None
-        return start_triage_continuation(session, ticket, origin=origin)
+        return start_triage_continuation(session, ticket, origin=origin, wait=wait)
     if wait.surface is ChatSurface.HOME:
         chat = session.get(BaxterChatSession, wait.thread_key)
         if chat is None:
             return None
-        return start_baxter_chat_continuation(session, chat, origin=origin)
+        return start_baxter_chat_continuation(session, chat, origin=origin, wait=wait)
     slug, sep, branch = wait.thread_key.partition(_UNIT_SEP)
     if not sep:
         return None
     workspace = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
     if workspace is None:
         return None
-    return start_branch_triage_continuation(session, workspace, branch, origin=origin)
+    return start_branch_triage_continuation(session, workspace, branch, origin=origin, wait=wait)
 
 
 def _handle_wait(

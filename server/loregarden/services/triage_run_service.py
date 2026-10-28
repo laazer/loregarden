@@ -19,6 +19,7 @@ from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
     ChatSurface,
+    ChatWait,
     RunStatus,
     Ticket,
     TriageMessage,
@@ -38,6 +39,7 @@ from loregarden.services.chat_thinking import (
     with_thinking_part,
 )
 from loregarden.services.chat_wait import (
+    attach_continuation_run,
     cancel_wait,
     continuation_blocks,
     outstanding_for,
@@ -134,7 +136,9 @@ def start_triage_run(
     return user_message, run
 
 
-def start_triage_continuation(session: Session, ticket: Ticket, *, origin: AgentRun) -> AgentRun:
+def start_triage_continuation(
+    session: Session, ticket: Ticket, *, origin: AgentRun, wait: ChatWait
+) -> AgentRun:
     """Mint a new triage AgentRun for a finished wait. No user row."""
     run = AgentRun(
         run_code=new_run_code(),
@@ -149,6 +153,7 @@ def start_triage_continuation(session: Session, ticket: Ticket, *, origin: Agent
     session.add(run)
     session.commit()
     session.refresh(run)
+    attach_continuation_run(session, wait, run.id)
     if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
         schedule_triage_turn(run.id)
     return run
@@ -189,7 +194,7 @@ class TriageTurnExecutor:
         # enough for the string-vocabulary gate to call it an untyped vocabulary
         # — which it is, until `TurnIntent` stops being a Literal alias.
         acting = intent == "execute"
-        payload = take_continuation(run.id)
+        payload = take_continuation(self.session, run.id)
         extra = (
             continuation_blocks(
                 payload.exit_code, payload.log_tail, payload.command, payload.log_path

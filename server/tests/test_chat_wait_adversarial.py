@@ -218,7 +218,8 @@ def test_registering_the_server_pid_is_same_session(db_session, ticket, tmp_path
 
 
 def test_incomplete_branch_locator_is_invalid(db_session, workspace, tmp_path):
-    _running_home(db_session, workspace)
+    chat = _home_session(db_session, workspace)
+    _running_home(db_session, workspace, chat)
     with _child(new_session=True) as child:
         missing_branch = register(
             db_session,
@@ -501,24 +502,15 @@ def test_log_tail_handed_to_continuation_is_the_last_8000_chars(db_session, tick
     head = "HEADMARKER"
     tail = "TAILMARKER"
     body = head + ("x" * (LOG_TAIL_CHARS + 200)) + tail
-    captured: list[str] = []
-
-    def capture(exit_code, log_tail, command, log_path):
-        captured.append(log_tail)
-        return continuation_blocks(exit_code, log_tail, command, log_path)
-
     with _child(new_session=True) as child:
         origin, _log_path = _register_live(db_session, ticket, tmp_path, child, body=body, rc=0)
         _settle(db_session, origin)
         child.kill()
         child.wait()
-        with (
-            patch("loregarden.services.chat_wait_watch.continuation_blocks", side_effect=capture),
-            patch("loregarden.services.chat_wait.continuation_blocks", side_effect=capture),
-        ):
-            poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
-    assert captured, "poll must call continuation_blocks with the truncated tail"
-    handed = captured[0]
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+    wait = db_session.exec(select(ChatWait)).one()
+    assert wait.log_tail is not None
+    handed = wait.log_tail
     assert len(handed) <= LOG_TAIL_CHARS
     assert handed.endswith(tail)
     assert head not in handed
@@ -547,12 +539,6 @@ def test_corrupt_rc_file_continues_with_unknown_exit(db_session, ticket, tmp_pat
     origin = _running_triage(db_session, ticket)
     log_path = _log(tmp_path, rc=None)
     Path(str(log_path) + ".rc").write_text("not-an-int\n", encoding="utf-8")
-    captured: list[object] = []
-
-    def capture(exit_code, log_tail, command, log_path_arg):
-        captured.append(exit_code)
-        return continuation_blocks(exit_code, log_tail, command, log_path_arg)
-
     with _child(new_session=True) as child:
         assert register(
             db_session,
@@ -564,13 +550,10 @@ def test_corrupt_rc_file_continues_with_unknown_exit(db_session, ticket, tmp_pat
         _settle(db_session, origin)
         child.kill()
         child.wait()
-        with (
-            patch("loregarden.services.chat_wait_watch.continuation_blocks", side_effect=capture),
-            patch("loregarden.services.chat_wait.continuation_blocks", side_effect=capture),
-        ):
-            poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
     assert len(_runs_for_ticket(db_session, ticket.id)) == 2
-    assert captured[0] is None
+    wait = db_session.exec(select(ChatWait)).one()
+    assert wait.exit_code is None
     joined = "\n".join(continuation_blocks(None, "", COMMAND, str(log_path)))
     assert "unknown — no .rc file" in joined
 
@@ -597,7 +580,7 @@ def test_continuation_inherits_auto_approve_false(db_session, ticket, tmp_path):
 
 def test_one_poll_continues_only_the_gone_wait(db_session, ticket, workspace, tmp_path):
     chat = _home_session(db_session, workspace)
-    home_run = _running_home(db_session, workspace)
+    home_run = _running_home(db_session, workspace, chat)
     with _child(new_session=True) as live, _child(new_session=True) as dead:
         origin, _log_path = _register_live(db_session, ticket, tmp_path, dead, rc=0)
         assert register(

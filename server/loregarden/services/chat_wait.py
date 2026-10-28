@@ -17,7 +17,6 @@ from loregarden.agents.executors.permission_bridge import BRANCH_TRIAGE_STAGE_KE
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatMessage,
-    BaxterChatSession,
     BranchTriageMessage,
     ChatSurface,
     ProcessState,
@@ -51,15 +50,24 @@ class ContinuationPayload:
     log_path: str
 
 
-_CONTINUATION_PAYLOADS: dict[str, ContinuationPayload] = {}
+def take_continuation(session: Session, run_id: str) -> ContinuationPayload | None:
+    """Read the payload persisted on the wait before this continuation was scheduled."""
+    wait = session.exec(select(ChatWait).where(ChatWait.continuation_run_id == run_id)).first()
+    if wait is None or wait.log_tail is None:
+        return None
+    return ContinuationPayload(
+        exit_code=wait.exit_code,
+        log_tail=wait.log_tail,
+        command=wait.command,
+        log_path=wait.log_path,
+    )
 
 
-def remember_continuation(run_id: str, payload: ContinuationPayload) -> None:
-    _CONTINUATION_PAYLOADS[run_id] = payload
-
-
-def take_continuation(run_id: str) -> ContinuationPayload | None:
-    return _CONTINUATION_PAYLOADS.pop(run_id, None)
+def attach_continuation_run(session: Session, wait: ChatWait, run_id: str) -> None:
+    """Bind the minted run before schedule_* so execute can find the payload."""
+    wait.continuation_run_id = run_id
+    session.add(wait)
+    session.commit()
 
 
 def thread_key(
@@ -254,6 +262,45 @@ def _locator_family(
     return ChatSurface.BRANCH_TRIAGE
 
 
+def _bound_running_run(session: Session, run_id: str | None, stage_key: str) -> AgentRun | None:
+    if not run_id:
+        return None
+    run = session.get(AgentRun, run_id)
+    if run is None or run.stage_key != stage_key or run.status != RunStatus.RUNNING:
+        return None
+    return run
+
+
+def _running_home_origin(session: Session, chat_session_id: str) -> AgentRun | None:
+    pending = session.exec(
+        select(BaxterChatMessage)
+        .where(
+            BaxterChatMessage.session_id == chat_session_id,
+            BaxterChatMessage.status == "pending",
+        )
+        .order_by(col(BaxterChatMessage.created_at).desc())
+        .limit(1)
+    ).first()
+    return _bound_running_run(session, pending.run_id if pending else None, HOME_CHAT_STAGE_KEY)
+
+
+def _running_branch_origin(session: Session, workspace_slug: str, branch: str) -> AgentRun | None:
+    workspace = session.exec(select(Workspace).where(Workspace.slug == workspace_slug)).first()
+    if workspace is None:
+        return None
+    pending = session.exec(
+        select(BranchTriageMessage)
+        .where(
+            BranchTriageMessage.workspace_id == workspace.id,
+            BranchTriageMessage.branch == branch,
+            BranchTriageMessage.status == "pending",
+        )
+        .order_by(col(BranchTriageMessage.created_at).desc())
+        .limit(1)
+    ).first()
+    return _bound_running_run(session, pending.run_id if pending else None, BRANCH_TRIAGE_STAGE_KEY)
+
+
 def _running_origin(
     session: Session,
     surface: ChatSurface,
@@ -272,29 +319,9 @@ def _running_origin(
             )
         ).first()
     if surface is ChatSurface.HOME and chat_session_id:
-        chat = session.get(BaxterChatSession, chat_session_id)
-        if chat is None:
-            return None
-        return session.exec(
-            select(AgentRun).where(
-                col(AgentRun.ticket_id).is_(None),
-                AgentRun.workspace_id == chat.workspace_id,
-                AgentRun.stage_key == HOME_CHAT_STAGE_KEY,
-                AgentRun.status == RunStatus.RUNNING,
-            )
-        ).first()
+        return _running_home_origin(session, chat_session_id)
     if surface is ChatSurface.BRANCH_TRIAGE and workspace_slug and branch:
-        workspace = session.exec(select(Workspace).where(Workspace.slug == workspace_slug)).first()
-        if workspace is None:
-            return None
-        return session.exec(
-            select(AgentRun).where(
-                col(AgentRun.ticket_id).is_(None),
-                AgentRun.workspace_id == workspace.id,
-                AgentRun.stage_key == BRANCH_TRIAGE_STAGE_KEY,
-                AgentRun.status == RunStatus.RUNNING,
-            )
-        ).first()
+        return _running_branch_origin(session, workspace_slug, branch)
     return None
 
 
