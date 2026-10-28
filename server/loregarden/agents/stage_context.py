@@ -7,6 +7,12 @@ from loregarden.models.domain import AgentRun, Ticket, WorkflowStageDef
 from loregarden.services.compatibility_posture import ResolvedPosture
 from loregarden.services.repair_brief import repair_brief_for
 from loregarden.services.rework_feedback import render_rework_feedback
+from loregarden.services.stage_verdict import (
+    collect_signals,
+    derive_verdict,
+    handoff_expected_for,
+    unresolved_section_lines,
+)
 from loregarden.services.studio_routing import is_agentless_stage, is_prunable_stage
 from sqlmodel import Session
 
@@ -171,8 +177,33 @@ def build_orchestration_context(
             "",
             feedback,
         ]
+    lines += _unresolved_context_lines(session, ticket, run, stage_def)
 
     return "\n".join(lines)
+
+
+def _unresolved_context_lines(
+    session: Session | None,
+    ticket: Ticket,
+    run: AgentRun,
+    stage_def: WorkflowStageDef | None,
+) -> list[str]:
+    """Live unresolved names for the next stage, or empty when there are none."""
+    if session is None or stage_def is None:
+        return []
+    return unresolved_section_lines(
+        derive_verdict(
+            collect_signals(
+                session,
+                ticket,
+                report=None,
+                tool_outcome=None,
+                stage_def=stage_def,
+                handoff_expected=handoff_expected_for(stage_def),
+                agent_id=run.agent_id,
+            )
+        )
+    )
 
 
 def _repair_brief(session: Session | None, ticket: Ticket, run: AgentRun, stage_key: str) -> str:

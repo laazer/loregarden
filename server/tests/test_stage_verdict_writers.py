@@ -65,6 +65,14 @@ VERDICT_WRITERS: dict[str, str] = {
         "exempt: operator override, not this defect — Human Advance inventing "
         "pass is out of scope for lg-verdict-outcome-135"
     ),
+    "services/orchestration.py:route_workflow_stage": (
+        "exempt: orchestration.py human/API routing, not an agent-facing "
+        "claimed-pass writer — Human Advance is out of scope"
+    ),
+    "services/run_completion.py:_reroute_or_block_for_rework": (
+        "delegates: _pass_held — reject settlement after derive; "
+        "apply_stage_route here is the rework route, not DONE on a claimed pass"
+    ),
 }
 
 _DONE_WRITERS = frozenset(
@@ -827,6 +835,10 @@ def test_apply_stage_route_with_routing_outcome_reject_does_not_take_linear_next
         orch_run=None,
         strict=True,
     )
+    db_session.add(ticket)
+    if instance is not None:
+        db_session.add(instance)
+    db_session.commit()
     db_session.refresh(ticket)
     assert ticket.workflow_stage_key != "implement"
     assert ticket.workflow_stage_key == "plan"

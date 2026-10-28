@@ -16,6 +16,7 @@ from loregarden.models.domain import (
     ApprovalKind,
     ApprovalStatus,
     Artifact,
+    BlockKind,
     BlockOrigin,
     DispatchSurface,
     EventType,
@@ -55,9 +56,17 @@ from loregarden.services.run_interruption import (
     blocked_by_interruption,
 )
 from loregarden.services.run_lease import SUPERVISED
+from loregarden.services.stage_report import parse_stage_report
 from loregarden.services.stage_retry_budget import (
     DispatchOrigin,
     guard_standalone_stage_dispatch,
+)
+from loregarden.services.stage_verdict import (
+    claim_from_tool_outcome,
+    collect_signals,
+    derive_verdict,
+    handoff_expected_for,
+    routing_outcome,
 )
 from loregarden.services.studio_routing import (
     is_prunable_stage,
@@ -492,11 +501,36 @@ class OrchestrationCallbackService:
             message=blocking_issues,
         )
 
-        gate = (
-            gate_on_orchestrator_pass(
-                self.session, ticket, next(s for s in stages if s.key == stage_key)
+        stage_def = next(s for s in stages if s.key == stage_key)
+        run = self._latest_stage_run(ticket.id, stage_key)
+        report = parse_stage_report(run.stdout or "") if run else None
+        agent_id = (run.agent_id if run else "") or stage_def.agent_id
+        tool_claim = claim_from_tool_outcome(outcome)
+        verdict = derive_verdict(
+            collect_signals(
+                self.session,
+                ticket,
+                report=report,
+                tool_outcome=tool_claim,
+                stage_def=stage_def,
+                handoff_expected=handoff_expected_for(stage_def),
+                agent_id=agent_id,
             )
-            if advance and outcome == StageReportStatus.PASS
+        )
+        route = routing_outcome(verdict)
+        names = "\n".join(item.name for item in verdict.unresolved)
+        if names:
+            short_blocking_issues = record_blocking_issue(
+                self.session,
+                ticket,
+                run_id=run.id if run else None,
+                stage_key=stage_key,
+                message=names if not blocking_issues else f"{blocking_issues}\n\n{names}",
+            )
+
+        gate = (
+            gate_on_orchestrator_pass(self.session, ticket, stage_def)
+            if advance and verdict.status is StageReportStatus.PASS
             else None
         )
         if gate is not None:
@@ -504,7 +538,22 @@ class OrchestrationCallbackService:
             # the gate, and approving it advances the stage (AC-6).
             set_stage_status(ticket, instance, stages, stage_key, StageStatus.AWAITING)
             ticket.blocking_issues = short_blocking_issues
-        elif advance:
+        elif verdict.status is StageReportStatus.BLOCKED:
+            set_stage_status(ticket, instance, stages, stage_key, StageStatus.BLOCKED)
+            ticket.blocking_issues = short_blocking_issues
+            settle_block(
+                self.session,
+                ticket,
+                orch_run,
+                instance=instance,
+                stages=stages,
+                stage_key=stage_key,
+                message=names or short_blocking_issues,
+                failed_agent=agent_id,
+                declared=BlockKind.DECISION,
+                repairable=False,
+            )
+        elif advance and verdict.status is StageReportStatus.PASS:
             transitions = self.orch._resolve_transitions(ticket)
             apply_stage_route(
                 ticket,
@@ -512,7 +561,7 @@ class OrchestrationCallbackService:
                 stages,
                 transitions,
                 from_key=stage_key,
-                outcome=outcome,
+                outcome=route,
                 next_stage_key=next_stage_key,
                 next_agent=next_agent,
                 blocking_issues=short_blocking_issues,
@@ -520,13 +569,20 @@ class OrchestrationCallbackService:
                 # Live call: the ValueError reaches the agent as a tool error.
                 strict=True,
             )
-        else:
+        elif advance:
+            # Derived non-pass: do not mark DONE. Leave the stage running so a
+            # later sentinel in the same run can settle once (R8). routing_outcome
+            # is reject; it is not threaded as a pass/linear next.
+            ticket.blocking_issues = short_blocking_issues
+        elif verdict.status is StageReportStatus.PASS:
             set_stage_status(ticket, instance, stages, stage_key, StageStatus.DONE)
             # See workflow_routing.apply_stage_route: next_agent is only a
             # trusted override on rework (reject), not a normal-pass hint.
-            if next_agent and outcome == "reject":
+            if next_agent and route == "reject":
                 ticket.next_agent = next_agent
                 ticket.next_status = "Proceed"
+            ticket.blocking_issues = short_blocking_issues
+        else:
             ticket.blocking_issues = short_blocking_issues
 
         self.session.add(ticket)
@@ -534,21 +590,29 @@ class OrchestrationCallbackService:
         self.session.add(orch_run)
         self.session.commit()
 
-        event_bus.publish(
-            self.session,
-            EventType.STAGE_COMPLETED,
-            workspace_id=ticket.workspace_id,
-            ticket_id=ticket.id,
-            payload={
-                "stage_key": stage_key,
-                "orchestration_run_id": orch_run.id,
-                "outcome": outcome,
-                "workflow_stage_key": ticket.workflow_stage_key,
-            },
-        )
+        if verdict.status is StageReportStatus.PASS:
+            event_bus.publish(
+                self.session,
+                EventType.STAGE_COMPLETED,
+                workspace_id=ticket.workspace_id,
+                ticket_id=ticket.id,
+                payload={
+                    "stage_key": stage_key,
+                    "orchestration_run_id": orch_run.id,
+                    "outcome": route,
+                    "workflow_stage_key": ticket.workflow_stage_key,
+                },
+            )
         self.orch.reconcile_ticket(ticket)
         self.session.refresh(ticket)
         return ticket
+
+    def _latest_stage_run(self, ticket_id: str, stage_key: str) -> AgentRun | None:
+        return self.session.exec(
+            select(AgentRun)
+            .where(AgentRun.ticket_id == ticket_id, AgentRun.stage_key == stage_key)
+            .order_by(col(AgentRun.created_at).desc())
+        ).first()
 
     def skip_stage(
         self,
