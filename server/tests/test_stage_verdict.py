@@ -7,9 +7,11 @@ Do not call standing_of.proves.
 
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import textwrap
+from dataclasses import fields
 from pathlib import Path
 from uuid import uuid4
 
@@ -255,6 +257,29 @@ def _verdict(
     return derive_verdict(signals)
 
 
+def _collect(
+    session: Session,
+    ticket: Ticket,
+    stage_def: WorkflowStageDef,
+    *,
+    report: StageReport | None | object = _UNSET,
+    tool_outcome: StageReportStatus | None = None,
+    handoff_expected: bool = True,
+    agent_id: str = "spec",
+) -> list[VerdictSignal]:
+    if report is _UNSET:
+        report = _pass_report()
+    return collect_signals(
+        session,
+        ticket,
+        report=report,
+        tool_outcome=tool_outcome,
+        stage_def=stage_def,
+        handoff_expected=handoff_expected,
+        agent_id=agent_id,
+    )
+
+
 def _write_pair_catalog(repo: Path) -> None:
     gates = repo / "ci" / "scripts" / "gates"
     gates.mkdir(parents=True)
@@ -298,6 +323,8 @@ def test_verdict_types_exist():
     verdict = StageVerdict(status=StageReportStatus.FAIL, unresolved=(item,))
     assert verdict.status is StageReportStatus.FAIL
     assert verdict.unresolved == (item,)
+    assert {"producer_agent_id", "producer_stage_key"} <= {f.name for f in fields(VerdictSignal)}
+    assert {"producer_agent_id", "producer_stage_key"} <= {f.name for f in fields(UnresolvedItem)}
 
 
 def test_derive_verdict_is_session_free():
@@ -389,6 +416,91 @@ def test_collect_signals_requires_agent_id():
     assert "agent_id" in params
     assert params["agent_id"].default is inspect.Parameter.empty
     assert "stages" not in params
+
+
+def test_derive_verdict_copies_producer_onto_unresolved_item():
+    """136 R1. Producer stamped at collect is copied onto the live unresolved item."""
+    signal = VerdictSignal(
+        source="handoff",
+        item_key="handoff:test_suite_complete incomplete",
+        outcome=StageReportStatus.NEEDS_REWORK,
+        producer_agent_id="spec",
+        producer_stage_key="",
+    )
+    verdict = derive_verdict([signal])
+    assert verdict.unresolved[0].producer_agent_id == "spec"
+    assert verdict.unresolved[0].producer_stage_key == ""
+
+
+def test_producer_fields_do_not_change_ranking():
+    """136 R1. Ranking is still pass < needs_rework < fail < blocked; producer is identity only."""
+    pass_sig = VerdictSignal(
+        source="claimed",
+        item_key="report:pass",
+        outcome=StageReportStatus.PASS,
+        producer_agent_id="spec",
+        producer_stage_key="spec",
+    )
+    fail_sig = VerdictSignal(
+        source="claimed",
+        item_key="report:fail",
+        outcome=StageReportStatus.FAIL,
+        producer_agent_id="other",
+        producer_stage_key="implement",
+    )
+    assert derive_verdict([pass_sig, fail_sig]).status is StageReportStatus.FAIL
+    assert derive_verdict([fail_sig, pass_sig]).status is StageReportStatus.FAIL
+
+
+def test_handoff_signals_stamp_from_agent_and_empty_stage_key(db_session, tmp_path):
+    """136 R1. Handoff producer is envelope.from_agent; stage_key empty-ok."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
+    signals = _collect(db_session, ticket, stage, agent_id="test_designer")
+    handoff = next(s for s in signals if s.item_key == "handoff:test_suite_complete incomplete")
+    assert handoff.producer_agent_id == "spec"
+    assert handoff.producer_stage_key == ""
+
+
+def test_claimed_and_folded_signals_stamp_finishing_run(db_session, tmp_path):
+    """136 R1. Report / tool / folded producer is the finishing run's agent_id + stage_key."""
+    ticket, stage, _ = _ticket(
+        db_session,
+        tmp_path,
+        agent_id=UI_DESIGN_AGENT_ID,
+        title="Group the monitor findings by ticket",
+    )
+    signals = _collect(
+        db_session,
+        ticket,
+        stage,
+        report=_report("fail"),
+        agent_id=UI_DESIGN_AGENT_ID,
+    )
+    claimed = next(s for s in signals if s.item_key == "report:fail")
+    assert claimed.producer_agent_id == UI_DESIGN_AGENT_ID
+    assert claimed.producer_stage_key == stage.key
+
+    folded = _collect(db_session, ticket, stage, agent_id=UI_DESIGN_AGENT_ID)
+    ux = next(s for s in folded if s.item_key == "ux_answers missing")
+    assert ux.producer_agent_id == UI_DESIGN_AGENT_ID
+    assert ux.producer_stage_key == stage.key
+
+
+def test_evidence_signals_stamp_declaring_stage(db_session, tmp_path, git_repo):
+    """136 R1. Evidence producer_stage_key is the stage that declared required_evidence."""
+    ticket, stage, _ = _ticket(
+        db_session,
+        tmp_path,
+        required_evidence=["real_surface"],
+        repo_path=str(git_repo),
+        agent_id="spec",
+        stage_key="spec",
+    )
+    signals = _collect(db_session, ticket, stage, agent_id="spec")
+    missing = next(s for s in signals if s.item_key == "evidence:real_surface missing")
+    assert missing.producer_agent_id == "spec"
+    assert missing.producer_stage_key == "spec"
 
 
 # --------------------------------------------------------------------------- #
@@ -756,6 +868,23 @@ def test_build_orchestration_context_skips_unresolved_when_session_is_none(db_se
         ticket=ticket, run=run, stage_def=stage, stages=stages, session=None
     )
     assert "## Unresolved items" not in text
+
+
+def test_unresolved_context_lines_reads_visible_unresolved():
+    """136 R3 / R11. Prompt assembler reads the ledger, never live derive alone."""
+    path = Path(__file__).resolve().parents[1] / "loregarden" / "agents" / "stage_context.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_unresolved_context_lines"
+    )
+    called = {
+        sub.func.attr if isinstance(sub.func, ast.Attribute) else getattr(sub.func, "id", "")
+        for sub in ast.walk(fn)
+        if isinstance(sub, ast.Call)
+    }
+    assert "visible_unresolved" in called
 
 
 def test_later_complete_handoff_drops_resolved_handoff_names(db_session, tmp_path):
