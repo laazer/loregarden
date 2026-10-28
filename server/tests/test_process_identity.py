@@ -195,3 +195,14 @@ def test_session_of_does_not_change_identify_fingerprint():
     before = identify(os.getpid())
     session_of(os.getpid())
     assert identify(os.getpid()) == before
+
+
+def test_session_of_timeout_is_none_not_a_guessed_sid():
+    """R2.6. Same 5s timeout as identify(); an unanswered ps cannot prove detach."""
+
+    def times_out(args, *rest, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs.get("timeout", 5))
+
+    with patch("loregarden.services.process_identity.subprocess.run", times_out):
+        assert session_of(os.getpid()) is None
+    assert identify(os.getpid()).state is ProcessState.ALIVE

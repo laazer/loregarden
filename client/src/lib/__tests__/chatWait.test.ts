@@ -9,8 +9,10 @@ function deadlineAfter(seconds: number): string {
 describe("formatWaitRemaining", () => {
   it("uses floor hours and minutes from the 2h deadline", () => {
     expect(formatWaitRemaining(deadlineAfter(7200), NOW)).toBe("2h 0m left");
+    expect(formatWaitRemaining(deadlineAfter(7199), NOW)).toBe("1h 59m left");
     expect(formatWaitRemaining(deadlineAfter(3661), NOW)).toBe("1h 1m left");
     expect(formatWaitRemaining(deadlineAfter(3600), NOW)).toBe("1h 0m left");
+    expect(formatWaitRemaining(deadlineAfter(3599), NOW)).toBe("0h 59m left");
     expect(formatWaitRemaining(deadlineAfter(61), NOW)).toBe("0h 1m left");
     expect(formatWaitRemaining(deadlineAfter(60), NOW)).toBe("0h 1m left");
   });

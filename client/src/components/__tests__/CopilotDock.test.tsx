@@ -7,6 +7,7 @@ import { api } from "../../api/client";
 import { CopilotDock } from "../CopilotDock";
 import { useActiveChatSession, type ChatAgents } from "../../hooks/useActiveChatSession";
 import { useTerminalTarget } from "../../hooks/useTerminalTarget";
+import { findUsabilityProblems } from "../../lib/usabilityCheck";
 import { useUiStore } from "../../state/uiStore";
 import { installPointerEvents } from "../../test/pointerEvents";
 
@@ -784,5 +785,54 @@ describe("a chat wait", () => {
     expect(screen.getByTitle("git push origin HEAD")).toBeInTheDocument();
     const thread = document.querySelector(".copilot-dock-messages, .lg-chat-messages");
     expect(thread).toContainElement(status);
+  });
+
+  it("is a polite live region with no skeleton, spinner, or progress bar", () => {
+    mockResolver.mockReturnValue(
+      bind({
+        session: session({
+          kind: "ticket-triage",
+          isBusy: true,
+          activeTurnId: null,
+          runStatus: "waiting",
+          wait,
+        }),
+        label: "Ticket triage",
+      }),
+    );
+
+    renderDock();
+
+    const status = screen.getByRole("status");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(document.querySelector("[class*='skeleton']")).toBeNull();
+    expect(document.querySelector(".lg-chat-loading-walker")).toBeNull();
+    expect(status.innerHTML).toMatch(/--mono/);
+    expect(findUsabilityProblems(status).map((problem) => problem.kind)).not.toContain(
+      "tabular-list",
+    );
+  });
+
+  it("keeps a multiline command to one line and puts the full command in title", () => {
+    const command = "git push origin HEAD &&\npytest -q &&\necho done";
+    mockResolver.mockReturnValue(
+      bind({
+        session: session({
+          kind: "ticket-triage",
+          isBusy: true,
+          activeTurnId: null,
+          runStatus: "waiting",
+          wait: { ...wait, command },
+        }),
+        label: "Ticket triage",
+      }),
+    );
+
+    renderDock();
+
+    const titled = screen.getByTitle(command);
+    expect(titled.textContent ?? "").not.toMatch(/\n/);
+    expect(titled).toHaveAttribute("title", command);
   });
 });
