@@ -59,6 +59,7 @@ from loregarden.services.invariant_registry import (
     PUBLISH_CARDS_CLOSE,
     SURVEY_CARDS_CLOSE,
     TICKET_BRANCHES_HOLD_HISTORY,
+    UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
 )
 from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
@@ -206,6 +207,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After holds resume: dropping a parent-edge must not unpark a ticket whose
     # only remaining wait was the illegal one (release requires an edge).
     _invariant(NO_TICKET_DEPENDS_ON_AN_ANCESTOR),
+    # A recorded unresolved name that left OPEN without CLEAR/WAIVER is an
+    # unaudited delete. Restore the previous OPEN; do not invent an audit row.
+    _invariant(UNRESOLVED_OPEN_SHRINK_IS_AUDITED),
 )
 
 

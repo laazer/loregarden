@@ -102,12 +102,14 @@ from loregarden.services.stage_transient_retry import (
     transient_failure_reason,
 )
 from loregarden.services.stage_verdict import (
+    StageVerdict,
     collect_signals,
     derive_verdict,
     handoff_expected_for,
     report_with_verdict,
 )
 from loregarden.services.ticket_state_service import choose
+from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
 from loregarden.services.usage_limits import (
     UsageLimit,
@@ -761,6 +763,22 @@ def _pass_held(
             agent_id=run.agent_id,
         )
     )
+    remaining = settle_unresolved(
+        orch.session,
+        ticket,
+        verdict.unresolved,
+        LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
+        waivers=tuple(report.waivers),
+        current_stage_key=run.stage_key,
+        run_id=run.id,
+    )
+    if remaining:
+        status = (
+            StageReportStatus.NEEDS_REWORK
+            if verdict.status is StageReportStatus.PASS
+            else verdict.status
+        )
+        verdict = StageVerdict(status=status, unresolved=remaining)
     if verdict.status is StageReportStatus.PASS:
         return None
     derived = report_with_verdict(report, verdict, current_stage=run.stage_key)
@@ -1136,6 +1154,28 @@ def _settled_pessimistic_report(
     """Handle a claimed fail/needs_rework/blocked report. True if it settled."""
     if report is None:
         return False
+    stage_def = next((stage for stage in stages if stage.key == run.stage_key), None)
+    if stage_def is not None:
+        live = derive_verdict(
+            collect_signals(
+                orch.session,
+                ticket,
+                report=report,
+                tool_outcome=None,
+                stage_def=stage_def,
+                handoff_expected=handoff_expected_for(stage_def),
+                agent_id=run.agent_id,
+            )
+        ).unresolved
+        settle_unresolved(
+            orch.session,
+            ticket,
+            live,
+            LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
+            waivers=tuple(report.waivers),
+            current_stage_key=run.stage_key,
+            run_id=run.id,
+        )
     if report.status == StageReportStatus.BLOCKED:
         _settle_reported_block(orch, ticket, run, instance, stages, report, stderr)
         return True
@@ -1168,6 +1208,22 @@ def _stamp_derived_report(
             agent_id=run.agent_id,
         )
     )
+    remaining = settle_unresolved(
+        orch.session,
+        ticket,
+        verdict.unresolved,
+        LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
+        waivers=tuple(report.waivers),
+        current_stage_key=run.stage_key,
+        run_id=run.id,
+    )
+    if remaining:
+        status = (
+            StageReportStatus.NEEDS_REWORK
+            if verdict.status is StageReportStatus.PASS
+            else verdict.status
+        )
+        verdict = StageVerdict(status=status, unresolved=remaining)
     return report_with_verdict(report, verdict, current_stage=run.stage_key)
 
 

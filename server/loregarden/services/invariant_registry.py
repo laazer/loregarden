@@ -40,6 +40,12 @@ from loregarden.services.tree_publish_scheduler import (
     published_cards_held,
 )
 from loregarden.services.unasked_awaits import block_unasked_awaits, unasked_awaits
+from loregarden.services.unresolved_ledger import (
+    detect_unaudited_open_shrink as _detect_open_shrink_findings,
+)
+from loregarden.services.unresolved_ledger import (
+    repair_unaudited_open_shrink as _repair_open_shrink_findings,
+)
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -481,6 +487,41 @@ AWAITING_STAGES_ARE_ASKED = Invariant(
 )
 
 
+def _detect_unaudited_open_shrink(session: Session) -> list[Violation]:
+    return [
+        Violation(
+            subject_id=item.ticket_id,
+            ticket_id=item.ticket_id,
+            entered_at=item.entered_at,
+            detail=item.detail,
+        )
+        for item in _detect_open_shrink_findings(session)
+    ]
+
+
+def _repair_unaudited_open_shrink(session: Session, violations: Sequence[Violation]) -> int:
+    return _repair_open_shrink_findings(
+        session, [item.ticket_id for item in violations if item.ticket_id]
+    )
+
+
+UNRESOLVED_OPEN_SHRINK_IS_AUDITED = Invariant(
+    name="unresolved_open_shrink_is_audited",
+    ticket="lg-verdict-outcome-136",
+    statement=(
+        "a name present on the previous unresolved_open snapshot and absent from the "
+        "latest must have an unresolved_clear or unresolved_waiver row between them"
+    ),
+    detect=_detect_unaudited_open_shrink,
+    repair=_repair_unaudited_open_shrink,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 10, 28),
+    prevented_by=(
+        "server/tests/test_stage_verdict_writers.py::test_every_unresolved_writer_persists"
+    ),
+)
+
+
 LANDED_WORK_IS_COMMITTED = Invariant(
     name="landed_work_is_committed",
     ticket="lg-milestone-that-1314",
@@ -514,4 +555,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     HELD_TICKETS_RESUME,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     LANDED_WORK_IS_COMMITTED,
+    UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
 )
