@@ -10,7 +10,8 @@ import {
 import { DEFAULT_HIVE_SKIN, normalizeHiveSkinId, resolveHiveSkinId, type HiveSkinId } from "../lib/hive/skins";
 import { navigateToPage } from "../lib/useAppNavigation";
 
-export type PaneId = "workspaces" | "tickets" | "workflow" | "artifacts";
+/** The Console's panes. A ticket's workflow and outputs moved to its own page. */
+export type PaneId = "workspaces" | "tickets";
 
 export type PaneVisibility = Record<PaneId, boolean>;
 
@@ -65,6 +66,18 @@ export function normalizeTicketDensity(value: unknown): TicketDensity {
   return value === "cards" ? "cards" : "compact";
 }
 
+/**
+ * The Console's two panes from a persisted value that may still carry the
+ * retired workflow and artifact panes. Someone who had hidden both of these to
+ * read a ticket wide gets the tree back: it is what the Console is for now.
+ */
+export function consolePaneVisibility(value: unknown): PaneVisibility {
+  const persisted = (value ?? {}) as Partial<Record<string, unknown>>;
+  const workspaces = persisted.workspaces !== false;
+  const tickets = persisted.tickets !== false;
+  return { workspaces, tickets: tickets || !workspaces };
+}
+
 interface UiState {
   stateFilters: TicketState[];
   /** What a stuck ticket waits for: a person, other tickets, or an agent. */
@@ -85,7 +98,6 @@ interface UiState {
   editorFilePath: string | null;
   /** Files opened in the Editor, newest first, keyed by `editorRecentKey`. */
   editorRecentFiles: Record<string, string[]>;
-  queueWorkspaceSlug: string;
   branchTriageWorkspaceSlug: string;
   /**
    * Which archive Baxter chat is on: a workspace slug, or a global scope
@@ -205,7 +217,6 @@ interface UiState {
   setEditorContextRoot: (root: string) => void;
   setEditorFilePath: (path: string | null) => void;
   rememberEditorFile: (key: string, path: string) => void;
-  setQueueWorkspaceSlug: (slug: string) => void;
   setChatScope: (scope: string) => void;
   setBranchTriageWorkspaceSlug: (slug: string) => void;
   setBranchTriageBranch: (branch: string) => void;
@@ -243,7 +254,6 @@ type PersistedUiState = Pick<
   | "editorWorkspace"
   | "editorContextRoot"
   | "editorRecentFiles"
-  | "queueWorkspaceSlug"
   | "branchTriageWorkspaceSlug"
   | "chatScope"
   | "hiveSkin"
@@ -270,14 +280,11 @@ export const useUiStore = create<UiState>()(
       paneVisibility: {
         workspaces: true,
         tickets: true,
-        workflow: true,
-        artifacts: true,
       },
       editorWorkspace: "",
       editorContextRoot: ".",
       editorFilePath: null,
       editorRecentFiles: {},
-      queueWorkspaceSlug: "",
       branchTriageWorkspaceSlug: "",
       chatScope: "",
       hiveSkin: DEFAULT_HIVE_SKIN,
@@ -371,7 +378,6 @@ export const useUiStore = create<UiState>()(
           const next = [path, ...was.filter((item) => item !== path)].slice(0, EDITOR_RECENT_LIMIT);
           return { editorRecentFiles: { ...state.editorRecentFiles, [key]: next } };
         }),
-      setQueueWorkspaceSlug: (queueWorkspaceSlug) => set({ queueWorkspaceSlug }),
       // Each scope is its own archive, and a global thread reads by id under any
       // focus, so a thread left open across a switch would show under the wrong
       // name. Leave it open only when the scope is first pinned.
@@ -429,9 +435,12 @@ export const useUiStore = create<UiState>()(
     }),
     {
       name: "loregarden-ui",
-      version: 14,
+      version: 15,
       migrate: (persistedState, version) => {
         const state = { ...(persistedState as Record<string, unknown>) };
+        if (version < 15) {
+          state.paneVisibility = consolePaneVisibility(state.paneVisibility);
+        }
         if (version < 14) {
           state.ticketDensity = normalizeTicketDensity(state.ticketDensity);
         }
@@ -511,7 +520,6 @@ export const useUiStore = create<UiState>()(
         editorWorkspace: s.editorWorkspace,
         editorContextRoot: s.editorContextRoot,
         editorRecentFiles: s.editorRecentFiles,
-        queueWorkspaceSlug: s.queueWorkspaceSlug,
         branchTriageWorkspaceSlug: s.branchTriageWorkspaceSlug,
         chatScope: s.chatScope,
         baxterChatSessionId: s.baxterChatSessionId,

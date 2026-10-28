@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { Dashboard } from '../Dashboard';
+import { TicketPage } from '../TicketPage';
 import { RouterBridgeSync } from '../../components/RouterBridgeSync';
 import * as apiClient from '../../api/client';
 import { useUiStore } from '../../state/uiStore';
@@ -16,7 +16,7 @@ jest.mock('../../api/client', () => jest.requireActual('../../test/apiClientMock
  * announced 5 children and rendered 1.
  */
 
-const MILESTONE_ID = 'milestone-bug-hole';
+const MILESTONE_ID = '00000000-0000-4000-8000-0000000000b0';
 
 const mkWorkspace = (): apiClient.WorkspaceSummary => ({
   id: 'ws-1',
@@ -113,7 +113,7 @@ const mkDetail = (): apiClient.TicketDetail => ({
   artifacts: { diff: null, logs: [], tests: null, context: [], error: null, live: null },
 });
 
-describe('Dashboard — child tickets ignore the sidebar filter', () => {
+describe('TicketPage — child tickets ignore the Console filter', () => {
   let queryClient: QueryClient;
 
   beforeEach(() => {
@@ -124,7 +124,7 @@ describe('Dashboard — child tickets ignore the sidebar filter', () => {
       search: '',
       expandedTicketIds: [],
       workspace: 'loregarden',
-      paneVisibility: { workspaces: true, tickets: true, workflow: true, artifacts: true },
+      paneVisibility: { workspaces: true, tickets: true },
     });
     useUiStore.persist?.clearStorage?.();
     jest.clearAllMocks();
@@ -142,14 +142,14 @@ describe('Dashboard — child tickets ignore the sidebar filter', () => {
       );
   });
 
-  const renderDashboard = () =>
+  const renderTicketPage = () =>
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={[`/tickets/${MILESTONE_ID}`]}>
           <RouterBridgeSync />
           <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/tickets/:ticketId" element={<Dashboard />} />
+            <Route path="/" element={<TicketPage />} />
+            <Route path="/tickets/:ticketId" element={<TicketPage />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -162,7 +162,7 @@ describe('Dashboard — child tickets ignore the sidebar filter', () => {
 
   it('lists every child of the selected milestone while the sidebar filters to in_progress', async () => {
     useUiStore.setState({ stateFilters: ['in_progress'] });
-    renderDashboard();
+    renderTicketPage();
 
     const panel = await childPanel();
     await waitFor(() => {
@@ -176,7 +176,7 @@ describe('Dashboard — child tickets ignore the sidebar filter', () => {
 
   it('lists every child while the sidebar filters by work item type', async () => {
     useUiStore.setState({ typeFilters: ['bug'] });
-    renderDashboard();
+    renderTicketPage();
 
     const panel = await childPanel();
     await waitFor(() => {
@@ -186,7 +186,7 @@ describe('Dashboard — child tickets ignore the sidebar filter', () => {
   });
 
   it('still lists every child when no filter is active', async () => {
-    renderDashboard();
+    renderTicketPage();
 
     const panel = await childPanel();
     await waitFor(() => {
@@ -196,7 +196,7 @@ describe('Dashboard — child tickets ignore the sidebar filter', () => {
   });
 
   it('does not fetch a second tree when no filter is narrowing the sidebar', async () => {
-    renderDashboard();
+    renderTicketPage();
     await childPanel();
 
     await waitFor(() => expect(apiClient.api.ticketTree).toHaveBeenCalled());
@@ -204,3 +204,4 @@ describe('Dashboard — child tickets ignore the sidebar filter', () => {
     expect(calls.every(([params]) => !params?.state?.length && !params?.work_item_type?.length)).toBe(true);
   });
 });
+

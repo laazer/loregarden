@@ -564,17 +564,6 @@ textarea::placeholder {
 }
 
 /* The Console's tree filter: narrower than the search, since it holds a word. */
-.topbar-filter {
-  flex: 0 1 180px;
-  min-width: 120px;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--bd);
-  border-radius: 9px;
-  background: var(--bg2);
-  color: var(--tx);
-  font-size: var(--fs-small);
-}
 
 .topbar-action-btn {
   display: inline-flex;
@@ -2290,40 +2279,6 @@ label:is(
   position: relative;
 }
 
-.workflow-stage-rail {
-  position: relative;
-  width: 14px;
-  flex: none;
-  display: flex;
-  justify-content: center;
-}
-
-.workflow-stage-line {
-  position: absolute;
-  top: 3px;
-  bottom: -6px;
-  width: 2px;
-}
-
-.workflow-stage-dot {
-  position: relative;
-  z-index: 1;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 2px solid var(--bd2);
-  background: var(--bg0);
-  box-shadow: 0 0 0 3px var(--bg0);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
-.workflow-stage-dot.running {
-  box-shadow: 0 0 0 3px var(--bg0), 0 0 0 6px rgba(75, 155, 255, 0.18);
-}
-
 .workflow-stage-body {
   flex: 1;
   min-width: 0;
@@ -2358,6 +2313,15 @@ label:is(
   color: var(--txl);
   margin-top: 3px;
   line-height: 1.4;
+}
+
+/* A blocked or awaiting stage's note is the reason it stopped, so it takes that colour. */
+.workflow-stage-note[data-status="blocked"] {
+  color: var(--rdl);
+}
+
+.workflow-stage-note[data-status="awaiting"] {
+  color: var(--aml);
 }
 
 .workflow-stage-status-pill {
@@ -2419,18 +2383,6 @@ label:is(
   border: 1px solid var(--bd);
   border-radius: 9px;
   padding: 8px 10px;
-}
-
-@keyframes workflow-ring {
-  0% {
-    box-shadow: 0 0 0 3px var(--bg0), 0 0 0 0 rgba(75, 155, 255, 0.45);
-  }
-  70% {
-    box-shadow: 0 0 0 3px var(--bg0), 0 0 0 5px rgba(75, 155, 255, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 3px var(--bg0), 0 0 0 0 rgba(75, 155, 255, 0);
-  }
 }
 
 /* Message + composer chrome: components/chat/ChatLook.css (Baxter-first).
@@ -2840,6 +2792,33 @@ label:is(
   cursor: not-allowed;
 }
 
+/*
+ * The send button's leaf: every send in the app has this shape and a paper
+ * airplane (the chat composer, the bottom bar, a run's steer box). Round on two
+ * corners and nearly square on the other two, at any size, so a round send, a
+ * labelled one and a small one read as the same control. Stop keeps a square:
+ * it is not a send.
+ */
+button.send-leaf {
+  border-radius: 999px 3px 999px 3px;
+  background: linear-gradient(135deg, var(--ac), color-mix(in srgb, var(--ac) 70%, var(--bg0)));
+  color: var(--onac);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--ac) 40%, transparent),
+    0 4px 14px color-mix(in srgb, var(--ac) 25%, transparent);
+}
+
+/* A run's steer box: the label and its airplane side by side. */
+.run-steer-send {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+button.send-leaf:hover:not(:disabled) {
+  background: linear-gradient(135deg, var(--ac2), var(--ac));
+}
+
 .app-action-bar-send {
   flex: none;
   width: 28px;
@@ -2848,18 +2827,12 @@ label:is(
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 11px;
-  background: var(--ac);
-  color: var(--onac);
-  box-shadow: 0 3px 12px rgba(111, 174, 143, 0.35);
+  /* Shape and colour come from .send-leaf; Stop sets its own. */
   cursor: pointer;
 }
 
-.app-action-bar-send:hover:not(:disabled) {
-  background: var(--ac2);
-}
-
 .app-action-bar-send--stop {
+  border-radius: 8px;
   background: var(--danger, #b42318);
   color: #fff;
   box-shadow: 0 3px 12px rgba(180, 35, 24, 0.35);
@@ -3002,6 +2975,21 @@ label:is(
   min-height: 0;
 }
 
+/* The Console: workspaces in a column, the tree across the rest of the page. */
+.sidebar.console-workspaces {
+  width: 280px;
+}
+
+.sidebar.console-workspaces--fill {
+  flex: 1;
+  width: auto;
+}
+
+.tickets-pane.console-tickets {
+  min-width: 0;
+  background: var(--bg0);
+}
+
 .workspaces-pane {
   flex: 0 0 38%;
   min-height: 0;
@@ -3065,8 +3053,9 @@ label:is(
   width: 100%;
 }
 
+/* Sized to their labels: the pane spans the Console now, and halves of it read as banners. */
 .tickets-pane-primary-actions .btn-icon-label {
-  flex: 1;
+  flex: none;
   min-width: 0;
   justify-content: center;
 }
@@ -4013,6 +4002,21 @@ label:is(
   background: var(--ac2);
 }
 
+/* The primary action turns leaf-shaped under the pointer or keyboard focus,
+   the same leaf every send button wears, so the one action a surface offers
+   reads as the garden's. Only the corners move; reduced motion makes it a
+   plain change (the global rule in this file). */
+.btn-primary {
+  transition:
+    border-radius var(--t-fast) var(--ease-out),
+    background-color var(--t-fast) var(--ease-out);
+}
+
+.btn-primary:hover:not(:disabled),
+.btn-primary:focus-visible:not(:disabled) {
+  border-radius: 18px 3px 18px 3px;
+}
+
 .btn-cta {
   font-size: var(--fs-body);
   border-radius: 10px;
@@ -4502,6 +4506,15 @@ label:is(
 
 .modal-panel-wide {
   width: min(720px, calc(100vw - 32px));
+}
+
+/* A modal whose body is a form: the form passes the panel's column through, so the
+   body scrolls and the footer stays in view instead of the panel overflowing. */
+.modal-panel > form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
 
 .modal-panel.studio-preview-modal {
@@ -6307,8 +6320,3 @@ label:is(
   font-size: var(--fs-small);
 }
 
-/* `.workflow-stage-dot.running` has always been defined; the dot for the stage
-   the run is actually on had no cue of its own. */
-.workflow-stage-dot.current {
-  box-shadow: 0 0 0 3px rgba(111, 174, 143, 0.22);
-}
