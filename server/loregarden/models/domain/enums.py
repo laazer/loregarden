@@ -621,6 +621,23 @@ class ReworkArtifactKind(StrEnum):
     BUDGET_RESET = "rework_budget_reset"
 
 
+class UnresolvedArtifactKind(StrEnum):
+    """The `artifacts.kind` values the unresolved-item ledger owns.
+
+    Its own kind rather than an `ArtifactKind` member or a `tickets.unresolved_json`
+    column: OPEN is the current named set, CLEAR and WAIVER are the only legal
+    shrinks, and the existing artifacts table already stores them. See
+    `services.unresolved_ledger`.
+    """
+
+    #: Current set after each write-path merge. Persist never shrinks this.
+    OPEN = "unresolved_open"
+    #: One row per waived name: name, reason, actor, run_id; `created_at` is when.
+    WAIVER = "unresolved_waiver"
+    #: One row per producer-clear: name, actor, run_id.
+    CLEAR = "unresolved_clear"
+
+
 class DispatchSurface(StrEnum):
     """Where a stage dispatch was asked for.
 

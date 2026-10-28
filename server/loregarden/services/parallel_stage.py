@@ -53,12 +53,14 @@ from loregarden.services.stage_report import (
     stage_report_artifact_content,
 )
 from loregarden.services.stage_verdict import (
+    StageVerdict,
     collect_signals,
     derive_verdict,
     report_with_verdict,
 )
 from loregarden.services.target_branch import TargetBranchError, resolve_target_branch
 from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route, previous_stage_key
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -154,6 +156,21 @@ def member_result(
                 agent_id=agent_id,
             )
         )
+        remaining = settle_unresolved(
+            session,
+            ticket,
+            verdict.unresolved,
+            LedgerActor(agent_id=agent_id, stage_key=stage_def.key),
+            waivers=tuple(report.waivers),
+            current_stage_key=stage_def.key,
+        )
+        if remaining:
+            status = (
+                StageReportStatus.NEEDS_REWORK
+                if verdict.status is StageReportStatus.PASS
+                else verdict.status
+            )
+            verdict = StageVerdict(status=status, unresolved=remaining)
         report = report_with_verdict(report, verdict, current_stage=stage_def.key)
         if verdict.status is not StageReportStatus.PASS:
             return ParallelMemberResult(

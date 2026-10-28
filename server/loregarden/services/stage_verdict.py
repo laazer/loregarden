@@ -98,11 +98,14 @@ class VerdictSignal:
 
     ``outcome=None`` is unjudgeable-required: omitted from the max among
     judgeable, named on unresolved, and a claimed pass cannot win.
+    Producer identity is stamped at collect; it does not affect rank.
     """
 
     source: str
     item_key: str
     outcome: StageReportStatus | None
+    producer_agent_id: str = ""
+    producer_stage_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -110,6 +113,8 @@ class UnresolvedItem:
     """A stable name for a live pessimistic input."""
 
     name: str
+    producer_agent_id: str = ""
+    producer_stage_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -162,17 +167,24 @@ def derive_verdict(signals: Sequence[VerdictSignal] | Iterable[VerdictSignal]) -
         status = max(judgeable, key=lambda signal: _RANK.index(signal.outcome)).outcome
         if status is StageReportStatus.PASS and unjudgeable:
             status = StageReportStatus.NEEDS_REWORK
-    names = sorted(
-        {
-            signal.item_key
-            for signal in collected
-            if signal.item_key and signal.outcome is not StageReportStatus.PASS
-        }
-    )
+    producers: dict[str, tuple[str, str]] = {}
+    for signal in collected:
+        if signal.item_key and signal.outcome is not StageReportStatus.PASS:
+            producers.setdefault(
+                signal.item_key, (signal.producer_agent_id, signal.producer_stage_key)
+            )
+    names = sorted(producers)
     unresolved = (
         ()
         if status is StageReportStatus.PASS
-        else tuple(UnresolvedItem(name=name) for name in names)
+        else tuple(
+            UnresolvedItem(
+                name=name,
+                producer_agent_id=producers[name][0],
+                producer_stage_key=producers[name][1],
+            )
+            for name in names
+        )
     )
     return StageVerdict(status=status, unresolved=unresolved)
 
@@ -194,11 +206,15 @@ def collect_signals(
     """
     _ = handoff_expected
     signals: list[VerdictSignal] = []
-    signals.extend(_claimed_signals(report, tool_outcome))
+    signals.extend(
+        _claimed_signals(report, tool_outcome, agent_id=agent_id, stage_key=stage_def.key)
+    )
     signals.extend(_handoff_signals(session, ticket))
-    signals.extend(_evidence_signals(session, ticket, stage_def))
+    signals.extend(_evidence_signals(session, ticket, stage_def, agent_id=agent_id))
     if _claimed_pass_only(report, tool_outcome):
-        signals.extend(_folded_pass_held_signals(session, ticket, agent_id))
+        signals.extend(
+            _folded_pass_held_signals(session, ticket, agent_id, stage_key=stage_def.key)
+        )
     return signals
 
 
@@ -241,24 +257,34 @@ def unresolved_section_lines(verdict: StageVerdict) -> list[str]:
 
 
 def _claimed_signals(
-    report: StageReport | None, tool_outcome: StageReportStatus | None
+    report: StageReport | None,
+    tool_outcome: StageReportStatus | None,
+    *,
+    agent_id: str,
+    stage_key: str,
 ) -> list[VerdictSignal]:
     signals: list[VerdictSignal] = []
     if report is not None:
         status = _report_status(report)
-        if status is StageReportStatus.PASS:
-            signals.append(VerdictSignal(source="claimed", item_key="report:pass", outcome=status))
-        else:
-            signals.append(
-                VerdictSignal(
-                    source="claimed",
-                    item_key=f"report:{status.value}",
-                    outcome=status,
-                )
+        item_key = "report:pass" if status is StageReportStatus.PASS else f"report:{status.value}"
+        signals.append(
+            VerdictSignal(
+                source="claimed",
+                item_key=item_key,
+                outcome=status,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
             )
+        )
     if tool_outcome is StageReportStatus.PASS:
         signals.append(
-            VerdictSignal(source="tool", item_key="tool:pass", outcome=StageReportStatus.PASS)
+            VerdictSignal(
+                source="tool",
+                item_key="tool:pass",
+                outcome=StageReportStatus.PASS,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
+            )
         )
     elif tool_outcome is not None:
         signals.append(
@@ -266,6 +292,8 @@ def _claimed_signals(
                 source="tool",
                 item_key=_TOOL_REJECT_NAME,
                 outcome=StageReportStatus.NEEDS_REWORK,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
             )
         )
     return signals
@@ -319,6 +347,8 @@ def _handoff_signals(session: Session, ticket: Ticket) -> list[VerdictSignal]:
                 source="handoff",
                 item_key=f"handoff:{item.item_key} incomplete",
                 outcome=StageReportStatus.NEEDS_REWORK,
+                producer_agent_id=envelope.from_agent,
+                producer_stage_key="",
             )
         )
     catalog_keys = _required_catalog_keys(session, ticket, envelope.from_agent, envelope.to_agent)
@@ -332,6 +362,8 @@ def _handoff_signals(session: Session, ticket: Ticket) -> list[VerdictSignal]:
                 source="handoff",
                 item_key=f"handoff:{key} missing",
                 outcome=StageReportStatus.NEEDS_REWORK,
+                producer_agent_id=envelope.from_agent,
+                producer_stage_key="",
             )
         )
     return signals
@@ -388,7 +420,7 @@ def _load_pair_catalogs(path: Path) -> Mapping[Any, Any] | None:
 
 
 def _evidence_signals(
-    session: Session, ticket: Ticket, stage_def: WorkflowStageDef
+    session: Session, ticket: Ticket, stage_def: WorkflowStageDef, *, agent_id: str
 ) -> list[VerdictSignal]:
     required = [kind for kind in (stage_def.required_evidence or []) if kind]
     if not required:
@@ -403,6 +435,8 @@ def _evidence_signals(
                 source="evidence",
                 item_key=_UNJUDGEABLE_EVIDENCE_NAME,
                 outcome=None,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_def.key,
             )
         ]
     missing = [
@@ -415,13 +449,15 @@ def _evidence_signals(
             source="evidence",
             item_key=f"evidence:{kind} missing",
             outcome=StageReportStatus.NEEDS_REWORK,
+            producer_agent_id=agent_id,
+            producer_stage_key=stage_def.key,
         )
         for kind in missing
     ]
 
 
 def _folded_pass_held_signals(
-    session: Session, ticket: Ticket, agent_id: str
+    session: Session, ticket: Ticket, agent_id: str, *, stage_key: str
 ) -> list[VerdictSignal]:
     signals: list[VerdictSignal] = []
     if missing_ux_answers(session, ticket, agent_id=agent_id):
@@ -430,6 +466,8 @@ def _folded_pass_held_signals(
                 source="ux_answers",
                 item_key=_UX_ANSWERS_NAME,
                 outcome=StageReportStatus.NEEDS_REWORK,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
             )
         )
     if missing_fix_coverage(session, ticket, agent_id=agent_id):
@@ -438,6 +476,8 @@ def _folded_pass_held_signals(
                 source="fix_coverage",
                 item_key=_FIX_COVERAGE_NAME,
                 outcome=StageReportStatus.NEEDS_REWORK,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
             )
         )
     if agent_id == SPEC_AGENT_ID and pending_operation_criteria(session, ticket):
@@ -446,6 +486,8 @@ def _folded_pass_held_signals(
                 source="operation_criteria",
                 item_key=_OPERATION_CRITERIA_NAME,
                 outcome=StageReportStatus.BLOCKED,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
             )
         )
     return signals

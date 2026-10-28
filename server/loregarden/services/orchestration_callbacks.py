@@ -31,6 +31,7 @@ from loregarden.models.domain import (
     StageVerdictChannel,
     Ticket,
     TicketState,
+    UnresolvedArtifactKind,
     Workspace,
 )
 from loregarden.services.artifact_service import record_blocking_issue
@@ -62,6 +63,8 @@ from loregarden.services.stage_retry_budget import (
     guard_standalone_stage_dispatch,
 )
 from loregarden.services.stage_verdict import (
+    StageVerdict,
+    UnresolvedItem,
     claim_from_tool_outcome,
     collect_signals,
     derive_verdict,
@@ -75,6 +78,7 @@ from loregarden.services.studio_routing import (
 from loregarden.services.ticket_discovery import looks_like_ticket_uuid
 from loregarden.services.ticket_ids import TicketNotFound, resolve_one
 from loregarden.services.ticket_state_service import choose
+from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from loregarden.services.worktree_lifecycle import release_ticket_worktree
@@ -83,6 +87,21 @@ from sqlmodel import Session, col, select
 
 def _orch_code() -> str:
     return f"orch_{secrets.token_hex(3)}"
+
+
+def _verdict_after_settle(
+    verdict: StageVerdict,
+    remaining: tuple[UnresolvedItem, ...],
+) -> StageVerdict:
+    """Keep settle's remaining names; a live PASS with names becomes NEEDS_REWORK."""
+    if not remaining:
+        return verdict
+    status = (
+        StageReportStatus.NEEDS_REWORK
+        if verdict.status is StageReportStatus.PASS
+        else verdict.status
+    )
+    return StageVerdict(status=status, unresolved=remaining)
 
 
 class OrchestrationCallbackService:
@@ -517,6 +536,16 @@ class OrchestrationCallbackService:
                 agent_id=agent_id,
             )
         )
+        remaining = settle_unresolved(
+            self.session,
+            ticket,
+            verdict.unresolved,
+            LedgerActor(agent_id=agent_id, stage_key=stage_key),
+            waivers=tuple(report.waivers) if report else (),
+            current_stage_key=stage_key,
+            run_id=run.id if run else "",
+        )
+        verdict = _verdict_after_settle(verdict, remaining)
         route = routing_outcome(verdict)
         names = "\n".join(item.name for item in verdict.unresolved)
         if names:
@@ -909,6 +938,12 @@ class OrchestrationCallbackService:
         evidence_kind: str = "",
         commit_sha: str = "",
     ) -> Artifact:
+        if kind in {member.value for member in UnresolvedArtifactKind}:
+            raise ValueError(
+                f"kind {kind!r} is reserved for the unresolved ledger; "
+                "attach_artifact cannot mint unresolved_open / unresolved_waiver / "
+                "unresolved_clear"
+            )
         artifact = Artifact(
             ticket_id=ticket.id,
             run_id=run_id,

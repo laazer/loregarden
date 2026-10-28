@@ -62,12 +62,12 @@ VERDICT_WRITERS: dict[str, str] = {
     "services/parallel_stage.py:member_passed": "derives",
     "services/parallel_stage.py:reconcile_parallel_stage": "delegates: member_result",
     "services/orchestration.py:advance_stage": (
-        "exempt: operator override, not this defect — Human Advance inventing "
-        "pass is out of scope for lg-verdict-outcome-135"
+        "visible_unresolved check; refuse DONE/finish while names remain — "
+        "not a derive site (136 closed the 135 Advance exemption)"
     ),
     "services/orchestration.py:route_workflow_stage": (
-        "exempt: orchestration.py human/API routing, not an agent-facing "
-        "claimed-pass writer — Human Advance is out of scope"
+        "exempt: human/API reject routing, not DONE on a claimed pass — "
+        "Advance refusal lives on advance_stage, not this router"
     ),
     "services/run_completion.py:_reroute_or_block_for_rework": (
         "delegates: _pass_held — reject settlement after derive; "
@@ -79,6 +79,17 @@ _DONE_WRITERS = frozenset(
     {"set_stage_status", "finalize_stage", "_set_stage_status", "apply_stage_route"}
 )
 _DERIVE_NAMES = frozenset({"derive_verdict", "collect_signals"})
+
+#: Every derive / DONE writer that must settle the unresolved ledger. Discovery
+#: fails if a new site skips settle. Pattern: test_block_settlement.BLOCK_WRITERS.
+UNRESOLVED_WRITERS: dict[str, str] = {
+    "services/run_completion.py:_pass_held": "settles",
+    "services/run_completion.py:_stamp_derived_report": "settles",
+    "services/run_completion.py:_settled_pessimistic_report": "settles",
+    "services/orchestration_callbacks.py:complete_stage": "settles",
+    "services/parallel_stage.py:member_result": "settles",
+    "services/orchestration.py:advance_stage": "visible_check",
+}
 
 
 def _pass_stdout() -> str:
@@ -807,13 +818,87 @@ def test_every_exemption_gives_a_reason():
     assert not thin, f"These exemptions say nothing a reader can check: {thin}"
 
 
-def test_no_unresolved_artifact_kind_or_db_versions_module():
-    """R11.2. No UnresolvedArtifactKind, no tickets.unresolved_json, no db/versions module."""
-    from loregarden.models.domain import ArtifactKind
+def test_unresolved_kinds_exist_without_artifactkind_or_column_or_migration():
+    """136 R2. UnresolvedArtifactKind exists; no ArtifactKind member, column, or migration."""
+    from loregarden.models.domain import ArtifactKind, Ticket
+    from loregarden.models.domain.enums import UnresolvedArtifactKind
 
+    assert UnresolvedArtifactKind.OPEN == "unresolved_open"
+    assert UnresolvedArtifactKind.WAIVER == "unresolved_waiver"
+    assert UnresolvedArtifactKind.CLEAR == "unresolved_clear"
     assert not any("unresolved" in member.value for member in ArtifactKind)
+    assert "unresolved_json" not in Ticket.model_fields
     versions = pathlib.Path(__file__).resolve().parents[1] / "loregarden" / "db" / "versions"
     assert list(versions.glob("*unresolved*")) == []
+
+
+def _function_def(relative: str, name: str) -> ast.FunctionDef | None:
+    tree = _tree(relative)
+    return next(
+        (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
+        ),
+        None,
+    )
+
+
+def test_every_unresolved_writer_persists():
+    """136 R6 / R11. A new derive/DONE site that skips settle_unresolved fails this test.
+
+    Literal name: invariant unresolved_open_shrink_is_audited.prevented_by points here.
+    """
+    must = {
+        "services/run_completion.py:_pass_held",
+        "services/run_completion.py:_stamp_derived_report",
+        "services/run_completion.py:_settled_pessimistic_report",
+        "services/orchestration_callbacks.py:complete_stage",
+        "services/parallel_stage.py:member_result",
+        "services/orchestration.py:advance_stage",
+    }
+    missing = sorted(must - set(UNRESOLVED_WRITERS))
+    assert not missing, f"Must-settle writers are not enumerated: {missing}"
+
+    liars = []
+    for key, answer in UNRESOLVED_WRITERS.items():
+        relative, name = key.split(":")
+        node = _function_def(relative, name)
+        assert node is not None, f"{key} does not exist"
+        called = _called_names(node)
+        if answer == "settles" and "settle_unresolved" not in called:
+            liars.append(key)
+        if answer == "visible_check" and "visible_unresolved" not in called:
+            liars.append(key)
+    assert not liars, f"Enumerated writers do not call the ledger seam: {liars}"
+
+    discovered = _discovered_claimed_pass_done_writers()
+    skips = sorted(
+        key
+        for key in discovered
+        if key not in UNRESOLVED_WRITERS
+        and not str(VERDICT_WRITERS.get(key, "")).startswith("exempt")
+        and not str(VERDICT_WRITERS.get(key, "")).startswith("delegates")
+    )
+    assert not skips, (
+        "These can mark DONE on a claimed pass and are not in UNRESOLVED_WRITERS. "
+        f"Call settle_unresolved (or visible_unresolved for Advance) and record which: {skips}"
+    )
+
+
+def test_settled_pessimistic_report_collects_derives_and_settles():
+    """136 R6.2. Claimed-fail must collect+derive+settle so live names first-persist.
+
+    The writer census only checks settle_unresolved. An empty-live settle would
+    pass that check and skip first-persist.
+    """
+    node = _function_def("services/run_completion.py", "_settled_pessimistic_report")
+    assert node is not None, "_settled_pessimistic_report does not exist"
+    called = _called_names(node)
+    missing = sorted({"collect_signals", "derive_verdict", "settle_unresolved"} - called)
+    assert not missing, (
+        f"_settled_pessimistic_report must collect+derive+settle; missing: {missing}"
+    )
 
 
 def test_apply_stage_route_with_routing_outcome_reject_does_not_take_linear_next(
