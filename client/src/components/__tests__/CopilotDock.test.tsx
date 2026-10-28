@@ -831,8 +831,11 @@ describe("a chat wait", () => {
 
     renderDock();
 
-    const titled = screen.getByTitle(command);
-    expect(titled.textContent ?? "").not.toMatch(/\n/);
+    // getByTitle exact-matches a whitespace-collapsed title, so a command with
+    // newlines has to be read off the attribute the spec names.
+    const titled = screen.getByRole("status").querySelector("[title]");
+    expect(titled).not.toBeNull();
+    expect(titled?.textContent ?? "").not.toMatch(/\n/);
     expect(titled).toHaveAttribute("title", command);
   });
 });

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   isChatThinking,
   isRunStatusBusy,
+  showsChatWalker,
   type ChatSession,
   type ChatSessionKind,
 } from "../chatSession";
@@ -51,6 +52,18 @@ describe("isChatThinking", () => {
     expect(isChatThinking("idle")).toBe(false);
     expect(isChatThinking(null)).toBe(false);
     expect(isChatThinking(undefined)).toBe(false);
+  });
+});
+
+describe("showsChatWalker", () => {
+  it("excludes waiting and awaiting_input the way Home already excluded the ask", () => {
+    expect(showsChatWalker(true, "running")).toBe(true);
+    expect(showsChatWalker(true, "waiting")).toBe(false);
+    expect(showsChatWalker(true, "awaiting_input")).toBe(false);
+    expect(showsChatWalker(true, "idle")).toBe(true);
+    expect(showsChatWalker(true, undefined)).toBe(true);
+    expect(showsChatWalker(false, "running")).toBe(true);
+    expect(showsChatWalker(false, "idle")).toBe(false);
   });
 });
 
