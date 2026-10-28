@@ -1,0 +1,54 @@
+import { isChatThinking, isRunStatusBusy, type ChatSession } from "../chatSession";
+
+function waitingSession(): ChatSession {
+  return {
+    kind: "baxter-home",
+    id: "s1",
+    messages: [],
+    isBusy: true,
+    activeTurnId: null,
+    canAct: true,
+    isLoading: false,
+    error: null,
+    loadError: false,
+    send: async () => undefined,
+    stop: async () => undefined,
+    isStopping: false,
+    runStatus: "waiting",
+    wait: {
+      command: "git push origin HEAD",
+      log_path: "/tmp/lg-wait/push.log",
+      registered_at: "2026-10-27T21:00:00Z",
+      deadline: "2026-10-27T23:00:00Z",
+    },
+  };
+}
+
+describe("isRunStatusBusy", () => {
+  it("treats waiting as busy so the composer stays locked", () => {
+    expect(isRunStatusBusy("waiting")).toBe(true);
+    expect(isRunStatusBusy("running")).toBe(true);
+    expect(isRunStatusBusy("awaiting_input")).toBe(true);
+    expect(isRunStatusBusy("idle")).toBe(false);
+    expect(isRunStatusBusy(null)).toBe(false);
+    expect(isRunStatusBusy(undefined)).toBe(false);
+  });
+});
+
+describe("isChatThinking", () => {
+  it("is only the in-flight turn, never a wait or an ask", () => {
+    expect(isChatThinking("running")).toBe(true);
+    expect(isChatThinking("waiting")).toBe(false);
+    expect(isChatThinking("awaiting_input")).toBe(false);
+    expect(isChatThinking("idle")).toBe(false);
+    expect(isChatThinking(null)).toBe(false);
+    expect(isChatThinking(undefined)).toBe(false);
+  });
+});
+
+it("carries runStatus and wait on ChatSession", () => {
+  const session = waitingSession();
+  expect(session.runStatus).toBe("waiting");
+  expect(session.wait?.command).toBe("git push origin HEAD");
+  expect(session.activeTurnId).toBeNull();
+});

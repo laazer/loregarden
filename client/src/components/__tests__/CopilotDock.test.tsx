@@ -732,3 +732,57 @@ describe("resizing the dock", () => {
     expect(screen.queryByRole("separator")).toBeNull();
   });
 });
+
+describe("a chat wait", () => {
+  const wait = {
+    command: "git push origin HEAD",
+    log_path: "/tmp/lg-wait/push.log",
+    registered_at: "2026-10-27T21:00:00Z",
+    deadline: "2026-10-27T23:00:00Z",
+  };
+
+  beforeEach(() => {
+    useUiStore.setState({ copilotOpen: true });
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-10-27T21:30:00Z"));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("is a trailing status row, not thinking", () => {
+    mockResolver.mockReturnValue(
+      bind({
+        session: session({
+          kind: "ticket-triage",
+          isBusy: true,
+          activeTurnId: null,
+          runStatus: "waiting",
+          wait,
+          messages: [
+            {
+              id: "m1",
+              role: "assistant",
+              content: "Pushing now.",
+              created_at: "2026-10-27T21:00:00Z",
+            },
+          ],
+        }),
+        label: "Ticket triage",
+      }),
+    );
+
+    renderDock();
+
+    expect(screen.queryByText("Baxter is looking…")).not.toBeInTheDocument();
+    expect(document.querySelector(".lg-chat-loading-walker")).toBeNull();
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("git push origin HEAD");
+    expect(status).toHaveTextContent("/tmp/lg-wait/push.log");
+    expect(status).toHaveTextContent("1h 30m left");
+    expect(screen.getByTitle("git push origin HEAD")).toBeInTheDocument();
+    const thread = document.querySelector(".copilot-dock-messages, .lg-chat-messages");
+    expect(thread).toContainElement(status);
+  });
+});
