@@ -213,6 +213,80 @@ describe("ApprovalCard rework pause", () => {
     expect(onApprove.mock.calls[0][0].response).toBeUndefined();
   });
 
+  it("treats an empty unresolved_names array as no names remaining", () => {
+    const onApprove = jest.fn();
+    renderWithRouter(
+      <ApprovalCard
+        approval={{
+          ...PAUSE_APPROVAL,
+          tool_input_json: JSON.stringify({ target_stage: "implement", unresolved_names: [] }),
+        }}
+        onApprove={onApprove}
+        onReject={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Retry without waiving" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(onApprove.mock.calls[0][0].response).toBeUndefined();
+    expect(screen.queryByRole("dialog", { name: /waive unresolved items\?/i })).not.toBeInTheDocument();
+  });
+
+  it("treats a missing unresolved_names key as no names remaining", () => {
+    const onApprove = jest.fn();
+    renderWithRouter(
+      <ApprovalCard
+        approval={{
+          ...PAUSE_APPROVAL,
+          tool_input_json: JSON.stringify({ target_stage: "implement" }),
+        }}
+        onApprove={onApprove}
+        onReject={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Retry without waiving" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(onApprove.mock.calls[0][0].response).toBeUndefined();
+  });
+
+  it("treats unresolved_names null as no names remaining", () => {
+    const onApprove = jest.fn();
+    renderWithRouter(
+      <ApprovalCard
+        approval={{
+          ...PAUSE_APPROVAL,
+          tool_input_json: JSON.stringify({ target_stage: "implement", unresolved_names: null }),
+        }}
+        onApprove={onApprove}
+        onReject={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Retry without waiving" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(onApprove.mock.calls[0][0].response).toBeUndefined();
+  });
+
+  it("treats a list of blank names as no names remaining", () => {
+    // CHECKPOINT: blank names do not answer the operator question; treat as empty.
+    const onApprove = jest.fn();
+    renderWithRouter(
+      <ApprovalCard
+        approval={{
+          ...PAUSE_APPROVAL,
+          tool_input_json: JSON.stringify({
+            target_stage: "implement",
+            unresolved_names: ["", "  "],
+          }),
+        }}
+        onApprove={onApprove}
+        onReject={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Retry without waiving" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(onApprove.mock.calls[0][0].response).toBeUndefined();
+    expect(screen.queryByRole("dialog", { name: /waive unresolved items\?/i })).not.toBeInTheDocument();
+  });
+
   it("shows Retry without waiving only when names remain, and it sends an empty approve", () => {
     const onApprove = jest.fn();
     renderWithRouter(
@@ -277,6 +351,31 @@ describe("ApprovalCard rework pause", () => {
       expect(screen.queryByRole("dialog", { name: /waive unresolved items\?/i })).not.toBeInTheDocument(),
     );
     expect(approve).toHaveFocus();
+  });
+
+  it("does not fire Retry without waiving twice", () => {
+    const onApprove = jest.fn();
+    renderWithRouter(
+      <ApprovalCard approval={NAMES_PAUSE} onApprove={onApprove} onReject={() => {}} />,
+    );
+    const retry = screen.getByRole("button", { name: "Retry without waiving" });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(onApprove).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the typed waive reason in the modal after Approve submit", () => {
+    renderWithRouter(
+      <ApprovalCard approval={NAMES_PAUSE} onApprove={() => {}} onReject={() => {}} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    const dialog = screen.getByRole("dialog", { name: /waive unresolved items\?/i });
+    fireEvent.change(within(dialog).getByRole("textbox"), {
+      target: { value: "accepted the remaining gap" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Waive and continue" }));
+    expect(screen.getByRole("dialog", { name: /waive unresolved items\?/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole("textbox")).toHaveValue("accepted the remaining gap");
   });
 
   it("disables Retry, Reject, and Approve while a waive resolve is in flight", () => {

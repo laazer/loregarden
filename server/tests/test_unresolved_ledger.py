@@ -15,6 +15,7 @@ import json
 import logging
 from dataclasses import fields
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -36,9 +37,14 @@ from loregarden.services.handoff_store import latest_handoff_doc
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.parallel_stage import member_passed, member_result_from_run
+from loregarden.services.parallel_stage import (
+    member_passed,
+    member_result_from_run,
+    reconcile_parallel_stage,
+)
 from loregarden.services.rework_feedback import MAX_REWORK_REROUTES, record_rework_feedback
 from loregarden.services.rework_pause import ReworkPausePayload, file_rework_pause
+from loregarden.services.stage_dispatch_prep import consume_dispatch_waiver
 from loregarden.services.stage_report import StageReport
 from loregarden.services.stage_verdict import UnresolvedItem, collect_signals, derive_verdict
 from loregarden.services.workflow_state import set_stage_status
@@ -465,11 +471,11 @@ def test_malformed_latest_envelope_does_not_drop_recorded_names(db_session, tmp_
 # --------------------------------------------------------------------------- #
 
 
-def test_waive_refuses_empty_and_whitespace_reason(db_session, tmp_path):
+@pytest.mark.parametrize("reason", ["", "   ", "\t", "\n", "\r\n", " \t\n "])
+def test_waive_refuses_empty_and_whitespace_reason(db_session, tmp_path, reason):
     ticket, stage, _ = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
-    assert ledger.waive(db_session, ticket, DURABLE, "", _spec(), run_id="r1") is False
-    assert ledger.waive(db_session, ticket, DURABLE, "   ", _spec(), run_id="r1") is False
+    assert ledger.waive(db_session, ticket, DURABLE, reason, _spec(), run_id="r1") is False
     assert DURABLE in _open_names(db_session, ticket)
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
 
@@ -988,3 +994,434 @@ def test_no_gate_producer_import_in_ledger_or_stage_verdict():
                     assert "gate_producer" not in alias.name
             if isinstance(node, ast.ImportFrom) and node.module:
                 assert "gate_producer" not in node.module
+
+
+# --------------------------------------------------------------------------- #
+# Adversarial / mutation pins (test-break)
+# --------------------------------------------------------------------------- #
+
+
+def test_persist_empty_live_does_not_wipe_open(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    ledger.persist_unresolved(db_session, ticket, (), _spec())
+    assert _open_names(db_session, ticket) == [DURABLE]
+
+
+def test_duplicate_live_names_persist_once(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE), _named(DURABLE)], _spec())
+    assert _open_names(db_session, ticket).count(DURABLE) == 1
+
+
+def test_visible_unresolved_is_sorted_by_name(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    later = "handoff:z_item incomplete"
+    earlier = "handoff:a_item incomplete"
+    ledger.persist_unresolved(db_session, ticket, [_named(later)], _spec())
+    names = _visible_names(
+        db_session, ticket, [_named(earlier)], current_stage_key="spec", actor=_spec()
+    )
+    assert names == sorted(names)
+    assert names == [earlier, later]
+
+
+def test_clear_of_a_name_not_in_open_is_refused(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    assert ledger.clear(db_session, ticket, "handoff:ghost incomplete", _spec(), live=()) is False
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
+
+
+def test_clear_leaves_other_open_names_unchanged(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    other = "handoff:test_all_runnable incomplete"
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE), _named(other)], _spec())
+    assert ledger.clear(db_session, ticket, DURABLE, _spec(), live=()) is True
+    assert DURABLE not in _open_names(db_session, ticket)
+    assert other in _open_names(db_session, ticket)
+
+
+def test_nonempty_producer_stage_key_requires_both_identity_fields(db_session, tmp_path):
+    """R4.3. Evidence/report producer match is agent_id AND stage_key, not agent_id alone."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    name = "evidence:real_surface missing"
+    ledger.persist_unresolved(
+        db_session, ticket, [_named(name, agent_id="spec", stage_key="spec")], _spec()
+    )
+    later_stage = ledger.LedgerActor(agent_id="spec", stage_key="implement")
+    assert ledger.clear(db_session, ticket, name, later_stage, live=()) is False
+    assert name in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
+
+
+def test_waive_of_a_name_not_in_open_is_refused(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    assert (
+        ledger.waive(db_session, ticket, "handoff:ghost incomplete", WAIVE_REASON, _spec()) is False
+    )
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
+
+
+def test_waive_stores_the_stripped_reason(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    assert ledger.waive(db_session, ticket, DURABLE, f"  {WAIVE_REASON}  ", _spec()) is True
+    payload = ledger.UnresolvedWaiverPayload.model_validate_json(
+        _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER)[0].content_json
+    )
+    assert payload.reason == WAIVE_REASON
+
+
+@pytest.mark.parametrize(
+    "ephemeral",
+    [
+        "report:fail",
+        "report:needs_rework",
+        "report:blocked",
+        "tool:reject",
+        "ux_answers missing",
+        "fix_coverage missing",
+        "operation_criteria pending",
+    ],
+)
+def test_every_ephemeral_prefix_stays_on_producing_stage(db_session, tmp_path, ephemeral):
+    """R3.2. An implementer that only special-cases `report:` would leak the rest."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE), _named(ephemeral)], _spec())
+    at_later = _visible_names(db_session, ticket, (), current_stage_key="implement", actor=_spec())
+    assert DURABLE in at_later
+    assert ephemeral not in at_later
+
+
+def test_pydantic_invalid_open_json_is_empty_current_set(db_session, tmp_path, caplog):
+    """R2.2. Valid JSON that fails the payload model is the same as corrupt JSON."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    db_session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=UnresolvedArtifactKind.OPEN,
+            title="Unresolved open",
+            content_json=json.dumps({"items": "nope"}),
+        )
+    )
+    db_session.commit()
+    live = [_named(DURABLE)]
+    with caplog.at_level(logging.WARNING):
+        names = _visible_names(db_session, ticket, live, current_stage_key="spec", actor=_spec())
+    assert DURABLE in names
+    assert caplog.records
+    assert any(record.exc_info for record in caplog.records)
+
+
+def test_forged_invalid_waiver_row_does_not_drop_open_names(db_session, tmp_path):
+    """R5.5 defense in depth: a reserved-kind row whose payload fails Pydantic is ignored."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    db_session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=UnresolvedArtifactKind.WAIVER,
+            title="forged",
+            content_json="{not json",
+        )
+    )
+    db_session.commit()
+    names = _visible_names(db_session, ticket, (), current_stage_key="spec", actor=_spec())
+    assert DURABLE in names
+    assert DURABLE in _open_names(db_session, ticket)
+
+
+def test_stray_clear_row_does_not_drop_open_names(db_session, tmp_path):
+    """Visible reads the OPEN snapshot. A CLEAR without a matching shrink is not a drop."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    db_session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=UnresolvedArtifactKind.CLEAR,
+            title="forged clear",
+            content_json=json.dumps({"name": DURABLE, "actor": "spec", "run_id": "forged"}),
+        )
+    )
+    db_session.commit()
+    names = _visible_names(db_session, ticket, (), current_stage_key="spec", actor=_spec())
+    assert DURABLE in names
+    assert DURABLE in _open_names(db_session, ticket)
+
+
+def test_mcp_attach_artifact_refuses_reserved_unresolved_kinds(db_session, tmp_path):
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+    before = db_session.exec(select(Artifact).where(Artifact.ticket_id == ticket.id)).all()
+    for kind in (
+        UnresolvedArtifactKind.OPEN,
+        UnresolvedArtifactKind.WAIVER,
+        UnresolvedArtifactKind.CLEAR,
+    ):
+        with pytest.raises(ValueError, match="unresolved_"):
+            execute_tool(
+                db_session,
+                "loregarden_attach_artifact",
+                normalize_tool_arguments(
+                    "loregarden_attach_artifact",
+                    {
+                        "run_id": run.run_code,
+                        "kind": kind,
+                        "title": "forged",
+                        "content_json": json.dumps({"name": DURABLE, "reason": WAIVE_REASON}),
+                    },
+                ),
+            )
+    after = db_session.exec(select(Artifact).where(Artifact.ticket_id == ticket.id)).all()
+    assert len(after) == len(before)
+
+
+def test_ledger_does_not_define_a_second_rework_cap():
+    source = (_SOURCE_ROOT / "services/unresolved_ledger.py").read_text(encoding="utf-8")
+    assert "MAX_REWORK" not in source
+
+
+def test_dispatch_waiver_does_not_clear_or_waive_names(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    ticket.dispatch_waiver_stage_key = stage.key
+    ticket.dispatch_waiver_approval_id = "appr_dispatch"
+    db_session.add(ticket)
+    db_session.commit()
+    assert consume_dispatch_waiver(ticket, stage.key) == "appr_dispatch"
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
+
+
+def test_one_human_reason_waives_every_currently_persisted_name(db_session, tmp_path):
+    ticket, orch, stage, stages = _running_ticket(db_session, tmp_path)
+    other = "handoff:test_all_runnable incomplete"
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE), _named(other)], _spec())
+    instance, resolved = OrchestrationService(db_session)._resolve_stages(ticket)
+    set_stage_status(ticket, instance, resolved or stages, stage.key, StageStatus.BLOCKED)
+    ticket.state = TicketState.BLOCKED
+    db_session.add(ticket)
+    db_session.add(instance)
+    db_session.commit()
+    pause = file_rework_pause(
+        db_session, ticket, stage_key=stage.key, target_stage="implement", message="Paused."
+    )
+    ApprovalService(db_session).resolve(pause.id, approved=True, response_text=WAIVE_REASON)
+    assert _open_names(db_session, ticket) == []
+    waivers = [
+        ledger.UnresolvedWaiverPayload.model_validate_json(row.content_json)
+        for row in _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER)
+    ]
+    assert {item.name for item in waivers} == {DURABLE, other}
+    assert {item.reason for item in waivers} == {WAIVE_REASON}
+    assert {item.actor.agent_id for item in waivers} == {"human"}
+
+
+def test_human_waive_uses_currently_persisted_open_not_the_pause_snapshot(db_session, tmp_path):
+    """R7.4. A producer-clear between pause and click is honoured; only remaining names waive."""
+    ticket, orch, stage, stages = _running_ticket(db_session, tmp_path)
+    other = "handoff:test_all_runnable incomplete"
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE), _named(other)], _spec())
+    instance, resolved = OrchestrationService(db_session)._resolve_stages(ticket)
+    set_stage_status(ticket, instance, resolved or stages, stage.key, StageStatus.BLOCKED)
+    ticket.state = TicketState.BLOCKED
+    db_session.add(ticket)
+    db_session.add(instance)
+    db_session.commit()
+    pause = file_rework_pause(
+        db_session, ticket, stage_key=stage.key, target_stage="implement", message="Paused."
+    )
+    payload = ReworkPausePayload.model_validate_json(pause.tool_input_json)
+    assert set(payload.unresolved_names) >= {DURABLE, other}
+    assert ledger.clear(db_session, ticket, DURABLE, _spec(), live=()) is True
+    ApprovalService(db_session).resolve(pause.id, approved=True, response_text=WAIVE_REASON)
+    waived = [
+        ledger.UnresolvedWaiverPayload.model_validate_json(row.content_json).name
+        for row in _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER)
+    ]
+    assert other in waived
+    assert DURABLE not in waived
+    assert _open_names(db_session, ticket) == []
+
+
+def test_rework_pause_whitespace_approve_is_retry_not_waive(db_session, tmp_path):
+    ticket, orch, stage, stages = _running_ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    instance, resolved = OrchestrationService(db_session)._resolve_stages(ticket)
+    set_stage_status(ticket, instance, resolved or stages, stage.key, StageStatus.BLOCKED)
+    ticket.state = TicketState.BLOCKED
+    db_session.add(ticket)
+    db_session.add(instance)
+    db_session.commit()
+    pause = file_rework_pause(
+        db_session, ticket, stage_key=stage.key, target_stage="implement", message="Paused."
+    )
+    ApprovalService(db_session).resolve(pause.id, approved=True, response_text=" \t\n ")
+    db_session.refresh(ticket)
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.PENDING
+
+
+def test_rework_pause_with_no_surviving_names_is_one_click_done(db_session, tmp_path):
+    ticket, orch, stage, stages = _running_ticket(db_session, tmp_path)
+    instance, resolved = OrchestrationService(db_session)._resolve_stages(ticket)
+    set_stage_status(ticket, instance, resolved or stages, stage.key, StageStatus.BLOCKED)
+    ticket.state = TicketState.BLOCKED
+    db_session.add(ticket)
+    db_session.add(instance)
+    db_session.commit()
+    pause = file_rework_pause(
+        db_session, ticket, stage_key=stage.key, target_stage="implement", message="Paused."
+    )
+    payload = ReworkPausePayload.model_validate_json(pause.tool_input_json)
+    assert payload.unresolved_names == []
+    ApprovalService(db_session).resolve(pause.id, approved=True, response_text="")
+    db_session.refresh(ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+
+
+def test_rework_pause_reject_keeps_names_and_resets_budget(db_session, tmp_path):
+    ticket, orch, stage, stages = _running_ticket(db_session, tmp_path)
+    for index in range(MAX_REWORK_REROUTES):
+        record_rework_feedback(
+            db_session,
+            ticket,
+            target_stage="implement",
+            from_stage=stage.key,
+            context=f"round {index}",
+        )
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    instance, resolved = OrchestrationService(db_session)._resolve_stages(ticket)
+    set_stage_status(ticket, instance, resolved or stages, stage.key, StageStatus.BLOCKED)
+    ticket.state = TicketState.BLOCKED
+    db_session.add(ticket)
+    db_session.add(instance)
+    db_session.commit()
+    pause = file_rework_pause(
+        db_session, ticket, stage_key=stage.key, target_stage="implement", message="Paused."
+    )
+    ApprovalService(db_session).resolve(pause.id, approved=False, response_text="send it back")
+    db_session.refresh(ticket)
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
+    from loregarden.services.rework_feedback import rework_reroute_count
+
+    assert rework_reroute_count(db_session, ticket, "implement") == 0
+
+
+def test_durable_name_from_a_failing_parallel_sibling_carries_forward(db_session, tmp_path):
+    spec_a = ParallelAgentSpec(agent_id="architecture_reviewer")
+    spec_b = ParallelAgentSpec(agent_id="static_qa")
+    reviewer = ledger.LedgerActor(agent_id=spec_a.agent_id, stage_key="review")
+    ticket, orch, stage, _ = _running_ticket(
+        db_session,
+        tmp_path,
+        stage_key="review",
+        agent_id=spec_a.agent_id,
+        stage_type="parallel",
+        parallel_agents=[spec_a, spec_b],
+    )
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [
+            _named(DURABLE, agent_id=spec_a.agent_id, stage_key="review"),
+            _named(EPHEMERAL, agent_id=spec_a.agent_id, stage_key="review"),
+        ],
+        reviewer,
+    )
+    later = _visible_names(
+        db_session,
+        ticket,
+        (),
+        current_stage_key="implement",
+        actor=ledger.LedgerActor(agent_id=spec_b.agent_id, stage_key="implement"),
+    )
+    assert DURABLE in later
+    assert EPHEMERAL not in later
+
+
+def test_reconcile_parallel_stage_does_not_finalize_done_when_a_member_failed(db_session, tmp_path):
+    spec_a = ParallelAgentSpec(agent_id="architecture_reviewer")
+    spec_b = ParallelAgentSpec(agent_id="static_qa")
+    ticket, orch, stage, _ = _running_ticket(
+        db_session,
+        tmp_path,
+        stage_key="review",
+        agent_id=spec_a.agent_id,
+        stage_type="parallel",
+        parallel_agents=[spec_a, spec_b],
+    )
+    run_a = _agent_run(
+        db_session,
+        ticket,
+        orch,
+        agent_id=spec_a.agent_id,
+        stage_key=stage.key,
+        stdout=_fail_stdout(),
+        status=RunStatus.SUCCEEDED,
+    )
+    run_b = _agent_run(
+        db_session,
+        ticket,
+        orch,
+        agent_id=spec_b.agent_id,
+        stage_key=stage.key,
+        stdout=_pass_stdout(),
+        status=RunStatus.SUCCEEDED,
+    )
+    results = [member_result_from_run(run_a), member_result_from_run(run_b)]
+    with patch.object(OrchestrationService, "finalize_stage") as finalize:
+        reconcile_parallel_stage(db_session, ticket, orch, stage.key, results)
+    done_calls = [
+        call
+        for call in finalize.call_args_list
+        if call.kwargs.get("status") is StageStatus.DONE
+        or (call.args and StageStatus.DONE in call.args)
+    ]
+    assert done_calls == []
+    assert _stage_status(db_session, ticket, stage.key) is not StageStatus.DONE
+
+
+def test_advance_stage_message_names_every_remaining_item(db_session, tmp_path):
+    ticket, orch, stage, stages = _running_ticket(db_session, tmp_path)
+    other = "evidence:real_surface missing"
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE), _named(other)], _spec())
+    instance, resolved = OrchestrationService(db_session)._resolve_stages(ticket)
+    set_stage_status(ticket, instance, resolved or stages, stage.key, StageStatus.PENDING)
+    db_session.add(ticket)
+    db_session.add(instance)
+    db_session.commit()
+    with pytest.raises(ValueError) as exc:
+        OrchestrationService(db_session).advance_stage(ticket)
+    message = str(exc.value)
+    assert DURABLE in message
+    assert other in message
+    assert "producer-clear" in message.lower()
+    assert "Rework paused" in message
+
+
+def test_settle_waiver_for_a_name_not_in_open_writes_no_row(db_session, tmp_path):
+    from loregarden.services.stage_report import WaiverItem
+
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    remaining = ledger.settle_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE)],
+        _spec(),
+        waivers=[WaiverItem(name="handoff:ghost incomplete", reason=WAIVE_REASON)],
+        current_stage_key="spec",
+    )
+    assert DURABLE in [item.name for item in remaining]
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []

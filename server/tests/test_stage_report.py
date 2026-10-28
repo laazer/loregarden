@@ -261,6 +261,59 @@ def test_a_malformed_waivers_field_does_not_discard_report_status():
     assert report.waivers == []
 
 
+def test_a_null_waivers_field_does_not_discard_report_status():
+    report = parse_stage_report(
+        "<<<LOREGARDEN_STAGE_REPORT>>>\n"
+        '{"status": "pass", "confidence": 0.9, "waivers": null}\n'
+        "<<<END_STAGE_REPORT>>>"
+    )
+    assert report is not None
+    assert report.status == "pass"
+    assert report.waivers == []
+
+
+def test_waivers_as_a_list_of_strings_does_not_discard_report_status():
+    report = parse_stage_report(
+        "<<<LOREGARDEN_STAGE_REPORT>>>\n"
+        '{"status": "fail", "confidence": 1.0,'
+        ' "waivers": ["handoff:test_suite_complete incomplete"]}\n'
+        "<<<END_STAGE_REPORT>>>"
+    )
+    assert report is not None
+    assert report.status == "fail"
+    assert report.waivers == []
+
+
+def test_a_waiver_item_missing_reason_never_reaches_the_parsed_list():
+    report = parse_stage_report(
+        "<<<LOREGARDEN_STAGE_REPORT>>>\n"
+        '{"status": "pass", "confidence": 0.9,'
+        ' "waivers": [{"name": "handoff:test_suite_complete incomplete"}]}\n'
+        "<<<END_STAGE_REPORT>>>"
+    )
+    assert report is not None
+    assert report.status == "pass"
+    assert report.waivers == []
+
+
+def test_mixed_valid_and_malformed_waiver_items_keep_the_valid_ones():
+    report = parse_stage_report(
+        "<<<LOREGARDEN_STAGE_REPORT>>>\n"
+        '{"status": "pass", "confidence": 0.9,'
+        ' "waivers": ['
+        '{"name": "handoff:test_suite_complete incomplete", "reason": "catalog item retired"},'
+        '{"name": "handoff:test_all_runnable incomplete"},'
+        '"not an object"'
+        "]}\n"
+        "<<<END_STAGE_REPORT>>>"
+    )
+    assert report is not None
+    assert report.status == "pass"
+    assert len(report.waivers) == 1
+    assert report.waivers[0].name == "handoff:test_suite_complete incomplete"
+    assert report.waivers[0].reason == "catalog item retired"
+
+
 def test_a_malformed_criteria_field_costs_the_report_nothing():
     """The verdict is the one thing this parser exists to recover. A field an
     agent got wrong must not take the status down with it."""

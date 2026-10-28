@@ -886,6 +886,21 @@ def test_every_unresolved_writer_persists():
     )
 
 
+def test_settled_pessimistic_report_collects_derives_and_settles():
+    """136 R6.2. Claimed-fail must collect+derive+settle so live names first-persist.
+
+    The writer census only checks settle_unresolved. An empty-live settle would
+    pass that check and skip first-persist.
+    """
+    node = _function_def("services/run_completion.py", "_settled_pessimistic_report")
+    assert node is not None, "_settled_pessimistic_report does not exist"
+    called = _called_names(node)
+    missing = sorted({"collect_signals", "derive_verdict", "settle_unresolved"} - called)
+    assert not missing, (
+        f"_settled_pessimistic_report must collect+derive+settle; missing: {missing}"
+    )
+
+
 def test_apply_stage_route_with_routing_outcome_reject_does_not_take_linear_next(
     db_session, tmp_path
 ):

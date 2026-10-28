@@ -81,6 +81,32 @@ describe("WaiveUnresolvedModal", () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
+  it("does not fire onConfirm twice when Waive and continue is clicked twice", () => {
+    const onConfirm = jest.fn();
+    render(
+      <WaiveUnresolvedModal open names={NAMES} onClose={() => {}} onConfirm={onConfirm} />,
+    );
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "accepted the remaining gap" } });
+    const submit = screen.getByRole("button", { name: "Waive and continue" });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the typed reason after confirm while the modal stays open", () => {
+    render(
+      <WaiveUnresolvedModal open names={NAMES} onClose={() => {}} onConfirm={() => {}} />,
+    );
+
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "accepted the remaining gap" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Waive and continue" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveValue("accepted the remaining gap");
+  });
+
   it("while submitting, disables submit and cancel, labels Waiving…, and ignores Escape", async () => {
     const user = userEvent.setup();
     const onClose = jest.fn();
