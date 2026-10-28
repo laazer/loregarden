@@ -88,6 +88,11 @@ def _fail_stdout() -> str:
     )
 
 
+def _pass_stdout_with_context(context: str) -> str:
+    payload = json.dumps({"status": "pass", "confidence": 0.9, "reroute_context": context})
+    return f"Narrative.\n<<<LOREGARDEN_STAGE_REPORT>>>\n{payload}\n<<<END_STAGE_REPORT>>>\n"
+
+
 def _stage(
     key: str,
     *,
@@ -825,3 +830,223 @@ def test_apply_stage_route_with_routing_outcome_reject_does_not_take_linear_next
     db_session.refresh(ticket)
     assert ticket.workflow_stage_key != "implement"
     assert ticket.workflow_stage_key == "plan"
+
+
+# --------------------------------------------------------------------------- #
+# Breaker — R5 carry, R8 fail channel, R10 hole, R11 driver isolation
+# --------------------------------------------------------------------------- #
+
+
+def test_run_gates_ignores_missing_evidence_even_when_gates_enabled(db_session, tmp_path, git_repo):
+    """Breaker / R10.1. Designer pin used gates.enabled=False. Missing evidence
+    must not be a GateDecision failure when gates are on and the command would pass."""
+    ticket, orch, stage, stages = _running_ticket(
+        db_session, tmp_path, required_evidence=["real_surface"]
+    )
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    workspace.repo_path = str(git_repo)
+    db_session.add(workspace)
+    db_session.commit()
+    instance, _ = OrchestrationService(db_session)._resolve_stages(ticket)
+    profile = OrchestrationProfile(slug="verdict-test")
+    profile.gates.enabled = True
+    profile.gates.commands = ["true"]
+    profile.gates.autofix_commands = []
+    profile.gates.autofix_agent_fallback = False
+    decision = BuiltinOrchestrator(db_session).gates.run_gates_with_autofix(
+        ticket,
+        profile,
+        stage,
+        instance,
+        stages,
+        orch,
+        from_stage=stage.key,
+        to_stage="implement",
+    )
+    assert decision is GateDecision.PASS
+
+
+def test_command_gate_failure_still_is_not_pass(db_session, tmp_path, git_repo):
+    """Breaker / R10.1. Command-gate failures still fail after evidence leaves the gate."""
+    ticket, orch, stage, stages = _running_ticket(db_session, tmp_path)
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    workspace.repo_path = str(git_repo)
+    db_session.add(workspace)
+    db_session.commit()
+    instance, _ = OrchestrationService(db_session)._resolve_stages(ticket)
+    profile = OrchestrationProfile(slug="verdict-test")
+    profile.gates.enabled = True
+    profile.gates.commands = ["false"]
+    profile.gates.autofix_commands = []
+    profile.gates.autofix_agent_fallback = False
+    decision = BuiltinOrchestrator(db_session).gates.run_gates_with_autofix(
+        ticket,
+        profile,
+        stage,
+        instance,
+        stages,
+        orch,
+        from_stage=stage.key,
+        to_stage="implement",
+    )
+    assert decision is not GateDecision.PASS
+
+
+def test_claimed_fail_with_incomplete_checklist_keeps_agent_reroute(db_session, tmp_path):
+    """Breaker / R5. Claimed fail keeps the agent's reroute_to_stage; checklist
+    veto of a claimed pass is the only case that pins current stage."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    _incomplete_handoff(db_session, ticket)
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_fail_stdout()
+    )
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is not StageStatus.DONE
+    assert ticket.workflow_stage_key == "plan"
+
+
+def test_checklist_veto_of_claimed_pass_reroutes_to_current_stage(db_session, tmp_path):
+    """Breaker / R5. Veto of a claimed pass sets reroute_to_stage to this stage."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    _incomplete_handoff(db_session, ticket)
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+    artifact = _stage_report_artifact(db_session, ticket, f"Stage report — {stage.key}")
+    assert artifact is not None
+    content = json.loads(artifact.content_json or "{}")
+    assert content["status"] == "needs_rework"
+    assert content["reroute_to_stage"] == stage.key
+
+
+def test_reroute_context_names_are_one_per_line_sorted(db_session, tmp_path):
+    """Breaker / R5.2. Names go in reroute_context one per line, sorted."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    store_handoff(
+        db_session,
+        ticket=ticket,
+        doc=build_handoff_doc(
+            external_id=ticket.external_id,
+            from_agent="test_designer",
+            to_agent="test_breaker",
+            checklist=[
+                {
+                    "item_key": "test_suite_complete",
+                    "item": "Test suite complete",
+                    "required": True,
+                    "status": "incomplete",
+                    "certainty": "inferred",
+                    "evidence": "",
+                },
+                {
+                    "item_key": "test_all_runnable",
+                    "item": "All tests runnable",
+                    "required": True,
+                    "status": "incomplete",
+                    "certainty": "inferred",
+                    "evidence": "",
+                },
+            ],
+            required_items_met=0,
+            total_required_items=2,
+            boundary=GitBoundary(),
+        ),
+    )
+    db_session.commit()
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+    told = render_rework_feedback(db_session, ticket, stage.key)
+    expected = "handoff:test_all_runnable incomplete\nhandoff:test_suite_complete incomplete"
+    assert expected in told
+    assert "handoff:test_all_runnable incomplete" in told.splitlines()
+    assert "handoff:test_suite_complete incomplete" in told.splitlines()
+
+
+def test_agent_reroute_context_is_kept_above_unresolved_names(db_session, tmp_path):
+    """Breaker / R5. Agent-written reroute_context stays above a blank line, then names."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    _incomplete_handoff(db_session, ticket)
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+    OrchestrationService(db_session).complete_run(
+        run,
+        status=RunStatus.SUCCEEDED,
+        stdout=_pass_stdout_with_context("still owe the catalog"),
+    )
+    told = render_rework_feedback(db_session, ticket, stage.key)
+    assert told.startswith("still owe the catalog\n\n")
+    assert "handoff:test_suite_complete incomplete" in told.splitlines()
+
+
+def test_tool_pass_then_sentinel_fail_does_not_upgrade_or_double_reroute(db_session, tmp_path):
+    """Breaker / R8. Tool pass vetoed, then sentinel fail: fail wins, one rework round."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    _incomplete_handoff(db_session, ticket)
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+    OrchestrationCallbackService(db_session).complete_stage(
+        orch, ticket, stage_key=stage.key, outcome="pass"
+    )
+    after_tool = rework_reroute_count(db_session, ticket, stage.key)
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_fail_stdout()
+    )
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is not StageStatus.DONE
+    after_both = rework_reroute_count(db_session, ticket, stage.key)
+    assert after_both == after_tool or after_both == 1
+    assert after_both < 2 or after_tool == after_both
+
+
+def test_member_result_from_run_is_a_failure_when_derived_not_pass(db_session, tmp_path):
+    """Breaker / R7.3. member_result (via from_run) must fail closed on an
+    incomplete required checklist, not only member_passed."""
+    ticket, orch, stage, _ = _running_ticket(
+        db_session,
+        tmp_path,
+        stage_key="review",
+        agent_id="architecture_reviewer",
+        stage_type="parallel",
+        parallel_agents=[ParallelAgentSpec(agent_id="architecture_reviewer")],
+    )
+    _incomplete_handoff(db_session, ticket)
+    run = _agent_run(
+        db_session,
+        ticket,
+        orch,
+        agent_id="architecture_reviewer",
+        stage_key=stage.key,
+        stdout=_pass_stdout(),
+    )
+    result = member_result_from_run(run)
+    assert result.failure != ""
+    assert result.transient is False
+
+
+def test_parallel_drivers_and_hotspots_do_not_call_derive_verdict():
+    """Breaker / R7 / R11. Derivation lives in parallel_stage / the three writers.
+    Drivers and mcp/tools.py / orchestration.py must not rank."""
+    forbidden = (
+        "services/builtin_orchestrator.py",
+        "services/external_harness.py",
+        "services/review_relens.py",
+        "services/run_resupervise.py",
+        "services/orchestration.py",
+        "mcp/tools.py",
+    )
+    for relative in forbidden:
+        called = _called_names(_tree(relative))
+        assert "derive_verdict" not in called, relative
+        assert "collect_signals" not in called, relative

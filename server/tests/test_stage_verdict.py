@@ -31,8 +31,10 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.acceptance_criteria import serialize_criteria
+from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.handoff_store import build_handoff_doc, store_handoff
 from loregarden.services.operation_criteria import pending_operation_criteria
+from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.stage_report import StageReport
 from loregarden.services.stage_verdict import (
     StageVerdict,
@@ -788,3 +790,323 @@ def test_report_fail_is_named_on_unresolved(db_session, tmp_path):
     ticket, stage, _ = _ticket(db_session, tmp_path)
     verdict = _verdict(db_session, ticket, stage, report=_report("fail"), agent_id="spec")
     assert "report:fail" in _names(verdict)
+
+
+# --------------------------------------------------------------------------- #
+# Breaker — ranking, dual claim, optional items, unjudgeable leftover
+# --------------------------------------------------------------------------- #
+
+
+def test_derive_verdict_fail_and_blocked_is_blocked_either_order():
+    """Breaker / R1. blocked (3) outranks fail (2); last-written still does not win."""
+    fail_sig = _sig(StageReportStatus.FAIL, item_key="report:fail")
+    blocked_sig = _sig(StageReportStatus.BLOCKED, item_key="report:blocked")
+    assert derive_verdict([fail_sig, blocked_sig]).status is StageReportStatus.BLOCKED
+    assert derive_verdict([blocked_sig, fail_sig]).status is StageReportStatus.BLOCKED
+
+
+def test_derive_verdict_needs_rework_and_fail_is_fail_either_order():
+    """Breaker / R1. fail (2) outranks needs_rework (1) either order.
+
+    Every live pessimistic input is still named (R5), not only the max rank.
+    """
+    rework = _sig(StageReportStatus.NEEDS_REWORK, item_key="handoff:x incomplete")
+    fail_sig = _sig(StageReportStatus.FAIL, item_key="report:fail")
+    forward = derive_verdict([rework, fail_sig])
+    reverse = derive_verdict([fail_sig, rework])
+    assert forward.status is StageReportStatus.FAIL
+    assert reverse.status is StageReportStatus.FAIL
+    assert "handoff:x incomplete" in _names(forward)
+    assert "report:fail" in _names(forward)
+    assert _names(forward) == _names(reverse)
+
+
+def test_derive_verdict_all_four_ranks_is_blocked_either_order():
+    """Breaker / R1. Max among the full rank set is blocked regardless of order."""
+    signals = [
+        _sig(StageReportStatus.PASS, item_key="report:pass"),
+        _sig(StageReportStatus.NEEDS_REWORK, item_key="handoff:x incomplete"),
+        _sig(StageReportStatus.FAIL, item_key="report:fail"),
+        _sig(StageReportStatus.BLOCKED, item_key="operation_criteria pending"),
+    ]
+    assert derive_verdict(signals).status is StageReportStatus.BLOCKED
+    assert derive_verdict(list(reversed(signals))).status is StageReportStatus.BLOCKED
+
+
+def test_derive_verdict_equal_rank_unions_sorted_unique_names():
+    """Breaker / R1. Tie keeps that rank; unresolved is the union of names, sorted unique."""
+    verdict = derive_verdict(
+        [
+            _sig(StageReportStatus.NEEDS_REWORK, item_key="handoff:b incomplete"),
+            _sig(StageReportStatus.NEEDS_REWORK, item_key="handoff:a incomplete"),
+            _sig(StageReportStatus.NEEDS_REWORK, item_key="handoff:b incomplete"),
+        ]
+    )
+    assert verdict.status is StageReportStatus.NEEDS_REWORK
+    assert _names(verdict) == ["handoff:a incomplete", "handoff:b incomplete"]
+
+
+def test_unjudgeable_none_outcome_is_omitted_from_max_but_named():
+    """Breaker / R1.5 / R2. outcome=None is unjudgeable-required: omitted from max,
+    name still carried. A real fail still wins."""
+    unjudgeable = _sig(None, item_key="evidence:unjudgeable")
+    fail_sig = _sig(StageReportStatus.FAIL, item_key="report:fail")
+    pass_sig = _sig(StageReportStatus.PASS, item_key="report:pass")
+    verdict = derive_verdict([pass_sig, unjudgeable, fail_sig])
+    assert verdict.status is StageReportStatus.FAIL
+    assert "evidence:unjudgeable" in _names(verdict)
+    only_none = derive_verdict([unjudgeable])
+    assert only_none.status is not StageReportStatus.PASS
+    assert "evidence:unjudgeable" in _names(only_none)
+
+
+def test_claimed_pass_does_not_appear_as_an_unresolved_name():
+    """Breaker / R5. Pass claims produce no unresolved name; the veto's name does."""
+    verdict = derive_verdict(
+        [
+            _sig(StageReportStatus.PASS, item_key="report:pass"),
+            _sig(
+                StageReportStatus.NEEDS_REWORK,
+                source="handoff",
+                item_key="handoff:test_suite_complete incomplete",
+            ),
+        ]
+    )
+    names = _names(verdict)
+    assert "report:pass" not in names
+    assert "handoff:test_suite_complete incomplete" in names
+
+
+def test_derive_verdict_is_deterministic():
+    """Breaker matrix: same signals twice, identical status and names."""
+    signals = [
+        _sig(StageReportStatus.FAIL, item_key="report:fail"),
+        _sig(StageReportStatus.NEEDS_REWORK, item_key="handoff:x incomplete"),
+        _sig(None, item_key="evidence:unjudgeable"),
+    ]
+    first = derive_verdict(signals)
+    second = derive_verdict(signals)
+    assert first.status is second.status
+    assert _names(first) == _names(second)
+
+
+def test_report_needs_rework_and_blocked_are_named(db_session, tmp_path):
+    """Breaker / R5 name table: report:{status} for needs_rework and blocked."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    rework = _verdict(db_session, ticket, stage, report=_report("needs_rework"), agent_id="spec")
+    assert rework.status is StageReportStatus.NEEDS_REWORK
+    assert "report:needs_rework" in _names(rework)
+    blocked = _verdict(db_session, ticket, stage, report=_report("blocked"), agent_id="spec")
+    assert blocked.status is StageReportStatus.BLOCKED
+    assert "report:blocked" in _names(blocked)
+
+
+def test_report_fail_and_tool_pass_at_collect_is_fail(db_session, tmp_path):
+    """Breaker / AC1 / R7.5 at the assembler: last-written tool pass cannot win."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    verdict = _verdict(
+        db_session,
+        ticket,
+        stage,
+        report=_report("fail"),
+        tool_outcome=StageReportStatus.PASS,
+        agent_id="spec",
+    )
+    assert verdict.status is StageReportStatus.FAIL
+    assert "report:fail" in _names(verdict)
+
+
+def test_report_pass_and_tool_reject_at_collect_is_needs_rework(db_session, tmp_path):
+    """Breaker / R5 / R7. Tool reject is the claim `tool:reject`; it outranks pass."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    verdict = _verdict(
+        db_session,
+        ticket,
+        stage,
+        report=_pass_report(),
+        tool_outcome=claim_from_tool_outcome("reject"),
+        agent_id="spec",
+    )
+    assert verdict.status is StageReportStatus.NEEDS_REWORK
+    assert "tool:reject" in _names(verdict)
+    assert "report:pass" not in _names(verdict)
+
+
+def test_neither_report_nor_tool_outcome_cannot_be_pass(db_session, tmp_path):
+    """Breaker / R1.4. Absence of both claims cannot produce a pass."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    verdict = _verdict(db_session, ticket, stage, report=None, tool_outcome=None, agent_id="spec")
+    assert verdict.status is not StageReportStatus.PASS
+
+
+def test_optional_incomplete_item_does_not_veto_pass(db_session, tmp_path):
+    """Breaker / R3. Required means required is not false. Optional incomplete is not a signal."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    _handoff(
+        db_session,
+        ticket,
+        [
+            _item(status="complete", certainty="inferred"),
+            _item("notes", status="incomplete", required=False, item="Notes"),
+        ],
+    )
+    verdict = _verdict(db_session, ticket, stage, agent_id="spec")
+    assert verdict.status is StageReportStatus.PASS
+    assert not any(name.startswith("handoff:notes") for name in _names(verdict))
+
+
+def test_catalog_optional_key_absent_from_row_is_not_missing(db_session, tmp_path):
+    """Breaker / R3.3. Only required catalog keys emit `handoff:{key} missing`."""
+    repo = tmp_path / "catalog-optional"
+    repo.mkdir()
+    gates = repo / "ci" / "scripts" / "gates"
+    gates.mkdir(parents=True)
+    (gates / "__init__.py").write_text("", encoding="utf-8")
+    (gates / "handoff_validation_check.py").write_text(
+        textwrap.dedent(
+            """
+            PAIR_CATALOGS = {
+                ("test_designer", "test_breaker"): [
+                    {
+                        "item_key": "test_suite_complete",
+                        "required": True,
+                        "item": "Test suite complete",
+                    },
+                    {
+                        "item_key": "notes",
+                        "required": False,
+                        "item": "Notes",
+                    },
+                ]
+            }
+
+            def run(inputs):
+                return {"status": "PASS", "message": "ok"}
+            """
+        ),
+        encoding="utf-8",
+    )
+    ticket, stage, _ = _ticket(db_session, tmp_path, repo_path=str(repo))
+    _handoff(db_session, ticket, [_item(status="complete", certainty="inferred")])
+    verdict = _verdict(db_session, ticket, stage, agent_id="spec")
+    assert verdict.status is StageReportStatus.PASS
+    assert "handoff:notes missing" not in _names(verdict)
+
+
+def test_two_incomplete_required_keys_are_both_named_sorted(db_session, tmp_path):
+    """Breaker / R5. Two live handoff vetoes are both named, lexicographically, unique."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    _handoff(
+        db_session,
+        ticket,
+        [
+            _item(status="incomplete"),
+            _item(
+                "test_all_runnable",
+                status="incomplete",
+                item="All tests runnable",
+            ),
+        ],
+    )
+    names = _names(_verdict(db_session, ticket, stage, agent_id="spec"))
+    assert names == sorted(set(names))
+    assert "handoff:test_all_runnable incomplete" in names
+    assert "handoff:test_suite_complete incomplete" in names
+
+
+def test_empty_strings_in_required_evidence_are_dropped(db_session, tmp_path):
+    """Breaker / R4. Empty strings in required_evidence are not a kind and not a signal."""
+    ticket, stage, _ = _ticket(db_session, tmp_path, required_evidence=["", ""])
+    verdict = _verdict(db_session, ticket, stage, agent_id="spec")
+    assert verdict.status is StageReportStatus.PASS
+    assert not any(name.startswith("evidence:") for name in _names(verdict))
+
+
+def test_empty_head_plus_leftover_evidence_is_unjudgeable_not_a_hit(db_session, tmp_path):
+    """Breaker / R2. Empty HEAD must not call has_evidence(commit_sha='') — leftover
+    evidence of the required kind is not a pass and not evidence:{kind} missing."""
+    ticket, stage, _ = _ticket(
+        db_session,
+        tmp_path,
+        required_evidence=["real_surface"],
+        repo_path=str(tmp_path / "empty"),
+    )
+    OrchestrationCallbackService(db_session).attach_artifact(
+        ticket,
+        kind="evidence",
+        title="leftover proof from another commit",
+        content={},
+        evidence_kind="real_surface",
+        commit_sha="not-this-head",
+    )
+    verdict = _verdict(db_session, ticket, stage, agent_id="spec")
+    assert verdict.status is not StageReportStatus.PASS
+    assert verdict.status is StageReportStatus.NEEDS_REWORK
+    assert "evidence:unjudgeable" in _names(verdict)
+    assert "evidence:real_surface missing" not in _names(verdict)
+
+
+def test_one_declared_kind_present_other_missing(db_session, git_repo):
+    """Breaker / R4.1. Only the missing declared kind is named; a present kind is not."""
+    ticket, stage, _ = _ticket(
+        db_session,
+        git_repo,
+        required_evidence=["real_surface", "test_red_green"],
+        repo_path=str(git_repo),
+    )
+    head = resolve_head_sha(db_session, ticket)
+    assert head
+    OrchestrationCallbackService(db_session).attach_artifact(
+        ticket,
+        kind="evidence",
+        title="surface proof",
+        content={},
+        evidence_kind="real_surface",
+        commit_sha=head,
+    )
+    verdict = _verdict(db_session, ticket, stage, agent_id="spec")
+    assert verdict.status is StageReportStatus.NEEDS_REWORK
+    assert "evidence:test_red_green missing" in _names(verdict)
+    assert "evidence:real_surface missing" not in _names(verdict)
+
+
+def test_missing_ux_answers_is_not_emitted_on_claimed_fail(db_session, tmp_path):
+    """Breaker / R4.6. Folded ux_answers veto emits only when a claimed pass exists."""
+    ticket, stage, _ = _ticket(
+        db_session,
+        tmp_path,
+        stage_key="ui-design",
+        agent_id=UI_DESIGN_AGENT_ID,
+        title="Group the monitor findings by ticket",
+    )
+    verdict = _verdict(
+        db_session,
+        ticket,
+        stage,
+        report=_report("fail"),
+        agent_id=UI_DESIGN_AGENT_ID,
+    )
+    assert verdict.status is StageReportStatus.FAIL
+    assert "ux_answers missing" not in _names(verdict)
+
+
+def test_missing_fix_coverage_is_not_emitted_on_claimed_fail(db_session, tmp_path):
+    """Breaker / R4.6. Folded fix_coverage veto emits only when a claimed pass exists."""
+    ticket, stage, _ = _ticket(
+        db_session,
+        tmp_path,
+        work_item_type=WorkItemType.BUG,
+        title="A ticket stays blocked after the repair",
+    )
+    verdict = _verdict(db_session, ticket, stage, report=_report("fail"), agent_id=SPEC_AGENT_ID)
+    assert verdict.status is StageReportStatus.FAIL
+    assert "fix_coverage missing" not in _names(verdict)
+
+
+def test_claimed_blocked_outranks_checklist_veto(db_session, tmp_path):
+    """Breaker / R4.7. A real claimed blocked still outranks a checklist veto."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    _handoff(db_session, ticket, [_item(status="incomplete")])
+    verdict = _verdict(db_session, ticket, stage, report=_report("blocked"), agent_id="spec")
+    assert verdict.status is StageReportStatus.BLOCKED
+    assert "handoff:test_suite_complete incomplete" in _names(verdict)
