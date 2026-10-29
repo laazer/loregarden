@@ -31,6 +31,7 @@ from loregarden.services.orphaned_worktree_rows import (
     rows_without_their_checkout,
     settle_rows_without_their_checkout,
 )
+from loregarden.services.queue_repair import held_but_blocked, rearm_held
 from loregarden.services.reference_survey.inbox import cleared_cards, close_cards
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
 from loregarden.services.stale_parked_at_rows import (
@@ -608,8 +609,41 @@ WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH = Invariant(
     ),
 )
 
+
+def _held_but_blocked(session: Session) -> list[Violation]:
+    return [
+        Violation(
+            subject_id=ticket.id,
+            ticket_id=ticket.id,
+            entered_at=entry.repairing_since,
+            detail=f"{ticket.external_id} reads blocked on '{ticket.workflow_stage_key}' while "
+            f"lane {entry.slot_number} is held for its {entry.repair_route} repair",
+        )
+        for entry, ticket in held_but_blocked(session)
+    ]
+
+
+def _rearm_held(session: Session, violations: Sequence[Violation]) -> int:
+    return rearm_held(session, _tickets(session, violations))
+
+
+HELD_REPAIRS_READ_IN_PROGRESS = Invariant(
+    name="held_repairs_read_in_progress",
+    ticket="lg-queue-execution-1656",
+    statement=(
+        "no ticket whose lane is held for a repair (other than an interruption) reads blocked"
+    ),
+    detect=_held_but_blocked,
+    repair=_rearm_held,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 10, 29),
+    prevented_by="server/tests/test_lane_repair_hold.py::test_every_lane_hold_re_arms_its_stage",
+)
+
+
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
+    HELD_REPAIRS_READ_IN_PROGRESS,
     EXHAUSTED_GATES_BLOCK,
     EVERY_BLOCK_IS_SETTLED,
     LANDING_BLOCKS_CLEAR,
