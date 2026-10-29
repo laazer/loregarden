@@ -25,6 +25,7 @@ line naming which one.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -249,6 +250,13 @@ class _ClaimUnreadable(RuntimeError):
     """A claim that is present and garbled. Private: it never leaves this module."""
 
 
+#: The premise gate `retire_worktree` asks, as a type both members satisfy.
+#: `_keep_reason` is the ticket's set and the default; `_chat_keep_reason` is
+#: the thread's. Named rather than written inline at three call sites so the
+#: session argument cannot drift out of one of them.
+KeepReasonGate = Callable[[Session, Worktree], KeepReason | None]
+
+
 def _keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
     """The premise that fails for removing this checkout, or None when all hold.
 
@@ -280,10 +288,9 @@ def _keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
     receipt = resolve_receipt(session, worktree)
     if not isinstance(receipt, Receipt):  # py-org: allow-isinstance - a two-member answer
         return receipt.reason
-    if _is_dirty(path):
-        return KeepReason.UNCOMMITTED
-    if _has_stranded_commits(path):
-        return KeepReason.STRANDED_HEAD
+    loss = checkout_loss(path)
+    if loss is not None:
+        return loss
     if not _has_preserved_commits(path, worktree):
         return KeepReason.NOTHING_COMMITTED
     return None
@@ -302,6 +309,36 @@ _CLAIM_REFUSAL: dict[ProcessState, KeepReason | None] = {
     ProcessState.UNKNOWN: KeepReason.CLAIM_UNPROVEN,
     ProcessState.GONE: None,
 }
+
+
+def _chat_keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
+    """`_keep_reason` without its TICKET questions, for a thread being deleted.
+
+    A chat that only read code never commits, so "no commits beyond its base"
+    held every such thread's checkout forever and the delete reported it as
+    unpublished work. Deleting the thread is the operator's own decision, and
+    a clean checkout of an empty branch loses nothing when it goes.
+
+    The receipt is left out for the same reason, and it is the same question one
+    step up: "does a record say this tree's work landed?" is asked of a ticket,
+    and a thread has no ticket to land, so a receipt gate here would refuse
+    every chat checkout forever with `NO_RECEIPT` in place of the
+    `NOTHING_COMMITTED` this function was written to drop.
+
+    What is NOT dropped is either premise that can lose something: a live
+    claimant still holds its tree against an operator's delete, because the
+    holder is another process and not this decision, and `checkout_loss` still
+    speaks for uncommitted changes and a stranded HEAD.
+
+    `session` is unused and is in the signature because this and `_keep_reason`
+    are the two members of one seam (`retire_worktree`'s `keep_reason`); two
+    shapes for one parameter is how a caller ends up passing the wrong one.
+    """
+    del session  # the seam's signature; this variant asks the row only
+    claimed = _claim_refusal(_claim_state(worktree))
+    if claimed is not None:
+        return claimed
+    return checkout_loss(Path(worktree.worktree_path))
 
 
 def checkout_loss(path: Path) -> KeepReason | None:
@@ -604,8 +641,19 @@ def _premise_clause(session: Session, worktree: Worktree, refusal: RetirementRef
     return f"{clause} ({answer.detail})" if answer.detail else clause
 
 
-def _settle(session: Session, service: WorktreeService, worktree: Worktree) -> Retirement:
+def _settle(
+    session: Session,
+    service: WorktreeService,
+    worktree: Worktree,
+    *,
+    keep_reason: KeepReasonGate | None = None,
+) -> Retirement:
     """Remove the checkout, unless a premise refuses or the removal fails.
+
+    `keep_reason` is the caller's choice of premise set, passed through from
+    `retire_worktree` rather than read here: a chat thread's delete asks a
+    strictly smaller question than a ticket's sweep, and the uncertainty
+    conversion below is the same for both.
 
     The one place `DirectoryReleaseFailed` is caught, per row, so a sweep keeps
     sweeping: the seam raises rather than answering a value a caller can forget
@@ -635,7 +683,7 @@ def _settle(session: Session, service: WorktreeService, worktree: Worktree) -> R
                 clause=_clause_for(KeepReason.PARKED_CHECKOUT),
             ),
         )
-    refusal = _premise_or_uncertainty(session, worktree, observed)
+    refusal = _premise_or_uncertainty(session, worktree, observed, keep_reason=keep_reason)
     if refusal is not None:
         return _refused(
             session, worktree, refusal, _premise_clause(session, worktree, refusal), parked_path=""
@@ -716,9 +764,17 @@ def _unreadable(session: Session, worktree: Worktree) -> Retirement:
 
 
 def _premise_or_uncertainty(
-    session: Session, worktree: Worktree, observed: DirectoryState
+    session: Session,
+    worktree: Worktree,
+    observed: DirectoryState,
+    *,
+    keep_reason: KeepReasonGate | None = None,
 ) -> KeepReason | None:
-    """`_keep_reason`, with the two raises it is allowed to make converted here.
+    """The premise gate, with the two raises it is allowed to make converted here.
+
+    The gate is looked up per call and never bound as a default argument: a
+    default would freeze the function object at import, past any later
+    rebinding of the module name (which is how the tests substitute it).
 
     Uncertainty is converted AT THE DECISION SITE and never inside
     `directory_release` or `process_identity`. Catching it there would mean
@@ -729,7 +785,7 @@ def _premise_or_uncertainty(
     if observed is DirectoryState.ABSENT:
         return None
     try:
-        return _keep_reason(session, worktree)
+        return (keep_reason or _keep_reason)(session, worktree)
     except (_ClaimUnreadable, BootIdentityUnavailable):
         logger.warning(
             "Worktree %s at %s: its claim could not be proved, so it stays claimed",
@@ -748,7 +804,13 @@ def _premise_or_uncertainty(
         return KeepReason.UNREADABLE
 
 
-def retire_worktree(session: Session, service: WorktreeService, worktree: Worktree) -> Retirement:
+def retire_worktree(
+    session: Session,
+    service: WorktreeService,
+    worktree: Worktree,
+    *,
+    keep_reason: KeepReasonGate | None = None,
+) -> Retirement:
     """Remove a worktree's checkout, unless doing so would lose something.
 
     Returns a :class:`Retirement`: `refusal is None` says the checkout is gone
@@ -771,7 +833,7 @@ def retire_worktree(session: Session, service: WorktreeService, worktree: Worktr
     active row in one pass and needs the premises grouped and the two removal
     causes told apart.
     """
-    outcome = _settle(session, service, worktree)
+    outcome = _settle(session, service, worktree, keep_reason=keep_reason)
     if outcome.refusal is not None:
         logger.warning(
             "Worktree %s at %s kept on disk: %s (%s)",
@@ -841,7 +903,14 @@ def release_chat_worktree(
     not exist.
 
     The conversational counterpart of :func:`release_ticket_worktree`, and
-    subject to the same premises, the receipt among them.
+    subject to the refusals that lose work: `retire_worktree` keeps a tree with
+    uncommitted changes, a HEAD holding a commit no ref reaches, or a claimant
+    this machine can see is still live. Not the two refusals that ask a
+    ticket's question — the empty branch and the receipt (see
+    `_chat_keep_reason`): a thread that never committed has nothing on its
+    branch to lose, and it has no landing for a receipt to record. A removal
+    that failed is returned here too — the thread still has a checkout, so the
+    caller must not drop the row that owns it.
     """
     # Read the row before the service, so a workspace that cannot be resolved
     # still reports the tree it is leaving behind. Deriving it from the service
@@ -876,7 +945,7 @@ def release_chat_worktree(
             ),
         )
 
-    outcome = retire_worktree(session, service, worktree)
+    outcome = retire_worktree(session, service, worktree, keep_reason=_chat_keep_reason)
     if outcome.refusal is None:
         return None
     return ChatWorktreeHold(worktree=worktree, outcome=outcome, cause=outcome.cause)

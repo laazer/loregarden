@@ -300,6 +300,8 @@ export interface LedgerAttempt {
   started_at: string | null;
   finished_at: string | null;
   duration_seconds: number | null;
+  /** The end of a failed run's stderr, where its error is; "" for any other run. */
+  error_tail: string;
 }
 
 /** One contiguous stretch of work on a stage. */
@@ -781,6 +783,26 @@ export interface StudioDefaults {
   handoff_checks: StudioHandoffCheck[];
   /** Allowed `skip_when` values, served so the client never mirrors the vocabulary. */
   skip_conditions?: string[];
+}
+
+/** How many tickets run on one template, from `GET /api/studio/workflow-usage`. */
+export interface WorkflowUsageStats {
+  template_slug: string;
+  tickets: number;
+  /** Of those, not yet done or won't do. */
+  open: number;
+  /** When a ticket last started on it; naive UTC. */
+  last_used_at: string | null;
+}
+
+/** One agent's run record, from `GET /api/studio/agent-run-stats`. */
+export interface AgentRunStats {
+  agent_id: string;
+  /** Finished runs: succeeded, failed or cancelled. */
+  runs: number;
+  failed: number;
+  /** When its latest run of any status was created; naive UTC. */
+  last_run_at: string | null;
 }
 
 export interface StudioGeneratedAgent {
