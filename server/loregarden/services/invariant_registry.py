@@ -22,6 +22,7 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
+from loregarden.services.cleaned_worktree_rows import cleaned_rows_with_their_checkout
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
 from loregarden.services.gate_parked_sweep import block_parked, parked_by_gate
@@ -610,6 +611,40 @@ WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH = Invariant(
 )
 
 
+def _cleaned_rows_with_their_checkout(session: Session) -> list[Violation]:
+    """`entered_at` is the row's `cleaned_at`: the moment a writer said it was gone."""
+    return [
+        Violation(
+            subject_id=row.id,
+            ticket_id=row.ticket_id,
+            entered_at=row.cleaned_at,
+            detail=f"worktree row {row.id} (ticket {row.ticket_id}) is cleanup and records a "
+            f"checkout at '{row.worktree_path}', which is still there and owned by no row",
+        )
+        for row in cleaned_rows_with_their_checkout(session)
+    ]
+
+
+CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT = Invariant(
+    name="cleaned_worktree_rows_leave_no_checkout",
+    ticket="lg-external-harness-954",
+    statement="no cleanup worktrees row records a checkout that is still on disk",
+    detect=_cleaned_rows_with_their_checkout,
+    repair=None,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 10, 16),
+    prevented_by=(
+        "server/tests/test_remove_checkout_refusal.py"
+        "::test_a_removal_that_raises_answers_remove_raised"
+    ),
+    unrepaired_action=(
+        "Open the directory the finding names. If it holds work, commit or move it; then remove "
+        "it (`git worktree remove --force <path>`, or delete the directory). Nothing owns it, so "
+        "no sweep will, and the finding clears once it is gone."
+    ),
+)
+
+
 def _held_but_blocked(session: Session) -> list[Violation]:
     return [
         Violation(
@@ -658,4 +693,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDED_WORK_IS_COMMITTED,
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
+    CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
 )

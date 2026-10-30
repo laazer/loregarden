@@ -46,9 +46,11 @@ function declarations(css: string, selector: string): string[] | null {
 }
 
 describe("S3.6 — the 4-line clamp is not widened", () => {
+  // `var(--fs-small)` is the 12px the fence was written against, moved onto the
+  // type scale (#696); the clamp itself is what stays fenced.
   const FENCED_RULE = `.toast__message {
   margin-top: 3px;
-  font-size: 12px;
+  font-size: var(--fs-small);
   line-height: 1.45;
   color: var(--txm);
   /* Server detail can be a stack-sized string; keep the toast a toast. */

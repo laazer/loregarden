@@ -49,6 +49,7 @@ from loregarden.services.integration_branch_health import check_integration_bran
 from loregarden.services.invariant_registry import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     AWAITING_STAGES_ARE_ASKED,
+    CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     EVERY_BLOCK_IS_SETTLED,
     EXHAUSTED_GATES_BLOCK,
@@ -224,6 +225,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-external-harness-1416). The checkout is still owned; clear the
     # false locator, do not settle the row.
     _invariant(WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH),
+    # A cleanup row whose checkout is still there: a removal that failed read as
+    # one that worked (lg-external-harness-954). Report-only; whether the
+    # directory holds work is a person's call.
+    _invariant(CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT),
 )
 
 

@@ -1245,7 +1245,7 @@ def test_a_park_root_mkdir_failure_reports_intact_with_the_remove_raised_sentenc
     row, path = _owned_checkout(session, workspace, repo, "LG-MKDIR")
 
     with mock.patch.object(Path, "mkdir", side_effect=OSError(errno.EACCES, "denied")):
-        removal, kept = _release_through_the_seam(session, repo, path)
+        removal, kept = _release_through_the_seam(session, path)
 
     failure = kept["failure"]
     assert failure.disposition is ReleaseDisposition.INTACT
@@ -1271,7 +1271,7 @@ def test_a_claiming_replace_failure_reports_intact_with_the_remove_raised_senten
     row, path = _owned_checkout(session, workspace, repo, "LG-CLAIM")
 
     with mock.patch("os.replace", side_effect=OSError(errno.EXDEV, "cross-device link")):
-        removal, kept = _release_through_the_seam(session, repo, path)
+        removal, kept = _release_through_the_seam(session, path)
 
     failure = kept["failure"]
     assert failure.disposition is ReleaseDisposition.INTACT
@@ -1309,14 +1309,14 @@ def test_an_empty_parked_path_on_restored_or_intact_clears_a_stale_parked_at(
 
     if disposition is ReleaseDisposition.RESTORED:
         with mock.patch("shutil.rmtree", side_effect=OSError(errno.EIO, "I/O error")):
-            removal, kept = _release_through_the_seam(session, repo, path)
+            removal, kept = _release_through_the_seam(session, path)
     else:
         with mock.patch.object(
             directory_release,
             "run_git",
             side_effect=_prune_exits_non_zero(directory_release.run_git),
         ):
-            removal, kept = _release_through_the_seam(session, repo, path)
+            removal, kept = _release_through_the_seam(session, path)
 
     failure = kept["failure"]
     assert failure.disposition is disposition
@@ -1342,7 +1342,7 @@ def test_an_unreadable_refusal_with_empty_parked_path_is_not_the_restored_senten
     with mock.patch.object(
         worktree_lifecycle, "_observed_state", side_effect=OSError(errno.EACCES, "denied")
     ):
-        removal, kept = _release_through_the_seam(session, repo, path)
+        removal, kept = _release_through_the_seam(session, path)
 
     assert "failure" not in kept
     outcome = kept["outcome"]
@@ -1382,7 +1382,7 @@ def test_an_unmapped_release_disposition_fails_loudly_instead_of_inheriting_inta
 
     with mock.patch.object(worktree_service, "release_directory", side_effect=raise_later):
         with pytest.raises((KeyError, LookupError, ValueError)):
-            _release_through_the_seam(session, repo, path)
+            _release_through_the_seam(session, path)
 
 
 def _inject_release_failed(
@@ -1411,7 +1411,7 @@ def _inject_release_failed(
         raise failed
 
     with mock.patch.object(worktree_service, "release_directory", side_effect=raise_it):
-        return _release_through_the_seam(session, repo, path)
+        return _release_through_the_seam(session, path)
 
 
 @pytest.mark.parametrize(
