@@ -111,6 +111,21 @@ def _thread_that_wrote(session, workspace, repo, *, landed: bool, **kwargs):
     return chat, run, branch, root
 
 
+_KEPT_PREFIX = "its worktree is kept: "
+
+
+def _stated_cause(reason: str) -> str:
+    """The refusal a kept-reason names, without the gate's sentence after it.
+
+    `_kept_because` writes `its worktree is kept: <refusal> (<detail>)`. The
+    detail is the gate's own wording and may describe the tree truthfully
+    (a STILL_PARKED outcome says "its checkout is parked at …"), so asking
+    whether a premise "fired" reads the cause, not the whole line.
+    """
+    assert reason.startswith(_KEPT_PREFIX), reason
+    return reason[len(_KEPT_PREFIX) :].split(" (", 1)[0]
+
+
 def _remote_branches(remote) -> str:
     return git(remote, "branch", "--format=%(refname:short)").stdout
 
@@ -386,7 +401,8 @@ def test_a_checkout_the_server_could_not_remove_keeps_its_branch(
     # log saying "uncommitted changes" about a permission error sends the
     # operator looking for edits that are not there.
     assert RemovalFailure.CLEANUP_FAILED.value in reason
-    assert not any(member.value in reason for member in KeepReason)
+    assert _stated_cause(reason) == RemovalFailure.CLEANUP_FAILED.value
+    assert _stated_cause(reason) not in {member.value for member in KeepReason}
     # Local and remote both survive, and so does the checkout and the row.
     assert branch in git(repo, "branch", "--format=%(refname:short)").stdout
     assert branch in _remote_branches(remote)
@@ -469,7 +485,8 @@ def test_one_checkout_that_will_not_go_does_not_spare_the_branch_beside_it(
     assert result.removed == [clean_branch]
     assert [name for name, _ in result.kept] == [stuck_branch]
     assert RemovalFailure.CLEANUP_FAILED.value in result.kept[0][1]
-    assert not any(member.value in result.kept[0][1] for member in KeepReason)
+    assert _stated_cause(result.kept[0][1]) == RemovalFailure.CLEANUP_FAILED.value
+    assert _stated_cause(result.kept[0][1]) not in {member.value for member in KeepReason}
 
     local = git(repo, "branch", "--format=%(refname:short)").stdout
     assert stuck_branch in local
