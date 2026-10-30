@@ -1,4 +1,8 @@
 :root {
+  /* The leaf: round on two opposite corners, nearly square on the others. One
+     value for every primary action and every send, so Run and the send arrow
+     are visibly the same control. */
+  --leaf: 18px 3px 18px 3px;
   /* Native control parts the CSS cannot reach — a <select>'s open list, a
      checkbox, a date picker, a scrollbar — follow this, not the OS. Without it
      a light-mode OS draws them light inside the dark app. A light theme sets
@@ -589,18 +593,7 @@ textarea::placeholder {
 @media (max-width: 1100px) {
   .topbar-workspace-picker-label {
     display: none;
-  }
-
-  /* Icon-only; each keeps its name in `aria-label`. */
-  .topbar-action-btn--collapsible .topbar-action-label {
-    display: none;
-  }
-}
-
-/* The chat's picker holds its width; it has nothing to give back. */
-.topbar-workspace-picker--fixed {
-  flex: none;
-}
+  }}
 
 .topbar-workspace-picker-select.btn-secondary {
   height: 30px;
@@ -699,21 +692,9 @@ textarea::placeholder {
     border-left: none;
   }
 
-  /* Icon-only buttons go square. */
-  .topbar-action-btn--collapsible.btn-secondary {
-    padding: 0 9px;
-  }
-
   /* With search on the row, it is what fills the space — not the spacer. */
   .app-topbar:has(.topbar-search) .topbar-spacer {
     display: none;
-  }
-
-  /* The picker is the one control here that can give width back: it shrinks
-     (truncating the name) before anything is pushed off the edge. */
-  .topbar-workspace-picker--fixed {
-    flex: 0 1 130px;
-    min-width: 72px;
   }
 
   .topbar-workspace-picker-select.btn-secondary {
@@ -2769,7 +2750,8 @@ label:is(
  * it is not a send.
  */
 button.send-leaf {
-  border-radius: 999px 3px 999px 3px;
+  /* Run's shape: the same corners, and wider than tall where it is icon-only. */
+  border-radius: var(--leaf);
   background: linear-gradient(135deg, var(--ac), color-mix(in srgb, var(--ac) 70%, var(--bg0)));
   color: var(--onac);
   box-shadow:
@@ -2790,7 +2772,7 @@ button.send-leaf:hover:not(:disabled) {
 
 .app-action-bar-send {
   flex: none;
-  width: 28px;
+  width: 40px;
   height: 28px;
   display: flex;
   align-items: center;
@@ -3254,6 +3236,18 @@ button.send-leaf:hover:not(:disabled) {
 
 .tree-child-count {
   flex-shrink: 0;
+}
+
+/* A split ticket's row says how far its parts are; a part's row says which it is. */
+.tree-parts-tag {
+  flex-shrink: 0;
+  color: var(--ac2);
+  border-color: color-mix(in srgb, var(--ac) 40%, transparent);
+}
+
+.tree-part-of {
+  flex-shrink: 0;
+  color: var(--txl);
 }
 
 .tree-row-trail {
@@ -3976,7 +3970,7 @@ button.send-leaf:hover:not(:disabled) {
    so the one action a surface offers reads as the garden's. Every size and
    placement keeps it: no rule further in sets a primary's corners. */
 .btn-primary {
-  border-radius: 18px 3px 18px 3px;
+  border-radius: var(--leaf);
   transition: background-color var(--t-fast) var(--ease-out);
 }
 
@@ -4052,6 +4046,12 @@ button.send-leaf:hover:not(:disabled) {
 .approvals-badge--bad {
   background: var(--red);
   color: var(--bg0);
+}
+
+/* The chip's shape, so failed and waiting differ without their colour. */
+.approvals-badge-glyph {
+  margin-right: 3px;
+  font-size: 0.8em;
 }
 
 .usage-btn-warning {
