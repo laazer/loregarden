@@ -487,6 +487,11 @@
   color: var(--tx);
 }
 
+.lg-chat-wait-log {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
 .lg-chat-wait-remaining {
   font-size: var(--fs-micro);
 }

@@ -104,6 +104,9 @@ BOOT_UNKNOWN_COPY = (
     "It may still be running — ask again, or watch {log_path}."
 )
 
+#: Paths below are repo-relative; pytest runs from server/, CI included.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
 COMMAND = "git push origin HEAD"
 BRANCH = "chat-wait-branch"
 
@@ -763,7 +766,7 @@ def test_register_chat_wait_is_auto_approved_orchestrated_denied_not_stage_defau
 
 
 def test_register_chat_wait_is_not_documented_in_the_embedded_mcp_module():
-    doc = Path("agent_context/agents/common_assets/loregarden_mcp_v1.md").read_text(
+    doc = (_REPO_ROOT / "agent_context/agents/common_assets/loregarden_mcp_v1.md").read_text(
         encoding="utf-8"
     )
     assert "loregarden_register_chat_wait" not in doc
@@ -794,7 +797,7 @@ def test_orchestrated_execute_is_denied_and_writes_no_row(db_session, ticket, tm
 def test_chat_orchestrated_false_auto_approves_and_does_not_spawn(db_session, ticket, tmp_path):
     _running_triage(db_session, ticket)
     log_path = _log(tmp_path)
-    tool_src = Path("server/loregarden/mcp/chat_wait_tool.py").read_text(encoding="utf-8")
+    tool_src = (_REPO_ROOT / "server/loregarden/mcp/chat_wait_tool.py").read_text(encoding="utf-8")
     assert "Popen" not in tool_src
     assert "subprocess" not in tool_src
     assert "setsid" in tool_src
@@ -1442,9 +1445,9 @@ def test_agent_run_has_no_waiting_status():
 
 def test_wait_modules_never_call_the_leave_alone_list():
     roots = [
-        Path("server/loregarden/services/chat_wait.py"),
-        Path("server/loregarden/services/chat_wait_watch.py"),
-        Path("server/loregarden/mcp/chat_wait_tool.py"),
+        (_REPO_ROOT / "server/loregarden/services/chat_wait.py"),
+        (_REPO_ROOT / "server/loregarden/services/chat_wait_watch.py"),
+        (_REPO_ROOT / "server/loregarden/mcp/chat_wait_tool.py"),
     ]
     forbidden = (
         "complete_run",

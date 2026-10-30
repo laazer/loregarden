@@ -57,6 +57,9 @@ from tests.test_chat_wait import (
     _system_triage,
 )
 
+#: Paths below are repo-relative; pytest runs from server/, CI included.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
 LOG_TAIL_CHARS = 8000
 
 
@@ -408,7 +411,7 @@ def test_two_continued_rows_on_one_thread_are_allowed(db_session, ticket):
 
 def test_register_handler_is_on_extended_tools_not_an_execute_tool_branch():
     assert McpTool.REGISTER_CHAT_WAIT.value in EXTENDED_TOOLS
-    tools_src = Path("server/loregarden/mcp/tools.py").read_text(encoding="utf-8")
+    tools_src = (_REPO_ROOT / "server/loregarden/mcp/tools.py").read_text(encoding="utf-8")
     assert "REGISTER_CHAT_WAIT" not in tools_src.split("def execute_tool", 1)[-1]
 
 

@@ -13,7 +13,7 @@ export function ChatWaitStatus({ wait }: { wait: ChatWait }) {
       <span className="lg-chat-wait-command" title={wait.command}>
         {command}
       </span>
-      <span className="lg-chat-wait-log" style={{ fontFamily: "var(--mono)" }}>
+      <span className="lg-chat-wait-log">
         {wait.log_path}
       </span>
       <span className="lg-chat-wait-remaining">{formatWaitRemaining(wait.deadline)}</span>
