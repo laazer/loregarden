@@ -22,6 +22,7 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
+from loregarden.services.checkouts_without_their_branch import checkouts_without_their_branch
 from loregarden.services.cleaned_worktree_rows import cleaned_rows_with_their_checkout
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
@@ -645,6 +646,40 @@ CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT = Invariant(
 )
 
 
+def _checkouts_without_their_branch(session: Session) -> list[Violation]:
+    """`entered_at` is None: nothing stamps the moment a branch was deleted."""
+    return [
+        Violation(
+            subject_id=row.id,
+            ticket_id=row.ticket_id,
+            entered_at=None,
+            detail=f"worktree row {row.id} (ticket {row.ticket_id}) has a checkout at "
+            f"'{row.worktree_path}' but its branch '{row.branch}' no longer exists",
+        )
+        for row in checkouts_without_their_branch(session)
+    ]
+
+
+CHECKOUTS_KEEP_THEIR_BRANCH = Invariant(
+    name="checkouts_keep_their_branch",
+    ticket="lg-external-harness-1166",
+    statement="no worktrees row has a checkout on disk whose recorded branch is gone",
+    detect=_checkouts_without_their_branch,
+    repair=None,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 10, 16),
+    prevented_by=(
+        "server/tests/test_stage_fanout_service.py"
+        "::test_a_losing_branch_survives_a_failed_worktree_removal"
+    ),
+    unrepaired_action=(
+        "Open the checkout the finding names. If its HEAD holds commits you want, recreate the "
+        "branch there (`git branch <name> HEAD`); otherwise remove the checkout. Nothing else "
+        "references those commits, so the next `git gc` may take them."
+    ),
+)
+
+
 def _held_but_blocked(session: Session) -> list[Violation]:
     return [
         Violation(
@@ -694,4 +729,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    CHECKOUTS_KEEP_THEIR_BRANCH,
 )

@@ -49,6 +49,7 @@ from loregarden.services.integration_branch_health import check_integration_bran
 from loregarden.services.invariant_registry import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     AWAITING_STAGES_ARE_ASKED,
+    CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     EVERY_BLOCK_IS_SETTLED,
@@ -229,6 +230,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # one that worked (lg-external-harness-954). Report-only; whether the
     # directory holds work is a person's call.
     _invariant(CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT),
+    # A checkout still on disk whose branch is gone: a discard deleted the only
+    # ref to its commits after the removal failed (lg-external-harness-1166).
+    # Report-only; the commits may still be wanted.
+    _invariant(CHECKOUTS_KEEP_THEIR_BRANCH),
 )
 
 
