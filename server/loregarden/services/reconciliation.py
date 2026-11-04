@@ -42,6 +42,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from loregarden.services.base_delivery import record_base_holdings
 from loregarden.services.chat_feature_loop import advance_feature_loops
 from loregarden.services.chat_wait_watch import poll_chat_waits
 from loregarden.services.dependency_release import mark_parked_waits
@@ -65,11 +66,14 @@ from loregarden.services.invariant_registry import (
     HELD_TICKETS_RESUME,
     LAND_VERIFICATION_RAN,
     LANDED_WORK_IS_COMMITTED,
+    LANDED_WORK_REACHES_THE_BASE,
     LANDING_BLOCKS_CLEAR,
+    LANDINGS_CARRY_THE_WORK,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     PUBLISH_CARDS_CLOSE,
     RUN_PARENTS_END_WITH_THEIR_RUN,
+    RUNS_COMPLETE_ONCE,
     SURVEY_CARDS_CLOSE,
     TICKET_BRANCHES_HOLD_HISTORY,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
@@ -229,6 +233,15 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A publish card closed only when a later publish succeeded, so one whose PR
     # a person merged by hand stayed open in a tree with nothing left to land.
     _invariant(PUBLISH_CARDS_CLOSE),
+    # Landed work the base lacks, with no publish running, none of its tip and
+    # no card: 679's tests sat that way on integration/lg-run-durability-314 for
+    # three weeks (lg-milestone-that-1995). After the card sweep above, so a
+    # card it just closed (the base holds the work) is not read as missing.
+    # Not at startup: it fetches the base, and boot runs before the server answers.
+    _invariant(LANDED_WORK_REACHES_THE_BASE, at_startup=False),
+    # Records when the base holds a landing, for the ticket's "not on main" row.
+    # Not at startup: its first pass asks git about every landing once.
+    SweepStep("record_base_holdings", record_base_holdings, at_startup=False),
     # A survey card closed only by a click, so "clone failed" stayed pending for
     # days after the next pass cloned without trouble. The feeder now closes
     # them as it succeeds; this catches any it did not.
@@ -237,6 +250,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # commit or discard. Reads `git status` of the trees `worktree_lifecycle`
     # kept, which is a handful, not one per ticket.
     _invariant(LANDED_WORK_IS_COMMITTED),
+    # Report-only, like the one above: a done ticket whose runs wrote files and
+    # whose landing merged none of them. `land_ticket` refuses that now; this
+    # reports one that reached done some other way. Only tickets resolved since
+    # the guard, so a handful of `rev-list`s a pass.
+    _invariant(LANDINGS_CARRY_THE_WORK),
     # A branch that merged a squash of its integration branch conflicts on every
     # later checkout merge (lg-external-harness-1318). The next checkout repairs
     # it too; this catches the idle ones and reports one entering after #654.
@@ -295,6 +313,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-machine-resource-1923). EXPECTED — a SIGKILL of the server skips
     # execute()'s `finally`.
     _invariant(RUN_PARENTS_END_WITH_THEIR_RUN),
+    # A run completed after it already had a final status: the later completion
+    # rewrote the verdict and wiped its stderr (lg-run-durability-2093). The repair
+    # writes the lost history back onto the row; the status is left as acted on.
+    _invariant(RUNS_COMPLETE_ONCE),
     # Last of the invariants: the only one that reaches the network, so a slow
     # or unreachable GitHub delays nothing else in the pass.
     SweepStep(

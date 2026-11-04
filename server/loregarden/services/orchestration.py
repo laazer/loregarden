@@ -53,6 +53,7 @@ from loregarden.services.run_completion import (
 )
 from loregarden.services.run_concurrency import find_active_orchestration_run
 from loregarden.services.run_errors import failure_reason
+from loregarden.services.run_finality import claim_completion, refuse_late_completion
 from loregarden.services.run_log_stream import bootstrap_run_log
 from loregarden.services.scheduling import schedule_orchestration
 from loregarden.services.stage_dispatch_prep import (
@@ -80,6 +81,7 @@ from loregarden.services.studio_routing import (
 from loregarden.services.ticket_rollup import has_children, reconcile_ancestors, reconcile_parent
 from loregarden.services.ticket_state_service import choose
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_scheduler import refuse_closing_unpublished
 from loregarden.services.triage_question_log import (
     record_home_chat_question_exchange,
     record_triage_question_exchange,
@@ -1008,6 +1010,8 @@ class OrchestrationService:
         if not stored:
             return run
         run = stored
+        if not claim_completion(self.session, run.id, status):
+            return refuse_late_completion(self.session, run, status=status)
         run.status = status
         run.stdout = stdout
         # A failure with nothing written against it is indistinguishable from a
@@ -1126,6 +1130,8 @@ class ApprovalService(ExitActionApprovalMixin):
             raise ValueError("Approval not found")
         if approval.status != ApprovalStatus.PENDING:
             raise ValueError("Approval already resolved")
+        # Approve and reject both close it; neither may lose unpublished work.
+        refuse_closing_unpublished(self.session, approval)
 
         if approved:
             # Work nobody did is the first refusal; then what the gate's own
@@ -1173,6 +1179,9 @@ class ApprovalService(ExitActionApprovalMixin):
 
     def ignore(self, approval_id: str, *, reason: str) -> Approval:
         """Close a pending approval without deciding it; see `approval_ignore`."""
+        approval = self.session.get(Approval, approval_id)
+        if approval is not None and approval.status is ApprovalStatus.PENDING:
+            refuse_closing_unpublished(self.session, approval)
         return ignore_approval(
             self.session,
             approval_id,

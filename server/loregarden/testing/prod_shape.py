@@ -54,6 +54,10 @@ from loregarden.testing.factories import (
     make_workspace,
 )
 from loregarden.testing.prod_shape_activity import add_activity
+from loregarden.testing.prod_shape_merge_queue import (
+    MERGE_QUEUE_WORKSPACE,
+    add_merge_queue_shape,
+)
 from loregarden.testing.prod_shape_survey import SURVEY_WORKSPACE, add_survey_shape
 from loregarden.testing.prod_shape_tree import TREE_CALIBRATION, TreeSummary, add_tree_shape
 
@@ -93,6 +97,10 @@ class Calibration(BaseModel):
     #: of them makes its "first pass reports nothing" test pass vacuously — a
     #: zero that is the detector (lg-milestone-that-1419).
     landed_done_share: float
+    #: The share of those landings the base holds (`on_base_sha`). Measured
+    #: read-only 2026-11-03 with `base_delivery`'s rule against origin/main: 271
+    #: of 280 landed tickets; the rest are the "landed, not on main" rows.
+    on_base_landed_share: float
 
 
 #: Measured from the live database, 2026-09-28 (read-only).
@@ -145,6 +153,7 @@ CALIBRATION = Calibration(
     worked_artifacts=172,
     worked_system_share=0.40,
     landed_done_share=80 / 474,
+    on_base_landed_share=271 / 280,
 )
 
 #: Live had no initiatives at calibration, with every milestone unclaimed. The
@@ -226,6 +235,8 @@ class ProdShapeSummary(BaseModel):
     tree: TreeSummary
     #: The reference library's sources (`prod_shape_survey`).
     survey_sources: int
+    #: Merge queue entries on loregarden (`prod_shape_merge_queue`).
+    merge_queue_entries: int
 
 
 def prod_shape_id(namespace: str, n: int | str) -> str:
@@ -432,6 +443,15 @@ def build_prod_shape(
         [(id_, ext) for s, id_, ext, _st, _parent in all_tickets if s == SURVEY_WORKSPACE],
         prod_shape_id,
     )
+    # Milestones are tree roots, and an entry is a root's PR.
+    roots = sorted({p for s, _id, _ext, _st, p in all_tickets if s == MERGE_QUEUE_WORKSPACE})
+    queue_roots = [(root, session.get(Ticket, root).external_id) for root in roots[:6]]
+    merge_queue_entries = add_merge_queue_shape(
+        session,
+        make_workspace(session, slug=MERGE_QUEUE_WORKSPACE).id,
+        queue_roots,
+        prod_shape_id,
+    )
     return ProdShapeSummary(
         tickets=len(all_tickets) + milestones,
         milestones=milestones,
@@ -447,6 +467,7 @@ def build_prod_shape(
         activity_events=activity_events,
         tree=tree,
         survey_sources=survey_sources,
+        merge_queue_entries=merge_queue_entries,
     )
 
 
@@ -467,6 +488,7 @@ def _add_landings(session: Session, tickets: list) -> int:
     """
     done = [row for row in tickets if row[3] is TicketState.DONE]
     wanted = round(len(done) * CALIBRATION.landed_done_share)
+    on_base = round(wanted * CALIBRATION.on_base_landed_share)
     for n, (_slug, ticket_id, _ext, _state, parent_id) in enumerate(done[:wanted]):
         ticket = session.get(Ticket, ticket_id)
         parent = session.get(Ticket, parent_id) if parent_id else None
@@ -474,6 +496,8 @@ def _add_landings(session: Session, tickets: list) -> int:
         # Forty hex, like a real sha: `landed_sha[:12]` is what a finding prints
         # and what a person pastes, so a shorter stand-in would not exercise it.
         ticket.landed_sha = (prod_shape_id("landing", n).replace("-", "") + "0" * 8)[:40]
+        if n < on_base:
+            ticket.on_base_sha = (prod_shape_id("on-base", n).replace("-", "") + "0" * 8)[:40]
         ticket.resolved_at = _EPOCH + timedelta(days=n % 40)
         session.add(ticket)
     session.commit()
