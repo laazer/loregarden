@@ -337,6 +337,29 @@ export function memoryLibrarySourceFromPath(pathname: string): string | null {
   return match ? decodeSegment(match[1]) : null;
 }
 
+/**
+ * The search parameter that opens the reference library's add form on arrival.
+ * The library removes it once the form is open, so reloading or going back does
+ * not reopen a form the operator already closed.
+ */
+export const MEMORY_LIBRARY_ADD_PARAM = "add";
+
+/** The reference library with its "Add a reference" form open. */
+export function memoryAddReferencePath(): string {
+  return `${memoryPath("library")}?${MEMORY_LIBRARY_ADD_PARAM}=reference`;
+}
+
+/**
+ * The search parameter that opens one of the reference library's settings
+ * dialogs on arrival; removed once open, like `MEMORY_LIBRARY_ADD_PARAM`.
+ */
+export const MEMORY_LIBRARY_SETTINGS_PARAM = "settings";
+
+/** The reference library with its auto re-review settings open. */
+export function memoryAutoRereviewPath(): string {
+  return `${memoryPath("library")}?${MEMORY_LIBRARY_SETTINGS_PARAM}=auto-rereview`;
+}
+
 /** Where an old `/knowledge[/:nodeId]` URL now lives. */
 export function memoryPathForLegacyKnowledge(pathname: string): string {
   const match = pathname.match(LEGACY_KNOWLEDGE_PATH_RE);
@@ -347,10 +370,10 @@ export function memoryPathForLegacyKnowledge(pathname: string): string {
  * The Machine page's tabs: what the machine's CPU and memory are rationed to,
  * and what its disk holds. Capacity is the page's own root.
  */
-export const MACHINE_TABS = ["capacity", "lanes", "disk"] as const;
+export const MACHINE_TABS = ["capacity", "lanes", "disk", "tokens"] as const;
 export type MachineTab = (typeof MACHINE_TABS)[number];
 
-const MACHINE_TAB_PATH_RE = /^\/machine\/(lanes|disk)(?:\/|$)/;
+const MACHINE_TAB_PATH_RE = /^\/machine\/(lanes|disk|tokens)(?:\/|$)/;
 
 export function machinePath(tab: MachineTab): string {
   return tab === "capacity" ? "/machine" : `/machine/${tab}`;
