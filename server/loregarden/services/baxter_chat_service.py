@@ -97,6 +97,7 @@ from loregarden.services.chat_primitives import (
     parse_primitive_parts,
     reply_preview,
 )
+from loregarden.services.chat_wait import outstanding_for, wait_payload
 from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_settings import (
     CHAT_SURFACE_DEFAULT,
@@ -105,15 +106,15 @@ from loregarden.services.cli_settings import (
     resolve_chat_adapter,
     validated_effort_pins,
 )
-from loregarden.services.run_concurrency import find_active_workspace_chat_run
+from loregarden.services.run_concurrency import find_active_chat_thread_run
+from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import ticket_stage_agent
-from loregarden.services.studio_service import build_studio_prompt_sections
 from loregarden.services.triage_service import (
     TRIAGE_AGENT_ID,
-    TRIAGE_AGENT_NAME,
     TRIAGE_CLI_PROFILE,
 )
-from loregarden.services.worktree_lifecycle import release_chat_worktree
+from loregarden.services.worktree_lifecycle import RemovalFailure, release_chat_worktree
+from loregarden.services.worktree_service import CleanupRefusal
 from loregarden.skills.registry import get_skill, skill_prompt_block
 from sqlmodel import Session, col, or_, select
 
@@ -462,23 +463,54 @@ def delete_chat_session(session: Session, chat_session: BaxterChatSession) -> No
     Silently detaching the row instead would leave a checkout on disk that
     nothing owns and no sweeper reaps.
 
-    Two holds, two messages. The refusal reaches the operator verbatim as the
-    409 detail in an error toast, and a removal that was *attempted* and failed
-    must not borrow the wording written for work the server chose to keep:
-    there may be no uncommitted work at all behind a permission error or a busy
-    file, and "commit or discard it" cannot clear either. Both keep the row, so
-    the operator can retry the delete on the same thread.
+    Three holds, three messages, chosen from the hold's own members — never
+    from the operator prose a `Retirement` also carries, so a wording tweak
+    cannot silently change which sentence an operator meets. A removal that was
+    *attempted* and failed must not borrow the wording written for work the
+    server chose to keep: there may be no uncommitted work at all behind a
+    permission error or a busy file, and "commit or discard it" cannot clear
+    either. A checkout outside the worktrees folder must not borrow the
+    retryable wording either: clearing the path is not the remedy, and no retry
+    on this row can work, so the message says so instead of pointing at a
+    control. A checkout the gate PARKED is the loud one: the directory is
+    neither where its row says it is nor deleted, and the parked path is the
+    only thing that knows where it went. All four keep the row, which is the
+    only thing that owns the directory.
     """
     held = release_chat_worktree(session, chat_session)
-    if held is not None and held.removal_failed:
+    if held is not None and held.cause is CleanupRefusal.OUTSIDE_BASE:
+        # The path is LAST: the toast clamps at four lines with no ellipsis and
+        # an out-of-base path has no bounded length, so the clause saying a
+        # retry cannot work must survive the cut. Measured, not counted
+        # (lg-external-harness-1165 AC9) — tightening is allowed, lengthening
+        # or moving the path forward re-runs that measurement.
         raise ChatSessionHasUnpublishedWork(
-            f"Could not remove this chat's checkout at {held.worktree.worktree_path}. "
-            "Chat kept on purpose. Clear the path, then delete again."
+            "Chat kept. Its checkout is outside the worktrees folder, so no retry "
+            f"can remove it: {held.worktree.worktree_path}"
+        )
+    if held is not None and held.outcome.refusal is RemovalFailure.CLEANUP_FAILED:
+        # One sentence for a failed removal whether or not the gate managed to
+        # park a copy, and the path it names is the one the ROW points at. A
+        # second path in this string is room the four-line clamp does not have
+        # (measured by lg-external-harness-954 and re-measured by -1208, which
+        # this ticket's AC17 defers to), and the one the operator needs here is
+        # the one they can act on. The parked name is not lost: it is on
+        # `Retirement.parked_path`, in the `parked_at` column, and in the
+        # sweep's and the branch-triage endpoints' own reports.
+        raise ChatSessionHasUnpublishedWork(
+            "Could not remove this chat's checkout. Chat kept. Clear the path, then "
+            f"delete again. It is at: {held.worktree.worktree_path}"
         )
     if held is not None:
+        # The path is LAST: the toast clamps at four lines with no ellipsis and
+        # the path has no bounded length, so the instruction saying what to do
+        # must survive the cut. Measured, not counted
+        # (lg-external-harness-1167 AC8/AC9) — tightening is allowed, while
+        # lengthening the literal prefix or moving the path forward re-runs
+        # that measurement. The branch is gone: it is recoverable from the
+        # path, and the path is not recoverable from the branch.
         raise ChatSessionHasUnpublishedWork(
-            f"This chat still has unpublished work on `{held.worktree.branch}` at "
-            f"{held.worktree.worktree_path}. Commit or discard it, then delete the chat."
+            f"Commit or discard this chat's unpublished work, then delete the chat. It is at: {held.worktree.worktree_path}"
         )
 
     for message in session.exec(
@@ -541,9 +573,11 @@ def list_home_chat_pending_approvals(
     """
     if not latest_pending_turn(session, chat_session.id):
         return []
-    active = find_active_workspace_chat_run(
-        session, chat_session.workspace_id, stage_key=HOME_CHAT_STAGE_KEY
-    )
+    active = find_active_chat_thread_run(session, chat_session.id)
+    if active is None:
+        # Threads run in parallel, so an unfiltered list would hand this one
+        # another thread's asks; with no run of its own it has none yet.
+        return []
     query = (
         select(Approval)
         .where(
@@ -553,8 +587,7 @@ def list_home_chat_pending_approvals(
         )
         .order_by(col(Approval.created_at).asc())
     )
-    if active is not None:
-        query = query.where(Approval.run_id == active.id)
+    query = query.where(Approval.run_id == active.id)
     rows = list(session.exec(query).all())
     return [approval_to_view(session, item) for item in rows]
 
@@ -564,14 +597,14 @@ def baxter_chat_run_status(
 ) -> tuple[str, str | None]:
     """Return (run_status, active_turn_id) for the thread's latest turn."""
     pending = latest_pending_turn(session, chat_session.id)
-    if not pending:
-        return "idle", None
-    active = find_active_workspace_chat_run(
-        session, chat_session.workspace_id, stage_key=HOME_CHAT_STAGE_KEY
-    )
-    if active is not None and active.status == RunStatus.AWAITING_PERMISSION:
-        return "awaiting_input", pending.id
-    return "running", pending.id
+    if pending:
+        active = find_active_chat_thread_run(session, chat_session.id)
+        if active is not None and active.status == RunStatus.AWAITING_PERMISSION:
+            return "awaiting_input", pending.id
+        return "running", pending.id
+    if outstanding_for(session, ChatSurface.HOME, chat_session.id) is not None:
+        return "waiting", None
+    return "idle", None
 
 
 def _message_view(message: BaxterChatMessage) -> dict:
@@ -606,6 +639,7 @@ def chat_session_summary(session: Session, chat_session: BaxterChatSession) -> d
 def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> dict:
     messages = list_chat_messages(session, chat_session.id)
     run_status, active_turn_id = baxter_chat_run_status(session, chat_session)
+    wait = outstanding_for(session, ChatSurface.HOME, chat_session.id)
     workspace = session.get(Workspace, chat_session.workspace_id)
     caps = {
         "adapter": "claude",
@@ -632,6 +666,7 @@ def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> 
         "chat_mode": resolve_chat_mode(str(caps.get("adapter", "claude"))).as_dict(),
         "run_status": run_status,
         "active_turn_id": active_turn_id,
+        "wait": wait_payload(wait) if wait is not None else None,
         "focus": focus_view(session, chat_session),
         "feature": feature_loop_view(session, chat_session),
         "chat_branch": chat_branch_view(session, chat_session),
@@ -781,6 +816,7 @@ def build_baxter_chat_prompt(
     skill_name: str = "",
     global_context: GlobalChatContext | None = None,
     extra_sections: Sequence[str] = (),
+    chat_session_id: str = "",
 ) -> str:
     """Assemble one Home chat turn's system prompt.
 
@@ -815,6 +851,11 @@ def build_baxter_chat_prompt(
             approval_bridge=approval_bridge,
         )
     )
+    if interactive and chat_session_id:
+        sections.append(
+            f"This thread's chat_session_id is {chat_session_id}. Pass it as "
+            "chat_session_id when calling loregarden_register_chat_wait."
+        )
     if not interactive:
         sections.append(
             "Every id in the operator's message has already been resolved for you under "
@@ -935,6 +976,8 @@ def invoke_baxter_chat_model(
     turn_id: str = "",
     skill_name: str = "",
     attachments: Sequence[ChatAttachment] = (),
+    extra_sections: Sequence[str] = (),
+    run_id: str = "",
 ) -> ChatTurnOutcome:
     """Run one Home chat turn against the workspace's current CLI/model runtime.
 
@@ -998,7 +1041,8 @@ def invoke_baxter_chat_model(
         approvals=_pending_approvals(session, snapshot_workspace_ids),
         tickets=_active_tickets(session, snapshot_workspace_ids),
         global_context=global_context,
-        extra_sections=feature_prompt_lines(session, chat_session),
+        extra_sections=[*feature_prompt_lines(session, chat_session), *extra_sections],
+        chat_session_id=chat_session.id if chat_session else "",
         agent=agent,
         references=resolve_references(session, message),
         interactive=interactive,
@@ -1017,14 +1061,13 @@ def invoke_baxter_chat_model(
         turn_id=turn_id,
         stage_key=HOME_CHAT_STAGE_KEY,
         agent_id=TRIAGE_AGENT_ID,
+        run_id=run_id,
         manage_run=interactive,
         workspace_stage_key=HOME_CHAT_STAGE_KEY,
         claude_model_env="LOREGARDEN_BAXTER_CHAT_CLAUDE_MODEL",
         chat_session_id=chat_session.id if chat_session else "",
         surface=ChatSurface.HOME,
-        conflict_error=lambda msg: BaxterChatConflictError(
-            f"{TRIAGE_AGENT_NAME} is still working on the previous message — wait for it to finish."
-        ),
+        conflict_error=BaxterChatConflictError,
         track_workflow_stage=False,
         extra_dirs=(session_attachments_dir(session_id),) if has_image(list(attachments)) else (),
     )

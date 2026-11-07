@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 from loregarden.models.domain import Approval, ApprovalStatus, Workspace
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.survey_enums import (
+    SurveyCardKind,
     SurveyPassMode,
     SurveyPassStatus,
     SurveySourceKind,
@@ -30,7 +31,7 @@ from loregarden.services.reference_survey.errors import (
     SurveyError,
     SurveyNotFound,
 )
-from loregarden.services.reference_survey.inbox import file_card
+from loregarden.services.reference_survey.inbox import SurveyCardKey, file_card
 from loregarden.services.reference_survey.schemas import PassRequestIn, SourceIn
 from sqlalchemy import func
 from sqlmodel import Session, col, select
@@ -97,6 +98,16 @@ def target_workspaces(
         .order_by(col(SurveySourceWorkspace.added_at))
     ).all()
     return [(w, link) for w, link in rows]
+
+
+def pass_workspaces(session: Session, survey_pass: SurveyPass) -> list[str]:
+    """The workspaces a pass reads for: its own narrowed list, else all its source serves.
+
+    A review can be for some of them only ("research this for blobert"); the
+    source keeps serving the rest, and later passes read for all of them again.
+    """
+    narrowed: list[str] = json.loads(survey_pass.workspaces_json)
+    return narrowed or [w.slug for w, _ in target_workspaces(session, survey_pass.source_id)]
 
 
 def _attach(
@@ -212,6 +223,7 @@ def _file_admission(session: Session, source: SurveySource, body: SourceIn) -> S
     card = file_card(
         session,
         workspace_id=source.workspace_id,
+        key=SurveyCardKey(kind=SurveyCardKind.ADMISSION, source_id=source.id),
         title=admission_title(source),
         impact=(
             f"A {source.kind.value} proposed for the reference survey, for {targets}.\n\n"

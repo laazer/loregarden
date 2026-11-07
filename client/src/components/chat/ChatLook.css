@@ -1,12 +1,6 @@
 /* Shared Baxter-first chat look. Used by StudioChat, CopilotDock, Triage,
-   Ticket Studio, Home, and the main /chat page. */
-
-.lg-chat-surface {
-  background:
-    radial-gradient(900px 420px at 50% -20%, rgba(111, 174, 143, 0.07), transparent 55%),
-    radial-gradient(720px 380px at 12% 18%, rgba(75, 155, 255, 0.05), transparent 50%),
-    var(--bg0);
-}
+   Ticket Studio, Home, and the main /chat page. Their ground is the app's
+   (.app-ambient), so none paints a background of its own. */
 
 /* Width budgets for chat UI primitives. A surface that has room to spare (the full-page
    Baxter thread) raises the wide/full budgets past the reading measure; narrow surfaces
@@ -413,17 +407,15 @@
 }
 
 .lg-chat-composer-send {
-  width: 36px;
-  height: 36px;
+  width: 48px;
+  height: 34px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   border: none;
-  border-radius: 999px;
-  background: var(--ac);
-  color: var(--onac);
+  /* Shape and colour come from .send-leaf (index.css); Stop sets its own. */
   cursor: pointer;
   font-size: var(--fs-small);
   font-weight: 600;
@@ -434,14 +426,10 @@
   width: auto;
   height: 34px;
   padding: 0 14px;
-  border-radius: 999px;
-}
-
-.lg-chat-composer-send:hover:not(:disabled) {
-  background: var(--ac2);
 }
 
 .lg-chat-composer-send--stop {
+  border-radius: 10px;
   background: var(--danger, #b42318);
   color: #fff;
 }
@@ -473,6 +461,39 @@
    rail is the only cue that the thread is waiting on a person. */
 .lg-chat-turn--ask {
   box-shadow: inset 2px 0 0 var(--ac);
+}
+
+/* Outstanding background wait: a trailing status, not a thinking card. No motion. */
+.lg-chat-wait {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: min(620px, 100%);
+  font-size: var(--fs-small);
+  color: var(--txm);
+  line-height: 1.4;
+}
+
+.lg-chat-wait-command {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--tx);
+}
+
+/* The face stays inline (CopilotDock pins it); this lets a long path wrap. */
+.lg-chat-wait-log {
+  overflow-wrap: anywhere;
+}
+
+.lg-chat-wait-remaining {
+  font-size: var(--fs-micro);
+}
+
+.lg-chat-role {
+  margin: 0 0 4px;
+  font-size: var(--fs-micro);
+  color: var(--txm);
 }
 
 /* A `/oneshot` turn: the chip saying what was asked for, above the task itself.
@@ -642,4 +663,26 @@
   color: var(--tx);
   text-align: left;
   white-space: normal;
+}
+
+/* "Show in chat" from a list of the thread's cards: a brief ring on the turn it landed on. */
+.lg-chat-turn--flash {
+  animation: baxter-turn-flash 1.4s ease-out;
+  border-radius: 12px;
+}
+
+@keyframes baxter-turn-flash {
+  from {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ac) 70%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-chat-turn--flash {
+    animation: none;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ac) 70%, transparent);
+  }
 }

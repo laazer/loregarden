@@ -28,7 +28,9 @@ export type UsabilityProblemKind =
   | "edgeless-graph"
   | "unfiltered-long-list"
   | "tabular-list"
-  | "key-value-table";
+  | "key-value-table"
+  | "nested-boxes"
+  | "scrollable-region-focusable";
 
 export interface UsabilityProblem {
   kind: UsabilityProblemKind;
@@ -44,7 +46,10 @@ export function findUsabilityProblems(root: ParentNode): UsabilityProblem[] {
   const LONG_LIST = 50;
   const ACTIONABLE =
     "a[href], button, input, select, textarea, summary, [role='button'], [role='link'], [tabindex]";
-  const NARROWING = "input[type='search'], input[type='text'], select, [role='searchbox']";
+  // A text field with no type attribute is a text field: the app's Input
+  // primitive renders one, and missing it called a filtered list unfiltered.
+  const NARROWING =
+    "input:not([type]), input[type='search'], input[type='text'], select, [role='searchbox']";
   /**
    * Items that each repeat this many text fields are records, and records are
    * rows. A name and three short tags is still a list (an issue tracker's); a
@@ -56,6 +61,12 @@ export function findUsabilityProblems(root: ParentNode): UsabilityProblem[] {
   const TABULAR_ITEMS = 8;
   /** Two-cell rows this many deep, with no column header, are one record's fields. */
   const KEY_VALUE_ROWS = 3;
+  /**
+   * A box inside this many other boxes is too deep. One card in a panel is a
+   * region holding things you act on; a box inside that card is the third
+   * level, where everything is a card and nothing is the hierarchy.
+   */
+  const NESTED_BOX_DEPTH = 2;
 
   const problems: UsabilityProblem[] = [];
 
@@ -153,14 +164,15 @@ export function findUsabilityProblems(root: ParentNode): UsabilityProblem[] {
   // most items share one shape of several fields, the reader is comparing the
   // same attributes down the page — that is a table without its columns.
   //
-  // A board lane (`data-board-lane`) is the one exception: its cards share a
-  // shape by design, and the board, which answers "what stage is each item
-  // in?", is the layout CLAUDE.md prescribes for them. The other list checks
-  // still apply to it.
+  // A board lane (`data-board-lane`) and a tree (`role="tree"`) are the
+  // exceptions: their items share a shape by design, and each is the layout
+  // CLAUDE.md prescribes for its question, "what stage is each item in?" for
+  // the board and "what belongs under what?" for the tree. The other list
+  // checks still apply to both.
   for (const { el: list, items, kind } of itemLists) {
     // A tbody is already the table this check would ask for.
     if (kind === "tbody") continue;
-    if (list.closest("[data-board-lane]")) continue;
+    if (list.closest("[data-board-lane], [role='tree']")) continue;
     if (items.length < TABULAR_ITEMS) continue;
     const shapes = new Map<string, number>();
     for (const item of items) {
@@ -191,6 +203,178 @@ export function findUsabilityProblems(root: ParentNode): UsabilityProblem[] {
       problems.push({
         kind: "key-value-table",
         detail: `a ${rows.length}-row table of label/value pairs — one record's fields belong in a <dl>`,
+      });
+    }
+  }
+
+  // One fact about the document, asked once: is there a layout engine here at
+  // all? Not "does this element measure zero", which cannot tell a browser
+  // that lays nothing out from a browser that lays out a hidden element — the
+  // body is laid out whatever any one region reports. Both checks below need
+  // it, and both need the same answer: a sweep where half the elements are
+  // measured and half are read off declarations is two checks, not one.
+  const doc = root instanceof Document ? root : root instanceof Element ? root.ownerDocument : null;
+  const view = doc?.defaultView ?? null;
+  const body = doc?.body ?? null;
+  const laidOut = Boolean(body && view && body.getBoundingClientRect().width > 0);
+
+  // Boxes inside boxes inside boxes. A box is a block that draws its own edge:
+  // rounded, with a border on three sides or a fill of its own. Controls draw
+  // edges too but are not regions, so they are left out, as are blocks too small
+  // to be one. It needs computed styles and layout, which only a browser has;
+  // under jsdom nothing is laid out, so there is nothing to measure and the
+  // check stands aside rather than call every element flat.
+  // (`view` again because `laidOut` is a boolean and does not narrow it.)
+  if (laidOut && view) {
+    const CLEAR = /^(transparent|rgba\([^)]*,\s*0\))$/;
+    const NOT_A_REGION = "button, input, select, textarea, a, img, code, pre, kbd, label, svg, svg *";
+    const isBox = (el: Element): boolean => {
+      if (el.matches(NOT_A_REGION)) return false;
+      const style = view.getComputedStyle(el);
+      if (style.display === "inline" || style.display === "contents" || style.visibility === "hidden") return false;
+      // Written as "not at least 4" so an unset radius (NaN) is square, not a box.
+      if (!(parseFloat(style.borderTopLeftRadius) >= 4)) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 120 || rect.height < 24) return false;
+      const edges = (["Top", "Right", "Bottom", "Left"] as const).filter(
+        (side) =>
+          parseFloat(style.getPropertyValue(`border-${side.toLowerCase()}-width`)) >= 1 &&
+          style.getPropertyValue(`border-${side.toLowerCase()}-style`) !== "none" &&
+          !CLEAR.test(style.getPropertyValue(`border-${side.toLowerCase()}-color`)),
+      ).length;
+      return edges >= 3 || (style.backgroundColor !== "" && !CLEAR.test(style.backgroundColor));
+    };
+    const boxes = new Set(Array.from(root.querySelectorAll("*")).filter(isBox));
+    const deep = new Map<string, number>();
+    for (const box of boxes) {
+      let depth = 0;
+      for (let up = box.parentElement; up; up = up.parentElement) if (boxes.has(up)) depth++;
+      if (depth < NESTED_BOX_DEPTH) continue;
+      const name = (box.getAttribute("class") ?? "").trim().split(/\s+/)[0] || box.tagName.toLowerCase();
+      deep.set(name, (deep.get(name) ?? 0) + 1);
+    }
+    if (deep.size > 0) {
+      const total = Array.from(deep.values()).reduce((sum, n) => sum + n, 0);
+      const names = Array.from(deep.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([name, n]) => `.${name} ×${n}`)
+        .join(", ");
+      problems.push({
+        kind: "nested-boxes",
+        detail: `${total} ${total === 1 ? "box sits" : "boxes sit"} inside two or more others (${names}) — keep one bordered level per region; make the inner ones rows`,
+      });
+    }
+  }
+
+  // A height-bounded region with a scrolling overflow that neither takes focus
+  // nor holds anything that can: the scrollbar is visible and no key moves it,
+  // because the arrow keys, Page Up/Down and Home/End scroll whichever
+  // scrollable ancestor *has* focus. axe-core's `scrollable-region-focusable`
+  // rule and WCAG 2.1.1 are about this, and a screenshot review passes it
+  // because the reviewer already has a mouse.
+  //
+  // The branch below turns on whether a layout engine exists, not on what one
+  // element measures. Where there is one, two things are asked of the region
+  // and both are the engine's answer rather than the stylesheet's: does it
+  // actually clip, on an axis that actually scrolls (axe-core's own test,
+  // asked per axis — `scrollHeight > clientHeight` where the vertical axis has
+  // a scrollbar, `scrollWidth > clientWidth` where the horizontal one does,
+  // since a region clipped sideways is reachable by no key either, which
+  // `nested-boxes` above precedents by reading geometry rather than
+  // declarations), and does the browser render it at all. A declared bound is
+  // no evidence there: `getComputedStyle().height` is the *used* height in px
+  // for every laid-out element, so "height is not none/auto" is true almost
+  // everywhere, and reading it as a bound reported 51 findings over 24 sandbox
+  // surfaces every one of which had `scrollHeight === clientHeight`.
+  //
+  // The other side is "no layout engine (jsdom)", not "this element happens to
+  // measure zero". There nothing is laid out and no stylesheet is read, both
+  // geometries are 0 and there is no overflow to measure, so the declared
+  // bound is all there is: take it, but require the region to hold something
+  // rendered, since an empty 0-height box clips nothing. Like `nested-boxes`
+  // it stands aside where there is nothing to read at all.
+  if (view) {
+    // Copied from `useDialogFocusTrap`'s FOCUSABLE_SELECTOR rather than
+    // imported: `scripts/visual-qa.mjs` evaluates this function inside a
+    // browser page where nothing else from the app exists.
+    const FOCUSABLE =
+      "a[href], area[href], button, input, select, textarea, iframe, audio[controls], video[controls], [contenteditable], [tabindex]";
+    /** No height at all to exceed, so nothing is clipped and nothing scrolls. */
+    const UNBOUND = new Set(["", "none", "auto"]);
+    const SCROLLS = new Set(["auto", "scroll"]);
+    /** An empty box carries no text a key would be needed to reach. */
+    const renders = (el: Element): boolean =>
+      el.children.length > 0 || (el.textContent ?? "").trim() !== "";
+    // `tabIndex` as the property, not the attribute: an <a href> is already a
+    // stop with nothing to fix, and `disabled`/`tabindex="-1"` take a control
+    // out of tab order, so neither gives the region a way in.
+    const tabbable = (el: Element): boolean =>
+      el.matches(FOCUSABLE) &&
+      (el as HTMLElement).tabIndex >= 0 &&
+      !(el as HTMLElement & { disabled?: boolean }).disabled;
+    /**
+     * Does the browser render this region — asked of the browser, because
+     * geometry cannot answer it. A **closed** `<details>` holding a bounded
+     * pane reports clientHeight 60 / scrollHeight 1440, laid out and clipping,
+     * the same numbers as the open one
+     * (`scripts/probe-scrollable-region.mjs` measures both). `display: none`
+     * on an ancestor is the opposite trap: geometry is 0 while
+     * `getComputedStyle` still reports the *computed* `max-height` and
+     * `overflow`, so a declaration-reading check names a region that clips
+     * nothing.
+     *
+     * `visibilityProperty` is load-bearing rather than decorative: the bare
+     * call returns `true` for a `visibility: hidden` pane and the option makes
+     * it `false`. Feature-detected because jsdom 26.1.0 implements no
+     * `checkVisibility`, and where it cannot be asked the answer is `true`: a
+     * detector whose job is to report must never go silent on "cannot tell".
+     */
+    const rendered = (el: Element): boolean =>
+      typeof el.checkVisibility !== "function" || el.checkVisibility({ visibilityProperty: true });
+    /**
+     * Does *this* axis have a scrollbar — the question each geometry
+     * comparison below has to be gated on, because the admission test above
+     * takes either axis and a region bounded sideways is not thereby bounded
+     * downwards. `hidden`, `clip` and `visible` are the three spellings of
+     * "no scrollbar here", so a 1440px `scrollHeight` under `overflow-y:
+     * hidden` is content cut off rather than content a key could reach.
+     *
+     * The per-axis computed property answers it wherever there is one, which
+     * in a browser is always: Chromium expands the shorthand, so
+     * `overflow-x: auto; overflow-y: hidden` computes `overflowX` `"auto"`
+     * and `overflowY` `"hidden"` and the fallback below never runs.
+     */
+    const axisScrolls = (style: CSSStyleDeclaration, axis: "x" | "y"): boolean => {
+      const own = axis === "x" ? style.overflowX : style.overflowY;
+      if (own !== "") return SCROLLS.has(own);
+      // Only reachable under jsdom 26.1.0, which expands nothing: `overflow:
+      // auto hidden` computes the shorthand to `"auto hidden"` with BOTH axis
+      // properties `""`. Hence the per-axis *word* rather than the shorthand
+      // as one value — `SCROLLS.has("auto hidden")` is false, which would read
+      // both axes as unscrollable in the one engine this arm exists for. One
+      // word applies to both axes; two are `[x, y]`.
+      const words = style.overflow.trim().split(/\s+/);
+      return SCROLLS.has((axis === "x" ? words[0] : (words[1] ?? words[0])) ?? "");
+    };
+    for (const el of Array.from(root.querySelectorAll("*"))) {
+      const style = view.getComputedStyle(el);
+      if (![style.overflow, style.overflowX, style.overflowY].some((value) => SCROLLS.has(value))) continue;
+      if (laidOut) {
+        const clipsVertically = axisScrolls(style, "y") && el.scrollHeight > el.clientHeight;
+        const clipsHorizontally = axisScrolls(style, "x") && el.scrollWidth > el.clientWidth;
+        if (!clipsVertically && !clipsHorizontally) continue;
+        if (!rendered(el)) continue;
+      } else {
+        if (UNBOUND.has(style.maxHeight) && UNBOUND.has(style.height)) continue;
+        if (!renders(el)) continue;
+      }
+      if (tabbable(el)) continue;
+      if (Array.from(el.querySelectorAll(FOCUSABLE)).some(tabbable)) continue;
+      const name = (el.getAttribute("class") ?? "").trim().split(/\s+/)[0] || el.tagName.toLowerCase();
+      problems.push({
+        kind: "scrollable-region-focusable",
+        detail: `.${name} clips its content and scrolls, but neither it nor anything inside it can take focus — no key reaches it`,
       });
     }
   }

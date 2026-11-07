@@ -29,11 +29,17 @@ from pathlib import Path
 
 from loregarden.config import settings
 from loregarden.db.session import engine
-from loregarden.models.domain import VALID_HIERARCHY, Ticket, TicketState, Workspace
+from loregarden.models.domain import (
+    VALID_HIERARCHY,
+    OrchestrationRun,
+    Ticket,
+    TicketState,
+)
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.survey_enums import (
     LicenceBasis,
     LicenceUse,
+    SurveyCardKind,
     SurveyPassMode,
     SurveyPassStatus,
     SurveySourceKind,
@@ -48,13 +54,19 @@ from loregarden.services.reference_repo_service import (
     parse_repo_url,
 )
 from loregarden.services.reference_survey.coverage import map_tree
-from loregarden.services.reference_survey.inbox import report_exception
+from loregarden.services.reference_survey.inbox import (
+    CLEARED_BY_DISPATCH,
+    SurveyCardKey,
+    close_cleared,
+    report_exception,
+)
 from loregarden.services.reference_survey.initiatives import (
     InitiativeContext,
     initiative_context,
     open_question,
 )
 from loregarden.services.reference_survey.licence import LicenceVerdict, classify_tree
+from loregarden.services.reference_survey.map_repair import unsplit_leaves
 from loregarden.services.reference_survey.passes import (
     assign_slice,
     coverage_rows,
@@ -64,14 +76,23 @@ from loregarden.services.reference_survey.passes import (
 from loregarden.services.reference_survey.queue import (
     next_queued_pass,
     open_passes,
+    pass_workspaces,
     promote_resolved_sources,
-    target_workspaces,
 )
-from loregarden.services.reference_survey.upstream import refresh_stale
+from loregarden.services.reference_survey.rereview import (
+    Changes,
+    fetch_changes,
+    load_settings,
+    queue_due,
+    slice_for,
+)
+from loregarden.services.reference_survey.upstream import UpstreamUnavailable, refresh_stale
+from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
 from loregarden.services.ticket_service import TicketService
 from loregarden.services.ticket_tags import load_tags
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import WorkflowService
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, or_, select
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +109,7 @@ class _Clock:
 _CLOCK = _Clock()
 
 SURVEY_WORKFLOW_SLUG = "reference-survey"
-#: The ticket carrier tickets are filed under, found by this tag in the source's workspace.
+#: The ticket carrier tickets are filed under, found by this tag; see `carrier_parent`.
 CARRIER_PARENT_TAG = "reference-survey-carrier"
 
 
@@ -103,14 +124,24 @@ class FeedResult:
 
 
 def carrier_parent(session: Session, workspace_id: str) -> Ticket | None:
+    """The open ticket carriers file under: `workspace_id`'s own, else any workspace's.
+
+    The control plane does the reading, so a source researched only for another
+    project still runs, under loregarden's parent. Looking in the source's home
+    alone would strand every source homed elsewhere with "no carrier parent",
+    because only loregarden has one; four blobert sources were waiting on
+    admission to meet exactly that.
+    """
     candidates = session.exec(
         select(Ticket).where(
-            Ticket.workspace_id == workspace_id,
             col(Ticket.tags_json).contains(CARRIER_PARENT_TAG),
             col(Ticket.state).not_in((TicketState.DONE, TicketState.WONT_DO)),
         )
     ).all()
-    return next((t for t in candidates if CARRIER_PARENT_TAG in load_tags(t.tags_json)), None)
+    tagged = [t for t in candidates if CARRIER_PARENT_TAG in load_tags(t.tags_json)]
+    own = [t for t in tagged if t.workspace_id == workspace_id]
+    preferred = own or tagged
+    return preferred[0] if preferred else None
 
 
 def _settle_abandoned(session: Session) -> int:
@@ -134,14 +165,43 @@ def _settle_abandoned(session: Session) -> int:
             report_exception(
                 session,
                 workspace_id=source.workspace_id,
+                key=SurveyCardKey(
+                    kind=SurveyCardKind.PASS_ABANDONED,
+                    source_id=source.id,
+                    occurrence_id=survey_pass.id,
+                ),
                 title=f"Survey pass abandoned: {source.name} pass {survey_pass.ordinal}",
-                detail=(
-                    f"Carrier {carrier.external_id} closed without finishing the pass, so nothing records "
-                    "where it stopped or what it left unread. Request a continuation pass to resume."
+                detail=_card_detail(
+                    failed=(
+                        f"Carrier {carrier.external_id} closed ({carrier.state.value}) before pass "
+                        f"{survey_pass.ordinal} finished, so nothing records where it stopped or "
+                        "what it left unread."
+                    ),
+                    did=f"Marked the pass abandoned. {_what_runs_next(session, source, survey_pass)}",
+                    next_step=(
+                        "**Retry now** runs a new pass on this source. This card closes by "
+                        "itself once a later pass is dispatched."
+                    ),
                 ),
             )
     session.commit()
     return len(running)
+
+
+def _what_runs_next(session: Session, source: SurveySource, closed: SurveyPass) -> str:
+    """Whether another pass will try this source again without a person."""
+    waiting = sorted(
+        (p for p in open_passes(session, source.id) if p.id != closed.id), key=lambda p: p.ordinal
+    )
+    if waiting:
+        return f"Pass {waiting[0].ordinal} is {waiting[0].status.value} and will try again on its turn."
+    return "No other pass is queued, so nothing tries again on its own."
+
+
+def _card_detail(*, failed: str, did: str, next_step: str) -> str:
+    """An exception card's body: what failed, what loregarden already did about
+    it, and what the operator can do next."""
+    return f"{failed}\n\n**What loregarden did:** {did}\n\n**What you can do:** {next_step}"
 
 
 def _refuse(
@@ -188,19 +248,41 @@ def _prepare_repo(session: Session, source: SurveySource) -> tuple[Path, Licence
         report_exception(
             session,
             workspace_id=source.workspace_id,
+            key=SurveyCardKey(kind=SurveyCardKind.LICENCE_DISAGREEMENT, source_id=source.id),
             title=f"Licence disagreement: {source.name}",
-            detail=(
-                f"Recorded by hand: {source.licence_name or 'none'} ({source.licence_use.value if source.licence_use else 'unset'}). "
-                f"Licence file at {head[:12]}: {verdict.name or 'none'} ({verdict.use.value}). "
-                f"The file's reading now applies: {verdict.constraint}"
+            detail=_card_detail(
+                failed=(
+                    f"Recorded by hand: {source.licence_name or 'none'} ({source.licence_use.value if source.licence_use else 'unset'}). "
+                    f"Licence file at {head[:12]}: {verdict.name or 'none'} ({verdict.use.value})."
+                ),
+                did=f"Applied the licence file's reading in place of the hand call: {verdict.constraint}",
+                next_step=(
+                    "Open the source to check the licence file. Nothing needs retrying; "
+                    "**Dismiss** once you agree with the file's reading."
+                ),
             ),
         )
     _apply_licence(source, verdict, head)
     session.add(source)
     session.commit()
-    if verdict.use is not LicenceUse.EXCLUDED and source.mapped_commit != head:
-        store_map(session, source, map_tree(path), head)
+    close_cleared(
+        session,
+        source,
+        {SurveyCardKind.CLONE_FAILED},
+        reason=f"{source.name} cloned at {head[:12]}.",
+    )
+    if verdict.use is not LicenceUse.EXCLUDED:
+        _refresh_map(session, source, path, head)
     return path, verdict
+
+
+def _refresh_map(session: Session, source: SurveySource, path: Path, head: str) -> None:
+    """Map the tree at `head`, splitting any directory too big for one pass, and
+    re-take a map at the same commit that still has one (`map_repair`)."""
+    budget = settings.reference_survey_pass_file_budget
+    if source.mapped_commit == head and not unsplit_leaves(session, source, budget):
+        return
+    store_map(session, source, map_tree(path, split_over=budget), head)
 
 
 def _brief(
@@ -234,6 +316,7 @@ def _brief(
                 if initiatives
                 else []
             ),
+            *([survey_pass.changes] if survey_pass.changes else []),
             f"**Licence:** {source.licence_constraint or 'unclassified'}",
             where + (f" @ `{source.pinned_commit[:12]}`" if source.pinned_commit else ""),
             f"**Slice ({len(slice_paths)} map paths, budget {survey_pass.file_budget} files):** "
@@ -264,9 +347,11 @@ def carrier_type(parent: Ticket) -> WorkItemType:
 def _create_carrier(
     session: Session, source: SurveySource, survey_pass: SurveyPass, parent: Ticket, brief: str
 ) -> Ticket:
-    workspace = session.get(Workspace, source.workspace_id)
+    # The parent's workspace, which is not the source's when the source is homed
+    # in a workspace with no carrier parent of its own (`carrier_parent`).
+    workspace = workspace_for_ticket(session, parent)
     if workspace is None:
-        raise ValueError(f"Source {source.id} names a missing workspace")
+        raise ValueError(f"Carrier parent {parent.external_id} names a missing workspace")
     asked = survey_pass.question or "open read for what it serves"
     question = asked if len(asked) <= 70 else asked[:67] + "..."
     carrier = TicketService(session).create_ticket(
@@ -291,6 +376,44 @@ def _create_carrier(
     return carrier
 
 
+def _rereview_changes(
+    session: Session, survey_pass: SurveyPass, source: SurveySource
+) -> tuple[Changes | None, str]:
+    """What a re-review pass reads, or why it cannot; (None, "") for any other pass."""
+    if survey_pass.mode is not SurveyPassMode.REREVIEW:
+        return None, ""
+    try:
+        cap = load_settings(session).max_commits_per_review
+        return fetch_changes(source, survey_pass, cap), ""
+    except UpstreamUnavailable as exc:
+        logger.warning("Re-review of %s could not read its changes: %s", source.url, exc)
+        return None, f"Could not read what changed upstream; tried again within a day: {exc}"
+
+
+def _widen_slice(
+    session: Session, survey_pass: SurveyPass, source: SurveySource, changes: Changes | None
+) -> str:
+    """Set the slice a scoped or re-review pass reads before `assign_slice`; returns
+    why the pass has nothing to read, or "" when it does."""
+    if changes is not None:
+        # A re-review reads the map leaves its commits touched.
+        survey_pass.changes = changes.render()
+        paths = slice_for(session, source.id, changes)
+        survey_pass.slice_json = json.dumps(paths)
+        if not paths:
+            return (
+                f"The {len(changes.commits)} newest commits touched no file in the map "
+                "(only deletions, or files outside it); nothing to re-read."
+            )
+    elif survey_pass.mode is SurveyPassMode.SCOPED and not json.loads(survey_pass.slice_json):
+        # A scoped pass re-reads against a new question: the whole map is in scope
+        # and the budget bounds how much of it the pass may open.
+        survey_pass.slice_json = json.dumps(
+            [r.path for r in map_leaves(coverage_rows(session, source.id))]
+        )
+    return ""
+
+
 def _dispatch(
     session: Session, survey_pass: SurveyPass, source: SurveySource, result: FeedResult
 ) -> None:
@@ -300,12 +423,27 @@ def _dispatch(
         report_exception(
             session,
             workspace_id=source.workspace_id,
+            key=SurveyCardKey(kind=SurveyCardKind.NO_CARRIER_PARENT),
             title="Reference survey has no carrier parent",
-            detail=(
-                f"Passes are queued but none can run: no open ticket in this workspace is tagged "
-                f"`{CARRIER_PARENT_TAG}`. Tag the feature survey passes should be filed under."
+            detail=_card_detail(
+                failed=(
+                    f"Passes are queued but none can run: no open ticket in this workspace is "
+                    f"tagged `{CARRIER_PARENT_TAG}`."
+                ),
+                did="Left every pass queued; the feeder checks again on each tick.",
+                next_step=(
+                    f"Tag the feature survey passes should be filed under with "
+                    f"`{CARRIER_PARENT_TAG}`. This card closes by itself once a pass is dispatched."
+                ),
             ),
         )
+        return
+    # Before the clone: cloning moves `pinned_commit` to the new head, and a
+    # range nobody read must not look reviewed.
+    changes, refusal = _rereview_changes(session, survey_pass, source)
+    if refusal:
+        _refuse(session, survey_pass, source, refusal, refuse_source=False)
+        result.refused = survey_pass.id
         return
     clone: Path | None = None
     if source.kind is SurveySourceKind.REPO:
@@ -322,8 +460,20 @@ def _dispatch(
             report_exception(
                 session,
                 workspace_id=source.workspace_id,
+                key=SurveyCardKey(kind=SurveyCardKind.CLONE_FAILED, source_id=source.id),
                 title=f"Survey clone failed: {source.name}",
-                detail=str(exc),
+                detail=_card_detail(
+                    failed=f"Cloning {source.url} failed:\n\n```\n{exc}\n```",
+                    did=(
+                        f"Refused pass {survey_pass.ordinal} before reading anything. "
+                        f"{_what_runs_next(session, source, survey_pass)}"
+                    ),
+                    next_step=(
+                        "**Retry now** clones again and, if it works, starts a pass. If the "
+                        "URL is wrong or the repository is gone, open the source and drop it. "
+                        "This card closes by itself once a clone succeeds."
+                    ),
+                ),
             )
             result.refused = survey_pass.id
             return
@@ -333,8 +483,20 @@ def _dispatch(
             report_exception(
                 session,
                 workspace_id=source.workspace_id,
+                key=SurveyCardKey(kind=SurveyCardKind.LICENCE_REFUSED, source_id=source.id),
                 title=f"Survey source refused by licence: {source.name}",
-                detail=reason,
+                detail=_card_detail(
+                    failed=reason,
+                    did=(
+                        "Refused the source: no file beyond its licence was opened, and no "
+                        "pass will run on it."
+                    ),
+                    next_step=(
+                        "If the licence does permit reading it, open the source and review it "
+                        "again with your reason; the licence gate still runs first. Otherwise "
+                        "**Dismiss**."
+                    ),
+                ),
             )
             result.refused = survey_pass.id
             return
@@ -342,12 +504,11 @@ def _dispatch(
         source.licence_use = LicenceUse.PATTERNS_ONLY
         source.licence_constraint = f"A {source.kind.value}'s terms are not classified by this survey. Read for patterns; copy nothing."
         source.fetched_at = utcnow()
-    if survey_pass.mode is SurveyPassMode.SCOPED and not json.loads(survey_pass.slice_json):
-        # A scoped pass re-reads against a new question: the whole map is in scope
-        # and the budget bounds how much of it the pass may open.
-        survey_pass.slice_json = json.dumps(
-            [r.path for r in map_leaves(coverage_rows(session, source.id))]
-        )
+    refusal = _widen_slice(session, survey_pass, source, changes)
+    if refusal:
+        _refuse(session, survey_pass, source, refusal, refuse_source=False)
+        result.refused = survey_pass.id
+        return
     slice_paths = assign_slice(
         session, survey_pass, file_budget=settings.reference_survey_pass_file_budget
     )
@@ -371,7 +532,7 @@ def _dispatch(
             survey_pass,
             slice_paths,
             clone,
-            [w.slug for w, _ in target_workspaces(session, source.id)],
+            pass_workspaces(session, survey_pass),
             initiative_context(session, source.id),
         ),
     )
@@ -391,16 +552,42 @@ def _dispatch(
         report_exception(
             session,
             workspace_id=source.workspace_id,
+            key=SurveyCardKey(
+                kind=SurveyCardKind.PASS_NOT_QUEUED,
+                source_id=source.id,
+                occurrence_id=survey_pass.id,
+            ),
             title=f"Survey pass could not be queued: {source.name} pass {survey_pass.ordinal}",
-            detail=f"{exc}. The carrier {carrier.external_id} exists; queue it by hand or close it.",
+            detail=_card_detail(
+                failed=f"Pass {survey_pass.ordinal} was dispatched but its carrier could not join a lane: {exc}.",
+                did=f"Created the carrier {carrier.external_id}; nothing runs it until it is queued.",
+                next_step=f"Queue {carrier.external_id} by hand from its ticket, or close it.",
+            ),
         )
+    close_cleared(
+        session,
+        source,
+        CLEARED_BY_DISPATCH,
+        reason=f"Pass {survey_pass.ordinal} on {source.name} cloned and dispatched as {carrier.external_id}.",
+    )
     result.dispatched = survey_pass.id
 
 
 def running_passes(session: Session) -> int:
+    """Passes holding a lane: dispatched, or recorded while the carrier's
+    orchestration is still finishing (gates, commit, land). A pass is FINISHED
+    when the agent records it, which can be ten minutes before its lane frees."""
+    still_driving = select(OrchestrationRun.ticket_id).where(
+        col(OrchestrationRun.status).in_(ACTIVE_ORCHESTRATION_STATUSES)
+    )
     return len(
         session.exec(
-            select(SurveyPass.id).where(SurveyPass.status == SurveyPassStatus.DISPATCHED)
+            select(SurveyPass.id).where(
+                or_(
+                    SurveyPass.status == SurveyPassStatus.DISPATCHED,
+                    col(SurveyPass.carrier_ticket_id).in_(still_driving),
+                )
+            )
         ).all()
     )
 
@@ -468,6 +655,9 @@ def _tick() -> None:
     # and each check records its own answer or reason (`upstream`).
     with Session(engine) as session:
         refresh_stale(session)
+    # After the check, so a source it just found moved can be queued this tick.
+    with Session(engine) as session:
+        queue_due(session)
     if result.dispatched or result.refused or result.abandoned:
         logger.info("Reference survey feed: %s", result)
 

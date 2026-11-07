@@ -1,34 +1,86 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { TicketDetail } from "../../api/client";
-import type { LedgerAttempt, TicketArtifactItem, TicketTreeNode, TransientRetryNotice } from "../../api/types";
+import type { CapacityWait, LedgerAttempt, TicketArtifactItem, TicketTreeNode, TransientRetryNotice } from "../../api/types";
+import { machinePath } from "../../lib/appNavigation";
 import { duration } from "../../lib/duration";
 import { ACTIVE_LEDGER_STATUSES } from "../../lib/ledgerStatus";
+import { attemptRows, ticketFailure, type AttemptRow as AttemptRowModel } from "../../lib/ticketFailure";
 import { buildTicketTimeline, isErrorOutput, isFailedStatus, type TimelineVisit } from "../../lib/ticketTimeline";
 import { formatLocalTimestamp } from "../../lib/timestamps";
 import { navigateToTicketTab } from "../../lib/useAppNavigation";
 import { describeError } from "../../state/toastStore";
-import { blockKindLabel, blockKindMeaning } from "../../utils/blockKinds";
 import { LaneLogView } from "../logs/LaneLogView";
 import { StageFanoutPanel } from "../StageFanoutPanel";
-import { TicketChildrenRollup } from "./TicketChildrenRollup";
+import { ChildStageBoard } from "./ChildStageBoard";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { formatShortTime, openOutput, outputTitle } from "../../lib/ticketOutputs";
 import { KindTag, VerdictPill } from "./outputParts";
 import "./ArtifactPane.css";
 
-/** The run fields the timeline reads from the ticket's run list. */
-export interface TimelineRun {
-  id: string;
-  run_code: string;
-  status: string;
-  stderr?: string;
+const STDERR_PREVIEW_LINES = 8;
+
+/**
+ * Below this a wait is not worth a line. Measured, not chosen: one of
+ * lg-reference-sources-1912's five gate leases was granted in 0.1s, and "waited
+ * 0s for machine capacity" says nothing a reader can use. The server already
+ * applies the same floor per visit; the ticket's total has to be judged here,
+ * because `total_seconds` can legitimately be 0.1 with `capacity_wait` present.
+ */
+const CAPACITY_WAIT_FLOOR_SECONDS = 5;
+
+/**
+ * How much of this ticket's wall-clock was queueing rather than working.
+ *
+ * On lg-reference-sources-1912, 29 of 57 minutes was spent waiting for machine
+ * capacity against 8 minutes of agent work — and until this clause existed the
+ * summary stated only the 8, so nobody could make the comparison. The figure is
+ * also the action: a Link to Machine → Capacity, where the holders of the line
+ * are, because a wait a reader cannot act on ends at the text.
+ *
+ * Absent is not zero. A null (or missing) `capacity_wait` means the ledger is
+ * switched off or this ticket predates it, so the clause is omitted entirely
+ * rather than rendered as a measurement nobody made.
+ *
+ * The link names where it goes rather than ending at the figure, so a reader
+ * on a keyboard hears the destination and not just the number.
+ */
+function CapacityWaitClause({ wait }: { wait: CapacityWait | null | undefined }) {
+  if (!wait) return null;
+  if (wait.total_seconds < CAPACITY_WAIT_FLOOR_SECONDS) {
+    return <span className="tl-summary-wait">· no capacity wait</span>;
+  }
+  return (
+    <Link className="tl-summary-wait" to={machinePath("capacity")}>
+      · {duration(wait.total_seconds)} waiting for machine capacity — open the capacity
+      board
+    </Link>
+  );
 }
 
-const STDERR_PREVIEW_LINES = 8;
+/**
+ * The wait a stage visit sat through before it started, as one quiet line under
+ * the stage name. A re-acquire is worded differently because it is a different
+ * event: the parent lease was given back for a park a person had to resolve,
+ * and this ticket paid the line a second time. That cost is legible nowhere else.
+ *
+ * Null (or missing) means the visit's attributed waits were under the server's
+ * 5-second floor, so there is no line — not a line saying zero.
+ */
+function VisitWait({ seconds, afterPark }: { seconds: number | null | undefined; afterPark: boolean }) {
+  if (seconds === null || seconds === undefined) return null;
+  return (
+    <div className="tl-visit-wait">
+      {afterPark
+        ? `re-acquired after ${duration(seconds)}`
+        : `waited ${duration(seconds)} for machine capacity`}
+    </div>
+  );
+}
 
 /**
  * "What happened to this ticket, and where is it now?"
@@ -39,12 +91,13 @@ const STDERR_PREVIEW_LINES = 8;
  * read next to the stage it happened in, and a revisit shows up as a second
  * visit rather than as one more row in a flat list.
  *
- * What needs a person comes first and only when there is something: a block,
- * automatic retries, approvals waiting.
+ * What stopped the ticket leads the page above this tab (`TicketFailurePanel`);
+ * here the attempt it came from says so, and the failures before it fold into
+ * one row. Automatic retries and approvals waiting come first, and only when
+ * there are some.
  */
 export function TicketTimeline({
   ticket,
-  runs,
   isActive,
   pendingApprovals,
   childTickets,
@@ -52,7 +105,6 @@ export function TicketTimeline({
   onOpenTicket,
 }: {
   ticket: TicketDetail;
-  runs: readonly TimelineRun[];
   isActive: boolean;
   pendingApprovals: number;
   /** The tickets directly under this one, from the board's tree. */
@@ -102,11 +154,13 @@ export function TicketTimeline({
   const onlyChildren = timeline.visits.length === 0 && ticket.child_count > 0;
   const newestFirst = [...timeline.visits].reverse();
   const current = newestFirst.find((visit) => visit.active);
+  // The attempt whose output the failure panel above already shows.
+  const shownAbove = ticketFailure(ticket, timeline.visits)?.attempt?.run_id ?? null;
   const data = ledger.data;
 
   return (
     <div className="tl">
-      <Attention ticket={ticket} runs={runs} pendingApprovals={pendingApprovals} onOpenRunLog={onOpenRunLog} />
+      <Attention ticket={ticket} pendingApprovals={pendingApprovals} />
 
       {feed.isError ? (
         <div className="tl-feed-note" role="alert">
@@ -125,7 +179,13 @@ export function TicketTimeline({
 
       {onlyChildren ? (
         <>
-          <TicketChildrenRollup tickets={childTickets} childCount={ticket.child_count} onOpenTicket={onOpenTicket} />
+          <ChildStageBoard
+            parentId={ticket.id}
+            parentStages={ticket.stages}
+            childNodes={childTickets}
+            onOpenTicket={onOpenTicket}
+            onOpenRunLog={onOpenRunLog}
+          />
           {timeline.beforeFirstRun.length > 0 ? (
             <ol className="tl-list">
               <BeforeFirstRun outputs={timeline.beforeFirstRun} />
@@ -141,6 +201,20 @@ export function TicketTimeline({
         </div>
       ) : (
         <>
+          {ticket.child_count > 0 ? (
+            // A ticket that ran stages and then got children (a split) shows
+            // where the children are first; its own stages follow.
+            <>
+              <ChildStageBoard
+                parentId={ticket.id}
+                parentStages={ticket.stages}
+                childNodes={childTickets}
+                onOpenTicket={onOpenTicket}
+                onOpenRunLog={onOpenRunLog}
+              />
+              <h3 className="tl-own-heading">This ticket&rsquo;s own stages</h3>
+            </>
+          ) : null}
           <div className="tl-summary">
             {current ? (
               <span className="tl-summary-now">
@@ -151,6 +225,7 @@ export function TicketTimeline({
               {data.total_runs} run{data.total_runs === 1 ? "" : "s"}
               {data.total_seconds > 0 ? ` · ${duration(data.total_seconds)} of agent time` : ""}
             </span>
+            <CapacityWaitClause wait={data.capacity_wait} />
             {data.reworked_stages.length > 0 ? (
               <span className="tl-summary-warn">Went back to: {data.reworked_stages.join(", ")}</span>
             ) : null}
@@ -163,7 +238,7 @@ export function TicketTimeline({
                 visit={visit}
                 stageName={stageNames.get(visit.visit.stage_key) ?? visit.visit.stage_key}
                 isLatest={index === 0}
-                runs={runs}
+                shownAbove={shownAbove}
                 onOpenRunLog={onOpenRunLog}
               />
             ))}
@@ -233,13 +308,13 @@ function VisitItem({
   visit,
   stageName,
   isLatest,
-  runs,
+  shownAbove,
   onOpenRunLog,
 }: {
   visit: TimelineVisit;
   stageName: string;
   isLatest: boolean;
-  runs: readonly TimelineRun[];
+  shownAbove: string | null;
   onOpenRunLog: (runId: string) => void;
 }) {
   const bodyId = useId();
@@ -300,18 +375,28 @@ function VisitItem({
         </span>
       </Button>
 
+      <VisitWait
+        seconds={visit.visit.capacity_wait_seconds}
+        afterPark={visit.visit.capacity_wait_after_park ?? false}
+      />
+
       {open ? (
         <div id={bodyId} className="tl-visit-body">
           <ul className="tl-attempts">
-            {visit.visit.attempts.map((attempt) => (
-              <AttemptRow
-                key={attempt.run_id}
-                attempt={attempt}
-                stderr={runs.find((run) => run.id === attempt.run_id)?.stderr}
-                showLiveLog={attempt.run_id === liveRunId}
-                onOpenRunLog={onOpenRunLog}
-              />
-            ))}
+            {attemptRows(visit.visit.attempts, { isParallel: visit.visit.is_parallel, standAlone: shownAbove }).map((row) =>
+              row.kind === "attempt" ? (
+                <AttemptRow
+                  key={row.attempt.run_id}
+                  attempt={row.attempt}
+                  note={row.attempt.run_id === shownAbove ? "output shown above" : ""}
+                  showExcerpt={row.attempt.run_id !== shownAbove}
+                  showLiveLog={row.attempt.run_id === liveRunId}
+                  onOpenRunLog={onOpenRunLog}
+                />
+              ) : (
+                <FailedRunRow key={row.attempts[0].run_id} row={row} onOpenRunLog={onOpenRunLog} />
+              ),
+            )}
           </ul>
           {visit.outputs.length > 0 ? (
             <OutputList outputs={visit.outputs} stageName={stageName} />
@@ -326,24 +411,30 @@ function VisitItem({
 
 function AttemptRow({
   attempt,
-  stderr,
+  note,
+  showExcerpt,
   showLiveLog,
   onOpenRunLog,
 }: {
   attempt: LedgerAttempt;
-  stderr?: string;
+  /** Said after the agent: "output shown above" when the failure panel holds it. */
+  note: string;
+  /** Off where the output is already on screen: in the panel, or once for a run of the same error. */
+  showExcerpt: boolean;
   showLiveLog: boolean;
   onOpenRunLog: (runId: string) => void;
 }) {
   const running = ACTIVE_LEDGER_STATUSES.has(attempt.status);
   const failed = isFailedStatus(attempt.status);
-  const excerpt = failed && stderr ? stderr.trim().split("\n").slice(-STDERR_PREVIEW_LINES).join("\n") : "";
+  const excerpt =
+    failed && showExcerpt ? attempt.error_tail.split("\n").slice(-STDERR_PREVIEW_LINES).join("\n") : "";
   return (
     <li>
       <div className="tl-attempt-row">
         <span className="tl-agent">
           {attempt.agent_id}
           {attempt.skill_name ? <span className="tl-skill"> · {attempt.skill_name}</span> : null}
+          {note ? <span className="tl-skill"> · {note}</span> : null}
         </span>
         <span className={`tl-status${running ? " tl-status--active" : failed ? " tl-status--bad" : ""}`}>
           {attempt.status.replace("_", " ")}
@@ -370,6 +461,64 @@ function AttemptRow({
   );
 }
 
+/**
+ * Attempts that failed back to back, as one row until opened. When they all
+ * recorded the same error it is shown once, not once per attempt.
+ */
+function FailedRunRow({
+  row,
+  onOpenRunLog,
+}: {
+  row: Extract<AttemptRowModel, { kind: "failed-run" }>;
+  onOpenRunLog: (runId: string) => void;
+}) {
+  const bodyId = useId();
+  const [open, setOpen] = useState(false);
+  const seconds = row.attempts.map((attempt) => attempt.duration_seconds).filter((s): s is number => s !== null);
+  const shortest = seconds.length ? duration(Math.min(...seconds)) : "";
+  const longest = seconds.length ? duration(Math.max(...seconds)) : "";
+  const span = shortest === longest ? shortest : `${shortest}–${longest}`;
+  const sharedError = row.sameError ? row.attempts[0].error_tail.split("\n").slice(-STDERR_PREVIEW_LINES).join("\n") : "";
+  return (
+    <li>
+      <Button
+        variant="plain"
+        className="tl-attempt-row tl-failed-run"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        onClick={() => setOpen(!open)}
+      >
+        <span className="tl-agent">
+          Attempts {row.first}–{row.last}
+          <span className="tl-skill"> · {row.sameError ? "same error" : "each failed"}</span>
+        </span>
+        <span className="tl-status tl-status--bad">failed ×{row.attempts.length}</span>
+        <span className="tl-attempt-time">{span}</span>
+        <span className="tl-chevron" aria-hidden>
+          {open ? "▾" : "▸"}
+        </span>
+      </Button>
+      {open ? (
+        <div id={bodyId}>
+          {sharedError ? <pre className="tl-stderr">{sharedError}</pre> : null}
+          <ul className="tl-attempts tl-attempts--nested">
+            {row.attempts.map((attempt) => (
+              <AttemptRow
+                key={attempt.run_id}
+                attempt={attempt}
+                note=""
+                showExcerpt={!row.sameError}
+                showLiveLog={false}
+                onOpenRunLog={onOpenRunLog}
+              />
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
 function OutputList({ outputs, stageName }: { outputs: readonly TicketArtifactItem[]; stageName?: string }) {
   return (
     <ul className="tl-outputs">
@@ -390,68 +539,13 @@ function OutputList({ outputs, stageName }: { outputs: readonly TicketArtifactIt
   );
 }
 
-/** Everything that wants a person, before any history. Renders nothing when nothing does. */
-function Attention({
-  ticket,
-  runs,
-  pendingApprovals,
-  onOpenRunLog,
-}: {
-  ticket: TicketDetail;
-  runs: readonly TimelineRun[];
-  pendingApprovals: number;
-  onOpenRunLog: (runId: string) => void;
-}) {
-  // The server sends only an error nothing has run since; older ones are
-  // outputs on the visits below, not a state the ticket is in.
-  const errorArt = ticket.artifacts?.error ?? null;
+/** What else wants a person, before any history. Renders nothing when nothing does. */
+function Attention({ ticket, pendingApprovals }: { ticket: TicketDetail; pendingApprovals: number }) {
   const retries = ticket.artifacts?.transient_retries ?? [];
-  // "Blocked" is the ticket's word for itself, never inferred from an artifact:
-  // a failed run the orchestrator is about to retry is not a block.
-  const blocked = ticket.state === "blocked" || Boolean(ticket.blocking_issues?.trim());
-  // `blocking_issues` is only a pointer ("see the Timeline tab") when the message
-  // was long; `block_message` is the text it points at.
-  const blockText = (ticket.block_message || ticket.blocking_issues)?.trim();
-  const blockMessage = blocked ? blockText || errorArt?.message || "" : errorArt?.message || "";
-  // The error artifact records a run_code; the log fetch needs the run's id.
-  const errorRunId = errorArt ? runs.find((run) => run.run_code === errorArt.run_code)?.id : undefined;
-
-  if (!blockMessage && !blocked && retries.length === 0 && pendingApprovals === 0) return null;
+  if (retries.length === 0 && pendingApprovals === 0) return null;
 
   return (
     <div className="tl-attention">
-      {blocked || blockMessage ? (
-        <section
-          className={`tl-callout ${blocked ? "tl-callout--bad" : "tl-callout--warn"}`}
-          aria-label={blocked ? "Blocking issue" : "Last run failed"}
-        >
-          <div className="tl-callout-head">
-            <span className="tl-callout-title">
-              {blocked ? `Blocked${ticket.block_kind ? ` · ${blockKindLabel(ticket.block_kind)}` : ""}` : "Last run failed"}
-            </span>
-            {errorArt ? (
-              <span className="tl-callout-meta">
-                {errorArt.stage_key} · {errorArt.agent_id} · {errorArt.run_code}
-              </span>
-            ) : null}
-            {errorRunId ? (
-              <Button variant="secondary" compact onClick={() => onOpenRunLog(errorRunId)}>
-                View log
-              </Button>
-            ) : null}
-          </div>
-          {blocked && ticket.block_kind ? <div className="tl-callout-sub">{blockKindMeaning(ticket.block_kind)}</div> : null}
-          {blockMessage ? (
-            <pre className="tl-callout-body">{blockMessage}</pre>
-          ) : ticket.block_kind === "tickets" ? null : (
-            <div className="tl-callout-sub">
-              {ticket.child_count > 0
-                ? "Blocked because work under it is blocked. Open its child tickets to see which."
-                : "No reason was recorded on this ticket. The run log of the stage that stopped is the place to look."}
-            </div>
-          )}
-        </section>
-      ) : null}
       {retries.length > 0 ? <RetryCallout notices={retries} /> : null}
       {pendingApprovals > 0 ? (
         <section className="tl-callout tl-callout--warn" aria-label="Approvals waiting">

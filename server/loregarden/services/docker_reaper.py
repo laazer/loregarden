@@ -49,6 +49,7 @@ from loregarden.models.domain import (
 from loregarden.services.docker_capacity import DockerInvoke
 from loregarden.services.docker_leases import (
     drain_waiters,
+    holder_gone,
     refresh_ceiling,
     release_lease,
     repair_pool,
@@ -60,7 +61,8 @@ from loregarden.services.parallel_queue import (
     LIVE_ORCHESTRATION_STATUSES,
     LIVE_RUN_STATUSES,
 )
-from loregarden.services.run_lease import agent_run_lease_expired, pid_alive
+from loregarden.services.run_concurrency import orchestration_lease_expired
+from loregarden.services.run_lease import agent_run_lease_expired
 from sqlmodel import Session, func, select
 
 logger = logging.getLogger(__name__)
@@ -112,7 +114,15 @@ def _run_is_live(session: Session, lease: DockerLease) -> bool:
         return run.status in LIVE_RUN_STATUSES and not agent_run_lease_expired(session, run)
     if lease.orchestration_run_id:
         orchestration = session.get(OrchestrationRun, lease.orchestration_run_id)
-        return orchestration is not None and orchestration.status in LIVE_ORCHESTRATION_STATUSES
+        if orchestration is None or orchestration.status not in LIVE_ORCHESTRATION_STATUSES:
+            return False
+        # Mirrors the agent branch above, and for the realistic leak rather than
+        # the decisive one. A run-scoped parent lease's `holder_pid` is the
+        # *server's*, because the driver runs in a thread of it — so the pid
+        # outlives a dead driver thread by hours, and `status` alone (which only
+        # the owner ever moves) vouched for a run nobody was driving, extending
+        # its lease on every sweep, forever (lg-machine-resource-1923).
+        return not orchestration_lease_expired(session, orchestration)
     return False
 
 
@@ -227,7 +237,7 @@ def _judge(
 ) -> DockerLeaseEndReason | None:
     """The end reason for this lease, or None to leave it alone."""
     # 1. A pid that is gone settles it outright, with no waiting and no docker.
-    if lease.holder_pid is not None and not pid_alive(lease.holder_pid):
+    if holder_gone(lease):
         return DockerLeaseEndReason.PID_GONE
 
     # A child is alive exactly while its parent is: it runs inside the parent's
@@ -315,7 +325,7 @@ def _drop_abandoned_waiters(session: Session, *, now: datetime, report: ReapRepo
         # A waiter whose process is gone will never poll again, and at the head
         # of the line it blocks everyone behind it for the whole cutoff. Killed
         # while queued is the ordinary case — a push stopped by a tool timeout.
-        if lease.holder_pid is not None and not pid_alive(lease.holder_pid):
+        if holder_gone(lease):
             release_lease(session, lease.id, reason=DockerLeaseEndReason.PID_GONE, drain=False)
             report.reclaimed.append(lease.id)
             continue

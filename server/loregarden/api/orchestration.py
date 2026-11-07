@@ -9,6 +9,7 @@ from loregarden.models.domain import (
     BlockTicketRequest,
     CompleteOrchestrationRequest,
     CompleteStageRequest,
+    FindingDecision,
     GateOutcome,
     GatesConfigUpdate,
     GateTestCommandResult,
@@ -28,6 +29,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
+from loregarden.services.discovered_work import undecided
 from loregarden.services.gate_runner import (
     dry_run_gate_commands,
     gates_can_run,
@@ -41,6 +43,7 @@ from loregarden.services.orchestration_profile import (
     PRESERVED_GATE_KEYS,
     GatesConfig,
     GitAutomationConfig,
+    ProfileUnreadableError,
     default_gate_commands,
     list_profiles,
     resolve_orchestration_profile,
@@ -48,7 +51,9 @@ from loregarden.services.orchestration_profile import (
     update_git_config,
 )
 from loregarden.services.queue_admission import QueueAdmissionService
+from loregarden.services.scope_round import decide_finding
 from loregarden.services.studio_routing import ticket_stage_agent
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, select
 
 router = APIRouter(prefix="/orchestration", tags=["orchestration"])
@@ -109,7 +114,18 @@ def get_workspace_profile(
     ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
     if not ws:
         raise HTTPException(404, "Workspace not found")
-    return _profile_view(resolve_orchestration_profile(ws), ws)
+    # The Gates editor is the surface that *writes* these files, so a
+    # half-written one is its own output coming back. Unguarded this was a 500,
+    # and the panel rendered a plausible, complete-looking gate list over a file
+    # nobody could read (lg-milestone-that-1215 S8). The view is inside the
+    # guard as well as the resolve: `_profile_view` reads `default.yaml` through
+    # `default_gate_commands()`, so this endpoint can fail on a file that is not
+    # the workspace's own. Only `ProfileUnreadableError` — anything broader
+    # would start telling the operator to fix a profile that is fine.
+    try:
+        return _profile_view(resolve_orchestration_profile(ws), ws)
+    except ProfileUnreadableError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.get("/workspaces/{slug}/profiles", response_model=list[OrchestrationProfileView])
@@ -119,7 +135,14 @@ def list_workspace_profiles(
     ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
     if not ws:
         raise HTTPException(404, "Workspace not found")
-    return [_profile_view(p, ws) for p in list_profiles(ws)]
+    # `list_profiles` globs the whole directory and propagates rather than
+    # skipping the file it cannot read (R4): a silently shortened list is a
+    # complete-looking editor missing the one file the operator is about to
+    # overwrite.
+    try:
+        return [_profile_view(p, ws) for p in list_profiles(ws)]
+    except ProfileUnreadableError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.put("/workspaces/{slug}/profile/gates", response_model=OrchestrationProfileView)
@@ -182,7 +205,10 @@ def get_workspace_git_automation(
     ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
     if not ws:
         raise HTTPException(404, "Workspace not found")
-    profile = resolve_orchestration_profile(ws)
+    try:
+        profile = resolve_orchestration_profile(ws)
+    except ProfileUnreadableError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return GitAutomationView.model_validate(profile.git.model_dump(mode="json"))
 
 
@@ -207,13 +233,23 @@ def start_orchestration(
 ) -> OrchestrationRunView:
     svc = OrchestrationCallbackService(session)
     ticket = svc.resolve_ticket(ticket_id=ticket_id)
-    ws = session.get(Workspace, ticket.workspace_id)
+    ws = workspace_for_ticket(session, ticket)
     if not ws:
         raise HTTPException(404, "Workspace not found")
     profile = resolve_orchestration_profile(ws)
     driver = body.driver or profile.driver
     if driver not in (OrchestrationDriver.BUILTIN_AUTOPILOT, OrchestrationDriver.EXTERNAL_MCP):
         raise HTTPException(400, "Use POST /api/tickets/{id}/start for manual_stage driver")
+    if undecided(session, ticket.id) is not None:
+        # A run's finding is held out of the work until its scope is decided.
+        # A person pressing Run on it has decided: it is work, its parent's.
+        decide_finding(
+            session,
+            ticket,
+            FindingDecision.FOLLOW_UP,
+            reason="An operator started it.",
+            decided_by="operator",
+        )
     active = svc.get_active_orchestration_run(ticket.id)
     if active is not None:
         # Before the reservation and the claim: `claim_orchestration_run` hands

@@ -5,6 +5,8 @@ import { initiativeApi } from "./initiativeApi";
 import { memoryApi } from "./memoryApi";
 import { referenceLibraryApi } from "./referenceLibraryApi";
 import { ticketEdgeApi } from "./ticketEdgeApi";
+import { ticketLandingApi } from "./ticketLandingApi";
+import { autoDecisionApi } from "./autoDecisionApi";
 import { ticketPullRequestApi } from "./ticketPullRequestApi";
 import type { ApprovalHistoryItem, ApprovalResolutionAction } from "./chatTypes";
 import type { GatePresets } from "./gatePresetTypes";
@@ -50,6 +52,7 @@ import type {
   WorkspaceCreateRequest,
   WorkspaceCreateResponse,
   EditorBrowseResponse,
+  EditorChangesResponse,
   EditorRefsResponse,
   EditorFileResponse,
   BrowseDirectoryResponse,
@@ -69,11 +72,15 @@ import type {
   TriageSendResult,
   TriageSnapshot,
   StudioAgent,
+  StudioAgentUpdateBody,
   StudioAgentVersion,
   StudioMcpToolGuide,
   StudioExitActionRequirementCatalog,
   StudioAgentPreview,
   StudioDefaults,
+  AgentRunRecord,
+  AgentRunStats,
+  WorkflowUsageStats,
   StudioGeneratedAgent,
   StudioGeneratedWorkflow,
   StudioWorkflowStage,
@@ -95,6 +102,7 @@ import type {
   ReferenceRepo,
   UsageSnapshot,
   CIStatusResponse,
+  DoneTicketShipResponse,
   ReloadStatus,
   RunLog,
   RunMessagesPayload,
@@ -107,6 +115,7 @@ import type {
   McpTelemetry,
   McpServerView,
 } from "./types";
+import type { TokenTrend, TokenTrendQuery } from "./usageTypes";
 
 
 function ticketQuery(params?: {
@@ -311,6 +320,10 @@ export const api = {
     request<TicketStatusSummary>(
       `/api/tickets/status-summary${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`,
     ),
+  doneTicketShip: (workspace?: string) =>
+    request<DoneTicketShipResponse>(
+      `/api/done-ticket-ship${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`,
+    ),
   ticketTree: (params?: {
     workspace?: string;
     state?: TicketState | TicketState[];
@@ -384,6 +397,10 @@ export const api = {
       auto_state?: boolean;
       /** Reparent; "" detaches (legal only for a milestone). */
       parent_ticket_id?: string;
+      /** Opt-in compare-and-swap: the revision this edit was based on. Omit for
+       * last-write-wins, which is what every system writer does. A mismatch is
+       * refused with a 409 carrying the stored revision. */
+      expected_revision?: number;
     },
   ) =>
     request<TicketDetail>(`/api/tickets/${id}`, {
@@ -488,6 +505,8 @@ export const api = {
     }),
   ...ticketEdgeApi,
   ...ticketPullRequestApi,
+  ...ticketLandingApi,
+  ...autoDecisionApi,
   ...initiativeApi,
   ...memoryApi,
   ...referenceLibraryApi,
@@ -666,10 +685,14 @@ export const api = {
       body: JSON.stringify({ description }),
     }),
   studioAgents: () => request<StudioAgent[]>("/api/studio/agents"),
+  studioAgentRunStats: () => request<AgentRunStats[]>("/api/studio/agent-run-stats"),
+  studioAgentRunRecord: (agentId: string) =>
+    request<AgentRunRecord>(`/api/studio/agent-runs/${encodeURIComponent(agentId)}`),
+  studioWorkflowUsage: () => request<WorkflowUsageStats[]>("/api/studio/workflow-usage"),
   studioAgent: (slug: string) => request<StudioAgent>(`/api/studio/agents/${slug}`),
   createStudioAgent: (body: Partial<StudioAgent> & { slug: string; name: string }) =>
     request<StudioAgent>("/api/studio/agents", { method: "POST", body: JSON.stringify(body) }),
-  updateStudioAgent: (slug: string, body: Partial<StudioAgent>) =>
+  updateStudioAgent: (slug: string, body: StudioAgentUpdateBody) =>
     request<StudioAgent>(`/api/studio/agents/${slug}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteStudioAgent: (slug: string) =>
     request<{ ok: boolean }>(`/api/studio/agents/${slug}`, { method: "DELETE" }),
@@ -836,6 +859,12 @@ export const api = {
     }),
   usage: (refresh = false) =>
     request<UsageSnapshot>(`/api/usage${refresh ? "?refresh=true" : ""}`),
+  tokenTrend: (query: TokenTrendQuery) => {
+    const params = new URLSearchParams({ metric: query.metric });
+    if (query.model) params.set("model", query.model);
+    if (query.stage_key) params.set("stage_key", query.stage_key);
+    return request<TokenTrend>(`/api/runs/usage/trend?${params.toString()}`);
+  },
   memoryConfig: () => request<MemoryConfigResponse>("/api/memory/config"),
   setMemoryConfig: (body: MemoryConfigSettings) =>
     request<MemoryConfigResponse>("/api/memory/config", {
@@ -860,6 +889,12 @@ export const api = {
     if (contextRoot) q.set("context_root", contextRoot);
     const suffix = q.toString() ? `?${q}` : "";
     return request<EditorBrowseResponse>(`/api/workspaces/${slug}/editor/browse${suffix}`);
+  },
+  editorChanges: (slug: string, contextRoot?: string) => {
+    const q = new URLSearchParams();
+    if (contextRoot) q.set("context_root", contextRoot);
+    const suffix = q.toString() ? `?${q}` : "";
+    return request<EditorChangesResponse>(`/api/workspaces/${slug}/editor/changes${suffix}`);
   },
   editorReadFile: (slug: string, path: string, contextRoot?: string) => {
     const q = new URLSearchParams({ path });

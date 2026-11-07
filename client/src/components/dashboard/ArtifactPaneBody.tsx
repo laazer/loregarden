@@ -1,11 +1,12 @@
 import type { TicketDetail } from "../../api/client";
 import type { TicketTreeNode } from "../../api/types";
 import type { ArtifactTab } from "../../lib/appNavigation";
+import { LivingMap } from "../livingMap/LivingMap";
 import { ApprovalsView } from "./ApprovalsView";
 import { ArtifactView } from "./ArtifactView";
 import { HiveSimulationPanel } from "./HiveSimulationPanel";
 import { TicketOutputs } from "./TicketOutputs";
-import { TicketTimeline, type TimelineRun } from "./TicketTimeline";
+import { TicketTimeline } from "./TicketTimeline";
 import { WorkflowMonitorView } from "./WorkflowMonitorView";
 
 /**
@@ -24,7 +25,6 @@ import { WorkflowMonitorView } from "./WorkflowMonitorView";
 export function ArtifactPaneBody({
   artifactTab,
   ticket,
-  runs,
   hasActiveRun,
   pendingApprovals,
   childTickets,
@@ -40,7 +40,6 @@ export function ArtifactPaneBody({
 }: {
   artifactTab: ArtifactTab;
   ticket?: TicketDetail;
-  runs: readonly TimelineRun[];
   hasActiveRun: boolean;
   pendingApprovals: number;
   childTickets: readonly TicketTreeNode[];
@@ -60,11 +59,18 @@ export function ArtifactPaneBody({
 
   const isActive = hasActiveRun || ticket?.workflow_stage_status === "running";
 
+  if (artifactTab === "map" && ticket) {
+    return (
+      <div className="artifact-map-pane">
+        <LivingMap scope="ticket" scopeRef={ticket.id} />
+      </div>
+    );
+  }
+
   if (artifactTab === "timeline" && ticket) {
     return (
       <TicketTimeline
         ticket={ticket}
-        runs={runs}
         isActive={isActive}
         pendingApprovals={pendingApprovals}
         childTickets={childTickets}

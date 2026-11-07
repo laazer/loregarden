@@ -1,12 +1,17 @@
 /**
- * Studio Agents → Runtime after a role no longer declares a CLI (R8, R9).
+ * Agent Studio → Runtime & tools after a role no longer declares a CLI (R8, R9).
+ *
+ * The editor moved off `StudioPage` into `AgentEditor`, so this renders the
+ * page on an agent's route and opens the Runtime tab the way an operator does.
+ * Creation is `NewAgentDialog` now; its payload is covered by that dialog's own
+ * test.
  */
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
-import { api, type StudioAgent, type StudioGeneratedAgent } from "../../api/client";
+import { api, type StudioAgent } from "../../api/client";
 import { createQueryClient } from "../../api/queryClient";
 import { studioAgent } from "../../test/mcpFixtures";
 import { useToastStore } from "../../state/toastStore";
@@ -24,6 +29,7 @@ jest.mock("../../api/client", () => {
       studioDefaults: jest.fn(),
       mcpServers: jest.fn(),
       studioAgents: jest.fn(),
+      studioAgentRunRecord: jest.fn(),
       studioWorkflows: jest.fn(),
       skills: jest.fn(),
       workspaces: jest.fn(),
@@ -80,6 +86,7 @@ function mockStudioApis() {
       adapter: "cursor",
     },
   ] as unknown as StudioAgent[]);
+  mockedApi.studioAgentRunRecord.mockResolvedValue({ agent_id: "reviewer", stages: [], recent: [] });
   mockedApi.studioWorkflows.mockResolvedValue([]);
   mockedApi.skills.mockResolvedValue(["plan", "implement"]);
   mockedApi.workspaces.mockResolvedValue([]);
@@ -106,7 +113,7 @@ function mockStudioApis() {
   mockedApi.studioAgentVersions.mockResolvedValue([]);
 }
 
-function renderStudio(path = "/studio/agents/new") {
+function renderStudio(path = "/studio/agents/reviewer") {
   const client = emptyQueryClient();
   return render(
     <QueryClientProvider client={client}>
@@ -124,6 +131,14 @@ function renderStudio(path = "/studio/agents/new") {
   );
 }
 
+/** Open one agent's Runtime & tools tab, the way the operator reaches it. */
+async function openRuntimeTab(path?: string) {
+  const user = userEvent.setup();
+  renderStudio(path);
+  await user.click(await screen.findByRole("tab", { name: "Runtime & tools" }));
+  return user;
+}
+
 beforeEach(() => {
   useToastStore.getState().clear();
   jest.clearAllMocks();
@@ -132,7 +147,7 @@ beforeEach(() => {
 
 describe("Studio Agents Runtime (R8)", () => {
   it("has no Provider select; remaining controls are skill, model, timeout", async () => {
-    renderStudio();
+    await openRuntimeTab();
     await screen.findByText("Runtime");
 
     expect(screen.queryByLabelText("Provider")).toBeNull();
@@ -143,7 +158,7 @@ describe("Studio Agents Runtime (R8)", () => {
   });
 
   it("Default model is a Claude-family native select, not the catalog empty label", async () => {
-    renderStudio();
+    await openRuntimeTab();
     const model = await screen.findByLabelText("Default model");
     expect(model.tagName).toBe("SELECT");
     expect(await within(model).findByRole("option", { name: "Claude Opus 5 (pinned)" })).toBeInTheDocument();
@@ -155,58 +170,33 @@ describe("Studio Agents Runtime (R8)", () => {
   });
 
   it("hints that the pin applies only when the run harness is Claude", async () => {
-    renderStudio();
+    await openRuntimeTab();
     const model = await screen.findByLabelText("Default model");
     const hint = await screen.findByText("Applies only when a run's harness is Claude.");
     expect(model).toHaveAttribute("aria-describedby", hint.id);
   });
 
-  it("keeps the library as a grouped list and Runtime as one selected agent", async () => {
-    renderStudio("/studio/agents/planner");
-    expect(await screen.findByText("Planner")).toBeInTheDocument();
-    expect(await screen.findByText("Reviewer")).toBeInTheDocument();
-    expect(screen.getByText("Built-in agents")).toBeInTheDocument();
-    expect(screen.getByText("Custom agents")).toBeInTheDocument();
+  it("shows Runtime once, for the one agent the route names", async () => {
+    await openRuntimeTab("/studio/agents/planner");
+    expect(await screen.findByText("Runtime")).toBeInTheDocument();
     expect(screen.getAllByText("Runtime")).toHaveLength(1);
-  });
-
-  it("does not invent a Provider control after Generate agent returns a CLI", async () => {
-    const user = userEvent.setup();
-    mockedApi.generateStudioAgent.mockResolvedValue({
-      name: "Localization Reviewer",
-      slug: "localization-reviewer",
-      description: "Reviews i18n",
-      role_body: "Review strings.",
-      adapter: "cursor",
-      default_skill: "review",
-      mcp_tools: [],
-    } as unknown as StudioGeneratedAgent);
-    renderStudio();
-    await screen.findByLabelText("Describe what to generate");
-    await user.type(screen.getByLabelText("Describe what to generate"), "i18n reviewer");
-    await user.click(screen.getByRole("button", { name: "Generate agent" }));
-    await waitFor(() => expect(mockedApi.generateStudioAgent).toHaveBeenCalled());
-    expect(screen.queryByLabelText("Provider")).toBeNull();
-    const model = screen.getByLabelText("Default model");
-    expect(model.tagName).toBe("SELECT");
-    expect(within(model).queryByRole("option", { name: "GPT-5" })).toBeNull();
+    expect(screen.getByLabelText("Default model").tagName).toBe("SELECT");
   });
 });
 
 describe("Studio Agents Default model five states (R9)", () => {
   it("renders the Select immediately while runtimeOptions is still loading — no spinner, no free-text", async () => {
     mockedApi.runtimeOptions.mockReturnValue(new Promise(() => {}));
-    renderStudio();
+    await openRuntimeTab();
     const model = await screen.findByLabelText("Default model");
     expect(model.tagName).toBe("SELECT");
     expect(within(model).getByRole("option", { name: /No pin/ })).toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Model id")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.queryByText(/loading/i)).toBeNull();
   });
 
   it("empty pin is the selected empty option, not an error", async () => {
-    renderStudio("/studio/agents/reviewer");
+    await openRuntimeTab();
     const model = await screen.findByLabelText("Default model");
     expect(model).toHaveValue("");
     expect(screen.queryByText(/missing provider/i)).toBeNull();
@@ -222,8 +212,7 @@ describe("Studio Agents Default model five states (R9)", () => {
         default_model: "claude-opus-legacy",
       }),
     ]);
-    renderStudio("/studio/agents/reviewer");
-    expect(await screen.findByDisplayValue("Reviewer")).toBeInTheDocument();
+    await openRuntimeTab();
     const model = await screen.findByLabelText("Default model");
     expect(model).toHaveValue("claude-opus-legacy");
     expect(within(model).getByRole("option", { name: "claude-opus-legacy" })).toBeInTheDocument();
@@ -231,7 +220,7 @@ describe("Studio Agents Default model five states (R9)", () => {
 
   it("toasts Load runtime options on a cold failure and keeps the empty Select", async () => {
     mockedApi.runtimeOptions.mockRejectedValue(new Error("probe down"));
-    renderStudio();
+    await openRuntimeTab();
     const model = await screen.findByLabelText("Default model");
     expect(model.tagName).toBe("SELECT");
     expect(within(model).getByRole("option", { name: /No pin/ })).toBeInTheDocument();
@@ -242,22 +231,33 @@ describe("Studio Agents Default model five states (R9)", () => {
     });
   });
 
-  it("disables Save/Create while pending, labels it Saving…, and leaves Default model operable", async () => {
-    const user = userEvent.setup();
-    mockedApi.createStudioAgent.mockReturnValue(new Promise(() => {}));
-    renderStudio();
-    await screen.findByLabelText("Default model");
-    await user.type(screen.getByLabelText("Name"), "New role");
-    const save = screen.getByRole("button", { name: "Create agent" });
-    await user.click(save);
+  it("disables Save while pending, labels it Saving…, and leaves Default model operable", async () => {
+    mockedApi.updateStudioAgent.mockReturnValue(new Promise(() => {}));
+    const user = await openRuntimeTab();
+    const model = await screen.findByLabelText("Default model");
+    await user.selectOptions(model, "claude-opus-5");
+    await user.click(screen.getByRole("button", { name: "Save agent" }));
     expect(await screen.findByRole("button", { name: "Saving…" })).toBeDisabled();
     expect(screen.getByLabelText("Default model")).not.toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Saving…" }));
-    expect(mockedApi.createStudioAgent).toHaveBeenCalledTimes(1);
+    expect(mockedApi.updateStudioAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves the pin without an adapter beside it", async () => {
+    mockedApi.updateStudioAgent.mockResolvedValue(
+      studioAgent({ slug: "reviewer", name: "Reviewer", built_in: false }),
+    );
+    const user = await openRuntimeTab();
+    await user.selectOptions(await screen.findByLabelText("Default model"), "claude-opus-5");
+    await user.click(screen.getByRole("button", { name: "Save agent" }));
+    await waitFor(() => expect(mockedApi.updateStudioAgent).toHaveBeenCalled());
+    const payload = mockedApi.updateStudioAgent.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.default_model).toBe("claude-opus-5");
+    expect(payload).not.toHaveProperty("adapter");
   });
 
   it("wires the Default model label to the native select", async () => {
-    renderStudio();
+    await openRuntimeTab();
     const model = await screen.findByLabelText("Default model");
     expect(model.tagName).toBe("SELECT");
     expect(model).toHaveAttribute("id");
@@ -276,26 +276,11 @@ describe("Studio Agents Default model five states (R9)", () => {
         default_model: "claude-opus-legacy",
       }),
     ]);
-    renderStudio("/studio/agents/reviewer");
-    expect(await screen.findByDisplayValue("Reviewer")).toBeInTheDocument();
+    await openRuntimeTab();
     const model = await screen.findByLabelText("Default model");
     expect(model.tagName).toBe("SELECT");
     expect(model).toHaveValue("claude-opus-legacy");
     expect(within(model).getByRole("option", { name: "claude-opus-legacy" })).toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Model id")).toBeNull();
-  });
-
-  it("Create agent payload has no adapter", async () => {
-    const user = userEvent.setup();
-    mockedApi.createStudioAgent.mockResolvedValue(
-      studioAgent({ slug: "new-role", name: "New role", built_in: false }),
-    );
-    renderStudio();
-    await screen.findByLabelText("Default model");
-    await user.type(screen.getByLabelText("Name"), "New role");
-    await user.click(screen.getByRole("button", { name: "Create agent" }));
-    await waitFor(() => expect(mockedApi.createStudioAgent).toHaveBeenCalled());
-    const payload = mockedApi.createStudioAgent.mock.calls[0][0] as Record<string, unknown>;
-    expect(payload).not.toHaveProperty("adapter");
   });
 });

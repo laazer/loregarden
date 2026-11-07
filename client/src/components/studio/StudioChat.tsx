@@ -13,15 +13,22 @@ import { ComposerNotes } from "../chat/ComposerNotes";
 import { LiveThinkingStream } from "../chat/LiveThinkingStream";
 import { MarkdownContent } from "../chat/MarkdownContent";
 import { PrimitiveParts } from "../chat/primitives/PrimitiveParts";
+import { Button } from "../ui/Button";
 import {
   agentPlanPartKey,
   agentPlanRequestTask,
   agentPlanRunSummary,
   supersededAgentPlanKeys,
+  withLivePlans,
 } from "../chat/primitives/agentPlan";
 import { widestPrimitiveSize } from "../chat/primitives/primitiveFrame";
 import type { ChatPart } from "../chat/primitives/types";
-import { chatMessageBody, isUserChatRole, type ChatMessageView } from "../chat/chatUtils";
+import {
+  chatMessageBody,
+  chatRoleLabel,
+  isUserChatRole,
+  type ChatMessageView,
+} from "../chat/chatUtils";
 import { useStickToBottom } from "../chat/useStickToBottom";
 import { Textarea } from "../ui/Textarea";
 import "../chat/ChatLook.css";
@@ -77,6 +84,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   messageActions,
   renderAfterMessage,
   trailingAsk,
+  trailingStatus,
   showAssistantAvatar = true,
   onPrimitiveSubmit,
 }: {
@@ -109,6 +117,11 @@ export const StudioChatMessages = memo(function StudioChatMessages({
    * layered above it.
    */
   trailingAsk?: ReactNode;
+  /**
+   * A wait (or similar) after the last message: not thinking, not an ask.
+   * Rendered as the host's own status row.
+   */
+  trailingStatus?: ReactNode;
   /** When false, assistant turns are bubble-only (Baxter main chat look). */
   showAssistantAvatar?: boolean;
   /** Lets interactive primitives, such as Q&A, send a user reply. */
@@ -125,9 +138,16 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   // empty box reads as broken. There has to be something to actually read.
   const hasLiveThinking = Boolean(thinking.content.trim() || thinking.answer.trim());
   const hasTrailingAsk = Boolean(trailingAsk);
+  const hasTrailingStatus = Boolean(trailingStatus);
   // A re-emitted execution plan replaces its earlier card rather than stacking
   // another one, so only the newest copy stays live in the thread.
   const supersededPlans = useMemo(() => supersededAgentPlanKeys(messages), [messages]);
+  // A plan executing in this turn checks steps off before the turn settles;
+  // the thread's card shows that progress rather than its stored 0/n.
+  const shownMessages = useMemo(
+    () => withLivePlans(messages, thinking.plans, supersededPlans),
+    [messages, thinking.plans, supersededPlans],
+  );
 
   // Message *count* is the wrong trigger on its own: a reply streams in, a
   // thinking card unfolds, a primitive finishes loading and grows — the thread
@@ -137,12 +157,13 @@ export const StudioChatMessages = memo(function StudioChatMessages({
     messages.length,
     isThinking,
     hasTrailingAsk,
+    hasTrailingStatus,
   ]);
 
   const busyState: BaxterAvatarState = thinkingActivity === "typing" ? "typing" : "thinking";
   const activeState: BaxterAvatarState = isThinking ? busyState : responding ? "responding" : "idle";
 
-  if (messages.length === 0 && !isThinking && !hasTrailingAsk) {
+  if (messages.length === 0 && !isThinking && !hasTrailingAsk && !hasTrailingStatus) {
     return (
       <div
         ref={listRef}
@@ -161,7 +182,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
       ref={listRef}
       className={["lg-chat-messages", "ticket-studio-messages", className].filter(Boolean).join(" ")}
     >
-      {messages.map((message) => {
+      {shownMessages.map((message) => {
         const isUser = isUserChatRole(message.role);
         const body = chatMessageBody(message);
         const parts = message.parts;
@@ -263,8 +284,13 @@ export const StudioChatMessages = memo(function StudioChatMessages({
             handlers={messageActions ?? NO_MESSAGE_HANDLERS}
           />
         );
+        const roleLabel =
+          message.role === "system" ? (
+            <p className="lg-chat-role">{chatRoleLabel(message.role, assistantLabel)}</p>
+          ) : null;
         const reply = (
           <>
+            {roleLabel}
             {leadingReasoning}
             {textBody ? (
               <div className="lg-chat-reply">
@@ -290,6 +316,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
           >
             {showAssistantAvatar ? (
               <div className="lg-chat-assistant-col lg-chat-assistant-col--avatar">
+                {roleLabel}
                 {leadingReasoning}
                 <div className="lg-chat-assistant-row ticket-studio-msg-row">
                   <BaxterAvatar variant="head" state={state} label={assistantLabel} />
@@ -321,7 +348,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
         );
       })}
       {hasTrailingAsk ? (
-        <div className="lg-chat-turn lg-chat-turn--assistant lg-chat-turn--ask">
+        <div key="lg-chat-trailing-ask" className="lg-chat-turn lg-chat-turn--assistant lg-chat-turn--ask">
           <div
             className={`lg-chat-assistant-col${showAssistantAvatar ? " lg-chat-assistant-col--avatar" : ""}`}
           >
@@ -334,8 +361,16 @@ export const StudioChatMessages = memo(function StudioChatMessages({
           </div>
         </div>
       ) : null}
+      {hasTrailingStatus ? (
+        <div key="lg-chat-trailing-status">{trailingStatus}</div>
+      ) : null}
       {isThinking ? (
-        <div className="lg-chat-turn lg-chat-turn--assistant" role="status" aria-live="polite">
+        <div
+          key="lg-chat-thinking"
+          className="lg-chat-turn lg-chat-turn--assistant"
+          role="status"
+          aria-live="polite"
+        >
           <div className="lg-chat-loading">
             {showAssistantAvatar ? (
               <div className="lg-chat-loading-header ticket-studio-msg-row ticket-studio-thinking-row">
@@ -599,11 +634,12 @@ export function StudioChatComposer({
               ⌘J
             </span>
           ) : null}
-          <button
-            type="button"
+          <Button
+            variant="plain"
             className={[
               "lg-chat-composer-send",
               "ticket-studio-composer-send",
+              showStop ? "" : "send-leaf",
               roundSend ? "" : "lg-chat-composer-send--labeled",
               showStop ? "lg-chat-composer-send--stop" : "",
             ]
@@ -641,7 +677,7 @@ export function StudioChatComposer({
                 <path d="M22 2 11 13M22 2l-7 20-4-9-9-4z" />
               </svg>
             )}
-          </button>
+          </Button>
         </div>
         {error ? <div className="lg-chat-composer-error studio-chat-composer-error">{error}</div> : null}
       </div>

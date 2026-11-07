@@ -30,6 +30,7 @@ from loregarden.models.domain import Artifact, Ticket, TicketState, UpdateTicket
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.survey_enums import (
     LicenceUse,
+    SurveyCardKind,
     SurveyFindingStatus,
     SurveyPassStatus,
     SurveyTicketAction,
@@ -47,17 +48,19 @@ from loregarden.services.acceptance_criteria import (
 )
 from loregarden.services.hierarchy_service import validate_parent_assignment
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.reference_survey.adoption_home import adoption_parent, adoption_type
 from loregarden.services.reference_survey.errors import (
     SurveyError,
     SurveyNotFound,
     TicketWriteMismatch,
 )
-from loregarden.services.reference_survey.inbox import report_exception
+from loregarden.services.reference_survey.inbox import SurveyCardKey, report_exception
 from loregarden.services.reference_survey.initiatives import follow_new_tickets
 from loregarden.services.reference_survey.queue import target_workspaces
 from loregarden.services.reference_survey.record import finding_evidence, render_finding
 from loregarden.services.reference_survey.schemas import NewTicketIn, TicketWriteIn
 from loregarden.services.ticket_documents import write_document
+from loregarden.services.ticket_growth_guard import would_grow_past
 from loregarden.services.ticket_ids import TicketNotFound, resolve_one
 from loregarden.services.ticket_relations import TicketRelationService
 from loregarden.services.ticket_service import TicketService
@@ -268,9 +271,21 @@ def _relate(session: Session, a: Ticket, b: Ticket) -> None:
 
 
 def _create(
-    session: Session, workspace: Workspace, spec: NewTicketIn, criteria: list[str]
+    session: Session,
+    workspace: Workspace,
+    spec: NewTicketIn,
+    criteria: list[str],
+    source: SurveySource | None = None,
 ) -> Ticket:
-    parent = resolve_one(session, spec.parent, workspace_id=workspace.id)
+    if spec.parent:
+        parent = resolve_one(session, spec.parent, workspace_id=workspace.id)
+    elif source is not None:
+        # Nothing covers its premise and the pass named no parent: it is something
+        # to adopt, filed with what else this source offered (`adoption_home`).
+        parent = adoption_parent(session, workspace, source)
+        spec = spec.model_copy(update={"work_item_type": adoption_type(spec.work_item_type)})
+    else:
+        raise SurveyError("A ticket filed here needs a parent: name one in create.parent.")
     try:
         validate_parent_assignment(spec.work_item_type, parent.work_item_type)
     except ValueError as exc:
@@ -395,7 +410,7 @@ def _choose_target(
                 f"created beside {', '.join(t.external_id for t in similar)}: {body.force_new_reason}"
             )
         action = SurveyTicketAction.SELF_DEFECT if body.self_defect else SurveyTicketAction.CREATED
-        return _create(session, workspace, body.create, []), action, None, notes
+        return _create(session, workspace, body.create, [], source), action, None, notes
     target = _resolve_across(session, body.ticket or "", targets)
     workspace = next(w for w in targets if w.id == target.workspace_id)
     if target.state in _CLOSED and body.criteria:
@@ -409,7 +424,9 @@ def _choose_target(
         return new, SurveyTicketAction.ROUTED_FROM_DONE, target, notes
     stored = load_criteria(target.acceptance_criteria_json)
     merged = merge_criteria(stored, body.criteria, "append")
-    if len(merged) > MAX_ACCEPTANCE_CRITERIA and len(merged) > len(stored):
+    # The guard's own predicate, so the overflow route opens on exactly the
+    # writes `update_ticket_manual` would refuse — never one more, never one less.
+    if would_grow_past(len(stored), len(merged), MAX_ACCEPTANCE_CRITERIA):
         spec = _overflow_spec(
             session,
             target,
@@ -445,6 +462,11 @@ def write_findings_to_ticket(session: Session, body: TicketWriteIn) -> TicketWri
         report_exception(
             session,
             workspace_id=source.workspace_id,
+            key=SurveyCardKey(
+                kind=SurveyCardKind.WRITE_DID_NOT_LAND,
+                source_id=source.id,
+                occurrence_id=survey_pass.id,
+            ),
             title=f"Survey write did not land: pass {survey_pass.id[:8]}",
             detail=f"{exc}\n\nSource {source.url}, pass {survey_pass.ordinal}. Nothing was retried.",
         )

@@ -1,6 +1,5 @@
 import json
 import logging
-from dataclasses import dataclass
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -11,12 +10,11 @@ from loregarden.models.domain import (
     AgentRun,
     Artifact,
     BlockedOn,
-    BtwExchange,
-    BtwQuestionCreate,
     FinalizeHierarchyRequest,
     FinalizeHierarchyResponse,
     OrchestrationRun,
     OrchestrationRunStatus,
+    OrchestrationRunView,
     RouteWorkflowRequest,
     RunStatus,
     StageBudgetArtifactKind,
@@ -33,36 +31,35 @@ from loregarden.models.domain import (
     TicketImportPreviewRequest,
     TicketImportRequest,
     TicketImportResult,
+    TicketPatchRequest,
     TicketRelationRequest,
     TicketState,
     TicketStatusSummary,
     TicketSummary,
     TicketTreeNode,
-    TriageMessageCreate,
-    UpdateTicketRequest,
-    WaitingOnRef,
     WorkflowTransitionView,
     WorkItemType,
     Workspace,
-    WorkspaceRuntimeSettings,
-    WorkspaceRuntimeUpdate,
     comparable_utc,
 )
-from loregarden.services import btw_service
+from loregarden.services import artifact_service
 from loregarden.services.acceptance_criteria import load_checked, load_criteria
-from loregarden.services.artifact_service import list_ticket_artifacts
+from loregarden.services.agent_retry import spent_agent_blocks
+from loregarden.services.artifact_service import (
+    ensure_diff_artifact,
+    ensure_test_artifact,
+    list_ticket_artifacts,
+)
+from loregarden.services.base_delivery import delivery_of
 from loregarden.services.block_classification import block_message_for
 from loregarden.services.blocked_on import (
+    StuckPage,
     blocked_on_clause,
-    blocked_on_map,
+    blocked_on_with_retry,
     prerequisite_refs_map,
-    root_blockers_map,
-    waiting_on_map,
 )
-from loregarden.services.btw_run_service import schedule_btw_exchange
 from loregarden.services.cli_settings import (
     get_ticket_orchestration_runtime,
-    set_ticket_orchestration_runtime,
 )
 from loregarden.services.compatibility_posture import resolve_compatibility_posture
 from loregarden.services.dependency_hold import (
@@ -80,7 +77,7 @@ from loregarden.services.path_browser import read_import_files
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.run_cancellation import request_cancel, request_orchestration_cancel
 from loregarden.services.run_errors import normalize_timeout_stderr
-from loregarden.services.run_ledger import ledger_payload
+from loregarden.services.run_ledger import capacity_waits, failed_run_error_tails, ledger_payload
 from loregarden.services.run_service import RunService, schedule_agent_run, schedule_orchestration
 from loregarden.services.stage_retry_budget import (
     StageRetryBudgetExceeded,
@@ -96,20 +93,20 @@ from loregarden.services.ticket_dependencies import (
     TicketDependencyService,
     resolve_prerequisites,
 )
+from loregarden.services.ticket_growth_guard import SizeCapError
 from loregarden.services.ticket_ids import TicketNotFound
 from loregarden.services.ticket_ids import resolve as resolve_external_id
 from loregarden.services.ticket_import_service import TicketImportService
+from loregarden.services.ticket_pull_request import ships_with_branch
 from loregarden.services.ticket_relations import TicketRelationService
+from loregarden.services.ticket_revision_guard import (
+    TicketRevisionConflict,
+    guard_ticket_revision,
+)
 from loregarden.services.ticket_service import TicketService
+from loregarden.services.ticket_split_view import ticket_split
 from loregarden.services.ticket_state_service import RESOLVED_STATES
 from loregarden.services.ticket_tags import load_tags
-from loregarden.services.triage_run_service import (
-    TriageConflictError,
-    cancel_triage_turn,
-    schedule_triage_turn,
-    start_triage_run,
-)
-from loregarden.services.triage_service import set_triage_runtime, triage_snapshot
 from loregarden.services.workflow_reassignment import describe_reassignment
 from loregarden.services.workflow_service import (
     prime_workflow_instances,
@@ -118,6 +115,10 @@ from loregarden.services.workflow_service import (
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select
+
+# Bound, not ImportFrom: py_organization rejects importing a `_` name, and this
+# ticket forbids promoting `_test_artifact_is_valid` in artifact_service.
+_test_artifact_is_valid = artifact_service._test_artifact_is_valid
 
 logger = logging.getLogger(__name__)
 
@@ -165,34 +166,17 @@ def _latest_run_codes(session: Session, ticket_ids: list[str]) -> dict[str, str]
     return codes
 
 
-@dataclass(frozen=True)
-class _Stuck:
-    """What each ticket of a page waits for (`services.blocked_on`), resolved once."""
-
-    blocked_on: dict[str, BlockedOn]
-    waiting_on: dict[str, list[WaitingOnRef]]
-    root_blockers: dict[str, list[WaitingOnRef]]
-
-    @classmethod
-    def of(cls, session: Session, tickets: list[Ticket]) -> "_Stuck":
-        return cls(
-            blocked_on_map(session, tickets),
-            waiting_on_map(session, tickets),
-            root_blockers_map(session, tickets),
-        )
-
-
 def _ticket_summary(
     session: Session,
     ticket: Ticket,
     activity: TicketActivity | None = None,
     run_code: str | None = None,
-    stuck: _Stuck | None = None,
+    stuck: StuckPage | None = None,
 ) -> TicketSummary:
     """``activity``, ``run_code`` and ``stuck`` are passed in by list endpoints,
     which resolve the whole page in one batch each; single-ticket callers let
     them resolve themselves."""
-    stuck = stuck or _Stuck.of(session, [ticket])
+    stuck = stuck or StuckPage.of(session, [ticket])
     ws = workspace_for(session, ticket.workspace_id)
     orch = OrchestrationService(session)
     template = orch.get_template_for_ticket(ticket)
@@ -227,6 +211,7 @@ def _ticket_summary(
         stages=stages,
         block_kind=ticket.block_kind,
         blocked_on=stuck.blocked_on.get(ticket.id),
+        agent_retry=stuck.agent_retry.get(ticket.id),
         waiting_on=stuck.waiting_on.get(ticket.id, []),
         root_blockers=stuck.root_blockers.get(ticket.id, []),
     )
@@ -372,13 +357,6 @@ def _current_error(
 
 
 def _artifacts_grouped(session: Session, ticket: Ticket) -> dict:
-    from loregarden.services.artifact_service import (
-        _diff_artifact_is_valid,
-        _test_artifact_is_valid,
-        ensure_diff_artifact,
-        ensure_test_artifact,
-    )
-
     ticket_id = ticket.id
     grouped: dict = {
         "diff": None,
@@ -442,8 +420,7 @@ def _artifacts_grouped(session: Session, ticket: Ticket) -> dict:
 
     workspace = workspace_for(session, ticket.workspace_id)
     if workspace:
-        if not grouped["diff"] or not _diff_artifact_is_valid(grouped["diff"] or {}):
-            grouped["diff"] = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+        grouped["diff"] = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
         if not grouped["tests"] or not _test_artifact_is_valid(grouped["tests"] or {}):
             grouped["tests"] = ensure_test_artifact(session, ticket=ticket)
     if not grouped.get("live") and ticket.workflow_stage_status == StageStatus.AWAITING:
@@ -461,6 +438,7 @@ def _workspace_filter(session: Session, workspace: str | None):
 
 
 def _apply_ticket_query_filters(
+    session: Session,
     query,
     *,
     states: list[TicketState] | None,
@@ -472,7 +450,7 @@ def _apply_ticket_query_filters(
     if states:
         query = query.where(col(Ticket.state).in_(states))
     if blocked_on:
-        query = query.where(blocked_on_clause(blocked_on))
+        query = query.where(blocked_on_clause(blocked_on, spent_agent_blocks(session)))
     if work_item_types:
         query = query.where(col(Ticket.work_item_type).in_(work_item_types))
     if milestone:
@@ -541,6 +519,7 @@ def ticket_tree(
     if ws:
         query = query.where(Ticket.workspace_id == ws.id)
     query = _apply_ticket_query_filters(
+        session,
         query,
         states=state,
         work_item_types=work_item_type,
@@ -565,12 +544,14 @@ def ticket_tree(
     with stage_resolution_memo():
         prime_workflow_instances(session, [t.id for t in all_tickets])
         stage_names = _build_stage_names(session, all_tickets)
+    answers, retry = blocked_on_with_retry(session, all_tickets)
     return build_tree(
         session,
         all_tickets,
         stage_names=stage_names,
         members=members,
-        blocked_on=blocked_on_map(session, all_tickets),
+        blocked_on=answers,
+        agent_retry=retry,
         waiting_on=prerequisite_refs_map(session, all_tickets),
     )
 
@@ -610,6 +591,7 @@ def list_tickets(
     if ws:
         query = query.where(Ticket.workspace_id == ws.id)
     query = _apply_ticket_query_filters(
+        session,
         query,
         states=state,
         work_item_types=work_item_type,
@@ -636,7 +618,7 @@ def list_tickets(
     ticket_ids = [t.id for t in tickets]
     activity = classify_ticket_activity(session, ticket_ids)
     run_codes = _latest_run_codes(session, ticket_ids)
-    stuck = _Stuck.of(session, list(tickets))
+    stuck = StuckPage.of(session, list(tickets))
     with stage_resolution_memo():
         prime_workflow_instances(session, ticket_ids)
         return [
@@ -690,6 +672,11 @@ def create_ticket(body: TicketCreate, session: Session = Depends(get_session)) -
             external_id=body.external_id,
             depends_on=prerequisites,
         )
+    except SizeCapError as exc:
+        # Before the generic arm below, which both cap errors would otherwise
+        # reach: they are `ValueError` subclasses, so arm order is what decides
+        # whether the operator gets the structured detail or agent prose.
+        raise HTTPException(400, detail=exc.payload) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return get_ticket(ticket.id, session)
@@ -744,166 +731,6 @@ def import_tickets(
     return result
 
 
-@router.get("/{ticket_id}/triage")
-def get_ticket_triage(ticket_id: str, session: Session = Depends(get_session)) -> dict:
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    return triage_snapshot(session, ticket)
-
-
-@router.post("/{ticket_id}/triage/stop")
-def stop_triage_turn(ticket_id: str, session: Session = Depends(get_session)) -> dict:
-    """Stop the in-flight triage turn so the composer unlocks immediately.
-
-    Answers on an idle ticket too: the composer is locked by whatever the last
-    snapshot said, so the recovery path has to be reachable from the state the
-    operator is actually looking at.
-    """
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    cancel_triage_turn(session, ticket_id)
-    return triage_snapshot(session, ticket)
-
-
-@router.post("/{ticket_id}/triage/messages", status_code=202)
-def post_triage_message(
-    ticket_id: str,
-    body: TriageMessageCreate,
-    session: Session = Depends(get_session),
-) -> dict:
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    try:
-        user_message, run = start_triage_run(
-            session, ticket, body.content, auto_approve=body.auto_approve
-        )
-    except TriageConflictError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    schedule_triage_turn(run.id)
-    return {
-        "user_message": {
-            "id": user_message.id,
-            "role": user_message.role,
-            "content": user_message.content,
-            "created_at": user_message.created_at.isoformat(),
-        },
-        "run_id": run.id,
-        "status": "queued",
-    }
-
-
-@router.get("/{ticket_id}/btw")
-def get_ticket_asides(ticket_id: str, session: Session = Depends(get_session)) -> dict:
-    """Asides on this ticket, newest first.
-
-    Answered ones are also mirrored into the triage transcript; this endpoint is
-    what a surface polls to watch a pending one settle, and the only place a
-    failed one is visible at all.
-    """
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    return {
-        "exchanges": [
-            btw_service.exchange_view(session, exchange)
-            for exchange in btw_service.list_exchanges(session, ticket_id)
-        ]
-    }
-
-
-@router.post("/{ticket_id}/btw", status_code=202)
-def post_ticket_aside(
-    ticket_id: str,
-    body: BtwQuestionCreate,
-    session: Session = Depends(get_session),
-) -> dict:
-    """Ask something without disturbing whatever is running.
-
-    Deliberately has no 409 for an active run — that conflict is the entire
-    reason this endpoint exists.
-    """
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    try:
-        exchange = btw_service.ask(session, ticket, body.content)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    schedule_btw_exchange(exchange.id)
-    return btw_service.exchange_view(session, exchange)
-
-
-@router.post("/{ticket_id}/btw/{exchange_id}/escalate")
-def post_aside_escalation(
-    ticket_id: str,
-    exchange_id: str,
-    session: Session = Depends(get_session),
-) -> dict:
-    """Put the aside to the working agent itself, which does affect its run."""
-    exchange = session.get(BtwExchange, exchange_id)
-    if not exchange or exchange.ticket_id != ticket_id:
-        raise HTTPException(404, "Aside not found")
-    try:
-        btw_service.escalate(session, exchange)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return btw_service.exchange_view(session, exchange)
-
-
-@router.delete("/{ticket_id}/btw/{exchange_id}")
-def delete_ticket_aside(
-    ticket_id: str,
-    exchange_id: str,
-    session: Session = Depends(get_session),
-) -> dict:
-    """Dismiss an aside the operator no longer needs.
-
-    Takes the card off the thread; the row stays, marked, because the question
-    was really asked and an escalated one really reached the run. Idempotent, so
-    a second click on a card that has not re-rendered yet is not a 404.
-    """
-    exchange = session.get(BtwExchange, exchange_id)
-    if not exchange or exchange.ticket_id != ticket_id:
-        raise HTTPException(404, "Aside not found")
-    btw_service.delete(session, exchange)
-    return {"id": exchange.id, "deleted": True}
-
-
-@router.patch("/{ticket_id}/triage/runtime", response_model=WorkspaceRuntimeSettings)
-def patch_triage_runtime(
-    ticket_id: str,
-    body: WorkspaceRuntimeUpdate,
-    session: Session = Depends(get_session),
-) -> WorkspaceRuntimeSettings:
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    try:
-        return set_triage_runtime(session, ticket, body)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@router.patch("/{ticket_id}/runtime", response_model=WorkspaceRuntimeSettings)
-def patch_ticket_runtime(
-    ticket_id: str,
-    body: WorkspaceRuntimeUpdate,
-    session: Session = Depends(get_session),
-) -> WorkspaceRuntimeSettings:
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    try:
-        return set_ticket_orchestration_runtime(session, ticket, body)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
 @router.get("/{ticket_id}", response_model=TicketDetail)
 def get_ticket(ticket_id: str, session: Session = Depends(get_session)) -> TicketDetail:
     # The shareable id resolves here as well as the UUID: this is the endpoint a
@@ -928,6 +755,7 @@ def get_ticket(ticket_id: str, session: Session = Depends(get_session)) -> Ticke
         description=ticket.description,
         acceptance_criteria=criteria,
         checked_acceptance_criteria=load_checked(ticket.checked_criteria_json, criteria),
+        out_of_scope=load_criteria(ticket.out_of_scope_json),
         dependencies=_prerequisite_refs(session, ticket, prereq_ids),
         dependents=_dependency_refs(session, dependent_ids),
         related=_dependency_refs(session, TicketRelationService(session).related(ticket.id)),
@@ -945,7 +773,16 @@ def get_ticket(ticket_id: str, session: Session = Depends(get_session)) -> Ticke
         compatibility_posture=ticket.compatibility_posture,
         resolved_compatibility_posture=posture.posture.value,
         compatibility_posture_source=posture.source,
+        split=ticket_split(session, ticket),
+        active_orchestration=_active_orchestration_view(session, ticket),
+        ships_with=ships_with_branch(session, ticket),
+        delivery=delivery_of(session, ticket),
     )
+
+
+def _active_orchestration_view(session: Session, ticket: Ticket) -> OrchestrationRunView | None:
+    active = OrchestrationCallbackService(session).get_active_orchestration_run(ticket.id)
+    return OrchestrationRunView.model_validate(active, from_attributes=True) if active else None
 
 
 def _dependency_edge_ids(session: Session, ticket_id: str) -> tuple[list[str], list[str]]:
@@ -1107,7 +944,10 @@ def get_ticket_ledger(
     if not ticket:
         raise HTTPException(404, "Ticket not found")
     runs = RunService(session).list_runs(ticket_id=ticket_id, limit=limit)
-    return ledger_payload(runs)
+    # The capacity wait rides in this payload rather than one of its own: the
+    # Timeline's error state is written for a single read, not two.
+    waits = capacity_waits(session, ticket_id, runs)
+    return ledger_payload(runs, failed_run_error_tails(session, runs), capacity_wait=waits)
 
 
 @router.get("/{ticket_id}/artifacts", response_model=dict)
@@ -1130,15 +970,40 @@ def get_ticket_artifacts(
 @router.patch("/{ticket_id}", response_model=TicketDetail)
 def update_ticket(
     ticket_id: str,
-    body: UpdateTicketRequest,
+    body: TicketPatchRequest,
     session: Session = Depends(get_session),
 ) -> TicketDetail:
     ticket = session.get(Ticket, ticket_id)
     if not ticket:
         raise HTTPException(404, "Ticket not found")
+    if body.expected_revision is not None:
+        # The guard lives here, at the caller-driven edge, and not inside
+        # `update_ticket_manual`: that applier has ten non-test callers, two
+        # caller-driven (this one and the MCP update_ticket handler) and eight
+        # system writers. Inside it, the orchestrator's exemption would be "the
+        # optional field was None" on eight call sites that reach it by
+        # accident; out here those writes never reach the guard at all. It runs
+        # before the try block because a conflict is not a `ValueError` and must
+        # not be reachable by the 400 arm below. It runs after the 404 lookup
+        # because a conflict about a ticket that does not exist would send a
+        # caller hunting a concurrent writer instead of a typo.
+        try:
+            guard_ticket_revision(
+                session, ticket_id=ticket.id, expected_revision=body.expected_revision
+            )
+        except TicketRevisionConflict as exc:
+            # A dict detail, so `current_revision` reaches the client as a
+            # number rather than as prose a caller has to regex back out.
+            raise HTTPException(409, detail=exc.payload) from exc
     orch = OrchestrationService(session)
     try:
+        # The body is passed through unchanged: the token is an edge concern and
+        # the applier reads nothing new.
         orch.update_ticket_manual(ticket, body)
+    except SizeCapError as exc:
+        # Same arm order as `create_ticket`, for the same reason, and the same
+        # structured-detail shape this route already answers its 409 with.
+        raise HTTPException(400, detail=exc.payload) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     session.refresh(ticket)

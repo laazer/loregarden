@@ -1,10 +1,10 @@
 import type { RepositoryState } from "./workspaceRepositoryTypes";
 import type { TicketDependencyRef } from "./ticketEdgeTypes";
 import type { LogLine } from "./runLogTypes";
-import type { BlockedOn, BlockKind, WaitingOnRef } from "./waitingTypes";
+import type { AgentRetry, BlockedOn, BlockKind, WaitingOnRef } from "./waitingTypes";
 
 export type { TicketDependencyRef };
-export type { BlockedOn, BlockKind, WaitingOnRef };
+export type { AgentRetry, BlockedOn, BlockKind, WaitingOnRef };
 
 // Shared API type definitions for the Loregarden client.
 // Split out of client.ts so the module boundary separates data shapes from calls.
@@ -60,6 +60,8 @@ export interface TicketSummary {
   block_kind?: BlockKind | null;
   /** What it waits for, derived server-side; null when it is not stuck. */
   blocked_on?: BlockedOn | null;
+  /** Who starts the re-run, when `blocked_on` is "agent"; null otherwise. */
+  agent_retry?: AgentRetry | null;
   /** The tickets it waits for: blocked descendants, or unmet prerequisites. */
   waiting_on?: WaitingOnRef[];
   /** The bottom of each unmet-prerequisite chain under it: what has to move
@@ -93,6 +95,13 @@ export interface CalendarEventView {
   description: string | null;
 }
 
+/** The orchestrator split a ticket into parts: at which stage, when, and the limits it was over. */
+export interface TicketSplit {
+  stage_key: string;
+  split_at: string;
+  over_limits: string[];
+}
+
 export interface TicketTreeNode {
   id: string;
   external_id: string;
@@ -104,8 +113,12 @@ export interface TicketTreeNode {
   workflow_stage_name: string;
   workflow_stage_status: StageStatus;
   child_count: number;
+  /** The orchestrator split it into parts; its children are those parts. */
+  was_split?: boolean;
   /** What it waits for, derived server-side; absent or null when it is not stuck. */
   blocked_on?: BlockedOn | null;
+  /** Who starts the re-run, when `blocked_on` is "agent"; null otherwise. */
+  agent_retry?: AgentRetry | null;
   /** Its unfinished prerequisites — the waits the tree cannot draw. */
   waiting_on?: WaitingOnRef[];
   children: TicketTreeNode[];
@@ -165,6 +178,8 @@ export interface TicketDetail extends TicketSummary {
   acceptance_criteria: string[];
   /** The subset of `acceptance_criteria` an operator has checked off. */
   checked_acceptance_criteria: string[];
+  /** What the spec ruled out of scope, each entry with its reason. */
+  out_of_scope?: string[];
   /** Tickets this one waits for (its prerequisites). */
   dependencies?: TicketDependencyRef[];
   /** Tickets waiting on this one. */
@@ -187,6 +202,14 @@ export interface TicketDetail extends TicketSummary {
   /** What applies after inheritance, and where it came from. */
   resolved_compatibility_posture?: string;
   compatibility_posture_source?: string;
+  /** Set when the orchestrator split this ticket into parts. */
+  split?: TicketSplit | null;
+  /** The live orchestration: a run is going even while no agent is (landing, say). */
+  active_orchestration?: OrchestrationRunView | null;
+  /** Its tree's integration branch, which carries its work to the base in one PR; "" when it lands on the base itself. */
+  ships_with?: string;
+  /** Whether its landed work is on the base yet; `done` alone does not say. */
+  delivery?: Delivery;
   stages: WorkflowStageView[];
   artifacts: {
     diff?: DiffArtifact | null;
@@ -300,6 +323,8 @@ export interface LedgerAttempt {
   started_at: string | null;
   finished_at: string | null;
   duration_seconds: number | null;
+  /** The end of a failed run's stderr, where its error is; "" for any other run. */
+  error_tail: string;
 }
 
 /** One contiguous stretch of work on a stage. */
@@ -311,6 +336,32 @@ export interface LedgerVisit {
   /** Distinct lanes rather than repeated attempts. */
   is_parallel: boolean;
   attempts: LedgerAttempt[];
+  /**
+   * How long this visit spent queued for machine capacity before it started,
+   * or null when it was under the measured 5-second floor — one of 1912's five
+   * gate leases was granted in 0.1s, and a row saying "waited 0s" says nothing.
+   *
+   * Optional as well as nullable so a reader built before the field existed
+   * still typechecks; both spellings mean the same thing, which is *absent*.
+   * Never read a missing value as zero: that would claim a measurement.
+   */
+  capacity_wait_seconds?: number | null;
+  /** Whether that wait was a re-acquire after a park a person had to resolve. */
+  capacity_wait_after_park?: boolean;
+}
+
+/**
+ * What a ticket spent waiting for the machine rather than working.
+ *
+ * Null on the ledger when the capacity ledger is switched off, or when the
+ * ticket predates it and has no lease rows at all. Absent is not zero.
+ */
+export interface CapacityWait {
+  total_seconds: number;
+  /** Trips to the line, which is at most one per orchestration run. */
+  lease_count: number;
+  /** Of the total, how much was paid again after a park. */
+  reacquired_seconds: number;
 }
 
 export interface TicketLedger {
@@ -318,6 +369,7 @@ export interface TicketLedger {
   total_runs: number;
   reworked_stages: string[];
   total_seconds: number;
+  capacity_wait?: CapacityWait | null;
 }
 
 /** One row from the raw ticket artifact feed (Artifacts tab). */
@@ -516,13 +568,6 @@ export interface RuntimeOptions {
 
 export type DiscoveryStatus = "probing" | "fresh" | "stale" | "unavailable";
 
-export interface StudioExitActionRequirementCatalog {
-  requirement_kinds: StudioExitActionRequirement["kind"][];
-  capability_ids: string[];
-  credential_keys: string[];
-  authority_scopes: string[];
-}
-
 export interface WorkspaceRuntimeSettings {
   cli_adapter: string;
   claude_model: string;
@@ -568,47 +613,6 @@ export interface BrowseDirectoryEntry {
 
 export interface BrowseImportEntry extends BrowseDirectoryEntry {
   kind: "directory" | "file";
-}
-
-export interface EditorBrowseEntry extends BrowseImportEntry {}
-
-export interface EditorBrowseResponse {
-  current_path: string;
-  repo_path: string;
-  parent_path: string | null;
-  parent_repo_path: string | null;
-  context_root: string;
-  context_path: string;
-  entries: EditorBrowseEntry[];
-}
-
-export interface EditorBranchRef {
-  name: string;
-  current: boolean;
-}
-
-export interface EditorWorktreeRef {
-  path: string;
-  branch: string;
-  label: string;
-  current: boolean;
-  repo_path: string;
-}
-
-export interface EditorRefsResponse {
-  workspace_root: string;
-  context_root: string;
-  context_path: string;
-  current_branch: string;
-  branches: EditorBranchRef[];
-  worktrees: EditorWorktreeRef[];
-}
-
-export interface EditorFileResponse {
-  path: string;
-  content: string;
-  language: string;
-  size: number;
 }
 
 export interface BrowseDirectoryResponse {
@@ -716,223 +720,14 @@ export type {
   ChatIntent,
   ChatMode,
   ChatModeName,
+  ChatWait,
   TriageMessage,
   TriageRunStatus,
   TriageSendResult,
   TriageSnapshot,
 } from "./chatTypes";
 
-export interface StudioGateCheck {
-  kind: string;
-  title: string;
-  impact: string;
-}
-
-export interface StudioHandoffCheck {
-  kind: string;
-  prompt: string;
-}
-
-export interface StudioAgent {
-  id: string;
-  slug: string;
-  name: string;
-  description: string;
-  role_body: string;
-  role_file?: string;
-  default_model: string;
-  timeout: number;
-  default_skill: string;
-  mcp_enabled: boolean;
-  mcp_tools: string[];
-  gate_checks: StudioGateCheck[];
-  handoff_checks: StudioHandoffCheck[];
-  tool_grants: StudioAgentToolGrants;
-  /** Ways the configured grants will not take effect. Empty means checked and clean. */
-  tool_grant_warnings: ToolGrantWarning[];
-  built_in: boolean;
-  read_only?: boolean;
-  version?: number;
-  created_at: string;
-  updated_at: string;
-}
-
-/** How an agent's tool access is decided. Mirrors the server `ToolPosture` enum. */
-export type ToolPosture = "inherit" | "allowlist" | "unrestricted";
-
-export interface StudioAgentToolGrants {
-  posture: ToolPosture;
-  allowed_tools: string[];
-  disallowed_tools: string[];
-  /** Registered MCP server names; empty grants every enabled server. */
-  mcp_servers: string[];
-}
-
-export interface ToolGrantWarning {
-  code: string;
-  message: string;
-  tools: string[];
-}
-
-export interface StudioAgentVersion {
-  version: number;
-  created_by: string;
-  change_note: string;
-  created_at: string;
-  snapshot?: StudioAgent | null;
-}
-
-export interface StudioWorkflowVersion {
-  version: number;
-  created_by: string;
-  change_note: string;
-  created_at: string;
-  snapshot?: StudioWorkflow | null;
-}
-
-export interface StudioMcpToolGuide {
-  name: string;
-  description: string;
-  when_to_use: string;
-  example: string;
-  orchestrator_only: boolean;
-  stage_agent: boolean;
-}
-
-export interface StudioAgentPreviewProfile {
-  description: string;
-  model: string;
-  default_skill: string;
-  timeout: number;
-  always_apply: boolean | null;
-}
-
-export interface StudioAgentPreview {
-  name: string;
-  markdown: string;
-  sections: string[];
-  profile: StudioAgentPreviewProfile;
-}
-
-export interface StudioDefaults {
-  mcp_tools: string[];
-  gate_checks: StudioGateCheck[];
-  handoff_checks: StudioHandoffCheck[];
-  /** Allowed `skip_when` values, served so the client never mirrors the vocabulary. */
-  skip_conditions?: string[];
-}
-
-export interface StudioGeneratedAgent {
-  name: string;
-  slug: string;
-  description: string;
-  role_body: string;
-  default_skill: string;
-  mcp_tools: string[];
-}
-
-export interface StudioGeneratedWorkflow {
-  name: string;
-  slug: string;
-  description: string;
-  stages: StudioWorkflowStage[];
-}
-
-export interface ClassifyRoute {
-  languages: string[];
-  specialties: string[];
-  agent_id: string;
-  skill_name: string;
-  default: boolean;
-  /** Stage this route branches to. Empty means continue to the next stage in order. */
-  to_stage?: string;
-}
-
-export interface ParallelAgentSpec {
-  agent_id: string;
-  skill_name: string;
-}
-
-export type StudioExitActionRequirement =
-  | { kind: "runtime_capability"; capability_id: string }
-  | { kind: "credential"; credential_key: string }
-  | { kind: "authority"; authority_scope: string }
-  | { kind: "operator_judgment"; decision_prompt: string };
-
-export interface StudioExitAction {
-  key: string;
-  label: string;
-  description?: string;
-  requirement: StudioExitActionRequirement;
-}
-
-export interface StudioWorkflowStage {
-  key: string;
-  name: string;
-  stage_type: "agent" | "classify" | "gate" | "parallel";
-  agent_id: string;
-  skill_name: string;
-  optional: boolean;
-  order: number;
-  /** When true, authored exit_actions are evaluated before leaving the stage. */
-  exit_actions_enabled: boolean;
-  /** Typed requirements; empty when exit_actions_enabled is false. */
-  exit_actions: StudioExitAction[];
-  /** Reaching this stage ends the workflow. */
-  terminal?: boolean;
-  /** Condition under which this stage is passed over; values from StudioDefaults.skip_conditions. */
-  skip_when?: string;
-  classify_routes: ClassifyRoute[];
-  parallel_agents: ParallelAgentSpec[];
-  model: string;
-}
-
-export interface StudioWorkflow {
-  id: string;
-  slug: string;
-  name: string;
-  description: string;
-  stages: StudioWorkflowStage[];
-  transitions: WorkflowTransition[];
-  stripped_skills?: string[];
-  published_template_id: string | null;
-  published_template_slug: string;
-  built_in?: boolean;
-  source_path?: string;
-  read_only?: boolean;
-  version?: number;
-  created_at: string;
-  updated_at: string;
-}
-
-/** One stage field that differs between a Studio draft and its published template. */
-export interface StageFieldDrift {
-  field: string;
-  draft: string;
-  template: string;
-}
-
-/**
- * What publishing a Studio draft would change about the workflow that runs.
- *
- * `published: false` means the draft has never been published — not drift.
- * `stranded` counts live tickets currently sitting on a stage the publish would
- * remove; those instances read the live template, so their cursor would point at
- * a stage that no longer exists.
- */
-export interface StudioWorkflowDrift {
-  slug: string;
-  published_template_slug: string;
-  published: boolean;
-  drifted: boolean;
-  stages_added: string[];
-  stages_removed: string[];
-  stages_changed: Record<string, StageFieldDrift[]>;
-  draft_transition_count: number;
-  template_transition_count: number;
-  template_version: number;
-  stranded: { count: number; stage_keys: string[]; ticket_ids: string[] };
-}
+export type * from "./studioTypes";
 
 /**
  * One thing the workflow monitor noticed, with the numbers that evidence it.
@@ -1164,6 +959,55 @@ export interface CIStatusResponse {
   auto_fix_history: AutoFixAttempt[];
 }
 
+/** Where a ticket's landed work stands against the base (`services/base_delivery.py`). */
+export type DeliveryState = "not_landed" | "on_base" | "landed_not_on_base";
+
+export interface Delivery {
+  state: DeliveryState;
+  /** The base it is judged against ("main"). */
+  base: string;
+  /** Where it landed: the tree's integration branch, or its own. */
+  branch: string;
+  on_base_sha: string;
+  /** The tree root whose publish carries it, while it is not on the base. */
+  root_id: string;
+  root_ref: string;
+  /** The root's pending "Publish failed" card, and what it says, when there is one. */
+  publish_card_id: string;
+  publish_failure: string;
+}
+
+/** Why a done ticket's ship is not green. `pr_number`/`pr_url` are null iff never_reached_remote. */
+export type ShipReason = "failing" | "pending" | "never_reached_remote";
+
+export type PrListingState = "complete" | "incomplete" | "unavailable";
+
+export interface ShipViolation {
+  ticket_id: string;
+  external_id: string;
+  title: string;
+  reason: ShipReason;
+  pr_number: number | null;
+  pr_url: string | null;
+  check_names: string[];
+  carrying_branch: string;
+  ci_run_result: string | null;
+}
+
+/** One current probe per workspace; Home and Work items read this and never call gh. */
+export interface ShipProbe {
+  workspace_id: string;
+  workspace_slug: string;
+  probed_at: string | null;
+  listing_state: PrListingState;
+  error: string | null;
+  violations: ShipViolation[];
+}
+
+export interface DoneTicketShipResponse {
+  probes: ShipProbe[];
+}
+
 export interface ReloadStatus {
   workspace_slug: string;
   supported: boolean;
@@ -1186,3 +1030,5 @@ export interface WorkflowReassignmentPreview {
 }
 
 export type * from "./gateTypes";
+export type * from "./editorTypes";
+export type * from "./studioTypes";

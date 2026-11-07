@@ -38,8 +38,9 @@ from loregarden.models.domain.enums import (
 )
 from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.models.domain.work_item_types import WorkItemType
-from sqlalchemy import CheckConstraint, Index, UniqueConstraint
-from sqlmodel import Field, SQLModel
+from sqlalchemy import CheckConstraint, Column, Index, UniqueConstraint
+from sqlalchemy.orm import deferred
+from sqlmodel import AutoString, Field, SQLModel
 
 logger = logging.getLogger(__name__)
 
@@ -171,11 +172,18 @@ class Ticket(SQLModel, table=True):
     )
     priority: int = Field(default=3, ge=1, le=3)
     branch: str = ""
-    # Where this ticket's work landed: the commit on `landed_branch` that
-    # contains it, written by `land_ticket` at the terminal stage. Empty means
-    # not landed — which is not "done": a dependent's readiness reads this.
+    # Where this ticket's work landed: the first commit on `landed_branch`
+    # that contains it — the merge commit when a merge brought the branch in,
+    # the branch tip when `landed_branch` fast-forwarded to it. Written by
+    # `land_ticket` at the terminal stage. Empty means not landed — which is
+    # not "done": a dependent's readiness reads this.
     landed_sha: str = ""
     landed_branch: str = ""
+    # A commit on the base that holds this ticket's landed work, recorded by
+    # `base_delivery.record_base_holdings` the first time the base is seen
+    # holding it. Empty while it is not on the base, or before anything looked:
+    # `landed_sha` set and this empty is "landed, not on main".
+    on_base_sha: str = ""
     milestone: str = ""
     work_item_type: WorkItemType = Field(
         default=WorkItemType.TASK,
@@ -186,6 +194,9 @@ class Ticket(SQLModel, table=True):
     acceptance_criteria_json: str = "[]"
     #: The criteria an operator has ticked off, by text (services.acceptance_criteria).
     checked_criteria_json: str = "[]"
+    #: What the spec ruled out of this ticket's scope, each entry with its reason;
+    #: same shape as the criteria. Reviewers check findings against it (scope_round).
+    out_of_scope_json: str = "[]"
     #: Free-form labels, a JSON array of strings (see services.ticket_tags for the
     #: one place they are normalized). Not a table: tags carry no attributes of
     #: their own and are only ever read alongside the ticket that owns them.
@@ -332,8 +343,22 @@ class OrchestrationRun(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+#: `agent_runs.stdout` is a run's whole stream-json transcript, stored inline:
+#: 3.5 GB over 4,855 rows on the live database (~740 KB a run, 2026-11-05).
+#: Deferred at the mapper so a plain `select(AgentRun)` stops dragging it off
+#: disk. A reader inside a session still gets it, one extra query per row; a
+#: query that reads it over many rows asks for it with `undefer(AgentRun.stdout)`.
+#: Declared through `__mapper_args__` because SQLModel ignores
+#: `mapped_column(deferred=True)`. Two consequences for callers: reading it on a
+#: detached run raises `DetachedInstanceError`, and `model_dump()` on a run whose
+#: stdout was never loaded leaves the key out.
+#: `stderr` is left eager: its writers cap it at 4,000 characters.
+_AGENT_RUN_STDOUT = Column("stdout", AutoString, nullable=False, default="")
+
+
 class AgentRun(SQLModel, table=True):
     __tablename__ = "agent_runs"
+    __mapper_args__ = {"properties": {"stdout": deferred(_AGENT_RUN_STDOUT)}}
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     run_code: str = Field(index=True)
@@ -442,7 +467,7 @@ class AgentRun(SQLModel, table=True):
     # run that failed in a knowingly broken environment can be told apart from
     # one that failed on its own merits.
     dispatch_waiver_approval_id: str = ""
-    stdout: str = ""
+    stdout: str = Field(default="", sa_column=_AGENT_RUN_STDOUT)
     stderr: str = ""
     auto_approve: bool = Field(default=False)
     timeout_override_seconds: int | None = Field(default=None)
@@ -1237,6 +1262,10 @@ class BaxterChatMessage(SQLModel, table=True):
     skill_name: str = ""
     # Files uploaded with a user turn (see services.chat_attachments), as JSON.
     attachments_json: str = "[]"
+    # Set on assistant turns so a continuation can bind the Home row to the
+    # AgentRun the control plane minted for it. Origin acting turns stamp it
+    # in `_start_run` when that run is minted, before the CLI can register.
+    run_id: str | None = Field(default=None, foreign_key="agent_runs.id", index=True)
     created_at: datetime = Field(default_factory=utcnow)
 
 

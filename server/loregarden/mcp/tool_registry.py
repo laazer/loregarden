@@ -18,6 +18,10 @@ from typing import Any
 
 from sqlmodel import Session
 
+from loregarden.mcp.chat_wait_tool import HANDLERS as CHAT_WAIT_HANDLERS
+from loregarden.mcp.chat_wait_tool import (
+    TOOL_DEFINITIONS as CHAT_WAIT_TOOL_DEFINITIONS,  # noqa: F401 — re-export for tools.py
+)
 from loregarden.mcp.devdocs_tool import search_reference_tool
 from loregarden.mcp.disk_usage_tool import disk_usage_tool
 from loregarden.mcp.docker_capacity_tool import (
@@ -39,6 +43,7 @@ from loregarden.mcp.github_issue_tool import sync_github_issues
 from loregarden.mcp.initiative_membership_tools import HANDLERS as INITIATIVE_MEMBERSHIP_HANDLERS
 from loregarden.mcp.initiative_plan_tools import HANDLERS as INITIATIVE_PLAN_HANDLERS
 from loregarden.mcp.local_instance_tools import HANDLERS as LOCAL_INSTANCE_HANDLERS
+from loregarden.mcp.merge_queue_tools import HANDLERS as MERGE_QUEUE_HANDLERS
 from loregarden.mcp.organization_tool import check_organization
 from loregarden.mcp.reference_tool import fetch_reference_tool
 from loregarden.mcp.survey_tools import HANDLERS as SURVEY_HANDLERS
@@ -82,10 +87,12 @@ EXTENDED_TOOLS: dict[str, ToolHandler] = {
     **INITIATIVE_PLAN_HANDLERS,
     **INITIATIVE_MEMBERSHIP_HANDLERS,
     **FEATURE_LOOP_HANDLERS,
+    **CHAT_WAIT_HANDLERS,
     **UI_ACTION_HANDLERS,
     McpTool.SYNC_GITHUB_ISSUES.value: sync_github_issues,
     **DOCUMENT_HANDLERS,
     **UX_ANSWERS_HANDLERS,
     **FIX_COVERAGE_HANDLERS,
+    **MERGE_QUEUE_HANDLERS,
     **SURVEY_HANDLERS,
 }

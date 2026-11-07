@@ -315,15 +315,19 @@ BLOCK_WRITERS: dict[str, str] = {
     ),
     "services/landing.py:_block": "delegates: artifact_service.block_ticket_for_unresolved_blocker",
     "services/orchestration_callbacks.py:block_ticket": "settles",
+    # A derived BLOCKED verdict: the stage map says blocked, settled as a decision.
+    "services/orchestration_callbacks.py:complete_stage": "settles",
     "services/gate_recovery.py:_block_after_gate_failure": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
     "services/gate_parked_sweep.py:block_parked": "settles",
+    "services/unasked_awaits.py:block_unasked_awaits": "settles",
     "services/orchestration_callbacks.py:pause_for_rework_decision": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
     "services/parallel_stage.py:_block_on_checkout_failure": "settles",
     "services/parallel_stage.py:_route_parallel_stage_failures": "settles",
+    "services/parallel_stage.py:reconcile_parallel_stage": "settles",
     "services/run_completion.py:_reroute_or_block_for_rework": "settles",
     "services/run_completion.py:settle_stage_after_failed_completion": "settles",
     "services/run_completion.py:_block_for_usage_limit": "settles",
@@ -334,6 +338,7 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/run_completion.py:advance_stage_after_run": "settles",
     "services/run_completion.py:_block_on_report": "settles",
     "services/run_service.py:settle_stranded_stages": "settles",
+    "services/criterion_gate.py:_block": "delegates: orchestration_callbacks.block_ticket",
     "services/stage_retry_budget.py:enforce_stage_retry_budget": (
         "delegates: orchestration_callbacks.block_ticket"
     ),

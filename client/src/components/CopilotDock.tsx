@@ -1,14 +1,23 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import { useActiveChatSession } from "../hooks/useActiveChatSession";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
 import { formatApprovalResolveError } from "../utils/approvalErrors";
+import { CopilotDockHeader } from "./CopilotDockHeader";
 import { DockResizeHandle } from "./DockResizeHandle";
 import { PendingApprovalsSection } from "./PendingApprovalsSection";
+import { ChatArtifactsList } from "./chat/ChatArtifactsList";
+import { DockChatWelcome } from "./chat/DockChatWelcome";
+import { GardenSky } from "./GardenSky";
 import { ChatHistoryRail } from "./chat/ChatHistoryRail";
+import { showsChatWalker } from "../lib/chatSession";
+import { primitiveHistory } from "./chat/primitiveHistory";
+import { Button } from "./ui/Button";
+import { showChatMessage } from "../lib/chatJump";
 import { quickPrompts as promptsFor } from "../lib/dockChatPrompts";
 import { useTerminalTarget } from "../hooks/useTerminalTarget";
 import { useLayoutDockEdge, useUiStore } from "../state/uiStore";
+import { ChatWaitStatus } from "./chat/ChatWaitStatus";
 import { StudioChatMessages } from "./studio/StudioChat";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 import "./CopilotDock.css";
@@ -26,8 +35,20 @@ export function CopilotDock() {
   const height = useUiStore((s) => s.copilotHeight);
   const edge = useLayoutDockEdge();
   const setDockPanelsVisible = useUiStore((s) => s.setDockPanelsVisible);
-  const { session, ticketId, pendingApprovals, branch, archive, assistantLabel, promptKind, composerBlocked } =
-    useActiveChatSession();
+  const {
+    session,
+    label,
+    ticketId,
+    pendingApprovals,
+    branch,
+    archive,
+    agents,
+    assistantLabel,
+    maximisePath,
+    promptKind,
+    composerBlocked,
+  } = useActiveChatSession();
+  const titleId = useId();
   const historyOpen = useUiStore((s) => s.copilotHistoryOpen);
   const setHistoryOpen = useUiStore((s) => s.setCopilotHistoryOpen);
   const resolveApproval = useApprovalResolution(ticketId ?? undefined);
@@ -59,6 +80,16 @@ export function CopilotDock() {
     }
   }, [terminalOpen, terminal.workspaceSlug, keptSlug]);
 
+  // Which tab the panel shows, remembered per conversation: moving to another
+  // ticket opens its chat, not the artifacts of the last one.
+  const conversation = archive?.sessionId ?? ticketId ?? label;
+  const [tabFor, setTabFor] = useState<{ conversation: string; tab: DockTab }>({ conversation, tab: "chat" });
+  const tab: DockTab = tabFor.conversation === conversation ? tabFor.tab : "chat";
+  const setTab = (next: DockTab) => setTabFor({ conversation, tab: next });
+  const chatRef = useRef<HTMLDivElement>(null);
+  const messages = session?.messages;
+  const artifacts = useMemo(() => primitiveHistory(messages ?? []), [messages]);
+
   const showTerminal = terminalOpen && Boolean(keptSlug);
   const mountTerminal = Boolean(keptSlug);
   const showChat = open && Boolean(session);
@@ -77,11 +108,19 @@ export function CopilotDock() {
   // A kept-but-hidden shell still mounts so the process survives the toggle.
   if (!panelsVisible && !mountTerminal) return null;
 
-  // The rail holds one thing at a time, and the archive is the thing that was
-  // asked for: openers are always a click away again once a thread is picked.
+  // The rail is the archive, and only while it was asked for. The openers live
+  // in the empty thread instead: a sidebar is too narrow for a rail, and hid them.
   const showHistory = Boolean(archive) && historyOpen;
   const openers = session && !composerBlocked ? promptsFor(promptKind, branch) : [];
-  const showOpeners = !showHistory && session?.messages.length === 0 && openers.length > 0;
+  // Loading draws nothing: a welcome flashing in front of a thread that is
+  // about to arrive would read as the conversation being gone.
+  const showWelcome =
+    Boolean(session) &&
+    !session?.isLoading &&
+    session?.messages.length === 0 &&
+    !showsChatWalker(Boolean(session?.isBusy), session?.runStatus) &&
+    session?.runStatus !== "waiting" &&
+    pendingApprovals.length === 0;
 
   const sendQuick = (content: string) => {
     if (!session || session.isBusy || session.loadError || composerBlocked) return;
@@ -102,12 +141,78 @@ export function CopilotDock() {
       {panelsVisible ? <DockResizeHandle edge={edge} /> : null}
       <div className={`copilot-dock-body${showTerminal && !showChat ? " copilot-dock-body--bleed" : ""}`}>
         {showChat && session && (
-          <div className="copilot-dock-chat">
+          <section className="copilot-dock-chat" aria-labelledby={titleId}>
+            <CopilotDockHeader
+              titleId={titleId}
+              context={label}
+              agents={agents}
+              busy={session.isBusy}
+              archive={archive}
+              maximisePath={maximisePath}
+            />
+            <DockTabs
+              idPrefix={titleId}
+              tab={tab}
+              artifactCount={artifacts.length}
+              onSelect={setTab}
+            />
+            <div
+              className="copilot-dock-tab-panel copilot-dock-artifacts"
+              role="tabpanel"
+              id={`${titleId}-panel-artifacts`}
+              aria-labelledby={`${titleId}-tab-artifacts`}
+              hidden={tab !== "artifacts"}
+            >
+              {tab === "artifacts" ? (
+                <ChatArtifactsList
+                  entries={artifacts}
+                  onSubmit={sendQuick}
+                  onShowInChat={(messageId) => {
+                    setTab("chat");
+                    // After the chat panel is shown again: a hidden turn cannot scroll into view.
+                    requestAnimationFrame(() => showChatMessage(messageId, chatRef.current ?? document));
+                  }}
+                />
+              ) : null}
+            </div>
+            <div
+              ref={chatRef}
+              className="copilot-dock-chat-row copilot-dock-tab-panel"
+              role="tabpanel"
+              id={`${titleId}-panel-chat`}
+              aria-labelledby={`${titleId}-tab-chat`}
+              hidden={tab !== "chat"}
+            >
             <div className="copilot-dock-chat-main">
+              {/* The chat page's night sky, behind the turns. Its vines stay on
+                  the page: a sidebar has no room for them. */}
+              <GardenSky />
+              {showWelcome ? (
+                <DockChatWelcome
+                  assistantLabel={assistantLabel}
+                  context={label}
+                  promptKind={promptKind}
+                  prompts={openers}
+                  promptsDisabled={session.isBusy}
+                  blocked={composerBlocked}
+                  loadError={Boolean(session.loadError)}
+                  onPick={sendQuick}
+                  onOpenHistory={archive && !showHistory ? () => setHistoryOpen(true) : undefined}
+                />
+              ) : (
               <StudioChatMessages
                 messages={session.messages}
-                emptyMessage={composerBlocked ?? "No messages yet."}
-                isThinking={session.isBusy && pendingApprovals.length === 0}
+                emptyMessage={session.isLoading ? "" : (composerBlocked ?? undefined)}
+                isThinking={
+                  showsChatWalker(session.isBusy, session.runStatus) &&
+                  pendingApprovals.length === 0
+                }
+                trailingStatus={
+                  session.runStatus === "waiting" && session.wait ? (
+                    <ChatWaitStatus wait={session.wait} />
+                  ) : null
+                }
+                thinkingMessage="Baxter is looking…"
                 activeTurnId={session.activeTurnId}
                 assistantLabel={assistantLabel}
                 // The action bar already shows the agent beside the composer; a
@@ -157,48 +262,26 @@ export function CopilotDock() {
                   ) : null
                 }
               />
+              )}
             </div>
-            {(showHistory || showOpeners) && (
-              // Beside the turns rather than beneath them: stacked, the openers
-              // sat between the thread and the composer and pushed the turns up
-              // every time the thread was empty.
+            {showHistory && archive && (
+              // Beside the turns rather than over them: switching threads is a
+              // detour, and the conversation stays readable while it lasts.
               <aside className="copilot-dock-rail">
-                {showHistory && archive ? (
-                  <ChatHistoryRail
-                    scope={archive.scope}
-                    activeSessionId={archive.sessionId}
-                    onSelectSession={(id) => {
-                      archive.openSession(id);
-                      // The rail was a detour: showing the picked conversation
-                      // matters more than keeping the list up.
-                      setHistoryOpen(false);
-                    }}
-                  />
-                ) : (
-                  <>
-                    <span className="copilot-dock-rail-label">Try asking</span>
-                    {openers.map((prompt) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        className="copilot-dock-rail-btn"
-                        disabled={session.isBusy || session.loadError}
-                        onClick={() => sendQuick(prompt)}
-                      >
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="var(--ac2)" aria-hidden>
-                          <ellipse cx="7" cy="8" rx="1.9" ry="2.5" />
-                          <ellipse cx="12" cy="6" rx="1.9" ry="2.7" />
-                          <ellipse cx="17" cy="8" rx="1.9" ry="2.5" />
-                          <path d="M12 11c3 0 5 2.1 5 4.3 0 1.9-1.7 2.5-3 2.5-.9 0-1.3-.4-2-.4s-1.1.4-2 .4c-1.3 0-3-.6-3-2.5C7 13.1 9 11 12 11z" />
-                        </svg>
-                        <span>{prompt}</span>
-                      </button>
-                    ))}
-                  </>
-                )}
+                <ChatHistoryRail
+                  scope={archive.scope}
+                  activeSessionId={archive.sessionId}
+                  onSelectSession={(id) => {
+                    archive.openSession(id);
+                    // The rail was a detour: showing the picked conversation
+                    // matters more than keeping the list up.
+                    setHistoryOpen(false);
+                  }}
+                />
               </aside>
             )}
-          </div>
+            </div>
+          </section>
         )}
 
         {mountTerminal && keptSlug && (
@@ -217,6 +300,55 @@ export function CopilotDock() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+type DockTab = "chat" | "artifacts";
+
+const DOCK_TABS: readonly DockTab[] = ["chat", "artifacts"];
+
+/**
+ * The conversation, or everything it has made. Arrow keys move between the
+ * two as a tablist's do; the panels stay mounted so the thread keeps its
+ * scroll position across a switch.
+ */
+function DockTabs({
+  idPrefix,
+  tab,
+  artifactCount,
+  onSelect,
+}: {
+  idPrefix: string;
+  tab: DockTab;
+  artifactCount: number;
+  onSelect: (tab: DockTab) => void;
+}) {
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    event.preventDefault();
+    const next = DOCK_TABS[(DOCK_TABS.indexOf(tab) + 1) % DOCK_TABS.length];
+    onSelect(next);
+    document.getElementById(`${idPrefix}-tab-${next}`)?.focus();
+  };
+  return (
+    <div className="copilot-dock-tabs" role="tablist" aria-label="Baxter" onKeyDown={onKeyDown}>
+      {DOCK_TABS.map((id) => (
+        <Button
+          key={id}
+          variant="plain"
+          role="tab"
+          id={`${idPrefix}-tab-${id}`}
+          aria-selected={tab === id}
+          aria-controls={`${idPrefix}-panel-${id}`}
+          tabIndex={tab === id ? 0 : -1}
+          className={`copilot-dock-tab${tab === id ? " is-on" : ""}`}
+          onClick={() => onSelect(id)}
+        >
+          {id === "chat" ? "Chat" : "Artifacts"}
+          {id === "artifacts" && artifactCount > 0 ? <span className="copilot-dock-tab-count">{artifactCount}</span> : null}
+        </Button>
+      ))}
     </div>
   );
 }

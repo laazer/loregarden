@@ -19,6 +19,7 @@ from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
     ChatSurface,
+    ChatWait,
     RunStatus,
     Ticket,
     TriageMessage,
@@ -26,7 +27,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.agent_turn_runner import (
     AgentTurnRequest,
-    chat_advisory_reason,
+    TurnIntent,
     resolve_chat_intent,
     run_agent_turn,
 )
@@ -37,15 +38,27 @@ from loregarden.services.chat_thinking import (
     finish_chat_turn_thinking,
     with_thinking_part,
 )
+from loregarden.services.chat_wait import (
+    attach_continuation_run,
+    cancel_wait,
+    continuation_blocks,
+    outstanding_for,
+    take_continuation,
+)
 from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import CHAT_SURFACE_DEFAULT, resolve_chat_adapter
 from loregarden.services.interruption_messages import restart_interruption_message
 from loregarden.services.run_cancellation import request_cancel
 from loregarden.services.run_capacity import host_capacity_for_run
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY, find_active_run
-from loregarden.services.run_lease import lease_renewal
+from loregarden.services.run_concurrency import (
+    TRIAGE_STAGE_KEY,
+    find_active_run,
+    new_run_code,
+)
+from loregarden.services.run_lease import supervised
 from loregarden.services.run_service import fail_stale_handoff_runs
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import (
     TRIAGE_AGENT_ID,
     TRIAGE_AGENT_NAME,
@@ -53,6 +66,7 @@ from loregarden.services.triage_service import (
     apply_triage_runtime_overrides,
     build_triage_prompt,
     list_triage_messages,
+    resolve_ticket_chat_mode,
 )
 from sqlmodel import Session, col, select
 
@@ -91,7 +105,17 @@ def start_triage_run(
     # phantom run cannot lock the operator out of chat.
     fail_stale_handoff_runs(session, ticket_id=ticket.id)
 
-    if find_active_run(session, ticket.id):
+    # Only another Baxter turn blocks this one. A stage run on the ticket does
+    # not: the operator is talking to Baxter, not to whichever agent the
+    # pipeline happens to be running, and refusing here is what pushed every
+    # message onto that agent's log (the aside channel) for as long as the
+    # ticket was working. The turn still cannot collide with the stage — it is
+    # forced read-only at execution time, see `_intent_beside_stage`.
+    if find_active_run(session, ticket.id, only_agent_id=TRIAGE_AGENT_ID):
+        raise TriageConflictError(
+            f"{TRIAGE_AGENT_NAME} is still answering on this ticket — wait for that reply."
+        )
+    if outstanding_for(session, ChatSurface.TICKET_TRIAGE, ticket.id) is not None:
         raise TriageConflictError(
             "Another run is already active for this ticket — wait for it to finish."
         )
@@ -124,12 +148,48 @@ def start_triage_run(
     return user_message, run
 
 
+def start_triage_continuation(
+    session: Session, ticket: Ticket, *, origin: AgentRun, wait: ChatWait
+) -> AgentRun:
+    """Mint a new triage AgentRun for a finished wait. No user row."""
+    run = AgentRun(
+        run_code=new_run_code(),
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id=TRIAGE_AGENT_ID,
+        stage_key=TRIAGE_STAGE_KEY,
+        status=RunStatus.QUEUED,
+        auto_approve=origin.auto_approve,
+        worktree_id=origin.worktree_id,
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    attach_continuation_run(session, wait, run.id)
+    if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
+        schedule_triage_turn(run.id)
+    return run
+
+
+def _intent_beside_stage(session: Session, ticket: Ticket, adapter: str) -> tuple[TurnIntent, str]:
+    """This turn's intent and, when advisory, the operator-facing reason.
+
+    Decided at execution rather than when the message was queued: that is when
+    the overlap with a stage run would happen, and the stage may have started
+    or finished in between. See ``resolve_ticket_chat_mode``.
+    """
+    mode = resolve_ticket_chat_mode(session, ticket, adapter)
+    if mode.can_act:
+        return resolve_chat_intent(adapter), ""
+    return "advisory", mode.reason
+
+
 class TriageTurnExecutor:
     def __init__(self, session: Session) -> None:
         self.session = session
 
     def execute(self, run: AgentRun, ticket: Ticket) -> None:
-        workspace = self.session.get(Workspace, ticket.workspace_id)
+        workspace = workspace_for_ticket(self.session, ticket)
         if not workspace:
             self._finish(
                 run, ticket, status=RunStatus.FAILED, reply="", stderr="Ticket workspace not found"
@@ -152,13 +212,21 @@ class TriageTurnExecutor:
         )
         # Capability map — not adapter name. Codex/Cursor/LM Studio execute via
         # writable oneshot; Claude via the permission bridge.
-        intent = resolve_chat_intent(selected)
+        intent, advisory_reason = _intent_beside_stage(self.session, ticket, selected)
         history = list_triage_messages(self.session, ticket.id)
         latest_user_message = history[-1].content if history and history[-1].role == "user" else ""
         # Bound once: three sites downstream turn on it, and the third was
         # enough for the string-vocabulary gate to call it an untyped vocabulary
         # — which it is, until `TurnIntent` stops being a Literal alias.
         acting = intent == "execute"
+        payload = take_continuation(self.session, run.id)
+        extra = (
+            continuation_blocks(
+                payload.exit_code, payload.log_tail, payload.command, payload.log_path
+            )
+            if payload is not None
+            else None
+        )
         prompt = build_triage_prompt(
             ticket,
             history,
@@ -166,7 +234,8 @@ class TriageTurnExecutor:
             session=self.session,
             agent=agent,
             interactive=acting,
-            advisory_reason=chat_advisory_reason(selected),
+            advisory_reason=advisory_reason,
+            extra_sections=extra,
         )
         try:
             turn = run_agent_turn(
@@ -257,7 +326,7 @@ class TriageTurnExecutor:
             content=settled.content,
             # Resolved at write time so the thread renders its cards after a
             # reload instead of degrading to the raw fenced JSON.
-            parts_json=with_thinking_part(settled.parts_json, thinking),
+            parts_json=with_thinking_part(settled.parts_json, thinking, content=settled.content),
             run_id=run.id if run else None,
         )
         self.session.add(assistant_message)
@@ -284,7 +353,7 @@ def execute_triage_turn_background(run_id: str) -> None:
             # that thinks for longer than AGENT_RUN_LEASE is reaped mid-answer
             # by the sweep — 7 of the 10 lease expiries in the fortnight before
             # this were Baxter turns with `last_seen_at` never stamped.
-            with host_capacity_for_run(session, run), lease_renewal(run.id):
+            with supervised(run.id, host_capacity_for_run(session, run)):
                 TriageTurnExecutor(session).execute(run, ticket)
     except Exception as exc:
         logger.exception("Background triage turn failed: %s", run_id)
@@ -394,6 +463,7 @@ def cancel_triage_turn(
     """
     run = find_active_run(session, ticket_id, only_agent_id=TRIAGE_AGENT_ID)
     if not run:
+        cancel_wait(session, ChatSurface.TICKET_TRIAGE, ticket_id)
         return None
 
     try:

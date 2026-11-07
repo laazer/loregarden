@@ -312,9 +312,10 @@
 
 /* ---- the detail ---------------------------------------------------------- */
 
+/* The app's ground shows through, as it does beside it; the border keeps the
+   two panes apart. */
 .rl-detail {
   border-left: 1px solid var(--bd);
-  background: var(--bg1);
 }
 
 .rl-detail-head {
@@ -322,7 +323,8 @@
   top: 0;
   z-index: 1;
   padding: 12px 18px 10px;
-  background: var(--bg1);
+  background: var(--garden-veil);
+  backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--bd);
 }
 
@@ -790,6 +792,64 @@
   color: var(--aml);
 }
 
+/* A pasted list: one row per link found, its name and reason editable. */
+.rl-paste-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+
+.rl-paste-table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--txm);
+  padding: 0 8px 6px 0;
+}
+
+.rl-paste-table td {
+  padding: 6px 8px 6px 0;
+  vertical-align: top;
+  border-top: 1px solid var(--bd);
+}
+
+.rl-paste-table td:nth-child(1) {
+  width: 22%;
+}
+
+.rl-paste-table td:nth-child(2) {
+  width: 26%;
+  padding-top: 12px;
+}
+
+.rl-paste-table td:last-child {
+  width: 1%;
+  padding-right: 0;
+}
+
+.rl-paste-table input,
+.rl-paste-table textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+@media (max-width: 640px) {
+  .rl-paste-table thead {
+    display: none;
+  }
+
+  .rl-paste-table tr,
+  .rl-paste-table td {
+    display: block;
+    width: auto;
+  }
+
+  .rl-paste-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--txm);
+  }
+}
+
 /* Who a review is for: workspaces to read for, initiatives to feed. */
 .rl-targets {
   display: flex;
@@ -933,4 +993,42 @@
   display: block;
   font-size: var(--fs-micro);
   color: var(--vil);
+}
+
+/* Auto re-review settings (ReferenceAutoRereview.tsx) */
+.rl-rereview-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-body);
+  color: var(--tx);
+}
+
+.rl-rereview-heading {
+  margin: 0 0 6px;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--txm);
+}
+
+.rl-rereview-excluded {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-small);
+}
+
+.rl-rereview-excluded li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rl-rereview-note {
+  margin: 0;
+  font-size: var(--fs-small);
 }

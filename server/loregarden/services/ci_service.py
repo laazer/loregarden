@@ -40,6 +40,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.ci_autofix_dispatch import block_for_ci, dispatch_ci_fix
 from loregarden.services.ci_checks import (
     OpenPullRequest,
@@ -48,12 +49,16 @@ from loregarden.services.ci_checks import (
     failure_logs,
     rollup,
 )
-from loregarden.services.git_branch import resolve_ticket_branch
 from loregarden.services.git_merge_noco import rev
 from loregarden.services.publish_tree import published_branch
 from loregarden.services.root_integration_sync import take_integration_branch
-from loregarden.services.target_branch import TargetBranchError, integration_branch_for
+from loregarden.services.target_branch import (
+    TargetBranchError,
+    integration_branch_for,
+    subtree_root,
+)
 from loregarden.services.ticket_ids import resolve as resolve_external_id
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
@@ -403,7 +408,7 @@ class CIService:
                 f"{settings.ci_retry_limit} fix attempt(s) ({result.failure_summary}). "
                 "Fix it on the branch and requeue.",
             )
-        reachable = _reachable_branches(ticket)
+        reachable = _reachable_branches(self.session, ticket)
         if branch not in reachable:
             return (
                 AutoFixRefusal.UNREACHABLE_BRANCH,
@@ -468,7 +473,7 @@ class CIService:
         result = self.latest_result(ticket.id)
         if result is None:
             return AutoFixOutcome(None, AutoFixRefusal.NOT_FAILING, "no CI result for this ticket")
-        workspace = self.session.get(Workspace, ticket.workspace_id)
+        workspace = workspace_for_ticket(self.session, ticket)
         if workspace is None:
             return AutoFixOutcome(
                 None, AutoFixRefusal.DISPATCH_FAILED, "the ticket has no workspace"
@@ -510,12 +515,20 @@ class CIService:
         return len(rows)
 
 
-def _reachable_branches(ticket: Ticket) -> tuple[str, ...]:
-    """The PR branches a repair turn on ``ticket`` can commit to: its own, and the
-    integration branch named after it when it roots a tree."""
+def _reachable_branches(session: Session, ticket: Ticket) -> tuple[str, ...]:
+    """The PR branches a repair turn on ``ticket`` can commit to: its own, and
+    its tree's integration branch.
+
+    This asks for ``subtree_root``'s integration branch directly rather than
+    going through ``landing_target``, and deliberately skips its
+    ``root.id == ticket.id`` check: a root ticket's repair turn may still
+    commit to its own tree's integration branch (its children's work lands
+    there before the root's own branch takes it), so the root case is not the
+    base-branch case `landing_target` treats it as for PR duplication.
+    """
     own = resolve_ticket_branch(ticket)
     try:
-        return own, integration_branch_for(ticket)
+        return own, integration_branch_for(subtree_root(session, ticket))
     except TargetBranchError:
         return (own,)
 

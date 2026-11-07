@@ -11,6 +11,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 __all__ = [
+    "SurveyCardKind",
     "SurveyEvidenceStance",
     "SurveyFindingClaim",
     "SurveyFindingStatus",
@@ -83,9 +84,9 @@ class LicenceUse(StrEnum):
 
     #: Code may be quoted and reimplemented closely.
     FULL = "full"
-    #: Copyleft, unlicensed or manifest-only: read for patterns, copy nothing.
+    #: Copyleft, source-available, unlicensed or manifest-only: read for patterns, copy nothing.
     PATTERNS_ONLY = "patterns_only"
-    #: Not read at all (non-commercial, source-available, or unreadable terms).
+    #: Not read at all: licence terms the classifier cannot read.
     EXCLUDED = "excluded"
 
 
@@ -98,6 +99,9 @@ class SurveyPassMode(StrEnum):
     CONTINUATION = "continuation"
     #: Re-read an already-surveyed source against one new question.
     SCOPED = "scoped"
+    #: Read what changed upstream since the reviewed commit, queued by auto
+    #: re-review (`reference_survey.rereview`).
+    REREVIEW = "rereview"
 
 
 class SurveyPassStatus(StrEnum):
@@ -211,6 +215,8 @@ class SurveyQueueAction(StrEnum):
     UNLINK_INITIATIVE = "unlink_initiative"
     CHECK_UPSTREAM = "check_upstream"
     REVIEW_NOW = "review_now"
+    #: Take a source out of auto re-review, or put it back (`rereview.set_excluded`).
+    SET_AUTO_REREVIEW = "set_auto_rereview"
 
 
 class SurveyPassAction(StrEnum):
@@ -265,3 +271,22 @@ class SurveyTopic(StrEnum):
     SIMILAR_TOOLS = "similar_tools"
     AGENT_ORCHESTRATION = "agent_orchestration"
     TESTING_VERIFICATION = "testing_verification"
+
+
+class SurveyCardKind(StrEnum):
+    """Which inbox card the survey filed (`reference_survey.inbox`).
+
+    The card is keyed by this and its source, not by its title: a title is copy,
+    and copy changes.
+    """
+
+    #: A proposed source waiting to be admitted. Approve admits it, Reject refuses it.
+    ADMISSION = "admission"
+    CLONE_FAILED = "clone_failed"
+    LICENCE_REFUSED = "licence_refused"
+    LICENCE_DISAGREEMENT = "licence_disagreement"
+    PASS_ABANDONED = "pass_abandoned"
+    PASS_NOT_QUEUED = "pass_not_queued"
+    NO_CARRIER_PARENT = "no_carrier_parent"
+    DISCOVERY_NOT_QUEUED = "discovery_not_queued"
+    WRITE_DID_NOT_LAND = "write_did_not_land"

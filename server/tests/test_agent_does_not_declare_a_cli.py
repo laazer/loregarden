@@ -41,6 +41,7 @@ from loregarden.services.cli_settings import (
     resolve_effective_adapter,
     resolve_runtime_effective,
 )
+from loregarden.services.studio_agent_prompt import _studio_agent_dict
 from loregarden.services.studio_generation import (
     AGENT_GENERATE_JSON_SCHEMA,
     parse_agent_generate_payload,
@@ -49,7 +50,6 @@ from loregarden.services.studio_service import (
     _AGENT_SNAPSHOT_FIELDS,
     _AGENT_UPDATE_COLUMNS,
     StudioService,
-    _studio_agent_dict,
 )
 from pydantic import ValidationError
 from sqlalchemy import create_engine, text

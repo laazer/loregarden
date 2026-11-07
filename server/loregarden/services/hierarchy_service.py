@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from loregarden.models.domain import (
     VALID_HIERARCHY,
+    AgentRetry,
     BlockedOn,
     Ticket,
     TicketTreeNode,
@@ -13,6 +14,8 @@ from loregarden.models.domain import (
 )
 from loregarden.services.ticket_dependencies import refuse_reparent_onto_a_prerequisite
 from loregarden.services.ticket_ids import respell_external_id
+from loregarden.services.ticket_split_view import split_ticket_ids
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, col, select
 
 
@@ -66,6 +69,7 @@ def build_tree(
     stage_names: dict[str, str] | None = None,
     members: dict[str, list[str]] | None = None,
     blocked_on: dict[str, BlockedOn] | None = None,
+    agent_retry: dict[str, AgentRetry] | None = None,
     waiting_on: dict[str, list[WaitingOnRef]] | None = None,
 ) -> list[TicketTreeNode]:
     """Assemble a forest from a flat ticket list (roots = no parent).
@@ -77,8 +81,10 @@ def build_tree(
     stage_names = stage_names or {}
     members = members or {}
     blocked_on = blocked_on or {}
+    agent_retry = agent_retry or {}
     waiting_on = waiting_on or {}
     by_id = {t.id: t for t in tickets}
+    split_ids = split_ticket_ids(session, [t.id for t in tickets])
     workspace_slugs: dict[str | None, str] = {None: ""}
     for ticket in tickets:
         wid = ticket.workspace_id
@@ -116,7 +122,9 @@ def build_tree(
             workflow_stage_name=stage_names.get(ticket.id, ""),
             workflow_stage_status=ticket.workflow_stage_status,
             blocked_on=blocked_on.get(ticket.id),
+            agent_retry=agent_retry.get(ticket.id),
             waiting_on=waiting_on.get(ticket.id, []),
+            was_split=ticket.id in split_ids,
         )
 
     def member_node(ticket: Ticket) -> TicketTreeNode:
@@ -225,7 +233,7 @@ def _respell_subtree(session: Session, ticket: Ticket) -> None:
     """
     if ticket.workspace_id is None:
         return
-    workspace = session.get(Workspace, ticket.workspace_id)
+    workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         return
     for item in [ticket, *descendants_by_root(session, [ticket.id])[ticket.id]]:

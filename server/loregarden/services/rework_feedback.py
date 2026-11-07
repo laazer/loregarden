@@ -36,9 +36,9 @@ from loregarden.models.domain import (
     ReworkArtifactKind,
     ReworkStopReason,
     Ticket,
-    Workspace,
 )
 from loregarden.services.git_commit_push_service import head_commit_sha
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_run_root, resolve_workspace_root
 from sqlmodel import Session, select
 
@@ -95,7 +95,7 @@ def _tree_sha(session: Session, ticket: Ticket, run_id: str | None) -> str:
     `resolve_run_root` already falls back to the workspace checkout for a run
     with no worktree, or one whose directory has been cleaned up.
     """
-    workspace = session.get(Workspace, ticket.workspace_id)
+    workspace = workspace_for_ticket(session, ticket)
     if not workspace:
         return ""
     root = resolve_workspace_root(workspace)
@@ -153,6 +153,12 @@ def _entries(session: Session, ticket: Ticket, target_stage: str) -> list[Artifa
             .order_by(Artifact.created_at)
         ).all()
     )
+
+
+def latest_rework_context(session: Session, ticket: Ticket, target_stage: str) -> str:
+    """The newest round's context for ``target_stage``, or "" when there is none."""
+    entries = _entries(session, ticket, target_stage)
+    return _context_of(entries[-1]) if entries else ""
 
 
 def _newest_reset_at(session: Session, ticket: Ticket, target_stage: str) -> datetime | None:

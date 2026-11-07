@@ -302,16 +302,23 @@ def test_r6_source_label_includes_process_default():
 
 
 def test_r8_runtime_model_select_hardcodes_claude_not_a_role_cli():
-    page = (REPO / "client" / "src" / "pages" / "StudioPage.tsx").read_text(encoding="utf-8")
-    helpers = (
-        REPO / "client" / "src" / "components" / "studio" / "studioWorkflowHelpers.ts"
-    ).read_text(encoding="utf-8")
-    src = page + helpers
+    # The agent editor moved off `StudioPage` into its own components; read the
+    # page *and* them, so the move cannot carry a role CLI back in unseen.
+    paths = (
+        REPO / "client" / "src" / "pages" / "StudioPage.tsx",
+        REPO / "client" / "src" / "components" / "studio" / "AgentEditorTabs.tsx",
+        REPO / "client" / "src" / "components" / "studio" / "agentDraft.ts",
+        REPO / "client" / "src" / "components" / "studio" / "studioAgentMeta.ts",
+        REPO / "client" / "src" / "components" / "studio" / "studioWorkflowHelpers.ts",
+    )
+    src = "\n".join(path.read_text(encoding="utf-8") for path in paths)
     assert "modelOptionsForAdapter('claude'" in src or 'modelOptionsForAdapter("claude"' in src
     assert "agentDraft.adapter" not in src
     assert "selectedAgent?.adapter" not in src
     assert "selectedAgent.adapter" not in src
     assert "agent-provider" not in src
+    assert "ADAPTERS" not in src
+    assert "draft.adapter" not in src
     assert 'adapter: "claude"' not in src
     assert "adapter: 'claude'" not in src
 
@@ -331,7 +338,12 @@ def test_r10_stage_model_hardcodes_claude_not_stage_agent_adapter():
 
 
 def test_r11_client_preview_profile_has_no_provider():
-    types = (REPO / "client" / "src" / "api" / "types.ts").read_text(encoding="utf-8")
+    api_dir = REPO / "client" / "src" / "api"
+    # The Studio view types were lifted out of `types.ts` into `studioTypes.ts`,
+    # which `types.ts` re-exports; read both so the move cannot hide a leftover.
+    types = "\n".join(
+        (api_dir / name).read_text(encoding="utf-8") for name in ("types.ts", "studioTypes.ts")
+    )
     block = types.split("export interface StudioAgentPreviewProfile")[1].split("}")[0]
     assert "provider" not in block
     agent_block = types.split("export interface StudioAgent {")[1].split("}")[0]

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Approval, Ticket
 from loregarden.models.domain.survey_enums import (
+    SurveyCardKind,
     SurveyPassMode,
     SurveyPassStatus,
     SurveySourceKind,
@@ -20,7 +21,7 @@ from loregarden.models.domain.survey_tables import SurveyPass, SurveySource
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.reference_survey import feeder
 from loregarden.services.reference_survey.errors import SurveyError
-from loregarden.services.reference_survey.inbox import file_card
+from loregarden.services.reference_survey.inbox import SurveyCardKey, file_card
 from loregarden.services.reference_survey.queue import enqueue_source
 from loregarden.services.reference_survey.schedule import (
     FIRST_IN_LINE,
@@ -174,7 +175,12 @@ def test_review_now_refuses_a_source_not_admitted(ctx, status, approval, message
     source = _source(session, world, "gated", status=status, queued=False)
     if approval:
         card = file_card(
-            session, workspace_id=world.workspace_id, title="Admit", impact="i", level="medium"
+            session,
+            workspace_id=world.workspace_id,
+            key=SurveyCardKey(kind=SurveyCardKind.ADMISSION, source_id=source.id),
+            title="Admit",
+            impact="i",
+            level="medium",
         )
         source.approval_id = card.id
         session.add(source)
@@ -246,6 +252,32 @@ def test_an_agent_reviews_now_through_the_queue_tool(ctx):
     answer = json.loads(raw)
     assert (answer["started"], answer["ordinal"]) == (False, 1)
     assert "tagged `reference-survey-carrier`" in answer["waiting"]
+
+
+def test_an_agent_reopens_a_refused_source_through_the_queue_tool_with_a_reason(ctx):
+    session, world, _ = ctx
+    source = _source(session, world, "busl", status=SurveySourceStatus.REFUSED, queued=False)
+    source.refused_reason = "Licence gate: BUSL-1.1 restricts commercial or competing use."
+    session.add(source)
+    session.commit()
+    _untag_carrier_parent(session, world)
+    raw = execute_tool(
+        session,
+        "loregarden_survey_queue",
+        {
+            "action": "review_now",
+            "source_id": source.id,
+            "queued_reason": "Source-available licences are read for patterns now.",
+        },
+        orchestrated=True,
+        run_id="",
+    )
+    assert json.loads(raw)["ordinal"] == 1
+    session.refresh(source)
+    assert source.status is not SurveySourceStatus.REFUSED
+    assert "Reason to read it now: Source-available licences are read for patterns now." in (
+        source.notes
+    )
 
 
 def test_a_server_with_no_loop_says_so_and_review_now_still_can_start(ctx):

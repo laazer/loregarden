@@ -44,18 +44,30 @@ Rules for this module:
 
 from __future__ import annotations
 
+import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 from loregarden.main import app
-from loregarden.models.domain import BlockKind, Workspace
+from loregarden.models.domain import (
+    AgentRun,
+    BlockKind,
+    ProcessState,
+    RunStatus,
+    WorkItemType,
+    Workspace,
+)
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.gate_runner import _run_command
+from loregarden.services.process_identity import liveness, record_process_identity
+from loregarden.services.ticket_service import TicketService
 from sqlmodel import Session
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / ".lefthook" / "scripts"
@@ -67,8 +79,6 @@ def _git(repo: Path, *args: str) -> None:
 
 
 def _scrubbed() -> dict:
-    import os
-
     env = dict(os.environ)
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         env.pop(name, None)
@@ -252,6 +262,66 @@ _LOCKED_COMPLETION = (
 )
 
 
+@pytest.fixture
+def run_whose_identity_ps_could_not_read(db_session) -> AgentRun:
+    """A run recorded while `ps` would not answer about its pid.
+
+    The loaded-machine condition of lg-run-durability-679, made deterministic:
+    `subprocess.run` raises `TimeoutExpired` across the write, so `identify`
+    answers UNKNOWN and `record_process_identity` has no stamp to store.
+
+    In a fixture, not the test body, because `xfail` absorbs call-phase
+    failures: a broken setup here would report XFAIL and prove nothing.
+    """
+    ticket = TicketService(db_session).create_ticket(
+        workspace_slug="loregarden",
+        title="unknown identity at spawn",
+        work_item_type=WorkItemType.MILESTONE,
+    )
+    run = AgentRun(
+        run_code="rc_unknown_identity",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id="backend_implementer",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+
+    def times_out(args, *rest, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    with patch("loregarden.services.process_identity.subprocess.run", times_out):
+        record_process_identity(run.id, os.getpid())
+
+    db_session.expire_all()
+    return db_session.get(AgentRun, run.id)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='lg-run-durability-679 — open: record_process_identity stores "" on an UNKNOWN '
+    "reading and liveness() short-circuits that to GONE without probing; see the spec "
+    "document R5 for the full defect and the two candidate fixes",
+)
+def test_a_run_whose_identity_could_not_be_read_is_unknown_not_gone(
+    run_whose_identity_ps_could_not_read: AgentRun,
+) -> None:
+    """AC1's own sentence, on the write side.
+
+    `identify` distinguishes "could not tell" from "gone"; the stored column
+    does not. A `ps` that times out at the moment a run is spawned therefore
+    makes that run permanently unadoptable: every consumer reads GONE, so no
+    UNKNOWN branch fires, `runs_to_spare` will not spare it, the boot reaper
+    fails it, and `_watch` never renews. The process is alive the whole time.
+    """
+    stored = run_whose_identity_ps_could_not_read
+
+    assert stored.agent_pid == os.getpid()
+    assert liveness(stored.agent_pid, stored.agent_pid_identity) is ProcessState.UNKNOWN
+
+
 @pytest.mark.xfail(
     strict=True,
     reason="lg-run-durability-906 — open: a transient SQLite lock in the completion tail "
@@ -337,3 +407,90 @@ def test_a_long_message_with_an_unclosed_bracket_keeps_most_of_itself(
         assert len(result) > under_test.limit // 2, (
             f"{label}: the cut kept {len(result)} of {under_test.limit} characters"
         )
+
+
+# --- lg-milestone-that-1421 -------------------------------------------------
+
+
+class _UndecodableCommand(NamedTuple):
+    """A configured verification command whose output is not valid UTF-8."""
+
+    command: str
+    cwd: Path
+    #: The bytes the command writes, so the assertion can name what was lost.
+    written: bytes
+
+
+@pytest.fixture(name="undecodable_verification")
+def undecodable_verification_fixture(tmp_path: Path) -> _UndecodableCommand:
+    """A command that writes one invalid byte between two readable words.
+
+    In a fixture, not the test body: `xfail` absorbs failures in the call phase
+    only, so a script this interpreter could not write would look exactly like a
+    healthy open defect. The payload is written as raw bytes through
+    `stdout.buffer`, because anything routed through `print` is encoded by the
+    child's own codec and never reaches the pipe undecodable.
+    """
+    written = bytes([0x6F, 0x6B, 0x20, 0xFF, 0xFE, 0x20, 0x62, 0x61, 0x64, 0x0A])
+    script = tmp_path / "undecodable.py"
+    script.write_text(
+        "import sys\n"
+        f"sys.stdout.buffer.write(bytes({list(written)!r}))\n"
+        "sys.stdout.buffer.flush()\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    command = shlex.join([sys.executable, str(script)])
+    probe = subprocess.run(  # noqa: S603 - the fixture's own sanity check
+        [sys.executable, str(script)], capture_output=True, check=False
+    )
+    assert probe.returncode == 1, probe
+    assert written in probe.stdout, (
+        f"the fixture's script did not emit the undecodable bytes: {probe.stdout!r}"
+    )
+    return _UndecodableCommand(command=command, cwd=tmp_path, written=written)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=UnicodeDecodeError,
+    reason=(
+        "lg-milestone-that-1421 — open: `run_verify_command` passes `text=True` to "
+        "`subprocess.run`, which decodes both pipes as UTF-8 with errors='strict', so a "
+        "command whose output carries a byte that is not valid UTF-8 raises "
+        "UnicodeDecodeError inside `subprocess.run`. The handler catches OSError and "
+        "TimeoutExpired; UnicodeDecodeError is a ValueError, so it propagates out of the "
+        "verify callback, through `merge_tips` and `land_ticket`, and takes the landing down "
+        "with no verdict and no block message — a fourth exit beside the three the module's "
+        "docstring designs for. Filed by lg-milestone-that-1419's test-break stage, which "
+        "arms `land_verify_commands` on loregarden for the first time and so moves this path "
+        "from never-executed to executed on every landing of a 9,430-test suite."
+    ),
+)
+def test_a_verification_whose_output_is_not_utf8_is_classified_and_not_a_crash(
+    undecodable_verification: _UndecodableCommand,
+) -> None:
+    """The correct behaviour: the exit status decides the verdict, and the
+    readable text survives.
+
+    Not a blanket UNAVAILABLE. "The tests failed" and "the tests never ran"
+    route to different people — the module's own docstring says so — and the
+    command here ran and failed, so FAILED with its exit code is the honest
+    answer. The output is what the land-verification receipt carries, so a
+    mangled byte must cost one character and not the whole body.
+    """
+    from loregarden.models.domain import DockerFootprint, GateOutcome
+    from loregarden.services.land_verification import run_verify_command
+
+    under_test = undecodable_verification
+
+    outcome = run_verify_command(under_test.command, under_test.cwd, footprint=DockerFootprint.NONE)
+
+    assert outcome.outcome is GateOutcome.FAILED, (
+        f"the command exited 1, so this is a failing suite: {outcome.outcome}"
+    )
+    assert not outcome.ok
+    assert outcome.exit_code == 1
+    assert "ok" in outcome.output and "bad" in outcome.output, (
+        f"the readable text either side of the bad byte was dropped: {outcome.output!r}"
+    )

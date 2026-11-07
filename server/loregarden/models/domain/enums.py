@@ -109,6 +109,15 @@ class ChatAttachmentKind(StrEnum):
     IMAGE = "image"
 
 
+class EditorChangeStatus(StrEnum):
+    """How a file differs from the merge-base, as the Editor's changed-files list shows it."""
+
+    ADDED = "added"
+    MODIFIED = "modified"
+    DELETED = "deleted"
+    UNTRACKED = "untracked"
+
+
 class PrListingState(StrEnum):
     """Whether a repository's pull-request listing is every PR it has.
 
@@ -122,6 +131,35 @@ class PrListingState(StrEnum):
     COMPLETE = "complete"
     INCOMPLETE = "incomplete"
     UNAVAILABLE = "unavailable"
+
+
+class ShipReason(StrEnum):
+    """Why a done ticket's ship is not green.
+
+    ``FAILING`` and ``PENDING`` are the carrying pull request's required-check
+    rollup; ``NEVER_REACHED_REMOTE`` is a finished tree with no pull request in
+    any state and no remote ref, so nothing was ever published to judge.
+    """
+
+    FAILING = "failing"
+    PENDING = "pending"
+    NEVER_REACHED_REMOTE = "never_reached_remote"
+
+
+class Delivery(StrEnum):
+    """Where a ticket's work stands against the base (`services.base_delivery`).
+
+    ``done`` says the pipeline finished and the work landed, usually on the
+    tree's integration branch. Only a publish and a merged PR put it on the
+    base, so the two are reported apart rather than read off ``done``.
+    """
+
+    #: Nothing recorded as landed: no `landed_sha`.
+    NOT_LANDED = "not_landed"
+    #: Landed, and a commit on the base holds it (`on_base_sha`).
+    ON_BASE = "on_base"
+    #: Landed, and the base has not been seen holding it yet.
+    LANDED_NOT_ON_BASE = "landed_not_on_base"
 
 
 class CliAdapter(str, Enum):
@@ -455,6 +493,13 @@ class ArtifactKind(StrEnum):
     #: in the bad state are repaired, which invariant catches re-entry, which test
     #: proves prevention, and the learning (`services.fix_coverage`).
     FIX_COVERAGE = "fix_coverage"
+    #: One landing's verification receipt: whether a suite ran against the tree
+    #: this ticket landed, and what it said (`services.land_verification`). A
+    #: kind of its own rather than a title convention, because the Outputs tab's
+    #: Kind filter is built from the live rows' kinds — so the answer to "was
+    #: this landing verified?" is selectable without a new control
+    #: (lg-milestone-that-1419).
+    LAND_VERIFICATION = "land_verification"
 
 
 class StageBudgetArtifactKind(StrEnum):
@@ -610,6 +655,23 @@ class ReworkArtifactKind(StrEnum):
     #: rework is supposed to act on. `rework_reroute_count` counts forward from
     #: the newest marker; `render_rework_feedback` still renders every round.
     BUDGET_RESET = "rework_budget_reset"
+
+
+class UnresolvedArtifactKind(StrEnum):
+    """The `artifacts.kind` values the unresolved-item ledger owns.
+
+    Its own kind rather than an `ArtifactKind` member or a `tickets.unresolved_json`
+    column: OPEN is the current named set, CLEAR and WAIVER are the only legal
+    shrinks, and the existing artifacts table already stores them. See
+    `services.unresolved_ledger`.
+    """
+
+    #: Current set after each write-path merge. Persist never shrinks this.
+    OPEN = "unresolved_open"
+    #: One row per waived name: name, reason, actor, run_id; `created_at` is when.
+    WAIVER = "unresolved_waiver"
+    #: One row per producer-clear: name, actor, run_id.
+    CLEAR = "unresolved_clear"
 
 
 class DispatchSurface(StrEnum):
@@ -1348,6 +1410,10 @@ class ChatAdvisoryCause(StrEnum):
     #: A BTW aside — answered by an observer reading the run's log. Read-only by
     #: design, and the one advisory state that is working as intended.
     ASIDE_OBSERVER = "aside_observer"
+    #: Ticket triage while a stage agent is writing in the same worktree. The
+    #: turn answers but does not act, so the two cannot collide. Clears itself
+    #: when that run finishes.
+    STAGE_RUN_IN_FLIGHT = "stage_run_in_flight"
 
 
 class ClassifyBasis(StrEnum):
@@ -1373,3 +1439,23 @@ class ClassifyBasis(StrEnum):
     #: The ticket's text argues for a specialty no route in this stage owns. A
     #: template defect, not a routing outcome — nothing here can be dispatched.
     UNROUTEABLE = "unrouteable"
+
+
+class RemovalOutcome(StrEnum):
+    """What a branch-triage removal actually did, as a field rather than a silence.
+
+    The three surfaces that reach a destructive act branch on this. Before it
+    existed they inferred "deleted" from "the request did not throw", so a
+    receipt-gated refusal — a 200 whose body said nothing — was counted as a
+    deletion and reported to the operator as one (lg-external-harness-1026
+    AC22). A refusal is not a transport error: the gate worked and nothing was
+    lost, which is why it is a 200 carrying this value and not a 4xx.
+    """
+
+    #: The branch, or the checkout, is gone.
+    DELETED = "deleted"
+    #: A premise refused. Nothing was deleted and nothing moved.
+    REFUSED = "refused"
+    #: Every premise held, the removal failed, and the checkout is now under an
+    #: unguessable name that only the reported path knows.
+    PARKED = "parked"

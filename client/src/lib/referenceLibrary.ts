@@ -251,9 +251,115 @@ export function nextCheckText(schedule: QueueSchedule, now: Date = new Date()): 
   return `in about ${minutes} minute${minutes === 1 ? "" : "s"}`;
 }
 
-/** The URLs in pasted text: split on commas, tabs and new lines, blanks and repeats dropped. */
+const WEB_URL = /https?:\/\/[^\s<>"'`[\]{}|\\^]+/gi;
+const TRAILING_PUNCTUATION = /[.,;:!?*_~]+$/;
+
+function count(text: string, char: string): number {
+  return text.split(char).length - 1;
+}
+
+/** A URL found in prose, without the sentence or markdown around it. */
+function trimFound(url: string): string {
+  let trimmed = url.replace(TRAILING_PUNCTUATION, "");
+  // Keep a URL's own parentheses (wiki/Foo_(bar)); drop the one that closes the prose's.
+  while (trimmed.endsWith(")") && count(trimmed, ")") > count(trimmed, "(")) {
+    trimmed = trimmed.slice(0, -1).replace(TRAILING_PUNCTUATION, "");
+  }
+  return trimmed;
+}
+
+/**
+ * The URLs in pasted text, blanks and repeats dropped. A piece between commas, tabs and
+ * new lines that is one word is taken as written, so the server can name a bad one; a
+ * piece of prose (a bulleted list, markdown, an article) gives up only its http(s) URLs.
+ */
 export function splitUrls(text: string): string[] {
-  return [...new Set(text.split(/[,\t\r\n]+/).map((part) => part.trim()).filter(Boolean))];
+  const found = text.split(/[,\t\r\n]+/).flatMap((part) => {
+    const piece = part.trim();
+    if (!/\s/.test(piece)) return piece ? [piece] : [];
+    return [...piece.matchAll(WEB_URL)].map((match) => trimFound(match[0]));
+  });
+  return [...new Set(found.filter(Boolean))];
+}
+
+/**
+ * The URLs to put in the box for a paste, or null to let the paste through as typed:
+ * only text holding prose is rewritten, so a plain list pastes unchanged.
+ */
+export function urlsFromPaste(text: string): string[] | null {
+  const prose = text.split(/[,\t\r\n]+/).some((part) => /\s/.test(part.trim()));
+  if (!prose) return null;
+  const urls = splitUrls(text);
+  return urls.length ? urls : null;
+}
+
+/** One link lifted out of a pasted list or article, with what the text said about it. */
+export interface PastedEntry {
+  url: string;
+  name: string;
+  why: string;
+}
+
+// A heading or numbered item starts an entry; text above the last one (an intro) is not its.
+const ENTRY_START = /^\s*(#{1,6}\s|\d{1,3}[.)]\s)/;
+const LIST_MARKER = /^\s*(#{1,6}\s+|\d{1,3}[.)]\s+|[-*•+]\s+)/;
+const MARKDOWN_LINK = /\[([^\]]+)\]\(\s*https?:\/\/[^\s)]*\)/i;
+// "Twenty – The Open-Source CRM": the name, then a tagline after a spaced dash or a colon.
+const NAME_BREAK = /\s+[–—-]\s+|:\s+/;
+// A label left on its own once its URL is taken out ("GitHub:", "Link —").
+const BARE_LABEL = /^[\p{L}\d .'’/]{1,24}[:–—-]$/u;
+
+function cleanLine(line: string): string {
+  return line.replace(LIST_MARKER, "").replace(/\*\*|__/g, "").trim();
+}
+
+function entryFrom(context: string[], urlLine: string, url: string): PastedEntry {
+  const startAt = context.findLastIndex((line) => ENTRY_START.test(line));
+  const before = (startAt >= 0 ? context.slice(startAt) : context).map(cleanLine).filter(Boolean);
+  const own = cleanLine(urlLine);
+  const linked = MARKDOWN_LINK.exec(own)?.[1].trim();
+  const around = own.replace(MARKDOWN_LINK, "").replace(WEB_URL, "").replace(/\s+/g, " ").trim();
+  let heading = around;
+  let rest: string[] = [];
+  if (linked) [heading, rest] = [linked, [...before, around]];
+  else if (before.length) [heading, rest] = [before[0], [...before.slice(1), around]];
+  const [name = "", ...tagline] = heading.split(NAME_BREAK);
+  const why = [tagline.join(": "), ...rest]
+    .map((part) => part.replace(/^[\s–—:-]+/, "").trim())
+    .filter((part) => part && !BARE_LABEL.test(part));
+  return { url, name: name.replace(/[\s:–—-]+$/, ""), why: why.join("\n") };
+}
+
+/**
+ * Every link in a pasted list or article, with its name and what the text said about
+ * it: the lines since the previous link, from the heading or numbered item that starts
+ * the entry. A plain list of URLs gives entries with no name or reason. Repeats are
+ * dropped, keeping the first.
+ */
+export function entriesFromPaste(text: string): PastedEntry[] {
+  const found: { context: string[]; line: string; url: string }[] = [];
+  let context: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const urls = splitUrls(line).filter((url) => /^https?:\/\//i.test(url));
+    if (urls.length === 0) {
+      if (line.trim()) context.push(line);
+      continue;
+    }
+    // Several links on one line share no description: none of it is about one of them.
+    for (const url of urls) found.push({ context: urls.length > 1 ? [] : context, line: urls.length > 1 ? "" : line, url });
+    context = [];
+  }
+  // With no heading to start it, the first entry is as long as the second; what is
+  // above that is the article's introduction.
+  const [first, second] = found;
+  if (first && second && !first.context.some((line) => ENTRY_START.test(line))) {
+    first.context = second.context.length ? first.context.slice(-second.context.length) : [];
+  }
+  const entries = new Map<string, PastedEntry>();
+  for (const { context: lines, line, url } of found) {
+    if (!entries.has(url)) entries.set(url, entryFrom(lines, line, url));
+  }
+  return [...entries.values()];
 }
 
 function pluralOf(n: number, one: string): string {
@@ -299,3 +405,6 @@ export function refusedSourceId(error: unknown): string | null {
   const detail = error.detail as { source_id?: unknown } | undefined;
   return typeof detail?.source_id === "string" ? detail.source_id : null;
 }
+
+/** The auto re-review settings query, shared by the dialog, its button and each source page. */
+export const AUTO_REREVIEW_QUERY_KEY = ["reference-auto-rereview"] as const;
