@@ -25,6 +25,7 @@ from loregarden.agents.registry import DEBUGGER_AGENT_ID
 from loregarden.models.domain import (
     AgentRun,
     ArtifactKind,
+    BlockKind,
     BlockOrigin,
     GateFaultAttribution,
     GateFixTier,
@@ -33,7 +34,6 @@ from loregarden.models.domain import (
     Ticket,
     WorkflowInstance,
     WorkflowStageDef,
-    Workspace,
 )
 from loregarden.services.artifact_service import looks_like_test_output
 from loregarden.services.autofix_commit import (
@@ -64,11 +64,28 @@ from loregarden.services.stage_retry_budget import (
     gate_failure_artifact_title,
 )
 from loregarden.services.studio_routing import took_light_route
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ticket_worktree import resolve_ticket_root
 from loregarden.services.workflow_routing import apply_stage_route
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
+
+
+#: Why a gate that never ran gets no repair turn: there was nothing to repair.
+GATE_DID_NOT_RUN_REASON = (
+    "the gate never ran, so it found nothing in the work; its cause is the machine "
+    "(capacity, a missing tool), which no agent turn can fix"
+)
+
+
+def gate_did_not_run_summary(from_stage: str) -> str:
+    """The block's pointer for a gate that examined nothing."""
+    return (
+        f"Gate at '{from_stage}' could not run, so nothing was checked; not a "
+        "finding in this ticket's code. Fix the environment it reported (Timeline "
+        "tab), then requeue."
+    )
 
 
 class GateDecision(Enum):
@@ -156,63 +173,66 @@ class GateRecovery:
         Only once those are exhausted do we fall back to today's behaviour —
         reroute for rework and pause for a human.
         """
-        workspace = self.session.get(Workspace, ticket.workspace_id)
+        workspace = workspace_for_ticket(self.session, ticket)
         if not workspace:
             # Can't run gates without a workspace; don't wedge the pipeline over it.
             return GateDecision.PASS
 
-        # Missing proof is reported as a gate failure so it inherits the whole
-        # recovery path: the stage's own agent is handed the reason and gets a
-        # bounded number of tries to attach it before a human is pulled in.
-        # Checked independently of profile.gates.enabled — a stage only opts in by
-        # declaring required_evidence, so nothing that has not asked is affected.
-        detail = self._missing_evidence_detail(ticket, stage_def, stages)
-        if not detail:
-            # Evaluate the transition gate on *every* advance — including when
-            # gates are disabled or nothing runnable is configured — and record
-            # the outcome, so a gate that ran-and-passed is auditable apart from
-            # one that never ran (ticket 88). run_transition_gates short-circuits
-            # cheaply for the disabled/skipped cases; only a real "failed" sets
-            # detail and pulls in the recovery path below.
-            result = run_transition_gates(
-                self.session,
-                profile,
-                workspace,
-                ticket,
-                from_stage=from_stage,
-                to_stage=to_stage,
-                stage_def=stage_def,
-            )
-            # A stage that has already been rerouted for a gate fix is being
-            # re-evaluated after an agent had a go at it. `count_gate_fix_attempts`
-            # is the durable record of that, so the attribution costs no new
-            # state (lg-workflow-integrity-683).
-            record_gate_evaluation(
-                self.session,
-                self.callbacks,
-                ticket,
-                orch_run,
-                result,
-                from_stage=from_stage,
-                to_stage=to_stage,
-                fix_tier=(
-                    GateFixTier.AGENT
-                    if count_gate_fix_attempts(self.session, ticket.id, from_stage)
-                    else GateFixTier.NONE
-                ),
-            )
-            if not result.ok:
-                if result.outcome is GateOutcome.UNAVAILABLE:
-                    # The gate could not run — a hung command, a binary not on
-                    # PATH. That is a fact about the machine, and handing it to
-                    # the stage's own agent buys a full CLI run that cannot
-                    # possibly fix it, then re-runs a stage that already passed.
-                    # Straight to a human.
-                    self._block_after_gate_failure(
-                        ticket, orch_run, from_stage, clean_gate_detail(result)
-                    )
-                    return GateDecision.BLOCKED
-                detail = clean_gate_detail(result)
+        # Missing required evidence is a collect_signals input (stage_verdict),
+        # settled by the write-path derive before DONE. It is not an independent
+        # GateDecision failure here. Command gates still run.
+        result = run_transition_gates(
+            self.session,
+            profile,
+            workspace,
+            ticket,
+            from_stage=from_stage,
+            to_stage=to_stage,
+            stage_def=stage_def,
+            # How the run's parent capacity lease reaches the gate: one trip to
+            # the line per run, a child of it per transition.
+            orch_run=orch_run,
+        )
+        # A stage that has already been rerouted for a gate fix is being
+        # re-evaluated after an agent had a go at it. `count_gate_fix_attempts`
+        # is the durable record of that, so the attribution costs no new
+        # state (lg-workflow-integrity-683).
+        record_gate_evaluation(
+            self.session,
+            self.callbacks,
+            ticket,
+            orch_run,
+            result,
+            from_stage=from_stage,
+            to_stage=to_stage,
+            fix_tier=(
+                GateFixTier.AGENT
+                if count_gate_fix_attempts(self.session, ticket.id, from_stage)
+                else GateFixTier.NONE
+            ),
+        )
+        if not result.ok:
+            if result.outcome is GateOutcome.UNAVAILABLE:
+                # The gate could not run — a hung command, a binary not on
+                # PATH, a capacity line that stopped moving. That is a fact
+                # about the machine, and handing it to the stage's own agent
+                # buys a full CLI run that cannot possibly fix it, then re-runs
+                # a stage that already passed. Straight to a human, as a
+                # harness block that says so: the default pointer read "gate
+                # failed", which classified as WORK and escalated as if the
+                # code were wrong (lg-machine-resource-2112).
+                self._block_after_gate_failure(
+                    ticket,
+                    orch_run,
+                    from_stage,
+                    clean_gate_detail(result),
+                    blocking_summary=gate_did_not_run_summary(from_stage),
+                    harness=True,
+                )
+                return GateDecision.BLOCKED
+            detail = clean_gate_detail(result)
+        else:
+            detail = ""
         if not detail:
             return GateDecision.PASS
 
@@ -288,11 +308,8 @@ class GateRecovery:
                 orch_run,
                 from_stage,
                 detail,
-                blocking_summary=(
-                    f"Gate at '{from_stage}' could not run, so nothing was checked; not a "
-                    "finding in this ticket's code. Fix the environment it reported (Timeline "
-                    "tab), then requeue."
-                ),
+                blocking_summary=gate_did_not_run_summary(from_stage),
+                harness=True,
             )
             return GateDecision.BLOCKED
 
@@ -585,6 +602,8 @@ class GateRecovery:
         from_stage: str,
         detail: str,
         blocking_summary: str = "",
+        *,
+        harness: bool = False,
     ) -> None:
         """Automatic fixes are exhausted: block the ticket for a person.
 
@@ -604,6 +623,9 @@ class GateRecovery:
         not the one this text describes. The gate that could not run is the case
         it was added for: "the gate failed" reads as "your code is wrong", and
         the operator would go looking for a violation that was never found.
+
+        `harness` is that same case's kind and reason: the gate never ran, so no
+        fix tier was tried and none was spent, and the block is the machine's.
         """
         self.callbacks.attach_artifact(
             ticket,
@@ -622,11 +644,14 @@ class GateRecovery:
             ticket,
             origin=BlockOrigin.CONTROL_PLANE,
             repair=RepairPolicy.withheld(
-                "the gate's automatic fixes, and any agent passes it allows, are spent"
+                GATE_DID_NOT_RUN_REASON
+                if harness
+                else "the gate's automatic fixes, and any agent passes it allows, are spent"
             ),
             stage_key=from_stage,
             message=(
                 blocking_summary
                 or f"Transition gate failed at '{from_stage}' — see the Timeline tab for details."
             ),
+            declared=BlockKind.HARNESS if harness else None,
         )

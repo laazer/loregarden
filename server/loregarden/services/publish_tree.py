@@ -11,8 +11,8 @@ alive as long as its milestone, weeks against a base taking ~96 commits a week,
 and every integration conflict filed was on such a branch (491: 29 commits
 unpublished since 09-21).
 
-What is pushed is not the branch's history but one commit cut from the base
-tip, carrying the branch merged into it, signed where the repository signs
+What is pushed is not the branch's history but one commit cut from the
+remote's base tip, fetched for the purpose (`publish_base`), carrying the branch merged into it, signed where the repository signs
 (`git_merge_noco.squash_onto`). The PR is the tree's net change, and the
 branch's own commits never reach the base. That history can carry unsigned
 commits: a ticket branch cut before 782 brought seven back into 491's branch
@@ -29,9 +29,10 @@ integration branch for it, because its target is the base, so what it
 publishes is its own branch. Before this, it found no integration branch,
 skipped, and reached `done` with its work only on a local branch.
 
-The default is push and stop. Opening a PR stays a person's decision, and in
-this repository auto-merge is off and a ruleset on the base requires checks,
-so the merge itself is a person's too.
+The default is push and stop. A workspace that turns the merge step on
+(`tree_auto_merge`) hands the PR to the merge queue (lg-milestone-that-967),
+which lands it only once the required checks passed on the merged result it
+staged on the base's tip — never `gh pr merge --auto`.
 
 Runs once per tip: a root that completes again (a requeue, a re-run) with
 nothing new on the branch publishes nothing, and neither does a branch the
@@ -46,20 +47,29 @@ integration branch first, so they are what gets pushed (`root_integration_sync`)
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from loregarden.core.event_bus import event_bus
-from loregarden.models.domain import EventType, Ticket, Workspace
+from loregarden.models.domain import EventType, MergeQueueAdmission, Ticket, Workspace
+from loregarden.services import merge_queue
+from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.git_automation import (
     AutomationResult,
+    Enqueue,
     PublishSubject,
+    StepResult,
     generated_body,
     publish_branch,
 )
-from loregarden.services.git_automation_config import enabled_steps, resolve_git_automation
-from loregarden.services.git_branch import resolve_ticket_branch
+from loregarden.services.git_automation_config import (
+    base_branch,
+    enabled_steps,
+    resolve_git_automation,
+)
 from loregarden.services.git_merge_noco import MergeOutcome, rev, squash_onto
+from loregarden.services.git_subprocess import run_git
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.publish_ref import publish_ref_for
 from loregarden.services.root_integration_sync import fold_root_branch
@@ -76,6 +86,8 @@ from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
+
+_PR_NUMBER = re.compile(r"/pull/(\d+)/?$")
 
 
 @dataclass(frozen=True)
@@ -98,6 +110,7 @@ def publish_tree(session: Session, ticket: Ticket, workspace: Workspace) -> Publ
     repo_root = resolve_workspace_root(workspace)
     if subtree_root(session, ticket).id != ticket.id or not (repo_root / ".git").exists():
         return PublishOutcome(ok=True, branch="", skipped=True)
+    base = base_branch(workspace)
     integration = integration_branch_for(ticket)
     folded = fold_root_branch(repo_root, ticket, integration)
     if folded is not None and not folded.ok:
@@ -106,7 +119,7 @@ def publish_tree(session: Session, ticket: Ticket, workspace: Workspace) -> Publ
             branch=integration,
             detail=f"the root's branch could not be folded into {integration}: {folded.detail}",
         )
-        _emit(session, ticket, resolve_git_automation(workspace, ticket).base_branch, failed)
+        _emit(session, ticket, base, failed)
         return failed
     branch, tip = published_branch(repo_root, ticket)
     if not tip:
@@ -115,12 +128,11 @@ def publish_tree(session: Session, ticket: Ticket, workspace: Workspace) -> Publ
         return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True)
 
     config = resolve_git_automation(workspace, ticket)
-    base_sha = rev(repo_root, f"refs/heads/{config.base_branch}")
-    try:
-        already_there = work_is_on(repo_root, tip, base_sha)
-    except RuntimeError as exc:
-        failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=str(exc))
-        _emit(session, ticket, config.base_branch, failed)
+    chain = tree_chain(config)
+    base_sha, already_there, failure = _base_holding(repo_root, tip, base, chain)
+    if failure:
+        failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=failure)
+        _emit(session, ticket, base, failed)
         return failed
     if already_there:
         # A ticket that committed nothing, or work that reached the base by
@@ -128,15 +140,17 @@ def publish_tree(session: Session, ticket: Ticket, workspace: Workspace) -> Publ
         # own PR, which ancestry cannot see. A push would publish a branch with
         # nothing on it, and its PR would be empty.
         return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True)
-    chain = tree_chain(config)
     prepared = _prepare(
         session, repo_root, ticket, branch=branch, base_sha=base_sha, tip=tip, config=chain
     )
     if prepared.failure:
         failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=prepared.failure)
-        _emit(session, ticket, config.base_branch, failed)
+        _emit(session, ticket, base, failed)
         return failed
-    result = publish_branch(repo_root, prepared.subject, chain)
+    enqueue = _enqueue_into_queue(
+        session, ticket, workspace, branch=branch, subject=prepared.subject, tip=tip, base=base
+    )
+    result = publish_branch(repo_root, prepared.subject, chain, enqueue)
     if result.ok and result.pr_url:
         _settle_ux_card(session, ticket, prepared.section, result.pr_url)
     outcome = PublishOutcome(
@@ -154,7 +168,7 @@ def publish_tree(session: Session, ticket: Ticket, workspace: Workspace) -> Publ
         session.add(ticket)
         session.commit()
         logger.info("Published %s at %s for %s", branch, tip[:12], ticket.external_id)
-    _emit(session, ticket, config.base_branch, outcome)
+    _emit(session, ticket, base, outcome)
     return outcome
 
 
@@ -206,6 +220,51 @@ def _prepare(
     )
 
 
+def _enqueue_into_queue(
+    session: Session,
+    root: Ticket,
+    workspace: Workspace,
+    *,
+    branch: str,
+    subject: PublishSubject,
+    tip: str,
+    base: str,
+) -> Enqueue:
+    """The chain's merge step for a tree: admit its PR to the merge queue (973).
+
+    The candidate is the integration branch's tip — the work — not the cut the
+    push published: the queue cuts it onto the base again whenever the base
+    moves, and the PR's head follows. Already queued for this exact tip is
+    success; any other refusal fails the step with the queue's own reason.
+    """
+
+    def enqueue(pr_url: str) -> StepResult:
+        number = pull_request_number(pr_url)
+        admission = merge_queue.enqueue(
+            session,
+            root,
+            workspace,
+            merge_queue.Candidate(
+                pr_number=number,
+                pr_url=pr_url,
+                pr_head_branch=subject.branch,
+                source_branch=branch,
+                head_sha=tip,
+                base_branch=base,
+            ),
+        )
+        ok = admission.admitted or admission.outcome is MergeQueueAdmission.DUPLICATE_HEAD
+        return StepResult("auto_merge", ok, f"merge queue: {admission.detail}")
+
+    return enqueue
+
+
+def pull_request_number(pr_url: str) -> int:
+    """The number at the end of a pull request URL; 0 when it names none."""
+    match = _PR_NUMBER.search(pr_url)
+    return int(match.group(1)) if match else 0
+
+
 def _settle_ux_card(session: Session, root: Ticket, section: TreeUxSection, pr_url: str) -> None:
     """Name the tickets the PR's UX section lacks answers from, or close the card."""
     if section.missing:
@@ -214,7 +273,7 @@ def _settle_ux_card(session: Session, root: Ticket, section: TreeUxSection, pr_u
         close_missing_ux_answers(session, root)
 
 
-def _emit(session: Session, ticket: Ticket, base_branch: str, outcome: PublishOutcome) -> None:
+def _emit(session: Session, ticket: Ticket, base: str, outcome: PublishOutcome) -> None:
     event_bus.publish(
         session,
         EventType.TICKET_LANDED,
@@ -223,7 +282,7 @@ def _emit(session: Session, ticket: Ticket, base_branch: str, outcome: PublishOu
         payload={
             "ok": outcome.ok,
             "branch": outcome.branch,
-            "target": base_branch,
+            "target": base,
             "landed_sha": outcome.tip if outcome.ok else "",
             "pr_url": outcome.pr_url,
             "published": True,
@@ -244,6 +303,45 @@ def published_branch(repo_root: Path, root: Ticket) -> tuple[str, str]:
         return integration, tip
     own = resolve_ticket_branch(root)
     return own, rev(repo_root, f"refs/heads/{own}")
+
+
+def _base_holding(
+    repo_root: Path, tip: str, base_branch: str, config: GitAutomationConfig
+) -> tuple[str, bool, str]:
+    """The base tip to cut from, whether it already holds ``tip``, and why not ("" when known)."""
+    base_sha, failure = publish_base(repo_root, base_branch, config)
+    if failure:
+        return "", False, failure
+    try:
+        return base_sha, work_is_on(repo_root, tip, base_sha), ""
+    except RuntimeError as exc:
+        return base_sha, False, str(exc)
+
+
+def publish_base(repo_root: Path, base_branch: str, config: GitAutomationConfig) -> tuple[str, str]:
+    """The base tip to cut the publish from, and why it could not be read ("" when it was).
+
+    A chain that pushes cuts from the remote's base, fetched now: the PR merges
+    into that, not into whatever the checkout last pulled. The primary
+    checkout's `main` sat at f05dce1d while the remote took #661 and #733, and
+    lg-external-harness-463's cut from it conflicted with the base its PR
+    targets (#692) though the branch itself merged the remote's base cleanly.
+    A chain that never pushes has no remote to answer to, and cuts nothing.
+    """
+    if "push" not in enabled_steps(config):
+        return rev(repo_root, f"refs/heads/{base_branch}"), ""
+    tracking = f"refs/remotes/origin/{base_branch}"
+    fetched = run_git(
+        ["fetch", "--quiet", "origin", f"+refs/heads/{base_branch}:{tracking}"],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if fetched.returncode != 0:
+        reason = (fetched.stderr or fetched.stdout or "").strip()
+        return "", f"could not fetch {base_branch} from origin to cut the publish from: {reason}"
+    return rev(repo_root, tracking), ""
 
 
 def tree_chain(config: GitAutomationConfig) -> GitAutomationConfig:

@@ -10,12 +10,18 @@ growing. The dispatcher below returns ``None`` for a name it does not own, so
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from sqlmodel import Session
 
 from loregarden.mcp.tool_args import reject_truncated_call
-from loregarden.models.domain import Ticket, TicketState, UpdateTicketRequest, Workspace
+from loregarden.models.domain import (
+    Ticket,
+    TicketState,
+    UpdateTicketRequest,
+    WorkflowStageView,
+)
 from loregarden.services.acceptance_criteria import (
     CRITERIA_MODES,
     load_criteria,
@@ -33,18 +39,36 @@ from loregarden.services.ticket_dependencies import (
 from loregarden.services.ticket_discovery import ticket_neighbors_mcp
 from loregarden.services.ticket_documents import document_index
 from loregarden.services.ticket_relations import TicketRelationService
+from loregarden.services.ticket_revision_guard import guard_ticket_revision
 from loregarden.services.ticket_tags import load_tags, normalize_tags
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 
 
 def ticket_state_payload(session: Session, ticket_id: str) -> dict[str, Any]:
-    """Everything an agent needs about one ticket after a write, as plain JSON."""
-    svc = OrchestrationCallbackService(session)
-    ticket = svc.resolve_ticket(ticket_id=ticket_id)
-    active = svc.get_active_orchestration_run(ticket.id)
-    orch = OrchestrationService(session)
+    """Everything an agent needs about one ticket after a write, as plain JSON.
+
+    Reconciles and persists the stage map on the way, which is right for a
+    write tool and wrong for a read; the read tools take `_state_payload` with
+    `stage_views_for_read` instead (`resolve_ticket_payload`).
+    """
+    ticket = OrchestrationCallbackService(session).resolve_ticket(ticket_id=ticket_id)
+    return _state_payload(session, ticket, OrchestrationService(session).build_stage_views)
+
+
+def _state_payload(
+    session: Session,
+    ticket: Ticket,
+    stage_views: Callable[[Ticket], list[WorkflowStageView]],
+) -> dict[str, Any]:
+    """The payload both kinds of tool return; `stage_views` decides whether it writes."""
+    active = OrchestrationCallbackService(session).get_active_orchestration_run(ticket.id)
     return {
         "ticket_id": ticket.id,
         "external_id": ticket.external_id,
+        # Every write on this transport gets this payload, so the revision is
+        # here unconditionally: an agent cannot send `expected_revision` on its
+        # next call if the key only appears when it sent one on this call.
+        "revision": ticket.revision,
         # The id this ticket read as before the restructure, so an agent working
         # from an older artifact or branch name can tell it is the same ticket.
         "legacy_external_id": ticket.legacy_external_id,
@@ -65,7 +89,7 @@ def ticket_state_payload(session: Session, ticket_id: str) -> dict[str, Any]:
             if active
             else None
         ),
-        "stages": [s.model_dump() for s in orch.build_stage_views(ticket)],
+        "stages": [s.model_dump() for s in stage_views(ticket)],
         "tags": load_tags(ticket.tags_json),
         "hierarchy": ticket_neighbors_mcp(session, ticket),
         "depends_on": ticket_summaries(
@@ -85,7 +109,7 @@ def ticket_state_payload(session: Session, ticket_id: str) -> dict[str, Any]:
 
 def blocked_by_summaries(session: Session, ticket: Ticket) -> list[dict[str, str]]:
     """`blocked_by`, each entry saying why: not done, or done but not landed (770)."""
-    workspace = session.get(Workspace, ticket.workspace_id) if ticket.workspace_id else None
+    workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         return ticket_summaries(
             session,
@@ -113,7 +137,7 @@ def ticket_summaries(session: Session, ticket_ids: list[str]) -> list[dict[str, 
     for tid in ticket_ids:
         dep = session.get(Ticket, tid)
         if dep is not None:
-            workspace = session.get(Workspace, dep.workspace_id)
+            workspace = workspace_for_ticket(session, dep)
             out.append(
                 {
                     "id": dep.id,
@@ -140,6 +164,9 @@ def ticket_body(ticket: Ticket) -> dict[str, Any]:
         "title": ticket.title,
         "description": ticket.description,
         "acceptance_criteria": load_criteria(ticket.acceptance_criteria_json),
+        # What the spec ruled out, with reasons: a finding on one of these is
+        # not new scope unless the reason is wrong.
+        "out_of_scope": load_criteria(ticket.out_of_scope_json),
     }
 
 
@@ -170,11 +197,16 @@ def resolve_ticket_payload(
         external_id=external_id,
         workspace_slug=workspace_slug,
     )
+    # A read, so the stage map is derived and not persisted. Through
+    # `build_stage_views` every get_ticket committed the ticket and its workflow
+    # instance, moving `updated_at` with no event behind it; that read as a state
+    # change at 19:26 on lg-milestone-that-2196, 52 minutes after its last one.
+    stage_views = OrchestrationService(session).stage_views_for_read
     # Planning documents on this ticket and every ancestor up to its initiative,
     # for the same reason the body rides here: an agent that is not told they
     # exist will not think to list them. Read one with loregarden_read_artifact.
     return (
-        ticket_state_payload(session, ticket.id)
+        _state_payload(session, ticket, stage_views)
         | ticket_body(ticket)
         | {"documents": document_index(session, ticket)}
     )
@@ -229,6 +261,9 @@ def _collect_update_fields(ticket: Ticket, arguments: dict[str, Any]) -> dict[st
     if "tags" in arguments:
         fields["tags"] = normalize_tags(arguments["tags"])
 
+    if "out_of_scope" in arguments:
+        fields["out_of_scope"] = arguments["out_of_scope"]
+
     if "priority" in arguments:
         priority = arguments["priority"]
         if priority < 1 or priority > 3:
@@ -256,8 +291,18 @@ def update_ticket(session: Session, svc, arguments: dict[str, Any]) -> str:
     if not fields:
         raise ValueError(
             "Nothing to update — supply at least one of: state, auto_state, title, "
-            "description, priority, acceptance_criteria, tags, parent."
+            "description, priority, acceptance_criteria, out_of_scope, tags, parent."
         )
+
+    # Read straight off the arguments: the token is an edge concern and must not
+    # reach `_collect_update_fields` or `UpdateTicketRequest`, or a call carrying
+    # only {ticket_id, expected_revision} would stop being a no-op and become a
+    # legal write that burns a revision and changes nothing. Checked after the
+    # fields guard for the same reason — a refused call must not claim the row.
+    # `is not None`, not truthiness: 0 is a real revision.
+    expected_revision = arguments.get("expected_revision")
+    if expected_revision is not None:
+        guard_ticket_revision(session, ticket_id=ticket.id, expected_revision=expected_revision)
 
     OrchestrationService(session).update_ticket_manual(ticket, UpdateTicketRequest(**fields))
     return json.dumps(ticket_state_payload(session, ticket.id), indent=2)
@@ -338,11 +383,18 @@ def normalize_update_ticket_args(
         # Checked after coercion so the message names the text that will be
         # stored, not the raw argument.
         reject_truncated_call(payload["description"], field="description")
-    for field in ("acceptance_criteria", "tags"):
+    for field in ("acceptance_criteria", "out_of_scope", "tags"):
         if args.get(field) is not None:
             payload[field] = coerce_string_list(args.get(field), field=field)
     if args.get("priority") is not None:
         payload["priority"] = coerce_int(args.get("priority"), field="priority")
+    if args.get("expected_revision") is not None:
+        # `is not None`, not truthiness: 0 is the revision every freshly created
+        # ticket holds, so a falsy check here would drop the token and leave the
+        # write unguarded after the caller asked for a guard.
+        payload["expected_revision"] = coerce_int(
+            args.get("expected_revision"), field="expected_revision"
+        )
     if args.get("auto_state") is not None:
         payload["auto_state"] = coerce_bool(args.get("auto_state"))
     return payload

@@ -45,6 +45,8 @@ class UiAction(StrEnum):
     QUEUE_PROMOTE = "queue.promote"
     QUEUE_CANCEL = "queue.cancel"
     CAPACITY_RELEASE = "capacity.release"
+    MERGE_QUEUE_RETRY = "merge_queue.retry"
+    MERGE_QUEUE_WITHDRAW = "merge_queue.withdraw"
     APPROVAL_RESOLVE = "approval.resolve"
     VIEW_CREATE = "view.create"
     VIEW_OPEN = "view.open"
@@ -72,7 +74,11 @@ class UiActionEffect(StrEnum):
 
 
 class UiPage(StrEnum):
-    """Top-level pages, as `client/src/lib/appNavigation.ts` names them."""
+    """Top-level pages, as `client/src/lib/appNavigation.ts` names them.
+
+    ``QUEUE`` opens Machine's Lanes tab (``/machine/lanes``); the Queue page it
+    names became that tab, and the name stays so agents keep a way there.
+    """
 
     HOME = "home"
     CHAT = "chat"
@@ -241,6 +247,14 @@ class RunSendMessageArgs(_Args):
 class CapacityReleaseArgs(_Args):
     lease_id: str = Field(min_length=1)
     reason: str = Field(min_length=1, description="Kept on the lease, so its owner knows why.")
+
+
+class MergeQueueEntryArgs(_Args):
+    entry_id: str = Field(min_length=1)
+
+
+class MergeQueueWithdrawArgs(MergeQueueEntryArgs):
+    reason: str = Field("", description="Kept on the entry, so whoever finds it knows why.")
 
 
 class ApprovalResolveArgs(_Args):
@@ -417,14 +431,14 @@ CATALOG: dict[UiAction, UiActionSpec] = {
             UiActionEffect.WRITE,
             "Move a queued run to the front of the queue.",
             RunArgs,
-            offered="on the Queue page, for a run it lists (navigate.page queue)",
+            offered="on Machine's Lanes tab, for a run it lists (navigate.page queue)",
         ),
         UiActionSpec(
             UiAction.QUEUE_CANCEL,
             UiActionEffect.WRITE,
             "Remove a queued run from the queue.",
             RunArgs,
-            offered="on the Queue page, for a run it lists (navigate.page queue)",
+            offered="on Machine's Lanes tab, for a run it lists (navigate.page queue)",
         ),
         UiActionSpec(
             UiAction.CAPACITY_RELEASE,
@@ -434,6 +448,21 @@ CATALOG: dict[UiAction, UiActionSpec] = {
             "unaccounted, and a live waiter queues again at the back.",
             CapacityReleaseArgs,
             offered="on the Machine page, for a lease it lists (navigate.page machine)",
+        ),
+        UiActionSpec(
+            UiAction.MERGE_QUEUE_RETRY,
+            UiActionEffect.WRITE,
+            "Send a failed, timed-out or withdrawn merge queue entry to the back of the "
+            "queue, to be staged and tested again.",
+            MergeQueueEntryArgs,
+            offered="on a workspace's dashboard, for a merge queue entry it can retry",
+        ),
+        UiActionSpec(
+            UiAction.MERGE_QUEUE_WITHDRAW,
+            UiActionEffect.WRITE,
+            "Take an entry out of the merge queue. Refused once it is merging.",
+            MergeQueueWithdrawArgs,
+            offered="on a workspace's dashboard, for a merge queue entry it can withdraw",
         ),
         UiActionSpec(
             UiAction.APPROVAL_RESOLVE,

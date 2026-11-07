@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 from loregarden.agents.executors.permission_bridge import (
     HOME_CHAT_STAGE_KEY,
@@ -11,6 +12,7 @@ from loregarden.agents.executors.permission_bridge import (
 )
 from loregarden.models.domain import (
     AgentRun,
+    BaxterChatSession,
     OrchestrationRun,
     OrchestrationRunStatus,
     RunStatus,
@@ -19,7 +21,9 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.baxter_chat_service import (
+    ChatSessionHasUnpublishedWork,
     build_baxter_chat_prompt,
+    delete_chat_session,
     resolve_references,
 )
 from sqlmodel import Session, select
@@ -365,6 +369,47 @@ def test_interrupted_turn_is_settled_not_stranded(client: TestClient, monkeypatc
     snapshot = client.get(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}").json()
     assert snapshot["run_status"] == "idle"
     assert "interrupted" in snapshot["messages"][-1]["content"].lower()
+
+
+def test_a_restart_keeps_the_plan_steps_the_interrupted_turn_checked_off(client: TestClient):
+    """The reaper used to drop the live row, so a plan two steps in stayed at 0/n."""
+    from loregarden.db.session import engine
+    from loregarden.models.domain import BaxterChatMessage, ChatTurnThinking
+    from loregarden.services.baxter_chat_run_service import fail_interrupted_baxter_chat_turns
+    from sqlmodel import Session
+
+    session_id = _new_session(client)
+    plan = {
+        "primitive": "todo_list",
+        "owner": "agent",
+        "plan_id": "repro",
+        "items": [
+            {"id": "a", "text": "Write the repro", "checked": True},
+            {"id": "b", "text": "Guard the writer", "checked": False},
+        ],
+    }
+    with Session(engine) as db:
+        assistant = BaxterChatMessage(session_id=session_id, role="assistant", status="pending")
+        db.add(assistant)
+        db.add(
+            ChatTurnThinking(
+                turn_id=assistant.id, answer=f"```loregarden\n{json.dumps(plan)}\n```", seq=3
+            )
+        )
+        db.commit()
+        turn_id = assistant.id
+
+    with Session(engine) as db:
+        assert len(fail_interrupted_baxter_chat_turns(db)) == 1
+        assert db.get(ChatTurnThinking, turn_id) is None
+
+    message = client.get(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}").json()[
+        "messages"
+    ][-1]
+    kinds = [part["primitive"] for part in message["parts"]]
+    assert kinds == ["text", "todo_list"]
+    assert "interrupted" in message["parts"][0]["content"].lower()
+    assert [item["checked"] for item in message["parts"][1]["items"]] == [True, False]
 
 
 def test_stop_settles_pending_turn_and_unlocks_composer(client: TestClient):
@@ -757,10 +802,133 @@ def test_baxter_chat_conflict_when_turn_already_running(
     # so the per-session guard does not fire and this is not a 409.
     assert res.status_code == 202
 
-    # The workspace-scoped run check then rejects it inside the turn, which
-    # surfaces as a failed assistant message rather than a rejected request.
+    # A run in no worktree holds the shared checkout, so the turn is rejected
+    # inside, which surfaces as a failed assistant message, not a rejected request.
     snapshot = client.get(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}").json()
-    assert "previous message" in snapshot["messages"][-1]["content"].lower()
+    assert "shared checkout" in snapshot["messages"][-1]["content"].lower()
+
+
+def _thread_turn(
+    db_session: Session, session_id: str, *, isolated: bool, status: RunStatus = RunStatus.RUNNING
+) -> AgentRun:
+    """An in-flight Home turn stamped on `session_id`'s pending row, in its own
+    worktree when `isolated`, else in the shared checkout."""
+    from loregarden.models.domain import BaxterChatMessage, Worktree
+
+    workspace = _seeded_workspace(db_session)
+    run = AgentRun(
+        run_code=f"run_{session_id[:6]}",
+        ticket_id=None,
+        workspace_id=workspace.id,
+        agent_id="triage",
+        stage_key=HOME_CHAT_STAGE_KEY,
+        status=status,
+    )
+    db_session.add(run)
+    db_session.commit()
+    if isolated:
+        tree = Worktree(workspace_id=workspace.id, agent_run_id=run.id, chat_session_id=session_id)
+        db_session.add(tree)
+        db_session.commit()
+        run.worktree_id = tree.id
+    db_session.add(
+        BaxterChatMessage(session_id=session_id, role="assistant", status="pending", run_id=run.id)
+    )
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+    return run
+
+
+def test_a_thread_is_blocked_by_its_own_turn_not_by_another_threads_isolated_one(
+    client: TestClient, db_session: Session
+):
+    from loregarden.services.run_concurrency import find_blocking_chat_run
+
+    busy, other = _new_session(client), _new_session(client)
+    run = _thread_turn(db_session, busy, isolated=True)
+    workspace_id = _seeded_workspace(db_session).id
+
+    def blocking(session_id: str) -> AgentRun | None:
+        return find_blocking_chat_run(
+            db_session, workspace_id, stage_key=HOME_CHAT_STAGE_KEY, chat_session_id=session_id
+        )
+
+    assert blocking(other) is None
+    assert blocking(busy).id == run.id
+
+
+def test_a_turn_in_the_shared_checkout_blocks_every_thread(client: TestClient, db_session: Session):
+    from loregarden.services.run_concurrency import find_blocking_chat_run
+
+    busy, other = _new_session(client), _new_session(client)
+    run = _thread_turn(db_session, busy, isolated=False)
+
+    blocking = find_blocking_chat_run(
+        db_session,
+        _seeded_workspace(db_session).id,
+        stage_key=HOME_CHAT_STAGE_KEY,
+        chat_session_id=other,
+    )
+    assert blocking is not None and blocking.id == run.id
+
+
+def test_stop_in_one_thread_leaves_another_threads_turn_running(
+    client: TestClient, db_session: Session
+):
+    busy, other = _new_session(client), _new_session(client)
+    run = _thread_turn(db_session, busy, isolated=True)
+    _thread_turn(db_session, other, isolated=True)
+
+    res = client.post(f"/api/workspaces/loregarden/baxter-chat/sessions/{other}/stop")
+
+    assert res.status_code == 200
+    db_session.refresh(run)
+    assert run.cancel_requested_at is None
+    assert (
+        client.get(f"/api/workspaces/loregarden/baxter-chat/sessions/{busy}").json()["run_status"]
+        == "running"
+    )
+
+
+def test_a_thread_never_shows_another_running_threads_approvals(
+    client: TestClient, db_session: Session
+):
+    from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus
+
+    asking, other = _new_session(client), _new_session(client)
+    run = _thread_turn(db_session, asking, isolated=True, status=RunStatus.AWAITING_PERMISSION)
+    _thread_turn(db_session, other, isolated=True)
+    db_session.add(
+        Approval(
+            ticket_id=None,
+            workspace_id=run.workspace_id,
+            run_id=run.id,
+            kind=ApprovalKind.CLI_QUESTION,
+            title="Which shape?",
+            stage_key=HOME_CHAT_STAGE_KEY,
+            tool_name="AskUserQuestion",
+            tool_input_json="{}",
+            status=ApprovalStatus.PENDING,
+        )
+    )
+    db_session.commit()
+
+    def snapshot(session_id: str) -> dict:
+        return client.get(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}").json()
+
+    assert [a["title"] for a in snapshot(asking)["pending_approvals"]] == ["Which shape?"]
+    assert snapshot(asking)["run_status"] == "awaiting_input"
+    assert snapshot(other)["pending_approvals"] == []
+    assert snapshot(other)["run_status"] == "running"
+
+    # A turn whose row is not stamped with a run yet has no asks of its own.
+    from loregarden.models.domain import BaxterChatMessage
+
+    unstamped = _new_session(client)
+    db_session.add(BaxterChatMessage(session_id=unstamped, role="assistant", status="pending"))
+    db_session.commit()
+    assert snapshot(unstamped)["pending_approvals"] == []
 
 
 def test_home_chat_snapshot_surfaces_pending_approvals_and_awaiting_input(
@@ -790,7 +958,9 @@ def test_home_chat_snapshot_surfaces_pending_approvals_and_awaiting_input(
             session_id=session_id, role="user", content="Ship queue history?", status="complete"
         )
     )
-    db_session.add(BaxterChatMessage(session_id=session_id, role="assistant", status="pending"))
+    db_session.add(
+        BaxterChatMessage(session_id=session_id, role="assistant", status="pending", run_id=run.id)
+    )
     db_session.add(
         Approval(
             ticket_id=None,
@@ -1020,8 +1190,14 @@ def test_advisory_prompt_forbids_inventing_a_lookup(db_session: Session):
 
 
 def _acting_thread_tree(client: TestClient, db: Session, *, commit: bool) -> tuple[str, Path]:
-    """A thread with a real checkout of its own, committed or not."""
-    from loregarden.models.domain import BaxterChatSession
+    """A thread with a real checkout of its own, committed or not.
+
+    A commit is landed into the base as a squash merge would, because
+    lg-external-harness-1026 made the receipt the FIRST premise: without it
+    every caller here refuses on `NO_RECEIPT` and never reaches the seam the
+    test is about. `commit=False` is the premise refusal and stays unlanded.
+    """
+    from loregarden.services.branch_names import chat_session_branch
     from loregarden.services.chat_worktree import resolve_chat_execution_root
     from tests.worktree_helpers import git
 
@@ -1045,6 +1221,9 @@ def _acting_thread_tree(client: TestClient, db: Session, *, commit: bool) -> tup
     if commit:
         git(root, "add", "-A")
         git(root, "commit", "-q", "-m", "committed by the turn")
+        branch = chat_session_branch(chat)
+        git(Path(workspace.repo_path), "merge", "-q", "--squash", branch)
+        git(Path(workspace.repo_path), "commit", "-q", "-m", f"squash: {branch}")
     return session_id, root
 
 
@@ -1060,11 +1239,22 @@ def test_a_checkout_that_will_not_go_is_a_409_that_does_not_blame_the_operator(
     """
     from unittest.mock import patch
 
-    from loregarden.services.worktree_service import WorktreeService
+    from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
+    from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 
     session_id, root = _acting_thread_tree(client, db_session, commit=True)
 
-    with patch.object(WorktreeService, "cleanup_worktree", return_value=False):
+    with patch.object(
+        WorktreeService,
+        "remove_checkout",
+        side_effect=DirectoryReleaseFailed(
+            "rmtree failed",
+            disposition=ReleaseDisposition.STILL_PARKED,
+            refusal=CleanupRefusal.REMOVE_RAISED,
+            uncleaned_path=str(root),
+            parked_path=f"{root}.parked",
+        ),
+    ):
         res = client.delete(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}")
 
     assert res.status_code == 409
@@ -1085,6 +1275,62 @@ def test_a_checkout_that_will_not_go_is_a_409_that_does_not_blame_the_operator(
     assert root.is_dir()
 
 
+def test_an_out_of_base_checkout_is_the_same_409_with_the_never_retryable_words(
+    client: TestClient, db_session: Session
+):
+    """AC11/AC4 — both causes keep the 409, and only the words differ.
+
+    The status is state, not a server fault, for either cause: the single
+    existing `except ChatSessionHasUnpublishedWork` handler answers both and
+    nothing downstream branches on the code. What must differ is the sentence —
+    "Clear the path, then delete again" is an instruction that cannot work when
+    the checkout is outside the worktrees folder, and an operator who follows it
+    learns nothing. The exact string is pinned against the measured clamp in
+    `test_chat_worktree_sandbox.py`; here it is the status, the difference and
+    the surviving row.
+    """
+    from unittest.mock import patch
+
+    from loregarden.services.directory_release import DirectoryOutsideBase, ReleaseDisposition
+    from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
+
+    session_id, root = _acting_thread_tree(client, db_session, commit=True)
+
+    with patch.object(
+        WorktreeService,
+        "remove_checkout",
+        side_effect=DirectoryOutsideBase(
+            "outside the worktrees folder",
+            disposition=ReleaseDisposition.INTACT,
+            # The seam stamps its own vocabulary on the way past
+            # (lg-external-harness-1026 AC14, AC18 migration):
+            # `directory_release` cannot name a `CleanupRefusal` without
+            # importing the module that imports it, and the gate's clause
+            # lookup is unguarded by design — a cause with no clause must fail
+            # loudly rather than inherit the other one's sentence.
+            refusal=CleanupRefusal.OUTSIDE_BASE,
+            uncleaned_path=str(root),
+            parked_path="",
+        ),
+    ):
+        res = client.delete(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}")
+
+    assert res.status_code == 409
+    detail = res.json()["detail"]
+    assert str(root) in detail
+    # The other two messages' clauses, none of which belong here.
+    assert "Clear the path" not in detail
+    assert "unpublished work" not in detail
+    assert "Commit or discard" not in detail
+    # The row survives, as it does for every hold — the directory still needs
+    # an owner even though no retry on this row will ever clear it.
+    assert (
+        client.get(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}").status_code
+        == 200
+    )
+    assert root.is_dir()
+
+
 def test_a_thread_holding_uncommitted_work_is_the_same_409_with_the_other_reason(
     client: TestClient, db_session: Session
 ):
@@ -1100,3 +1346,24 @@ def test_a_thread_holding_uncommitted_work_is_the_same_409_with_the_other_reason
     assert "unpublished work" in detail
     assert str(root) in detail
     assert "Could not remove" not in detail
+    # AC22 (lg-external-harness-1167) — the string the clamp was measured
+    # against is the string the operator sees. The measurement in
+    # `client/scripts/measure-toast-clamp.mjs` is run on the service's own
+    # f-string, so it is only valid while the four hops between it and
+    # `.toast__message` leave it alone: `baxter_chat.py` raises
+    # `HTTPException(409, detail=str(exc))`, `http.ts` sets
+    # `ApiError.message = parsed.detail`, `describeError` returns it unchanged
+    # and `ToastHost` renders it as the sole child. Asserting that here rather
+    # than re-reading those lines: the refusal keeps every row and the
+    # directory, so raising it again directly answers the same sentence, and
+    # any prefix, wrapper or truncation the API hop adds shows up as a
+    # difference. Deliberately NOT a copy of the literal — a re-wording
+    # (AC10 leaves the wording open) must not have to be edited in two files.
+    chat = db_session.get(BaxterChatSession, session_id)
+    assert chat is not None
+    with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
+        delete_chat_session(db_session, chat)
+    assert detail == str(caught.value)
+    # And the path is last on the wire too, not only in the service's own
+    # string — this is the assertion that would catch a hop appending to it.
+    assert detail.endswith(str(root)), detail

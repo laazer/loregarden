@@ -3,9 +3,10 @@
 from datetime import datetime
 from typing import Any
 
-from loregarden.models.domain.block_kinds import BlockedOn, BlockKind, WaitingReason
+from loregarden.models.domain.block_kinds import AgentRetry, BlockedOn, BlockKind, WaitingReason
 from loregarden.models.domain.enums import (
     CliTool,
+    Delivery,
     DoctorCheck,
     DoctorStatus,
     EventType,
@@ -230,6 +231,8 @@ class TicketSummary(SQLModel):
     block_kind: BlockKind | None = None
     #: What it waits for, derived (`services.blocked_on`); None when it is not stuck.
     blocked_on: BlockedOn | None = None
+    #: Who starts the re-run, when `blocked_on` is AGENT (`services.agent_retry`).
+    agent_retry: AgentRetry | None = None
     #: The tickets it waits for: its blocked descendants, or unmet prerequisites.
     waiting_on: list[WaitingOnRef] = []
     #: The bottom of each unmet-prerequisite chain under it: what has to move
@@ -276,8 +279,12 @@ class TicketTreeNode(SQLModel):
     workflow_stage_name: str = ""
     workflow_stage_status: StageStatus = StageStatus.PENDING
     child_count: int = 0
+    #: The orchestrator split it into parts (`ticket_split_view`); its children are those parts.
+    was_split: bool = False
     #: What it waits for, derived (`services.blocked_on`); None when it is not stuck.
     blocked_on: BlockedOn | None = None
+    #: Who starts the re-run, when `blocked_on` is AGENT (`services.agent_retry`).
+    agent_retry: AgentRetry | None = None
     #: Its unfinished prerequisites — the waits the tree cannot draw.
     waiting_on: list[WaitingOnRef] = []
     children: list["TicketTreeNode"] = []
@@ -322,6 +329,34 @@ class TicketRelationRequest(SQLModel):
     related_to: str
 
 
+class TicketSplit(SQLModel):
+    """The orchestrator split this ticket into parts, before its own stages could run on."""
+
+    stage_key: str
+    split_at: datetime
+    #: Each limit the ticket is over, as a phrase ("23,749-character description,
+    #: over the 15,000 limit"). Empty when it has since been edited under both.
+    over_limits: list[str] = Field(default_factory=list)
+
+
+class DeliveryView(SQLModel):
+    """Where a ticket's landed work stands against the base (`services.base_delivery`)."""
+
+    state: Delivery
+    #: Where it landed: its tree's integration branch, or its own branch.
+    branch: str = ""
+    #: The base commit holding it; set only when ``state`` is ON_BASE.
+    on_base_sha: str = ""
+    #: The base branch it is judged against ("main").
+    base: str = ""
+    #: The tree root whose publish carries it, when not on the base yet.
+    root_id: str = ""
+    root_ref: str = ""
+    #: The root's pending "Publish failed" card, and what it says, when there is one.
+    publish_card_id: str = ""
+    publish_failure: str = ""
+
+
 class TicketDetail(TicketSummary):
     #: Set only on the responses that start work. When the slot pool is full the
     #: request is queued rather than started, and the caller has to be able to
@@ -331,6 +366,8 @@ class TicketDetail(TicketSummary):
     acceptance_criteria: list[str]
     #: The subset of `acceptance_criteria` an operator has checked off.
     checked_acceptance_criteria: list[str]
+    #: What the spec ruled out of scope, each with its reason.
+    out_of_scope: list[str] = Field(default_factory=list)
     #: Tickets this one waits for (its prerequisites) and tickets waiting on it.
     dependencies: list[TicketDependencyRef] = Field(default_factory=list)
     dependents: list[TicketDependencyRef] = Field(default_factory=list)
@@ -357,6 +394,14 @@ class TicketDetail(TicketSummary):
     #: an inherited value is meaningless to the operator without its origin.
     resolved_compatibility_posture: str = ""
     compatibility_posture_source: str = ""
+    #: Set when the orchestrator split this ticket into parts; None otherwise,
+    #: including for a ticket given sub-items by hand.
+    split: TicketSplit | None = None
+    #: The live orchestration, so a run with no agent working (landing) still reads as running.
+    active_orchestration: "OrchestrationRunView | None" = None
+    ships_with: str = ""  # Its tree's integration branch; "" when it lands on the base itself.
+    #: Whether its landed work is on the base yet (`services.base_delivery`).
+    delivery: DeliveryView = Field(default_factory=lambda: DeliveryView(state=Delivery.NOT_LANDED))
 
 
 class WorkspaceSummary(SQLModel):
@@ -802,6 +847,8 @@ class UpdateTicketRequest(SQLModel):
     #: Replaces which criteria are checked off; omit to leave them alone. Any
     #: text the ticket's criteria do not contain is dropped.
     checked_acceptance_criteria: list[str] | None = None
+    #: Replaces what the spec ruled out of scope; omit to leave it, [] to clear it.
+    out_of_scope: list[str] | None = None
     #: Replaces the stored tags; omit to leave them alone, [] to clear them.
     tags: list[str] | None = None
     state: TicketState | None = None
@@ -827,6 +874,28 @@ class UpdateTicketRequest(SQLModel):
     git_automation: dict[str, bool | int | str] | None = None
 
 
+class TicketPatchRequest(UpdateTicketRequest):
+    """`UpdateTicketRequest` plus the optimistic-concurrency token, for the PATCH edge.
+
+    The token lives on this edge model rather than on the shared DTO because
+    `UpdateTicketRequest` is constructed by eight internal system writers and is
+    handed to a shared applier that reads nothing new. A field there that the
+    applier never consults would read as supported on every one of those paths
+    while doing nothing — and the guard is deliberately called from the two
+    caller-driven edges, not from the applier, so the orchestrator's exemption
+    is structural rather than a flag that happened to be None. See
+    `services/ticket_revision_guard`.
+
+    `extra="forbid"` is inherited from the parent, so an unknown key is still a
+    422 rather than a silently discarded write.
+    """
+
+    #: The revision the caller's draft was seeded from. Omit it (or send null)
+    #: for today's last-write-wins behaviour; send it to have the edit refused
+    #: with a 409 if the row moved since.
+    expected_revision: int | None = None
+
+
 class TicketCreate(SQLModel):
     #: Omitted for an initiative, which spans workspaces and binds to none.
     workspace_slug: str = ""
@@ -841,66 +910,6 @@ class TicketCreate(SQLModel):
     #: Prerequisites it waits for, as UUIDs or external ids — written with the
     #: ticket, so nothing can dispatch it before they are recorded.
     depends_on: list[str] = []
-
-
-class TicketImportFile(SQLModel):
-    name: str
-    content: str
-
-
-class TicketImportItem(SQLModel):
-    title: str
-    work_item_type: WorkItemType = WorkItemType.TASK
-    description: str = ""
-    acceptance_criteria: list[str] = []
-    priority: int = 3
-    milestone: str = ""
-    external_id: str = ""
-    parent_external_id: str = ""
-    parent_ticket_id: str | None = None
-    source_format: str = ""
-    source_label: str = ""
-    preview_markdown: str = ""
-
-
-class TicketImportPreviewRequest(SQLModel):
-    workspace_slug: str
-    files: list[TicketImportFile]
-    mode: str = "smart"  # "smart" or "regular"
-
-
-class TicketImportPreviewPathsRequest(SQLModel):
-    workspace_slug: str
-    file_paths: list[str]
-
-
-class TicketImportPreviewResponse(SQLModel):
-    # `exclude_none` was here as a ConfigDict key, which Pydantic v2 has no such
-    # setting for: it was stored and ignored, and every None field serialized
-    # anyway. Removing it changes nothing observable — omitting None from this
-    # response would be a deliberate API change, not a typo fix. Found by
-    # re-enabling `typeddict-unknown-key` (547).
-
-    tickets: list[TicketImportItem]
-    errors: list[str]
-    warnings: list[str]
-    total: int
-    by_type: dict[str, int]
-    formats: list[str]
-    show_preview: bool
-    mode: str = "regular"
-    studio_context: dict[str, Any] | None = None
-
-
-class TicketImportRequest(SQLModel):
-    workspace_slug: str
-    tickets: list[TicketImportItem]
-
-
-class TicketImportResult(SQLModel):
-    created_count: int
-    ticket_ids: list[str]
-    errors: list[str]
 
 
 class ApprovalAction(SQLModel):
@@ -981,6 +990,19 @@ class StudioAgentCreate(SQLModel):
 
 
 class StudioAgentUpdate(SQLModel):
+    # Rejects unknown fields rather than ignoring them. Pydantic's default of
+    # dropping extras is what let this PATCH answer 200 to a `slug` change it
+    # had silently discarded, and to any other key nobody declared (`role_bdy`
+    # is the realistic shape). `slug` is declared *as well as* forbidding
+    # extras, on purpose: forbidding alone would 422 every save the Studio
+    # editor makes, and declaring alone would leave the next typo silent.
+    model_config = ConfigDict(extra="forbid")
+
+    #: Accepted so an echoed id is a no-op, never written to the agent row. The
+    #: slug is a by-string key with no foreign key and no single owner, so a
+    #: rename either rewrites run history or orphans it; `update_agent` raises
+    #: `AgentSlugImmutable` for a value that differs after `slugify`.
+    slug: str | None = None
     name: str | None = None
     description: str | None = None
     role_body: str | None = None
@@ -1440,3 +1462,4 @@ class McpServerView(SQLModel):
 
 HierarchyWorkItem.model_rebuild()
 TicketTreeNode.model_rebuild()
+TicketDetail.model_rebuild()

@@ -6,6 +6,7 @@ import {
   copyExternalHarnessPrompt,
 } from "../lib/externalHarnessPrompt";
 import { isAgentWorkflowTicket } from "../lib/terminalCommands";
+import { toastActionFailed } from "../state/toastStore";
 import { OverflowMenu, OverflowMenuItem, OverflowMenuSection } from "./OverflowMenu";
 
 interface WorkflowRunOverflowMenuProps {
@@ -15,6 +16,8 @@ interface WorkflowRunOverflowMenuProps {
   rerunTitle?: string;
   onRerun: () => void;
   onDelete: () => void;
+  /** Opens the state editor; the ticket page keeps it here rather than as its own button. */
+  onEditState?: () => void;
 }
 
 export function WorkflowRunOverflowMenu({
@@ -24,6 +27,7 @@ export function WorkflowRunOverflowMenu({
   rerunTitle,
   onRerun,
   onDelete,
+  onEditState,
 }: WorkflowRunOverflowMenuProps) {
   return (
     <OverflowMenu label="More workflow actions" align="right">
@@ -31,13 +35,22 @@ export function WorkflowRunOverflowMenu({
       <OverflowMenuItem disabled={rerunDisabled} title={rerunTitle} onSelect={onRerun}>
         Re-run current stage
       </OverflowMenuItem>
+      {onEditState ? <OverflowMenuItem onSelect={onEditState}>Update state…</OverflowMenuItem> : null}
       {isAgentWorkflowTicket(ticket) ? (
         <>
           <OverflowMenuSection title="Terminal" />
           <OverflowMenuItem
             disabled={!orchestrateCommand.trim()}
             title="Copy terminal command to orchestrate this ticket"
-            onSelect={() => void copyText(orchestrateCommand)}
+            onSelect={() => {
+              // `copyText` rejects when the clipboard refuses, and a bare
+              // `void` here floated that rejection — a failure the operator
+              // never saw, in the one place whose whole purpose is to put a
+              // command on their clipboard.
+              void copyText(orchestrateCommand).catch((error: unknown) =>
+                toastActionFailed("Copy orchestrate command", error),
+              );
+            }}
           >
             Copy orchestrate command
           </OverflowMenuItem>

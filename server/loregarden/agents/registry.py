@@ -12,6 +12,8 @@ SPEC_AGENT_ID = "spec"
 #: Decides a ticket's user-facing surfaces; its passing run must leave the UX
 #: answers the ticket's PR is built from (`services.ux_answers`).
 UI_DESIGN_AGENT_ID = "ui-design-decision"
+#: Proves a ticket's acceptance criteria met, one by one (`services.criterion_ledger`).
+VERIFIER_AGENT_ID = "verifier"
 
 AGENTS: dict[str, dict] = {
     "planner": {
@@ -206,7 +208,8 @@ AGENTS: dict[str, dict] = {
 
 
 def get_agent(agent_id: str) -> dict | None:
-    from loregarden.services.studio_service import load_role_body, load_studio_agent_config
+    from loregarden.services.studio_agent_config import load_role_body
+    from loregarden.services.studio_agent_prompt import load_studio_agent_config
 
     # The DB (studio_agents) is the source of truth. seed_builtin_agents seeds every
     # registry built-in on startup, so in production this always resolves here.

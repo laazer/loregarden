@@ -53,6 +53,7 @@ from loregarden.services.run_completion import (
 )
 from loregarden.services.run_concurrency import find_active_orchestration_run
 from loregarden.services.run_errors import failure_reason
+from loregarden.services.run_finality import claim_completion, refuse_late_completion
 from loregarden.services.run_log_stream import bootstrap_run_log
 from loregarden.services.scheduling import schedule_orchestration
 from loregarden.services.stage_dispatch_prep import (
@@ -79,10 +80,13 @@ from loregarden.services.studio_routing import (
 )
 from loregarden.services.ticket_rollup import has_children, reconcile_ancestors, reconcile_parent
 from loregarden.services.ticket_state_service import choose
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_scheduler import refuse_closing_unpublished
 from loregarden.services.triage_question_log import (
     record_home_chat_question_exchange,
     record_triage_question_exchange,
 )
+from loregarden.services.unresolved_ledger import visible_unresolved
 from loregarden.services.workflow_service import (
     resolve_ticket_stages,
     resolve_workspace_stages,
@@ -200,7 +204,7 @@ class OrchestrationService:
         if ticket.workflow_disabled:
             return None, False
 
-        ws = self.session.get(Workspace, ticket.workspace_id)
+        ws = workspace_for_ticket(self.session, ticket)
         if not ws:
             return None, False
         template, stages = resolve_ticket_stages(self.session, ticket)
@@ -384,7 +388,12 @@ class OrchestrationService:
         return views
 
     def start_ticket(self, ticket: Ticket) -> Ticket:
-        choose(self.session, ticket, TicketState.IN_PROGRESS, actor="human")
+        # Every caller is an orchestration starting a backlog ticket: a run
+        # opening, a claim turning into a run, a stage dispatch, a gate parking.
+        # This said "human", so every child a parent's run or the autopilot
+        # started read as a person's doing (lg-milestone-that-2196's siblings).
+        # Who started the orchestration is on its OrchestrationRunStarted.
+        choose(self.session, ticket, TicketState.IN_PROGRESS, actor="orchestrator")
         ticket.updated_at = datetime.now(timezone.utc)
         self.session.add(ticket)
         self.session.commit()
@@ -500,6 +509,14 @@ class OrchestrationService:
         current = ticket.workflow_stage_key
         if ticket.workflow_stage_status in (StageStatus.RUNNING, StageStatus.AWAITING):
             raise ValueError("Current stage must complete before advancing")
+
+        remaining = visible_unresolved(self.session, ticket, (), current_stage_key=current or "")
+        if remaining:
+            names = ", ".join(item.name for item in remaining)
+            raise ValueError(
+                "Cannot Advance while unresolved items remain: "
+                f"{names}. Producer-clear them or waive them from the Rework paused card."
+            )
 
         # Resolved before the current stage is marked done: marking the
         # *terminal* stage done derives `done` on the ticket (set_stage_status
@@ -692,8 +709,14 @@ class OrchestrationService:
             return ticket
 
         self._assert_human_gate_allowed(ticket, stage_def, target_key)
-        self._park_ticket_at_gate(ticket, instance, stages, target_key)
-        self._ensure_exit_action_gate_approval(ticket, stage_def, target_key)
+        if parse_stage_map(instance, stages).get(target_key) == StageStatus.WONT_DO:
+            raise ValueError(f"Stage '{target_key}' is marked won't do")
+        # The approval first: a stage parked `awaiting` with nothing in the inbox
+        # waits on a person nobody asked, and the reconcile timer reads between
+        # commits. No unresolved actions means nothing to ask, so the stage is done.
+        raised = self._ensure_exit_action_gate_approval(ticket, stage_def, target_key)
+        status = StageStatus.AWAITING if raised else StageStatus.DONE
+        self._park_ticket_at_gate(ticket, instance, stages, target_key, status)
 
         event_bus.publish(
             self.session,
@@ -726,10 +749,8 @@ class OrchestrationService:
         instance: WorkflowInstance,
         stages: list[WorkflowStageDef],
         target_key: str,
+        status: StageStatus,
     ) -> WorkflowInstance:
-        stage_map = parse_stage_map(instance, stages)
-        if stage_map.get(target_key) == StageStatus.WONT_DO:
-            raise ValueError(f"Stage '{target_key}' is marked won't do")
         # Opening the gate is a fresh attempt — drop any stale blocking message
         # left over from a prior failure (see the matching comment in
         # start_run for why this must be unconditional, not just BLOCKED/DONE).
@@ -739,7 +760,7 @@ class OrchestrationService:
             self.session.refresh(ticket)
             instance = self.get_workflow_instance(ticket.id) or instance
         ticket.workflow_stage_key = target_key
-        set_stage_status(ticket, instance, stages, target_key, StageStatus.AWAITING)
+        set_stage_status(ticket, instance, stages, target_key, status)
         ticket.blocking_issues = ""
         self.session.add(ticket)
         self.session.add(instance)
@@ -748,20 +769,15 @@ class OrchestrationService:
 
     def _ensure_exit_action_gate_approval(
         self, ticket: Ticket, stage_def: WorkflowStageDef, target_key: str
-    ) -> None:
+    ) -> bool:
+        """Whether a pending gate now asks a person about ``target_key``.
+
+        `create_workflow_gate_approval` returns the stage's pending gate when
+        one is already open, and None when no exit action is left to resolve.
+        """
         human_actions = resolve_exit_actions(stage_def, None).human_required_actions
         template = self.get_template_for_ticket(ticket)
         stage_name = stage_display_name(template, target_key) if template else target_key
-        existing = self.session.exec(
-            select(Approval).where(
-                Approval.ticket_id == ticket.id,
-                Approval.stage_key == target_key,
-                Approval.status == ApprovalStatus.PENDING,
-                Approval.kind == ApprovalKind.WORKFLOW_GATE,
-            )
-        ).first()
-        if existing:
-            return
         created = create_workflow_gate_approval(
             self.session,
             ticket,
@@ -770,15 +786,7 @@ class OrchestrationService:
             stage_def=stage_def,
             human_required_actions=human_actions,
         )
-        if created is not None:
-            return
-        # No unresolved actions — mark done instead of parking.
-        instance, stages = self._resolve_stages(ticket)
-        if instance and stages:
-            set_stage_status(ticket, instance, stages, target_key, StageStatus.DONE)
-            self.session.add(ticket)
-            self.session.add(instance)
-            self.session.commit()
+        return created is not None
 
     def _reject_if_ticket_busy(self, ticket: Ticket, target_key: str) -> None:
         """Refuse to start when something is already in flight on this ticket.
@@ -1007,6 +1015,8 @@ class OrchestrationService:
         if not stored:
             return run
         run = stored
+        if not claim_completion(self.session, run.id, status):
+            return refuse_late_completion(self.session, run, status=status)
         run.status = status
         run.stdout = stdout
         # A failure with nothing written against it is indistinguishable from a
@@ -1125,6 +1135,8 @@ class ApprovalService(ExitActionApprovalMixin):
             raise ValueError("Approval not found")
         if approval.status != ApprovalStatus.PENDING:
             raise ValueError("Approval already resolved")
+        # Approve and reject both close it; neither may lose unpublished work.
+        refuse_closing_unpublished(self.session, approval)
 
         if approved:
             # Work nobody did is the first refusal; then what the gate's own
@@ -1172,6 +1184,9 @@ class ApprovalService(ExitActionApprovalMixin):
 
     def ignore(self, approval_id: str, *, reason: str) -> Approval:
         """Close a pending approval without deciding it; see `approval_ignore`."""
+        approval = self.session.get(Approval, approval_id)
+        if approval is not None and approval.status is ApprovalStatus.PENDING:
+            refuse_closing_unpublished(self.session, approval)
         return ignore_approval(
             self.session,
             approval_id,

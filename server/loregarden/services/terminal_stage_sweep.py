@@ -40,8 +40,8 @@ from loregarden.models.domain import (
     StageStatus,
     Ticket,
     TicketState,
-    Workspace,
 )
+from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.land_ticket import landing_would_succeed
 from loregarden.services.landing import parked_on_failed_landing
 from loregarden.services.orchestration import (
@@ -49,6 +49,7 @@ from loregarden.services.orchestration import (
     OrchestrationService,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select
@@ -91,10 +92,7 @@ def _parked_on_terminal_stage(session: Session, ticket: Ticket) -> bool:
 
 
 def _has_children(session: Session, ticket: Ticket) -> bool:
-    return (
-        session.exec(select(Ticket.id).where(Ticket.parent_ticket_id == ticket.id).limit(1)).first()
-        is not None
-    )
+    return has_owned_children(session, ticket.id)
 
 
 def finish_parked_terminal_tickets(
@@ -213,7 +211,7 @@ def tickets_whose_landing_cleared(
 
     cleared: list[Ticket] = []
     for ticket in session.exec(query).all():
-        workspace = session.get(Workspace, ticket.workspace_id)
+        workspace = workspace_for_ticket(session, ticket)
         if (
             workspace is not None
             and parked_on_failed_landing(session, ticket)

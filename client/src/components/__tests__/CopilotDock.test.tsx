@@ -7,6 +7,7 @@ import { api } from "../../api/client";
 import { CopilotDock } from "../CopilotDock";
 import { useActiveChatSession, type ChatAgents } from "../../hooks/useActiveChatSession";
 import { useTerminalTarget } from "../../hooks/useTerminalTarget";
+import { findUsabilityProblems } from "../../lib/usabilityCheck";
 import { useUiStore } from "../../state/uiStore";
 import { installPointerEvents } from "../../test/pointerEvents";
 
@@ -122,13 +123,94 @@ it("tells the layout whether a panel is showing, so a right dock can collapse", 
   expect(useUiStore.getState().dockPanelsVisible).toBe(false);
 });
 
-it("shows the bound conversation's turns once opened", () => {
+it("opens an empty thread on where to start, not a blank pane", () => {
   mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
   useUiStore.setState({ copilotOpen: true });
 
   render(<CopilotDock />, { wrapper: MemoryRouter });
 
-  expect(screen.getByText("No messages yet.")).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Suggested prompts" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "What is blocking this ticket?" })).toBeEnabled();
+});
+
+describe("the empty thread", () => {
+  it("draws nothing while the conversation loads, so a thread on its way is not shown as gone", () => {
+    mockResolver.mockReturnValue(bind({ session: session({ isLoading: true }), label: "Ticket triage" }));
+    useUiStore.setState({ copilotOpen: true });
+
+    const { container } = render(<CopilotDock />, { wrapper: MemoryRouter });
+
+    expect(container.querySelector(".dock-welcome")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Suggested prompts" })).not.toBeInTheDocument();
+  });
+
+  it("says the conversation failed to load rather than offering openers that cannot send", () => {
+    mockResolver.mockReturnValue(bind({ session: session({ loadError: true }), label: "Ticket triage" }));
+    useUiStore.setState({ copilotOpen: true });
+
+    render(<CopilotDock />, { wrapper: MemoryRouter });
+
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Suggested prompts" })).not.toBeInTheDocument();
+  });
+
+  it("gives the reason nothing can be sent in place of the openers", () => {
+    mockResolver.mockReturnValue(
+      bind({ session: session(), label: "Ticket triage", composerBlocked: "Attach a milestone first" }),
+    );
+    useUiStore.setState({ copilotOpen: true });
+
+    render(<CopilotDock />, { wrapper: MemoryRouter });
+
+    expect(screen.getByText("Attach a milestone first")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Suggested prompts" })).not.toBeInTheDocument();
+  });
+
+  it("gives way to the thinking walker once a first turn is on its way", () => {
+    mockResolver.mockReturnValue(
+      bind({ session: session({ isBusy: true, runStatus: "running" }), label: "Ticket triage" }),
+    );
+    useUiStore.setState({ copilotOpen: true });
+
+    const { container } = render(<CopilotDock />, { wrapper: MemoryRouter });
+
+    expect(container.querySelector(".dock-welcome")).toBeNull();
+  });
+
+  it("offers the archive where there is one, and opens it", () => {
+    mockResolver.mockReturnValue(
+      bind({
+        session: session({ kind: "baxter-home" }),
+        label: "loregarden",
+        ticketId: null,
+        archive: {
+          scope: "loregarden",
+          sessionId: "s1",
+          openSession: jest.fn(),
+          startNewChat: jest.fn(),
+          sendInNewChat: jest.fn().mockResolvedValue(undefined),
+          forkSession: jest.fn().mockResolvedValue(undefined),
+          forkFromMessage: jest.fn().mockResolvedValue(undefined),
+        },
+      }),
+    );
+    mockedApi.baxterChatSessions.mockResolvedValue([]);
+    useUiStore.setState({ copilotOpen: true });
+
+    renderDock();
+    fireEvent.click(screen.getByRole("button", { name: "Pick up a past conversation" }));
+
+    expect(useUiStore.getState().copilotHistoryOpen).toBe(true);
+  });
+
+  it("offers no archive on a conversation that has none", () => {
+    mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
+    useUiStore.setState({ copilotOpen: true });
+
+    render(<CopilotDock />, { wrapper: MemoryRouter });
+
+    expect(screen.queryByRole("button", { name: "Pick up a past conversation" })).not.toBeInTheDocument();
+  });
 });
 
 it("renders pending approvals as an in-thread agent ask, not dock chrome", () => {
@@ -204,15 +286,14 @@ it("sends an opener through the bound session rather than filling a composer", (
   });
 });
 
-it("keeps the openers beside the turns, not between them and the composer", () => {
+it("keeps the openers in the thread, not in a rail a sidebar is too narrow to show", () => {
   mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
   useUiStore.setState({ copilotOpen: true });
 
   const { container } = render(<CopilotDock />, { wrapper: MemoryRouter });
 
-  const rail = container.querySelector(".copilot-dock-rail");
-  expect(rail).not.toBeNull();
-  expect(rail).toContainElement(
+  expect(container.querySelector(".copilot-dock-rail")).toBeNull();
+  expect(container.querySelector(".copilot-dock-chat-main")).toContainElement(
     screen.getByRole("button", { name: "What is blocking this ticket?" }),
   );
 });
@@ -436,7 +517,7 @@ describe("the chat archive", () => {
     mockedApi.baxterChatSessions.mockResolvedValue([ARCHIVE_ENTRY]);
   });
 
-  it("takes the openers' place in the rail rather than covering the turns", async () => {
+  it("lists the archive in the rail beside the thread rather than covering it", async () => {
     mockResolver.mockReturnValue(bindBaxter());
     useUiStore.setState({ copilotOpen: true, copilotHistoryOpen: true });
 
@@ -445,7 +526,7 @@ describe("the chat archive", () => {
     const rail = container.querySelector(".copilot-dock-rail");
     expect(rail).not.toBeNull();
     expect(rail).toContainElement(await screen.findByText("Queue triage"));
-    expect(screen.queryByText("Try asking")).not.toBeInTheDocument();
+    expect(rail).not.toContainElement(screen.getByRole("group", { name: "Suggested prompts" }));
   });
 
   it("opens the picked conversation and gives the rail back", async () => {
@@ -553,7 +634,7 @@ describe("the terminal pane", () => {
     render(<CopilotDock />, { wrapper: MemoryRouter });
 
     expect(screen.getByTestId("terminal-panel")).toBeInTheDocument();
-    expect(screen.getByText("No messages yet.")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Suggested prompts" })).toBeInTheDocument();
   });
 
   it("will not open a shell with nowhere to run it", () => {
@@ -580,7 +661,7 @@ describe("the terminal pane", () => {
     rerender(<CopilotDock />);
 
     expect(screen.getByTestId("terminal-panel")).toBeInTheDocument();
-    expect(screen.queryByText("No messages yet.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Suggested prompts" })).not.toBeInTheDocument();
   });
 
   it("keeps the shell when the terminal itself is closed", () => {
@@ -730,5 +811,177 @@ describe("resizing the dock", () => {
     renderDock();
 
     expect(screen.queryByRole("separator")).toBeNull();
+  });
+});
+
+describe("a chat wait", () => {
+  const wait = {
+    command: "git push origin HEAD",
+    log_path: "/tmp/lg-wait/push.log",
+    registered_at: "2026-10-27T21:00:00Z",
+    deadline: "2026-10-27T23:00:00Z",
+  };
+
+  beforeEach(() => {
+    useUiStore.setState({ copilotOpen: true });
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-10-27T21:30:00Z"));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("is a trailing status row, not thinking", () => {
+    mockResolver.mockReturnValue(
+      bind({
+        session: session({
+          kind: "ticket-triage",
+          isBusy: true,
+          activeTurnId: null,
+          runStatus: "waiting",
+          wait,
+          messages: [
+            {
+              id: "m1",
+              role: "assistant",
+              content: "Pushing now.",
+              created_at: "2026-10-27T21:00:00Z",
+            },
+          ],
+        }),
+        label: "Ticket triage",
+      }),
+    );
+
+    renderDock();
+
+    expect(screen.queryByText("Baxter is looking…")).not.toBeInTheDocument();
+    expect(document.querySelector(".lg-chat-loading-walker")).toBeNull();
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("git push origin HEAD");
+    expect(status).toHaveTextContent("/tmp/lg-wait/push.log");
+    expect(status).toHaveTextContent("1h 30m left");
+    expect(screen.getByTitle("git push origin HEAD")).toBeInTheDocument();
+    const thread = document.querySelector(".copilot-dock-messages, .lg-chat-messages");
+    expect(thread).toContainElement(status);
+  });
+
+  it("is a polite live region with no skeleton, spinner, or progress bar", () => {
+    mockResolver.mockReturnValue(
+      bind({
+        session: session({
+          kind: "ticket-triage",
+          isBusy: true,
+          activeTurnId: null,
+          runStatus: "waiting",
+          wait,
+        }),
+        label: "Ticket triage",
+      }),
+    );
+
+    renderDock();
+
+    const status = screen.getByRole("status");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(document.querySelector("[class*='skeleton']")).toBeNull();
+    expect(document.querySelector(".lg-chat-loading-walker")).toBeNull();
+    expect(status.innerHTML).toMatch(/--mono/);
+    expect(findUsabilityProblems(status).map((problem) => problem.kind)).not.toContain(
+      "tabular-list",
+    );
+  });
+
+  it("keeps a multiline command to one line and puts the full command in title", () => {
+    const command = "git push origin HEAD &&\npytest -q &&\necho done";
+    mockResolver.mockReturnValue(
+      bind({
+        session: session({
+          kind: "ticket-triage",
+          isBusy: true,
+          activeTurnId: null,
+          runStatus: "waiting",
+          wait: { ...wait, command },
+        }),
+        label: "Ticket triage",
+      }),
+    );
+
+    renderDock();
+
+    // getByTitle exact-matches a whitespace-collapsed title, so a command with
+    // newlines has to be read off the attribute the spec names.
+    const titled = screen.getByRole("status").querySelector("[title]");
+    expect(titled).not.toBeNull();
+    expect(titled?.textContent ?? "").not.toMatch(/\n/);
+    expect(titled).toHaveAttribute("title", command);
+  });
+});
+
+describe("the Chat and Artifacts tabs", () => {
+  const withCards = [
+    { id: "u1", role: "user", content: "Plan it" },
+    {
+      id: "a1",
+      role: "assistant",
+      content: "Here is the plan.",
+      parts: [
+        { primitive: "text" as const, content: "Here is the plan." },
+        {
+          primitive: "todo_list" as const,
+          owner: "agent" as const,
+          title: "Ship the guide",
+          items: [{ id: "s1", text: "Write the tabs", status: "pending" as const }],
+        },
+      ],
+    },
+  ];
+
+  it("collects what the chat made under Artifacts, drawn in full, and leads back to its turn", async () => {
+    mockResolver.mockReturnValue(bind({ session: session({ messages: withCards }), label: "Ticket triage" }));
+    useUiStore.setState({ copilotOpen: true });
+    const scrollIntoView = jest.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    renderDock();
+
+    const chatTab = screen.getByRole("tab", { name: "Chat" });
+    const artifactsTab = screen.getByRole("tab", { name: "Artifacts 1" });
+    expect(chatTab).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(artifactsTab);
+    expect(artifactsTab).toHaveAttribute("aria-selected", "true");
+    const list = screen.getByRole("list", { name: "1 artifacts in this chat" });
+    expect(list).toHaveTextContent("Plan");
+    expect(list).toHaveTextContent("Write the tabs");
+    // The thread is hidden, not unmounted, so it keeps its place.
+    expect(screen.getByText("Here is the plan.")).not.toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: /Show Plan Ship the guide in chat/ }));
+    expect(chatTab).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+  });
+
+  it("says what will collect there before Baxter has made anything", () => {
+    mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
+    useUiStore.setState({ copilotOpen: true });
+
+    renderDock();
+    fireEvent.click(screen.getByRole("tab", { name: "Artifacts" }));
+
+    expect(screen.getByText(/Nothing made yet/)).toBeInTheDocument();
+  });
+
+  it("moves between the tabs with the arrow keys", () => {
+    mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
+    useUiStore.setState({ copilotOpen: true });
+
+    renderDock();
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Chat" }), { key: "ArrowRight" });
+
+    expect(screen.getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Artifacts" })).toHaveFocus();
   });
 });

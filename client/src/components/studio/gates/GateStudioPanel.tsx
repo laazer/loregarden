@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -18,9 +19,12 @@ import {
   gateStudioTargetFromPath,
   type GateStudioTarget,
 } from "../../../lib/appNavigation";
+import { useHeldFailure } from "../../../hooks/useHeldFailure";
 import { scrollIntoScroller } from "../../../lib/scrollWithin";
-import { describeError, errorStatus } from "../../../state/toastStore";
+import { describeError, endSentence, errorStatus } from "../../../state/toastStore";
 import { Button } from "../../ui/Button";
+import { Input } from "../../ui/Input";
+import { Select } from "../../ui/Select";
 import { WorkspaceGatesPanel } from "../WorkspaceGatesPanel";
 import "../WorkspaceGatesPanel.css";
 import "./GateStudio.css";
@@ -55,6 +59,9 @@ interface ProfileState {
   isLoading: boolean;
   isError: boolean;
   error: unknown;
+  /** The alert's own control: re-read the profile without reloading the browser. */
+  refetch: () => void;
+  isFetching: boolean;
 }
 
 /**
@@ -68,6 +75,14 @@ interface ProfileState {
  * Back/forward cannot be intercepted: the app uses BrowserRouter, which has no
  * navigation blocker.
  */
+/** Past this many workflows the rail offers a filter; below it, the list is the filter. */
+const WORKFLOW_FILTER_AT = 8;
+
+/** A rail row's slug says nothing when it is only its name, lowercased and hyphenated. */
+function slugRepeatsName(name: string, slug: string): boolean {
+  return !name || name.trim().toLowerCase().replace(/\s+/g, "-") === slug;
+}
+
 export function GateStudioPanel({
   workspaces,
   workspacesLoading,
@@ -125,6 +140,15 @@ export function GateStudioPanel({
     },
     [dirty],
   );
+
+  const workspacePickerId = useId();
+  const pickWorkspace = (workspaceSlug: string) => {
+    const next: GateStudioTarget = { workspaceSlug, workflowSlug: null, controlId: null };
+    // The same ask-first as a rail link: unsaved transition edits belong to
+    // the workspace being left.
+    if (dirty) setPending(next);
+    else navigate(gateStudioPath(next));
+  };
 
   const sortedWorkflows = useMemo(() => {
     const list = workflows.data ?? [];
@@ -185,35 +209,43 @@ export function GateStudioPanel({
   );
 
   return (
-    <div className="studio-shell">
+    <div className="studio-shell gate-studio-shell">
       <aside className="studio-library-rail gate-studio-rail" aria-label="Gate Studio navigation">
-        <div className="studio-library-section-label">Workspaces</div>
-        {workspacesLoading ? (
-          <p className="studio-preview-hint">Loading workspaces…</p>
-        ) : workspacesError ? (
-          <div className="gate-load-error" role="alert">
-            <p>Couldn't load the workspaces: {describeError(workspacesError, "the request failed")}</p>
-            <Button variant="secondary" onClick={onRetryWorkspaces}>
-              Try again
-            </Button>
-          </div>
-        ) : workspaces.length === 0 ? (
-          <p className="studio-preview-hint">No workspaces yet — add one from the Workspaces page.</p>
-        ) : (
-          <nav className="studio-library-list gate-studio-list" aria-label="Workspaces">
-            {workspaces.map((ws) => (
-              <div key={ws.slug}>
-                {railLink({ workspaceSlug: ws.slug, workflowSlug: null, controlId: null }, ws.name || ws.slug, {
-                  current: ws.slug === target.workspaceSlug,
-                  slug: ws.slug,
-                })}
-              </div>
-            ))}
-          </nav>
-        )}
+        <div className="gate-rail-head">
+          <label htmlFor={workspacePickerId} className="studio-library-section-label">
+            Workspace
+          </label>
+          {workspacesLoading ? (
+            <p className="studio-preview-hint">Loading workspaces…</p>
+          ) : workspacesError ? (
+            <div className="gate-load-error" role="alert">
+              <p>Couldn't load the workspaces: {describeError(workspacesError, "the request failed")}</p>
+              <Button variant="secondary" onClick={onRetryWorkspaces}>
+                Try again
+              </Button>
+            </div>
+          ) : workspaces.length === 0 ? (
+            <p className="studio-preview-hint">No workspaces yet — add one from the Workspaces page.</p>
+          ) : (
+            // One picker, not one row per workspace: the list grew with every
+            // repo added and pushed the workflows below the fold.
+            <Select
+              id={workspacePickerId}
+              className="gate-workspace-picker"
+              value={target.workspaceSlug ?? ""}
+              onChange={(event) => pickWorkspace(event.target.value)}
+            >
+              {workspaces.map((ws) => (
+                <option key={ws.slug} value={ws.slug}>
+                  {ws.name || ws.slug}
+                </option>
+              ))}
+            </Select>
+          )}
+        </div>
 
         {workspace && (
-          <>
+          <div className="gate-rail-scroll">
             <div className="studio-library-section-label">Workspace-wide</div>
             <nav className="studio-library-list gate-studio-list" aria-label={`Workspace-wide controls for ${workspace.slug}`}>
               {railLink({ workspaceSlug: workspace.slug, workflowSlug: null, controlId: null }, "Transition commands", {
@@ -230,7 +262,7 @@ export function GateStudioPanel({
               currentSlug={target.workflowSlug}
               railLink={railLink}
             />
-          </>
+          </div>
         )}
       </aside>
 
@@ -308,6 +340,7 @@ function WorkflowRail({
   currentSlug: string | null;
   railLink: RailLinkFn;
 }) {
+  const [filter, setFilter] = useState("");
   if (loading) return <p className="studio-preview-hint">Loading workflows for {workspace.slug}…</p>;
   if (error) {
     return (
@@ -324,18 +357,35 @@ function WorkflowRail({
   if (workflows.length === 0) {
     return <p className="studio-preview-hint">No workflows yet — create one in Workflow Studio.</p>;
   }
+  const needle = filter.trim().toLowerCase();
+  const shown = needle
+    ? workflows.filter((wf) => `${wf.name} ${wf.slug}`.toLowerCase().includes(needle))
+    : workflows;
   return (
+    <>
+      {workflows.length > WORKFLOW_FILTER_AT ? (
+        <Input
+          type="search"
+          className="gate-workflow-filter"
+          aria-label="Filter workflows"
+          placeholder={`Filter ${workflows.length} workflows`}
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+        />
+      ) : null}
+      {shown.length === 0 ? <p className="studio-preview-hint">No workflow matches “{filter.trim()}”.</p> : null}
     <nav className="studio-library-list gate-studio-list" aria-label={`Workflows for ${workspace.slug}`}>
-      {workflows.map((wf) => (
+      {shown.map((wf) => (
         <div key={wf.slug}>
           {railLink({ workspaceSlug: workspace.slug, workflowSlug: wf.slug, controlId: null }, wf.name || wf.slug, {
             current: wf.slug === currentSlug,
-            slug: wf.slug,
+            slug: slugRepeatsName(wf.name, wf.slug) ? undefined : wf.slug,
             badge: runsHere(wf, workspace) ? "Runs here" : undefined,
           })}
         </div>
       ))}
     </nav>
+    </>
   );
 }
 
@@ -396,6 +446,18 @@ function GateStudioMain({
   onDirtyChange: (dirty: boolean) => void;
   link: LinkFn;
 }) {
+  // react-query resets a query that failed with no data to pending/fetching on
+  // `refetch()` and clears `error`, so a branch guarded on `profile.isError`
+  // alone unmounts the moment the operator presses the alert's own retry — and
+  // this panel has no loading branch, so they would be dropped back onto
+  // `collectWorkspaceControls(workspace, undefined)`: the plausible,
+  // complete-looking empty gate list lg-milestone-that-1215 removed.
+  // `useHeldFailure` is that hold, keyed to the subject this query's key varies
+  // on — the profile key is ["orchestration-profile", slug], so the subject is
+  // the workspace slug, and an unkeyed hold would render the previous
+  // workspace's file, and its permission claim, under the new workspace's name.
+  const failure = useHeldFailure(profile, target.workspaceSlug);
+
   if (workspacesLoading) return <p className="studio-preview-hint">Loading workspaces…</p>;
   if (workspacesFailed) {
     return <p className="studio-preview-hint">Gate Studio needs the workspace list — see the error beside it.</p>;
@@ -410,10 +472,46 @@ function GateStudioMain({
       </div>
     );
   }
-  if (profile.isError && errorStatus(profile.error) === 403) {
+  if (failure && errorStatus(failure.error) === 403) {
     return (
       <div className="gate-load-error" role="alert">
         <p>You don't have permission to read the gate settings for {workspace.slug}.</p>
+      </div>
+    );
+  }
+  // Every other way the profile read can fail, and the one this panel causes
+  // itself: it is the surface that writes these files, so a half-written or
+  // hand-edited one comes back here as a 400 naming the file (
+  // lg-milestone-that-1215 AC13). Until now only the 403 was handled and
+  // everything else fell through to `collectWorkspaceControls(workspace, null)`,
+  // which renders a plausible, complete-looking gate list for settings nobody
+  // could read — so the operator arriving with "why are my gates not what I
+  // set?" was shown an empty list, the one answer that stops them finding out.
+  // After the 403 branch, not before it: a general branch in front would tell
+  // them to go and fix a file they are not allowed to read.
+  if (failure) {
+    // Three blocks, not one spliced line: the detail is the server's own text,
+    // 4-7 lines of it for a pydantic ValidationError, and it carries no
+    // terminator of its own (the server builds one line by design) — hence
+    // `endSentence`. "loaded", not "read", because the 400 detail owns the
+    // words "could not be read as an orchestration profile" and the lead must
+    // not say them again two words ahead of it.
+    const detail = endSentence(describeError(failure.error, "the request failed"));
+    // The status decides, never the message text: on this route a 400 is the
+    // only failure that named a file (`ProfileUnreadableError` resolves the
+    // path), and a transport failure is not an ApiError at all.
+    const instruction =
+      errorStatus(failure.error) === 400
+        ? "Fix that file, then try again."
+        : "Check that the control plane is reachable, then try again.";
+    return (
+      <div className="gate-load-error gate-load-error-stacked" role="alert">
+        <p>Gate settings for {workspace.slug} could not be loaded.</p>
+        {detail ? <p className="gate-load-error-detail">{detail}</p> : null}
+        <p>{instruction}</p>
+        <Button variant="secondary" onClick={() => profile.refetch()} disabled={profile.isFetching}>
+          {profile.isFetching ? "Trying again…" : "Try again"}
+        </Button>
       </div>
     );
   }
