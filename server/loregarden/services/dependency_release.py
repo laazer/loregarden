@@ -39,6 +39,7 @@ from loregarden.services.dependency_hold import (
     latest_hold_at,
     ran_since,
 )
+from loregarden.services.discovered_work import undecided
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_recovery import (
     InterruptionResume,
@@ -49,7 +50,10 @@ from loregarden.services.orchestration_recovery import (
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.run_concurrency import find_active_orchestration_run
+from loregarden.services.run_concurrency import (
+    find_active_orchestration_run,
+    find_driving_ancestor,
+)
 from loregarden.services.ticket_tags import load_tags, serialize_tags
 from sqlalchemy import func
 from sqlmodel import Session, col, select
@@ -146,7 +150,15 @@ def _release_parked(session: Session, ticket: Ticket) -> InterruptionResume | No
     _record_release(session, ticket)
     session.commit()
     plan = None
-    if _ever_ran(session, ticket.id):
+    # Under an ancestor's live drive, unparking is enough: that drive's child
+    # pass starts it. A resume of its own would race the pass (see
+    # `_held_and_releasable`). An undecided finding is unparked but not resumed
+    # either: nothing may start it until its scope is decided (`discovered_work`).
+    if (
+        _ever_ran(session, ticket.id)
+        and find_driving_ancestor(session, ticket) is None
+        and undecided(session, ticket.id) is None
+    ):
         plan = requeue_and_plan_resume(
             session, ticket, ticket.workflow_stage_key, reason=RELEASE_REASON
         )
@@ -187,6 +199,14 @@ def _held_and_releasable(session: Session, ticket: Ticket) -> bool:
     if held_at is None or ran_since(session, ticket.id, held_at):
         return False
     if find_active_orchestration_run(session, ticket.id) is not None:
+        return False
+    if undecided(session, ticket.id) is not None:
+        return False  # resuming it would only meet `refuse_undecided`
+    if find_driving_ancestor(session, ticket) is not None:
+        # The ancestor's drive reaches this ticket in its own child pass.
+        # Resuming it here as well raced that pass to the same start: the
+        # loser's refusal blocked lg-milestone-that-1216 for a person. A later
+        # pass releases it if that drive ends without running it.
         return False
     return not _stopped_by_a_person(session, ticket) and not holding_prerequisites(session, ticket)
 

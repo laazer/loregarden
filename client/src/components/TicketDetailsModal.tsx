@@ -6,6 +6,7 @@ import { ticketStateChip } from '../lib/ticketStates';
 import { IconCloseButton } from './IconCloseButton';
 import { TicketDependencies } from './TicketDependencies';
 import { TicketGithubIssue } from './TicketGithubIssue';
+import { AutoDecisionsPanel } from './ticket/AutoDecisionsPanel';
 import { TicketRelations } from './TicketRelations';
 import { STATE_LABELS } from './UpdateStateModal';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
@@ -463,6 +464,24 @@ export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
                 onToggle={onSaveChecks && !viewLocked ? (c, checked) => void handleToggle(c, checked) : undefined}
                 disabled={busy}
                 lockedHint={viewLocked ? DONE_CRITERIA_HINT : undefined}
+              />
+
+              {/* Written by the spec; a finding on one of these is not new scope. */}
+              {asStringArray(ticket.out_of_scope).length > 0 && (
+                <div className="state-card">
+                  <div className="state-label" id="ticket-out-of-scope-label">Out of scope</div>
+                  <ul className="ticket-out-of-scope" aria-labelledby="ticket-out-of-scope-label">
+                    {asStringArray(ticket.out_of_scope).map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* The tree's decisions taken without a person; a root shows an empty list too. */}
+              <AutoDecisionsPanel
+                ticketId={ticket.id}
+                alwaysShow={ticket.work_item_type === 'milestone' || ticket.work_item_type === 'initiative'}
               />
 
               {asStringArray(ticket.tags).length > 0 && (

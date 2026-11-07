@@ -38,6 +38,7 @@ from loregarden.services.artifact_service import record_blocking_issue
 from loregarden.services.block_classification import looks_like_human_work
 from loregarden.services.block_settlement import BlockSettlement, RepairPolicy, settle_block
 from loregarden.services.dependency_hold import refuse_held_dispatch
+from loregarden.services.discovered_work import refuse_undecided
 from loregarden.services.gate_approvals import (
     gate_on_orchestrator_pass,
     request_exit_action_gate,
@@ -51,7 +52,11 @@ from loregarden.services.prepared_action import (
 from loregarden.services.process_identity import liveness
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.rework_pause import file_rework_pause
-from loregarden.services.run_concurrency import find_active_orchestration_run, find_active_run
+from loregarden.services.run_concurrency import (
+    OrchestrationAlreadyRunning,
+    find_active_orchestration_run,
+    find_active_run,
+)
 from loregarden.services.run_interruption import (
     ORPHAN_OF_TERMINAL_ORCH_MESSAGE,
     blocked_by_interruption,
@@ -310,6 +315,9 @@ class OrchestrationCallbackService:
         # a side effect of serializing — so a ticket only had a cursor once
         # somebody had looked at it. Removing that write (606) put the
         # initialisation here, where a write belongs.
+        # Every dispatcher reaches this, so the one guard here covers them all:
+        # a run's finding is not work until its scope is decided (`discovered_work`).
+        refuse_undecided(self.session, ticket)
         self.orch.ensure_workflow_instance(ticket, commit=True)
 
         active = self.get_active_orchestration_run(ticket.id)
@@ -325,7 +333,7 @@ class OrchestrationCallbackService:
                 external_harness=external_harness,
             )
         if active:
-            raise ValueError(f"Orchestration already running: {active.run_code}")
+            raise OrchestrationAlreadyRunning(active)
 
         if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
             now = datetime.now(timezone.utc)
