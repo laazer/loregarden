@@ -157,6 +157,20 @@ describe("Studio Agents Runtime (R8)", () => {
     expect(screen.getByLabelText("Timeout (s)")).toBeInTheDocument();
   });
 
+  it("tabs from Default skill to Default model to Timeout", async () => {
+    const user = await openRuntimeTab();
+    const skill = await screen.findByLabelText("Default skill");
+    const model = screen.getByLabelText("Default model");
+    const timeout = screen.getByLabelText("Timeout (s)");
+
+    skill.focus();
+    expect(skill).toHaveFocus();
+    await user.tab();
+    expect(model).toHaveFocus();
+    await user.tab();
+    expect(timeout).toHaveFocus();
+  });
+
   it("Default model is a Claude-family native select, not the catalog empty label", async () => {
     await openRuntimeTab();
     const model = await screen.findByLabelText("Default model");

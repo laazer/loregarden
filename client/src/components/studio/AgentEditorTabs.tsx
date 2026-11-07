@@ -145,6 +145,25 @@ export function AgentRuntimeTab({
         </h3>
         <div className="studio-field-row agent-runtime-row">
           <div className="studio-field">
+            <label htmlFor={`${fieldId}-skill`} className="studio-field-label">
+              Default skill
+            </label>
+            <Select
+              id={`${fieldId}-skill`}
+              className="studio-select mono"
+              value={draft.default_skill}
+              disabled={readOnly}
+              onChange={(e) => setDraft({ ...draft, default_skill: e.target.value })}
+            >
+              <option value="">—</option>
+              {skills.map((skill) => (
+                <option key={skill} value={skill}>
+                  {skill}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div className="studio-field">
             <label htmlFor={`${fieldId}-model`} className="studio-field-label">
               Default model
             </label>
@@ -165,25 +184,6 @@ export function AgentRuntimeTab({
             <p id={`${fieldId}-model-hint`} className="studio-card-hint" style={{ margin: "4px 0 0" }}>
               {ROLE_DEFAULT_MODEL_HINT}
             </p>
-          </div>
-          <div className="studio-field">
-            <label htmlFor={`${fieldId}-skill`} className="studio-field-label">
-              Default skill
-            </label>
-            <Select
-              id={`${fieldId}-skill`}
-              className="studio-select mono"
-              value={draft.default_skill}
-              disabled={readOnly}
-              onChange={(e) => setDraft({ ...draft, default_skill: e.target.value })}
-            >
-              <option value="">—</option>
-              {skills.map((skill) => (
-                <option key={skill} value={skill}>
-                  {skill}
-                </option>
-              ))}
-            </Select>
           </div>
           <div className="studio-field">
             <label htmlFor={`${fieldId}-timeout`} className="studio-field-label">
