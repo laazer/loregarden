@@ -82,6 +82,11 @@ function requeueText(event: TicketHistoryEvent): string {
  */
 function decisionDetail(event: TicketHistoryEvent): string | undefined {
   const decision = str(event.payload.decision);
+  // A review's read evidence: the line says how many files; the detail names them.
+  const filesRead = event.payload.files_read;
+  if (Array.isArray(filesRead) && filesRead.length > 0) {
+    return `Read: ${filesRead.map(str).join(", ")}`;
+  }
   const detail =
     decision === "requeued"
       ? str(event.payload.reason)
@@ -148,12 +153,21 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     // oversized and unsplit is trouble and stays the "failed" default.
     decision === "split_oversized_ticket" ||
     // Criteria moving to a sibling, a ticket sent back to prove its criteria,
-    // and findings deferred on their own are the pipeline carrying on without
-    // a person; each is on the history rail so a person can review it after.
+    // findings deferred on their own, and a gate signed on its criteria check
+    // are the pipeline carrying on without a person; each is on the history
+    // rail so a person can review it after.
     decision === "split_criteria" ||
     decision === "criteria_sent_to_verify" ||
     decision === "criteria_checked" ||
-    decision === "deferred_undecided_findings"
+    decision === "deferred_undecided_findings" ||
+    decision === "signed_off_on_criteria" ||
+    // A lens not re-run on a tree nothing changed is the pipeline saving a
+    // turn; a stage refused for a missing input stays the "failed" default.
+    decision === "carried_forward_pass" ||
+    // A review that passed with what it read on record. Reading only some of
+    // the diff is a lens keeping to its remit, not trouble; reading none is
+    // `refused_unread_pass`, which stays "failed".
+    decision === "read_evidence_checked"
     ? "normal"
     : "failed";
   }

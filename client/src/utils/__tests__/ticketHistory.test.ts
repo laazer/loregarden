@@ -165,6 +165,17 @@ describe("orchestrator decisions", () => {
     expect(blocked.tone).toBe("failed");
   });
 
+  // lg-milestone-that-2468: a lens carried forward saved a turn; a stage
+  // refused for a missing input needs someone to supply it.
+  it("reads a carried-forward pass as normal and a stage missing its input as trouble", () => {
+    const [carried, missing] = historyLines([
+      decision("carried_forward_pass", "static_qa carried forward its pass from run_1.", "review"),
+      decision("stage_inputs_missing", "'gate' was not started: missing diff.", "gate"),
+    ]);
+    expect(carried.tone).toBe("normal");
+    expect(missing.tone).toBe("failed");
+  });
+
   it("still says what it was when the reason is missing", () => {
     const [line] = historyLines([decision("settled_orphaned_run", "")]);
     expect(line.text).toContain("settled orphaned run");
@@ -318,6 +329,29 @@ describe("where a decision's detail comes from", () => {
 
     expect(line.text).toBe(`Orchestrator: ${reason}`);
     expect(line.text).not.toContain("settled failed handoff");
+    expect(line.detail).toBeUndefined();
+  });
+});
+
+// lg-milestone-that-2467: a review's pass rests on having read the diff, and its
+// own tool calls are what say whether it did.
+describe("read evidence", () => {
+  function evidence(kind: string, filesRead: string[]): TicketHistoryEvent {
+    const event = decision(kind, "Run r_1 read 1 of the 3 changed files.", "review");
+    return { ...event, payload: { ...event.payload, read_evidence: "insufficient", files_read: filesRead } };
+  }
+
+  it("reads a pass with its reads on record as normal, and names the files behind the line", () => {
+    const [line] = historyLines([evidence("read_evidence_checked", ["server/a.py"])]);
+
+    expect(line.tone).toBe("normal");
+    expect(line.detail).toBe("Read: server/a.py");
+  });
+
+  it("reads a refused pass as trouble, with nothing behind the line when nothing was read", () => {
+    const [line] = historyLines([evidence("refused_unread_pass", [])]);
+
+    expect(line.tone).toBe("failed");
     expect(line.detail).toBeUndefined();
   });
 });
