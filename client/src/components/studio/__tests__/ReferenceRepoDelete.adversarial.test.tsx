@@ -1,0 +1,197 @@
+/**
+ * Adversarial cases for deleting a repo from a workspace's reference catalog.
+ *
+ * `ReferenceRepoDelete.test.tsx` binds the control, the confirm and the clone
+ * flag over a one-repo catalog. This file is the part a one-repo catalog
+ * cannot show, plus the two sequences where the destructive flag is easiest to
+ * get wrong:
+ *
+ * * **More than one repo.** Every control is named for its repo, and a list
+ *   whose Delete is wired to the first row is invisible with one row in it.
+ * * **The clone flag across a retry.** The operator ticks "also delete the
+ *   clone", the delete fails, and they press again. Resetting the box to its
+ *   default between the two attempts quietly changes what the second one does.
+ * * **The clone flag across a dismissal.** The opposite risk: a ticked box
+ *   that survives a cancel and reappears ticked on the next repo arms a
+ *   destructive option nobody chose this time.
+ * * **In flight.** One request per confirm, on a delete that removes a clone
+ *   from disk.
+ *
+ * Measured 2026-11-02: `reference_repos` holds 0 rows in every workspace, so
+ * none of this is reachable on live data and these tests are the only place it
+ * is exercised at all.
+ */
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+
+import { ApiError } from "../../../api/http";
+import { api } from "../../../api/client";
+import type { ReferenceRepo } from "../../../api/types";
+import { ReferenceRepoPicker } from "../ReferenceRepos";
+
+jest.mock("../../../api/client");
+
+const mockApi = api as jest.Mocked<typeof api>;
+
+function repo(overrides: Partial<ReferenceRepo>): ReferenceRepo {
+  return {
+    id: "repo-1",
+    workspace_slug: "loregarden",
+    url: "https://github.com/nousresearch/hermes-agent",
+    slug: "github.com/nousresearch/hermes-agent",
+    name: "hermes-agent",
+    local_path: "/cache/github.com/nousresearch/hermes-agent",
+    default_branch: "main",
+    head_sha: "abc123",
+    notes: "",
+    cloned: true,
+    last_synced_at: null,
+    created_at: "2026-07-27T00:00:00Z",
+    updated_at: "2026-07-27T00:00:00Z",
+    ...overrides,
+  };
+}
+
+const FIRST = repo({});
+const SECOND = repo({
+  id: "repo-2",
+  url: "https://github.com/acme/widget",
+  slug: "github.com/acme/widget",
+  name: "widget",
+  local_path: "/cache/github.com/acme/widget",
+});
+
+function renderPicker(selectedIds: string[] = [], onChange = jest.fn()) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ReferenceRepoPicker workspaceSlug="loregarden" selectedIds={selectedIds} onChange={onChange} />
+    </QueryClientProvider>,
+  );
+  return { ...view, onChange, client };
+}
+
+async function openDeleteFor(target: ReferenceRepo) {
+  fireEvent.click(
+    await screen.findByRole("button", { name: `Delete ${target.slug} from the catalog` }),
+  );
+  return screen.findByRole("dialog");
+}
+
+const cloneBoxIn = (dialog: HTMLElement, target: ReferenceRepo) =>
+  within(dialog).getByRole("checkbox", { name: `Also delete the clone at ${target.local_path}` });
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockApi.referenceRepos.mockResolvedValue([FIRST, SECOND]);
+});
+
+describe("a catalog with more than one repo in it", () => {
+  it("deletes the repo whose own Delete was pressed", async () => {
+    mockApi.deleteReferenceRepo.mockResolvedValue({ ok: true });
+    renderPicker();
+    const dialog = await openDeleteFor(SECOND);
+
+    expect(dialog).toHaveAccessibleName(`Delete ${SECOND.slug} from the catalog?`);
+    fireEvent.click(within(dialog).getByRole("button", { name: `Delete ${SECOND.slug}` }));
+
+    await waitFor(() => expect(mockApi.deleteReferenceRepo).toHaveBeenCalledTimes(1));
+    expect(mockApi.deleteReferenceRepo).toHaveBeenCalledWith(SECOND.id, false);
+  });
+
+  it("offers the clone at the path of the repo being deleted, not the first one's", async () => {
+    renderPicker();
+    const dialog = await openDeleteFor(SECOND);
+    expect(cloneBoxIn(dialog, SECOND)).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("checkbox", { name: `Also delete the clone at ${FIRST.local_path}` }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("leaves a repo that was not ticked out of the selection entirely", async () => {
+    // Only the deleted id is dropped. A filter applied unconditionally rewrites
+    // the composed session's selection on every delete.
+    mockApi.deleteReferenceRepo.mockResolvedValue({ ok: true });
+    const { onChange } = renderPicker([FIRST.id]);
+    const dialog = await openDeleteFor(SECOND);
+    fireEvent.click(within(dialog).getByRole("button", { name: `Delete ${SECOND.slug}` }));
+
+    await waitFor(() => expect(mockApi.deleteReferenceRepo).toHaveBeenCalled());
+    for (const call of onChange.mock.calls) {
+      expect(call[0]).toEqual([FIRST.id]);
+    }
+  });
+});
+
+describe("the clone flag across a second attempt", () => {
+  it("still removes the clone when a failed delete is retried", async () => {
+    mockApi.deleteReferenceRepo
+      .mockRejectedValueOnce(new ApiError(500, "clone is in use"))
+      .mockResolvedValueOnce({ ok: true });
+    renderPicker();
+    const dialog = await openDeleteFor(FIRST);
+    fireEvent.click(cloneBoxIn(dialog, FIRST));
+
+    fireEvent.click(within(dialog).getByRole("button", { name: `Delete ${FIRST.slug}` }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/clone is in use/);
+    expect(cloneBoxIn(dialog, FIRST)).toBeChecked();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: `Delete ${FIRST.slug}` }));
+
+    await waitFor(() => expect(mockApi.deleteReferenceRepo).toHaveBeenCalledTimes(2));
+    // Both attempts must mean the same thing; a box reset between them changes
+    // what the operator is confirming without telling them.
+    for (const call of mockApi.deleteReferenceRepo.mock.calls) {
+      expect(call).toEqual([FIRST.id, true]);
+    }
+  });
+
+  it("does not carry a ticked clone box over to the next repo", async () => {
+    renderPicker();
+    const first = await openDeleteFor(FIRST);
+    fireEvent.click(cloneBoxIn(first, FIRST));
+    fireEvent.keyDown(first, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    const second = await openDeleteFor(SECOND);
+
+    // Default unchecked, every time: the clone is re-fetchable and arming its
+    // removal is a choice made per repo.
+    expect(cloneBoxIn(second, SECOND)).not.toBeChecked();
+  });
+});
+
+describe("while the delete is in flight", () => {
+  it("sends one request however many times the confirm is pressed", async () => {
+    mockApi.deleteReferenceRepo.mockReturnValue(new Promise(() => {}));
+    renderPicker();
+    const dialog = await openDeleteFor(FIRST);
+    fireEvent.click(within(dialog).getByRole("button", { name: `Delete ${FIRST.slug}` }));
+
+    const busy = await within(dialog).findByRole("button", { name: /Deleting/ });
+    expect(busy).toBeDisabled();
+    fireEvent.click(busy);
+    fireEvent.click(busy);
+
+    expect(mockApi.deleteReferenceRepo).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("keeps the other repo's Delete reachable after one is removed", async () => {
+    mockApi.deleteReferenceRepo.mockResolvedValue({ ok: true });
+    renderPicker();
+    const dialog = await openDeleteFor(FIRST);
+    mockApi.referenceRepos.mockResolvedValue([SECOND]);
+    fireEvent.click(within(dialog).getByRole("button", { name: `Delete ${FIRST.slug}` }));
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: `Delete ${FIRST.slug} from the catalog` }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: `Delete ${SECOND.slug} from the catalog` }),
+    ).toBeInTheDocument();
+  });
+});

@@ -51,6 +51,7 @@ from loregarden.services.reference_survey.errors import SurveyNotFound
 from loregarden.services.reference_survey.initiatives import link_initiative
 from loregarden.services.reference_survey.library import library_list, library_row
 from loregarden.services.reference_survey.passes import dispatched_pass
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, func, select
 from tests.factories import make_ticket
@@ -80,20 +81,31 @@ CHILD_TABLES: tuple[tuple[type, str], ...] = (
 )
 
 
+def _pk(instance) -> str:
+    """The row's id, read off the identity map rather than the instance.
+
+    `instance.id` on an object this delete removed expires, refreshes, finds no
+    row and raises `ObjectDeletedError` — so counting what survives would fail
+    on the rows that correctly did not. The identity key is already in memory.
+    """
+    identity = sa_inspect(instance).identity
+    return identity[0] if identity else instance.id
+
+
 def _rows_for(session: Session, built, model: type, through: str) -> int:
     """How many rows of `model` still belong to the built source."""
-    source_id = built.source.id
+    source_id = _pk(built.source)
     if through == "source":
         return len(session.exec(select(model).where(model.source_id == source_id)).all())
     if through == "pass":
-        pass_ids = [p.id for p in built.passes] + (
-            [built.reading_pass.id] if built.reading_pass else []
+        pass_ids = [_pk(p) for p in built.passes] + (
+            [_pk(built.reading_pass)] if built.reading_pass else []
         )
         return len(session.exec(select(model).where(col(model.pass_id).in_(pass_ids))).all())
     if through == "finding":
-        ids = [f.id for f in built.findings]
+        ids = [_pk(f) for f in built.findings]
         return len(session.exec(select(model).where(col(model.finding_id).in_(ids))).all())
-    ids = [u.id for u in built.unknowns]
+    ids = [_pk(u) for u in built.unknowns]
     return len(session.exec(select(model).where(col(model.unknown_id).in_(ids))).all())
 
 
@@ -256,7 +268,8 @@ def test_the_tickets_the_passes_wrote_are_untouched(ctx, built):
     """Tickets are not deleted and not edited — the carrier ticket included."""
     session, _world, _tmp = ctx
     before = {
-        ticket.id: (ticket.id, ticket.state, ticket.acceptance_criteria) for ticket in built.tickets
+        ticket.id: (ticket.id, ticket.state, ticket.acceptance_criteria_json)
+        for ticket in built.tickets
     }
     assert len(before) == 2
 
@@ -266,7 +279,7 @@ def test_the_tickets_the_passes_wrote_are_untouched(ctx, built):
     for ticket_id, snapshot in before.items():
         after = session.get(Ticket, ticket_id)
         assert after is not None, f"{ticket_id} was deleted with the source"
-        assert (after.id, after.state, after.acceptance_criteria) == snapshot
+        assert (after.id, after.state, after.acceptance_criteria_json) == snapshot
 
 
 def test_the_learnings_recorded_on_those_tickets_are_untouched(ctx, built, tmp_path):
@@ -363,8 +376,9 @@ def test_a_source_with_no_card_deletes_without_one(ctx, built):
 def reading_fixture(ctx):
     session, world, tmp_path = ctx
     return populated_source(
-        session, world, write_tree(tmp_path / "reading", {"a.py": "a"}), reading=True
-    )
+        session, world, write_tree(tmp_path / "reading", {"a.py": "a"}), reading=True,
+        url="https://github.com/acme/reading", name="reading",
+    )  # fmt: skip
 
 
 def test_a_source_being_read_is_refused_before_anything_is_written(ctx, reading):
