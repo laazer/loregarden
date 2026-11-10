@@ -146,6 +146,22 @@ class ShipReason(StrEnum):
     NEVER_REACHED_REMOTE = "never_reached_remote"
 
 
+class Delivery(StrEnum):
+    """Where a ticket's work stands against the base (`services.base_delivery`).
+
+    ``done`` says the pipeline finished and the work landed, usually on the
+    tree's integration branch. Only a publish and a merged PR put it on the
+    base, so the two are reported apart rather than read off ``done``.
+    """
+
+    #: Nothing recorded as landed: no `landed_sha`.
+    NOT_LANDED = "not_landed"
+    #: Landed, and a commit on the base holds it (`on_base_sha`).
+    ON_BASE = "on_base"
+    #: Landed, and the base has not been seen holding it yet.
+    LANDED_NOT_ON_BASE = "landed_not_on_base"
+
+
 class CliAdapter(str, Enum):
     """Which CLI (or in-process runner) executes an agent turn.
 
@@ -919,6 +935,15 @@ class GateOutcome(str, Enum):
     DISABLED = "disabled"
     FAILED = "failed"
     UNAVAILABLE = "unavailable"
+    #: Ran past its timeout. Like UNAVAILABLE it reached no verdict and goes to
+    #: a person, not an agent; unlike it, the tool exists and may only be slow
+    #: on a loaded host, so the runner retries it once and names the load.
+    TIMEOUT = "timeout"
+
+    @property
+    def reached_no_verdict(self) -> bool:
+        """The gate could not say pass or fail: it never ran, or never finished."""
+        return self in (GateOutcome.UNAVAILABLE, GateOutcome.TIMEOUT)
 
 
 class GateFixTier(str, Enum):
@@ -1395,6 +1420,10 @@ class ChatAdvisoryCause(StrEnum):
     #: A BTW aside — answered by an observer reading the run's log. Read-only by
     #: design, and the one advisory state that is working as intended.
     ASIDE_OBSERVER = "aside_observer"
+    #: Ticket triage while a stage agent is writing in the same worktree. The
+    #: turn answers but does not act, so the two cannot collide. Clears itself
+    #: when that run finishes.
+    STAGE_RUN_IN_FLIGHT = "stage_run_in_flight"
 
 
 class ClassifyBasis(StrEnum):

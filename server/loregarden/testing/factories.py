@@ -30,6 +30,7 @@ from loregarden.models.domain import (
     OperatorJudgmentRequirement,
     OrchestrationRun,
     QueuedRun,
+    StageReportStatus,
     Ticket,
     TicketState,
     WorkflowExitAction,
@@ -38,6 +39,7 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
+from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.ticket_service import TicketService
 from loregarden.services.ticket_state_service import RESOLVED_STATES
@@ -92,6 +94,14 @@ def make_ticket(
     #: When a resolved ticket closed. Defaults to now for a resolved `state`,
     #: as `ticket_state_service` would stamp it; schedule forecasts read it.
     resolved_at: datetime | None = None,
+    #: Planted straight onto the column, past the write-time cap if asked. This
+    #: factory is how a suite plants the over-cap rows the guard exists to
+    #: refuse — every writer refuses them, which is the point — so it is a
+    #: parameter here rather than an `.acceptance_criteria_json` assignment at
+    #: each call site: the census in `test_ticket_size_guard.py` counts every
+    #: module that writes that column, and one named exception is cheaper to
+    #: keep honest than one per caller (lg-milestone-that-2250).
+    acceptance_criteria: list[str] | None = None,
 ) -> Ticket:
     if ticket_id:
         existing = session.get(Ticket, ticket_id)
@@ -104,6 +114,7 @@ def make_ticket(
         work_item_type=work_item_type,
         parent_ticket_id=parent_ticket_id,
         description=description,
+        acceptance_criteria_json=serialize_criteria(acceptance_criteria),
     )
     if ticket_id:
         ticket.id = ticket_id
@@ -307,3 +318,30 @@ def operator_judgment_gate_payload(stage_name: str = "stage") -> str:
         human_required_actions=resolution.human_required_actions,
         allowed_actions=resolution.allowed_actions,
     ).model_dump_json()
+
+
+#: A blocking finding with its trigger, path and impact: what a review, verify or
+#: gate reject needs to stand (`services/finding_bar`).
+COMPLETE_BLOCKING_FINDING = {
+    "summary": "the reported case is not handled",
+    "blocking": True,
+    "trigger": "the input the reviewer names",
+    "path": "the function the reviewer names",
+    "impact": "the person sees the wrong result",
+}
+
+
+def findings_fragment(status: StageReportStatus) -> str:
+    """`, "findings": [...]` for a reject status, else "": spliced into a hand-written report.
+
+    It also answers a recheck round's first prior finding as unresolved
+    (`services/recheck_round`), so a reviewer that rejects every round keeps
+    rejecting on the same defect, as these tests mean it to. A first round has
+    no prior findings and ignores the answer.
+    """
+    if status not in (StageReportStatus.FAIL, StageReportStatus.NEEDS_REWORK):
+        return ""
+    return (
+        f', "findings": {json.dumps([COMPLETE_BLOCKING_FINDING])}'
+        f', "rechecks": {json.dumps([{"id": "P1", "resolved": False}])}'
+    )

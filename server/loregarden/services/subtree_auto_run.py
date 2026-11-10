@@ -23,10 +23,8 @@ from loregarden.models.domain import (
 )
 from loregarden.services.autopilot_sign_off import (
     RESOLVED_BY_AUTOMATION,
-    auto_approve_may_sign_off,
-    autopilot_may_sign_off,
-    record_auto_approve_sign_off,
-    record_autopilot_sign_off,
+    record_sign_off,
+    signer_for_gate,
 )
 from loregarden.services.design_plan_gate import (
     orchestrator_may_sign_off,
@@ -156,9 +154,8 @@ def resolve_gate_if_permitted(
     ).first()
     if not approval:
         return False
-    autopilot = None if design_plan else autopilot_may_sign_off(session, ticket, approval)
-    by_run = not design_plan and autopilot is None and auto_approve_may_sign_off(orch_run, approval)
-    if not design_plan and autopilot is None and not by_run:
+    signer = None if design_plan else signer_for_gate(session, ticket, orch_run, approval)
+    if not design_plan and signer is None:
         return False
     # Operator judgment only: an authority grant or a recheck is never made
     # unattended, so such a gate pauses the run for a person.
@@ -173,10 +170,8 @@ def resolve_gate_if_permitted(
         session.commit()
     if design_plan:
         record_design_plan_sign_off(session, ticket, orch_run, stage.key)
-    elif approval is not None and autopilot is not None:
-        record_autopilot_sign_off(session, ticket, autopilot, approval)
-    elif approval is not None:
-        record_auto_approve_sign_off(session, ticket, orch_run, approval)
+    elif approval is not None and signer is not None:
+        record_sign_off(session, ticket, orch_run, approval, signer)
     session.refresh(ticket)
     return True
 

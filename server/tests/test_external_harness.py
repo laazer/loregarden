@@ -38,7 +38,7 @@ from loregarden.services.external_harness import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.oversized_ticket_split import (
-    MAX_ACCEPTANCE_CRITERIA,
+    SPLIT_AT_ACCEPTANCE_CRITERIA,
     TICKET_SPLIT_CLI_PROFILE,
     split_child_type,
 )
@@ -52,6 +52,7 @@ from loregarden.services.run_service import (
 )
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
+from loregarden.testing.factories import findings_fragment
 from sqlmodel import Session, select
 
 TICKET_SLUG = "03-wire-cli-agent-runner"
@@ -182,7 +183,7 @@ def test_a_stage_report_that_rejects_reroutes_the_same_way(db_session: Session):
         run,
         transcript=(
             "<<<LOREGARDEN_STAGE_REPORT>>>\n"
-            '{"status": "needs_rework", "reroute_context": "tests miss the reported case"}\n'
+            f'{{"status": "needs_rework", "reroute_context": "tests miss the reported case"{findings_fragment("needs_rework")}}}\n'
             "<<<END_STAGE_REPORT>>>\n"
         ),
     )
@@ -1074,7 +1075,7 @@ def test_an_oversized_ticket_is_split_when_a_harness_asks_for_its_stage(
     ticket = _ticket(db_session)
     # A bug, the type 32 of the live database's 67 oversized tickets have.
     ticket.work_item_type = WorkItemType.BUG
-    criteria = [f"criterion {n}" for n in range(1, MAX_ACCEPTANCE_CRITERIA + 2)]
+    criteria = [f"criterion {n}" for n in range(1, SPLIT_AT_ACCEPTANCE_CRITERIA + 2)]
     ticket.acceptance_criteria_json = serialize_criteria(criteria)
     db_session.add(ticket)
     db_session.commit()

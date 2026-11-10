@@ -38,8 +38,9 @@ from loregarden.models.domain.enums import (
 )
 from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.models.domain.work_item_types import WorkItemType
-from sqlalchemy import CheckConstraint, Index, UniqueConstraint
-from sqlmodel import Field, SQLModel
+from sqlalchemy import CheckConstraint, Column, Index, UniqueConstraint
+from sqlalchemy.orm import deferred
+from sqlmodel import AutoString, Field, SQLModel
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +179,11 @@ class Ticket(SQLModel, table=True):
     # not "done": a dependent's readiness reads this.
     landed_sha: str = ""
     landed_branch: str = ""
+    # A commit on the base that holds this ticket's landed work, recorded by
+    # `base_delivery.record_base_holdings` the first time the base is seen
+    # holding it. Empty while it is not on the base, or before anything looked:
+    # `landed_sha` set and this empty is "landed, not on main".
+    on_base_sha: str = ""
     milestone: str = ""
     work_item_type: WorkItemType = Field(
         default=WorkItemType.TASK,
@@ -188,6 +194,9 @@ class Ticket(SQLModel, table=True):
     acceptance_criteria_json: str = "[]"
     #: The criteria an operator has ticked off, by text (services.acceptance_criteria).
     checked_criteria_json: str = "[]"
+    #: What the spec ruled out of this ticket's scope, each entry with its reason;
+    #: same shape as the criteria. Reviewers check findings against it (scope_round).
+    out_of_scope_json: str = "[]"
     #: Free-form labels, a JSON array of strings (see services.ticket_tags for the
     #: one place they are normalized). Not a table: tags carry no attributes of
     #: their own and are only ever read alongside the ticket that owns them.
@@ -229,6 +238,11 @@ class Ticket(SQLModel, table=True):
     is_integration_review: bool = Field(default=False)
     state_locked: bool = Field(default=False)
     workflow_disabled: bool = Field(default=False)
+    #: When a person deferred this blocked ticket so its dependents proceed
+    #: without it (`ticket_deferral`), and why. A deferral lasts until the
+    #: ticket is resolved or undeferred; the autopilot's sweeps retry it.
+    deferred_at: datetime | None = None
+    deferred_reason: str = ""
     # Per-ticket override of the workspace's git automation policy, as a JSON
     # object holding only the keys that differ (see GitAutomationConfig). Empty
     # means "inherit the profile" — which is not the same as "everything off",
@@ -334,8 +348,22 @@ class OrchestrationRun(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+#: `agent_runs.stdout` is a run's whole stream-json transcript, stored inline:
+#: 3.5 GB over 4,855 rows on the live database (~740 KB a run, 2026-11-05).
+#: Deferred at the mapper so a plain `select(AgentRun)` stops dragging it off
+#: disk. A reader inside a session still gets it, one extra query per row; a
+#: query that reads it over many rows asks for it with `undefer(AgentRun.stdout)`.
+#: Declared through `__mapper_args__` because SQLModel ignores
+#: `mapped_column(deferred=True)`. Two consequences for callers: reading it on a
+#: detached run raises `DetachedInstanceError`, and `model_dump()` on a run whose
+#: stdout was never loaded leaves the key out.
+#: `stderr` is left eager: its writers cap it at 4,000 characters.
+_AGENT_RUN_STDOUT = Column("stdout", AutoString, nullable=False, default="")
+
+
 class AgentRun(SQLModel, table=True):
     __tablename__ = "agent_runs"
+    __mapper_args__ = {"properties": {"stdout": deferred(_AGENT_RUN_STDOUT)}}
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     run_code: str = Field(index=True)
@@ -444,7 +472,7 @@ class AgentRun(SQLModel, table=True):
     # run that failed in a knowingly broken environment can be told apart from
     # one that failed on its own merits.
     dispatch_waiver_approval_id: str = ""
-    stdout: str = ""
+    stdout: str = Field(default="", sa_column=_AGENT_RUN_STDOUT)
     stderr: str = ""
     auto_approve: bool = Field(default=False)
     timeout_override_seconds: int | None = Field(default=None)
@@ -476,6 +504,18 @@ class AgentRun(SQLModel, table=True):
         default=None,
         sa_column=str_enum_column(BlockKind, nullable=True),
     )
+    #: The CLI session this run's turn ran in, read from its `result` envelope
+    #: (claude, cursor). "" when it reported none. A rework round may resume it.
+    cli_session_id: str = ""
+    #: Set on a rework round (`services/rework_resume`): the rework finding it
+    #: answers, and either the run whose session it resumed or why it ran fresh.
+    #: All three "" means the run was not a rework round.
+    rework_feedback_id: str = ""
+    resumed_from_run_id: str = ""
+    resume_skip_reason: str = ""
+    #: The spec this run was given, and its sha256; "" is no record (`spec_snapshot`).
+    spec_snapshot_json: str = ""
+    spec_hash: str = ""
     #: Renewed by the thread supervising this run; see services/run_lease.
     #: Null means never renewed, which reads as the run's start time.
     last_seen_at: datetime | None = None

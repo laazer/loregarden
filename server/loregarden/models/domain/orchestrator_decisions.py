@@ -95,6 +95,11 @@ class OrchestratorDecision(StrEnum):
     PREREQUISITES_OVERRIDDEN = "prerequisites_overridden"
     #: A held or parked ticket's prerequisites all landed, so it was resumed.
     RELEASED_ON_PREREQUISITES = "released_on_prerequisites"
+    #: A blocked ticket was deferred: it stays blocked, and its dependents
+    #: proceed without it (`ticket_deferral`).
+    TICKET_DEFERRED = "ticket_deferred"
+    #: A deferral was taken back: the ticket holds its dependents again.
+    TICKET_UNDEFERRED = "ticket_undeferred"
     #: A ticket over the size threshold was split into ordered children, which
     #: carry its work from here; it runs none of its own stages again.
     SPLIT_OVERSIZED_TICKET = "split_oversized_ticket"
@@ -102,3 +107,51 @@ class OrchestratorDecision(StrEnum):
     #: holds no children, or its branch already carries work a split would strand.
     #: Recorded once per content, so a ticket that grows again is tried again.
     RAN_OVERSIZED_UNSPLIT = "ran_oversized_unsplit"
+    #: Criteria a ticket could not meet within its rework budget moved to a new
+    #: sibling the parent waits for, and the ticket went on with the rest
+    #: (`criterion_split`). Each criterion is split at most once.
+    SPLIT_CRITERIA = "split_criteria"
+    #: The check before the gate found criteria not answered for (unsettled,
+    #: failing at HEAD, or delegated to a ticket that dropped them), and sent
+    #: the ticket back to its verify stage with the list (`criterion_gate`).
+    CRITERIA_SENT_TO_VERIFY = "criteria_sent_to_verify"
+    #: Every criterion was answered for at the check before the gate. The
+    #: evidence says which tests were rerun and which only checked to exist.
+    CRITERIA_CHECKED = "criteria_checked"
+    #: A scope round's spec decided none of the findings it was asked to, twice,
+    #: so the remaining findings were deferred rather than blocking for a person.
+    DEFERRED_UNDECIDED_FINDINGS = "deferred_undecided_findings"
+    #: The gate was signed on the criteria check, not by a person: every
+    #: criterion answered for at the ticket's HEAD and nothing under it
+    #: decided in a person's place (`criteria_sign_off`).
+    SIGNED_OFF_ON_CRITERIA = "signed_off_on_criteria"
+    #: A stage's declared inputs (`required_inputs`) were missing, so it was not
+    #: started: the ticket blocked, or a start by hand was refused, naming them
+    #: (`stage_readiness`). The evidence carries an estimate of the tokens spared.
+    STAGE_INPUTS_MISSING = "stage_inputs_missing"
+    #: A review lens that passed was not re-run, because nothing it could read
+    #: changed since: the tree is the one it passed on, or the rework touched
+    #: none of the files it read (`review_relens`). The evidence names the commit
+    #: range and what its passing run spent.
+    CARRIED_FORWARD_PASS = "carried_forward_pass"
+    #: A review, verify or gate run passed, and its own tool calls show how much
+    #: of the diff it read (`read_evidence`): every file, or only some.
+    READ_EVIDENCE_CHECKED = "read_evidence_checked"
+    #: A review, verify or gate run passed having read none of the diff's files,
+    #: or with no tool calls at all, so the pass was refused (`read_evidence`).
+    REFUSED_UNREAD_PASS = "refused_unread_pass"
+    #: A review, verify or gate stage reported fail or needs_rework with no
+    #: blocking finding that states its trigger, path and impact, so it was not
+    #: treated as a reject: the stage proceeded as passed (`finding_bar`). The
+    #: evidence carries every finding it reported.
+    REJECT_NOT_ADMITTED = "reject_not_admitted"
+    #: A review, verify or gate stage reported findings that do not block, each
+    #: with its disposition, and they are on record rather than dropped.
+    FINDINGS_RECORDED = "findings_recorded"
+    #: A review lane's recheck round answered its prior blocking findings,
+    #: each resolved, unresolved or unanswered (`recheck_round`).
+    RECHECK_RECORDED = "recheck_recorded"
+    #: A run finished on a ticket whose description, acceptance criteria or
+    #: documents changed after it was dispatched (`spec_snapshot`). The evidence
+    #: names what changed; a pass on changed criteria is held and the stage re-run.
+    SPEC_CHANGED_UNDER_RUN = "spec_changed_under_run"

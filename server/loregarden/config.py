@@ -5,6 +5,8 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from loregarden.models.domain.process_enums import AgentTransport
+from loregarden.services.claude_oauth_env import prime_claude_oauth_token_env
+from loregarden.services.gh_account_env import prime_gh_user_env
 from loregarden.services.path_resolve import (
     expand_path,
     resolve_icloud_root,
@@ -172,6 +174,13 @@ class Settings(BaseSettings):
     ci_retry_limit: int = 3  # Fix turns per ticket between passing CI results
     ci_auto_fix_timeout: int = 600  # Agent run timeout for a fix turn, in seconds
     ci_log_retention_days: int = 30  # Failed-job logs kept on a CI result this long
+    # Merge queue (`services.merge_queue_loop`), advanced on the CI poll tick.
+    # A staged commit whose required checks have not all finished within this
+    # long is timed out, visibly, rather than waited on forever. CI runs ~7-15
+    # minutes; the margin covers a queued runner and one rerun.
+    merge_queue_check_timeout_seconds: float = 5400.0
+    # Restages one entry may take (base moved, push refused) before it fails.
+    merge_queue_max_attempts: int = 6
     # Parallel Execution settings
     max_parallel_agents: int = 3  # Max concurrent agent runs (2-5)
     worktree_cleanup_delay_hours: int = 1  # Auto-cleanup after merge
@@ -229,12 +238,15 @@ class Settings(BaseSettings):
     host_reserved_cpus: float = 1.0
     host_reserved_memory_mb: int = 4096
     # Every agent run holds a small host lease for its lifetime (see
-    # services/run_capacity.py). A run that cannot get one waits this long in
-    # line, then fails naming the wait.
+    # services/run_capacity.py). A run waits in line while it moves; when nothing
+    # ahead has finished for this long it fails naming who holds the line
+    # (services/capacity_line.py). It once failed after this long however fast the
+    # line moved, which blocked a survey pass behind an orderly queue of suites.
     agent_run_capacity_enabled: bool = True
     agent_run_capacity_wait_seconds: float = 1800.0
-    # A transition's gate commands wait this long for their host lease, then the
-    # gate reports UNAVAILABLE naming the wait — never passes unexamined.
+    # A transition's gate commands keep their place in line while it moves; when
+    # nothing ahead has finished for this long the gate reports UNAVAILABLE naming
+    # who holds the line — never passes unexamined (services/capacity_line.py).
     gate_capacity_wait_seconds: float = 1800.0
 
     @field_validator("database_url", "memory_sqlite_url", mode="before")
@@ -251,26 +263,6 @@ settings.agent_context_dir = settings.repo_root / settings.agent_context_dir
 settings.workflow_templates_dir = settings.repo_root / settings.workflow_templates_dir
 
 
-def _prime_claude_oauth_token_env() -> None:
-    """Make a cached `claude setup-token` token visible to every subprocess this
-    process spawns (Baxter, CLI adapters) — not just this process's own HTTP
-    calls — regardless of how the backend was launched. dev-server.sh exports
-    this itself, but the Tauri desktop app spawns `python -m loregarden`
-    directly and never runs that script, so it needs priming here instead.
-    """
-    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip():
-        return
-    token_path = settings.repo_root / "data" / ".claude-oauth-token"
-    if not token_path.is_file():
-        return
-    try:
-        token = token_path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return
-    if token and token.isascii() and not any(ch.isspace() for ch in token):
-        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = token
-
-
 def _prime_cursor_api_key_env() -> None:
     """Export Cursor auth for headless ``cursor-agent -p`` subprocesses.
 
@@ -282,8 +274,12 @@ def _prime_cursor_api_key_env() -> None:
     prime_cursor_api_key_env(repo_root=settings.repo_root)
 
 
-_prime_claude_oauth_token_env()
+# Every `claude` subprocess needs the cached token; see `claude_oauth_env`.
+prime_claude_oauth_token_env(repo_root=settings.repo_root)
 _prime_cursor_api_key_env()
+# The `gh` account a publish acts as, for every launcher and not only
+# dev-server.sh in the primary checkout; see `gh_account_env`.
+prime_gh_user_env(repo_root=settings.repo_root)
 
 from loregarden.services.memory_config import load_local_memory_config_into_settings  # noqa: E402
 

@@ -9,6 +9,9 @@ from loregarden.core.state_machine import StateMachine
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
     BlockOrigin,
     OrchestrationDriver,
     OrchestrationRun,
@@ -20,13 +23,17 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowStageDef,
 )
+from loregarden.services import orchestration_capacity
 from loregarden.services.block_repair import repair_pinned
 from loregarden.services.block_settlement import RepairPolicy
 from loregarden.services.child_readiness import (
     ordered_children,
     partition_children,
 )
+from loregarden.services.child_run_wait import await_child_run
+from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
+from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.gate_recovery import GateDecision, GateRecovery
 from loregarden.services.hold_line import render_hold_line
@@ -44,10 +51,12 @@ from loregarden.services.parallel_stage import (
 )
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.review_relens import decide_lenses, record_relens_decisions
+from loregarden.services.run_boundary import boundary_block
 from loregarden.services.run_cancellation import orchestration_cancel_requested
 from loregarden.services.run_capacity import host_capacity_for_run, run_capacity
+from loregarden.services.run_concurrency import OrchestrationAlreadyRunning
 from loregarden.services.run_interruption import blocked_by_interruption, interrupted_stage_key
-from loregarden.services.run_lease import lease_renewal
+from loregarden.services.run_lease import supervised
 from loregarden.services.stage_retry_budget import (
     enforce_stage_retry_budget,
 )
@@ -118,6 +127,22 @@ STAGE_TIMEOUT_BUDGETS: dict[str, int] = {
 }
 
 
+def _pending_gate_approval(session: Session, ticket: Ticket) -> Approval | None:
+    """This ticket's pending workflow gate, or None.
+
+    None is the answer for the parks that have no gate row at all —
+    `loregarden_mark_needs_person`, a block — and those are release cases, which
+    is exactly what `release_for_park` does with it.
+    """
+    return session.exec(
+        select(Approval).where(
+            Approval.ticket_id == ticket.id,
+            Approval.kind == ApprovalKind.WORKFLOW_GATE,
+            Approval.status == ApprovalStatus.PENDING,
+        )
+    ).first()
+
+
 def stage_timeout_seconds(stage_def: WorkflowStageDef, run_default: int | None) -> int | None:
     """This stage's agent budget: its own if it declares one, else a floor for
     the heavy stages, else the run's.
@@ -172,23 +197,14 @@ class BuiltinOrchestrator:
         # receives and shares this same instance, so the cap holds across the
         # whole tree instead of resetting per ticket.
         budget = SubtreeBudget.for_root(_subtree_budget, profile)
-        orch_run = self.callbacks.start_orchestration_run(
+        orch_run, agent_timeout = self._begin_run(
             ticket,
-            driver=OrchestrationDriver.BUILTIN_AUTOPILOT,
-            profile_slug=profile.slug,
+            profile,
             auto_approve=auto_approve,
             approve_design_plans=approve_design_plans,
             auto_repair=auto_repair,
-            stop_at_stage_key=stop_at_stage_key or "",
-            timeout_override_seconds=timeout_seconds,
-        )
-        self.session.refresh(ticket)
-        # Prefer the claim's stored timeout when this execute was dispatched from
-        # a lane that already answered the dialog.
-        agent_timeout = (
-            orch_run.timeout_override_seconds
-            if orch_run.timeout_override_seconds is not None
-            else timeout_seconds
+            stop_at_stage_key=stop_at_stage_key,
+            timeout_seconds=timeout_seconds,
         )
 
         stages_run = 0
@@ -198,36 +214,16 @@ class BuiltinOrchestrator:
                 if self._should_stop_orchestration(ticket, orch_run):
                     break
 
-                # At every boundary, not only the first: plan and spec write the
-                # criteria that make a ticket oversized. A split makes the ticket
-                # an aggregator, and the child pass below runs its parts.
-                split_oversized_ticket(self.session, ticket, self.callbacks)
-
-                # The ticket's own prerequisites first: a parent waiting on
-                # another ticket holds its whole subtree.
-                child_pause = _dependency_hold(self.session, ticket) or (
-                    _orchestrate_incomplete_children(
-                        self,
-                        ticket,
-                        profile,
-                        auto_approve=auto_approve,
-                        timeout_seconds=agent_timeout,
-                        subtree_budget=budget,
-                    )
+                settled = self._settle_subtree_before_stages(
+                    ticket,
+                    profile,
+                    orch_run,
+                    auto_approve=auto_approve,
+                    agent_timeout=agent_timeout,
+                    budget=budget,
                 )
-                if child_pause:
-                    return self._pause_orchestration(orch_run, ticket, message=child_pause)
-
-                # A ticket with child tickets is a pure aggregator: its children
-                # carry the work and it never runs its own workflow stages. Running
-                # them would create an unused ticket branch (ensure_ticket_branch
-                # fires per stage agent) and sweep a parent commit onto whatever
-                # branch is checked out — the last child's — and decomposition
-                # happens in Ticket Studio, before orchestration, not in a stage
-                # agent. Reaching here means every child is complete
-                # (the pause above returns otherwise), so finalize the parent and stop.
-                if self._has_child_tickets(ticket):
-                    return self._finalize_aggregator_parent(orch_run, ticket)
+                if settled is not None:
+                    return settled
 
                 instance, stages, recovered_stage_key = self._resolve_stages_with_recovery(ticket)
                 if not instance or not stages:
@@ -268,7 +264,7 @@ class BuiltinOrchestrator:
                     ):
                         continue
                     return self._pause_orchestration(
-                        orch_run, ticket, message="Awaiting human approval"
+                        orch_run, ticket, message="Awaiting human approval", awaiting=True
                     )
 
                 # A pin outranks the stage's own emptiness. The terminal stage
@@ -316,19 +312,115 @@ class BuiltinOrchestrator:
 
             self._complete_run(orch_run, ticket)
         except Exception as exc:  # noqa: BLE001 - run boundary; the ticket is blocked with this message
+            # An exception this driver caught at the run boundary; `run_boundary`
+            # decides by its type whose block it is.
+            block = boundary_block(exc)
             self.callbacks.block_ticket(
                 orch_run,
                 ticket,
-                # An exception this driver caught at the run boundary.
                 origin=BlockOrigin.CONTROL_PLANE,
-                repair=RepairPolicy.withheld(
-                    f"The orchestrator itself stopped with {type(exc).__name__}; a repair "
-                    "turn runs inside the orchestrator, so this one is for a person."
-                ),
+                repair=block.repair,
                 message=str(exc),
+                declared=block.declared,
             )
+        finally:
+            # The run's standing host lease, handed back at every exit from this
+            # method. The park predicate decides which parks hold it; this
+            # guarantees the exits no predicate enumerates — a retry-budget
+            # block, a stage limit, a dependency hold, an exception at the run
+            # boundary. A parent held past here is capacity nobody is using,
+            # with this thread gone: no later `finally` runs, and a park waiting
+            # on a person leaves no dead pid for the reaper to judge.
+            # Idempotent, so a park that already released it credits once.
+            orchestration_capacity.release_parent(self.session, orch_run)
         self.session.refresh(orch_run)
         return orch_run
+
+    def _begin_run(
+        self,
+        ticket: Ticket,
+        profile: OrchestrationProfile,
+        *,
+        auto_approve: bool,
+        approve_design_plans: bool,
+        auto_repair: bool,
+        stop_at_stage_key: str | None,
+        timeout_seconds: int | None,
+    ) -> tuple[OrchestrationRun, int | None]:
+        """Open the run row and resolve the agent timeout it will dispatch with."""
+        orch_run = self.callbacks.start_orchestration_run(
+            ticket,
+            driver=OrchestrationDriver.BUILTIN_AUTOPILOT,
+            profile_slug=profile.slug,
+            auto_approve=auto_approve,
+            approve_design_plans=approve_design_plans,
+            auto_repair=auto_repair,
+            stop_at_stage_key=stop_at_stage_key or "",
+            timeout_override_seconds=timeout_seconds,
+        )
+        self.session.refresh(ticket)
+        # Prefer the claim's stored timeout when this execute was dispatched from
+        # a lane that already answered the dialog.
+        agent_timeout = (
+            orch_run.timeout_override_seconds
+            if orch_run.timeout_override_seconds is not None
+            else timeout_seconds
+        )
+        return orch_run, agent_timeout
+
+    def _settle_subtree_before_stages(
+        self,
+        ticket: Ticket,
+        profile: OrchestrationProfile,
+        orch_run: OrchestrationRun,
+        *,
+        auto_approve: bool,
+        agent_timeout: int | None,
+        budget: SubtreeBudget,
+    ) -> OrchestrationRun | None:
+        """Everything owed before this ticket may run a stage of its own.
+
+        Returns the run to hand back when this pass stops here, or None when the
+        loop may go on to the ticket's own stages.
+        """
+        # At every boundary, not only the first: plan and spec write the
+        # criteria that make a ticket oversized. A split makes the ticket
+        # an aggregator, and the child pass below runs its parts.
+        split_oversized_ticket(self.session, ticket, self.callbacks)
+
+        # The ticket's own prerequisites first: a parent waiting on
+        # another ticket holds its whole subtree.
+        child_pause = _dependency_hold(self.session, ticket) or (
+            _orchestrate_incomplete_children(
+                self,
+                ticket,
+                profile,
+                parent_run=orch_run,
+                auto_approve=auto_approve,
+                timeout_seconds=agent_timeout,
+                subtree_budget=budget,
+            )
+        )
+        if child_pause:
+            return self._pause_orchestration(orch_run, ticket, message=child_pause)
+
+        # A ticket with child tickets is a pure aggregator: its children
+        # carry the work and it never runs its own workflow stages. Running
+        # them would create an unused ticket branch (ensure_ticket_branch
+        # fires per stage agent) and sweep a parent commit onto whatever
+        # branch is checked out — the last child's — and decomposition
+        # happens in Ticket Studio, before orchestration, not in a stage
+        # agent. Reaching here means every child is complete
+        # (the pause above returns otherwise), so finalize the parent and stop.
+        if self._has_child_tickets(ticket):
+            return self._finalize_aggregator_parent(orch_run, ticket)
+        # Findings filed against it are decided by its spec before it reaches a
+        # gate or finishes; a round reopens the spec stage, which the loop then
+        # picks like any pending stage (`scope_round`).
+        if before_next_stage(self.session, orch_run, ticket):
+            self.session.refresh(orch_run)
+            return orch_run
+        return None
 
     def _settle_finished_stage(
         self,
@@ -513,7 +605,9 @@ class BuiltinOrchestrator:
         status_after = stage_map.get(target_key, ticket.workflow_stage_status)
 
         if status_after == StageStatus.AWAITING:
-            return self._pause_orchestration(orch_run, ticket, message="Awaiting human approval")
+            return self._pause_orchestration(
+                orch_run, ticket, message="Awaiting human approval", awaiting=True
+            )
         if status_after != StageStatus.DONE:
             # A write-path veto left this stage not DONE (PENDING, BLOCKED, …).
             # Do not run transition gates and do not resolve linear next as pass.
@@ -556,12 +650,8 @@ class BuiltinOrchestrator:
         return None
 
     def _has_child_tickets(self, ticket: Ticket) -> bool:
-        return (
-            self.session.exec(
-                select(Ticket.id).where(Ticket.parent_ticket_id == ticket.id).limit(1)
-            ).first()
-            is not None
-        )
+        # An undecided or deferred finding filed under it is not its work (`discovered_work`).
+        return has_owned_children(self.session, ticket.id)
 
     def _finalize_aggregator_parent(
         self, orch_run: OrchestrationRun, ticket: Ticket
@@ -575,11 +665,28 @@ class BuiltinOrchestrator:
         return self._complete_run(orch_run, ticket)
 
     def _pause_orchestration(
-        self, orch_run: OrchestrationRun, ticket: Ticket, *, message: str = ""
+        self,
+        orch_run: OrchestrationRun,
+        ticket: Ticket,
+        *,
+        message: str = "",
+        awaiting: bool = False,
     ) -> OrchestrationRun:
         """Mark this orchestration run SUCCEEDED (the run itself didn't fail —
         it's just pausing here: awaiting approval, hit its stage limit, or has
-        nothing left to do this pass) and return it for the caller to return."""
+        nothing left to do this pass) and return it for the caller to return.
+
+        `awaiting` says this pause is a gate a person may now owe, which is the
+        one case where *why* the run stopped changes what happens to its host
+        capacity lease: a park automation will sign keeps it, and a park a person
+        owes gives it back as PARK_RELEASED so the re-acquire is legible on the
+        ticket. The `finally` in `execute()` still releases it either way — this
+        only decides the reason, and whether it is held a moment longer.
+        """
+        if awaiting:
+            orchestration_capacity.release_for_park(
+                self.session, orch_run, ticket, _pending_gate_approval(self.session, ticket)
+            )
         self.callbacks.complete_orchestration(
             orch_run,
             ticket,
@@ -630,6 +737,11 @@ class BuiltinOrchestrator:
         `orch_run` to return now.
         """
         if is_terminal_stage(stage_def):
+            # Landing runs the tree's verify suite, which takes minutes. Left on
+            # the last agent stage, the run read as idle there the whole time.
+            orch_run.current_stage_key = target_key
+            self.session.add(orch_run)
+            self.session.commit()
             self.orch.finalize_workflow(ticket)
             self.session.refresh(ticket)
             return None
@@ -650,7 +762,9 @@ class BuiltinOrchestrator:
             self.session, ticket, orch_run, stage_def, auto_approve=auto_approve
         ):
             return None
-        return self._pause_orchestration(orch_run, ticket, message="Awaiting human approval")
+        return self._pause_orchestration(
+            orch_run, ticket, message="Awaiting human approval", awaiting=True
+        )
 
     def _dispatch_agent_stage(
         self,
@@ -761,7 +875,7 @@ class BuiltinOrchestrator:
             auto_approve=auto_approve,
             timeout_override_seconds=timeout_seconds,
         )
-        with run_capacity(self.session, agent_run), lease_renewal(agent_run.id):
+        with supervised(agent_run.id, run_capacity(self.session, agent_run)):
             completed = self.executor.execute(agent_run, ticket)
         self.session.refresh(ticket)
 
@@ -948,6 +1062,7 @@ def _orchestrate_incomplete_children(
     ticket: Ticket,
     profile: OrchestrationProfile,
     *,
+    parent_run: OrchestrationRun,
     auto_approve: bool = False,
     timeout_seconds: int | None = None,
     subtree_budget: SubtreeBudget | None = None,
@@ -967,14 +1082,23 @@ def _orchestrate_incomplete_children(
         builtin.orch.ensure_workflow_instance(child, commit=True)
         if ticket_workflow_complete(builtin.orch, child):
             continue
-        child_run = BuiltinOrchestrator(builtin.session).execute(
-            child,
-            profile,
-            max_stages=None,
-            auto_approve=auto_approve,
-            timeout_seconds=timeout_seconds,
-            _subtree_budget=subtree_budget,
-        )
+        try:
+            child_run = BuiltinOrchestrator(builtin.session).execute(
+                child,
+                profile,
+                max_stages=None,
+                auto_approve=auto_approve,
+                timeout_seconds=timeout_seconds,
+                _subtree_budget=subtree_budget,
+            )
+        except OrchestrationAlreadyRunning as running:
+            # Another dispatcher started this child first; its run is the
+            # child's work, so wait it out rather than block the parent on it
+            # (`services.child_run_wait`).
+            settled = await_child_run(builtin.session, parent_run, running)
+            if settled is None:
+                return f"Stopped while waiting on {child.title} ({running.run_code})"
+            child_run = settled
         builtin.session.refresh(ticket)
         builtin.session.refresh(child)
         if child.state == TicketState.BLOCKED:
@@ -1043,7 +1167,7 @@ def _run_and_collect_parallel_results(
             # working the moment it outruns AGENT_RUN_LEASE. `run_has_renewer`
             # is True for these runs (no external harness), so the fail-closed
             # branch does not cover them.
-            with host_capacity_for_run(session, run), lease_renewal(run.id):
+            with supervised(run.id, host_capacity_for_run(session, run)):
                 completed = worker.execute(
                     run,
                     worker_ticket,

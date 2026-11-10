@@ -68,6 +68,7 @@ from loregarden.services.git_merge_noco import merge_tips, read_branch_tips
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.land_verification import (
+    LAND_BASE_ENV,
     LAND_VERIFY_TIMEOUT_SECONDS,
     VerifyOutcome,
     land_verifier,
@@ -78,6 +79,7 @@ from loregarden.services.orchestration_profile import (
     load_profile_from_path,
     orchestration_dir,
 )
+from loregarden.services.worktree_service import link_ignored_toolchains
 from sqlmodel import Session, col, select
 from tests import land_receipt_helpers as helpers
 from tests.land_receipt_helpers import FAILING_SUITE, PASSING_SUITE
@@ -583,7 +585,12 @@ def test_the_receipt_has_a_kind_of_its_own():
 # recurrences, and the command's FORM is the rank-1 risk of arming it.
 # ---------------------------------------------------------------------------
 
-ARMED_COMMAND = "uv run --directory server pytest -q -n auto"
+JEST_COMMAND = "npm --prefix client test -- --ci"
+PYTEST_COMMAND = "bash .lefthook/scripts/server-tests.sh"
+#: Cheaper first: the first refusal decides, so the client suite (49s measured)
+#: runs before the server tests (901s measured for all of them; the script runs
+#: the files the landing's diff reaches).
+ARMED_COMMANDS = [JEST_COMMAND, PYTEST_COMMAND]
 
 
 def _loregarden_profile():
@@ -596,7 +603,7 @@ def test_loregarden_arms_the_land_verification_it_has_never_run():
     of both reds' test-landing commits, and has never executed once."""
     git_config = _loregarden_profile().git
 
-    assert git_config.land_verify_commands == [ARMED_COMMAND], git_config.land_verify_commands
+    assert git_config.land_verify_commands == ARMED_COMMANDS, git_config.land_verify_commands
     assert git_config.land_verify_capacity_footprint is DockerFootprint.HEAVY, (
         "a land verification is a suite on the orchestration thread; it queues like one"
     )
@@ -613,26 +620,30 @@ def test_no_other_workspace_changes_behaviour():
     )
 
 
-def test_the_armed_command_is_in_the_only_form_that_can_execute():
+def test_the_armed_commands_are_in_the_only_form_that_can_execute():
     """AC7, and all three of these were proposed by a planning lane.
 
-    `run_verify_command` uses `shlex.split` and `subprocess.run` with no shell,
+    `run_verify_command` uses `shlex.split` and `subprocess.Popen` with no shell,
     so `cd server && …` and `bash -c …` cannot execute at all; `_verify_candidate`
     runs with cwd at the root of a throwaway `worktree add --detach` tree that has
     no `server/.venv`, which is what `--directory server` is for; and `_holding`
     already takes the capacity lease for the whole command list, so wrapping the
     command in `capacity-run.sh` would double-book the ledger.
     """
-    command = _loregarden_profile().git.land_verify_commands[0]
-    argv = shlex.split(command)
-
-    assert argv[:4] == ["uv", "run", "--directory", "server"], argv
-    assert "&&" not in command and ";" not in command, f"no shell runs this: {command!r}"
-    assert not command.startswith("cd "), f"no shell runs this: {command!r}"
-    assert "bash -c" not in command, f"no shell runs this: {command!r}"
-    assert "capacity-run.sh" not in command, (
-        "`_holding` already holds the lease for the whole list; wrapping it double-books"
-    )
+    commands = _loregarden_profile().git.land_verify_commands
+    for command in commands:
+        assert "&&" not in command and ";" not in command, f"no shell runs this: {command!r}"
+        assert not command.startswith("cd "), f"no shell runs this: {command!r}"
+        assert "bash -c" not in command, f"no shell runs this: {command!r}"
+        assert "capacity-run.sh" not in command, (
+            "`_holding` already holds the lease for the whole list; wrapping it double-books"
+        )
+    # Each names its project from the repository root, the cwd it is given.
+    script = shlex.split(PYTEST_COMMAND)
+    assert script[0] == "bash" and (REPO_ROOT / script[1]).is_file(), script
+    assert shlex.split(JEST_COMMAND)[:3] == ["npm", "--prefix", "client"]
+    # The base `_verify_candidate` exports is the one the script narrows by.
+    assert f'"${{{LAND_BASE_ENV}:-}}"' in (REPO_ROOT / script[1]).read_text(encoding="utf-8")
     assert LAND_VERIFY_TIMEOUT_SECONDS > 901, (
         f"the measured suite is 901s and the timeout is {LAND_VERIFY_TIMEOUT_SECONDS}s; "
         "a timeout REFUSES the land"
@@ -666,16 +677,16 @@ def detached_fixture():
         shutil.rmtree(holder, ignore_errors=True)
 
 
-def test_the_armed_command_parses_and_launches_where_it_will_actually_run(detached):
+@pytest.mark.parametrize("command", ARMED_COMMANDS)
+def test_the_armed_command_parses_and_launches_where_it_will_actually_run(detached, command):
     """AC7. An unparseable or not-on-PATH command is UNAVAILABLE, and UNAVAILABLE
     REFUSES THE LAND — so a wrong string here blocks every landing in this
     workspace. Driven through `run_verify_command`'s own parse-and-launch path,
     in the detached worktree it will be given, with the launch captured rather
     than the 901s suite run.
     """
-    command = _loregarden_profile().git.land_verify_commands[0]
     launched: dict[str, object] = {}
-    real = subprocess.run
+    real = subprocess.Popen
 
     def capture(argv, **kwargs):
         launched["argv"] = argv
@@ -683,7 +694,7 @@ def test_the_armed_command_parses_and_launches_where_it_will_actually_run(detach
         launched["env"] = kwargs.get("env") or {}
         return real([sys.executable, "-c", "print('captured')"], **kwargs)
 
-    with mock.patch("loregarden.services.land_verification.subprocess.run", side_effect=capture):
+    with mock.patch("loregarden.services.land_verification.subprocess.Popen", side_effect=capture):
         outcome = run_verify_command(command, detached, footprint=DockerFootprint.NONE)
 
     assert outcome.outcome is GateOutcome.PASSED, outcome
@@ -696,23 +707,58 @@ def test_the_armed_command_parses_and_launches_where_it_will_actually_run(detach
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not on PATH on this machine")
-def test_uv_resolves_the_server_project_from_the_detached_worktrees_root(detached):
-    """AC7's measured constraint, exercised for real rather than reasoned about.
-
-    `--directory server` is the whole reason the command is in this form: the
-    tree is a fresh `worktree add --detach` with no `server/.venv` and cwd at the
-    repository root. This runs the configured command's first four tokens with a
-    trivial payload, so it proves uv resolves the project there without paying
-    for the suite.
+def test_the_server_command_runs_what_the_landing_reaches_from_the_detached_root(detached):
+    """The armed server command, run for real where it will run: a fresh
+    `worktree add --detach` tree with no `server/.venv`, cwd at the repository
+    root, and the target's tip as `LAND_BASE_ENV`. The "landing" touches one
+    small test file, so the script must narrow to it rather than run the full
+    suite that timed out lg-milestone-that-2250's landing seven times.
     """
-    command = _loregarden_profile().git.land_verify_commands[0]
-    prefix = shlex.split(command)[:4]
-    probe = shlex.join([*prefix, "python", "-c", "import pytest; print('resolved')"])
+    touched = detached / "server" / "tests" / "test_pytest_target_selection.py"
+    touched.write_text(
+        touched.read_text(encoding="utf-8") + "\n\n# the landing\n", encoding="utf-8"
+    )
+    # Plumbing, the way `merge_tips` writes a candidate: `git commit` would run
+    # this repository's own pre-commit hook inside the throwaway tree.
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+    def git_out(*args: str) -> str:
+        done = run_git(list(args), cwd=str(detached), check=False, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    git_out("add", str(touched))
+    landed = git_out(*identity, "commit-tree", git_out("write-tree"), "-p", "HEAD", "-m", "landing")
+    git_out("update-ref", "--no-deref", "HEAD", landed)
+
+    outcome = run_verify_command(
+        PYTEST_COMMAND,
+        detached,
+        footprint=DockerFootprint.NONE,
+        extra_env={LAND_BASE_ENV: "HEAD~1"},
+    )
+
+    assert outcome.outcome is GateOutcome.PASSED, f"{outcome.detail}\n{outcome.output[-3000:]}"
+    assert "1 test file(s) reach the pushed changes" in outcome.output, outcome.output[-3000:]
+
+
+@pytest.mark.skipif(shutil.which("npm") is None, reason="npm is not on PATH on this machine")
+@pytest.mark.skipif(
+    not (REPO_ROOT / "client" / "node_modules").is_dir(),
+    reason="this checkout has no client/node_modules to link into the tree",
+)
+def test_jest_finds_the_client_suite_from_the_detached_worktrees_root(detached):
+    """The jest command, exercised where it will run: a fresh detached tree at
+    the repository root, given the parent checkout's `client/node_modules` the
+    way `_verify_candidate` gives it. `--listTests` proves npm resolves the
+    package script and jest finds the suite without paying for the run."""
+    link_ignored_toolchains(REPO_ROOT, detached)
+    probe = shlex.join([*shlex.split(JEST_COMMAND), "--listTests"])
 
     outcome = run_verify_command(probe, detached, footprint=DockerFootprint.NONE)
 
     assert outcome.outcome is GateOutcome.PASSED, f"{outcome.detail}\n{outcome.output}"
-    assert "resolved" in outcome.output
+    assert ".test.ts" in outcome.output, outcome.output[-2000:]
 
 
 def test_a_landing_in_a_state_other_than_done_still_gets_its_receipt(session, tmp_path):

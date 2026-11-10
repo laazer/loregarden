@@ -37,8 +37,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterator
@@ -56,14 +58,20 @@ from loregarden.models.domain import (
 )
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.capacity_environment import CPUS_ENV, WORKERS_ENV, worker_count
+from loregarden.services.capacity_environment import grant_environment
+from loregarden.services.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.docker_capacity import CLASS_WEIGHTS, resolve_weights
-from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.gate_capacity import (
+    GateCapacityUnavailable,
+    GateLease,
+    acquire_gate_capacity,
+)
 from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.git_subprocess import run_git, scrubbed_git_env
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.worktree_service import link_ignored_toolchains
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -83,6 +91,19 @@ LAND_VERIFY_TIMEOUT_SECONDS = 1800
 
 #: How long the capacity lease is held for, with the same reasoning.
 _LEASE_TTL_SECONDS = LAND_VERIFY_TIMEOUT_SECONDS + 300
+
+#: The gate transition a land verification's capacity lease is held under. The
+#: lease is how anyone outside this thread learns a landing is in line or
+#: running its tests (`landing_status`), so the name is shared, not re-spelled.
+LAND_VERIFY_TRANSITION = "land-verify"
+
+#: Where the configured commands learn what the land adds: the target's tip,
+#: which is the candidate merge's first parent. `server-tests.sh` reads it as
+#: the base of `select_pytest_targets.py`, so a landing runs the tests its diff
+#: can break rather than all of them. A full suite under a 4-cpu grant on a busy
+#: machine ran past `LAND_VERIFY_TIMEOUT_SECONDS`; lg-milestone-that-2250 was
+#: refused seven times in a row on 2026-11-06, every refusal a timeout.
+LAND_BASE_ENV = "LOREGARDEN_TESTS_BASE"
 
 #: AC14's inline excerpt: at most the LAST twenty lines. A suite puts its
 #: platform banner, its rootdir and its plugin list first and what failed last,
@@ -205,11 +226,17 @@ def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> Lan
     return LandVerifier(note="", verify=verify)
 
 
-def run_verify_command(command: str, cwd: Path, *, footprint: DockerFootprint) -> VerifyOutcome:
+def run_verify_command(
+    command: str,
+    cwd: Path,
+    *,
+    footprint: DockerFootprint,
+    extra_env: dict[str, str] | None = None,
+) -> VerifyOutcome:
     """Run one configured command in `cwd` and classify how it ended.
 
     `shlex.split` raises on an unterminated quote and yields `[]` for a blank
-    string, which `subprocess.run` turns into IndexError. Both are commands that
+    string, which `subprocess.Popen` turns into IndexError. Both are commands that
     examined nothing, so both are UNAVAILABLE: "nothing to do" is not a pass,
     and letting either raise takes the landing down with no block message at
     all.
@@ -217,7 +244,9 @@ def run_verify_command(command: str, cwd: Path, *, footprint: DockerFootprint) -
     `footprint` is the size the verification was granted, and it reaches the
     command as `LOREGARDEN_CAPACITY_CPUS` / `_WORKERS` — the same two variables
     every other held command on this machine reads to size its own `-n` /
-    `--maxWorkers`. The *lease* for it is held by `_verify_candidate` around the
+    `--maxWorkers` — and as `PYTEST_XDIST_AUTO_NUM_WORKERS`, so a command
+    configured as `pytest -n auto` starts the granted count rather than one
+    worker per core. The *lease* for it is held by `_verify_candidate` around the
     whole command list, because that is where the session is and because the
     verification is one unit of host load rather than one per command.
 
@@ -227,6 +256,10 @@ def run_verify_command(command: str, cwd: Path, *, footprint: DockerFootprint) -
     which is every test selector this repo has — would otherwise read the shared
     checkout and exit 0: a pass over a tree nobody read, which is the channel
     this module closes.
+
+    `extra_env` is what `_verify_candidate` adds for this landing: the diff
+    base (`LAND_BASE_ENV`) and the progress file the lease copies
+    (`PROGRESS_ENV`).
     """
     try:
         argv = shlex.split(command)
@@ -245,16 +278,10 @@ def run_verify_command(command: str, cwd: Path, *, footprint: DockerFootprint) -
             detail="the command is empty, so nothing examined the tree",
         )
     cpus, _memory_mb = resolve_weights(footprint) if footprint in CLASS_WEIGHTS else (0.0, 0)
-    granted = {CPUS_ENV: f"{cpus:g}", WORKERS_ENV: str(worker_count(cpus))} if cpus > 0 else {}
+    granted = grant_environment(cpus) if cpus > 0 else {}
     try:
-        completed = subprocess.run(
-            argv,
-            cwd=str(cwd),
-            env={**scrubbed_git_env(), **granted},
-            capture_output=True,
-            text=True,
-            timeout=LAND_VERIFY_TIMEOUT_SECONDS,
-            check=False,
+        returncode, raw_output = _run_to_deadline(
+            argv, cwd=cwd, env={**scrubbed_git_env(), **granted, **(extra_env or {})}
         )
     except OSError as exc:
         # Not on PATH, or there and not executable. A fact about the machine,
@@ -262,44 +289,108 @@ def run_verify_command(command: str, cwd: Path, *, footprint: DockerFootprint) -
         return VerifyOutcome(
             ok=False, outcome=GateOutcome.UNAVAILABLE, command=command, detail=str(exc)
         )
-    except subprocess.TimeoutExpired:
+
+    # The whole of it is carried: the excerpt is cut later, from the end, and the
+    # artifact wants all of it.
+    output = strip_ansi(raw_output)
+    if returncode is None:
         return VerifyOutcome(
             ok=False,
             outcome=GateOutcome.UNAVAILABLE,
             command=command,
+            output=output,
             detail=(
                 f"the command timed out after {LAND_VERIFY_TIMEOUT_SECONDS}s, so "
                 "nothing it would have found is known"
             ),
         )
-
-    # `capture_output` reads both pipes to EOF before returning, so a suite
-    # writing a megabyte cannot fill a buffer and deadlock. The whole of it is
-    # carried: the excerpt is cut later, from the end, and the artifact wants
-    # all of it.
-    output = strip_ansi((completed.stdout or "") + (completed.stderr or ""))
-    if completed.returncode == GATE_EX_UNAVAILABLE:
+    if returncode == GATE_EX_UNAVAILABLE:
         # The command ran and said it could not do its job. Same number and same
         # meaning as the transition gates use, imported rather than re-spelled.
         return VerifyOutcome(
             ok=False,
             outcome=GateOutcome.UNAVAILABLE,
             command=command,
-            exit_code=completed.returncode,
+            exit_code=returncode,
             output=output,
             detail="the command reported that it could not run",
         )
-    if completed.returncode != 0:
+    if returncode != 0:
         return VerifyOutcome(
             ok=False,
             outcome=GateOutcome.FAILED,
             command=command,
-            exit_code=completed.returncode,
+            exit_code=returncode,
             output=output,
         )
     return VerifyOutcome(
         ok=True, outcome=GateOutcome.PASSED, command=command, exit_code=0, output=output
     )
+
+
+def _run_to_deadline(argv: list[str], *, cwd: Path, env: dict[str, str]) -> tuple[int | None, str]:
+    """Run `argv` to `LAND_VERIFY_TIMEOUT_SECONDS`: (exit code, output), code None on timeout.
+
+    Its own session, so a timeout ends the whole tree. `subprocess.run` kills
+    only the direct child, which here is `uv run`; pytest and its xdist workers
+    outlived it and kept running on a machine already too full for them, under
+    the retry that followed (lg-milestone-that-2196, 2026-11-05).
+
+    What the command printed before the deadline is kept, because it is the only
+    record of how far it got. The retried `communicate` returns everything read
+    so far as text; the first `TimeoutExpired` carries it as bytes even in text
+    mode.
+    """
+    with subprocess.Popen(
+        argv,
+        cwd=str(cwd),
+        env=env,
+        # One stream, in the order it was written. Captured apart and joined
+        # stdout-first, `uv run`'s setup lines (stderr, written before pytest
+        # started) landed after pytest's summary, and the block's tail read
+        # "Installed 68 packages" instead of naming the failing tests.
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    ) as process:
+        try:
+            # Reads the pipe to EOF, so a suite writing a megabyte cannot fill a
+            # buffer and deadlock.
+            output, _ = process.communicate(timeout=LAND_VERIFY_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            _kill_session(process)
+            return None, _drain(process)
+    return process.returncode, output or ""
+
+
+#: How long a killed tree gets to close its end of the pipe. Only a process that
+#: left the session on purpose can still hold it.
+_DRAIN_SECONDS = 10
+
+
+def _kill_session(process: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (
+        ProcessLookupError
+    ):  # silent-ok: the whole session already exited; nothing is left to stop
+        pass
+
+
+def _drain(process: subprocess.Popen[str]) -> str:
+    try:
+        output, _ = process.communicate(timeout=_DRAIN_SECONDS)
+    except subprocess.TimeoutExpired as held:
+        # Something started its own session and still holds the pipe. Keep what
+        # was read; the session itself is dead, so the land is refused either way.
+        logger.warning(
+            "land verification: a process outside the killed session still holds "
+            "the output pipe of %s",
+            process.args,
+        )
+        return (held.output or b"").decode(errors="replace")
+    return output or ""
 
 
 def _verify_candidate(
@@ -336,6 +427,10 @@ def _verify_candidate(
             VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=words), lead=lead
         )
 
+    # The same toolchain a ticket worktree gets. Without it every suite that
+    # drives a client gate found no node_modules, and from 2026-11-02 every
+    # landing in loregarden was refused on `test_ts_org_gate_cache` (84 of 84).
+    link_ignored_toolchains(repo_root, tree)
     try:
         # A passing verdict carries the last command it ran and the output of
         # every one of them. `VerifyOutcome(ok=True, outcome=PASSED)` on its own
@@ -344,9 +439,22 @@ def _verify_candidate(
         # (lg-milestone-that-1419).
         said: list[str] = []
         ran = ""
-        with _holding(session, ticket, workspace, footprint, candidate=candidate):
-            for command in commands:
-                outcome = run_verify_command(command, tree, footprint=footprint)
+        progress = holder / "progress.json"
+        extra_env = {PROGRESS_ENV: str(progress)}
+        base = _land_base(repo_root, candidate)
+        if base:
+            extra_env[LAND_BASE_ENV] = base
+        with (
+            _holding(session, ticket, workspace, footprint, candidate=candidate) as lease,
+            _syncing_progress(session, lease, progress),
+        ):
+            for index, command in enumerate(commands, start=1):
+                # Ours first, so the lease names the command even when it never
+                # reports; a command that does (server-tests.sh) overwrites it.
+                _announce(progress, f"{command} ({index}/{len(commands)})")
+                outcome = run_verify_command(
+                    command, tree, footprint=footprint, extra_env=extra_env
+                )
                 said.append(outcome.output)
                 if not outcome.ok:
                     return _refusal(outcome, lead=lead)
@@ -396,7 +504,7 @@ def _holding(
     footprint: DockerFootprint,
     *,
     candidate: str,
-) -> Iterator[None]:
+) -> Iterator[GateLease]:
     """Hold host capacity for the whole verification, and give it back.
 
     A land verification is a test suite on the orchestration thread, so it
@@ -409,13 +517,66 @@ def _holding(
         footprint,
         ticket=ticket,
         workspace=workspace,
-        transition=f"land-verify {candidate[:12]}",
+        transition=f"{LAND_VERIFY_TRANSITION} {candidate[:12]}",
         ttl_seconds=_LEASE_TTL_SECONDS,
     )
     try:
-        yield
+        yield lease
     finally:
         lease.release(session)
+
+
+@contextmanager
+def _syncing_progress(session: Session, lease: GateLease, path: Path) -> Iterator[None]:
+    """Copy the commands' progress file onto the lease while they run.
+
+    No lease (capacity accounting off) is no row to copy onto, so nothing runs.
+    Its own sessions on the verifying session's engine: the copy happens on
+    another thread, and a session is not shared across threads.
+    """
+    if not lease.lease_id:
+        yield
+        return
+    bind = session.get_bind()
+    with ProgressSync(lambda: Session(bind), lease.lease_id, path, _report_progress_problem):
+        yield
+
+
+def _report_progress_problem(message: str) -> None:
+    # A lease with stale progress still reads as held, with its elapsed time;
+    # the verification itself is unaffected, so this is a warning, not a refusal.
+    logger.warning("land verification: %s", message)
+
+
+def _announce(path: Path, step: str) -> None:
+    """Write a progress report the way the commands do: whole file, by rename."""
+    report = LeaseProgress(step=step)
+    staging = path.with_suffix(".tmp")
+    staging.write_text(report.model_dump_json(exclude_none=True), encoding="utf-8")
+    staging.replace(path)
+
+
+def _land_base(repo_root: Path, candidate: str) -> str:
+    """The target's tip: the candidate merge's first parent (`merge_tips` writes
+    it `-p target -p source`). "" when git cannot say, and the commands then fall
+    back to a base of their own choosing — broader, never narrower."""
+    parent = run_git(
+        ["rev-parse", "--verify", "--quiet", f"{candidate}^1"],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if parent.returncode != 0:
+        logger.warning(
+            "land verification: could not read the first parent of %s in %s (%s); "
+            "the commands will choose their own diff base",
+            candidate,
+            repo_root,
+            (parent.stderr or "git gave no reason").strip(),
+        )
+        return ""
+    return parent.stdout.strip()
 
 
 def _refusal(outcome: VerifyOutcome, *, lead: int) -> VerifyOutcome:
@@ -531,6 +692,7 @@ _RECEIPT_STATUS: dict[GateOutcome, str] = {
     GateOutcome.PASSED: RECEIPT_PASSED,
     GateOutcome.FAILED: RECEIPT_FAILED,
     GateOutcome.UNAVAILABLE: RECEIPT_FAILED,
+    GateOutcome.TIMEOUT: RECEIPT_FAILED,
     GateOutcome.DISABLED: RECEIPT_DISABLED,
     GateOutcome.SKIPPED: RECEIPT_DISABLED,
 }

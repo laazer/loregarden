@@ -3,9 +3,10 @@
 from datetime import datetime
 from typing import Any
 
-from loregarden.models.domain.block_kinds import BlockedOn, BlockKind, WaitingReason
+from loregarden.models.domain.block_kinds import AgentRetry, BlockedOn, BlockKind, WaitingReason
 from loregarden.models.domain.enums import (
     CliTool,
+    Delivery,
     DoctorCheck,
     DoctorStatus,
     EventType,
@@ -26,6 +27,7 @@ from loregarden.models.domain.enums_exit_actions import (
     ApprovalResolutionAction,
     ExitActionResolutionMode,
 )
+from loregarden.models.domain.stage_input_enums import StageInput
 from loregarden.models.domain.work_item_types import WorkItemType
 from pydantic import ConfigDict, model_validator
 from sqlmodel import Field, SQLModel
@@ -70,6 +72,10 @@ class WorkflowStageDef(ExitActionsStage):
     # Evidence kinds this stage must produce for the current commit before it can
     # pass. Empty means unproven work advances, which is the old behaviour.
     required_evidence: list[str] = Field(default_factory=list)
+    # What this stage must be given before its agent is spawned, the mirror of
+    # `required_evidence`: checked by `services.stage_readiness`, and a missing
+    # one blocks the stage without spawning. Empty means no check, as before.
+    required_inputs: list[StageInput] = Field(default_factory=list)
     # Ends the workflow when reached. Falls back to `key == "done"` for templates
     # authored before this flag existed, including version-pinned instances.
     terminal: bool = False
@@ -230,6 +236,8 @@ class TicketSummary(SQLModel):
     block_kind: BlockKind | None = None
     #: What it waits for, derived (`services.blocked_on`); None when it is not stuck.
     blocked_on: BlockedOn | None = None
+    #: Who starts the re-run, when `blocked_on` is AGENT (`services.agent_retry`).
+    agent_retry: AgentRetry | None = None
     #: The tickets it waits for: its blocked descendants, or unmet prerequisites.
     waiting_on: list[WaitingOnRef] = []
     #: The bottom of each unmet-prerequisite chain under it: what has to move
@@ -280,6 +288,8 @@ class TicketTreeNode(SQLModel):
     was_split: bool = False
     #: What it waits for, derived (`services.blocked_on`); None when it is not stuck.
     blocked_on: BlockedOn | None = None
+    #: Who starts the re-run, when `blocked_on` is AGENT (`services.agent_retry`).
+    agent_retry: AgentRetry | None = None
     #: Its unfinished prerequisites — the waits the tree cannot draw.
     waiting_on: list[WaitingOnRef] = []
     children: list["TicketTreeNode"] = []
@@ -334,6 +344,24 @@ class TicketSplit(SQLModel):
     over_limits: list[str] = Field(default_factory=list)
 
 
+class DeliveryView(SQLModel):
+    """Where a ticket's landed work stands against the base (`services.base_delivery`)."""
+
+    state: Delivery
+    #: Where it landed: its tree's integration branch, or its own branch.
+    branch: str = ""
+    #: The base commit holding it; set only when ``state`` is ON_BASE.
+    on_base_sha: str = ""
+    #: The base branch it is judged against ("main").
+    base: str = ""
+    #: The tree root whose publish carries it, when not on the base yet.
+    root_id: str = ""
+    root_ref: str = ""
+    #: The root's pending "Publish failed" card, and what it says, when there is one.
+    publish_card_id: str = ""
+    publish_failure: str = ""
+
+
 class TicketDetail(TicketSummary):
     #: Set only on the responses that start work. When the slot pool is full the
     #: request is queued rather than started, and the caller has to be able to
@@ -343,6 +371,8 @@ class TicketDetail(TicketSummary):
     acceptance_criteria: list[str]
     #: The subset of `acceptance_criteria` an operator has checked off.
     checked_acceptance_criteria: list[str]
+    #: What the spec ruled out of scope, each with its reason.
+    out_of_scope: list[str] = Field(default_factory=list)
     #: Tickets this one waits for (its prerequisites) and tickets waiting on it.
     dependencies: list[TicketDependencyRef] = Field(default_factory=list)
     dependents: list[TicketDependencyRef] = Field(default_factory=list)
@@ -372,6 +402,11 @@ class TicketDetail(TicketSummary):
     #: Set when the orchestrator split this ticket into parts; None otherwise,
     #: including for a ticket given sub-items by hand.
     split: TicketSplit | None = None
+    #: The live orchestration, so a run with no agent working (landing) still reads as running.
+    active_orchestration: "OrchestrationRunView | None" = None
+    ships_with: str = ""  # Its tree's integration branch; "" when it lands on the base itself.
+    #: Whether its landed work is on the base yet (`services.base_delivery`).
+    delivery: DeliveryView = Field(default_factory=lambda: DeliveryView(state=Delivery.NOT_LANDED))
 
 
 class WorkspaceSummary(SQLModel):
@@ -817,6 +852,8 @@ class UpdateTicketRequest(SQLModel):
     #: Replaces which criteria are checked off; omit to leave them alone. Any
     #: text the ticket's criteria do not contain is dropped.
     checked_acceptance_criteria: list[str] | None = None
+    #: Replaces what the spec ruled out of scope; omit to leave it, [] to clear it.
+    out_of_scope: list[str] | None = None
     #: Replaces the stored tags; omit to leave them alone, [] to clear them.
     tags: list[str] | None = None
     state: TicketState | None = None
@@ -878,66 +915,6 @@ class TicketCreate(SQLModel):
     #: Prerequisites it waits for, as UUIDs or external ids — written with the
     #: ticket, so nothing can dispatch it before they are recorded.
     depends_on: list[str] = []
-
-
-class TicketImportFile(SQLModel):
-    name: str
-    content: str
-
-
-class TicketImportItem(SQLModel):
-    title: str
-    work_item_type: WorkItemType = WorkItemType.TASK
-    description: str = ""
-    acceptance_criteria: list[str] = []
-    priority: int = 3
-    milestone: str = ""
-    external_id: str = ""
-    parent_external_id: str = ""
-    parent_ticket_id: str | None = None
-    source_format: str = ""
-    source_label: str = ""
-    preview_markdown: str = ""
-
-
-class TicketImportPreviewRequest(SQLModel):
-    workspace_slug: str
-    files: list[TicketImportFile]
-    mode: str = "smart"  # "smart" or "regular"
-
-
-class TicketImportPreviewPathsRequest(SQLModel):
-    workspace_slug: str
-    file_paths: list[str]
-
-
-class TicketImportPreviewResponse(SQLModel):
-    # `exclude_none` was here as a ConfigDict key, which Pydantic v2 has no such
-    # setting for: it was stored and ignored, and every None field serialized
-    # anyway. Removing it changes nothing observable — omitting None from this
-    # response would be a deliberate API change, not a typo fix. Found by
-    # re-enabling `typeddict-unknown-key` (547).
-
-    tickets: list[TicketImportItem]
-    errors: list[str]
-    warnings: list[str]
-    total: int
-    by_type: dict[str, int]
-    formats: list[str]
-    show_preview: bool
-    mode: str = "regular"
-    studio_context: dict[str, Any] | None = None
-
-
-class TicketImportRequest(SQLModel):
-    workspace_slug: str
-    tickets: list[TicketImportItem]
-
-
-class TicketImportResult(SQLModel):
-    created_count: int
-    ticket_ids: list[str]
-    errors: list[str]
 
 
 class ApprovalAction(SQLModel):
@@ -1196,6 +1173,8 @@ class StudioWorkflowStage(ExitActionsStage):
     # from Studio — which is how `terminal` and `skip_when` were once lost, and
     # how a live template's evidence gates would be.
     required_evidence: list[str] = Field(default_factory=list)
+    #: See `WorkflowStageDef.required_inputs`.
+    required_inputs: list[StageInput] = Field(default_factory=list)
     checklist: list[str] = Field(default_factory=list)
     stage_brief: str = ""
     #: See `WorkflowStageDef.timeout_seconds`.
@@ -1490,3 +1469,4 @@ class McpServerView(SQLModel):
 
 HierarchyWorkItem.model_rebuild()
 TicketTreeNode.model_rebuild()
+TicketDetail.model_rebuild()

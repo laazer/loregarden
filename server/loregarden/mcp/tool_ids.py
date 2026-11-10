@@ -45,7 +45,12 @@ class McpTool(StrEnum):
     PIN_STAGE_AGENT = "loregarden_pin_stage_agent"
     LAND_TICKET = "loregarden_land_ticket"
     MERGE_PULL_REQUEST = "loregarden_merge_pull_request"
+    MERGE_QUEUE_STATUS = "loregarden_merge_queue_status"
+    ENQUEUE_MERGE = "loregarden_enqueue_merge"
+    DEQUEUE_MERGE = "loregarden_dequeue_merge"
     SUPERSEDE_TICKET = "loregarden_supersede_ticket"
+    DECIDE_FINDING = "loregarden_decide_finding"
+    SETTLE_CRITERION = "loregarden_settle_criterion"
     MEMORY_STATUS = "loregarden_memory_status"
     APPEND_LEARNING = "loregarden_append_learning"
     UPSERT_MEMORY = "loregarden_upsert_memory"
@@ -58,6 +63,7 @@ class McpTool(StrEnum):
     CHECK_ORGANIZATION = "loregarden_check_organization"
     DOCTOR = "loregarden_doctor"
     DISK_USAGE = "loregarden_disk_usage"
+    DEFER_TICKET = "loregarden_defer_ticket"
     FETCH_REFERENCE = "loregarden_fetch_reference"
     SEARCH_REFERENCE = "loregarden_search_reference"
     SURVEY_QUEUE = "loregarden_survey_queue"
@@ -172,6 +178,14 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.RECORD_UX_ANSWERS,
     # A bug ticket's spec stage cannot pass without its fix coverage record.
     McpTool.RECORD_FIX_COVERAGE,
+    # The spec stage's scope round decides the findings filed against its
+    # ticket. Offered to every stage like the fix coverage record; the handler
+    # refuses any run but the source ticket's own spec (`mcp.discovery_tools`).
+    McpTool.DECIDE_FINDING,
+    # The verify stage settles each criterion met; the spec delegates. Offered
+    # to every stage; the handler admits only that stage on its own ticket
+    # (`mcp.criterion_tools`), so no implementer grades its own work.
+    McpTool.SETTLE_CRITERION,
     McpTool.REQUEST_APPROVAL,
     # Stage work reads library documentation. Offering the cache means the raw
     # HTML is paid for once per URL rather than once per run, and a stage that
@@ -247,6 +261,8 @@ READ_ONLY_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # Names and sizes from the disk scan; `rescan` walks metadata only.
         McpTool.DISK_USAGE,
         McpTool.DOCKER_CAPACITY_STATUS,
+        # The queue's rows, plus one GitHub read of a testing entry's checks.
+        McpTool.MERGE_QUEUE_STATUS,
         McpTool.GET_INITIATIVE_PLAN,
         McpTool.LIST_INSTANCES,
         McpTool.LIST_UI_ACTIONS,
@@ -281,6 +297,13 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.ATTACH_ARTIFACT,
         McpTool.RECORD_UX_ANSWERS,
         McpTool.RECORD_FIX_COVERAGE,
+        # A scope round runs unattended, so an inbox card per finding would
+        # stall it. The handler admits only the finding's own spec run, and
+        # every decision carries a reason on the record.
+        McpTool.DECIDE_FINDING,
+        # Verify settles criteria unattended; the handler admits only the
+        # disposition's own stage on its own ticket, and each carries a reason.
+        McpTool.SETTLE_CRITERION,
         McpTool.WRITE_DOCUMENT,
         McpTool.ATTACH_EVIDENCE,
         McpTool.SEARCH_PRIOR_WORK,
@@ -385,6 +408,13 @@ TRIAGE_OPS_MCP_TOOLS: tuple[McpTool, ...] = (
     # its branch. Gated like any write (not auto-approved), and never a pipeline
     # stage's to call on the ticket it runs.
     McpTool.MERGE_PULL_REQUEST,
+    # The merge queue (lg-milestone-that-971): status reads; enqueue and
+    # dequeue are writes, gated like any write. Granting unattended landing
+    # without also pre-resolving every other permission is 494's to carry;
+    # these stay out of every auto-approved set until it does.
+    McpTool.MERGE_QUEUE_STATUS,
+    McpTool.ENQUEUE_MERGE,
+    McpTool.DEQUEUE_MERGE,
     McpTool.SUPERSEDE_TICKET,
     # Publishes to, and pulls from, a GitHub repository: an operator move on a
     # ticket, never something a stage does to the ticket it was dispatched for.

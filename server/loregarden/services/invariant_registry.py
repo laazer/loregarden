@@ -27,6 +27,10 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
+from loregarden.services.capacity_blocks import (
+    capacity_block_violations,
+    refile_capacity_violations,
+)
 from loregarden.services.checkouts_without_their_branch import checkouts_without_their_branch
 from loregarden.services.cleaned_worktree_rows import cleaned_rows_with_their_checkout
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
@@ -38,11 +42,19 @@ from loregarden.services.gate_parked_sweep import block_parked, parked_by_gate
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.land_verification import RECEIPT_PASSED
+from loregarden.services.landing_carried_work import done_tickets_that_landed_nothing
+from loregarden.services.landing_refused import landings_retried_on_refused_tips
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
+from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_live_run_refusal
+from loregarden.services.orchestration_capacity import (
+    release_terminal_run_parent,
+    terminal_run_parents,
+)
 from loregarden.services.orphaned_worktree_rows import (
     rows_without_their_checkout,
     settle_rows_without_their_checkout,
 )
+from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.parallel_queue import (
     last_lane_entry,
     record_ghost_reclaim,
@@ -50,7 +62,19 @@ from loregarden.services.parallel_queue import (
 )
 from loregarden.services.queue_repair import held_but_blocked, rearm_held
 from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_with_nothing
-from loregarden.services.reference_survey.inbox import cleared_cards, close_cards
+from loregarden.services.reference_survey.invariant_checks import (
+    cleared_card_violations,
+    close_cleared_card_violations,
+    finish_carrier_violations,
+    open_carrier_violations,
+    remap_unsplit_violations,
+    unsplit_map_violations,
+)
+from loregarden.services.run_finality import completions, note_overwritten_runs, overwritten_runs
+from loregarden.services.scope_invariants import (
+    DONE_TICKETS_HAVE_SETTLED_CRITERIA,
+    UNDECIDED_FINDINGS_DO_NOT_RUN,
+)
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
 from loregarden.services.stale_parked_at_rows import (
     clear_vanished_parked_at,
@@ -68,6 +92,12 @@ from loregarden.services.tree_publish_scheduler import (
     published_cards_held,
 )
 from loregarden.services.unasked_awaits import block_unasked_awaits, unasked_awaits
+from loregarden.services.unavailable_gate_blocks import (
+    refile_as_harness,
+    work_blocks_from_unavailable_gates,
+)
+from loregarden.services.unpublished_trees import publish_trees as _publish_unpublished_trees
+from loregarden.services.unpublished_trees import violations as _unpublished_tree_violations
 from loregarden.services.unresolved_ledger import (
     detect_unaudited_open_shrink as _detect_open_shrink_findings,
 )
@@ -141,6 +171,27 @@ def _finish_landings(session: Session, violations: Sequence[Violation]) -> int:
     wanted = {v.subject_id for v in violations}
     tickets = [t for t in tickets_whose_landing_cleared(session) if t.id in wanted]
     return len(finish_cleared_landings(session, tickets))
+
+
+def _retried_refusals(session: Session) -> list[Violation]:
+    """Blocked landings verified again at tips a standing refusal already named.
+
+    Shells out to `rev-parse` (four calls) per blocked ticket with a receipt: a
+    handful of rows, and no suite runs. `entered_at` is the retry's receipt.
+    """
+    return [
+        Violation(
+            subject_id=item.ticket.id,
+            ticket_id=item.ticket.id,
+            entered_at=item.retry.at,
+            detail=(
+                f"{item.ticket.external_id}'s landing was verified again at "
+                f"{item.retry.source_sha[:12]} onto {item.retry.target_sha[:12]} after a "
+                f"{item.first.outcome.value} refusal at the same tips"
+            ),
+        )
+        for item in landings_retried_on_refused_tips(session)
+    ]
 
 
 def _held_cards(session: Session) -> list[Violation]:
@@ -519,6 +570,26 @@ LANDING_BLOCKS_CLEAR = Invariant(
     ),
 )
 
+REFUSED_LANDINGS_WAIT_FOR_A_CHANGE = Invariant(
+    name="refused_landings_wait_for_a_change",
+    ticket="lg-milestone-that-2284",
+    statement="no landing is verified again at tips its standing refusal already named",
+    detect=_retried_refusals,
+    # Report-only: the ticket is rightly blocked, and only a new commit on the
+    # branch or the target (or a person) gives the landing another answer.
+    repair=None,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 11, 7),
+    prevented_by=(
+        "server/tests/test_terminal_stage_sweep.py"
+        "::test_a_landing_its_tests_refused_is_not_retried_on_the_same_tips"
+    ),
+    unrepaired_action=(
+        "Read the refusal on the ticket's Outputs tab, fix the branch (or wait out a "
+        "timeout), then land it again"
+    ),
+)
+
 PUBLISH_CARDS_CLOSE = Invariant(
     name="publish_cards_close_once_landed",
     ticket="lg-milestone-that-1032",
@@ -545,30 +616,6 @@ EVERY_BUSY_LANE_HAS_AN_OCCUPANT = Invariant(
 )
 
 
-def _cleared_survey_cards(session: Session) -> list[Violation]:
-    """`entered_at` is the later clone or dispatch that cleared the card's cause."""
-    return [
-        Violation(
-            subject_id=item.card.id,
-            ticket_id=None,
-            entered_at=item.cleared_at,
-            detail=f"{item.card.title}: {item.because}",
-        )
-        for item in cleared_cards(session)
-    ]
-
-
-def _close_survey_cards(session: Session, violations: Sequence[Violation]) -> int:
-    wanted = {v.subject_id for v in violations}
-    closed = 0
-    for item in cleared_cards(session):
-        if item.card.id in wanted:
-            closed += close_cards(
-                session, [item.card], reason=f"Closed by the survey: {item.because}."
-            )
-    return closed
-
-
 SURVEY_CARDS_CLOSE = Invariant(
     name="survey_cards_close_with_their_cause",
     ticket="lg-reference-sources-1613",
@@ -576,8 +623,8 @@ SURVEY_CARDS_CLOSE = Invariant(
         "no reference-survey exception card stays pending once a later clone or dispatch "
         "on its source cleared what it reported"
     ),
-    detect=_cleared_survey_cards,
-    repair=_close_survey_cards,
+    detect=cleared_card_violations,
+    repair=close_cleared_card_violations,
     reentry=InvariantReentry.DEFECT,
     since=date(2026, 10, 27),
     prevented_by=(
@@ -657,6 +704,26 @@ HELD_TICKETS_RESUME = Invariant(
     expected_because=(
         "a prerequisite landing is the event the hold waits for; nothing resumes the held "
         "ticket at that moment, so every release starts here"
+    ),
+)
+
+NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN = Invariant(
+    name="no_ticket_is_blocked_by_a_live_run_refusal",
+    ticket="lg-milestone-that-1216",
+    statement=("no ticket is blocked because a start met an orchestration already doing the work"),
+    detect=tickets_blocked_by_a_live_run_refusal,
+    # Report-only: restarting a drive spends agent turns, and whether the
+    # subtree should run on is the operator's call (1216's should not have).
+    repair=None,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 11, 7),
+    prevented_by=(
+        "server/tests/test_child_run_wait.py"
+        "::test_the_pass_waits_for_the_other_run_and_judges_the_child_by_it"
+    ),
+    unrepaired_action=(
+        "The run it names finished the work. Requeue the ticket, then start its drive "
+        "again if its subtree should run on"
     ),
 )
 
@@ -851,6 +918,56 @@ LANDED_WORK_IS_COMMITTED = Invariant(
         "Open the worktree the finding names. If the files are the ticket's work, commit them "
         "to its branch and land it again; if not, discard them with `git checkout -- <path>`. "
         "A clean tree is removed by the next startup's worktree sweep."
+    ),
+)
+
+#: When `land_ticket` began refusing a landing that merged none of the ticket's
+#: recorded work: the line between backlog and re-entry for
+#: `LANDINGS_CARRY_THE_WORK`, shared with its detector's bound for the reason
+#: `LAND_VERIFICATION_SINCE` gives.
+LANDINGS_CARRY_THE_WORK_SINCE = date(2026, 11, 3)
+
+
+def _done_without_their_work(session: Session) -> list[Violation]:
+    """`entered_at` is `resolved_at`, as for `_landed_with_uncommitted_work`."""
+    since = datetime(
+        LANDINGS_CARRY_THE_WORK_SINCE.year,
+        LANDINGS_CARRY_THE_WORK_SINCE.month,
+        LANDINGS_CARRY_THE_WORK_SINCE.day,
+        tzinfo=timezone.utc,
+    )
+    return [
+        Violation(
+            subject_id=found.ticket.id,
+            ticket_id=found.ticket.id,
+            entered_at=found.ticket.resolved_at,
+            detail=f"{found.ticket.external_id} is done but {found.reason}",
+        )
+        for found in done_tickets_that_landed_nothing(session, since)
+    ]
+
+
+LANDINGS_CARRY_THE_WORK = Invariant(
+    name="landings_carry_the_work",
+    ticket="lg-verified-handoff-1158",
+    statement=(
+        "no done ticket whose runs recorded changed paths reached done on a landing that "
+        "merged none of them"
+    ),
+    detect=_done_without_their_work,
+    # Report-only: whether the work exists somewhere else, or was lost, is a
+    # person's to find out; the control plane cannot commit it for them.
+    repair=None,
+    reentry=InvariantReentry.DEFECT,
+    since=LANDINGS_CARRY_THE_WORK_SINCE,
+    prevented_by=(
+        "server/tests/test_landing_carried_work.py"
+        "::test_no_ok_exit_of_land_ticket_merges_nothing_a_writing_ticket_recorded"
+    ),
+    unrepaired_action=(
+        "Look for the paths the finding names on the ticket's branch, in its worktree and on "
+        "the base. If the work is lost, reopen the ticket; if another change delivered it, "
+        "note that change on the ticket."
     ),
 )
 
@@ -1103,22 +1220,245 @@ DONE_TICKET_SHIP_IS_OBSERVABLE = Invariant(
 )
 
 
+def _stranded_run_parents(session: Session) -> list[Violation]:
+    """Standing host leases whose orchestration is over.
+
+    A run-scoped parent lease is the longest-lived claim on this machine — a run
+    averages 17 minutes and the tail is 116 — so "held by a run that has
+    finished" has a real window to enter. `entered_at` is the lease's grant
+    time, which is the earliest this could have become true for that row.
+    """
+    return [
+        Violation(
+            subject_id=lease.id,
+            ticket_id=lease.ticket_id,
+            entered_at=lease.granted_at,
+            detail=(
+                f"{lease.holder_label} still holds {lease.cpus:g} cpus / "
+                f"{lease.memory_mb} MB for an orchestration that has ended"
+            ),
+        )
+        for lease in terminal_run_parents(session)
+    ]
+
+
+def _release_stranded_run_parents(session: Session, violations: Sequence[Violation]) -> int:
+    return sum(
+        1 for violation in violations if release_terminal_run_parent(session, violation.subject_id)
+    )
+
+
+RUN_PARENTS_END_WITH_THEIR_RUN = Invariant(
+    name="run_parents_end_with_their_run",
+    ticket="lg-machine-resource-1923",
+    statement="no host capacity lease is held for an orchestration run that has ended",
+    detect=_stranded_run_parents,
+    repair=_release_stranded_run_parents,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 11, 2),
+    expected_because=(
+        "`BuiltinOrchestrator.execute()`'s one `finally` makes this unreachable through the "
+        "driver, but a SIGKILL of the server skips every `finally` there is — the world "
+        "entering the state legitimately rather than a writer failing to guard it"
+    ),
+    # Set even though EXPECTED does not require it: the guard is real and this is
+    # the test that proves it, across every exit from execute().
+    prevented_by=(
+        "server/tests/test_orchestration_capacity.py"
+        "::test_no_park_leaves_a_held_parent_after_execute_returns"
+    ),
+)
+
+
+LANDED_WORK_REACHES_THE_BASE = Invariant(
+    name="landed_work_reaches_the_base",
+    ticket="lg-milestone-that-1995",
+    statement=(
+        "no integration branch holds landed work its base lacks with no publish running, "
+        "none of its tip, and no publish card in front of a person"
+    ),
+    detect=_unpublished_tree_violations,
+    repair=_publish_unpublished_trees,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 11, 3),
+    prevented_by=(
+        "server/tests/test_unpublished_trees.py"
+        "::test_every_way_a_landing_ends_leaves_its_tree_delivered_or_carded"
+    ),
+)
+
+
+def _overwritten_runs(session: Session) -> list[Violation]:
+    """`entered_at` is the second completion: the moment the first verdict was lost."""
+    violations = []
+    for run in overwritten_runs(session):
+        events = completions(session, run.id)
+        violations.append(
+            Violation(
+                subject_id=run.id,
+                ticket_id=run.ticket_id,
+                entered_at=events[1].created_at if len(events) > 1 else None,
+                detail=f"{run.run_code} completed {len(events)} times; the row shows the last "
+                f"({run.status.value})",
+            )
+        )
+    return violations
+
+
+def _note_overwritten_runs(session: Session, violations: Sequence[Violation]) -> int:
+    return note_overwritten_runs(session, [violation.subject_id for violation in violations])
+
+
+RUNS_COMPLETE_ONCE = Invariant(
+    name="runs_complete_once",
+    ticket="lg-run-durability-2093",
+    statement="no agent run is completed after it already has a final status",
+    detect=_overwritten_runs,
+    repair=_note_overwritten_runs,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 11, 4),
+    prevented_by=(
+        "server/tests/test_run_finality.py"
+        "::test_a_late_completion_leaves_the_verdict_and_publishes_nothing"
+    ),
+)
+
+
+def _unavailable_gate_work_blocks(session: Session) -> list[Violation]:
+    return [
+        Violation(
+            subject_id=block.ticket.id,
+            ticket_id=block.ticket.id,
+            entered_at=block.classified_at,
+            detail=f"blocked as work on '{block.stage_key}', where the gate never ran",
+        )
+        for block in work_blocks_from_unavailable_gates(session)
+    ]
+
+
+def _refile_as_harness(session: Session, violations: Sequence[Violation]) -> int:
+    return refile_as_harness(session, [violation.subject_id for violation in violations])
+
+
+UNAVAILABLE_GATES_ARE_NOT_WORK = Invariant(
+    name="unavailable_gates_are_not_work_blocks",
+    ticket="lg-machine-resource-2112",
+    statement=(
+        "no ticket is blocked as work by a gate that never ran: an UNAVAILABLE gate graded "
+        "nothing, so its block is the machine's (harness)"
+    ),
+    detect=_unavailable_gate_work_blocks,
+    repair=_refile_as_harness,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 11, 4),
+    prevented_by=(
+        "server/tests/test_unavailable_gate_is_not_work.py"
+        "::test_an_unavailable_gate_blocks_as_harness_with_the_true_reason"
+    ),
+)
+
+
+CAPACITY_WAITS_ARE_NOT_WORK = Invariant(
+    name="capacity_waits_are_not_work_blocks",
+    ticket="lg-milestone-that-1431",
+    statement=(
+        "no ticket is blocked as work by a run that never got machine capacity: no agent "
+        "looked at the work, so the block is the machine's (harness)"
+    ),
+    detect=capacity_block_violations,
+    repair=refile_capacity_violations,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 11, 6),
+    prevented_by=(
+        "server/tests/test_orchestration_capacity.py"
+        "::test_a_run_that_could_not_get_capacity_blocks_as_harness_not_work"
+    ),
+)
+
+
+FINISHED_PASSES_CLOSE_THEIR_CARRIER = Invariant(
+    name="finished_survey_passes_close_their_carrier",
+    ticket="lg-reference-sources-2018",
+    statement=(
+        "no survey carrier stays open, with nothing live behind it, once its pass is "
+        "finished: the pass is the carrier's only deliverable"
+    ),
+    detect=open_carrier_violations,
+    repair=finish_carrier_violations,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 11, 4),
+    expected_because=(
+        "a carrier's run can die after its agent finished the pass (a lease sweep, a server "
+        "restart, a transition gate that could not run), and only a clean run completion "
+        "finishes the carrier; this repair is that finish"
+    ),
+)
+
+
+SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD = Invariant(
+    name="survey_maps_split_what_no_pass_can_hold",
+    ticket="lg-reference-sources-2283",
+    statement=(
+        "no admitted survey source's map keeps a directory larger than the pass budget as "
+        "one leaf: no slice can take it, so no pass ever reads it"
+    ),
+    detect=unsplit_map_violations,
+    repair=remap_unsplit_violations,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 11, 6),
+    prevented_by=(
+        "server/tests/test_reference_survey_slicing.py"
+        "::test_every_map_the_feeder_stores_splits_what_no_pass_can_hold"
+    ),
+)
+
+TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS = Invariant(
+    name="tickets_are_created_under_the_size_caps",
+    ticket="lg-milestone-that-2250",
+    statement="no ticket is created over a write-time size cap",
+    detect=tickets_over_a_write_cap,
+    repair=None,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 11, 5),
+    prevented_by=(
+        "server/tests/test_ticket_size_guard.py"
+        "::test_every_ticket_content_writer_is_a_guarded_seam_or_a_named_exception"
+    ),
+    unrepaired_action=(
+        "Split the ticket the finding names: file a sibling under the same parent with "
+        "loregarden_create_ticket and depends_on set to it, move the overflowing criteria or "
+        "description text onto the sibling, then shorten this one. Never truncated "
+        "automatically — only a person decides what a too-large ticket splits into, which is "
+        "why this invariant reports rather than repairs; lg-milestone-that-2251 carries the "
+        "existing population."
+    ),
+)
+
+
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     HELD_REPAIRS_READ_IN_PROGRESS,
     EXHAUSTED_GATES_BLOCK,
     EVERY_BLOCK_IS_SETTLED,
+    UNAVAILABLE_GATES_ARE_NOT_WORK,
+    CAPACITY_WAITS_ARE_NOT_WORK,
     LANDING_BLOCKS_CLEAR,
+    REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
     PUBLISH_CARDS_CLOSE,
     SURVEY_CARDS_CLOSE,
+    FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
     TICKET_BRANCHES_HOLD_HISTORY,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     AWAITING_STAGES_ARE_ASKED,
     HELD_TICKETS_RESUME,
+    UNDECIDED_FINDINGS_DO_NOT_RUN,
+    DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     LANDED_WORK_IS_COMMITTED,
+    LANDINGS_CARRY_THE_WORK,
     LAND_VERIFICATION_RAN,
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
@@ -1126,4 +1466,8 @@ INVARIANTS: tuple[Invariant, ...] = (
     CHECKOUTS_KEEP_THEIR_BRANCH,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
+    RUN_PARENTS_END_WITH_THEIR_RUN,
+    LANDED_WORK_REACHES_THE_BASE,
+    RUNS_COMPLETE_ONCE,
+    TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
 )

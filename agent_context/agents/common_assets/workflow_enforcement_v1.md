@@ -62,7 +62,7 @@ foreground and only the ones your change reaches (`common_assets/test_selection_
 
 ```
 <<<LOREGARDEN_STAGE_REPORT>>>
-{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket this one waits for, when blocked_kind is tickets>"]}
+{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket this one waits for, when blocked_kind is tickets>"], "findings": [{"summary": "<the defect, one sentence>", "blocking": true, "trigger": "<how it is reached>", "path": "<what runs from there to the defect>", "impact": "<what a person using it meets>"}, {"summary": "<a finding that does not block>", "blocking": false, "disposition": "documented_exception|assigned_ticket|out_of_scope", "ticket": "<external id, for assigned_ticket>"}], "rechecks": [{"id": "P1", "resolved": true, "note": "<what you checked>"}]}
 <<<END_STAGE_REPORT>>>
 ```
 
@@ -71,9 +71,15 @@ Field rules:
 - **Reject only for an unmet acceptance criterion.** `fail` and `needs_rework` mean *this
   ticket's stated criteria are not satisfied yet*. They do not mean "I found something real".
   Before rejecting, name the acceptance criterion your finding makes false, and put it in
-  `unmet_criteria`. If you cannot name one, the work in front of you is done and your finding
-  is a **new ticket** — file it with `loregarden_create_ticket` and report `pass`, saying in
-  your response what you filed and why it did not block. If the new ticket cannot start until
+  `unmet_criteria`. If you cannot name one, first check the ticket's **Out of scope** list: a
+  finding the spec already ruled out, for a reason that still holds, is not a finding, so say
+  so and move on. Otherwise the work in front of you is done and your finding is filed with
+  `loregarden_create_ticket`, then you report `pass`, saying what you filed and why it did not
+  block. You are not deciding that it is separate work: a ticket you file is recorded as a
+  finding against this ticket, and this ticket's spec decides, before the gate, whether it is
+  this ticket's work (amend), its parent's (follow-up), deferred, or dropped. Write the
+  finding so that decision is easy: what is wrong, where, and which criterion or exclusion
+  it sits next to. If the new ticket cannot start until
   other work lands, pass those tickets in `depends_on` when you create it: a dependency written
   only in the description holds nothing, and the ticket is dispatched straight into the wall.
   A run may file three tickets; findings that are instances of one defect are one ticket.
@@ -87,6 +93,24 @@ Field rules:
   round and was then rerouted three more times on genuine new findings, none of which any
   criterion covered.
 
+- `findings` (**review, verify and gate stages**): everything you found, one object each.
+  A `fail` or `needs_rework` from one of these stages is a reject **only if at least one
+  finding has `"blocking": true` and a non-empty `trigger`, `path` and `impact`**:
+  - `trigger`: a reachable way in — the request, input or sequence that reaches the defect.
+  - `path`: the code that runs from that trigger to the defect, by file and function.
+  - `impact`: what a person using the system meets because of it.
+  A reject with no such finding is not treated as a reject: the stage proceeds as passed and
+  the ticket's history says why. A finding you cannot give all three for does not block. Every
+  finding that does not block names its `disposition`: `documented_exception` (known and
+  accepted, with the reason in `summary`), `assigned_ticket` (already covered by planned work;
+  put its external id in `ticket`), or `out_of_scope`. It is recorded, not dropped. Through the
+  tool, pass the same list as `loregarden_complete_stage(findings=[...])`.
+- `rechecks` (**a review lane's recheck round only**): when your run context says "This is a
+  recheck round", it lists the blocking findings your last reject stood on as `P1`, `P2`, …
+  Answer each: `{"id": "P1", "resolved": true|false, "note": "<what you checked>"}`. Report
+  `needs_rework` only when at least one is `"resolved": false`; that is the only reject this
+  round has. Anything new you find goes in `findings` with `"blocking": false` and a
+  disposition: it is recorded, and it does not send the work back in this round.
 - `unmet_criteria`: when `status` is `fail` or `needs_rework`, the acceptance criteria your
   finding makes false — the grounds for the rejection, not a restatement of it. Delivered to the
   target stage alongside `reroute_context`, so the agent redoing the work knows what "done" would

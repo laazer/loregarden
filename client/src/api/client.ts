@@ -5,6 +5,8 @@ import { initiativeApi } from "./initiativeApi";
 import { memoryApi } from "./memoryApi";
 import { referenceLibraryApi } from "./referenceLibraryApi";
 import { ticketEdgeApi } from "./ticketEdgeApi";
+import { ticketLandingApi } from "./ticketLandingApi";
+import { autoDecisionApi } from "./autoDecisionApi";
 import { ticketPullRequestApi } from "./ticketPullRequestApi";
 import type { ApprovalHistoryItem, ApprovalResolutionAction } from "./chatTypes";
 import type { GatePresets } from "./gatePresetTypes";
@@ -76,6 +78,7 @@ import type {
   StudioExitActionRequirementCatalog,
   StudioAgentPreview,
   StudioDefaults,
+  AgentRunRecord,
   AgentRunStats,
   WorkflowUsageStats,
   StudioGeneratedAgent,
@@ -112,6 +115,7 @@ import type {
   McpTelemetry,
   McpServerView,
 } from "./types";
+import type { TokenTrend, TokenTrendQuery } from "./usageTypes";
 
 
 function ticketQuery(params?: {
@@ -501,6 +505,8 @@ export const api = {
     }),
   ...ticketEdgeApi,
   ...ticketPullRequestApi,
+  ...ticketLandingApi,
+  ...autoDecisionApi,
   ...initiativeApi,
   ...memoryApi,
   ...referenceLibraryApi,
@@ -680,6 +686,8 @@ export const api = {
     }),
   studioAgents: () => request<StudioAgent[]>("/api/studio/agents"),
   studioAgentRunStats: () => request<AgentRunStats[]>("/api/studio/agent-run-stats"),
+  studioAgentRunRecord: (agentId: string) =>
+    request<AgentRunRecord>(`/api/studio/agent-runs/${encodeURIComponent(agentId)}`),
   studioWorkflowUsage: () => request<WorkflowUsageStats[]>("/api/studio/workflow-usage"),
   studioAgent: (slug: string) => request<StudioAgent>(`/api/studio/agents/${slug}`),
   createStudioAgent: (body: Partial<StudioAgent> & { slug: string; name: string }) =>
@@ -851,6 +859,12 @@ export const api = {
     }),
   usage: (refresh = false) =>
     request<UsageSnapshot>(`/api/usage${refresh ? "?refresh=true" : ""}`),
+  tokenTrend: (query: TokenTrendQuery) => {
+    const params = new URLSearchParams({ metric: query.metric });
+    if (query.model) params.set("model", query.model);
+    if (query.stage_key) params.set("stage_key", query.stage_key);
+    return request<TokenTrend>(`/api/runs/usage/trend?${params.toString()}`);
+  },
   memoryConfig: () => request<MemoryConfigResponse>("/api/memory/config"),
   setMemoryConfig: (body: MemoryConfigSettings) =>
     request<MemoryConfigResponse>("/api/memory/config", {

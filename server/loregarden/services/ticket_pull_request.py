@@ -34,6 +34,7 @@ from loregarden.services.target_branch import (
     integration_branch_for,
     landing_target,
 )
+from loregarden.services.workflow_service import workspace_for
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlmodel import Session, col, select
@@ -268,7 +269,7 @@ class ShipsWith(BaseModel):
     root_ref: str = ""
 
 
-def _ships_with(session: Session, ticket: Ticket, workspace: Workspace) -> ShipsWith:
+def ships_with_tree(session: Session, ticket: Ticket, workspace: Workspace) -> ShipsWith:
     try:
         target = landing_target(session, ticket, workspace)
     except TargetBranchError:
@@ -281,11 +282,17 @@ def _ships_with(session: Session, ticket: Ticket, workspace: Workspace) -> Ships
     )
 
 
+def ships_with_branch(session: Session, ticket: Ticket) -> str:
+    """`ships_with_tree`'s branch for ``ticket``; "" when it has no workspace."""
+    workspace = workspace_for(session, ticket.workspace_id)
+    return ships_with_tree(session, ticket, workspace).branch if workspace else ""
+
+
 def ticket_pull_request(
     session: Session, ticket: Ticket, workspace: Workspace
 ) -> TicketPullRequest:
     """Ask GitHub for the pull request on ``ticket``'s branch."""
-    ships = _ships_with(session, ticket, workspace)
+    ships = ships_with_tree(session, ticket, workspace)
     ships_with = ships.branch
     result = _lookup(session, ticket, workspace, ships_with)
     pr = result.pull_request

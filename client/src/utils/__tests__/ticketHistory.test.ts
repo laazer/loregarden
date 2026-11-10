@@ -66,6 +66,12 @@ describe("historyLines", () => {
     expect(line.tone).toBe("unavailable");
   });
 
+  it("says a gate timed out, in the machine's tone rather than the work's", () => {
+    const [line] = historyLines([gate("timeout")]);
+    expect(line.text).toBe("Gate implement timed out");
+    expect(line.tone).toBe("unavailable");
+  });
+
   it("leaves the other transition kinds reading as they did", () => {
     const lines = historyLines([stageEvent("StageStarted"), stageEvent("StageCompleted")]);
     expect(lines.map((l) => l.text)).toEqual([
@@ -163,6 +169,17 @@ describe("orchestrator decisions", () => {
 
     expect(landed.tone).toBe("normal");
     expect(blocked.tone).toBe("failed");
+  });
+
+  // lg-milestone-that-2468: a lens carried forward saved a turn; a stage
+  // refused for a missing input needs someone to supply it.
+  it("reads a carried-forward pass as normal and a stage missing its input as trouble", () => {
+    const [carried, missing] = historyLines([
+      decision("carried_forward_pass", "static_qa carried forward its pass from run_1.", "review"),
+      decision("stage_inputs_missing", "'gate' was not started: missing diff.", "gate"),
+    ]);
+    expect(carried.tone).toBe("normal");
+    expect(missing.tone).toBe("failed");
   });
 
   it("still says what it was when the reason is missing", () => {
@@ -319,5 +336,57 @@ describe("where a decision's detail comes from", () => {
     expect(line.text).toBe(`Orchestrator: ${reason}`);
     expect(line.text).not.toContain("settled failed handoff");
     expect(line.detail).toBeUndefined();
+  });
+});
+
+// lg-milestone-that-2467: a review's pass rests on having read the diff, and its
+// own tool calls are what say whether it did.
+describe("read evidence", () => {
+  function evidence(kind: string, filesRead: string[]): TicketHistoryEvent {
+    const event = decision(kind, "Run r_1 read 1 of the 3 changed files.", "review");
+    return { ...event, payload: { ...event.payload, read_evidence: "insufficient", files_read: filesRead } };
+  }
+
+  it("reads a pass with its reads on record as normal, and names the files behind the line", () => {
+    const [line] = historyLines([evidence("read_evidence_checked", ["server/a.py"])]);
+
+    expect(line.tone).toBe("normal");
+    expect(line.detail).toBe("Read: server/a.py");
+  });
+
+  it("reads a refused pass as trouble, with nothing behind the line when nothing was read", () => {
+    const [line] = historyLines([evidence("refused_unread_pass", [])]);
+
+    expect(line.tone).toBe("failed");
+    expect(line.detail).toBeUndefined();
+  });
+});
+
+describe("historyLines — findings that do not block", () => {
+  it("reads a reject with no complete blocking finding, and findings put on record, as normal", () => {
+    const lines = historyLines([
+      decision(
+        "reject_not_admitted",
+        "verifier reported needs_rework on 'verify', which is not a reject: it named no blocking finding.",
+        "verify",
+      ),
+      decision("findings_recorded", "static_qa recorded 2 finding(s) on 'review' that do not block.", "review"),
+      decision(
+        "recheck_recorded",
+        "static_qa rechecked 1 prior finding(s) on 'review': 1 resolved, 0 unresolved, 0 unanswered.",
+        "review",
+      ),
+    ]);
+
+    expect(lines.map((line) => line.tone)).toEqual(["normal", "normal", "normal"]);
+  });
+
+  it("reads a deferral and its undoing as normal", () => {
+    const lines = historyLines([
+      decision("ticket_deferred", "operator deferred lg-x-1: waits on a vendor fix.", "implement"),
+      decision("ticket_undeferred", "operator took back the deferral of lg-x-1.", "implement"),
+    ]);
+
+    expect(lines.map((line) => line.tone)).toEqual(["normal", "normal"]);
   });
 });

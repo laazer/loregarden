@@ -11,6 +11,8 @@ import {
   ComposerAttachmentTray,
 } from "../components/chat/ComposerAttachments";
 import { HomeActivity } from "../components/home/HomeActivity";
+import { HomeLanding } from "../components/home/HomeLanding";
+import { HomeMachineCapacity } from "../components/home/HomeMachineCapacity";
 import { HomeNeedsYou } from "../components/home/HomeNeedsYou";
 import { HomeRunningNow } from "../components/home/HomeRunningNow";
 import { StudioChatComposer } from "../components/studio/StudioChat";
@@ -180,7 +182,7 @@ export function HomePage() {
   };
 
   return (
-    <div className="home-page lg-chat-surface">
+    <div className="home-page">
       <header className="home-header">
         <div>
           <p className="home-kicker">{formatDateLine(now)}</p>
@@ -286,6 +288,8 @@ export function HomePage() {
             error={queue.error}
             onOpenTicket={openTicket}
           />
+          <HomeLanding now={now} onOpenTicket={openTicket} />
+          <HomeMachineCapacity />
         </div>
         <HomeActivity
           runs={runs}

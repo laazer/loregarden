@@ -17,7 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tool_registry import EXTENDED_TOOLS
-from loregarden.mcp.tools import TOOL_DEFINITIONS, normalize_tool_arguments
+from loregarden.mcp.tools import _RUN_AWARE_HANDLERS, TOOL_DEFINITIONS, normalize_tool_arguments
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session
@@ -46,6 +46,14 @@ SPAWNS_AGENTS_WITH_BUILTIN_DRIVER = "loregarden_start_orchestration"
 #   workspace, so there is no well-formed call to make here; test_mcp_ticket_ops
 #   builds the destination and covers it.
 NEEDS_A_SECOND_WORKSPACE = "loregarden_move_ticket_workspace"
+#   loregarden_decide_finding -> decides a finding a run filed, so it needs a run-filed,
+#   still-undecided ticket, which this seed never produces. test_scope_round drives it
+#   end to end through execute_tool, as the spec run and as an operator.
+NEEDS_AN_UNDECIDED_FINDING = "loregarden_decide_finding"
+#   loregarden_settle_criterion -> its met path reads the ticket's checkout HEAD and its
+#   delegated path needs a second ticket; test_criterion_tools drives both, as the
+#   owning stage's run and as an operator.
+NEEDS_A_TICKET_CHECKOUT = "loregarden_settle_criterion"
 #   loregarden_begin_external_stage / _finish_external_stage -> only meaningful on an
 #   orchestration run opened with external_harness set, and they check a real stage out
 #   to a caller outside this process. test_external_harness.py drives both over MCP.
@@ -57,6 +65,10 @@ NEEDS_A_WRITTEN_ARTIFACT = "loregarden_read_artifact"
 #   has neither, and its honest answer here is a refusal. test_pull_request_merge.py
 #   drives it over MCP against a fake GitHub.
 NEEDS_A_MERGEABLE_PULL_REQUEST = "loregarden_merge_pull_request"
+#   loregarden_enqueue_merge / _dequeue_merge -> enqueue needs a tree branch and an
+#   open PR GitHub answers for, and dequeue an entry enqueue made; the seed has
+#   neither. test_merge_queue_tools.py drives both over MCP.
+NEEDS_A_QUEUED_PULL_REQUEST = frozenset({"loregarden_enqueue_merge", "loregarden_dequeue_merge"})
 NEEDS_AN_EXTERNAL_HARNESS_RUN = frozenset(
     {"loregarden_begin_external_stage", "loregarden_finish_external_stage"}
 )
@@ -67,6 +79,10 @@ NEEDS_AN_EXTERNAL_HARNESS_RUN = frozenset(
 NEEDS_A_DISPATCHED_SURVEY_PASS = frozenset(
     {"loregarden_survey_pass", "loregarden_survey_record", "loregarden_survey_write"}
 )
+#   loregarden_defer_ticket -> defers only a blocked ticket; the seed ticket is not
+#   blocked, and its honest answer here is a refusal. test_ticket_deferral.py drives
+#   it over MCP against a blocked ticket.
+NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
 
 
 def _rpc(client: TestClient, method: str, params: dict | None = None, rpc_id: int = 1) -> dict:
@@ -89,15 +105,15 @@ def _advertised(client: TestClient) -> set[str]:
 def _dispatched() -> set[str]:
     """Tool names the dispatcher actually routes — by branch or by handler table.
 
-    Three spellings count: the `name == "loregarden_x"` literal, the
-    `name == McpTool.X` form the organization gate requires of new branches, and
-    the EXTENDED_TOOLS table a tool registers in instead of growing
+    Four spellings count: the `name == "loregarden_x"` literal, the
+    `name == McpTool.X` form the organization gate requires of new branches, the
+    run-aware handler table in tools.py, and the EXTENDED_TOOLS table a tool registers in instead of growing
     `execute_tool`'s chain. Reading the table through its import rather than by
     regex is deliberate: its keys are enum members, so pattern-matching the
     source would miss them and report a routed tool as undispatched — the
     detector would be enforcing the anti-pattern.
     """
-    names: set[str] = set(EXTENDED_TOOLS)
+    names: set[str] = set(EXTENDED_TOOLS) | set(_RUN_AWARE_HANDLERS)
     for src in MCP_DISPATCH_SRCS:
         text = src.read_text()
         names |= set(re.findall(r'name == "(loregarden_[a-z_]+)"', text))
@@ -220,6 +236,7 @@ def _args_for(
         "loregarden_unlink_relation": {"ticket_id": ticket_id, "related_to": prereq_id},
         "loregarden_get_ticket_by_external": {"workspace_slug": ws, "external_id": external_id},
         "loregarden_list_tickets": {"workspace_slug": ws},
+        "loregarden_merge_queue_status": {"workspace_slug": ws},
         "loregarden_memory_status": {"workspace_slug": ws},
         "loregarden_search_memory": {"query": "smoke", "workspace_slug": ws},
         "loregarden_upsert_memory": {
@@ -470,6 +487,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_unlink_relation",
         "loregarden_get_ticket_by_external",
         "loregarden_list_tickets",
+        "loregarden_merge_queue_status",
         "loregarden_memory_status",
         "loregarden_search_memory",
         "loregarden_upsert_memory",
@@ -530,10 +548,14 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     exempt = {
         SPAWNS_AGENTS_WITH_BUILTIN_DRIVER,
         NEEDS_A_SECOND_WORKSPACE,
+        NEEDS_AN_UNDECIDED_FINDING,
+        NEEDS_A_TICKET_CHECKOUT,
         NEEDS_A_WRITTEN_ARTIFACT,
         NEEDS_A_MERGEABLE_PULL_REQUEST,
         *NEEDS_AN_EXTERNAL_HARNESS_RUN,
         *NEEDS_A_DISPATCHED_SURVEY_PASS,
+        *NEEDS_A_QUEUED_PULL_REQUEST,
+        NEEDS_A_BLOCKED_TICKET,
     }
     assert set(ordered) | exempt >= advertised, (
         f"tool advertised but not covered here: {sorted(advertised - (set(ordered) | exempt))}"

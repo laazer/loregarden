@@ -23,7 +23,14 @@ from loregarden.models.domain import (
     OrchestrationDriver,
     Workspace,
 )
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    PositiveInt,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
@@ -68,9 +75,34 @@ class OrchestratorConfig(BaseModel):
     pipeline: str = "agents/common_assets/pipeline_stages_v1.md"
 
 
+class CriterionTestCommand(BaseModel):
+    """How to rerun the tests a ticket named as proof of its criteria (`criterion_gate`).
+
+    A test id is repo-relative, ``path::name``: a pytest node id, or a jest file
+    and the test's exact name in quotes. The first entry whose ``prefix`` the id
+    starts with runs it, with ``prefix`` stripped when ``strip_prefix`` is set.
+    ``{tests}`` becomes the ids and ``{files}`` the distinct files, each shell
+    quoted. The command runs with no shell, from the ticket's checkout root.
+    """
+
+    prefix: str
+    command: str
+    strip_prefix: bool = True
+
+
+#: How long a gate command may run when its profile names no timeout for it.
+DEFAULT_GATE_TIMEOUT_SECONDS = 300
+
+
 class GatesConfig(BaseModel):
     enabled: bool = False
     commands: list[str] = Field(default_factory=list)
+    # Seconds a command may run before it is a TIMEOUT, keyed by the command
+    # exactly as `commands` spells it; a command not named here gets
+    # DEFAULT_GATE_TIMEOUT_SECONDS. One global budget fit nothing: a suite
+    # needs minutes, a probe answers in milliseconds idle and was refused at 5s
+    # under load 30 (lg-milestone-that-2487).
+    command_timeouts: dict[str, PositiveInt] = Field(default_factory=dict)
     transition_script: str = ""
     # When a transition gate (lint/format/typecheck) fails, try to repair it
     # automatically before pulling in a human. `autofix_commands` are mechanical
@@ -93,6 +125,50 @@ class GatesConfig(BaseModel):
     # work. A profile that adds a test suite to its gates sets `heavy` itself;
     # `none` runs them unreserved.
     capacity_footprint: DockerFootprint = DockerFootprint.SERVICE
+    # The run-scoped parent lease a whole orchestration holds, from which every
+    # transition gate draws a child (services/orchestration_capacity.py). A
+    # ticket then queues for host capacity once per run instead of once per
+    # transition — lg-reference-sources-1912 spent 29 of its 57 minutes in the
+    # line, across two gates, with the pool never actually short.
+    #
+    # `light` (0.5 cpu / 512 MB), measured 2026-11-02 against a 7.0-cpu host
+    # ceiling at `queue_settings.lane_count` 6: 6 x 0.5 standing + 6 x 0.25
+    # agent-run leases + 1.0 for one gate is 5.5 of 7.0. A `service` parent is
+    # 6 x 1.0 + 6 x 0.25 = 7.5, which oversubscribes the pool before a gate
+    # command runs and leaves the last lanes unable to get their own 0.25 while
+    # holding parents only their own forward progress can release — a holder
+    # that waits. It is config rather than code so retuning at a different lane
+    # count costs no change here; redo that arithmetic before raising it.
+    #
+    # `none` means this run takes no parent and its gates claim top-level
+    # leases, exactly as they did before lg-machine-resource-1923. It is still
+    # metered; it just pays the line per transition.
+    parent_capacity_footprint: DockerFootprint = DockerFootprint.LIGHT
+    # How the check before a ticket's gate reruns the tests each acceptance
+    # criterion names as its proof. Empty means those tests are only checked to
+    # exist, and the check says so on the ticket's history rather than passing
+    # them as rerun.
+    criterion_test_commands: list[CriterionTestCommand] = Field(default_factory=list)
+    # Whether a ticket's gate signs itself off when its criteria check answered
+    # for every criterion at the ticket's HEAD (`criteria_sign_off`). Off keeps
+    # the sign-off a person's in this workspace.
+    sign_off_when_criteria_checked: bool = True
+
+    @model_validator(mode="after")
+    def _timeouts_name_commands(self) -> GatesConfig:
+        # A key that matches no command would be a timeout that applies to
+        # nothing, and the command it was meant for would run on the default.
+        stray = sorted(set(self.command_timeouts) - set(self.commands))
+        if stray:
+            raise ValueError(
+                f"command_timeouts names commands not in gates.commands: {stray}. "
+                "Spell each key exactly as its command is listed."
+            )
+        return self
+
+    def timeout_for(self, command: str) -> int:
+        """Seconds the command (as `commands` spells it) may run."""
+        return self.command_timeouts.get(command, DEFAULT_GATE_TIMEOUT_SECONDS)
 
 
 class GitAutomationConfig(BaseModel):
@@ -467,7 +543,12 @@ AUTOFIX_GATE_KEYS = frozenset(
 #: Keys a gates editor that does not send them must not overwrite: the autofix
 #: policy, and the gate lease size — both usually hand-set in the YAML, and
 #: neither shown by the editor that saves enabled/commands/transition_script.
-PRESERVED_GATE_KEYS = AUTOFIX_GATE_KEYS | {"capacity_footprint"}
+PRESERVED_GATE_KEYS = AUTOFIX_GATE_KEYS | {
+    "capacity_footprint",
+    "command_timeouts",
+    "criterion_test_commands",
+    "sign_off_when_criteria_checked",
+}
 
 
 def update_gates_config(
@@ -492,6 +573,13 @@ def update_gates_config(
     for key in preserve:
         if key in existing_gates:
             new_gates[key] = existing_gates[key]
+    # A kept timeout for a command the editor just removed would make the file
+    # refuse to load; it goes with its command.
+    new_gates["command_timeouts"] = {
+        command: seconds
+        for command, seconds in dict(new_gates.get("command_timeouts") or {}).items()
+        if command in new_gates["commands"]
+    }
     _merge_block(raw, "gates", new_gates)
     _write_yaml_atomic(path, raw)
     return load_profile_from_path(path)

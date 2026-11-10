@@ -43,6 +43,7 @@ from loregarden.services.dispatch_guard import refuse_dispatch_under_terminal_pa
 from loregarden.services.exit_action_approvals import ExitActionApprovalMixin
 from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.gate_approvals import create_workflow_gate_approval, gate_would_skip_work
+from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.landing import land_before_done
 from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
@@ -53,6 +54,7 @@ from loregarden.services.run_completion import (
 )
 from loregarden.services.run_concurrency import find_active_orchestration_run
 from loregarden.services.run_errors import failure_reason
+from loregarden.services.run_finality import claim_completion, refuse_late_completion
 from loregarden.services.run_log_stream import bootstrap_run_log
 from loregarden.services.scheduling import schedule_orchestration
 from loregarden.services.stage_dispatch_prep import (
@@ -61,6 +63,7 @@ from loregarden.services.stage_dispatch_prep import (
     consume_scope_reroute_pin,
     resolve_run_agent,
 )
+from loregarden.services.stage_readiness import refuse_unready_dispatch
 from loregarden.services.stage_retry_budget import (
     DispatchOrigin,
     blocked_on_stage_retry_budget,
@@ -80,6 +83,7 @@ from loregarden.services.studio_routing import (
 from loregarden.services.ticket_rollup import has_children, reconcile_ancestors, reconcile_parent
 from loregarden.services.ticket_state_service import choose
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_scheduler import refuse_closing_unpublished
 from loregarden.services.triage_question_log import (
     record_home_chat_question_exchange,
     record_triage_question_exchange,
@@ -386,7 +390,12 @@ class OrchestrationService:
         return views
 
     def start_ticket(self, ticket: Ticket) -> Ticket:
-        choose(self.session, ticket, TicketState.IN_PROGRESS, actor="human")
+        # Every caller is an orchestration starting a backlog ticket: a run
+        # opening, a claim turning into a run, a stage dispatch, a gate parking.
+        # This said "human", so every child a parent's run or the autopilot
+        # started read as a person's doing (lg-milestone-that-2196's siblings).
+        # Who started the orchestration is on its OrchestrationRunStarted.
+        choose(self.session, ticket, TicketState.IN_PROGRESS, actor="orchestrator")
         ticket.updated_at = datetime.now(timezone.utc)
         self.session.add(ticket)
         self.session.commit()
@@ -518,6 +527,8 @@ class OrchestrationService:
         transitions = self._resolve_transitions(ticket)
         route = StateMachine.resolve_next_stage_key(stages, transitions, current, outcome="pass")
         if not route:
+            if terminal := find_terminal_stage(stages):  # before any write; the check commits
+                refuse_unchecked_gate(self.session, ticket, stage_key=terminal.key)
             return self._finish_workflow(ticket, instance, stages, current or "")
 
         if current and ticket.workflow_stage_status not in (
@@ -628,6 +639,9 @@ class OrchestrationService:
         ):
             raise ValueError("Advance to the Done stage before completing the ticket")
 
+        # Guarded when the workflow has no gate stage. Before the writes below:
+        # the check commits what it decides, and would commit them with it.
+        refuse_unchecked_gate(self.session, ticket, stage_key=done_def.key)
         settle_unreached_stages(ticket, instance, stages, terminal_key=done_def.key)
         ticket.workflow_stage_key = done_def.key
         return self._finish_workflow(ticket, instance, stages, done_def.key)
@@ -875,6 +889,10 @@ class OrchestrationService:
             live_statuses=LIVE_ORCHESTRATION_STATUSES,
         )
         refuse_held_dispatch(self.session, ticket, stage_key=target_key)
+        refuse_unready_dispatch(self.session, ticket, target.stage_def)
+        refuse_unchecked_gate(
+            self.session, ticket, stage_key=target_key, orchestration_run_id=orchestration_run_id
+        )
 
         # Read before `_prepare_stage_start`, which erases the blocking text this
         # decision is partly read from.
@@ -1008,6 +1026,8 @@ class OrchestrationService:
         if not stored:
             return run
         run = stored
+        if not claim_completion(self.session, run.id, status):
+            return refuse_late_completion(self.session, run, status=status)
         run.status = status
         run.stdout = stdout
         # A failure with nothing written against it is indistinguishable from a
@@ -1126,6 +1146,8 @@ class ApprovalService(ExitActionApprovalMixin):
             raise ValueError("Approval not found")
         if approval.status != ApprovalStatus.PENDING:
             raise ValueError("Approval already resolved")
+        # Approve and reject both close it; neither may lose unpublished work.
+        refuse_closing_unpublished(self.session, approval)
 
         if approved:
             # Work nobody did is the first refusal; then what the gate's own
@@ -1173,6 +1195,9 @@ class ApprovalService(ExitActionApprovalMixin):
 
     def ignore(self, approval_id: str, *, reason: str) -> Approval:
         """Close a pending approval without deciding it; see `approval_ignore`."""
+        approval = self.session.get(Approval, approval_id)
+        if approval is not None and approval.status is ApprovalStatus.PENDING:
+            refuse_closing_unpublished(self.session, approval)
         return ignore_approval(
             self.session,
             approval_id,

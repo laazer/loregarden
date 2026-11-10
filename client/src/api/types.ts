@@ -1,10 +1,10 @@
 import type { RepositoryState } from "./workspaceRepositoryTypes";
 import type { TicketDependencyRef } from "./ticketEdgeTypes";
 import type { LogLine } from "./runLogTypes";
-import type { BlockedOn, BlockKind, WaitingOnRef } from "./waitingTypes";
+import type { AgentRetry, BlockedOn, BlockKind, WaitingOnRef } from "./waitingTypes";
 
 export type { TicketDependencyRef };
-export type { BlockedOn, BlockKind, WaitingOnRef };
+export type { AgentRetry, BlockedOn, BlockKind, WaitingOnRef };
 
 // Shared API type definitions for the Loregarden client.
 // Split out of client.ts so the module boundary separates data shapes from calls.
@@ -60,6 +60,8 @@ export interface TicketSummary {
   block_kind?: BlockKind | null;
   /** What it waits for, derived server-side; null when it is not stuck. */
   blocked_on?: BlockedOn | null;
+  /** Who starts the re-run, when `blocked_on` is "agent"; null otherwise. */
+  agent_retry?: AgentRetry | null;
   /** The tickets it waits for: blocked descendants, or unmet prerequisites. */
   waiting_on?: WaitingOnRef[];
   /** The bottom of each unmet-prerequisite chain under it: what has to move
@@ -115,6 +117,8 @@ export interface TicketTreeNode {
   was_split?: boolean;
   /** What it waits for, derived server-side; absent or null when it is not stuck. */
   blocked_on?: BlockedOn | null;
+  /** Who starts the re-run, when `blocked_on` is "agent"; null otherwise. */
+  agent_retry?: AgentRetry | null;
   /** Its unfinished prerequisites — the waits the tree cannot draw. */
   waiting_on?: WaitingOnRef[];
   children: TicketTreeNode[];
@@ -174,6 +178,8 @@ export interface TicketDetail extends TicketSummary {
   acceptance_criteria: string[];
   /** The subset of `acceptance_criteria` an operator has checked off. */
   checked_acceptance_criteria: string[];
+  /** What the spec ruled out of scope, each entry with its reason. */
+  out_of_scope?: string[];
   /** Tickets this one waits for (its prerequisites). */
   dependencies?: TicketDependencyRef[];
   /** Tickets waiting on this one. */
@@ -198,6 +204,12 @@ export interface TicketDetail extends TicketSummary {
   compatibility_posture_source?: string;
   /** Set when the orchestrator split this ticket into parts. */
   split?: TicketSplit | null;
+  /** The live orchestration: a run is going even while no agent is (landing, say). */
+  active_orchestration?: OrchestrationRunView | null;
+  /** Its tree's integration branch, which carries its work to the base in one PR; "" when it lands on the base itself. */
+  ships_with?: string;
+  /** Whether its landed work is on the base yet; `done` alone does not say. */
+  delivery?: Delivery;
   stages: WorkflowStageView[];
   artifacts: {
     diff?: DiffArtifact | null;
@@ -324,6 +336,32 @@ export interface LedgerVisit {
   /** Distinct lanes rather than repeated attempts. */
   is_parallel: boolean;
   attempts: LedgerAttempt[];
+  /**
+   * How long this visit spent queued for machine capacity before it started,
+   * or null when it was under the measured 5-second floor — one of 1912's five
+   * gate leases was granted in 0.1s, and a row saying "waited 0s" says nothing.
+   *
+   * Optional as well as nullable so a reader built before the field existed
+   * still typechecks; both spellings mean the same thing, which is *absent*.
+   * Never read a missing value as zero: that would claim a measurement.
+   */
+  capacity_wait_seconds?: number | null;
+  /** Whether that wait was a re-acquire after a park a person had to resolve. */
+  capacity_wait_after_park?: boolean;
+}
+
+/**
+ * What a ticket spent waiting for the machine rather than working.
+ *
+ * Null on the ledger when the capacity ledger is switched off, or when the
+ * ticket predates it and has no lease rows at all. Absent is not zero.
+ */
+export interface CapacityWait {
+  total_seconds: number;
+  /** Trips to the line, which is at most one per orchestration run. */
+  lease_count: number;
+  /** Of the total, how much was paid again after a park. */
+  reacquired_seconds: number;
 }
 
 export interface TicketLedger {
@@ -331,6 +369,7 @@ export interface TicketLedger {
   total_runs: number;
   reworked_stages: string[];
   total_seconds: number;
+  capacity_wait?: CapacityWait | null;
 }
 
 /** One row from the raw ticket artifact feed (Artifacts tab). */
@@ -918,6 +957,24 @@ export interface AutoFixAttempt {
 export interface CIStatusResponse {
   ci_status: CIRunResult | null;
   auto_fix_history: AutoFixAttempt[];
+}
+
+/** Where a ticket's landed work stands against the base (`services/base_delivery.py`). */
+export type DeliveryState = "not_landed" | "on_base" | "landed_not_on_base";
+
+export interface Delivery {
+  state: DeliveryState;
+  /** The base it is judged against ("main"). */
+  base: string;
+  /** Where it landed: the tree's integration branch, or its own. */
+  branch: string;
+  on_base_sha: string;
+  /** The tree root whose publish carries it, while it is not on the base. */
+  root_id: string;
+  root_ref: string;
+  /** The root's pending "Publish failed" card, and what it says, when there is one. */
+  publish_card_id: string;
+  publish_failure: string;
 }
 
 /** Why a done ticket's ship is not green. `pr_number`/`pr_url` are null iff never_reached_remote. */

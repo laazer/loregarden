@@ -38,10 +38,13 @@ from loregarden.services.artifact_service import record_blocking_issue
 from loregarden.services.block_classification import looks_like_human_work
 from loregarden.services.block_settlement import BlockSettlement, RepairPolicy, settle_block
 from loregarden.services.dependency_hold import refuse_held_dispatch
+from loregarden.services.discovered_work import refuse_undecided
+from loregarden.services.finding_bar import settle_stage_claim
 from loregarden.services.gate_approvals import (
     gate_on_orchestrator_pass,
     request_exit_action_gate,
 )
+from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.hold_line import truncate_for_storage
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.prepared_action import (
@@ -51,13 +54,17 @@ from loregarden.services.prepared_action import (
 from loregarden.services.process_identity import liveness
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.rework_pause import file_rework_pause
-from loregarden.services.run_concurrency import find_active_orchestration_run, find_active_run
+from loregarden.services.run_concurrency import (
+    OrchestrationAlreadyRunning,
+    find_active_orchestration_run,
+    find_active_run,
+)
 from loregarden.services.run_interruption import (
     ORPHAN_OF_TERMINAL_ORCH_MESSAGE,
     blocked_by_interruption,
 )
 from loregarden.services.run_lease import SUPERVISED
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.stage_report import Finding
 from loregarden.services.stage_retry_budget import (
     DispatchOrigin,
     guard_standalone_stage_dispatch,
@@ -95,14 +102,7 @@ def _verdict_after_settle(
     remaining: tuple[UnresolvedItem, ...],
 ) -> StageVerdict:
     """Keep settle's remaining names; a live PASS with names becomes NEEDS_REWORK."""
-    if not remaining:
-        return verdict
-    status = (
-        StageReportStatus.NEEDS_REWORK
-        if verdict.status is StageReportStatus.PASS
-        else verdict.status
-    )
-    return StageVerdict(status=status, unresolved=remaining)
+    return verdict.after_settle(remaining)
 
 
 class OrchestrationCallbackService:
@@ -310,6 +310,9 @@ class OrchestrationCallbackService:
         # a side effect of serializing — so a ticket only had a cursor once
         # somebody had looked at it. Removing that write (606) put the
         # initialisation here, where a write belongs.
+        # Every dispatcher reaches this, so the one guard here covers them all:
+        # a run's finding is not work until its scope is decided (`discovered_work`).
+        refuse_undecided(self.session, ticket)
         self.orch.ensure_workflow_instance(ticket, commit=True)
 
         active = self.get_active_orchestration_run(ticket.id)
@@ -325,7 +328,7 @@ class OrchestrationCallbackService:
                 external_harness=external_harness,
             )
         if active:
-            raise ValueError(f"Orchestration already running: {active.run_code}")
+            raise OrchestrationAlreadyRunning(active)
 
         if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
             now = datetime.now(timezone.utc)
@@ -460,6 +463,9 @@ class OrchestrationCallbackService:
         # stage RUNNING with nothing behind it — and on this path there is no
         # AgentRun to make that visible.
         refuse_held_dispatch(self.session, ticket, stage_key=stage_key)
+        refuse_unchecked_gate(
+            self.session, ticket, stage_key=stage_key, orchestration_run_id=orch_run.id
+        )
         guard_standalone_stage_dispatch(
             self.session,
             ticket,
@@ -504,6 +510,7 @@ class OrchestrationCallbackService:
         outcome: str = "pass",
         blocking_issues: str = "",
         advance: bool = True,
+        findings: list[Finding] | None = None,
     ) -> Ticket:
         self.touch_lease(orch_run)
         instance, stages = self.orch._resolve_stages(ticket)
@@ -523,8 +530,16 @@ class OrchestrationCallbackService:
 
         stage_def = next(s for s in stages if s.key == stage_key)
         run = self._latest_stage_run(ticket.id, stage_key)
-        report = parse_stage_report(run.stdout or "") if run else None
         agent_id = (run.agent_id if run else "") or stage_def.agent_id
+        report, outcome = settle_stage_claim(
+            self.session,
+            ticket,
+            stage_def,
+            run,
+            agent_id=agent_id,
+            outcome=outcome,
+            findings=findings,
+        )
         tool_claim = claim_from_tool_outcome(outcome)
         claimed_reject = tool_claim is not StageReportStatus.PASS
         verdict = derive_verdict(
@@ -756,6 +771,7 @@ class OrchestrationCallbackService:
         message: str,
         prepared_action: PreparedAction | None = None,
         settlement: BlockSettlement | None = None,
+        declared: BlockKind | None = None,
     ) -> Ticket:
         """Stop this ticket, recording why.
 
@@ -776,6 +792,10 @@ class OrchestrationCallbackService:
         records the caller's own reason. Either way the block leaves with a kind
         and a recorded disposition, so nothing arrives on the board looking
         handled when nothing handled it (802).
+
+        ``declared`` is the kind when the caller knows it and the message would
+        not say: a short pointer to the Timeline reads as no kind at all, and the
+        text classifier's fallback for that is WORK (lg-machine-resource-2112).
         """
         self.touch_lease(orch_run)
         instance, stages = self.orch._resolve_stages(ticket)
@@ -806,6 +826,7 @@ class OrchestrationCallbackService:
                 transitions=self.orch._resolve_transitions(ticket),
                 stage_key=key or "",
                 message=message,
+                declared=declared,
                 repairable=repair.may_repair,
                 no_repair_reason=repair.withheld_reason,
             )
