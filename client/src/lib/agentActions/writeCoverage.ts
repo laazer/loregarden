@@ -62,6 +62,10 @@ export const API_WRITE_COVERAGE = {
   // Keeping or dropping a proposal decides the admission card an agent's find waits on.
   keepSource: { kind: "human_only", reason: GATE },
   dropSource: { kind: "human_only", reason: GATE },
+  // No `UiAction` entry and no survey MCP tool, like `deleteReferenceRepo`
+  // below: registering an action in order to refuse it would advertise a
+  // permanent delete to every agent through `loregarden_list_ui_actions`.
+  deleteLibrarySource: { kind: "human_only", reason: DELETES },
   startDiscovery: {
     kind: "not_agent_driven",
     reason: "starts an agent to search and enqueue; an agent searches and enqueues with loregarden_survey_queue itself",

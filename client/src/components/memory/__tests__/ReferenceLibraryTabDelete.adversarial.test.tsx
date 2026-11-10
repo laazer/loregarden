@@ -236,17 +236,24 @@ describe("the detail panel's copy reads the same row as the list's", () => {
       unknowns: 5, open_unknowns: 2, coverage_entries: 142, tickets: 28,
     });  // prettier-ignore
     mockApi.referenceLibrary.mockResolvedValue(listOf([row]));
-    renderAt("/memory/library?view=all");
+    const list = renderAt("/memory/library?view=all");
     const fromList = (await openDeleteFor(row)).textContent ?? "";
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    // Unmounted before the second tree goes up: two mounted libraries would put
+    // two of every control in the document and neither query could tell them apart.
+    list.unmount();
 
     mockApi.referenceSource.mockResolvedValue({
       ...DEEP, source: row, tickets: [], unresolved_refs: [], passes: [], initiatives: [],
     });  // prettier-ignore
     renderAt("/memory/library/src-both");
     await screen.findByRole("heading", { level: 2, name: "both-repo" });
-    const fromPanel = (await openDeleteFor(row)).textContent ?? "";
+    // The panel and the row behind it carry the same menu; either answers.
+    const panel = screen.getByRole("region", { name: "both-repo" });
+    fireEvent.click(within(panel).getByRole("button", { name: "both-repo actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete both-repo…" }));
+    const fromPanel = (await screen.findByRole("dialog")).textContent ?? "";
 
     // `LibraryDetail.source` *is* a `LibraryRow`, so the two surfaces must not
     // be able to disagree about what the delete destroys.

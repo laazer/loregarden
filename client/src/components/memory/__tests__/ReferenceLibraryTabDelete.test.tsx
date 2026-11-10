@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 
 import { ApiError } from "../../../api/http";
-import type { LibraryRow } from "../../../api/referenceLibraryApi";
+import type { DeleteSourceResult, LibraryRow } from "../../../api/referenceLibraryApi";
 import { useToastStore } from "../../../state/toastStore";
 import { DEEP, LIBRARY, installLibraryMocks, listOf, mockApi, renderAt } from "./referenceLibraryTestSupport";
 
@@ -150,7 +150,9 @@ describe("where Delete lives (design decisions 4, 5, 6, 11, 12)", () => {
     mockApi.referenceSource.mockResolvedValue({ ...DEEP, source: COOLIFY, tickets: [], unresolved_refs: [], passes: [], initiatives: [] });
     renderAt("/memory/library/src-coolify");
     await screen.findByRole("heading", { level: 2, name: "coolify" });
-    const trigger = screen.getByRole("button", { name: "coolify actions" });
+    // The row behind the panel carries the same menu, so scope to the panel.
+    const panel = screen.getByRole("region", { name: "coolify" });
+    const trigger = within(panel).getByRole("button", { name: "coolify actions" });
     // Not adjacent to the panel's most-used navigation control.
     expect(trigger.closest(".rl-detail-head")).not.toBeNull();
     fireEvent.click(trigger);
@@ -249,7 +251,7 @@ describe("the delete's five states (criterion 10)", () => {
 
   it("disables the confirm while in flight, reads Deleting …, and fires no second request", async () => {
     mockApi.referenceLibrary.mockResolvedValue(listOf([COOLIFY]));
-    let release: (value: unknown) => void = () => {};
+    let release: (value: DeleteSourceResult) => void = () => {};
     mockApi.deleteLibrarySource.mockReturnValue(new Promise((resolve) => (release = resolve)));
     renderAt("/memory/library?view=all");
     const dialog = await openDeleteFor(COOLIFY);
@@ -315,7 +317,8 @@ describe("the delete's five states (criterion 10)", () => {
     mockApi.deleteLibrarySource.mockResolvedValue({ passes: 5, findings: 43, unknowns: 5, coverage_entries: 142 });
     renderAt("/memory/library/src-coolify?view=all");
     await screen.findByRole("heading", { level: 2, name: "coolify" });
-    fireEvent.click(screen.getByRole("button", { name: "coolify actions" }));
+    const panel = screen.getByRole("region", { name: "coolify" });
+    fireEvent.click(within(panel).getByRole("button", { name: "coolify actions" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Delete coolify…" }));
     const dialog = await screen.findByRole("dialog");
     mockApi.referenceLibrary.mockResolvedValue(listOf([]));
