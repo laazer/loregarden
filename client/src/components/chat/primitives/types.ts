@@ -25,7 +25,11 @@ export type PrimitiveKind =
   | "commit"
   | "qa"
   | "btw"
-  | "giphy";
+  | "giphy"
+  | "research_candidates"
+  | "research_claim"
+  | "research_project"
+  | "research_diff";
 
 export interface TextPart {
   primitive: "text";
@@ -262,6 +266,37 @@ export interface GiphyPart {
   caption?: string | null;
 }
 
+/** A research question's comparison table, read from the record by `question_id`. */
+export interface ResearchCandidatesPart {
+  primitive: "research_candidates";
+  question_id: string;
+  title?: string | null;
+}
+
+/** One project and one capability: the claim that stands, read by url + capability. */
+export interface ResearchClaimPart {
+  primitive: "research_claim";
+  url: string;
+  capability: string;
+  title?: string | null;
+}
+
+/** Everything research knows about one project, read by url. */
+export interface ResearchProjectPart {
+  primitive: "research_project";
+  url: string;
+  title?: string | null;
+}
+
+/** What one run of a research question changed, read by question id. */
+export interface ResearchDiffPart {
+  primitive: "research_diff";
+  question_id: string;
+  /** The run it describes; absent for the latest. */
+  run?: number | null;
+  title?: string | null;
+}
+
 export type ChatPart =
   | TextPart
   | ThinkingPart
@@ -285,7 +320,11 @@ export type ChatPart =
   | CommitPart
   | QAPart
   | BtwPart
-  | GiphyPart;
+  | GiphyPart
+  | ResearchCandidatesPart
+  | ResearchClaimPart
+  | ResearchProjectPart
+  | ResearchDiffPart;
 
 export type UnknownPart = { primitive: string; [key: string]: unknown };
 

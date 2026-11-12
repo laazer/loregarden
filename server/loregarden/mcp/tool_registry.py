@@ -22,6 +22,7 @@ from loregarden.mcp.chat_wait_tool import HANDLERS as CHAT_WAIT_HANDLERS
 from loregarden.mcp.chat_wait_tool import (
     TOOL_DEFINITIONS as CHAT_WAIT_TOOL_DEFINITIONS,  # noqa: F401 — re-export for tools.py
 )
+from loregarden.mcp.deferral_tool import defer_ticket_tool
 from loregarden.mcp.devdocs_tool import search_reference_tool
 from loregarden.mcp.disk_usage_tool import disk_usage_tool
 from loregarden.mcp.docker_capacity_tool import (
@@ -46,6 +47,7 @@ from loregarden.mcp.local_instance_tools import HANDLERS as LOCAL_INSTANCE_HANDL
 from loregarden.mcp.merge_queue_tools import HANDLERS as MERGE_QUEUE_HANDLERS
 from loregarden.mcp.organization_tool import check_organization
 from loregarden.mcp.reference_tool import fetch_reference_tool
+from loregarden.mcp.research_tools import HANDLERS as RESEARCH_HANDLERS
 from loregarden.mcp.survey_tools import HANDLERS as SURVEY_HANDLERS
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.ui_action_tools import HANDLERS as UI_ACTION_HANDLERS
@@ -74,6 +76,7 @@ EXTENDED_TOOLS: dict[str, ToolHandler] = {
     McpTool.SEARCH_PRIOR_WORK.value: _search_prior_work,
     McpTool.DOCTOR.value: doctor,
     McpTool.DISK_USAGE.value: disk_usage_tool,
+    McpTool.DEFER_TICKET.value: defer_ticket_tool,
     McpTool.BEGIN_EXTERNAL_STAGE.value: begin_external_stage_tool,
     McpTool.FINISH_EXTERNAL_STAGE.value: finish_external_stage_tool,
     McpTool.FETCH_REFERENCE.value: fetch_reference_tool,
@@ -95,4 +98,5 @@ EXTENDED_TOOLS: dict[str, ToolHandler] = {
     **FIX_COVERAGE_HANDLERS,
     **MERGE_QUEUE_HANDLERS,
     **SURVEY_HANDLERS,
+    **RESEARCH_HANDLERS,
 }

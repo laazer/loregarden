@@ -57,11 +57,23 @@ export const API_WRITE_COVERAGE = {
   },
   addReferenceSource: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
   addReferenceSources: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
+  queueResearchPicks: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
   reviewSourceNow: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
   linkSourceTargets: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
   // Keeping or dropping a proposal decides the admission card an agent's find waits on.
   keepSource: { kind: "human_only", reason: GATE },
   dropSource: { kind: "human_only", reason: GATE },
+  // Project areas: an agent can name one (create.area on loregarden_survey_write)
+  // but cannot yet add or edit the catalog itself.
+  addReferenceArea: { kind: "gap" },
+  updateReferenceArea: { kind: "gap" },
+  suggestReferenceAreas: { kind: "not_a_write", reason: DRAFT },
+  refuteResearchClaim: { kind: "mcp_tool", tool: "loregarden_research_record" },
+  saveResearchQuestion: {
+    kind: "human_only",
+    reason: "a saved interval spends agent turns on its own schedule; that cost is the operator's call",
+  },
+  rerunResearchQuestion: { kind: "not_agent_driven", reason: CONVERSATION },
   startDiscovery: {
     kind: "not_agent_driven",
     reason: "starts an agent to search and enqueue; an agent searches and enqueues with loregarden_survey_queue itself",
@@ -132,6 +144,7 @@ export const API_WRITE_COVERAGE = {
   renameBaxterChatSession: { kind: "not_agent_driven", reason: CONVERSATION },
   deleteBaxterChatSession: { kind: "human_only", reason: DELETES },
   setBaxterChatRuntime: { kind: "not_agent_driven", reason: CONVERSATION },
+  setBaxterChatMode: { kind: "not_agent_driven", reason: CONVERSATION },
   sendBaxterChatMessage: { kind: "not_agent_driven", reason: CONVERSATION },
   uploadBaxterChatAttachment: { kind: "not_agent_driven", reason: CONVERSATION },
   stopBaxterChatTurn: { kind: "not_agent_driven", reason: CONVERSATION },

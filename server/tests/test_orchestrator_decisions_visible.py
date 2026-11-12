@@ -179,6 +179,27 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "criteria_sent_to_verify",
         "criteria_checked",
         "deferred_undecided_findings",
+        "signed_off_on_criteria",
+        "stage_inputs_missing",
+        "carried_forward_pass",
+        # Normal (client tone()): a review passed with what it read on record.
+        "read_evidence_checked",
+        # Failed tone, the default: a pass that read nothing of the diff.
+        "refused_unread_pass",
+        # Normal, both (client tone()): a reject with no complete blocking
+        # finding proceeding as a pass, and findings that do not block on record.
+        "reject_not_admitted",
+        "findings_recorded",
+        # Normal (client tone()): a review lane's recheck round, per prior finding.
+        "recheck_recorded",
+        # Normal, both (client tone()): a blocked ticket deferred so its
+        # dependents proceed, and a deferral taken back.
+        "ticket_deferred",
+        "ticket_undeferred",
+        # Normal (client tone()): a repeated dispatch got its in-flight run back.
+        "dispatch_replayed",
+        # Failed tone, the default: a run finished on a spec that moved under it.
+        "spec_changed_under_run",
     }, "a decision kind changed — update client/src/utils/ticketHistory.ts to match"
 
 

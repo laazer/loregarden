@@ -44,8 +44,10 @@ from loregarden.api import (
     queue_lanes,
     queue_management,
     queue_review,
+    reference_areas,
     reference_library,
     reference_repos,
+    reference_research,
     runs,
     stage_fanout,
     studio,
@@ -89,6 +91,7 @@ from loregarden.services.orchestration_recovery import resume_interrupted_orches
 from loregarden.services.reconcile_timer import start_reconcile_loop
 from loregarden.services.reconciliation import reconcile_once
 from loregarden.services.reference_survey.feeder import start_survey_loop
+from loregarden.services.reference_survey.research_scheduler import start_research_schedule_loop
 from loregarden.services.run_reattach import reattach_surviving_runs
 from loregarden.services.run_service import (
     fail_interrupted_orchestration_runs,
@@ -198,6 +201,7 @@ def _start_background_loops() -> list[asyncio.Task]:
         start_autopilot_loop(),
         start_ci_poll_loop(),
         start_survey_loop(),
+        start_research_schedule_loop(),
     ]
     return [task for task in started if task is not None]
 
@@ -345,6 +349,8 @@ app.include_router(ticket_studio.router, prefix="/api")
 app.include_router(reference_repos.router, prefix="/api")
 app.include_router(memory.router, prefix="/api")
 app.include_router(reference_library.router, prefix="/api")
+app.include_router(reference_areas.router, prefix="/api")
+app.include_router(reference_research.router, prefix="/api")
 app.include_router(usage.router, prefix="/api")
 app.include_router(ci.router, prefix="/api")
 app.include_router(done_ticket_ship.router, prefix="/api")

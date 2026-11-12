@@ -5,6 +5,7 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from loregarden.models.domain.process_enums import AgentTransport
+from loregarden.services.claude_oauth_env import prime_claude_oauth_token_env
 from loregarden.services.gh_account_env import prime_gh_user_env
 from loregarden.services.path_resolve import (
     expand_path,
@@ -56,6 +57,9 @@ class Settings(BaseSettings):
     # background sync is due. Each workspace sets its own interval; this is
     # only the resolution. 0 disables the scheduler entirely.
     github_sync_tick_seconds: float = 60.0
+    #: How often the research schedule looks for a saved question whose re-run is due.
+    #: Each question sets its own interval in days; this is only the resolution. 0 is off.
+    research_schedule_tick_seconds: float = 300.0
     #: How often initiative autopilot looks for ready work. Non-positive is off.
     autopilot_interval_seconds: float = 60.0
     #: How often the reference survey dispatches the head of its queue. Non-positive is off.
@@ -236,6 +240,16 @@ class Settings(BaseSettings):
     host_capacity_max_leases: int = 6
     host_reserved_cpus: float = 1.0
     host_reserved_memory_mb: int = 4096
+    # Load from outside the ledger (the browser, the window server, a dev server's
+    # reloader) holds back a claim of at least `host_load_gate_min_cpus` while the
+    # ledger already holds something — GNU make's `-l` rule — for at most
+    # `host_load_patience_seconds` of that claim's wait, after which it is judged
+    # on the ceiling alone so a box that is always busy cannot starve the line.
+    # See services/host_capacity.py.
+    host_load_aware: bool = True
+    host_load_gate_min_cpus: float = 1.0
+    host_load_patience_seconds: float = 600.0
+    host_load_max_age_seconds: float = 15.0
     # Every agent run holds a small host lease for its lifetime (see
     # services/run_capacity.py). A run waits in line while it moves; when nothing
     # ahead has finished for this long it fails naming who holds the line
@@ -262,26 +276,6 @@ settings.agent_context_dir = settings.repo_root / settings.agent_context_dir
 settings.workflow_templates_dir = settings.repo_root / settings.workflow_templates_dir
 
 
-def _prime_claude_oauth_token_env() -> None:
-    """Make a cached `claude setup-token` token visible to every subprocess this
-    process spawns (Baxter, CLI adapters) — not just this process's own HTTP
-    calls — regardless of how the backend was launched. dev-server.sh exports
-    this itself, but the Tauri desktop app spawns `python -m loregarden`
-    directly and never runs that script, so it needs priming here instead.
-    """
-    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip():
-        return
-    token_path = settings.repo_root / "data" / ".claude-oauth-token"
-    if not token_path.is_file():
-        return
-    try:
-        token = token_path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return
-    if token and token.isascii() and not any(ch.isspace() for ch in token):
-        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = token
-
-
 def _prime_cursor_api_key_env() -> None:
     """Export Cursor auth for headless ``cursor-agent -p`` subprocesses.
 
@@ -293,7 +287,8 @@ def _prime_cursor_api_key_env() -> None:
     prime_cursor_api_key_env(repo_root=settings.repo_root)
 
 
-_prime_claude_oauth_token_env()
+# Every `claude` subprocess needs the cached token; see `claude_oauth_env`.
+prime_claude_oauth_token_env(repo_root=settings.repo_root)
 _prime_cursor_api_key_env()
 # The `gh` account a publish acts as, for every launcher and not only
 # dev-server.sh in the primary checkout; see `gh_account_env`.

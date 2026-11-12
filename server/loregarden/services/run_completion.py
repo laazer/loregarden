@@ -43,8 +43,7 @@ from loregarden.services.artifact_service import (
     refresh_execution_artifacts,
 )
 from loregarden.services.autopilot_sign_off import (
-    record_auto_approve_sign_off,
-    record_autopilot_sign_off,
+    record_sign_off,
     signer_for_gate,
 )
 from loregarden.services.block_classification import classify_block_message
@@ -65,6 +64,7 @@ from loregarden.services.exit_action_ledger import (
     outstanding_exit_actions,
 )
 from loregarden.services.exit_actions import attest_assigned_actions
+from loregarden.services.finding_bar import admit_run_report
 from loregarden.services.gate_approvals import create_workflow_gate_approval
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.network_wait import (
@@ -80,6 +80,8 @@ from loregarden.services.operation_criteria import (
     pending_operation_criteria,
 )
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
+from loregarden.services.read_evidence import record_read_evidence
+from loregarden.services.recheck_round import prior_findings
 from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
     rework_reroute_count,
@@ -87,6 +89,7 @@ from loregarden.services.rework_feedback import (
 from loregarden.services.rework_pause import file_rework_pause
 from loregarden.services.run_log_stream import finalize_run_log_artifact
 from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.spec_snapshot import record_spec_drift
 from loregarden.services.stage_report import (
     StageReport,
     final_agent_message,
@@ -102,7 +105,6 @@ from loregarden.services.stage_transient_retry import (
     transient_failure_reason,
 )
 from loregarden.services.stage_verdict import (
-    StageVerdict,
     collect_signals,
     derive_verdict,
     handoff_expected_for,
@@ -375,11 +377,12 @@ def _sign_off_gate_if_permitted(
 ) -> None:
     """The post-run gate, signed off unattended when something may sign it.
 
-    Three may: the parent orchestration, for a design-plan stage when it was
+    Four may: the parent orchestration, for a design-plan stage when it was
     started with `approve_design_plans` (746); the initiative autopilot, for a
-    legacy stage sign-off on a ticket it started; and a parent run started with
-    `auto_approve`, for a legacy stage sign-off and nothing else
-    (`autopilot_sign_off`). Otherwise the gate waits for a person. Recorded in
+    legacy stage sign-off on a ticket it started; a parent run started with
+    `auto_approve`, for a legacy stage sign-off and nothing else; and the
+    ticket's criteria check, for the legacy sign-off on its gate
+    (`autopilot_sign_off.signer_for_gate`). Otherwise the gate waits for a person. Recorded in
     the history either way.
     """
     parent = (
@@ -394,8 +397,6 @@ def _sign_off_gate_if_permitted(
         and orchestrator_may_sign_off(parent, stage_def, auto_approve=False)
     )
     signer = None if design_plan else signer_for_gate(orch.session, ticket, parent, gate_approval)
-    autopilot = signer.plan if signer is not None else None
-    by_run = signer is not None and autopilot is None
     if not design_plan and signer is None:
         return
     # A sign-off answers operator judgment and nothing else: a grant or a
@@ -414,12 +415,9 @@ def _sign_off_gate_if_permitted(
             exc_info=True,
         )
         return
-    if autopilot is not None:
+    if signer is not None:
         orch.session.refresh(gate_approval)
-        record_autopilot_sign_off(orch.session, ticket, autopilot, gate_approval)
-    elif by_run and parent is not None:
-        orch.session.refresh(gate_approval)
-        record_auto_approve_sign_off(orch.session, ticket, parent, gate_approval)
+        record_sign_off(orch.session, ticket, parent, gate_approval, signer)
     elif parent is not None:
         record_design_plan_sign_off(orch.session, ticket, parent, run.stage_key)
 
@@ -439,7 +437,14 @@ def complete_run_tail(
     if not ticket:
         return run
 
-    report = parse_stage_report(stdout)
+    # A judging stage's reject stands only on a finding that shows its defect.
+    report = admit_run_report(
+        orch.session,
+        ticket,
+        run,
+        parse_stage_report(stdout),
+        priors=prior_findings(orch.session, ticket, run),
+    )
     if report is not None and run.verdict_channel is StageVerdictChannel.UNKNOWN:
         # Only when the tool did not already claim it: an agent that called
         # `complete_stage` and also printed the sentinel used the typed channel,
@@ -447,6 +452,15 @@ def complete_run_tail(
         # (lg-workflow-integrity-95).
         run.verdict_channel = StageVerdictChannel.SENTINEL
         orch.session.add(run)
+    if (
+        status is RunStatus.SUCCEEDED
+        and report is not None
+        and report.status == StageReportStatus.PASS
+    ):
+        record_read_evidence(orch.session, ticket, run)
+    if status is RunStatus.SUCCEEDED:
+        # Before the verdict, which holds a pass on criteria the run was not given.
+        record_spec_drift(orch.session, ticket, run)
     if advance_workflow:
         derived = advance_stage_after_run(orch, ticket, run, report, status, stderr, stdout=stdout)
         if derived is not None:
@@ -793,13 +807,7 @@ def _pass_held(
         current_stage_key=run.stage_key,
         run_id=run.id,
     )
-    if remaining:
-        status = (
-            StageReportStatus.NEEDS_REWORK
-            if verdict.status is StageReportStatus.PASS
-            else verdict.status
-        )
-        verdict = StageVerdict(status=status, unresolved=remaining)
+    verdict = verdict.after_settle(remaining)
     if verdict.status is StageReportStatus.PASS:
         return None
     derived = report_with_verdict(report, verdict, current_stage=run.stage_key)
@@ -1248,13 +1256,7 @@ def _stamp_derived_report(
         current_stage_key=run.stage_key,
         run_id=run.id,
     )
-    if remaining:
-        status = (
-            StageReportStatus.NEEDS_REWORK
-            if verdict.status is StageReportStatus.PASS
-            else verdict.status
-        )
-        verdict = StageVerdict(status=status, unresolved=remaining)
+    verdict = verdict.after_settle(remaining)
     return report_with_verdict(report, verdict, current_stage=run.stage_key)
 
 

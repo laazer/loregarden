@@ -5,7 +5,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from loregarden.models.domain.block_kinds import BlockKind
-from loregarden.models.domain.chat_enums import BaxterChatScope
+from loregarden.models.domain.chat_enums import BaxterChatScope, ChatThreadMode
 from loregarden.models.domain.enums import (
     DEFAULT_COMPATIBILITY_POSTURE,
     ApprovalKind,
@@ -238,6 +238,11 @@ class Ticket(SQLModel, table=True):
     is_integration_review: bool = Field(default=False)
     state_locked: bool = Field(default=False)
     workflow_disabled: bool = Field(default=False)
+    #: When a person deferred this blocked ticket so its dependents proceed
+    #: without it (`ticket_deferral`), and why. A deferral lasts until the
+    #: ticket is resolved or undeferred; the autopilot's sweeps retry it.
+    deferred_at: datetime | None = None
+    deferred_reason: str = ""
     # Per-ticket override of the workspace's git automation policy, as a JSON
     # object holding only the keys that differ (see GitAutomationConfig). Empty
     # means "inherit the profile" — which is not the same as "everything off",
@@ -499,6 +504,21 @@ class AgentRun(SQLModel, table=True):
         default=None,
         sa_column=str_enum_column(BlockKind, nullable=True),
     )
+    #: The CLI session this run's turn ran in, read from its `result` envelope
+    #: (claude, cursor). "" when it reported none. A rework round may resume it.
+    cli_session_id: str = ""
+    #: Set on a rework round (`services/rework_resume`): the rework finding it
+    #: answers, and either the run whose session it resumed or why it ran fresh.
+    #: All three "" means the run was not a rework round.
+    rework_feedback_id: str = ""
+    resumed_from_run_id: str = ""
+    resume_skip_reason: str = ""
+    #: Lane and attempt this dispatch was keyed by, and when it was first executed (`dispatch_key`).
+    dispatch_key: str = ""
+    execution_claimed_at: datetime | None = None
+    #: The spec this run was given, and its sha256; "" is no record (`spec_snapshot`).
+    spec_snapshot_json: str = ""
+    spec_hash: str = ""
     #: Renewed by the thread supervising this run; see services/run_lease.
     #: Null means never renewed, which reads as the run's start time.
     last_seen_at: datetime | None = None
@@ -627,101 +647,6 @@ class StageFanoutAttempt(SQLModel, table=True):
     finished_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
-
-
-class McpServer(SQLModel, table=True):
-    """A third-party MCP server this control plane knows about.
-
-    Agents reached exactly one server — loregarden's own, hardcoded into the
-    `--mcp-config` payload — so anything else an agent might need had to be
-    configured outside the control plane, where nothing could see or audit it.
-
-    Two departures from a naive "store the config" table:
-
-    `auth_env_var` holds the *name* of an environment variable, never a token.
-    This database is copied around freely — into scratch dirs for migration
-    dry-runs, into worktrees — and a secret at rest in it would travel with
-    every copy. The value is read from the environment when the server is used.
-
-    The health columns record what an actual `initialize` handshake found, and
-    were added only once something performed one. There is still no rate-limit
-    column: nothing enforces a limit, and a column no code reads is a claim the
-    UI would happily render as fact.
-    """
-
-    __tablename__ = "mcp_servers"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    #: Key under `mcpServers` in the CLI config, so it must be unique.
-    name: str = Field(index=True, unique=True)
-    description: str = ""
-    #: "http" (url) or "stdio" (command + args).
-    transport: str = "http"
-    url: str = ""
-    command: str = ""
-    args_json: str = "[]"
-    #: Name of the env var holding the credential — not the credential.
-    auth_env_var: str = ""
-    #: Disabled servers stay registered but are withheld from agents, so a
-    #: broken server can be parked without losing how it was configured.
-    enabled: bool = True
-    #: "prompt" (every call asks the operator) or "auto" (the server is trusted
-    #: and its tools run unattended). Server-level rather than per-tool: it
-    #: matches how an operator actually reasons about a third party, and a
-    #: per-tool allowlist would have to be maintained for every server added.
-    tool_policy: str = "prompt"
-    #: Calls per minute this server will accept before further calls are
-    #: refused. 0 means no ceiling, which is the default — a limit nobody set
-    #: should not start refusing work.
-    rate_limit_per_min: int = 0
-    #: Result of the last health check. `last_checked_at` empty means never
-    #: checked, which is a different thing from checked-and-failing and reads
-    #: differently in the UI.
-    last_checked_at: str = ""
-    last_health_ok: bool = False
-    last_health_latency_ms: int = 0
-    #: Why the last check failed, in terms an operator can act on. Empty when
-    #: the check passed.
-    last_health_error: str = ""
-    #: Tool names the server reported to `tools/list` during the last check.
-    #: Cached rather than fetched per request: listing means dialling the
-    #: server, which is not something a page render should do.
-    tools_json: str = "[]"
-    #: When that catalogue was collected. Empty means the tools were never
-    #: listed — a server can answer `initialize` and still refuse `tools/list`,
-    #: and "no tools" and "we never asked" are not the same answer.
-    tools_listed_at: str = ""
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
-
-
-class McpToolCall(SQLModel, table=True):
-    """One tool-permission decision, recorded as it is made.
-
-    The observation point is the permission bridge, which is what makes the
-    columns what they are: it sees the *request* and issues a *decision*, and
-    never sees the result. Tool execution latency and success are therefore not
-    recorded — the CLI runs the tool itself and reports nothing back. Storing
-    them as nullable columns would invite a UI to average over nulls.
-
-    `decision_ms` is how long the decision took, which for a prompted call is
-    how long the operator took to answer.
-    """
-
-    __tablename__ = "mcp_tool_calls"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    run_id: str = Field(index=True)
-    ticket_id: str = Field(index=True)
-    agent_id: str = ""
-    #: Full name as the CLI reported it, e.g. `mcp__github__create_issue`.
-    tool_name: str = ""
-    #: Parsed server, or "" for a non-MCP tool such as Bash.
-    server_name: str = Field(default="", index=True)
-    #: How the call was resolved — see services.tool_telemetry.DECISIONS.
-    decision: str = ""
-    decision_ms: int = 0
-    created_at: datetime = Field(default_factory=utcnow, index=True)
 
 
 class ReferencePage(SQLModel, table=True):
@@ -1233,6 +1158,9 @@ class BaxterChatSession(SQLModel, table=True):
     initiative_id: str | None = Field(default=None, foreign_key="tickets.id", index=True)
     # The ticket this thread's feature loop builds, or None when it runs none.
     feature_ticket_id: str | None = Field(default=None, foreign_key="tickets.id", index=True)
+    # What the thread is for; a research thread gets read-only tools (see
+    # `services.baxter_chat_research`).
+    mode: ChatThreadMode = Field(sa_column=str_enum_column(ChatThreadMode, ChatThreadMode.GENERAL))
     # Derived from the first operator message unless the operator renames it.
     title: str = ""
     runtime_json: str = "{}"

@@ -68,7 +68,16 @@ MIN_FILES_SCANNED = 500
 #: 30 since `reference_survey/feeder._create_carrier` files a carrier in its
 #: parent's workspace (`workspace_for_ticket`) rather than reading its source's
 #: SurveySource-keyed one: removed code, not lost reach.
-NON_TICKET_LOOKUPS = 30
+#: 31 since `reference_survey/areas.update_area` reads a project area's own
+#: workspace — the `SurveyArea` is the row, not a ticket — new code, not new reach.
+#: 32 since `reference_survey/research_library` queues research picks into their
+#: question's own workspace — the `SurveyResearchQuestion` is the row, not a
+#: ticket — new code, not new reach.
+#: 34 since `lg-protocol-executors-1612` resolves a run's harness from the run
+#: itself (`run_steering._selected_adapter`, `run_resupervise`) instead of the
+#: agent's registry entry — both read the `AgentRun`'s own workspace, so they
+#: are new code rather than new reach, and the walk is unchanged.
+NON_TICKET_LOOKUPS = 34
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

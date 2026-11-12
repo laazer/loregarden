@@ -39,10 +39,12 @@ from loregarden.services.block_classification import looks_like_human_work
 from loregarden.services.block_settlement import BlockSettlement, RepairPolicy, settle_block
 from loregarden.services.dependency_hold import refuse_held_dispatch
 from loregarden.services.discovered_work import refuse_undecided
+from loregarden.services.finding_bar import settle_stage_claim
 from loregarden.services.gate_approvals import (
     gate_on_orchestrator_pass,
     request_exit_action_gate,
 )
+from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.hold_line import truncate_for_storage
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.prepared_action import (
@@ -62,7 +64,7 @@ from loregarden.services.run_interruption import (
     blocked_by_interruption,
 )
 from loregarden.services.run_lease import SUPERVISED
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.stage_report import Finding
 from loregarden.services.stage_retry_budget import (
     DispatchOrigin,
     guard_standalone_stage_dispatch,
@@ -100,14 +102,7 @@ def _verdict_after_settle(
     remaining: tuple[UnresolvedItem, ...],
 ) -> StageVerdict:
     """Keep settle's remaining names; a live PASS with names becomes NEEDS_REWORK."""
-    if not remaining:
-        return verdict
-    status = (
-        StageReportStatus.NEEDS_REWORK
-        if verdict.status is StageReportStatus.PASS
-        else verdict.status
-    )
-    return StageVerdict(status=status, unresolved=remaining)
+    return verdict.after_settle(remaining)
 
 
 class OrchestrationCallbackService:
@@ -468,6 +463,9 @@ class OrchestrationCallbackService:
         # stage RUNNING with nothing behind it — and on this path there is no
         # AgentRun to make that visible.
         refuse_held_dispatch(self.session, ticket, stage_key=stage_key)
+        refuse_unchecked_gate(
+            self.session, ticket, stage_key=stage_key, orchestration_run_id=orch_run.id
+        )
         guard_standalone_stage_dispatch(
             self.session,
             ticket,
@@ -512,6 +510,7 @@ class OrchestrationCallbackService:
         outcome: str = "pass",
         blocking_issues: str = "",
         advance: bool = True,
+        findings: list[Finding] | None = None,
     ) -> Ticket:
         self.touch_lease(orch_run)
         instance, stages = self.orch._resolve_stages(ticket)
@@ -531,8 +530,16 @@ class OrchestrationCallbackService:
 
         stage_def = next(s for s in stages if s.key == stage_key)
         run = self._latest_stage_run(ticket.id, stage_key)
-        report = parse_stage_report(run.stdout or "") if run else None
         agent_id = (run.agent_id if run else "") or stage_def.agent_id
+        report, outcome = settle_stage_claim(
+            self.session,
+            ticket,
+            stage_def,
+            run,
+            agent_id=agent_id,
+            outcome=outcome,
+            findings=findings,
+        )
         tool_claim = claim_from_tool_outcome(outcome)
         claimed_reject = tool_claim is not StageReportStatus.PASS
         verdict = derive_verdict(
@@ -822,6 +829,7 @@ class OrchestrationCallbackService:
                 declared=declared,
                 repairable=repair.may_repair,
                 no_repair_reason=repair.withheld_reason,
+                repair_brief=repair.brief,
             )
         if settlement is not None and settlement.repair_armed:
             # The stage is re-armed under the repair agent; the drive goes on.

@@ -79,6 +79,10 @@ NEEDS_AN_EXTERNAL_HARNESS_RUN = frozenset(
 NEEDS_A_DISPATCHED_SURVEY_PASS = frozenset(
     {"loregarden_survey_pass", "loregarden_survey_record", "loregarden_survey_write"}
 )
+#   loregarden_defer_ticket -> defers only a blocked ticket; the seed ticket is not
+#   blocked, and its honest answer here is a refusal. test_ticket_deferral.py drives
+#   it over MCP against a blocked ticket.
+NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
 
 
 def _rpc(client: TestClient, method: str, params: dict | None = None, rpc_id: int = 1) -> dict:
@@ -204,6 +208,18 @@ def _args_for(
         # structured `catalog_unavailable` payload, zero network, no isError.
         "loregarden_search_reference": {"query": "smoke"},
         "loregarden_survey_queue": {"action": "list", "workspace_slug": ws},
+        # An empty pattern is refused before any clone: a `refused` payload, zero network.
+        "loregarden_research_repo": {
+            "action": "grep",
+            "url": "https://github.com/acme/rigger",
+            "pattern": "",
+        },
+        "loregarden_research_record": {
+            "action": "refute",
+            "url": "https://github.com/acme/rigger",
+            "capability": "builds skeletons",
+            "note": "smoke",
+        },
         "loregarden_set_ticket_workflow": {"ticket_id": ticket_id, "stage_key": stage_key},
         "loregarden_requeue_ticket": {"ticket_id": ticket_id, "reason": "smoke"},
         "loregarden_land_ticket": {"ticket_id": ticket_id},
@@ -527,6 +543,8 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_fetch_reference",
         "loregarden_search_reference",
         "loregarden_survey_queue",
+        "loregarden_research_repo",
+        "loregarden_research_record",
         "loregarden_reserve_docker_capacity",
         "loregarden_renew_docker_lease",
         "loregarden_release_docker_capacity",
@@ -551,6 +569,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         *NEEDS_AN_EXTERNAL_HARNESS_RUN,
         *NEEDS_A_DISPATCHED_SURVEY_PASS,
         *NEEDS_A_QUEUED_PULL_REQUEST,
+        NEEDS_A_BLOCKED_TICKET,
     }
     assert set(ordered) | exempt >= advertised, (
         f"tool advertised but not covered here: {sorted(advertised - (set(ordered) | exempt))}"

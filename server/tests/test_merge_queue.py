@@ -10,6 +10,9 @@ from unittest import mock
 
 import pytest
 from loregarden.db.versions.merge_queue_entries import m_merge_queue_entries
+from loregarden.db.versions.merge_queue_ticketless_entries import (
+    m_merge_queue_ticketless_entries,
+)
 from loregarden.models.domain import (
     MergeQueueAdmission,
     MergeQueueEntry,
@@ -73,11 +76,16 @@ def test_migration_creates_the_table_and_reruns_as_a_no_op(isolated_db):
     with isolated_db.begin() as conn:
         m_merge_queue_entries(conn)
         m_merge_queue_entries(conn)
+        m_merge_queue_ticketless_entries(conn)
+        m_merge_queue_ticketless_entries(conn)
     inspector = inspect(isolated_db)
-    migrated = {column["name"] for column in inspector.get_columns("merge_queue_entries")}
-    assert migrated == set(MergeQueueEntry.model_fields)
-    indexes = {index["name"] for index in inspector.get_indexes("merge_queue_entries")}
-    assert {"uq_merge_queue_live_head", "ix_merge_queue_entries_state"} <= indexes
+    columns = {column["name"]: column for column in inspector.get_columns("merge_queue_entries")}
+    assert set(columns) == set(MergeQueueEntry.model_fields)
+    assert columns["ticket_id"]["nullable"]
+    indexes = {index["name"]: index for index in inspector.get_indexes("merge_queue_entries")}
+    assert {"uq_merge_queue_live_head", "ix_merge_queue_entries_state"} <= set(indexes)
+    # The rebuild that drops NOT NULL must keep the duplicate-head index partial.
+    assert indexes["uq_merge_queue_live_head"]["dialect_options"]["sqlite_where"] is not None
 
 
 def test_state_is_the_enum_not_a_string(session, workspace, ticket):
@@ -198,3 +206,44 @@ def test_retry_sends_a_failed_entry_to_the_back(session, workspace, ticket):
     assert retried.position > behind.position
     with pytest.raises(QueueRefusal, match="queued"):
         retry(session, behind.id)
+
+
+def test_place_in_line_counts_live_entries_not_lifetime_positions(session, workspace, ticket):
+    """The 18th PR ever queued is at the head when the 17 before it landed.
+
+    ``position`` is a lifetime sequence number; an admission once reported it
+    as "queued at position 18" for a PR with nothing ahead of it.
+    """
+    landed = enqueue(session, ticket, workspace, _candidate("a" * 40, pr=7)).entry
+    transition(session, landed, MergeQueueState.QUEUED, state=MergeQueueState.MERGED)
+
+    head = enqueue(session, ticket, workspace, _candidate("b" * 40, pr=8))
+    behind = enqueue(session, ticket, workspace, _candidate("c" * 40, pr=9))
+
+    assert (head.entry.position, behind.entry.position) == (2, 3)
+    assert merge_queue.ahead_of(session, head.entry) == 0
+    assert merge_queue.ahead_of(session, behind.entry) == 1
+    assert merge_queue.ahead_of(session, landed) == 0, "a finished entry is in no line"
+    assert head.detail == merge_queue.place_in_line(0)
+    assert behind.detail == merge_queue.place_in_line(1)
+    assert merge_queue.place_in_line(0) != merge_queue.place_in_line(1)
+
+
+def test_a_stopped_attempt_replaced_by_a_later_entry_leaves_the_board(session, workspace, ticket):
+    """PR #839 failed, was queued again as a new row and merged; its failed row stayed
+    on the board with a Retry that would re-queue a head the PR had moved past."""
+    first_try = enqueue(session, None, workspace, _candidate("a" * 40, pr=8)).entry
+    transition(session, first_try, MergeQueueState.QUEUED, state=MergeQueueState.FAILED)
+    still_failed = enqueue(session, None, workspace, _candidate("b" * 40, pr=9)).entry
+    transition(session, still_failed, MergeQueueState.QUEUED, state=MergeQueueState.FAILED)
+    second_try = enqueue(session, None, workspace, _candidate("c" * 40, pr=8)).entry
+    transition(session, second_try, MergeQueueState.QUEUED, state=MergeQueueState.MERGED)
+
+    listed = {entry.id for entry in merge_queue.entries_for(session, workspace.id)}
+
+    assert listed == {second_try.id, still_failed.id}
+    assert merge_queue.is_superseded(session, first_try)
+    assert not merge_queue.is_superseded(session, still_failed)
+    with pytest.raises(QueueRefusal, match="queued again"):
+        retry(session, first_try.id)
+    assert retry(session, still_failed.id).state is MergeQueueState.QUEUED

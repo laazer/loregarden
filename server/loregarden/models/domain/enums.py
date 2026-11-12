@@ -935,6 +935,15 @@ class GateOutcome(str, Enum):
     DISABLED = "disabled"
     FAILED = "failed"
     UNAVAILABLE = "unavailable"
+    #: Ran past its timeout. Like UNAVAILABLE it reached no verdict and goes to
+    #: a person, not an agent; unlike it, the tool exists and may only be slow
+    #: on a loaded host, so the runner retries it once and names the load.
+    TIMEOUT = "timeout"
+
+    @property
+    def reached_no_verdict(self) -> bool:
+        """The gate could not say pass or fail: it never ran, or never finished."""
+        return self in (GateOutcome.UNAVAILABLE, GateOutcome.TIMEOUT)
 
 
 class GateFixTier(str, Enum):
@@ -1414,6 +1423,11 @@ class ChatAdvisoryCause(StrEnum):
     #: turn answers but does not act, so the two cannot collide. Clears itself
     #: when that run finishes.
     STAGE_RUN_IN_FLIGHT = "stage_run_in_flight"
+    #: A research thread: searches and reads other projects, records what it
+    #: finds, and never edits code. Working as intended, like ASIDE_OBSERVER.
+    RESEARCH_THREAD = "research_thread"
+    #: A research thread on an adapter that cannot be held to read-only tools.
+    ADAPTER_CANNOT_RESEARCH = "adapter_cannot_research"
 
 
 class ClassifyBasis(StrEnum):
