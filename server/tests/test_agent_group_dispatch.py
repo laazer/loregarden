@@ -47,6 +47,7 @@ from tests.agent_group_harness import (
     Turn,
     build_ticket,
     executed_gates,
+    gate_evaluations,
     gated_profile,
     group_stages,
     recording_gate,
@@ -389,3 +390,108 @@ def test_without_the_group_env_any_complete_stage_still_counts():
     env = {k: v for k, v in os.environ.items() if k != GROUP_STAGE_KEYS_ENV_NAME}
     with mock.patch.dict(os.environ, env, clear=True):
         assert hook.has_reported(_stop_input(), _mcp_complete("s1")) is True
+
+
+# ---- test-break: what a lazy implementation would get past --------------------------------
+
+
+def test_an_early_ended_group_is_gated_over_its_whole_span_once_the_continuation_completes(
+    db_session, grouped_ticket, monkeypatch, gate_log
+):
+    """D7a: the combined gate covers every member, not only the steps the last run covered.
+
+    A gate built from the continuation run's covered keys (["s3"]) would run gate-s3
+    alone and silently drop the gates of s1 and s2.
+    """
+    ScriptedGroupAgent(monkeypatch, gate_log, [Turn(steps_before_end=1), Turn()])
+
+    _drive(db_session, grouped_ticket, max_stages=2)
+
+    ran = executed_gates(gate_log)
+    assert sorted(ran) == ["gate-s1", "gate-s2", "gate-s3"], ran
+    assert ran == ["gate-s1", "gate-s2", "gate-s3"], "the union runs in member order"
+    assert len(gate_evaluations(db_session, grouped_ticket)) == 1
+    db_session.refresh(grouped_ticket)
+    assert grouped_ticket.workflow_stage_key == AFTER
+
+
+def test_a_group_resumed_after_a_transient_death_is_gated_over_its_whole_span(
+    db_session, grouped_ticket, monkeypatch, gate_log
+):
+    ScriptedGroupAgent(
+        monkeypatch,
+        gate_log,
+        [
+            Turn(steps_before_end=1, status=RunStatus.FAILED, stdout="", stderr=TRANSIENT_STDERR),
+            Turn(),
+        ],
+    )
+
+    _drive(db_session, grouped_ticket, max_stages=2)
+
+    assert executed_gates(gate_log) == ["gate-s1", "gate-s2", "gate-s3"]
+    assert len(gate_evaluations(db_session, grouped_ticket)) == 1
+    statuses = stage_map(db_session, grouped_ticket)
+    assert [statuses[key] for key in GROUP_KEYS] == [StageStatus.DONE] * 3
+
+
+def test_completing_a_step_outside_the_group_mid_run_is_refused(
+    db_session, grouped_ticket, monkeypatch, gate_log
+):
+    """The guard covers an uncovered key, not only an out-of-order covered one."""
+    agent = ScriptedGroupAgent(monkeypatch, gate_log, [Turn(out_of_order=AFTER)])
+
+    _drive(db_session, grouped_ticket, max_stages=1)
+
+    assert agent.observations, "the group was never dispatched"
+    refusal = agent.observations[0].out_of_order_error
+    assert refusal, f"complete_stage({AFTER}) during the group run must raise ValueError"
+    assert f"'{AFTER}'" in refusal and "'s2'" in refusal and GROUP in refusal
+    assert all(run.stage_key != AFTER for run in runs_of(db_session, grouped_ticket))
+
+
+def test_a_group_that_ends_on_its_first_step_every_time_is_bounded_by_the_retry_budget(
+    db_session, grouped_ticket, monkeypatch, gate_log
+):
+    """AC5 'under the retry budget': endless transient deaths on s1 stop, they do not loop."""
+    agent = ScriptedGroupAgent(
+        monkeypatch,
+        gate_log,
+        [Turn(steps_before_end=0, status=RunStatus.FAILED, stdout="", stderr=TRANSIENT_STDERR)],
+    )
+
+    _drive(db_session, grouped_ticket, max_stages=25)
+
+    assert 1 <= len(agent.observations) < 25, "the retry budget never stopped the re-dispatch"
+    assert all(obs.stage_key_at_start == "s1" for obs in agent.observations)
+    assert all(obs.covered == list(GROUP_KEYS) for obs in agent.observations)
+    assert executed_gates(gate_log) == []
+    assert gate_evaluations(db_session, grouped_ticket) == []
+
+
+@pytest.fixture
+def ungrouped_gated_ticket(db_session: Session, tmp_path: Path, gate_log: Path) -> Ticket:
+    seed_group_agents(db_session)
+    stages = group_stages(
+        grouped=False,
+        gate_commands={key: [recording_gate(f"gate-{key}", gate_log)] for key in GROUP_KEYS},
+    )
+    return build_ticket(db_session, repo_workspace(db_session, tmp_path / "repo-u"), stages)
+
+
+def test_ungrouped_steps_still_run_their_own_gate_after_each_step(
+    db_session, ungrouped_gated_ticket, monkeypatch, gate_log
+):
+    """AC8: deferring gates to a group's end must not defer them for ungrouped steps."""
+    agent = ScriptedGroupAgent(monkeypatch, gate_log)
+
+    _drive(db_session, ungrouped_gated_ticket, max_stages=3)
+
+    assert [obs.stage_key_at_start for obs in agent.observations] == list(GROUP_KEYS)
+    assert [obs.gates_run_before for obs in agent.observations] == [
+        [],
+        ["gate-s1"],
+        ["gate-s1", "gate-s2"],
+    ]
+    assert executed_gates(gate_log) == ["gate-s1", "gate-s2", "gate-s3"]
+    assert len(gate_evaluations(db_session, ungrouped_gated_ticket)) == 3

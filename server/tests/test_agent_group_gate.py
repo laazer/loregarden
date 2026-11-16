@@ -58,6 +58,7 @@ from tests.agent_group_harness import (
     Turn,
     build_ticket,
     executed_gates,
+    fail_once_gate,
     gate_evaluations,
     gated_profile,
     group_stages,
@@ -581,3 +582,267 @@ def test_combined_gate_failure_writes_no_error_artifact(
         and artifact.title in {gate_failure_artifact_title(key) for key in GROUP_KEYS}
     ]
     assert errors == []
+
+
+# ---- test-break: what a lazy implementation would get past --------------------------------
+
+
+@pytest.fixture
+def first_member_fails_ticket(db_session: Session, tmp_path: Path, gate_log: Path) -> Ticket:
+    """The *first* member's command fails and the last member's passes.
+
+    An implementation that judges the combined gate by the last command's exit code,
+    or by the last member's commands only, passes the s2-fails case and not this one.
+    """
+    seed_group_agents(db_session)
+    stages = group_stages(
+        gate_commands={
+            "s1": [recording_gate("cmd-first-broken", gate_log, fail=True)],
+            "s3": [recording_gate("cmd-last-ok", gate_log)],
+        }
+    )
+    return build_ticket(db_session, repo_workspace(db_session, tmp_path / "repo"), stages)
+
+
+def test_a_failing_first_member_command_fails_the_combined_gate(
+    db_session, first_member_fails_ticket, monkeypatch, gate_log
+):
+    ScriptedGroupAgent(monkeypatch, gate_log)
+
+    _drive(db_session, first_member_fails_ticket, max_stages=1)
+
+    ticket = first_member_fails_ticket
+    assert "cmd-first-broken" in executed_gates(gate_log), "s1's gate was dropped"
+    assert rework_reroute_count(db_session, ticket, HEAD) == 1
+    statuses = stage_map(db_session, ticket)
+    assert [statuses[key] for key in GROUP_KEYS] == [StageStatus.PENDING] * 3
+    db_session.refresh(ticket)
+    assert ticket.workflow_stage_key == HEAD
+
+
+@pytest.fixture
+def flaky_once_ticket(db_session: Session, tmp_path: Path, gate_log: Path) -> Ticket:
+    """s2's command fails on the first combined gate and passes on the second."""
+    seed_group_agents(db_session)
+    stages = group_stages(
+        gate_commands={
+            "s1": [recording_gate("cmd-a", gate_log)],
+            "s2": [fail_once_gate("cmd-once", gate_log, tmp_path / "cmd-once.marker")],
+        }
+    )
+    return build_ticket(db_session, repo_workspace(db_session, tmp_path / "repo"), stages)
+
+
+def test_a_rerouted_group_is_redispatched_as_one_unit_and_counted_once(
+    db_session, flaky_once_ticket, monkeypatch, gate_log
+):
+    """AC6 end to end: the reroute re-dispatches the whole group from its head, once.
+
+    A reroute charged per member, or a re-dispatch that starts at the failing member
+    (s2) instead of the head, or one that runs the members one run each, fails here.
+    """
+    agent = ScriptedGroupAgent(monkeypatch, gate_log)
+
+    _drive(db_session, flaky_once_ticket, max_stages=2)
+
+    ticket = flaky_once_ticket
+    assert len(agent.observations) == 2, [obs.stage_key_at_start for obs in agent.observations]
+    first, second = agent.observations
+    assert first.covered == list(GROUP_KEYS)
+    assert second.stage_key_at_start == HEAD
+    assert second.covered == list(GROUP_KEYS)
+    assert second.completed_steps == ["s1", "s2"]
+    assert second.gates_run_before == ["cmd-a", "cmd-once"], "round one ran the union once"
+    assert executed_gates(gate_log) == ["cmd-a", "cmd-once", "cmd-a", "cmd-once"]
+    assert len(gate_evaluations(db_session, ticket)) == 2
+    assert rework_reroute_count(db_session, ticket, HEAD) == 1
+    for key in GROUP_KEYS[1:]:
+        assert rework_reroute_count(db_session, ticket, key) == 0, f"{key} was charged too"
+    db_session.refresh(ticket)
+    assert ticket.workflow_stage_key == AFTER
+    assert ticket.state != TicketState.BLOCKED
+
+
+def test_a_group_resume_picks_this_tickets_run_over_a_newer_one_on_another_ticket(
+    db_session, tmp_path
+):
+    """Non-vacuous ticket isolation: both tickets have a resumable group run, theirs newer."""
+    seed_group_agents(db_session)
+    workspace = repo_workspace(db_session, tmp_path / "repo")
+    mine = build_ticket(db_session, workspace, group_stages())
+    theirs = build_ticket(db_session, workspace, group_stages())
+    repo_root = tmp_path / "repo"
+    my_prior = _group_run(
+        db_session,
+        mine,
+        code="run_mine_1",
+        stage_key=LAST,
+        covered=list(GROUP_KEYS),
+        repo_root=repo_root,
+        minutes_ago=20,
+        stdout=_stream(),
+    )
+    _group_run(
+        db_session,
+        theirs,
+        code="run_theirs_1",
+        stage_key=LAST,
+        covered=list(GROUP_KEYS),
+        repo_root=repo_root,
+        minutes_ago=5,
+        stdout=_stream(),
+    )
+    _combined_gate_failure(db_session, mine)
+    rerun = _group_run(
+        db_session,
+        mine,
+        code="run_mine_2",
+        stage_key=HEAD,
+        covered=list(GROUP_KEYS),
+        repo_root=repo_root,
+    )
+
+    plan = plan_rework_resume(
+        db_session, mine, rerun, adapter=CliAdapter.CLAUDE, repo_root=repo_root
+    )
+
+    assert plan is not None and plan.resumes, getattr(plan, "skip_reason", "no plan")
+    db_session.refresh(rerun)
+    assert rerun.resumed_from_run_id == my_prior.id
+
+
+def test_a_group_resume_ignores_an_ungrouped_run_on_the_head_step(
+    db_session, resume_ticket, tmp_path
+):
+    """The scope is the group key, not the head's stage key: an older ungrouped run on s1
+    (same ticket, same checkout, a session) must not be resumed in place of the group's run."""
+    repo_root = tmp_path / "repo"
+    group_prior = _group_run(
+        db_session,
+        resume_ticket,
+        code="run_group_1",
+        stage_key=LAST,
+        covered=list(GROUP_KEYS),
+        repo_root=repo_root,
+        minutes_ago=20,
+        stdout=_stream(),
+    )
+    loose = _group_run(
+        db_session,
+        resume_ticket,
+        code="run_loose_s1",
+        stage_key=HEAD,
+        covered=[],
+        repo_root=repo_root,
+        minutes_ago=5,
+        stdout=_stream(),
+    )
+    loose.agent_group_key = ""
+    db_session.add(loose)
+    db_session.commit()
+    _combined_gate_failure(db_session, resume_ticket)
+    rerun = _group_run(
+        db_session,
+        resume_ticket,
+        code="run_group_2",
+        stage_key=HEAD,
+        covered=list(GROUP_KEYS),
+        repo_root=repo_root,
+    )
+
+    plan = plan_rework_resume(
+        db_session, resume_ticket, rerun, adapter=CliAdapter.CLAUDE, repo_root=repo_root
+    )
+
+    assert plan is not None and plan.resumes, getattr(plan, "skip_reason", "no plan")
+    db_session.refresh(rerun)
+    assert rerun.resumed_from_run_id == group_prior.id
+
+
+def test_an_early_ended_group_continues_its_session_only_once(db_session, resume_ticket, tmp_path):
+    """§8: a prior run that already continued a session after an early end is not continued
+    again; the continuation runs fresh and says why."""
+    repo_root = tmp_path / "repo"
+    original = _group_run(
+        db_session,
+        resume_ticket,
+        code="run_group_0",
+        stage_key="s2",
+        covered=list(GROUP_KEYS),
+        repo_root=repo_root,
+        minutes_ago=20,
+        stdout=_stream(),
+    )
+    prior = _group_run(
+        db_session,
+        resume_ticket,
+        code="run_group_1",
+        stage_key="s2",
+        covered=["s2", "s3"],
+        repo_root=repo_root,
+        minutes_ago=10,
+        stdout=_stream(),
+    )
+    prior.resumed_from_run_id = original.id
+    prior.rework_feedback_id = ""
+    db_session.add(prior)
+    db_session.commit()
+    continuation = _group_run(
+        db_session,
+        resume_ticket,
+        code="run_group_2",
+        stage_key="s2",
+        covered=["s2", "s3"],
+        repo_root=repo_root,
+    )
+
+    plan = plan_rework_resume(
+        db_session, resume_ticket, continuation, adapter=CliAdapter.CLAUDE, repo_root=repo_root
+    )
+
+    assert plan is not None and not plan.resumes
+    assert "already continued" in plan.skip_reason
+    db_session.refresh(continuation)
+    assert continuation.resumed_from_run_id == ""
+    assert "already continued" in continuation.resume_skip_reason
+
+
+@pytest.mark.parametrize("failing", ["g1", "g2"])
+def test_a_gate_group_fails_whichever_member_gate_fails(
+    db_session, tmp_path, monkeypatch, gate_log, failing
+):
+    stages = [
+        WorkflowStageDef(key="work", name="Work", order=1, agent_id="planner"),
+        *[
+            WorkflowStageDef(
+                key=key,
+                name=key,
+                order=order,
+                stage_type="gate",
+                agent_id=GATEKEEPER,
+                gate_commands=[recording_gate(f"gate-{key}", gate_log, fail=key == failing)],
+                agent_group="gates",
+            )
+            for order, key in ((2, "g1"), (3, "g2"))
+        ],
+        WorkflowStageDef(key=AFTER, name="After", order=4, agent_id="planner"),
+        WorkflowStageDef(key=DONE, name="Done", order=5, terminal=True),
+    ]
+    ticket = build_ticket(
+        db_session,
+        repo_workspace(db_session, tmp_path / "repo"),
+        stages,
+        start_key="g1",
+        stages_json=stages_up_to_done_json(stages, "work"),
+    )
+    agent = ScriptedGroupAgent(monkeypatch, gate_log)
+
+    _drive(db_session, ticket, max_stages=1)
+
+    assert len(agent.observations) == 1
+    assert agent.observations[0].covered == ["g1", "g2"]
+    assert f"gate-{failing}" in executed_gates(gate_log)
+    assert len(gate_evaluations(db_session, ticket)) == 1
+    assert all(run.stage_key != AFTER for run in runs_of(db_session, ticket))
+    db_session.refresh(ticket)
+    assert ticket.workflow_stage_key != AFTER

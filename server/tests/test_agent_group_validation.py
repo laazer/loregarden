@@ -372,3 +372,111 @@ def test_a_group_containing_a_step_with_no_agent_is_refused(svc):
     with pytest.raises(ValueError) as exc:
         _create(svc, "agentless-member", stages)
     _assert_names(exc, "with no agent", "hollow")
+
+
+# ---- test-break: what a lazy implementation would get past --------------------------------
+
+
+def test_a_middle_member_on_another_adapter_is_refused_and_every_member_listed(svc):
+    """First and last agree; only the middle differs. Comparing the ends is not enough."""
+    stages = [
+        _stage("alpha", 1, agent_id=CLAUDE_ONE),
+        _stage("bravo", 2, agent_id=CURSOR),
+        _stage("charlie", 3, agent_id=CLAUDE_TWO),
+        _done(4),
+    ]
+    with pytest.raises(ValueError) as exc:
+        _create(svc, "mixed-adapter-middle", stages)
+    _assert_names(exc, "mixes adapters", "alpha", "bravo", "charlie")
+
+
+def test_a_middle_member_on_another_model_is_refused(svc):
+    stages = [
+        _stage("alpha", 1, model="claude-opus-5"),
+        _stage("bravo", 2, model="claude-sonnet-5"),
+        _stage("charlie", 3, model="claude-opus-5"),
+        _done(4),
+    ]
+    with pytest.raises(ValueError) as exc:
+        _create(svc, "mixed-model-middle", stages)
+    _assert_names(exc, "mixes models", "bravo")
+
+
+def test_a_classify_members_route_agents_count_toward_the_groups_adapter(svc):
+    """Rule 7: a classify step has no agent_id; its adapters are its routes' agents."""
+    sorter = _stage(
+        "sorter",
+        1,
+        stage_type="classify",
+        agent_id="",
+        classify_routes=[{"agent_id": CURSOR, "default": True, "to_stage": "closing"}],
+    )
+    stages = [sorter, _stage("closing", 2), _stage("following", 3, group=""), _done(4)]
+    with pytest.raises(ValueError) as exc:
+        _create(svc, "classify-adapter", stages)
+    _assert_names(exc, "mixes adapters", "sorter", "closing")
+    assert "cursor" in str(exc.value) and "claude" in str(exc.value)
+
+
+def test_a_mid_group_classify_routing_back_before_the_group_is_refused(svc):
+    stages = [
+        _stage("before", 1, group=""),
+        _stage("opening", 2),
+        _classify("sorter", 3, "before"),
+        _stage("closing", 4),
+        _stage("following", 5, group=""),
+        _done(6),
+    ]
+    with pytest.raises(ValueError) as exc:
+        _create(svc, "classify-back", stages)
+    _assert_names(exc, "leaves the group from its middle", "sorter", "before")
+
+
+def test_a_mid_group_classify_routing_to_an_earlier_member_is_refused(svc):
+    """'A later step in the group': an earlier member is not one."""
+    stages = [
+        _stage("opening", 1),
+        _classify("sorter", 2, "opening"),
+        _stage("closing", 3),
+        _stage("following", 4, group=""),
+        _done(5),
+    ]
+    with pytest.raises(ValueError) as exc:
+        _create(svc, "classify-earlier", stages)
+    _assert_names(exc, "leaves the group from its middle", "sorter", "opening")
+
+
+def test_every_group_is_validated_not_only_the_first(svc):
+    """A valid group sorting first must not hide an invalid second group."""
+    stages = [
+        _stage("alpha", 1, group="grp-a"),
+        _stage("bravo", 2, group="grp-a", agent_id=CLAUDE_TWO),
+        _stage("charlie", 3, group="grp-z", agent_id=CLAUDE_ONE),
+        _stage("delta", 4, group="grp-z", agent_id=CURSOR),
+        _done(5),
+    ]
+    with pytest.raises(ValueError) as exc:
+        _create(svc, "two-groups", stages)
+    message = str(exc.value)
+    assert "mixes adapters" in message and "'grp-z'" in message, message
+    assert "charlie" in message and "delta" in message, message
+
+
+def test_two_valid_groups_side_by_side_are_accepted(svc):
+    """Adjacent groups are each consecutive; one group ending where another begins is legal."""
+    stages = [
+        _stage("alpha", 1, group="grp-a"),
+        _stage("bravo", 2, group="grp-a", agent_id=CLAUDE_TWO),
+        _stage("charlie", 3, group="grp-z", agent_id=CURSOR),
+        _stage("delta", 4, group="grp-z", agent_id=CURSOR),
+        _done(5),
+    ]
+    view = _create(svc, "two-valid-groups", stages)
+    groups = {stage.key: getattr(stage, "agent_group", None) for stage in view.stages}
+    assert groups == {
+        "alpha": "grp-a",
+        "bravo": "grp-a",
+        "charlie": "grp-z",
+        "delta": "grp-z",
+        "done": "",
+    }

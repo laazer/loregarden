@@ -83,6 +83,19 @@ def recording_gate(name: str, log: Path, *, fail: bool = False) -> str:
     return shlex.join(["sh", "-c", script, name, str(log)])
 
 
+def fail_once_gate(name: str, log: Path, marker: Path) -> str:
+    """A recording gate that fails the first time it runs and passes every time after.
+
+    `marker` is created on the first (failing) run, so a second round finds it.
+    """
+    script = (
+        'printf "%s\\n" "$0" >> "$1"; '
+        'if [ ! -e "$2" ]; then : > "$2"; echo "$0 failed: the combined gate found a defect"; '
+        "exit 1; fi"
+    )
+    return shlex.join(["sh", "-c", script, name, str(log), str(marker)])
+
+
 def executed_gates(log: Path) -> list[str]:
     """Every gate command that ran, in order, by the name it was given."""
     if not log.exists():
