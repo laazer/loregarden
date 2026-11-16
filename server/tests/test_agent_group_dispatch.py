@@ -22,6 +22,7 @@ from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.mcp import caller
 from loregarden.models.domain import (
     AgentRun,
+    DockerFootprint,
     MemoryBriefingAssembly,
     RunStatus,
     StageStatus,
@@ -29,6 +30,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
+from loregarden.services.stage_docker_capacity import group_docker_def
 from loregarden.services.stage_fanout_service import launch_fanout
 from loregarden.services.stage_retry_budget import count_stage_dispatches
 from loregarden.services.workspace_paths import resolve_agent_context_dir
@@ -495,3 +497,34 @@ def test_ungrouped_steps_still_run_their_own_gate_after_each_step(
     ]
     assert executed_gates(gate_log) == ["gate-s1", "gate-s2", "gate-s3"]
     assert len(gate_evaluations(db_session, ungrouped_gated_ticket)) == 3
+
+
+# ---- §5.6: a group run holds its heaviest member's docker footprint ------------------
+
+
+def test_a_group_run_holds_the_heaviest_covered_members_docker_footprint(db_session, tmp_path):
+    seed_group_agents(db_session)
+    stages = group_stages()
+    sizes = {"s1": DockerFootprint.LIGHT, "s2": DockerFootprint.STACK, "s3": DockerFootprint.NONE}
+    stages = [
+        stage.model_copy(update={"docker_footprint": sizes[stage.key]})
+        if stage.key in sizes
+        else stage
+        for stage in stages
+    ]
+    ticket = build_ticket(db_session, repo_workspace(db_session, tmp_path / "repo-d"), stages)
+    run = AgentRun(
+        run_code="run_group_docker",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id=STEP_AGENTS["s1"],
+        stage_key="s1",
+        agent_group_key=GROUP,
+        covered_stage_keys_json=json.dumps(list(GROUP_KEYS)),
+    )
+    db_session.add(run)
+    db_session.commit()
+
+    heaviest = group_docker_def(db_session, run)
+
+    assert heaviest is not None and heaviest.key == "s2"

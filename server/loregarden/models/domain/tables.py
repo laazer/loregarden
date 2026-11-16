@@ -513,6 +513,10 @@ class AgentRun(SQLModel, table=True):
     rework_feedback_id: str = ""
     resumed_from_run_id: str = ""
     resume_skip_reason: str = ""
+    #: The agent group this run dispatched; "" for an ungrouped run (`agent_run_groups`).
+    agent_group_key: str = ""
+    #: JSON list of the step keys this run was given, in order; "[]" when ungrouped.
+    covered_stage_keys_json: str = "[]"
     #: Lane and attempt this dispatch was keyed by, and when it was first executed (`dispatch_key`).
     dispatch_key: str = ""
     execution_claimed_at: datetime | None = None

@@ -34,6 +34,11 @@ from loregarden.models.domain import (
     UnresolvedArtifactKind,
     Workspace,
 )
+from loregarden.services.agent_group_runs import (
+    advance_group_cursor,
+    group_run_for_completion,
+    judged_stage_def,
+)
 from loregarden.services.artifact_service import record_blocking_issue
 from loregarden.services.block_classification import looks_like_human_work
 from loregarden.services.block_settlement import BlockSettlement, RepairPolicy, settle_block
@@ -249,53 +254,8 @@ class OrchestrationCallbackService:
         run.finished_at = datetime.now(timezone.utc)
         self.session.add(run)
         self.session.commit()
-        self._fail_in_flight_children(run)
+        _fail_in_flight_children(self.session, self.orch, run)
         self._release_execution_lane(run)
-
-    def _fail_in_flight_children(self, orch_run: OrchestrationRun) -> None:
-        """Fail leftover agent runs so they stop reading as live work.
-
-        A run left in flight because the orchestration ended on a capacity wait
-        never started: it is the run that waited. It is failed with that
-        message, not the generic orphan one, so the run's own record names the
-        cause. Recorded as an orphan, lg-milestone-that-1425's spec runs read as
-        "parent orchestration is already terminal" and sent the triage agent
-        looking for a dead driver instead of a full machine.
-        """
-        stderr = (
-            orch_run.error_message
-            if orch_run.error_message.startswith(CAPACITY_UNAVAILABLE_PREFIX)
-            else ORPHAN_OF_TERMINAL_ORCH_MESSAGE
-        )
-        children = self.session.exec(
-            select(AgentRun)
-            .where(AgentRun.orchestration_run_id == orch_run.id)
-            .where(col(AgentRun.status).in_(list(SUPERVISED)))
-        ).all()
-        for child in children:
-            state = liveness(child.agent_pid, child.agent_pid_identity)
-            if state is not ProcessState.GONE:
-                # A leftover is a row nobody is working under. A verified-live
-                # process is somebody working (757): its row stays, and its own
-                # completion — under a parent it will find terminal — says what
-                # came of it. The startup reaper skips its parent for the same
-                # reason; this is the same rule at the other end of the edge.
-                # A pid `ps` could not answer about is spared the same way (862);
-                # the lease reaper settles it once it is knowably gone.
-                logger.warning(
-                    "Not failing agent run %s under terminal orchestration %s: pid %s is %s",
-                    child.run_code,
-                    orch_run.run_code,
-                    child.agent_pid,
-                    "still its process" if state is ProcessState.ALIVE else "of unknown state",
-                )
-                continue
-            self.orch.complete_run(
-                child,
-                status=RunStatus.FAILED,
-                stderr=stderr,
-                advance_workflow=False,
-            )
 
     def abandon_claim(self, run: OrchestrationRun, *, message: str) -> None:
         """Fail a claim nothing will adopt, so it stops looking live.
@@ -530,6 +490,8 @@ class OrchestrationCallbackService:
         instance, stages = self.orch._resolve_stages(ticket)
         if not instance or not stages:
             raise ValueError("Ticket has no workflow instance")
+        # Before any write: a live group run refuses any step but its current one.
+        group_run, run = self._stage_runs(ticket.id, stage_key)
 
         ticket.revision += 1
         ticket.last_updated_by = "orchestrator"
@@ -543,7 +505,6 @@ class OrchestrationCallbackService:
         )
 
         stage_def = next(s for s in stages if s.key == stage_key)
-        run = self._latest_stage_run(ticket.id, stage_key)
         agent_id = (run.agent_id if run else "") or stage_def.agent_id
         report, outcome = settle_stage_claim(
             self.session,
@@ -562,7 +523,7 @@ class OrchestrationCallbackService:
                 ticket,
                 report=report,
                 tool_outcome=tool_claim,
-                stage_def=stage_def,
+                stage_def=judged_stage_def(stages, stage_def, run=run),
                 handoff_expected=handoff_expected_for(stage_def),
                 agent_id=agent_id,
             )
@@ -668,7 +629,30 @@ class OrchestrationCallbackService:
             )
         self.orch.reconcile_ticket(ticket)
         self.session.refresh(ticket)
+        # A passed step moves a group run on to its next step (a vetoed pass,
+        # a reject, a block or an opened gate leave it where it is).
+        advance_group_cursor(
+            self.session,
+            ticket,
+            group_run
+            if advance and gate is None and verdict.status is StageReportStatus.PASS
+            else None,
+            completed_key=stage_key,
+            stage_map=parse_stage_map(instance, stages),
+        )
         return ticket
+
+    def _stage_runs(
+        self, ticket_id: str, stage_key: str
+    ) -> tuple[AgentRun | None, AgentRun | None]:
+        """`(live group run, newest run on stage_key)` for a completion of `stage_key`.
+
+        Raises when a live group run is on another step (`group_run_for_completion`).
+        """
+        return (
+            group_run_for_completion(self.session, ticket_id, stage_key),
+            self._latest_stage_run(ticket_id, stage_key),
+        )
 
     def _latest_stage_run(self, ticket_id: str, stage_key: str) -> AgentRun | None:
         return self.session.exec(
@@ -1120,4 +1104,52 @@ def _release_execution_lane_impl(session, orch_run) -> None:
             "Failed to release the execution lane for orchestration %s",
             orch_run.id,
             exc_info=True,
+        )
+
+
+def _fail_in_flight_children(
+    session: Session, orch: OrchestrationService, orch_run: OrchestrationRun
+) -> None:
+    """Fail leftover agent runs so they stop reading as live work.
+
+    A run left in flight because the orchestration ended on a capacity wait
+    never started: it is the run that waited. It is failed with that
+    message, not the generic orphan one, so the run's own record names the
+    cause. Recorded as an orphan, lg-milestone-that-1425's spec runs read as
+    "parent orchestration is already terminal" and sent the triage agent
+    looking for a dead driver instead of a full machine.
+    """
+    stderr = (
+        orch_run.error_message
+        if orch_run.error_message.startswith(CAPACITY_UNAVAILABLE_PREFIX)
+        else ORPHAN_OF_TERMINAL_ORCH_MESSAGE
+    )
+    children = session.exec(
+        select(AgentRun)
+        .where(AgentRun.orchestration_run_id == orch_run.id)
+        .where(col(AgentRun.status).in_(list(SUPERVISED)))
+    ).all()
+    for child in children:
+        state = liveness(child.agent_pid, child.agent_pid_identity)
+        if state is not ProcessState.GONE:
+            # A leftover is a row nobody is working under. A verified-live
+            # process is somebody working (757): its row stays, and its own
+            # completion — under a parent it will find terminal — says what
+            # came of it. The startup reaper skips its parent for the same
+            # reason; this is the same rule at the other end of the edge.
+            # A pid `ps` could not answer about is spared the same way (862);
+            # the lease reaper settles it once it is knowably gone.
+            logger.warning(
+                "Not failing agent run %s under terminal orchestration %s: pid %s is %s",
+                child.run_code,
+                orch_run.run_code,
+                child.agent_pid,
+                "still its process" if state is ProcessState.ALIVE else "of unknown state",
+            )
+            continue
+        orch.complete_run(
+            child,
+            status=RunStatus.FAILED,
+            stderr=stderr,
+            advance_workflow=False,
         )
