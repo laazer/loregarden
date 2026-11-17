@@ -66,6 +66,7 @@ that nobody reads a number here as a measurement.
 from __future__ import annotations
 
 import ast
+import copy
 import importlib.util
 import json
 import subprocess
@@ -741,3 +742,277 @@ def test_stryker_config_ignores_the_trees_that_would_be_copied_into_the_sandbox(
     config = json.loads(_STRYKER_CONFIG.read_text())
     ignored = " ".join(config["ignorePatterns"])
     assert pattern in ignored
+
+
+# --------------------------------------------------------------------------- #
+# test-break: the cases that reach a wrong-but-well-formed number
+#
+# Everything above runs against one fixture document per side, each holding one
+# source file, one complete kill matrix, and one control that is present and
+# well formed. Those are the happy shapes. A reducer can satisfy every one of
+# them and still produce the output this pilot exists to prevent — a score that
+# reads fine and is wrong, or a review list that says "delete these tests" about
+# tests that kill things. The cases below are the ones that do that, derived
+# from the same checked-in fixtures so the shapes stay real.
+# --------------------------------------------------------------------------- #
+
+
+def _rename(key):
+    return key.replace("example_pilot.", "example_pilot_two.")
+
+
+def _mutmut_with_a_second_file(document):
+    """The same envelope, with a second mutated source file in it.
+
+    mutmut writes one `<path>.meta` per mutated source file, so `meta` is a
+    mapping and `run-server.sh` collects all of them. A reducer that reads
+    `meta[next(iter(meta))]` — the shape every test above would accept, because
+    every fixture above has exactly one key — silently drops a whole file's
+    mutants and reports a score over the remainder.
+    """
+    twin = copy.deepcopy(document)
+    second = "loregarden/services/example_pilot_two.py"
+    block = copy.deepcopy(twin["meta"][next(iter(twin["meta"]))])
+    for field in (
+        "exit_code_by_key",
+        "durations_by_key",
+        "estimated_durations_by_key",
+        "hash_by_function_name",
+    ):
+        block[field] = {_rename(key): value for key, value in block[field].items()}
+    twin["meta"][second] = block
+    twin["mutant_index"].update(
+        {_rename(key): {**value, "file": second} for key, value in document["mutant_index"].items()}
+    )
+    twin["kill_matrix"].update(
+        {_rename(key): copy.deepcopy(value) for key, value in document["kill_matrix"].items()}
+    )
+    return twin, second
+
+
+def _stryker_with_a_second_file(document):
+    twin = copy.deepcopy(document)
+    first = twin["files"]["src/lib/examplePilot.ts"]
+    second = copy.deepcopy(first)
+    for mutant in second["mutants"]:
+        mutant["id"] = "b" + mutant["id"]
+    twin["files"]["src/lib/examplePilotTwo.ts"] = second
+    return twin, "src/lib/examplePilotTwo.ts"
+
+
+def test_the_mutmut_parser_reads_every_file_in_the_meta_mapping(server_document):
+    document, second = _mutmut_with_a_second_file(server_document)
+    report = reducer.parse_mutmut_run(document)
+
+    expected = set()
+    for block in document["meta"].values():
+        expected |= set(block["exit_code_by_key"])
+    assert {m["mutant_id"] for m in report["mutants"]} == expected
+    assert len(report["mutants"]) == 22, "a mutant must reach the report exactly once"
+    assert _mutant(report, f"{PILOT}_two.x_classify__mutmut_1")["file"] == second
+
+
+def test_a_second_source_file_moves_the_score_rather_than_being_dropped(server_document):
+    # The failure this catches is silent in the worst direction: dropping a file
+    # removes its surviving mutants from the denominator, so the score reads
+    # higher than the run measured.
+    document, _ = _mutmut_with_a_second_file(server_document)
+    totals = reducer.score(reducer.parse_mutmut_run(document))
+    assert (totals["killed"], totals["not_killed"], totals["denominator"]) == (6, 8, 14)
+    assert totals["excluded"] == 8
+
+
+def test_the_stryker_parser_reads_every_file_in_the_report(client_document):
+    document, _ = _stryker_with_a_second_file(client_document)
+    report = reducer.parse_stryker_run(document)
+    assert {m["mutant_id"] for m in report["mutants"]} == {
+        "1", "2", "3", "4", "5", "6", "b1", "b2", "b3", "b4", "b5", "b6",
+    }  # fmt: skip
+    totals = reducer.score(report)
+    assert (totals["killed"], totals["not_killed"], totals["excluded"]) == (4, 4, 4)
+
+
+@pytest.mark.parametrize(
+    ("mutant_id", "exit_code"),
+    [(f"{PILOT}.x_classify__mutmut_3", 5), (f"{PILOT}.x_threshold__mutmut_4", 33)],
+)
+def test_a_skip_recorded_by_the_plugin_beats_a_no_tests_exit_code(
+    server_document, mutant_id, exit_code
+):
+    # This is the ticket's own trap, in the shape it actually occurs: "a skipped
+    # test executes nothing, records no coverage, and so lands in `no tests`".
+    # Exit 34 is not how the skip usually arrives — the fixture above is the
+    # easy case. When the skip arrives as exit 5 or 33, the exit code cannot
+    # tell "nobody wrote a test" from "a test covers this and said nothing",
+    # and only the plugin's row can. A reducer that classifies from the exit
+    # code alone tells a reviewer to write a test that already exists, and the
+    # mutant it covers goes on surviving.
+    document = copy.deepcopy(server_document)
+    assert (
+        document["meta"][next(iter(document["meta"]))]["exit_code_by_key"][mutant_id] == exit_code
+    )
+    skipped = "tests/test_example_pilot.py::test_threshold_reads_the_database"
+    document["kill_matrix"][mutant_id]["skipped"] = [skipped]
+
+    mutant = _mutant(reducer.parse_mutmut_run(document), mutant_id)
+    assert mutant["classification"] == reducer.CLASSIFICATION_NOT_KILLED
+    assert mutant["category"] == reducer.CATEGORY_SKIPPED
+    assert mutant["category"] != reducer.CATEGORY_NO_TESTS
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        pytest.param({"side": "server", "predictions": []}, id="empty-predictions"),
+        pytest.param({"side": "server"}, id="no-predictions-key"),
+        pytest.param({}, id="empty-document"),
+    ],
+)
+def test_a_control_that_compares_nothing_is_not_a_pass(server_report, control):
+    # A control with no rows agrees with every run, which is the exact shape of
+    # this repo's last silently-failing mutation control. `control is None` is
+    # already refused above; a control that is present and vacuous reads as a
+    # pass to every check in this file, and is the one a stale or half-written
+    # predictions file actually produces.
+    result = reducer.compare_control(server_report, control)
+    assert result["passed"] is False
+    assert result["rows"] == []
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        pytest.param({"side": "server", "predictions": []}, id="empty-predictions"),
+        pytest.param({"side": "server"}, id="no-predictions-key"),
+    ],
+)
+def test_no_score_is_reported_for_a_control_that_compares_nothing(server_document, control):
+    payload = reducer.reduce_run(server_document, side="server", control=control)
+    assert payload["mutation_score"] is None
+    assert payload["score_refused_because"]
+
+
+def test_a_control_written_for_the_other_side_does_not_gate_this_one(server_document):
+    # Stryker mutant ids are small integers and mutmut's are dotted names, so a
+    # cross-side control can never match a row. It must fail for that reason
+    # rather than pass for want of anything to disagree with.
+    control = _fixture("control-predictions-client.json")
+    assert (
+        reducer.compare_control(reducer.parse_mutmut_run(server_document), control)["passed"]
+        is False
+    )
+    payload = reducer.reduce_run(server_document, side="server", control=control)
+    assert payload["mutation_score"] is None
+
+
+def test_a_run_with_nothing_measurable_reports_no_score_rather_than_zero(server_document):
+    # Every mutant import-fatal is what a mutated module that will not import
+    # looks like, and it is reachable from one bad `also_copy`. The denominator
+    # is then zero: a reducer that divides raises, and one that guards with
+    # `or 1` prints 0.0 — which reads as "these tests kill nothing", the most
+    # expensive wrong number this pilot can produce.
+    document = copy.deepcopy(server_document)
+    block = document["meta"][next(iter(document["meta"]))]
+    block["exit_code_by_key"] = dict.fromkeys(block["exit_code_by_key"], 3)
+
+    totals = reducer.score(reducer.parse_mutmut_run(document))
+    assert (totals["killed"], totals["not_killed"], totals["denominator"]) == (0, 0, 0)
+    assert totals["mutation_score"] is None
+
+    payload = reducer.reduce_run(
+        document, side="server", control=_fixture("control-predictions-server.json")
+    )
+    assert payload["mutation_score"] is None
+
+
+def test_an_empty_kill_matrix_lists_no_zero_killers_at_all(server_document):
+    # `-p mutmut_killers` not loading is a silent failure: mutmut still scores
+    # every mutant from its exit code, and the only symptom is that no row was
+    # written. If the zero-kill universe came from anywhere other than what the
+    # plugin observed, the review list would name every test in the covering set
+    # as a killer of nothing — a delete list for the whole module's tests, on no
+    # evidence. An empty observation must produce an empty list.
+    document = copy.deepcopy(server_document)
+    document["kill_matrix"] = {}
+    report = reducer.parse_mutmut_run(document)
+
+    assert report["tests"] == {}
+    assert reducer.zero_kill_tests(report) == []
+    assert reducer.score(report)["denominator"] == 7
+
+
+@pytest.mark.parametrize("side", ["server", "client"])
+def test_the_parsers_do_not_rewrite_the_document_they_were_given(
+    server_document, client_document, side
+):
+    # "Pure" is checked above by its import list, which a reducer that pops keys
+    # off its input passes. run-*.sh reduces one document and then reports on
+    # it; a parser that consumes its input gives the second reader a different
+    # answer from the first.
+    document = server_document if side == "server" else client_document
+    parse = reducer.parse_mutmut_run if side == "server" else reducer.parse_stryker_run
+
+    before = json.dumps(document, sort_keys=True)
+    first = parse(document)
+    second = parse(document)
+    assert json.dumps(document, sort_keys=True) == before
+    assert first == second
+
+
+def test_reduce_run_is_repeatable_on_one_document(server_document):
+    control = _fixture("control-predictions-server.json")
+    before = json.dumps(server_document, sort_keys=True)
+    first = reducer.reduce_run(server_document, side="server", control=control)
+    second = reducer.reduce_run(server_document, side="server", control=control)
+    assert json.dumps(server_document, sort_keys=True) == before
+    assert first == second
+
+
+def test_a_killer_stryker_cannot_name_is_kept_rather_than_dropped(client_document):
+    # Stryker's `testFiles` is omitted or partial in more than one real
+    # configuration. Resolving ids through it with a lookup that drops misses
+    # loses a killer, and losing a killer is how a test that kills something
+    # lands on the review list as killing nothing.
+    document = copy.deepcopy(client_document)
+    document["files"]["src/lib/examplePilot.ts"]["mutants"][0]["killedBy"] = ["0", "99"]
+
+    killers = _mutant(reducer.parse_stryker_run(document), "1")["killed_by"]
+    assert len(killers) == 2, killers
+    assert any("99" in killer for killer in killers)
+
+
+def test_a_test_whose_only_mutant_died_of_a_timeout_carries_that_trace(client_document):
+    # Stryker attributes no `killedBy` to a Timeout, so a test that covered only
+    # a timed-out mutant killed nothing it can be credited for and reaches the
+    # review list. That is honest — and it is also exactly the row a reviewer
+    # would wrongly mark `delete`, so the row has to carry the mutant it did
+    # cover. AC-11 calls a row with no trace a defect in the criterion.
+    document = copy.deepcopy(client_document)
+    first = document["files"]["src/lib/examplePilot.ts"]["mutants"][0]
+    first["killedBy"] = ["2"]
+    first["coveredBy"] = ["1", "2"]
+
+    report = reducer.parse_stryker_run(document)
+    rows = {row["test"]: row for row in reducer.zero_kill_tests(report)}
+    row = rows["examplePilot > classifies a large budget"]
+    assert "4" in row["covered_mutants"]
+    assert _mutant(report, "4")["category"] == reducer.CATEGORY_TIMEOUT
+
+
+def test_a_missing_operator_list_is_not_silently_an_empty_one(server_document):
+    # AC-9 makes the operator list required because a zero-kill verdict is
+    # unreadable without it: some tests here guard concurrency, migration order
+    # and prompt shape that no operator can reach. `document.get(..., [])` turns
+    # a run script that failed to derive the list into a report that states no
+    # operator reached anything, which is a different claim and a false one.
+    document = copy.deepcopy(server_document)
+    del document["operators_in_play"]
+    try:
+        payload = reducer.reduce_run(
+            document, side="server", control=_fixture("control-predictions-server.json")
+        )
+    except (KeyError, ValueError):
+        return  # refusing to reduce a run with no operator list is a fine answer
+    assert payload.get("operators_in_play") != [], (
+        "an absent operator list must not be reported as an empty one"
+    )
