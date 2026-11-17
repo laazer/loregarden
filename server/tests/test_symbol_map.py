@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 import difflib
+import logging
 import os
 import re
 import sys
@@ -50,6 +51,7 @@ from loregarden.models.domain import (
 from loregarden.services import symbol_map as symbol_map_package
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.invariant_registry import INVARIANTS
+from loregarden.services.invariants import run_invariant
 from loregarden.services.symbol_map import (
     InterpreterTooOldError,
     build_symbol_map,
@@ -1416,6 +1418,107 @@ def test_liveness_is_decided_by_directory_state_and_not_by_a_weaker_probe():
     assert "directory_state" in source
     assert "worktree list" not in source
     assert ".exists()" not in source
+
+
+# ==========================================================================
+# AC10 / AC6.6-AC6.7 — a refusal reaches a surface
+#
+# Addendum artifact `881fcc5c-72c7-4d96-b531-10d8dac293be` (R6 v2). The tests
+# above this block assert the detector's RETURN VALUE, and they pass today
+# against code whose refusal is written nowhere a person reads: the
+# mass-absence arm returns silently, and `invariants.py:231-238` emits only
+# "repaired 0 of 1" for an EXPECTED-with-repair invariant. So these tests
+# drive the refusal through `services.invariants.run_invariant` — the
+# framework call, per assumption A11 — and read the reason off what that call
+# emits (A10: one `logger.warning` inside `_refusal()`).
+#
+# "Exactly one record" is the assertion, not "at least one": the easy
+# regression is keeping the site WARNING in the filesystem arm AND adding one
+# in `_refusal()`, which gives an operator two records for one event.
+# ==========================================================================
+
+PARTITIONS_LOGGER = "loregarden.services.symbol_map.partitions"
+
+
+def _the_invariant():
+    return next(inv for inv in INVARIANTS if inv.name == "orphaned_symbol_map_partition")
+
+
+def _refusal_warnings(caplog) -> list[logging.LogRecord]:
+    """Only this package's records. `run_invariant` logs its own WARNING for
+    every partial repair ("repaired 0 of 1"), which is the count line this
+    criterion exists because of — counting it would let the generic line
+    satisfy the assertion."""
+    return [
+        r for r in caplog.records if r.name == PARTITIONS_LOGGER and r.levelno == logging.WARNING
+    ]
+
+
+def test_the_mass_absence_refusal_is_observable_through_run_invariant(
+    session, workspace, tmp_path, caplog
+):
+    """AC6.6 / AC6.7, mass-absence arm. Two partitions registered, both roots
+    removed: the pass refuses, deletes nothing, and says so at WARNING naming
+    THIS cause — 'they are all gone' calls for a different operator action
+    (a database opened somewhere unexpected) than 'I could not tell'."""
+    _register_partition(session, workspace.id, tmp_path / "ghost-one")
+    _register_partition(session, workspace.id, tmp_path / "ghost-two")
+
+    with caplog.at_level(logging.WARNING):
+        check = run_invariant(session, _the_invariant())
+
+    assert check.found == 1
+    assert check.repaired == 0
+    assert len(session.exec(select(SymbolMapPartition)).all()) == 2
+
+    records = _refusal_warnings(caplog)
+    assert len(records) == 1, [r.getMessage() for r in records]
+    message = records[0].getMessage()
+    assert "all 2 registered checkouts resolved absent at once" in message
+
+
+def test_the_filesystem_refusal_is_observable_through_run_invariant(
+    session, workspace, mapped_repo, caplog
+):
+    """AC6.6 / AC6.7, filesystem arm. The record names the checkout_root it
+    could not resolve, and does NOT read as a mass disappearance: an EIO on
+    one mount and every checkout being gone are different incidents."""
+    build_symbol_map(session, workspace.id, mapped_repo)
+    live = _partition(session, workspace.id, mapped_repo)
+
+    with (
+        caplog.at_level(logging.WARNING),
+        mock.patch.object(partitions_module, "directory_state", side_effect=OSError("device busy")),
+    ):
+        check = run_invariant(session, _the_invariant())
+
+    assert check.found == 1
+    assert check.repaired == 0
+    assert len(session.exec(select(SymbolMapPartition)).all()) == 1
+
+    records = _refusal_warnings(caplog)
+    assert len(records) == 1, [r.getMessage() for r in records]
+    message = records[0].getMessage()
+    assert live.checkout_root in message
+    assert "resolved absent at once" not in message
+
+
+def test_a_pass_that_repairs_rather_than_refusing_logs_no_refusal(
+    session, workspace, mapped_repo, tmp_path, caplog
+):
+    """The other half of AC6.6's count. A WARNING that fires on an ordinary
+    retirement is a warning an operator learns to ignore, and the refusal
+    then reaches a surface nobody is reading."""
+    build_symbol_map(session, workspace.id, mapped_repo)
+    orphan = _register_partition(session, workspace.id, tmp_path / "removed-checkout")
+
+    with caplog.at_level(logging.WARNING):
+        check = run_invariant(session, _the_invariant())
+
+    assert check.found == 1
+    assert check.repaired == 1
+    assert orphan.id not in {p.id for p in session.exec(select(SymbolMapPartition)).all()}
+    assert _refusal_warnings(caplog) == []
 
 
 # ==========================================================================
