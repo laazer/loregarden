@@ -16,9 +16,16 @@ import json
 import logging
 from typing import Any
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
-from loregarden.models.domain import AgentRun, MemoryOriginKind, MemoryRelationType
+from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
+from loregarden.models.domain import (
+    AgentRun,
+    MemoryOriginKind,
+    MemoryRelationType,
+    Workspace,
+)
+from loregarden.models.domain.enums import MemoryStoreState
 from loregarden.services.artifact_service import block_ticket_for_unresolved_blocker
 from loregarden.services.memory_links import parse_relation_type
 from loregarden.services.memory_store import AgentMemoryService
@@ -39,6 +46,42 @@ MEMORY_TOOL_NAMES = frozenset(
         "loregarden_create_memory_relation",
     }
 )
+
+
+def _resolved_slug(session: Session, workspace_slug: str) -> str:
+    """Resolve the slug to a `Workspace` row once, here at the boundary.
+
+    It used to be passed straight through, unresolved, so a typo returned an
+    empty hit list — the most expensive wrong answer this tool can give, and
+    the one indistinguishable from "nothing is known". The typed condition
+    reaches the agent as a shaped reply with a remedy rather than as `[]`.
+    """
+    slug = workspace_slug.strip()
+    if not slug:
+        return ""
+    found = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
+    if not found:
+        raise UnknownWorkspaceSlug(slug)
+    return found.slug
+
+
+def _search_envelope(result: dict[str, Any]) -> dict[str, Any]:
+    """The reply an agent reads: hits, the basis, and one `partial` field.
+
+    `partial` is a mapping of key to VALUE, never a list of key names: the
+    producer already holds the answer behind each flag, and naming only the
+    key would discard it. A degraded leg appears as its `MemoryStoreState`,
+    not as the word "graph".
+    """
+    basis = result["basis"]
+    partial: dict[str, Any] = {
+        kind: state.value
+        for kind, state in basis.legs.items()
+        if state is not MemoryStoreState.READ
+    }
+    if basis.dropped_terms:
+        partial["terms"] = dict(basis.dropped_terms)
+    return {**result, "basis": basis.as_dict(), "partial": partial}
 
 
 def _write_origin(
@@ -158,12 +201,13 @@ def execute_memory_tool(
         return json.dumps(result, indent=2)
 
     if name == "loregarden_search_memory":
+        slug = _resolved_slug(session, arguments.get("workspace_slug", ""))
         result = memory.search(
             arguments["query"],
-            workspace_slug=arguments.get("workspace_slug", ""),
+            workspace_slug=slug,
             limit=int(arguments.get("limit") or 20),
         )
-        return json.dumps(result, indent=2)
+        return json.dumps(_search_envelope(result), indent=2)
 
     # Named rather than left as the fall-through: `test_mcp_all_tools_smoke`
     # reads the routed names out of this module's source, and a branch with no

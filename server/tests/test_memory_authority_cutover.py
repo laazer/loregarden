@@ -446,7 +446,7 @@ def test_r6_search_keeps_envelope_keys(vault_dir, tmp_path):
     """Cutover R6 — MCP/client keep {query, workspace_slug, obsidian, graph}."""
     service = _both(vault_dir, tmp_path)
     found = service.search("anything", workspace_slug="lg")
-    assert set(found) == {"query", "workspace_slug", "obsidian", "graph"}
+    assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
 
 
 def test_r6_search_graph_hits_are_only_memory_or_learning(vault_dir, tmp_path):

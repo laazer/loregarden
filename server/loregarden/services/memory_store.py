@@ -16,7 +16,10 @@ from loregarden.config import (
     resolved_obsidian_vault,
     settings,
 )
-from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
+from loregarden.models.domain.enums import (
+    MemoryStoreKind,
+    MemoryStoreState,
+)
 from loregarden.models.domain.memory_enums import (
     MemoryNodeType,
     MemoryOriginKind,
@@ -38,9 +41,15 @@ from loregarden.services.memory_links import (
     insert_relation,
     learning_title,
     lineage,
+    neighbours_of,
     relations_among,
     relations_of,
     superseded_by,
+)
+from loregarden.services.memory_scope import (
+    graph_path_for_workspace,
+    sample_readiness,
+    search_basis,
 )
 from loregarden.services.memory_tag_repair import repair_split_json_tags
 from loregarden.services.path_resolve import (
@@ -48,6 +57,7 @@ from loregarden.services.path_resolve import (
     resolve_icloud_root,
     sqlite_url_for_path,
 )
+from loregarden.services.sql_like import like_contains
 
 # How many records `recall_related` may consider, per store, per prompt build.
 # AC5 pins the Obsidian side at one pass over at most this many notes, and the
@@ -814,39 +824,16 @@ class MemoryGraphStore:
             ).fetchone()
         return self._node_row(row) if row else None
 
-    def related_nodes(self, node_ids: list[str]) -> list[dict[str, Any]]:
+    def related_nodes(self, node_ids: list[str], *, workspace_slug: str) -> list[dict[str, Any]]:
         """Every visible node one `memory_relations` edge away, in both directions.
 
-        A reader only (179): `memory_relations` is the sole edge store, and this
-        writes nothing. Each row names the surfaced node it hangs off
-        (`anchor_id`), the neighbour's title and `updated_at`, the edge's
-        `relation_type`, and `direction` — ``out`` when the anchor is the
-        edge's source, ``in`` when it is the target. No bodies: a digest that
-        carried them would be a second briefing.
-
-        Discredited neighbours are excluded here, like every other read path
-        (182). Ranking and capping are the caller's — see
-        `inherited_wisdom.rank_related`.
+        A reader only (179): `memory_relations` is the sole edge store, and
+        this writes nothing. `workspace_slug` is required rather than
+        defaulted — see `memory_links.neighbours_of`, which holds the query
+        and the reason the tenant predicate is on both ends of every edge.
         """
-        if not node_ids:
-            return []
-        marks = ", ".join("?" for _ in node_ids)
-        visible = "COALESCE(n.discredited, 0) = 0"
         with self._connect() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT r.source_id AS anchor_id, n.id AS node_id, n.title, n.updated_at,
-                       r.relation_type, 'out' AS direction
-                FROM memory_relations r JOIN memory_nodes n ON n.id = r.target_id
-                WHERE r.source_id IN ({marks}) AND {visible}
-                UNION ALL
-                SELECT r.target_id AS anchor_id, n.id AS node_id, n.title, n.updated_at,
-                       r.relation_type, 'in' AS direction
-                FROM memory_relations r JOIN memory_nodes n ON n.id = r.source_id
-                WHERE r.target_id IN ({marks}) AND {visible}
-                """,
-                (*node_ids, *node_ids),
-            ).fetchall()
+            rows = neighbours_of(conn, node_ids, workspace_slug=workspace_slug)
         return [{**dict(row), "direction": RelationDirection(row["direction"])} for row in rows]
 
     def node_versions(self, node_id: str) -> list[dict[str, Any]]:
@@ -912,14 +899,20 @@ class MemoryGraphStore:
         """
         if query.strip() == "":
             return []
-        needle = f"%{query.strip()}%"
+        # Caller text, read as a wildcard expression without this: an agent
+        # searching for `memory_store` matched `memoryXstore`, and the data
+        # side (`tags_json`, `aliases_json`) is metacharacter-dense too.
+        needle = like_contains(query.strip())
         slug = workspace_slug.strip()
         clauses = ["workspace_slug = ?"] if slug else []
         params: list[Any] = [slug] if slug else []
         if not include_discredited:
             clauses.append(self._VISIBLE_NODES)
-        clauses.append("(title LIKE ? OR body LIKE ? OR tags_json LIKE ? OR aliases_json LIKE ?)")
-        params.extend([needle] * 4)
+        clauses.append(
+            "(title LIKE ? ESCAPE ? OR body LIKE ? ESCAPE ? "
+            "OR tags_json LIKE ? ESCAPE ? OR aliases_json LIKE ? ESCAPE ?)"
+        )
+        params.extend([needle.pattern, needle.escape] * 4)
         if node_type is not None:
             clauses.append("node_type = ?")
             params.append(node_type.value)
@@ -980,13 +973,10 @@ class AgentMemoryService:
         )
 
     def _graph_path_for_workspace(self, workspace_slug: str) -> Path | None:
-        base = self._graph_sqlite_base or resolved_memory_sqlite_path()
-        if not base:
-            return None
-        slug = workspace_slug.strip()
-        if not slug:
-            return base
-        return base.parent / slug / base.name
+        """Where this workspace's graph lives; see `memory_scope` for the rules."""
+        return graph_path_for_workspace(
+            self._graph_sqlite_base or resolved_memory_sqlite_path(), workspace_slug
+        )
 
     def graph_path(self, workspace_slug: str) -> Path | None:
         """Where the workspace's graph lives, or None when none is configured.
@@ -1003,50 +993,16 @@ class AgentMemoryService:
         return MemoryGraphStore(path)
 
     def store_readiness(self, *, workspace_slug: str) -> dict[MemoryStoreKind, MemoryStoreState]:
-        """What each store *is*, sampled from configuration and the filesystem.
+        """What each store *is*, sampled from the path and a stat.
 
-        MUST be called before any lookup runs. `MemoryGraphStore.__init__`
-        mkdirs its parent and runs `_init_schema`, so merely constructing one
-        CREATES an empty database — a wrong or unset graph path then reads back
-        as a real store that happened to be empty. Answering from the path
-        before anything is constructed is what keeps "silently absent" from
-        being recorded as "read and empty".
-
-        Reports only the three real stores. `MemoryStoreKind.SERVICE` never
-        appears here: it names a factory failure, at which point there is no
-        service to ask.
-
-        The vault is stat'd, not inferred from being configured. Reporting READ
-        because `self.obsidian` exists made a vault pointed at a path that does
-        not exist the only READ in the set, and `classify` returns EMPTY the
-        moment anything reads — so the operator was told "the vault was there
-        and had nothing to say" when the truth was "the vault path is wrong".
-        That is the counts-versus-states defect 183 removed, reappearing inside
-        the sampler 183 added (545).
-
-        Only the vault *root* is checked. The subdirectories are created on
-        first write, so a vault that exists and has never been written to is
-        genuinely readable and genuinely empty — which is EMPTY, correctly.
-
-        Stat'ing here is safe for the ordering rule above: the directory
-        accessors build paths and never `mkdir`. Only the write paths and
-        `MemoryGraphStore.__init__` create anything, and none of them run here.
+        MUST be called before any lookup runs: `MemoryGraphStore.__init__`
+        creates the database it is pointed at, so a wrong or unset graph path
+        would otherwise read back as a real store that happened to be empty.
         """
-        vault = (
-            MemoryStoreState.READ
-            if self.obsidian is not None and self.obsidian.vault_dir.is_dir()
-            else MemoryStoreState.UNCONFIGURED
+        return sample_readiness(
+            vault_dir=self.obsidian.vault_dir if self.obsidian else None,
+            graph_path=self._graph_path_for_workspace(workspace_slug),
         )
-        graph_path = self._graph_path_for_workspace(workspace_slug)
-        return {
-            MemoryStoreKind.CHECKPOINTS: vault,
-            MemoryStoreKind.VAULT: vault,
-            MemoryStoreKind.GRAPH: (
-                MemoryStoreState.READ
-                if graph_path is not None and graph_path.is_file()
-                else MemoryStoreState.UNCONFIGURED
-            ),
-        }
 
     def status(self, *, workspace_slug: str = "") -> dict[str, Any]:
         obsidian_vault = resolved_obsidian_vault()
@@ -1335,11 +1291,26 @@ class AgentMemoryService:
         workspace_slug: str = "",
         limit: int = 20,
     ) -> dict[str, Any]:
-        # Cutover R6 — envelope unchanged; membership filtered by kind.
-        # Vault hits: blog_post | checkpoint only. Graph hits: memory | learning.
+        """Hits from both legs, with the basis for however many there are.
+
+        Cutover R6 — vault hits are blog_post | checkpoint, graph hits are
+        memory | learning.
+
+        `store_readiness` is sampled FIRST and decides whether the graph is
+        opened at all. That ordering is the criterion, not an optimisation:
+        constructing a `MemoryGraphStore` creates its file, so a basis built
+        by opening the store would report READ for a store that was never
+        configured — "silently absent" recorded as "read, and empty", which is
+        this module's own failure class.
+        """
+        readiness = self.store_readiness(workspace_slug=workspace_slug)
         obsidian_hits: list[dict[str, Any]] = []
         graph_hits: list[dict[str, Any]] = []
-        graph = self._graph_for_workspace(workspace_slug)
+        graph = (
+            self._graph_for_workspace(workspace_slug)
+            if readiness[MemoryStoreKind.GRAPH] is MemoryStoreState.READ
+            else None
+        )
         if self.obsidian:
             obsidian_hits = [
                 {
@@ -1367,6 +1338,14 @@ class AgentMemoryService:
             "workspace_slug": workspace_slug.strip() or None,
             "obsidian": obsidian_hits,
             "graph": graph_hits,
+            "basis": search_basis(
+                query,
+                workspace_slug=workspace_slug,
+                readiness=readiness,
+                node_type_counts=(graph.node_type_counts(workspace_slug.strip()) if graph else {}),
+                graph_hits=graph_hits,
+                obsidian_hits=obsidian_hits,
+            ),
         }
 
     # How much of a body the dedupe key reads. Long enough that two notes
@@ -1452,7 +1431,11 @@ class AgentMemoryService:
         """
         try:
             graph = self._graph_for_workspace(workspace_slug)
-            return graph.related_nodes(node_ids) if graph else []
+            return (
+                graph.related_nodes(node_ids, workspace_slug=workspace_slug.strip())
+                if graph
+                else []
+            )
         except Exception as exc:
             raise MemoryStoreReadError(MemoryStoreKind.GRAPH) from exc
 

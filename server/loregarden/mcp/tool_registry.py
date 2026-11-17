@@ -59,15 +59,27 @@ ToolHandler = Callable[[Session, dict[str, Any]], str]
 
 
 def _search_prior_work(session: Session, arguments: dict[str, Any]) -> str:
+    """The envelope an agent actually reads, basis included.
+
+    `search_prior_work` returns `{results, basis}`; a basis the service
+    produces and the tool drops is the same empty answer with more code
+    behind it. `partial` carries values rather than key names — the producer
+    already holds the answer, and naming only the key would discard it.
+    """
+    answer = search_prior_work(
+        session,
+        arguments["query"],
+        workspace_slug=arguments.get("workspace_slug", ""),
+        exclude_ticket_id=arguments.get("ticket_id", ""),
+    )
+    basis = answer["basis"]
+    partial: dict[str, Any] = {}
+    if basis.not_examined:
+        partial["not_examined"] = basis.not_examined
+    if basis.dropped_terms:
+        partial["terms"] = dict(basis.dropped_terms)
     return json.dumps(
-        {
-            "results": search_prior_work(
-                session,
-                arguments["query"],
-                workspace_slug=arguments.get("workspace_slug", ""),
-                exclude_ticket_id=arguments.get("ticket_id", ""),
-            )
-        },
+        {"results": answer["results"], "basis": basis.as_dict(), "partial": partial},
         indent=2,
     )
 
