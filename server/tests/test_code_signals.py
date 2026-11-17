@@ -55,6 +55,7 @@ from loregarden.services.code_signals.classify import classify_path, is_fix_subj
 from loregarden.services.code_signals.git_history import parse_log_stream
 from loregarden.services.git_subprocess import run_git
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine, select
 
 PACKAGE_ROOT = Path(git_history.__file__).parent
@@ -69,8 +70,20 @@ ZOE = "zoe@example.com"
 # --------------------------------------------------------------------------
 
 
-def _git(root: Path, *args: str, when: str | None = None, author: str | None = None):
-    """One git command in *root*, with git's repo-binding env vars scrubbed."""
+def _git(
+    root: Path,
+    *args: str,
+    when: str | None = None,
+    author: str | None = None,
+    check: bool = True,
+):
+    """One git command in *root*, with git's repo-binding env vars scrubbed.
+
+    *check* is a parameter because a fixture sometimes needs a command that
+    is MEANT to fail — a merge that conflicts on purpose. Spelling that as a
+    bare call that raises would make the fixture an ERROR and the repository
+    shape it was building unreachable.
+    """
     env = dict(os.environ)
     if when is not None:
         env["GIT_COMMITTER_DATE"] = when
@@ -78,7 +91,7 @@ def _git(root: Path, *args: str, when: str | None = None, author: str | None = N
     if author is not None:
         env["GIT_AUTHOR_EMAIL"] = author
         env["GIT_COMMITTER_EMAIL"] = author
-    return run_git(args, cwd=root, env=env, check=True, capture_output=True, text=True)
+    return run_git(args, cwd=root, env=env, check=check, capture_output=True, text=True)
 
 
 def _when(days_ago: float) -> str:
@@ -191,6 +204,22 @@ def uncommitted_repo_fixture(tmp_path: Path) -> Path:
     _write(root, "src/committed.py", _lines(3, "c"))
     _commit(root, "feat: committed", author=ALICE, days_ago=5)
     _write(root, "src/never_committed.py", _lines(3, "n"))
+    return root
+
+
+@pytest.fixture(name="not_a_repo")
+def not_a_repo_fixture(tmp_path: Path) -> Path:
+    """A directory that exists and holds no repository.
+
+    The distinction matters: git only runs, and only produces an exit code
+    and a stderr, when its working directory exists. A path that does not
+    exist fails in `chdir` before git is reached, so a test that asserts an
+    exit code against one is asserting a number the implementation had to
+    invent.
+    """
+    root = tmp_path / "not-a-repo"
+    root.mkdir()
+    (root / "file.txt").write_text("not tracked by anything\n", encoding="utf-8")
     return root
 
 
@@ -646,23 +675,32 @@ def test_a_populated_window_has_no_empty_basis(authored_repo, config):
     assert compute_git_signals(authored_repo, config).empty_basis is None
 
 
-def test_a_path_that_is_not_a_repository_raises_and_carries_the_exit_code(tmp_path, config):
+def test_a_directory_that_is_not_a_repository_raises_and_carries_git_s_own_exit(not_a_repo, config):
+    """Exit 128 means both 'no commits yet' and 'not a git repository', so the
+    classification cannot be made on the exit code alone — and the error must
+    carry the code and stderr git really produced, not a stand-in.
+
+    This runs against a directory that EXISTS on purpose. Against one that does
+    not, `subprocess` fails in `chdir` and git never runs, so there is no exit
+    code to carry and the assertion below could only be met by inventing one.
+    """
     with pytest.raises(GitSignalsReadError) as caught:
-        compute_git_signals(tmp_path / "definitely-not-a-repo", config)
+        compute_git_signals(not_a_repo, config)
 
     assert caught.value.returncode != 0
     assert caught.value.stderr
     assert str(caught.value.returncode) in str(caught.value)
 
 
-def test_an_existing_directory_that_is_not_a_repository_also_raises(tmp_path, config):
-    """Exit 128 means both 'no commits yet' and 'not a git repository'.
-    Classifying on the exit code alone would make a wrong path look empty."""
-    plain = tmp_path / "plain"
-    plain.mkdir()
-
-    with pytest.raises(GitSignalsReadError):
-        compute_git_signals(plain, config)
+def test_a_repo_root_that_does_not_exist_is_loud_rather_than_empty(tmp_path, config):
+    """The spec pins the git-exit cases and says nothing about a path that is
+    not there, so this asserts only the part that is actually required: it must
+    not come back as a successful empty result. Returning `GitSignals` here
+    would let `refresh_workspace_signals` delete a workspace's good rows
+    because somebody mistyped a repo path.
+    """
+    with pytest.raises((GitSignalsReadError, OSError)):
+        compute_git_signals(tmp_path / "definitely-not-a-repo", config)
 
 
 def test_a_file_never_committed_produces_no_row(uncommitted_repo, config):
@@ -1029,7 +1067,7 @@ def test_an_empty_window_clears_previous_rows_because_it_is_a_true_answer(
 
 
 def test_a_failed_read_raises_and_leaves_the_existing_rows_intact(
-    session, workspace, authored_repo, tmp_path, config
+    session, workspace, authored_repo, not_a_repo, config
 ):
     """The one way this writer can destroy data: deleting before reading."""
     refresh_workspace_signals(session, workspace.id, authored_repo, config)
@@ -1037,7 +1075,7 @@ def test_a_failed_read_raises_and_leaves_the_existing_rows_intact(
     assert before == 4
 
     with pytest.raises(GitSignalsReadError):
-        refresh_workspace_signals(session, workspace.id, tmp_path / "gone", config)
+        refresh_workspace_signals(session, workspace.id, not_a_repo, config)
 
     session.rollback()
     assert len(_signal_rows(session, workspace.id)) == before
@@ -1274,3 +1312,766 @@ def test_a_refresh_over_this_checkout_fits_the_measured_shape(session, other_wor
     assert report.commits_read > 0
     assert report.signal_rows > 0
     assert report.head_sha
+
+
+# ==========================================================================
+# Adversarial coverage (test-break stage).
+#
+# Everything above pins the behaviour the spec describes. Everything below
+# attacks it: input shapes git really produces that the spec never named, the
+# naive implementations that pass every test above, and the reader paths whose
+# determinism nothing yet holds.
+#
+# Each fixture repository here was built against real git before any number
+# below was written down, and every expected value was produced by a throwaway
+# reference reducer over git's own output, never by hand.
+# ==========================================================================
+
+
+#: The sentinel and field separator with their NUL framing removed. A commit
+#: subject can contain any byte except NUL, so these are exactly the parts of
+#: the record framing an adversarial commit message can forge. A parser that
+#: scans for the visible text instead of the NUL-framed sentinel splits a
+#: record in half here; one that relies on the NULs is untouched.
+_VISIBLE_SENTINEL = git_history.RECORD_SENTINEL.replace(b"\x00", b"").decode("utf-8", "replace")
+_VISIBLE_FIELD_SEP = git_history.FIELD_SEP.replace(b"\x00", b"").decode("utf-8", "replace")
+
+#: A tab (a header field separator if anyone chose one), the forgeable part of
+#: the sentinel, and the literal bytes of a binary numstat row.
+HOSTILE_SUBJECT = f"fix: a\ttab, {_VISIBLE_SENTINEL}, {_VISIBLE_FIELD_SEP}, and a -\t- row"
+
+TAB_PATH = "tab\there.py"
+NEWLINE_PATH = "new\nline.py"
+
+
+# --------------------------------------------------------------------------
+# Adversarial fixtures.
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture(name="merge_repo")
+def merge_repo_fixture(tmp_path: Path) -> Path:
+    """Three ordinary commits and one conflict-resolving merge commit.
+
+    The merge adds a line of its own (`RESOLVED`) that exists in no parent, and
+    carries a `fix:` subject. `--no-merges` must drop it whole: measured, with
+    the flag `base.py` is (3 commits, 5 added); without it the merge appears as
+    a fourth record.
+    """
+    root = _init(tmp_path / "merge")
+
+    _write(root, "base.py", "1\n2\n3\n")
+    _commit(root, "feat: base", author=ALICE, days_ago=60)
+
+    _git(root, "checkout", "-q", "-b", "side")
+    _write(root, "base.py", "1\nSIDE\n2\n3\n")
+    _write(root, "side.py", "s\n")
+    _commit(root, "feat: side", author=BOB, days_ago=50)
+
+    _git(root, "checkout", "-q", "main")
+    _write(root, "base.py", "1\nMAIN\n2\n3\n")
+    _commit(root, "feat: main", author=ALICE, days_ago=40)
+
+    _git(root, "merge", "--no-ff", "side", check=False)  # conflicts on purpose
+    assert (root / "base.py").read_text(encoding="utf-8").count("<<<<<<<") == 1
+    _write(root, "base.py", "1\nMAIN\nSIDE\n2\n3\nRESOLVED\n")
+    _git(root, "add", "-A")
+    _git(
+        root,
+        "commit",
+        "-q",
+        "--no-edit",
+        "-m",
+        "fix: resolve the merge",
+        when=_when(30),
+        author=ZOE,
+    )
+    return root
+
+
+@pytest.fixture(name="weird_path_repo")
+def weird_path_repo_fixture(tmp_path: Path) -> Path:
+    """Paths containing a tab and a newline, under `core.quotePath=true`.
+
+    A tab is the numstat column separator and a newline is what a line-oriented
+    parser splits on, so both are legal in a path and both are fatal to the
+    obvious parser. `core.quotePath` is turned ON to prove `-z` is what keeps
+    the bytes raw: with the flag and without `-z`, git escapes them instead.
+    """
+    root = _init(tmp_path / "weird")
+    _git(root, "config", "core.quotePath", "true")
+
+    _write(root, TAB_PATH, _lines(2, "t"))
+    _write(root, NEWLINE_PATH, _lines(1, "n"))
+    _write(root, "plain.py", _lines(1, "p"))
+    _commit(root, HOSTILE_SUBJECT, author=ALICE, days_ago=30)
+    return root
+
+
+@pytest.fixture(name="churn_mix_repo")
+def churn_mix_repo_fixture(tmp_path: Path) -> Path:
+    """One path with added AND deleted lines, and an author who only deletes.
+
+    Measured: (3 commits, 7 added, 6 deleted); alice added 4 and bob 3, so
+    alice owns 4/7; zoe only removed lines, so she is a distinct author with no
+    ownership at all. Every fixture above has `churn_deleted == 0` on a path
+    that anyone authored, so a reducer that swapped the two columns, or that
+    counted deletions toward ownership, passes all of them.
+    """
+    root = _init(tmp_path / "churnmix")
+
+    _write(root, "src/m.py", "a\nb\nc\nd\n")
+    _commit(root, "feat: m", author=ALICE, days_ago=60)
+
+    _write(root, "src/m.py", "a\nX\nY\nd\ne\n")
+    _commit(root, "fix: m", author=BOB, days_ago=40)
+
+    _write(root, "src/m.py", "a\n")
+    _commit(root, "chore: shrink", author=ZOE, days_ago=20)
+    return root
+
+
+@pytest.fixture(name="nodiff_repo")
+def nodiff_repo_fixture(tmp_path: Path) -> Path:
+    """A plain-text source file that git reports as binary.
+
+    A committed `.gitattributes` marking a path `-diff` makes numstat emit
+    `-`/`-` for it (measured), so the binary row shape is reachable for an
+    ordinary `.py` file. The result is a SOURCE path with a real bug-fix
+    history, two authors, and no owner at all — a combination no other fixture
+    produces, and the one that breaks a reducer which infers "no adds means
+    nothing happened here".
+    """
+    root = _init(tmp_path / "nodiff")
+
+    _write(root, ".gitattributes", "src/opaque.py -diff\n")
+    _write(root, "src/opaque.py", _lines(3, "o"))
+    _write(root, "src/plain.py", _lines(1, "p"))
+    _commit(root, "feat: seed", author=ALICE, days_ago=60)
+
+    _append(root, "src/opaque.py", 1, "o")
+    _commit(root, "fix: opaque bug", author=BOB, days_ago=30)
+    return root
+
+
+# ==========================================================================
+# Parsing: framing an adversarial commit can forge, and row shapes git emits
+# ==========================================================================
+
+
+def test_an_empty_stream_is_no_records_rather_than_an_error():
+    """A repository with no commits in the window yields an empty stream. That
+    is a legitimate answer, not a malformed one, and R5 needs it to reach the
+    `NO_COMMITS_IN_WINDOW` basis rather than a parse error."""
+    assert parse_log_stream(b"") == []
+
+
+def test_a_subject_cannot_forge_the_record_framing(captured_stream, weird_path_repo):
+    """The only framing bytes a commit message can contain. A subject is read
+    from `%s`, is attacker-controlled on any repository with contributors, and
+    can hold a tab, the visible text of the sentinel, and the literal `-\\t-` of
+    a binary row. Only the NUL framing separates it from a record boundary."""
+    forged = captured_stream.replace(b"chore: nothing changed", HOSTILE_SUBJECT.encode("utf-8"))
+
+    records = parse_log_stream(forged)
+
+    assert len(records) == 3
+    assert records[0].subject == HOSTILE_SUBJECT
+    assert records[0].files == []
+    assert records[1].files == [("asset.bin", 0, 0)]
+    assert is_fix_subject(records[0].subject) is True
+
+
+def test_a_path_containing_a_tab_is_not_split_on_the_numstat_separator(captured_stream):
+    """Tab separates the numstat columns and is legal in a path, so the split
+    is bounded at two. A `split(b"\\t")` with no limit keys this row on `here.py`."""
+    spliced = captured_stream.replace(b"1\t0\tplain.py\x00", f"1\t0\t{TAB_PATH}\x00".encode())
+
+    assert parse_log_stream(spliced)[2].files[1] == (TAB_PATH, 1, 0)
+
+
+def test_a_path_containing_a_newline_is_not_split_into_two_rows(captured_stream):
+    """Under `-z` rows are NUL-terminated, not newline-separated: the single
+    newline in a record is the one git puts between the header and the numstat
+    block. A line-oriented parser reads this one path as two rows, the second
+    of which has no counts."""
+    spliced = captured_stream.replace(b"1\t0\tplain.py\x00", f"1\t0\t{NEWLINE_PATH}\x00".encode())
+
+    records = parse_log_stream(spliced)
+
+    assert records[2].files == [(HOSTILE_PATH, 2, 0), (NEWLINE_PATH, 1, 0)]
+
+
+@pytest.mark.parametrize(
+    ("row", "why"),
+    [
+        (b"1\tplain.py\x00", "one column missing"),
+        (b"1\t0\x00", "no path at all"),
+        (b"x\t0\tplain.py\x00", "a non-numeric added count"),
+        (b"1\tz\tplain.py\x00", "a non-numeric deleted count"),
+        (b"-\t0\tplain.py\x00", "half a binary row"),
+    ],
+)
+def test_every_malformed_row_shape_raises_rather_than_being_guessed_at(captured_stream, row, why):
+    """R4's rule is one rule: an unrecognised row raises and names itself. A
+    parser that only guards the shape the spec illustrated silently mis-keys
+    the rest, and a mis-keyed path is a wrong answer nobody can see."""
+    spliced = captured_stream.replace(b"1\t0\tplain.py\x00", row)
+
+    with pytest.raises(GitSignalsParseError):
+        parse_log_stream(spliced)
+
+
+def test_a_truncated_header_raises_rather_than_yielding_a_short_record():
+    """A stream cut mid-header (a killed git, a full pipe) must not produce a
+    record with an empty author or a zero timestamp."""
+    truncated = git_history.RECORD_SENTINEL + b"4505849e" + git_history.FIELD_SEP + b"a@e.com"
+
+    with pytest.raises(GitSignalsParseError):
+        parse_log_stream(truncated)
+
+
+# ==========================================================================
+# `--no-merges`: the flag is in the args, but nothing tested what it does
+# ==========================================================================
+
+
+def test_a_merge_commit_is_excluded_whole_rather_than_counted(merge_repo, config):
+    """The merge resolves a conflict, so it introduces a line (`RESOLVED`) that
+    exists in neither parent and carries a `fix:` subject. Both are invisible
+    in the result: three records, and `base.py` at 5 added lines."""
+    signals = compute_git_signals(merge_repo, config)
+
+    assert signals.commits_read == 3
+    assert len(signals.records) == 3
+    assert not any(r.subject.startswith("Merge") for r in signals.records)
+    assert not any(r.subject == "fix: resolve the merge" for r in signals.records)
+
+    base = signals.files["base.py"]
+    assert (base.churn_commits, base.churn_added, base.churn_deleted) == (3, 5, 0)
+    assert base.top_author == ALICE
+    assert base.top_author_added_share == pytest.approx(0.8)
+    assert base.distinct_authors == 2
+    assert base.bugfix_commits == 0
+    assert base.last_bugfix_at is None
+
+
+def test_a_merge_only_author_never_appears_as_an_owner(merge_repo, config):
+    """Zoe authored only the merge. A merge-blind reducer credits her the
+    resolution's lines and makes her a distinct author of `base.py`."""
+    signals = compute_git_signals(merge_repo, config)
+
+    assert all(record.author_email != ZOE for record in signals.records)
+    assert signals.files["side.py"].top_author == BOB
+
+
+# ==========================================================================
+# Hostile paths and a forged subject, against real git
+# ==========================================================================
+
+
+def test_paths_with_a_tab_and_a_newline_survive_a_real_read(weird_path_repo, config):
+    """The synthetic splices above with git actually producing the bytes, and
+    with `core.quotePath=true` set on the repository so the test fails if `-z`
+    is ever dropped in favour of git's own escaping."""
+    signals = compute_git_signals(weird_path_repo, config)
+
+    assert set(signals.files) == {TAB_PATH, NEWLINE_PATH, "plain.py"}
+    assert signals.files[TAB_PATH].churn_added == 2
+    assert signals.files[NEWLINE_PATH].churn_added == 1
+    assert all(row.churn_commits == 1 for row in signals.files.values())
+
+
+def test_a_forged_subject_read_back_from_real_git_is_still_one_record(weird_path_repo, config):
+    """Read the subject git itself stored rather than the string handed to
+    `commit`, so git's own message cleanup cannot make this a false failure."""
+    stored = _git(weird_path_repo, "log", "-1", "--format=%s").stdout.rstrip("\n")
+    signals = compute_git_signals(weird_path_repo, config)
+
+    assert signals.commits_read == 1
+    assert [r.subject for r in signals.records] == [stored]
+    assert "\t" in stored
+
+
+def test_the_hostile_subject_still_attributes_its_bug_fix(weird_path_repo, config):
+    """A fix subject carrying framing bytes is a fix subject. If the parser
+    truncated it at the forged sentinel, the predicate would still match the
+    `fix:` prefix — so this asserts the paths too, which truncation loses."""
+    signals = compute_git_signals(weird_path_repo, config)
+
+    assert [signals.files[p].bugfix_commits for p in (TAB_PATH, NEWLINE_PATH, "plain.py")] == [
+        1,
+        1,
+        1,
+    ]
+
+
+# ==========================================================================
+# Churn columns, and ownership against an author who only removes lines
+# ==========================================================================
+
+
+def test_added_and_deleted_are_distinct_sums_on_one_path(churn_mix_repo, config):
+    """Measured against git: 4+3+0 added, 0+2+4 deleted. Every other fixture
+    has one of the two at zero, so a reducer that swapped the columns, or added
+    them together, is green everywhere else."""
+    row = compute_git_signals(churn_mix_repo, config).files["src/m.py"]
+
+    assert (row.churn_commits, row.churn_added, row.churn_deleted) == (3, 7, 6)
+
+
+def test_an_author_who_only_deletes_counts_as_an_author_but_owns_nothing(churn_mix_repo, config):
+    """`distinct_authors` is who touched the path; ownership is authored lines.
+    Conflating them hands the file to whoever deleted the most."""
+    row = compute_git_signals(churn_mix_repo, config).files["src/m.py"]
+
+    assert row.distinct_authors == 3
+    assert row.top_author == ALICE
+    assert row.top_author_added_share == pytest.approx(4 / 7)
+
+
+def test_a_source_file_git_calls_binary_keeps_its_bug_fix_history(nodiff_repo, config):
+    """`.gitattributes` `-diff` makes numstat report `-`/`-` for ordinary text,
+    so a SOURCE path can have zero authored lines and a real fix history at the
+    same time. Attribution must not be inferred from the line counts."""
+    row = compute_git_signals(nodiff_repo, config).files["src/opaque.py"]
+
+    assert (row.churn_commits, row.churn_added, row.churn_deleted) == (2, 0, 0)
+    assert row.top_author == ""
+    assert row.top_author_added_share == 0.0
+    assert row.distinct_authors == 2
+    assert row.bugfix_commits == 1
+    assert row.last_bugfix_at is not None
+
+
+def test_the_binary_shaped_path_does_not_swallow_its_neighbours(nodiff_repo, config):
+    """The sibling committed alongside it parses normally."""
+    files = compute_git_signals(nodiff_repo, config).files
+
+    assert files["src/plain.py"].churn_added == 1
+    assert files["src/plain.py"].top_author == ALICE
+    assert ".gitattributes" in files
+
+
+@pytest.mark.parametrize(
+    "repo_fixture",
+    ["authored_repo", "kindwise_fix_repo", "churn_mix_repo", "nodiff_repo", "deletion_repo"],
+)
+def test_the_authored_share_is_a_share_on_every_fixture(request, repo_fixture, config):
+    """An invariant rather than a case: the column is a fraction, it is zero
+    exactly when nobody authored a line, and it is never attributed to an empty
+    author while lines exist."""
+    root = request.getfixturevalue(repo_fixture)
+
+    for path, row in compute_git_signals(root, config).files.items():
+        assert 0.0 <= row.top_author_added_share <= 1.0, path
+        assert (row.top_author == "") == (row.churn_added == 0), path
+        assert (row.top_author_added_share == 0.0) == (row.churn_added == 0), path
+        assert row.distinct_authors >= 1, path
+        assert row.bugfix_commits <= row.churn_commits, path
+
+
+def test_an_empty_commit_is_read_without_touching_any_path(hostile_path_repo, config):
+    """The repository's third commit is `--allow-empty`. It counts as a commit
+    read and contributes to no path's churn: 3 commits, 3 single-path touches."""
+    signals = compute_git_signals(hostile_path_repo, config)
+
+    assert signals.commits_read == 3
+    assert sum(row.churn_commits for row in signals.files.values()) == 3
+    assert any(record.files == [] for record in signals.records)
+
+
+# ==========================================================================
+# Co-change: what the knobs drop, and what they must not
+# ==========================================================================
+
+
+def test_the_file_cap_drops_pairs_and_never_drops_files(cochange_repo):
+    """AC4 asks that the cap change the output; it must change only the pair
+    output. A sweeping commit is still history, and the files it touched still
+    have churn, ownership and a bug-fix count."""
+    cfg = SignalConfig(min_support=1, max_files_per_commit=5)
+    signals = compute_git_signals(cochange_repo, cfg)
+
+    sweep = [f"s{n}.py" for n in range(1, 7)]
+    assert set(sweep) <= set(signals.files)
+    assert all(signals.files[path].churn_commits == 1 for path in sweep)
+    assert not any(key[0] in sweep for key in _pairs(signals))
+
+
+def test_a_cap_below_two_leaves_no_pair_anywhere(cochange_repo):
+    """The rule is `2 <= len(paths) <= cap`, so a cap of one is empty, not an
+    off-by-one that lets two-file commits through."""
+    assert (
+        _pairs(
+            compute_git_signals(cochange_repo, SignalConfig(min_support=1, max_files_per_commit=1))
+        )
+        == {}
+    )
+
+
+def test_a_min_support_above_every_pair_leaves_the_files_untouched(cochange_repo):
+    """Dropping pairs is not dropping history."""
+    signals = compute_git_signals(cochange_repo, SignalConfig(min_support=99))
+
+    assert _pairs(signals) == {}
+    assert signals.files["a.py"].churn_commits == 3
+
+
+def test_every_pair_is_stored_in_both_directions_with_equal_support(cochange_repo):
+    """Plan D4's invariant, as an invariant rather than one hand-checked pair:
+    a consumer asking for one file's partners must never need an OR."""
+    pairs = _pairs(compute_git_signals(cochange_repo, SignalConfig(min_support=1)))
+
+    assert pairs
+    for (left, right), support in pairs.items():
+        assert left != right
+        assert pairs.get((right, left)) == support, (left, right)
+
+
+# ==========================================================================
+# The fix predicate, against the subjects a naive pattern lets through
+# ==========================================================================
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "fixes: thing",
+        "fixup! fix: thing",
+        'Revert "fix: thing"',
+        "patchwork: thing",
+        "hotfixes: thing",
+        "fix the thing: really",
+        "fix thing",
+        "fix",
+        "   ",
+        "feat(fix)!: thing",
+        "chore: patch: nested",
+    ],
+)
+def test_a_subject_that_only_looks_like_a_fix_type_does_not_match(subject):
+    """Each of these matches at least one plausible shortcut. `^fix` takes
+    `fixes:` and `fixup!`; a substring search takes the revert and the nested
+    `patch:`; a prefix-without-colon takes `patchwork:` and `fix thing`. A
+    reverted fix in particular is the opposite of a fix, and counting it marks
+    the file that was repaired as the file that keeps breaking."""
+    assert is_fix_subject(subject) is False
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "FIX(CORE)!: shouting",
+        "bugfix(ui): thing",
+        "hotfix!: thing",
+        "patch(deps)!: thing",
+        "fix(a/b-c_d): a scope with punctuation",
+        "fix: " + "x" * 4000,
+    ],
+)
+def test_the_conventional_shapes_still_match_at_the_edges(subject):
+    assert is_fix_subject(subject) is True
+
+
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [
+        ("src/contest/app.py", PathKind.SOURCE),
+        ("server/loregarden/services/latest_results.py", PathKind.SOURCE),
+        ("src/docstring_utils.py", PathKind.SOURCE),
+        ("client/src/components/Protest.tsx", PathKind.SOURCE),
+    ],
+)
+def test_a_substring_that_looks_like_a_rule_does_not_classify_the_path(path, kind):
+    """`"test" in path` takes `contest` and `latest`; `"doc" in path` takes
+    `docstring`. Misclassifying a source file as TEST silently zeroes its
+    bug-fix count, which is the signal consumers are here for."""
+    assert classify_path(path) == kind
+
+
+# ==========================================================================
+# The read is bound to the path it was given, not to the environment
+# ==========================================================================
+
+
+def test_an_ambient_git_dir_cannot_redirect_the_read(
+    monkeypatch, authored_repo, window_repo, config
+):
+    """AC2's actual stake, as behaviour rather than a grep over the source.
+    GIT_DIR overrides `cwd`, so an unscrubbed call made from a hook — which is
+    where this control plane's git runs — reads the hook's repository instead.
+    Verified against real git: with GIT_DIR set, `git log` run inside one
+    repository returns the other's history.
+    """
+    monkeypatch.setenv("GIT_DIR", str(window_repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(window_repo))
+
+    signals = compute_git_signals(authored_repo, config)
+
+    assert signals.commits_read == 8
+    assert set(signals.files) == set(EXPECTED_SIGNALS)
+    assert "src/recent.py" not in signals.files
+
+
+def test_an_ambient_git_dir_cannot_redirect_the_empty_classification(
+    monkeypatch, commitless_repo, authored_repo, config
+):
+    """The same leak on the path that decides `NO_HISTORY`: a redirected read
+    would report eight commits for a repository that has none."""
+    monkeypatch.setenv("GIT_DIR", str(authored_repo / ".git"))
+
+    signals = compute_git_signals(commitless_repo, config)
+
+    assert signals.empty_basis == EmptyBasis.NO_HISTORY
+    assert signals.commits_read == 0
+
+
+@pytest.mark.parametrize(
+    "forbidden",
+    [
+        "subprocess.call",
+        "subprocess.check_call",
+        "subprocess.check_output",
+        "os.popen",
+        "os.execv",
+        "os.spawnv",
+        "importlib.import_module",
+    ],
+)
+def test_the_package_cannot_reach_a_process_or_an_import_by_another_spelling(forbidden):
+    """AC2 names three spellings and AC12 walks static imports. Both are
+    satisfiable while still spawning a process or importing the orchestrator by
+    name at runtime, which is the form a static walk cannot see."""
+    for module in _package_modules():
+        assert forbidden not in module.read_text(encoding="utf-8"), module.name
+
+
+# ==========================================================================
+# Schema: the model must declare what the migration builds
+# ==========================================================================
+
+
+def _declared_constraint_names(model) -> set[str]:
+    declared = getattr(model, "__table_args__", ())
+    return {name for name in (getattr(arg, "name", None) for arg in declared) if name}
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        (FileGitSignal, EXPECTED_INDEXES["file_git_signals"]),
+        (FileCoChangePair, EXPECTED_INDEXES["file_co_change_pairs"]),
+    ],
+    ids=["file_git_signals", "file_co_change_pairs"],
+)
+def test_the_model_declares_every_index_the_migration_builds(model, expected):
+    """AC6 is asserted above only after the migration runs. Every database this
+    repo creates from metadata — every test database, and a fresh install —
+    would then have the tables and none of the indexes, and `signals_for_path`
+    would be a table scan with no unique constraint behind it."""
+    assert expected <= _declared_constraint_names(model)
+
+
+def test_two_rows_for_one_path_in_one_workspace_are_refused_by_the_database(session, workspace):
+    """The uniqueness `refresh_workspace_signals` relies on, enforced where a
+    second writer cannot talk its way past it."""
+    for _ in range(2):
+        session.add(
+            FileGitSignal(
+                workspace_id=workspace.id,
+                file_path="src/core.py",
+                churn_commits=1,
+                churn_added=1,
+                churn_deleted=0,
+                last_commit_at=datetime.now(UTC).replace(tzinfo=None),
+                top_author=ALICE,
+                top_author_added_share=1.0,
+                distinct_authors=1,
+                bugfix_commits=0,
+                window_days=180,
+                head_sha="abc",
+            )
+        )
+
+    with pytest.raises(IntegrityError):
+        session.commit()
+    session.rollback()
+
+
+# ==========================================================================
+# The store: staleness stamps, timezone discipline, and reader determinism
+# ==========================================================================
+
+
+def test_every_row_carries_the_run_that_produced_it(session, workspace, authored_repo):
+    """`window_days`, `head_sha` and `computed_at` are the staleness stamp the
+    sibling tickets read. A row stamped with the default window after a
+    non-default run is a lie about what it measured."""
+    cfg = SignalConfig(window_days=365)
+    report = refresh_workspace_signals(session, workspace.id, authored_repo, cfg)
+
+    rows = _signal_rows(session, workspace.id)
+    assert rows
+    assert {row.window_days for row in rows} == {365}
+    assert {row.head_sha for row in rows} == {report.head_sha}
+    assert all(row.computed_at is not None for row in rows)
+
+
+def test_the_stored_timestamps_are_naive_utc_while_the_value_object_is_aware(
+    session, workspace, authored_repo, config
+):
+    """R7 stores naive UTC through the ORM; compute returns aware UTC. Mixing
+    them raises on comparison, so which side each is on has to be pinned."""
+    refresh_workspace_signals(session, workspace.id, authored_repo, config)
+    row = next(r for r in _signal_rows(session, workspace.id) if r.file_path == "src/core.py")
+
+    assert row.last_commit_at.tzinfo is None
+    assert row.computed_at.tzinfo is None
+    assert row.last_bugfix_at is not None
+    assert row.last_bugfix_at.tzinfo is None
+
+    computed = compute_git_signals(authored_repo, config).files["src/core.py"]
+    assert computed.last_commit_at.tzinfo is not None
+    assert row.last_commit_at == computed.last_commit_at.replace(tzinfo=None)
+
+
+def test_a_narrower_window_removes_the_rows_it_no_longer_covers(session, workspace, window_repo):
+    """Delete-and-reinsert, on a refresh whose answer shrinks but is not empty.
+    A writer that upserts instead leaves `src/ancient.py` behind forever."""
+    refresh_workspace_signals(session, workspace.id, window_repo, SignalConfig(window_days=1000))
+    assert {r.file_path for r in _signal_rows(session, workspace.id)} == {
+        "src/ancient.py",
+        "src/recent.py",
+    }
+
+    refresh_workspace_signals(session, workspace.id, window_repo, SignalConfig(window_days=180))
+
+    assert {r.file_path for r in _signal_rows(session, workspace.id)} == {"src/recent.py"}
+
+
+def test_a_refresh_replaces_the_pair_rows_rather_than_accumulating_them(
+    session, workspace, cochange_repo, authored_repo, config
+):
+    """The pair table is the one that grows quadratically, so a refresh that
+    only replaced the signal rows would be invisible until it was enormous."""
+    refresh_workspace_signals(session, workspace.id, cochange_repo, config)
+    assert {(p.file_path, p.partner_path) for p in _pair_rows(session, workspace.id)} == {
+        ("a.py", "b.py"),
+        ("b.py", "a.py"),
+    }
+
+    refresh_workspace_signals(session, workspace.id, authored_repo, config)
+
+    assert {(p.file_path, p.partner_path) for p in _pair_rows(session, workspace.id)} == {
+        ("src/core.py", "src/helper.py"),
+        ("src/helper.py", "src/core.py"),
+    }
+
+
+def test_another_workspaces_pair_rows_survive_a_refresh(
+    session, workspace, other_workspace, authored_repo, config
+):
+    """The signal rows are checked for this above; the pair delete is a second
+    statement with its own WHERE, and nothing held it."""
+    session.add(
+        FileCoChangePair(
+            workspace_id=other_workspace.id,
+            file_path="x.py",
+            partner_path="y.py",
+            support=7,
+        )
+    )
+    session.commit()
+
+    refresh_workspace_signals(session, workspace.id, authored_repo, config)
+
+    assert [p.support for p in _pair_rows(session, other_workspace.id)] == [7]
+
+
+def test_signals_for_path_does_not_read_across_workspaces(
+    session, workspace, other_workspace, authored_repo, config
+):
+    """The unique index is `(workspace_id, file_path)`; a reader that queries on
+    the path alone returns whichever row the planner reaches first."""
+    refresh_workspace_signals(session, workspace.id, authored_repo, config)
+
+    assert signals_for_path(session, other_workspace.id, "src/core.py") is None
+
+
+def test_top_files_by_honours_a_zero_and_an_oversized_limit(
+    session, workspace, authored_repo, config
+):
+    """Zero is a legitimate request for nothing, and must not read as
+    'unlimited' the way SQLite's own LIMIT treats a negative."""
+    refresh_workspace_signals(session, workspace.id, authored_repo, config)
+
+    assert top_files_by(session, workspace.id, SignalKind.CHURN_COMMITS, 0) == []
+    assert len(top_files_by(session, workspace.id, SignalKind.CHURN_COMMITS, 1)) == 1
+    assert len(top_files_by(session, workspace.id, SignalKind.CHURN_COMMITS, 500)) == 4
+
+
+def test_top_files_by_is_stable_across_calls_when_two_files_tie(
+    session, workspace, authored_repo, config
+):
+    """`README.md` and `src/tie.py` both have two commits, and the existing
+    top-N tests stop at three rows so neither ever meets the other. AC1 asks
+    for determinism across runs; a reader whose tie order comes from the
+    planner gives two answers to one question."""
+    refresh_workspace_signals(session, workspace.id, authored_repo, config)
+
+    first = [
+        row.file_path for row in top_files_by(session, workspace.id, SignalKind.CHURN_COMMITS, 4)
+    ]
+    second = [
+        row.file_path for row in top_files_by(session, workspace.id, SignalKind.CHURN_COMMITS, 4)
+    ]
+
+    assert first == second
+    assert first[:2] == ["src/core.py", "src/helper.py"]
+    assert sorted(first[2:]) == ["README.md", "src/tie.py"]
+
+
+def test_the_computation_leaves_an_untracked_file_untracked(uncommitted_repo, config):
+    """AC8 is asserted above against a clean tree, where `git add` or a stash
+    would also leave the porcelain empty. Here the porcelain is non-empty
+    before and must be the same set after."""
+    before = _porcelain(uncommitted_repo)
+    assert before
+
+    compute_git_signals(uncommitted_repo, config)
+
+    assert _porcelain(uncommitted_repo) == before
+
+
+# ==========================================================================
+# AC11: no orchestrator or scheduler hook, not only no route or page
+# ==========================================================================
+
+ORCHESTRATION_SURFACES = (
+    Path(settings.repo_root) / "server" / "loregarden" / "services" / "orchestration.py",
+    Path(settings.repo_root) / "server" / "loregarden" / "services" / "builtin_orchestrator.py",
+    Path(settings.repo_root) / "server" / "loregarden" / "services" / "workflow_state.py",
+    Path(settings.repo_root) / "server" / "loregarden" / "services" / "workflow_routing.py",
+    Path(settings.repo_root) / "agent_context" / "orchestration",
+    Path(settings.repo_root) / "lefthook.yml",
+)
+
+
+@pytest.mark.parametrize("surface", ORCHESTRATION_SURFACES, ids=lambda p: p.name)
+def test_nothing_schedules_or_triggers_the_signals(surface):
+    """AC11 names a scheduler and a stage-transition hook alongside the route
+    and the page, and the test above covers only the second pair. A recompute
+    wired into a stage transition would also make AC8 the orchestrator's
+    problem rather than this package's."""
+    if not surface.exists():
+        pytest.skip(f"{surface} is not present in this checkout")
+
+    sources = sorted(surface.rglob("*")) if surface.is_dir() else [surface]
+    offenders = [
+        path.name
+        for path in sources
+        if path.is_file() and "code_signals" in path.read_text(encoding="utf-8", errors="ignore")
+    ]
+
+    assert offenders == []
