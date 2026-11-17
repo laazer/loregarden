@@ -25,7 +25,6 @@ What these hold, in one line each:
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -69,6 +68,7 @@ from tests.asserted_not_proven_helpers import (
     claim_values,
     make_ticket,
     make_workspace,
+    paths_this_change_adds,
 )
 
 RECORD_TOOL = "loregarden_record_asserted_not_proven"
@@ -120,20 +120,19 @@ def test_the_artifacts_kind_column_is_still_an_open_string():
 
 
 def test_the_change_ships_no_migration():
-    """R1.2's other half, checked against the tree rather than the model."""
+    """R1.2's other half, checked against the tree rather than the model.
+
+    Attributed to THIS ticket's commits, not to every commit the branch carries:
+    the branch has merged `integration/lg-code-knowledge-273`, which brings
+    lg-code-knowledge-299's `db/versions/code_signals.py` with it. Charging that
+    to this change would fail an assertion about a migration this ticket did not
+    write, and the fix would be to weaken the assertion. See
+    `asserted_not_proven_helpers.paths_this_change_adds`, which is fail-closed.
+    """
     root = Path(__file__).resolve().parents[2]
-    changed = subprocess.run(
-        ["git", "diff", "--name-only", "origin/main...HEAD"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if changed.returncode != 0:
-        pytest.skip(f"no comparable origin/main in this checkout: {changed.stderr.strip()}")
-    offenders = [
-        line for line in changed.stdout.split() if line.startswith("server/loregarden/db/versions/")
-    ]
+    offenders = paths_this_change_adds(root, ("server/loregarden/db/versions/",))
+    if offenders is None:
+        pytest.skip("no comparable origin/main in this checkout")
     assert offenders == [], f"this change must ship no migration; it adds {offenders}"
 
 

@@ -55,6 +55,7 @@ from loregarden.services.asserted_not_proven.schemas import (
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.workspace_paths import resolve_workspace_root
 
 #: The claim's own fields, as the write tool accepts them. Taken from the model
 #: so a field added there cannot be silently unreachable through the tool.
@@ -185,12 +186,24 @@ ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS: list[dict[str, Any]] = [
 def _repo_root(workspace: Workspace | None) -> Path | None:
     """The checkout `closable` and the code-site scan are computed against.
 
+    Through `resolve_workspace_root`, never `Path(workspace.repo_path)`. The
+    live `loregarden` row stores `repo_path = "."` — every other workspace is
+    absolute — and a relative Path resolves against whatever cwd the caller
+    happens to have. Measured from the CLI (cwd `server/`) before this was
+    fixed: the scan read 1,691 files of a 3,489-file tree and reported
+    `scan_truncated: false`, the exact "a partial scan must not read as the
+    complete class" failure R7 exists to prevent; the scanned paths came out
+    relative to `server/`, so a code-site member's `path/to/file.py:<line>` did
+    not resolve from the repo root; markers under `.lefthook/scripts/` and
+    `client/` were never read at all; and no member could ever be `closable`,
+    so the enumerate tool's primary ordering never fired.
+
     None when the workspace names no repository: the answer is then about the
     stored rows alone, and `scanned_files` says zero rather than pretending.
     """
     if workspace is None or not workspace.repo_path:
         return None
-    return Path(workspace.repo_path)
+    return resolve_workspace_root(workspace)
 
 
 def _vocabulary(enum, value: str | None, field: str, default):

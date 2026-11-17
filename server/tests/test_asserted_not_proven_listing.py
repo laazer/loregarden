@@ -24,7 +24,6 @@ in-tree marker families this class sits beside are 186 `silent-ok:`, 327
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,6 +31,7 @@ import pytest
 from loregarden.mcp.asserted_not_proven_tools import (
     ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS,
     HANDLERS,
+    _repo_root,
 )
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import (
@@ -40,7 +40,7 @@ from loregarden.models.domain import (
     ClaimOutcome,
     TicketState,
 )
-from loregarden.services.asserted_not_proven.listing import open_claims
+from loregarden.services.asserted_not_proven.listing import open_claims, owed_test_resolves
 from loregarden.services.asserted_not_proven.record import (
     claim_slug,
     close_claim,
@@ -53,6 +53,7 @@ from loregarden.services.asserted_not_proven.tree_section import (
     asserted_not_proven_section,
 )
 from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
+from loregarden.services.workspace_paths import resolve_workspace_root
 from tests.asserted_not_proven_helpers import (
     BEHAVIOUR_CLAIM,
     CODE_SITE_CLAIM,
@@ -62,6 +63,7 @@ from tests.asserted_not_proven_helpers import (
     listed_members,
     make_ticket,
     make_workspace,
+    paths_this_change_adds,
     # Fixtures, discovered by pytest once they are in this namespace. They live
     # in the helpers so the suites cannot drift apart on the checkout their
     # answers are measured against.
@@ -669,18 +671,70 @@ def test_no_client_surface_is_added_by_this_change():
     ticket's Documents list. A later stage proposing a page comes back through
     ui-design first."""
     root = Path(__file__).resolve().parents[2]
-    changed = subprocess.run(
-        ["git", "diff", "--name-only", "origin/main...HEAD"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if changed.returncode != 0:
-        pytest.skip(f"no comparable origin/main in this checkout: {changed.stderr.strip()}")
-    offenders = [
-        line
-        for line in changed.stdout.split()
-        if line.startswith(("client/src/pages/", "client/src/components/"))
-    ]
+    offenders = paths_this_change_adds(root, ("client/src/pages/", "client/src/components/"))
+    if offenders is None:
+        pytest.skip("no comparable origin/main in this checkout")
     assert offenders == [], f"AC12 settled NO GRAPHICAL SURFACE; this change touches {offenders}"
+
+
+# --------------------------------------------------------------------------- #
+# The workspace's own repo_path, which is RELATIVE on the one workspace that
+# matters most (R4, R5's closable rule, R7's bound)
+# --------------------------------------------------------------------------- #
+
+
+def test_a_relative_repo_path_resolves_against_loregardens_root_not_the_cwd(db_session, tmp_path):
+    """The live `loregarden` row stores `repo_path = "."`; every other
+    workspace is absolute, which is why the factories here never caught this.
+
+    `Path(".")` resolves against whatever cwd the caller has. Measured from the
+    CLI (cwd `server/`) before the fix: the scan read 1,691 files of a
+    3,489-file tree and still reported `scan_truncated: false` — a partial scan
+    reading as the complete class, which is the one thing R7 exists to prevent.
+    """
+    workspace = make_workspace(db_session, ".")
+    resolved = _repo_root(workspace)
+
+    assert resolved is not None
+    assert resolved.is_absolute(), "a relative repo_path must not reach the scan unresolved"
+    assert resolved == resolve_workspace_root(workspace)
+    assert (resolved / "server" / "loregarden").is_dir(), (
+        "the scan root must be the repository root, not the server/ subtree it was launched from"
+    )
+
+
+def test_a_relative_repo_path_can_still_make_a_member_closable(db_session, tmp_path):
+    """The consequence the scan count only hints at.
+
+    `closable` is computed by opening the owed pointer under the repo root. With
+    `Path(".")` the pointer never resolved, so NO member on the `loregarden`
+    workspace could ever be closable and the enumerate tool's primary ordering —
+    "which of those can I close now?", the question the whole response is
+    ordered by — never fired.
+    """
+    workspace = make_workspace(db_session, ".")
+    owed = (
+        "server/tests/test_asserted_not_proven_listing.py"
+        "::test_a_relative_repo_path_can_still_make_a_member_closable"
+    )
+
+    assert owed_test_resolves(_repo_root(workspace), owed) is True
+    assert owed_test_resolves(Path("."), owed) is False, (
+        "this is the defect itself: unresolved, the owed pointer never opens"
+    )
+
+
+def test_a_workspace_with_no_repo_still_answers_about_its_stored_rows(db_session):
+    """The `None` the fix keeps: no repository means no scan, and the response
+    says `scanned_files: 0` rather than pretending it read a tree."""
+    workspace = make_workspace(db_session, "")
+    assert _repo_root(workspace) is None
+
+    ticket = make_ticket(db_session, workspace, number=1)
+    register_claim(db_session, ticket, parse_claim(claim_values()))
+    response = open_claims(
+        db_session, workspace_slug=workspace.slug, repo_root=_repo_root(workspace)
+    )
+    assert response["total"] == 1
+    assert response["scanned_files"] == 0
+    assert response["scan_truncated"] is False
