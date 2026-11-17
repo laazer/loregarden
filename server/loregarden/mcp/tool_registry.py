@@ -18,6 +18,7 @@ from typing import Any
 
 from sqlmodel import Session
 
+from loregarden.mcp.asserted_not_proven_tools import HANDLERS as ASSERTED_NOT_PROVEN_HANDLERS
 from loregarden.mcp.branch_moves_tool import branch_moves_tool
 from loregarden.mcp.chat_wait_tool import HANDLERS as CHAT_WAIT_HANDLERS
 from loregarden.mcp.chat_wait_tool import (
@@ -98,6 +99,7 @@ EXTENDED_TOOLS: dict[str, ToolHandler] = {
     **DOCUMENT_HANDLERS,
     **UX_ANSWERS_HANDLERS,
     **FIX_COVERAGE_HANDLERS,
+    **ASSERTED_NOT_PROVEN_HANDLERS,
     **MERGE_QUEUE_HANDLERS,
     **SURVEY_HANDLERS,
     **RESEARCH_HANDLERS,
