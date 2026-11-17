@@ -46,10 +46,9 @@ from loregarden.models.domain import (
     SymbolMapFile,
     SymbolMapPartition,
     SymbolMapSymbol,
-    Workspace,
 )
 from loregarden.services import symbol_map as symbol_map_package
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.directory_release import DirectoryState
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.invariants import run_invariant
 from loregarden.services.symbol_map import (
@@ -67,304 +66,36 @@ from loregarden.services.symbol_map import store as store_module
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.extract import extract
 from loregarden.services.symbol_map.sources import detect, head_sha, tracked_files
-from sqlalchemy import event, text
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 from tests.import_scan import imported_names
+from tests.symbol_map_repos import (  # noqa: F401 - fixtures resolved by name
+    BARREL_MODULE,
+    OVERLOAD_MODULE,
+    PY_MODULE,
+    PYTHON_EXPECTED,
+    TS_EXPECTED,
+    TS_MODULE,
+    TSX_MODULE,
+    _commit,
+    _git,
+    _init,
+    _write,
+    _write_bytes,
+    broken_repo_fixture,
+    mapped_repo_fixture,
+    migrated_engine_fixture,
+    other_workspace_fixture,
+    recorded_sql_fixture,
+    session_fixture,
+    suggest_repo_fixture,
+    unreadable_repo_fixture,
+    workspace_fixture,
+    worktree_pair_fixture,
+)
 
 PACKAGE_ROOT = Path(sources_module.__file__).parent
-
-
-# --------------------------------------------------------------------------
-# Repository scaffolding. Used only by fixtures.
-# --------------------------------------------------------------------------
-
-
-def _git(root: Path, *args: str, check: bool = True):
-    """One git command in *root*, with git's repo-binding env vars scrubbed."""
-    return run_git(list(args), cwd=root, check=check, capture_output=True, text=True)
-
-
-def _init(root: Path) -> Path:
-    root.mkdir(parents=True, exist_ok=True)
-    _git(root, "init", "-q", "-b", "main")
-    _git(root, "config", "user.name", "Fixture")
-    _git(root, "config", "user.email", "fixture@example.com")
-    _git(root, "config", "commit.gpgsign", "false")
-    return root
-
-
-def _write(root: Path, rel: str, body: str) -> None:
-    target = root / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(body, encoding="utf-8")
-
-
-def _write_bytes(root: Path, rel: str, body: bytes) -> None:
-    target = root / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(body)
-
-
-def _commit(root: Path, message: str) -> str:
-    _git(root, "add", "-A")
-    _git(root, "commit", "-q", "-m", message)
-    return _git(root, "rev-parse", "HEAD").stdout.strip()
-
-
-#: One module holding every Python shape R3.4 names, at lines this test pins.
-#: Line numbers are asserted by `PYTHON_EXPECTED` below; keep the two in step.
-PY_MODULE = '''\
-"""A fixture module."""
-
-MODULE_CONSTANT = 1
-ANNOTATED: int = 2
-FIRST, SECOND = 3, 4
-
-
-class Widget:
-    CLASS_LEVEL = 5
-
-    def render(self):
-        def nested_helper():
-            return 1
-
-        return nested_helper()
-
-    async def fetch(self):
-        return None
-
-
-def render():
-    return "a free function with a method's name"
-
-
-async def amain():
-    return None
-'''
-
-#: (name, kind, line, parent) for every row PY_MODULE must produce, and for
-#: nothing else. `CLASS_LEVEL`, `nested_helper`, `FIRST` and `SECOND` are
-#: deliberately absent (R3.4, assumption A6).
-PYTHON_EXPECTED = {
-    ("MODULE_CONSTANT", SymbolKind.CONSTANT, 3, ""),
-    ("ANNOTATED", SymbolKind.CONSTANT, 4, ""),
-    ("Widget", SymbolKind.CLASS, 8, ""),
-    ("render", SymbolKind.METHOD, 11, "Widget"),
-    ("fetch", SymbolKind.METHOD, 17, "Widget"),
-    ("render", SymbolKind.FUNCTION, 21, ""),
-    ("amain", SymbolKind.FUNCTION, 25, ""),
-}
-
-TS_MODULE = """\
-import { thing } from "./thing";
-
-export function makeThing(): number {
-  const localOnly = 1;
-  return localOnly;
-}
-
-export const MAX_RETRIES = 3;
-
-export const useThing = () => thing;
-
-export class Engine {
-  start() {
-    return 1;
-  }
-}
-
-export interface Shape {
-  kind: string;
-}
-
-export type Alias = Shape | null;
-
-export enum Mode {
-  Fast,
-}
-
-declare function ambient(): void;
-"""
-
-#: (name, kind, line) for TS_MODULE. `localOnly` is indented, so it is not a
-#: declaration this tier claims; `start` is a class method, which 281 does not
-#: extract at all (R4.1 constraint, deferred to 386).
-TS_EXPECTED = {
-    ("makeThing", SymbolKind.FUNCTION, 3),
-    ("MAX_RETRIES", SymbolKind.CONSTANT, 8),
-    ("useThing", SymbolKind.VARIABLE, 10),
-    ("Engine", SymbolKind.CLASS, 12),
-    ("Shape", SymbolKind.INTERFACE, 18),
-    ("Alias", SymbolKind.TYPE_ALIAS, 22),
-    ("Mode", SymbolKind.ENUM, 24),
-    ("ambient", SymbolKind.FUNCTION, 28),
-}
-
-BARREL_MODULE = """\
-export { Engine } from "./engine";
-export * from "./shapes";
-export { default as Thing } from "./thing";
-"""
-
-OVERLOAD_MODULE = """\
-export function parse(input: string): number;
-export function parse(input: number): number;
-export function parse(input: string | number): number {
-  return Number(input);
-}
-"""
-
-TSX_MODULE = """\
-export function Thing({ label }: { label: string }) {
-  return <span>{label}</span>;
-}
-"""
-
-
-# --------------------------------------------------------------------------
-# Fixtures: one repository shape per behaviour under test.
-# --------------------------------------------------------------------------
-
-
-@pytest.fixture(name="mapped_repo")
-def mapped_repo_fixture(tmp_path: Path) -> Path:
-    """Every supported and unsupported shape in one tracked tree."""
-    root = _init(tmp_path / "mapped")
-    _write(root, "pkg/__init__.py", "")
-    _write(root, "pkg/widget.py", PY_MODULE)
-    _write(root, "pkg/other.py", "def render():\n    return 2\n")
-    _write(root, "web/module.ts", TS_MODULE)
-    _write(root, "web/index.ts", BARREL_MODULE)
-    _write(root, "web/overloads.ts", OVERLOAD_MODULE)
-    _write(root, "web/Thing.tsx", TSX_MODULE)
-    _write(root, "README.md", "# fixture\n")
-    _write_bytes(root, "assets/blob.bin", bytes(range(256)))
-    _commit(root, "feat: the mapped tree")
-    return root
-
-
-@pytest.fixture(name="broken_repo")
-def broken_repo_fixture(tmp_path: Path) -> Path:
-    """One good module and one `.py` that `ast.parse` cannot read.
-
-    It has to be written here rather than taken from the checkout: verified at
-    HEAD a4d45f9f8f, no real file in `server/loregarden` fails to parse under
-    the 3.11 this suite runs on.
-    """
-    root = _init(tmp_path / "broken")
-    _write(root, "good.py", "def good():\n    return 1\n")
-    _write(root, "bad.py", "def oops(:\n")
-    _write_bytes(root, "undecodable.ts", b"export const A = 1;\n\xff\xfe not utf-8\n")
-    _commit(root, "feat: one of each failure")
-    return root
-
-
-@pytest.fixture(name="unreadable_repo")
-def unreadable_repo_fixture(tmp_path: Path) -> Path:
-    """An unsupported path the process is not permitted to read.
-
-    R3.3 says a file of language OTHER is never opened. Permission is the only
-    way to assert "never opened" without reaching inside the implementation:
-    a build that opens it either raises or records PARSE_FAILED, and a build
-    that honours the rule records UNSUPPORTED_LANGUAGE and never notices.
-    """
-    root = _init(tmp_path / "unreadable")
-    _write(root, "keep.py", "def keep():\n    return 1\n")
-    _write_bytes(root, "secret.bin", b"\x00\x01\x02")
-    _commit(root, "feat: an unreadable blob")
-    (root / "secret.bin").chmod(0o000)
-    yield root
-    (root / "secret.bin").chmod(0o644)
-
-
-@pytest.fixture(name="suggest_repo")
-def suggest_repo_fixture(tmp_path: Path) -> Path:
-    """Names spread over lengths 1..30, so R5.5's window has something to drop.
-
-    The query in the test is 20 characters, whose lossless window is
-    [ceil(3*20/7), floor(7*20/3)] = [9, 46]; the eight names shorter than nine
-    characters are the ones the SQL must never fetch.
-    """
-    root = _init(tmp_path / "suggest")
-    lines = [f"def {'a' * n}():\n    return {n}\n" for n in range(1, 31)]
-    lines.append("def calculate_total_price():\n    return 0\n")
-    _write(root, "names.py", "\n".join(lines))
-    _commit(root, "feat: a spread of name lengths")
-    return root
-
-
-@pytest.fixture(name="worktree_pair")
-def worktree_pair_fixture(tmp_path: Path) -> tuple[Path, Path]:
-    """A primary checkout and a linked worktree at a different sha.
-
-    The worktree's copy of `pkg/widget.py` has two extra lines at the top, so
-    every symbol in it sits two lines lower than in the primary. A build that
-    walked `Workspace.repo_path` instead of the root it was handed would store
-    the primary's numbers under the worktree's identity — R2's named risk, and
-    the one failure the sha stamp exists to prevent.
-    """
-    primary = _init(tmp_path / "primary")
-    _write(primary, "pkg/widget.py", PY_MODULE)
-    _commit(primary, "feat: primary")
-
-    linked = tmp_path / "linked"
-    _git(primary, "worktree", "add", "-q", "-b", "side", str(linked))
-    _write(linked, "pkg/widget.py", "# shifted\n# shifted\n" + PY_MODULE)
-    _commit(linked, "feat: shift every line by two")
-
-    return primary, linked
-
-
-@pytest.fixture(name="session")
-def session_fixture(isolated_db):
-    with Session(isolated_db) as session:
-        yield session
-
-
-@pytest.fixture(name="workspace")
-def workspace_fixture(session: Session) -> Workspace:
-    ws = Workspace(slug="symbols", name="symbols", repo_path="")
-    session.add(ws)
-    session.commit()
-    session.refresh(ws)
-    return ws
-
-
-@pytest.fixture(name="other_workspace")
-def other_workspace_fixture(session: Session) -> Workspace:
-    ws = Workspace(slug="bystander", name="bystander", repo_path="")
-    session.add(ws)
-    session.commit()
-    session.refresh(ws)
-    return ws
-
-
-@pytest.fixture(name="migrated_engine")
-def migrated_engine_fixture(tmp_path: Path):
-    """A database with every table except the three this ticket adds."""
-    engine = create_engine(f"sqlite:///{tmp_path / 'migrate.db'}")
-    SQLModel.metadata.create_all(engine)
-    with engine.begin() as conn:
-        conn.execute(text("DROP TABLE IF EXISTS symbol_map_symbols"))
-        conn.execute(text("DROP TABLE IF EXISTS symbol_map_files"))
-        conn.execute(text("DROP TABLE IF EXISTS symbol_map_partitions"))
-    return engine
-
-
-@pytest.fixture(name="recorded_sql")
-def recorded_sql_fixture(session: Session):
-    """Every statement the engine executes, so AC5.5 can measure rather than
-    assert in prose that `suggest_names` does not fetch the whole map."""
-    statements: list[tuple[str, object]] = []
-    engine = session.get_bind()
-
-    def record(conn, cursor, statement, parameters, context, executemany):  # noqa: ARG001
-        statements.append((statement, parameters))
-
-    event.listen(engine, "before_cursor_execute", record)
-    yield statements
-    event.remove(engine, "before_cursor_execute", record)
 
 
 # --------------------------------------------------------------------------
@@ -1519,6 +1250,188 @@ def test_a_pass_that_repairs_rather_than_refusing_logs_no_refusal(
     assert check.repaired == 1
     assert orphan.id not in {p.id for p in session.exec(select(SymbolMapPartition)).all()}
     assert _refusal_warnings(caplog) == []
+
+
+# --------------------------------------------------------------------------
+# AC10 / AC6.6-AC6.7, adversarial. The three tests above read one pass of one
+# arm and count records from this module's logger. Four ways that passes over
+# a refusal an operator still cannot act on:
+#
+#   1. the log sits at the two CALL SITES rather than in `_refusal()`, so the
+#      count is right today and the third arm someone adds next ships silent;
+#   2. the message carries a constant rather than the population it judged,
+#      so "all 2 …" is right only for the two-partition fixture;
+#   3. a `retire_orphaned_partitions` keep-warning — same logger, same level,
+#      an ordinary pass — is counted as a refusal, so "exactly one refusal"
+#      stops meaning a refusal happened;
+#   4. a once-per-process guard added later to cut log spam leaves every pass
+#      after the first refusing in silence, which is the defect AC6.6 names.
+#
+# (3) is why these tests read `_recorded_refusals` rather than every WARNING
+# this module emits: a refusal says it refused, in both arms, and the record
+# that merely keeps one row does not.
+# --------------------------------------------------------------------------
+
+
+def _module_warnings(caplog) -> list[logging.LogRecord]:
+    return [
+        r for r in caplog.records if r.name == PARTITIONS_LOGGER and r.levelno == logging.WARNING
+    ]
+
+
+def _recorded_refusals(caplog) -> list[logging.LogRecord]:
+    """A refused pass says so, the same way the Violation detail does
+    ("refused this pass: …"). `retire_orphaned_partitions` also warns from
+    this logger when it keeps a row it could not recheck, and that is not a
+    refusal — nothing was refused, one row was left alone."""
+    return [r for r in _module_warnings(caplog) if "refus" in r.getMessage().lower()]
+
+
+def _probe(*, raising: frozenset[str] = frozenset(), absent: frozenset[str] = frozenset()):
+    """A `directory_state` stand-in keyed by path, so a test can make ONE
+    checkout unreadable while the others answer."""
+
+    def side_effect(path):
+        key = str(path)
+        if key in raising:
+            raise OSError("device busy")
+        if key in absent:
+            return DirectoryState.ABSENT
+        return DirectoryState.PRESENT
+
+    return side_effect
+
+
+def test_the_refusal_helper_is_the_single_record_site(caplog):
+    """AC6.6 names `_refusal()` as the place the reason is recorded, and that
+    placement is the whole guard: a log at each call site is indistinguishable
+    today and silent on the next arm anyone adds. Calling the helper on its
+    own is the only way to tell the two apart."""
+    with caplog.at_level(logging.WARNING):
+        violations = partitions_module._refusal("the volume did not answer")
+
+    assert len(violations) == 1
+    records = _recorded_refusals(caplog)
+    assert len(records) == 1, [r.getMessage() for r in _module_warnings(caplog)]
+    assert "the volume did not answer" in records[0].getMessage()
+
+
+def test_the_mass_absence_record_counts_the_checkouts_it_saw(session, workspace, tmp_path, caplog):
+    """The arm's record must name the population it judged. With the fixture
+    above fixed at two partitions, a message that hardcodes 2 — or counts the
+    absent list when a later change makes the two differ — reads as correct
+    forever. Three partitions is the cheapest way to ask."""
+    for name in ("ghost-one", "ghost-two", "ghost-three"):
+        _register_partition(session, workspace.id, tmp_path / name)
+
+    with caplog.at_level(logging.WARNING):
+        check = run_invariant(session, _the_invariant())
+
+    assert check.found == 1
+    assert check.repaired == 0
+    assert len(session.exec(select(SymbolMapPartition)).all()) == 3
+
+    records = _recorded_refusals(caplog)
+    assert len(records) == 1, [r.getMessage() for r in _module_warnings(caplog)]
+    assert "all 3 registered checkouts resolved absent at once" in records[0].getMessage()
+
+
+def test_the_filesystem_record_names_the_checkout_that_would_not_answer(
+    session, workspace, mapped_repo, tmp_path, caplog
+):
+    """The arm's test above makes EVERY probe raise, so naming the first row
+    and naming the raising row are the same answer there. One live checkout
+    beside one unreadable one separates them: an operator given the wrong
+    path goes and looks at a mount that is fine."""
+    build_symbol_map(session, workspace.id, mapped_repo)
+    live = _partition(session, workspace.id, mapped_repo)
+    unreadable = _register_partition(session, workspace.id, tmp_path / "busy-mount")
+
+    with (
+        caplog.at_level(logging.WARNING),
+        mock.patch.object(
+            partitions_module,
+            "directory_state",
+            side_effect=_probe(raising=frozenset({unreadable.checkout_root})),
+        ),
+    ):
+        check = run_invariant(session, _the_invariant())
+
+    assert check.found == 1
+    assert check.repaired == 0
+    assert len(session.exec(select(SymbolMapPartition)).all()) == 2
+
+    records = _recorded_refusals(caplog)
+    assert len(records) == 1, [r.getMessage() for r in _module_warnings(caplog)]
+    message = records[0].getMessage()
+    assert unreadable.checkout_root in message
+    assert live.checkout_root not in message
+
+
+def test_a_repair_that_cannot_recheck_is_not_recorded_as_a_refusal(
+    session, workspace, mapped_repo, tmp_path, caplog
+):
+    """A volume that goes away BETWEEN detect and repair produces a WARNING
+    from this module on a pass that refused nothing — the repair kept a row
+    it could not recheck. If that record reads as a refusal, the operator is
+    told every map may have been at risk when one row was simply left alone,
+    and the refusal record stops carrying information."""
+    build_symbol_map(session, workspace.id, mapped_repo)
+    orphan = _register_partition(session, workspace.id, tmp_path / "removed-checkout")
+    probes = {"n": 0}
+
+    def absent_then_unreadable(path):
+        if str(path) != orphan.checkout_root:
+            return DirectoryState.PRESENT
+        probes["n"] += 1
+        if probes["n"] == 1:
+            return DirectoryState.ABSENT
+        raise OSError("the volume went away between detect and repair")
+
+    with (
+        caplog.at_level(logging.WARNING),
+        mock.patch.object(partitions_module, "directory_state", side_effect=absent_then_unreadable),
+    ):
+        check = run_invariant(session, _the_invariant())
+
+    assert probes["n"] == 2
+    assert check.found == 1
+    assert check.repaired == 0
+    assert {orphan.id} <= {p.id for p in session.exec(select(SymbolMapPartition)).all()}
+
+    # Kept, not refused — and not silent either.
+    assert _recorded_refusals(caplog) == []
+    assert [r.getMessage() for r in _module_warnings(caplog)]
+
+
+def test_a_second_pass_records_the_refusal_again(session, workspace, tmp_path, caplog):
+    """The reconcile pass runs on a timer, and a refusal is a condition that
+    persists until someone acts on it. A once-per-process guard added later to
+    quieten the log would leave every pass after the first refusing in silence
+    — which is exactly the state AC6.6 exists to end, reintroduced as a
+    performance tidy-up."""
+    _register_partition(session, workspace.id, tmp_path / "ghost-one")
+    _register_partition(session, workspace.id, tmp_path / "ghost-two")
+
+    with caplog.at_level(logging.WARNING):
+        first = run_invariant(session, _the_invariant())
+        second = run_invariant(session, _the_invariant())
+
+    assert (first.found, first.repaired) == (1, 0)
+    assert (second.found, second.repaired) == (1, 0)
+    assert len(session.exec(select(SymbolMapPartition)).all()) == 2
+    assert len(_recorded_refusals(caplog)) == 2, [r.getMessage() for r in _module_warnings(caplog)]
+
+
+def test_a_pass_with_nothing_registered_records_nothing(session, workspace, caplog):
+    """The state 281 actually ships in. 'No population to judge' is not a
+    refusal, and a record there would fire on every reconcile pass in every
+    workspace from the day this lands until something builds a map."""
+    with caplog.at_level(logging.WARNING):
+        check = run_invariant(session, _the_invariant())
+
+    assert check.found == 0
+    assert _module_warnings(caplog) == []
 
 
 # ==========================================================================
