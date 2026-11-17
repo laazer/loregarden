@@ -49,13 +49,35 @@ def _resolved_slug(session: Session, workspace_slug: str) -> str:
     empty hit list — the most expensive wrong answer this tool can give, and
     the one indistinguishable from "nothing is known". The typed condition
     reaches the agent as a shaped reply with a remedy rather than as `[]`.
+
+    **Only the exact empty string is the shared-base case.** This used to
+    `.strip()` first, which quietly turned a slug of spaces into "no slug
+    given" — and an empty slug resolves to the shared BASE graph file, which
+    holds every tenant's rows and is filtered by `workspace_slug` only when
+    that slug is non-empty. One MCP argument of `"   "` therefore read another
+    workspace's memory. `memory_scope.graph_path_for_workspace` rejects
+    whitespace correctly; stripping here meant it was never asked.
+
+    So no normalisation happens before the lookup, and **an empty slug is
+    refused too**. That is the half the strip was hiding: the MCP argument
+    coercer (`tool_args.coerce_optional_string`) also strips, so by the time
+    a handler sees it a slug of spaces has *already* become `""` — fixing
+    this function alone would leave the leak reachable through the real
+    transport. There is no legitimate every-tenant memory search for an
+    agent: the memory protocol requires `workspace_slug` on every call, and
+    the run prompt always carries one.
+
+    Whitespace, padding, a typo and an omitted argument therefore take the
+    same route — a shaped reply naming what was passed. Repairing a slug on
+    the agent's behalf is how the wrong scope gets queried silently.
     """
-    slug = workspace_slug.strip()
-    if not slug:
-        return ""
-    found = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
+    found = (
+        session.exec(select(Workspace).where(Workspace.slug == workspace_slug)).first()
+        if workspace_slug
+        else None
+    )
     if not found:
-        raise UnknownWorkspaceSlug(slug)
+        raise UnknownWorkspaceSlug(workspace_slug)
     return found.slug
 
 

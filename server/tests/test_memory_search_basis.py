@@ -28,6 +28,7 @@ from loregarden.models.domain.enums import (
 )
 from loregarden.services.memory_store import AgentMemoryService, MemoryGraphStore
 from loregarden.services.retrieval_basis import RetrievalBasis
+from sqlmodel import Session
 
 
 @pytest.fixture(name="graph_base")
@@ -404,3 +405,76 @@ def test_the_graph_cap_is_reported_as_a_reduction_with_its_omitted_ids(service):
     assert (reduction.total, reduction.emitted, reduction.truncated) == (5, 2, 3)
     assert len(set(reduction.omitted)) == 3
     assert set(reduction.omitted).isdisjoint({row["id"] for row in answer["graph"]})
+
+
+# --- AC7(d) at the MCP boundary, not only at the path rule ----------------
+
+
+def _resolve(session, slug: str) -> str:
+    from loregarden.mcp.memory_tools import _resolved_slug
+
+    return _resolved_slug(session, slug)
+
+
+@pytest.mark.parametrize("slug", ["   ", "\t", "\n", " ", " loregarden ", "loregarden "], ids=repr)
+def test_a_slug_that_is_not_exactly_empty_is_resolved_or_refused(client, isolated_db, slug):
+    """The boundary used to `.strip()` before deciding anything.
+
+    That turned a slug of spaces into "no slug given", and an empty slug
+    resolves to the shared BASE graph file — which holds every tenant's rows
+    and filters `workspace_slug` only when it is non-empty. So one MCP
+    argument read another workspace's memory, even though
+    `graph_path_for_workspace` rejects whitespace correctly: stripping here
+    meant it was never asked.
+
+    Padding is refused for the same reason rather than repaired. Quietly
+    fixing a slug on the agent's behalf is how the wrong scope gets queried
+    without anyone noticing; a shaped reply naming the slug is recoverable.
+    """
+    from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
+
+    with Session(isolated_db) as session, pytest.raises(UnknownWorkspaceSlug) as raised:
+        _resolve(session, slug)
+    assert raised.value.remedy.strip()
+
+
+def test_a_real_slug_resolves_to_the_row_it_names(client, isolated_db):
+    """The only accepted input is a slug a `Workspace` row answers to."""
+    with Session(isolated_db) as session:
+        assert _resolve(session, "loregarden") == "loregarden"
+
+
+def test_a_whitespace_slug_through_the_tool_cannot_read_another_tenant(client):
+    """The leak as an agent would reach it: one `tools/call` argument.
+
+    Asserted through `loregarden_search_memory` rather than through
+    `AgentMemoryService.search`, because the service was never the hole — the
+    boundary in front of it was, and a test that starts after the boundary is
+    exactly the test that let this ship.
+    """
+    from tests.mcp_helpers import call_mcp
+
+    response = call_mcp(
+        client, "loregarden_search_memory", {"query": "retrieval", "workspace_slug": "   "}
+    )
+    payload = json.loads(response["result"]["content"][0]["text"])
+
+    assert "isError" not in response["result"]
+    assert "graph" not in payload, "a whitespace slug must not reach a store at all"
+    assert payload["remedy"].strip()
+
+
+def test_the_argument_coercer_strips_too_which_is_why_empty_is_refused(client):
+    """Why `_resolved_slug` refuses `""` and not just whitespace.
+
+    `tool_args.coerce_optional_string` strips every string argument, so a
+    slug of spaces arrives at the handler already collapsed to `""`. Guarding
+    only against whitespace inside the handler would therefore have left the
+    leak reachable through the real transport while looking fixed.
+    """
+    from loregarden.mcp.tools import normalize_tool_arguments
+
+    coerced = normalize_tool_arguments(
+        "loregarden_search_memory", {"query": "retrieval", "workspace_slug": "   "}
+    )
+    assert coerced["workspace_slug"] == ""
