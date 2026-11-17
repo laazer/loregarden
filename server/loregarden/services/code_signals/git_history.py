@@ -211,7 +211,19 @@ def parse_log_stream(stream: bytes) -> list[CommitRecord]:
 
 def read_history(repo_root: Path, config: SignalConfig) -> HistoryRead:
     """Read the window's commits out of *repo_root*, or say why there are none."""
-    result = run_git(log_args(config), cwd=repo_root, check=False, capture_output=True)
+    try:
+        result = run_git(log_args(config), cwd=repo_root, check=False, capture_output=True)
+    except OSError as error:
+        # AC13. `repo_root` is caller-supplied, and the subprocess layer
+        # resolves `cwd` BEFORE git runs, so a checkout that moved, was
+        # deleted, is a regular file, is unreadable (EACCES) or is a symlink
+        # loop (ELOOP) raises a raw `OSError` here with no exit code and no
+        # stderr to classify. The guard is written against the family rather
+        # than against the two subclasses the criterion names: which errno a
+        # given platform produces for an unusable path is a property of the
+        # platform. returncode 0 because git never ran — there is no exit
+        # code to carry.
+        raise GitSignalsReadError(0, f"repo_root is unusable: {repo_root}: {error}") from error
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", "replace") if result.stderr else ""
         if any(marker in stderr.lower() for marker in _NO_HISTORY_MARKERS):
