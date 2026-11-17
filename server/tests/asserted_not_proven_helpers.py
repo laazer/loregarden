@@ -9,9 +9,13 @@ passes its own assertions.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from loregarden.models.domain import (
     Artifact,
     Ticket,
@@ -118,3 +122,69 @@ def artifact_payload(session: Session, artifact_id: str) -> dict[str, Any]:
     artifact = session.get(Artifact, artifact_id)
     assert artifact is not None, f"no artifact {artifact_id}"
     return json.loads(artifact.content_json or "{}")
+
+
+# --------------------------------------------------------------------------- #
+# The git repository the listing suites need, because the code-site scan is
+# bounded to git-tracked files (R7) and `closable` is computed from the
+# checkout (R5). Shared so the two suites cannot drift apart on the fixture
+# their answers are measured against.
+# --------------------------------------------------------------------------- #
+
+_SCRUBBED_ENV_KEYS = ("GIT_DIR", "GIT_WORK_TREE")
+
+
+def git(repo: Path, *args: str) -> None:
+    """Run git in ``repo`` with `GIT_DIR`/`GIT_WORK_TREE` scrubbed.
+
+    Git exports an absolute `GIT_DIR` into hooks, and it beats `cwd`, so an
+    unscrubbed call here operates on the pushing repository instead of the
+    throwaway one.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _SCRUBBED_ENV_KEYS}
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=env)
+
+
+def build_repo(root: Path) -> Path:
+    """A committed checkout shaped like this repo's own tree."""
+    (root / "server" / "tests").mkdir(parents=True)
+    (root / "server" / "loregarden" / "services").mkdir(parents=True)
+    git(root, "init", "-q", ".")
+    git(root, "config", "user.email", "t@example.com")
+    git(root, "config", "user.name", "t")
+    (root / "server" / "loregarden" / "services" / "ticket_documents.py").write_text(
+        "MAX = 200\n", encoding="utf-8"
+    )
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "base")
+    return root
+
+
+def land_owed_test(repo: Path, reference: str) -> None:
+    """Make an owed `path.py::test_name` resolve in the checkout."""
+    path, name = reference.split("::")
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"def {name}():\n    assert True\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"land {name}")
+
+
+def listed_members(response: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every member in an `open_claims` response, in its rendered order."""
+    return [member for group in response["groups"] for member in group["members"]]
+
+
+@pytest.fixture(name="repo")
+def repo_fixture(tmp_path) -> Path:
+    return build_repo(tmp_path / "ws")
+
+
+@pytest.fixture(name="workspace")
+def workspace_fixture(db_session, repo):
+    return make_workspace(db_session, str(repo))
+
+
+@pytest.fixture(name="ticket")
+def ticket_fixture(db_session, workspace):
+    return make_ticket(db_session, workspace, number=1)

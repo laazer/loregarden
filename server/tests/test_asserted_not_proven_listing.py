@@ -57,65 +57,20 @@ from tests.asserted_not_proven_helpers import (
     BEHAVIOUR_CLAIM,
     CODE_SITE_CLAIM,
     claim_values,
+    git,
+    land_owed_test,
+    listed_members,
     make_ticket,
     make_workspace,
+    # Fixtures, discovered by pytest once they are in this namespace. They live
+    # in the helpers so the suites cannot drift apart on the checkout their
+    # answers are measured against.
+    repo_fixture,  # noqa: F401
+    ticket_fixture,  # noqa: F401
+    workspace_fixture,  # noqa: F401
 )
 
 RECORD_TOOL = "loregarden_record_asserted_not_proven"
-_SCRUBBED_ENV_KEYS = ("GIT_DIR", "GIT_WORK_TREE")
-
-
-# --------------------------------------------------------------------------- #
-# A real git repository, because the scan is bounded to git-tracked files (R7)
-# and `closable` is computed from the checkout (R5).
-# --------------------------------------------------------------------------- #
-
-
-def _git(repo: Path, *args: str) -> None:
-    import os
-
-    env = {k: v for k, v in os.environ.items() if k not in _SCRUBBED_ENV_KEYS}
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=env)
-
-
-@pytest.fixture(name="repo")
-def repo_fixture(tmp_path) -> Path:
-    root = tmp_path / "ws"
-    (root / "server" / "tests").mkdir(parents=True)
-    (root / "server" / "loregarden" / "services").mkdir(parents=True)
-    _git(root, "init", "-q", ".")
-    _git(root, "config", "user.email", "t@example.com")
-    _git(root, "config", "user.name", "t")
-    (root / "server" / "loregarden" / "services" / "ticket_documents.py").write_text(
-        "MAX = 200\n", encoding="utf-8"
-    )
-    _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "base")
-    return root
-
-
-@pytest.fixture(name="workspace")
-def workspace_fixture(db_session, repo):
-    return make_workspace(db_session, str(repo))
-
-
-@pytest.fixture(name="ticket")
-def ticket_fixture(db_session, workspace):
-    return make_ticket(db_session, workspace, number=1)
-
-
-def _land_owed_test(repo: Path, reference: str) -> None:
-    """Make an owed `path.py::test_name` resolve in the checkout."""
-    path, name = reference.split("::")
-    target = repo / path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(f"def {name}():\n    assert True\n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", f"land {name}")
-
-
-def _members(response: dict) -> list[dict]:
-    return [member for group in response["groups"] for member in group["members"]]
 
 
 def _list(db_session, workspace, repo, **kwargs) -> dict:
@@ -140,7 +95,7 @@ def test_claims_on_two_different_tickets_appear_in_one_answer(db_session, worksp
         parse_claim(claim_values(claim="the reaper skips a worktree whose lock is held")),
     )
 
-    members = _members(_list(db_session, workspace, repo))
+    members = listed_members(_list(db_session, workspace, repo))
     assert len(members) == 2
     assert {m["ticket_external_id"] for m in members} == {first.external_id, second.external_id}
 
@@ -156,10 +111,10 @@ def test_an_unregistered_ceiling_marker_is_scanned_in_as_a_member(db_session, wo
         "    return 1\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "marked site")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "marked site")
 
-    members = _members(_list(db_session, workspace, repo, status=AssertedClaimStatus.ALL))
+    members = listed_members(_list(db_session, workspace, repo, status=AssertedClaimStatus.ALL))
     scanned = [m for m in members if m["origin"] == "scan"]
     assert len(scanned) == 1
     assert scanned[0]["member_kind"] == AssertedNotProvenKind.CODE_SITE.value
@@ -176,8 +131,8 @@ def test_a_registered_code_site_appears_once_not_twice(db_session, workspace, re
         "    return 1\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "marked site")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "marked site")
     register_claim(
         db_session,
         ticket,
@@ -186,7 +141,7 @@ def test_a_registered_code_site_appears_once_not_twice(db_session, workspace, re
         ),
     )
 
-    members = _members(_list(db_session, workspace, repo, status=AssertedClaimStatus.ALL))
+    members = listed_members(_list(db_session, workspace, repo, status=AssertedClaimStatus.ALL))
     at_site = [
         m for m in members if m["owed_artifact"] == "server/loregarden/services/counter.py:2"
     ]
@@ -199,7 +154,7 @@ def test_every_member_carries_the_fields_a_reader_needs(db_session, workspace, r
     AC4 says the class grows by amendment, "each new member joining with its
     qualifying reason", so the reason must be readable without opening the row."""
     register_claim(db_session, ticket, parse_claim(claim_values()))
-    member = _members(_list(db_session, workspace, repo))[0]
+    member = listed_members(_list(db_session, workspace, repo))[0]
     for field in (
         "claim",
         "member_kind",
@@ -221,7 +176,7 @@ def test_a_code_site_member_carries_its_ceiling_and_upgrade_path(
 ):
     """R4.3's conditional half: the ceiling is what makes the member closable."""
     register_claim(db_session, ticket, parse_claim(claim_values(CODE_SITE_CLAIM)))
-    member = _members(_list(db_session, workspace, repo))[0]
+    member = listed_members(_list(db_session, workspace, repo))[0]
     assert member["ceiling"] == CODE_SITE_CLAIM["ceiling"]
     assert member["upgrade_path"] == CODE_SITE_CLAIM["upgrade_path"]
 
@@ -239,10 +194,10 @@ def test_the_filters_narrow_and_compose(db_session, workspace, repo):
     )
 
     by_ticket = _list(db_session, workspace, repo, ticket_id=first.id)
-    assert {m["ticket_external_id"] for m in _members(by_ticket)} == {first.external_id}
+    assert {m["ticket_external_id"] for m in listed_members(by_ticket)} == {first.external_id}
 
     by_kind = _list(db_session, workspace, repo, member_kind=AssertedNotProvenKind.CODE_SITE)
-    assert {m["member_kind"] for m in _members(by_kind)} == {"code_site"}
+    assert {m["member_kind"] for m in listed_members(by_kind)} == {"code_site"}
 
     both = _list(
         db_session,
@@ -251,7 +206,7 @@ def test_the_filters_narrow_and_compose(db_session, workspace, repo):
         ticket_id=first.id,
         member_kind=AssertedNotProvenKind.CODE_SITE,
     )
-    assert len(_members(both)) == 1
+    assert len(listed_members(both)) == 1
 
 
 def test_a_claim_in_another_workspace_is_not_in_this_answer(db_session, workspace, repo, tmp_path):
@@ -259,7 +214,7 @@ def test_a_claim_in_another_workspace_is_not_in_this_answer(db_session, workspac
     other = make_workspace(db_session, str(tmp_path / "other"))
     other_ticket = make_ticket(db_session, other, number=9)
     register_claim(db_session, other_ticket, parse_claim(claim_values()))
-    assert _members(_list(db_session, workspace, repo)) == []
+    assert listed_members(_list(db_session, workspace, repo)) == []
 
 
 # =========================================================================== #
@@ -280,7 +235,7 @@ def test_the_default_hides_settled_and_all_shows_them(db_session, workspace, rep
     """R5.1, R10.8. The default answers the live question; `all` is the archive."""
     claim = parse_claim(claim_values())
     register_claim(db_session, ticket, claim)
-    _land_owed_test(repo, claim.owed_artifact)
+    land_owed_test(repo, claim.owed_artifact)
     close_claim(
         db_session,
         ticket,
@@ -291,11 +246,13 @@ def test_the_default_hides_settled_and_all_shows_them(db_session, workspace, rep
         evidence_exists=True,
     )
 
-    assert _members(_list(db_session, workspace, repo)) == []
-    settled = _members(_list(db_session, workspace, repo, status=AssertedClaimStatus.SETTLED))
+    assert listed_members(_list(db_session, workspace, repo)) == []
+    settled = listed_members(_list(db_session, workspace, repo, status=AssertedClaimStatus.SETTLED))
     assert len(settled) == 1
     assert settled[0]["status"] == "settled"
-    assert len(_members(_list(db_session, workspace, repo, status=AssertedClaimStatus.ALL))) == 1
+    assert (
+        len(listed_members(_list(db_session, workspace, repo, status=AssertedClaimStatus.ALL))) == 1
+    )
 
 
 def test_a_truncated_response_says_so_and_states_the_unfiltered_total(db_session, workspace, repo):
@@ -318,7 +275,7 @@ def test_a_truncated_response_says_so_and_states_the_unfiltered_total(db_session
     assert response["total"] == total
     assert response["returned"] == MAX_ARTIFACT_LIST_LIMIT
     assert response["truncated"] is True
-    assert len(_members(response)) == MAX_ARTIFACT_LIST_LIMIT
+    assert len(listed_members(response)) == MAX_ARTIFACT_LIST_LIMIT
 
 
 def test_an_untruncated_response_says_that_too(db_session, workspace, repo, ticket):
@@ -422,7 +379,7 @@ def test_closable_comes_first_then_unpaid_after_landing_then_open(db_session, wo
         )
     )
     register_claim(db_session, live, closable)
-    _land_owed_test(repo, closable.owed_artifact)
+    land_owed_test(repo, closable.owed_artifact)
 
     register_claim(
         db_session,
@@ -445,7 +402,7 @@ def test_closable_comes_first_then_unpaid_after_landing_then_open(db_session, wo
         ),
     )
 
-    members = _members(_list(db_session, workspace, repo))
+    members = listed_members(_list(db_session, workspace, repo))
     assert [(m["status"], m["unpaid_after_landing"]) for m in members] == [
         ("closable", False),
         ("open", True),
@@ -459,12 +416,12 @@ def test_a_landed_ticket_whose_proof_appears_is_closable_not_unpaid(db_session, 
     claim = parse_claim(claim_values(owed_artifact="server/tests/test_late.py::test_arrived_late"))
     register_claim(db_session, landed, claim)
 
-    before = _members(_list(db_session, workspace, repo))[0]
+    before = listed_members(_list(db_session, workspace, repo))[0]
     assert before["status"] == "open"
     assert before["unpaid_after_landing"] is True
 
-    _land_owed_test(repo, claim.owed_artifact)
-    after = _members(_list(db_session, workspace, repo))[0]
+    land_owed_test(repo, claim.owed_artifact)
+    after = listed_members(_list(db_session, workspace, repo))[0]
     assert after["status"] == "closable"
     assert after["unpaid_after_landing"] is False
 
@@ -479,10 +436,10 @@ def test_a_file_that_exists_without_the_test_is_not_closable(db_session, workspa
     register_claim(db_session, ticket, claim)
     target = repo / "server" / "tests" / "test_partial.py"
     target.write_text("def test_something_else():\n    assert True\n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "partial")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "partial")
 
-    assert _members(_list(db_session, workspace, repo))[0]["status"] == "open"
+    assert listed_members(_list(db_session, workspace, repo))[0]["status"] == "open"
 
 
 def test_a_code_site_member_is_closable_only_on_a_recorded_measurement(
@@ -493,10 +450,10 @@ def test_a_code_site_member_is_closable_only_on_a_recorded_measurement(
     network is touched — a member with no measurement stays open."""
     claim = parse_claim(claim_values(CODE_SITE_CLAIM))
     register_claim(db_session, ticket, claim)
-    assert _members(_list(db_session, workspace, repo))[0]["status"] == "open"
+    assert listed_members(_list(db_session, workspace, repo))[0]["status"] == "open"
 
     record_measurement(db_session, ticket, claim_slug(claim.claim), value=612.0, unit="artifacts")
-    assert _members(_list(db_session, workspace, repo))[0]["status"] == "closable"
+    assert listed_members(_list(db_session, workspace, repo))[0]["status"] == "closable"
 
 
 # --------------------------------------------------------------------------- #
@@ -522,7 +479,7 @@ def test_an_untracked_file_is_not_scanned(db_session, workspace, repo):
         encoding="utf-8",
     )
     response = _list(db_session, workspace, repo, status=AssertedClaimStatus.ALL)
-    assert [m for m in _members(response) if "scratch.py" in m["owed_artifact"]] == []
+    assert [m for m in listed_members(response) if "scratch.py" in m["owed_artifact"]] == []
 
 
 def test_a_bounded_scan_says_it_was_truncated(db_session, workspace, repo):
@@ -533,8 +490,8 @@ def test_a_bounded_scan_says_it_was_truncated(db_session, workspace, repo):
             "# ceiling: 500 tickets — upgrade: paginate the join and merge per page\nx = 1\n",
             encoding="utf-8",
         )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "many marked sites")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "many marked sites")
 
     with patch("loregarden.services.asserted_not_proven.listing.MAX_SCANNED_FILES", 2):
         response = _list(db_session, workspace, repo, status=AssertedClaimStatus.ALL)
@@ -604,7 +561,7 @@ def test_the_section_renders_the_open_claims_and_not_the_settled(db_session, wor
     )
     for claim in (open_one, open_two, settled):
         register_claim(db_session, root, claim)
-    _land_owed_test(repo, settled.owed_artifact)
+    land_owed_test(repo, settled.owed_artifact)
     close_claim(
         db_session,
         root,

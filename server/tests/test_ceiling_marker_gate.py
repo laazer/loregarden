@@ -391,3 +391,172 @@ def test_the_package_shells_git_only_through_run_git():
         env=_SCRUBBED_ENV,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+# --------------------------------------------------------------------------- #
+# ADVERSARIAL — the corners above leave open
+#
+# Why these: a textual line scan is the obvious implementation of this gate, and
+# it is the one that cannot be committed. Every file in this suite carries
+# deliberately malformed `ceiling:` markers inside string literals, and so does
+# the checker's own error-message text. A gate that matches on the line rather
+# than on the comment fails its own change, which is discovered at `git commit`
+# and not here.
+# --------------------------------------------------------------------------- #
+
+
+_IN_A_STRING = '''
+BAD_EXAMPLE = "# ceiling: this is simplified"
+MESSAGE = "a ceiling: needs a quantity and an upgrade: clause"
+
+
+def render():
+    """Docstring mentioning a # ceiling: this is simplified — upgrade: later."""
+    return BAD_EXAMPLE
+'''
+
+
+def test_a_marker_inside_a_string_literal_is_not_a_marker(tmp_path):
+    """The marker is a COMMENT (R6: "on the line or in the comment block
+    directly above it"). A gate that scans raw lines flags the checker's own
+    message text, this suite's fixtures, and every doctest that quotes one.
+    """
+    assert _violations(tmp_path, _IN_A_STRING) == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "test_ceiling_marker_gate.py",
+        "test_asserted_not_proven.py",
+        "test_asserted_not_proven_adversarial.py",
+        "test_asserted_not_proven_listing.py",
+        "asserted_not_proven_helpers.py",
+    ],
+)
+def test_the_gate_passes_on_the_suites_that_quote_it(name):
+    """The decisive case of the one above: this change cannot land if its own
+    tests trip it. The pre-commit glob is `server/**/*.py`, which is these."""
+    path = _ROOT / "server" / "tests" / name
+    if not path.exists():
+        pytest.skip(f"{name} is not in this checkout")
+    assert checker.violations_in(path, repo=None) == []
+
+
+def test_the_gate_passes_on_its_own_source():
+    """The checker names `ceiling:` in its own strings and error messages."""
+    assert checker.violations_in(_CHECKER_PATH, repo=None) == []
+
+
+def test_every_violation_in_a_file_is_reported_not_only_the_first(tmp_path):
+    """A gate that returns on the first failure costs one commit per marker,
+    and the author fixes them one at a time without ever seeing the count."""
+    source = """
+def one(x):
+    # ceiling: this is simplified — upgrade: do it properly later
+    return x
+
+
+def two(x):
+    # ceiling: 500 tickets
+    return x
+
+
+def three(x):
+    # ceiling: silent-ok: best effort — upgrade: rewrite the reader entirely
+    return x
+"""
+    assert [lineno for lineno, _ in _violations(tmp_path, source)] == [3, 8, 13]
+
+
+def test_crlf_line_endings_do_not_break_a_well_formed_marker(tmp_path):
+    """A stray `\\r` lands at the end of the upgrade clause and inside the
+    separator split. A Windows-authored file must not be told its ceiling is
+    malformed, and a malformed one must not pass because the parse fell over.
+    """
+    good = "def join_all(tickets):\r\n    # ceiling: 500 tickets — upgrade: paginate the join and merge per page\r\n    return list(tickets)\r\n"
+    path = tmp_path / "crlf.py"
+    path.write_bytes(good.encode("utf-8"))
+    assert checker.violations_in(path, repo=None) == []
+
+    bad = "def join_all(tickets):\r\n    # ceiling: this is simplified — upgrade: do it properly later\r\n    return list(tickets)\r\n"
+    path.write_bytes(bad.encode("utf-8"))
+    assert checker.violations_in(path, repo=None)
+
+
+def test_an_undecodable_file_does_not_crash_the_gate(tmp_path):
+    """A crashed gate greps as zero findings.
+
+    This repo has met that exact failure: a checker that raises under the hook
+    reports nothing and reads as clean. Whatever this does with a file it
+    cannot decode, it must not raise.
+    """
+    path = tmp_path / "binary.py"
+    path.write_bytes(
+        "# ceiling: 500 tickets — upgrade: paginate the join\nx = 1\n".encode() + b"\xff\xfe\n"
+    )
+    result = checker.violations_in(path, repo=None)
+    assert isinstance(result, list)
+
+
+def test_an_empty_file_is_not_a_violation(tmp_path):
+    assert _violations(tmp_path, "") == []
+
+
+def test_the_gate_is_deterministic_on_the_same_input(tmp_path):
+    """A gate whose output varies between runs turns a red into a dice roll,
+    which is the one thing this repo will not retry its way out of."""
+    source = """
+def one(x):
+    # ceiling: this is simplified — upgrade: do it properly later
+    return x
+
+
+def two(x):
+    # ceiling: 500 tickets
+    return x
+"""
+    runs = [_violations(tmp_path, source) for _ in range(3)]
+    assert runs[0] == runs[1] == runs[2]
+
+
+@pytest.mark.parametrize(
+    "clause",
+    ["# ceiling: 500 tickets — upgrade:", "# ceiling: 500 tickets —", "# ceiling:", "# ceiling: "],
+    ids=["empty-upgrade", "separator-only", "bare-marker", "bare-marker-space"],
+)
+def test_a_marker_with_nothing_after_it_is_refused(tmp_path, clause):
+    """R6.3 and R6.4 at their floor: an empty clause is not a short clause."""
+    source = f"""
+def join_all(tickets):
+    {clause}
+    return list(tickets)
+"""
+    assert _violations(tmp_path, source), f"{clause!r} must be refused"
+
+
+def test_a_marker_above_a_decorated_definition_is_attached(tmp_path):
+    """R6.6. A decorator is a code line; a marker above one names a real site."""
+    source = """
+import functools
+
+
+@functools.cache
+def ranked(items):
+    # ceiling: O(n log n) — upgrade: bucket by kind so the sort is per group
+    return sorted(items)
+"""
+    assert _violations(tmp_path, source) == []
+
+
+def test_a_marker_at_the_end_of_the_file_with_no_code_under_it_is_refused(tmp_path):
+    """The other shape of R6.6's unattached marker: nothing follows it at all,
+    so it is unresolvable as `path/to/file.py:<line>` (R2.2)."""
+    source = """
+def join_all(tickets):
+    return list(tickets)
+
+
+# ceiling: 500 tickets — upgrade: paginate the join and merge per page
+"""
+    assert _violations(tmp_path, source), "a trailing marker names no code site"
