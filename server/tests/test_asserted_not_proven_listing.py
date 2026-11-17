@@ -63,6 +63,7 @@ from tests.asserted_not_proven_helpers import (
     listed_members,
     make_ticket,
     make_workspace,
+    mark_a_code_site,
     paths_this_change_adds,
     # Fixtures, discovered by pytest once they are in this namespace. They live
     # in the helpers so the suites cannot drift apart on the checkout their
@@ -184,7 +185,14 @@ def test_a_code_site_member_carries_its_ceiling_and_upgrade_path(
 
 
 def test_the_filters_narrow_and_compose(db_session, workspace, repo):
-    """R4.4 / AC12(e). Exactly ticket_id, member_kind, status, workspace_slug."""
+    """R4.4 / AC12(e). Exactly ticket_id, member_kind, status, workspace_slug.
+
+    The tree carries a `ceiling:` marker of its own here. Without one this test
+    passes whether or not the ticket filter is applied to the scanned half,
+    because there is nothing available to leak — which is exactly how the leak
+    reached verify.
+    """
+    mark_a_code_site(repo, "server/loregarden/services/counter.py")
     first = make_ticket(db_session, workspace, number=1)
     second = make_ticket(db_session, workspace, number=2)
     register_claim(db_session, first, parse_claim(claim_values()))
@@ -197,9 +205,16 @@ def test_the_filters_narrow_and_compose(db_session, workspace, repo):
 
     by_ticket = _list(db_session, workspace, repo, ticket_id=first.id)
     assert {m["ticket_external_id"] for m in listed_members(by_ticket)} == {first.external_id}
+    assert [m for m in listed_members(by_ticket) if m["origin"] == "scan"] == [], (
+        "a scanned marker has no owning ticket, so it cannot belong to this one"
+    )
 
     by_kind = _list(db_session, workspace, repo, member_kind=AssertedNotProvenKind.CODE_SITE)
     assert {m["member_kind"] for m in listed_members(by_kind)} == {"code_site"}
+
+    assert any(m["origin"] == "scan" for m in listed_members(by_kind)), (
+        "unfiltered, the tree's own marker IS a member of this class"
+    )
 
     both = _list(
         db_session,
@@ -209,6 +224,9 @@ def test_the_filters_narrow_and_compose(db_session, workspace, repo):
         member_kind=AssertedNotProvenKind.CODE_SITE,
     )
     assert len(listed_members(both)) == 1
+    assert [group["count"] for group in both["groups"]] == [1], (
+        "the per-group count under a ticket filter is that ticket's, not the tree's"
+    )
 
 
 def test_a_claim_in_another_workspace_is_not_in_this_answer(db_session, workspace, repo, tmp_path):
@@ -788,3 +806,51 @@ def test_the_groups_are_ordered_by_the_kind_enum(db_session, workspace, repo, ti
     ordered = [group["member_kind"] for group in _list(db_session, workspace, repo)["groups"]]
     assert ordered == [kind.value for kind in AssertedNotProvenKind if kind.value in set(ordered)]
     assert ordered == ["behaviour", "code_site"]
+
+
+def test_a_ticket_filter_returns_only_that_tickets_members(db_session, workspace, repo):
+    """AC12(e) NARROWING, at the volume that makes the leak obvious.
+
+    The scanned half of the merge was concatenated unfiltered, so a ticket
+    filter returned every `ceiling:` marker in the checkout. Measured on a repo
+    with 200 marked files and a ticket owning 2 members: `total 211`, groups
+    `[behaviour 1, code_site 210]`, 209 of them belonging to no ticket at all.
+
+    A scanned marker has no owning ticket — `ticket_external_id` is empty on
+    one by decision — so no ticket filter can match it.
+    """
+    marked = 200
+    for index in range(marked):
+        mark_a_code_site(repo, f"server/loregarden/services/mod{index}.py")
+    ticket = make_ticket(db_session, workspace, number=1)
+    register_claim(db_session, ticket, parse_claim(claim_values()))
+    register_claim(db_session, ticket, parse_claim(claim_values(CODE_SITE_CLAIM)))
+
+    unfiltered = _list(db_session, workspace, repo)
+    assert unfiltered["total"] == marked + 2, "unfiltered, the tree's markers are members"
+
+    filtered = _list(db_session, workspace, repo, ticket_id=ticket.id)
+    assert filtered["total"] == 2
+    assert {m["ticket_external_id"] for m in listed_members(filtered)} == {ticket.external_id}
+    assert {group["member_kind"]: group["count"] for group in filtered["groups"]} == {
+        "behaviour": 1,
+        "code_site": 1,
+    }, "the per-group counts under a ticket filter are the ticket's, not the tree's"
+
+
+def test_a_ticket_filter_says_it_read_no_tree(db_session, workspace, repo):
+    """R7.1 under narrowing: `scanned_files` is the number of files ACTUALLY
+    read, and a ticket filter reads none — no scanned marker can match one.
+
+    Zero here cannot be mistaken for a broken scan, because a failed scan
+    raises rather than returning zero (R5.4, asserted next door).
+    """
+    mark_a_code_site(repo, "server/loregarden/services/counter.py")
+    ticket = make_ticket(db_session, workspace, number=1)
+    register_claim(db_session, ticket, parse_claim(claim_values()))
+
+    assert _list(db_session, workspace, repo)["scanned_files"] >= 1
+    filtered = _list(db_session, workspace, repo, ticket_id=ticket.id)
+    assert filtered["scanned_files"] == 0
+    assert filtered["scan_truncated"] is False
+    assert filtered["total"] == 1

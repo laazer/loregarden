@@ -238,3 +238,26 @@ def paths_this_change_adds(root: Path, prefixes: tuple[str, ...]) -> list[str] |
             continue
         mine.append(path)
     return mine
+
+
+def mark_a_code_site(repo: Path, relpath: str, *, line: str = "500 tickets") -> str:
+    """Commit a file carrying one valid `ceiling:` marker; return its pointer.
+
+    Per-test rather than in `build_repo`, deliberately. Marking the shared
+    fixture was tried and measured: 26 landed tests go red, because the exact
+    counts the adversarial suite exists to pin — "does the class count 1 or 2?"
+    — all shift by one, as does `test_an_empty_class_is_not_a_failure`.
+    Re-baselining 26 contract assertions to cover one filter is the wrong
+    trade; a test that needs a scanned member available to leak asks for one.
+    """
+    target = repo / relpath
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "def read():\n"
+        f"    # ceiling: {line} — upgrade: paginate the join and merge per page\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"a marked site in {relpath}")
+    return f"{relpath}:2"

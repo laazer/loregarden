@@ -388,6 +388,27 @@ def _wanted(member: Member, status: AssertedClaimStatus) -> bool:
     return member.status is status
 
 
+def _scan_for(ticket_id: str | None, repo_root: Path | None) -> tuple[list[Member], int, bool]:
+    """The tree scan, and how much of it this answer read.
+
+    A ticket filter skips it entirely. A scanned marker has NO owning ticket —
+    `ticket_external_id` is empty on one, deliberately, because the tree owns it
+    and not a ticket — so no ticket filter can match one, and running the scan
+    anyway would return every marker in the checkout under a filter that asked
+    for two members. Measured before this: a repo with 200 marked files and a
+    ticket owning 2 members answered `total 211`, 209 of them belonging to no
+    ticket, with the code_site group count reporting the whole tree rather than
+    the ticket's.
+
+    `scanned_files` is then 0, which is the literal truth R7.1 asks for — "the
+    number of files actually read" — and cannot be confused with a scan that
+    broke, because a failed scan RAISES (R5.4) rather than returning zero.
+    """
+    if ticket_id is not None:
+        return [], 0, False
+    return scan_members(repo_root)
+
+
 def open_claims(
     session: Session,
     *,
@@ -403,7 +424,7 @@ def open_claims(
         raise ValueError(f"no workspace {workspace_slug!r}; the class is scoped to one")
 
     stored = stored_members(session, workspace=workspace, ticket_id=ticket_id, repo_root=repo_root)
-    scanned, scanned_files, scan_truncated = scan_members(repo_root)
+    scanned, scanned_files, scan_truncated = _scan_for(ticket_id, repo_root)
 
     filed = {member.claim.owed_artifact for member in stored}
     members = [*stored, *(member for member in scanned if member.claim.owed_artifact not in filed)]
