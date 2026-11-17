@@ -7,7 +7,7 @@ carries the measurement that chose it.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SignalConfig(BaseModel):
@@ -19,7 +19,12 @@ class SignalConfig(BaseModel):
     # holds 1027 commits and parses its whole history in 2.05s, so a count
     # would buy nothing and would silently SHORTEN the window as the repo
     # speeds up. 180 days over a 400-commit stretch parses in 0.88s.
-    window_days: int = 180
+    # Bounded, because git silently mis-answers a window it cannot express:
+    # measured, `--since=25000 days ago` lands before the Unix epoch and
+    # returns NO commits where 20000 returns every one of them, which the
+    # package would otherwise report as NO_COMMITS_IN_WINDOW rather than as an
+    # error. Non-positive values read a window that has not happened yet.
+    window_days: int = Field(default=180, ge=1, le=20_000)
 
     # Measured: at support >= 3 this repository yields 4747 pairs with the
     # per-commit cap and 12402 without it. Below 3 a pair is one coincidence

@@ -124,6 +124,23 @@ def log_args(config: SignalConfig) -> list[str]:
     ]
 
 
+def _decode_stored(raw: bytes, message: str) -> str:
+    """Decode a field the package PERSISTS, strictly.
+
+    `surrogateescape` would turn an invalid byte into a lone surrogate, which
+    SQLite's driver cannot encode: the failure would then land in
+    `session.commit()` inside the writer, after the delete, breaking AC9's
+    property that a failed read removes no rows. Fields that are never stored
+    (the subject, which only `is_fix_subject` reads) stay lenient, because a
+    commit message in a legacy encoding is ordinary history and nothing
+    downstream has to encode it.
+    """
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise GitSignalsParseError(message) from error
+
+
 def _parse_count(raw: bytes, row: bytes) -> int:
     if raw == _BINARY:
         return 0
@@ -143,7 +160,7 @@ def _parse_file_row(row: bytes) -> tuple[str, int, int]:
     if (added_raw == _BINARY) != (deleted_raw == _BINARY):
         raise GitSignalsParseError(f"unrecognised numstat row: {row!r}")
     return (
-        path.decode("utf-8", "surrogateescape"),
+        _decode_stored(path, f"unrecognised numstat row: {row!r}"),
         _parse_count(added_raw, row),
         _parse_count(deleted_raw, row),
     )
@@ -160,7 +177,10 @@ def _parse_record(chunk: bytes) -> CommitRecord:
     sha, email, when, subject = fields[:4]
     try:
         committed_at = datetime.fromtimestamp(int(when), tz=UTC)
-    except ValueError as error:
+    except (ValueError, OverflowError, OSError) as error:
+        # Which of the three a clock raises for a timestamp past `time_t` is a
+        # property of the platform, not of the input, so the guard is written
+        # against the family (AC12a).
         raise GitSignalsParseError(f"unrecognised commit timestamp: {when!r}") from error
 
     rows = [row for row in fields[4:] if row]
@@ -172,7 +192,7 @@ def _parse_record(chunk: bytes) -> CommitRecord:
 
     return CommitRecord(
         sha=sha.decode("utf-8", "surrogateescape"),
-        author_email=email.decode("utf-8", "surrogateescape"),
+        author_email=_decode_stored(email, f"unrecognised author email: {email!r}"),
         committed_at=committed_at,
         subject=subject.decode("utf-8", "surrogateescape"),
         files=[_parse_file_row(row) for row in rows if row],
