@@ -738,3 +738,53 @@ def test_a_workspace_with_no_repo_still_answers_about_its_stored_rows(db_session
     assert response["total"] == 1
     assert response["scanned_files"] == 0
     assert response["scan_truncated"] is False
+
+
+def test_a_kind_whose_members_all_fall_outside_the_cap_keeps_its_group(db_session, workspace, repo):
+    """R5.6 / AC12(e), where the cap and the grouping meet.
+
+    The cap is otherwise only ever exercised on a single-kind population, and
+    the group counts only ever below the cap, so nothing caught a kind being
+    dropped entirely once truncation starts. Two kinds, the smaller one past
+    the boundary: the operator asking "which code sites are knowingly
+    insufficient?" must be told one exists, even when no member of that kind
+    fits on the page.
+
+    AC12(e) is explicit that the group counts are what answer the question when
+    no member is read — so a group with a true count and an empty `members`
+    array is a complete answer, and a missing group is a wrong one.
+    """
+    ticket = make_ticket(db_session, workspace, number=1)
+    behaviours = MAX_ARTIFACT_LIST_LIMIT + 36
+    for index in range(behaviours):
+        register_claim(
+            db_session, ticket, parse_claim(claim_values(claim=f"unproven behaviour {index}"))
+        )
+    register_claim(db_session, ticket, parse_claim(claim_values(CODE_SITE_CLAIM)))
+
+    response = _list(db_session, workspace, repo)
+    assert response["total"] == behaviours + 1
+    assert response["returned"] == MAX_ARTIFACT_LIST_LIMIT
+    assert response["truncated"] is True
+
+    groups = {group["member_kind"]: group for group in response["groups"]}
+    assert set(groups) == {"behaviour", "code_site"}, (
+        "a kind whose members all fall outside the cap must keep its group; its count "
+        "is already known and dropping it says the kind does not exist"
+    )
+    assert groups["behaviour"]["count"] == behaviours
+    assert groups["code_site"]["count"] == 1
+    assert groups["code_site"]["members"] == [], (
+        "the page legitimately holds none of them — the count is the answer here"
+    )
+
+
+def test_the_groups_are_ordered_by_the_kind_enum(db_session, workspace, repo, ticket):
+    """Determinism across kinds: the same question twice is the same answer,
+    and a kind holds its place whether or not the cap reached it."""
+    register_claim(db_session, ticket, parse_claim(claim_values(CODE_SITE_CLAIM)))
+    register_claim(db_session, ticket, parse_claim(claim_values()))
+
+    ordered = [group["member_kind"] for group in _list(db_session, workspace, repo)["groups"]]
+    assert ordered == [kind.value for kind in AssertedNotProvenKind if kind.value in set(ordered)]
+    assert ordered == ["behaviour", "code_site"]

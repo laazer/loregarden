@@ -436,17 +436,33 @@ def _grouped(all_members: list[Member], returned: list[Member]) -> list[dict]:
 
     A post-cap count would make the group counts lie, and the counts are what
     answer the question when no member is read.
+
+    One group per kind that HAS members, driven by `counts` and never by the
+    capped page. Driving it from the page drops a whole kind the moment the cap
+    truncates — 236 behaviour members and 1 code_site returned a single
+    behaviour group, so an operator asking "which code sites are knowingly
+    insufficient?" was told the kind does not exist, with its count already
+    computed and thrown away. At the measured population (low hundreds against
+    a cap of 200) that is the steady state, not an edge case.
+
+    Ordered by the kind enum, so the same question twice is the same answer and
+    a kind whose members all fall outside the cap still holds its place.
     """
     counts: dict[str, int] = {}
     for member in all_members:
         kind = member.claim.member_kind.value
         counts[kind] = counts.get(kind, 0) + 1
-    groups: dict[str, list[dict]] = {}
+    paged: dict[str, list[dict]] = {}
     for member in returned:
-        groups.setdefault(member.claim.member_kind.value, []).append(member.rendered())
+        paged.setdefault(member.claim.member_kind.value, []).append(member.rendered())
     return [
-        {"member_kind": kind, "count": counts[kind], "members": rendered}
-        for kind, rendered in groups.items()
+        {
+            "member_kind": kind.value,
+            "count": counts[kind.value],
+            "members": paged.get(kind.value, []),
+        }
+        for kind in AssertedNotProvenKind
+        if kind.value in counts
     ]
 
 
