@@ -28,7 +28,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from loregarden.config import settings
 from loregarden.models.domain import ParseStatus, SymbolMapFile, SymbolMapPartition, Workspace
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.symbol_map import build_symbol_map, definitions_for, outline_for
@@ -81,12 +80,29 @@ def workspace_fixture(session: Session) -> Workspace:
     return ws
 
 
+#: The checkout holding THIS file: `server/tests/x.py` -> up three.
+#:
+#: Deliberately not `settings.repo_root`. That field is pydantic-settings
+#: under `env_prefix="LOREGARDEN_"`, so `LOREGARDEN_REPO_ROOT` — which the
+#: running dev server exports, pointing at the PRIMARY checkout, and which
+#: `land_verification.run_verify_command` passes straight through, since
+#: `scrubbed_git_env` strips only git's own location vars — silently
+#: redirects every assertion in this file at another branch's source. The
+#: failure that surfaced it was loud (a symbol this branch added, looked up
+#: in a checkout that does not have it). The three that did not are the
+#: reason this constant exists: the AC5 porcelain delta and the AC11
+#: measurement bounds both stayed GREEN against the wrong tree, proving
+#: nothing about the branch under test. A test that asserts against its own
+#: branch's source must locate that source the one way no environment can
+#: override.
+THIS_CHECKOUT = Path(__file__).resolve().parents[2]
+
+
 @pytest.fixture(name="repo_root")
 def repo_root_fixture() -> Path:
-    root = Path(settings.repo_root)
-    if not (root / ".git").exists():
+    if not (THIS_CHECKOUT / ".git").exists():
         pytest.skip("this checkout is not a git repository")
-    return root
+    return THIS_CHECKOUT
 
 
 def _porcelain(root: Path) -> list[str]:
