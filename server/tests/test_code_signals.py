@@ -693,13 +693,16 @@ def test_a_directory_that_is_not_a_repository_raises_and_carries_git_s_own_exit(
 
 
 def test_a_repo_root_that_does_not_exist_is_loud_rather_than_empty(tmp_path, config):
-    """The spec pins the git-exit cases and says nothing about a path that is
-    not there, so this asserts only the part that is actually required: it must
-    not come back as a successful empty result. Returning `GitSignals` here
-    would let `refresh_workspace_signals` delete a workspace's good rows
-    because somebody mistyped a repo path.
+    """It must not come back as a successful empty result: returning
+    `GitSignals` here would let `refresh_workspace_signals` delete a
+    workspace's good rows because somebody mistyped a repo path.
+
+    AC13 narrowed this from `(GitSignalsReadError, OSError)` to the one class
+    the package's contract names; the full case, including the not-a-directory
+    sibling and the no-rows-deleted property, lives in
+    `test_code_signals_error_contract.py`.
     """
-    with pytest.raises((GitSignalsReadError, OSError)):
+    with pytest.raises(GitSignalsReadError):
         compute_git_signals(tmp_path / "definitely-not-a-repo", config)
 
 

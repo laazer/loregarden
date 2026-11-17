@@ -40,12 +40,14 @@ from tests.test_code_signals import (  # noqa: F401 - fixtures are used by name
     _git,
     _init,
     _lines,
+    _pair_rows,
     _signal_rows,
     _when,
     _write,
     authored_repo_fixture,
     captured_stream_fixture,
     config_fixture,
+    not_a_repo_fixture,
     session_fixture,
     workspace_fixture,
 )
@@ -479,3 +481,170 @@ def test_the_bound_does_not_reach_into_windows_git_can_express(window_days):
     measured reading every commit of a fixture repository. Whatever shape the
     refusal above takes, it must not swallow either end."""
     assert SignalConfig(window_days=window_days).window_days == window_days
+
+
+# ==========================================================================
+# AC13: the error contract is closed over a bad `repo_root` as well, not only
+# over git's output
+#
+# `repo_root` is caller-supplied — a workspace whose checkout moved, was
+# deleted, or was never cloned. Measured at HEAD before these tests were
+# written:
+#
+#     compute_git_signals(Path("/tmp/does-not-exist-xyz"), SignalConfig())
+#         -> FileNotFoundError: [Errno 2] ... '/tmp/does-not-exist-xyz'
+#     compute_git_signals(Path("/etc/hosts"), SignalConfig())
+#         -> NotADirectoryError: [Errno 20] ... '/etc/hosts'
+#
+# Both come from the subprocess layer resolving `cwd` BEFORE git runs, so
+# there is no exit code and no stderr for `read_history`'s stderr branch to
+# classify: the guard has to be an explicit check (or an `OSError`
+# conversion) in `read_history`, not a third stderr marker. A directory that
+# exists and holds no repository is NOT this case and keeps its current
+# behaviour of git exit 128 -> GitSignalsReadError; the closure test at the
+# end of this section pins both beside each other.
+#
+# The five backlog consumers (300/301/302/303/305) catch against the
+# package's documented two-error contract, and AC9's "a failed read deletes
+# no rows" holds here today only by the accident that the raise is early.
+# ==========================================================================
+
+
+@pytest.fixture(name="missing_repo_root")
+def missing_repo_root_fixture(tmp_path: Path) -> Path:
+    """A path that is not there at all.
+
+    Built in a fixture like every other repository in this suite (R11), even
+    though the construction is one `/` — so that a future change to how these
+    roots are made has one place to change, and so a setup failure is an
+    ERROR rather than something the assertion could absorb.
+    """
+    root = tmp_path / "checkout-that-moved"
+    assert not root.exists()
+    return root
+
+
+@pytest.fixture(name="file_repo_root")
+def file_repo_root_fixture(tmp_path: Path) -> Path:
+    """A path that exists and is not a directory.
+
+    The sibling failure, and a different `OSError` subclass
+    (`NotADirectoryError`, errno 20, against `FileNotFoundError`'s errno 2),
+    so a guard written against one class alone does not satisfy both.
+    """
+    root = tmp_path / "checkout.tar"
+    root.write_bytes(b"not a directory\n")
+    assert root.is_file()
+    return root
+
+
+def test_a_repo_root_that_does_not_exist_raises_read_error_naming_the_path(
+    missing_repo_root, config
+):
+    """AC13. `FileNotFoundError` is outside the two-error contract this
+    package is sold on, so a consumer catching
+    `(GitSignalsReadError, GitSignalsParseError)` around a workspace whose
+    checkout has moved crashes instead of handling it."""
+    with pytest.raises(GitSignalsReadError) as caught:
+        compute_git_signals(missing_repo_root, config)
+
+    assert str(missing_repo_root) in str(caught.value)
+
+
+def test_a_repo_root_that_is_not_a_directory_raises_read_error_naming_the_path(
+    file_repo_root, config
+):
+    """The same criterion's second half. `NotADirectoryError` is a different
+    `OSError` subclass with a different errno, so the guard must cover the
+    family rather than the one class the missing-path case happens to
+    produce."""
+    with pytest.raises(GitSignalsReadError) as caught:
+        compute_git_signals(file_repo_root, config)
+
+    assert str(file_repo_root) in str(caught.value)
+
+
+@pytest.mark.parametrize("root_fixture", ["missing_repo_root", "file_repo_root"])
+def test_the_bad_root_guard_lives_at_the_git_seam(root_fixture, config, request):
+    """AC13 places the guard in `git_history.read_history`, which is the only
+    module in the package that reaches a filesystem path at all.
+
+    Asserted by calling `read_history` directly rather than by reading the
+    source: a guard that lived in `compute` or in `store` would leave the git
+    seam itself still raising the raw `OSError` at every other caller.
+    """
+    root = request.getfixturevalue(root_fixture)
+
+    with pytest.raises(GitSignalsReadError) as caught:
+        git_history.read_history(root, config)
+
+    assert str(root) in str(caught.value)
+
+
+def test_a_bad_root_raises_before_any_delete_so_both_tables_survive(
+    session, workspace, authored_repo, missing_repo_root, config
+):
+    """AC13's reason for existing beyond the exception class.
+
+    Asserted with NO rollback between the failure and the read: the property
+    is that the writer never reached its delete, not that a rollback undid
+    one. Both tables are checked, because `refresh_workspace_signals` clears
+    the pair table as well and a guard placed after the first delete would
+    leave the signal rows standing while the pairs were gone.
+    """
+    refresh_workspace_signals(session, workspace.id, authored_repo, config)
+    signals_before = {
+        row.file_path: row.churn_commits for row in _signal_rows(session, workspace.id)
+    }
+    pairs_before = {
+        (p.file_path, p.partner_path): p.support for p in _pair_rows(session, workspace.id)
+    }
+    assert signals_before
+    assert pairs_before
+
+    with pytest.raises(GitSignalsReadError):
+        refresh_workspace_signals(session, workspace.id, missing_repo_root, config)
+
+    assert {
+        row.file_path: row.churn_commits for row in _signal_rows(session, workspace.id)
+    } == signals_before
+    assert {
+        (p.file_path, p.partner_path): p.support for p in _pair_rows(session, workspace.id)
+    } == pairs_before
+
+
+@pytest.mark.parametrize("root_fixture", ["missing_repo_root", "file_repo_root", "not_a_repo"])
+def test_no_bad_repo_root_escapes_the_two_error_contract(root_fixture, config, request):
+    """AC13 extends AC12(c)'s closure to the other input the package takes.
+
+    `not_a_repo` sits in the same parametrization deliberately: it is the one
+    bad root that already behaves (git runs, exits 128, stderr classifies),
+    and AC13 says it must keep doing so. A guard that short-circuits every
+    non-repository path before git runs would pass the two cases above and
+    quietly strip this one of the exit code and stderr
+    `GitSignalsReadError` carries.
+    """
+    root = request.getfixturevalue(root_fixture)
+
+    try:
+        compute_git_signals(root, config)
+    except (GitSignalsReadError, GitSignalsParseError):
+        pass
+    except Exception as error:  # noqa: BLE001 - the class of what escapes IS the assertion
+        pytest.fail(f"{type(error).__name__} escapes the package's two-error contract: {error}")
+    else:
+        pytest.fail(f"{root_fixture} was accepted rather than rejected")
+
+
+def test_a_directory_that_is_not_a_repository_still_carries_gits_own_exit(not_a_repo, config):
+    """The regression AC13's guard could cause, stated on its own.
+
+    An over-eager `is_dir()` check that raised for anything without a `.git`
+    would satisfy every assertion above while destroying the information the
+    existing contract carries: git's real exit code and its real stderr.
+    """
+    with pytest.raises(GitSignalsReadError) as caught:
+        compute_git_signals(not_a_repo, config)
+
+    assert caught.value.returncode != 0
+    assert caught.value.stderr
