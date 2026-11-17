@@ -24,6 +24,7 @@ slow one costs.
 from __future__ import annotations
 
 import ast
+import difflib
 import os
 import re
 import sys
@@ -65,6 +66,7 @@ from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.extract import extract
 from loregarden.services.symbol_map.sources import detect, head_sha, tracked_files
 from sqlalchemy import event, text
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine, select
 from tests.import_scan import imported_names
 
@@ -1522,3 +1524,814 @@ def test_nothing_builds_or_schedules_the_map(surface):
     ]
 
     assert offenders == []
+
+
+# ==========================================================================
+# ADVERSARIAL SUITE (test-break stage)
+#
+# Everything below this line was added by the test-break stage against the
+# suite above. Each test names the specific way a build that passes every
+# test above can still be wrong. Grouped by the dimension it attacks rather
+# than by the requirement it defends, because the gaps are in the corners
+# between requirements.
+# ==========================================================================
+
+
+#: A module whose every definition is decorated, so `lineno` is measured
+#: against the `def`/`class` line and not against the first decorator.
+#: `ast.FunctionDef.lineno` has been the `def` line since 3.8; a hand-rolled
+#: "first line of the node's source" is where it stops being.
+DECORATED_MODULE = '''\
+"""Decorated shapes."""
+
+import functools
+
+REGISTRY = {}
+
+
+def register(fn):
+    REGISTRY[fn.__name__] = fn
+    return fn
+
+
+@register
+@functools.cache
+def cached_lookup():
+    return 1
+
+
+@register
+class Registered:
+    @property
+    def value(self):
+        return 1
+
+    @staticmethod
+    @functools.cache
+    def helper():
+        return 2
+'''
+
+#: (name, kind, line, parent) for DECORATED_MODULE. Every line is the
+#: `def`/`class` line, never the decorator above it.
+DECORATED_EXPECTED = {
+    ("REGISTRY", SymbolKind.CONSTANT, 5, ""),
+    ("register", SymbolKind.FUNCTION, 8, ""),
+    ("cached_lookup", SymbolKind.FUNCTION, 15, ""),
+    ("Registered", SymbolKind.CLASS, 20, ""),
+    ("value", SymbolKind.METHOD, 22, "Registered"),
+    ("helper", SymbolKind.METHOD, 27, "Registered"),
+}
+
+#: Export shapes this repository actually uses, measured at HEAD a4d45f9f8f
+#: over `client/src/**`: `export async function` in 15 files, a generic
+#: `export function name<T>` in 18, `export default function` in 2,
+#: `export abstract class` in 1. A tier that handles only the shapes in
+#: `TS_MODULE` above loses every symbol in those files and reports nothing.
+TS_REAL_SHAPES = """\
+export async function loadThing(): Promise<number> {
+  return 1;
+}
+
+export function identity<T extends object>(value: T): T {
+  return value;
+}
+
+export abstract class BaseThing {
+  abstract run(): void;
+}
+
+export default function Entry(): number {
+  return 1;
+}
+
+export type Handler<T> = (value: T) => void;
+
+export enum Flag {
+  On,
+}
+"""
+
+TS_REAL_SHAPES_EXPECTED = {
+    ("loadThing", SymbolKind.FUNCTION, 1),
+    ("identity", SymbolKind.FUNCTION, 5),
+    ("BaseThing", SymbolKind.CLASS, 9),
+    ("Entry", SymbolKind.FUNCTION, 13),
+    ("Handler", SymbolKind.TYPE_ALIAS, 17),
+    ("Flag", SymbolKind.ENUM, 19),
+}
+
+#: Declarations that are not declarations. A line-oriented regex that does not
+#: discard comments matches every one of these and invents six identifiers
+#: that exist nowhere — the precise failure the ticket's opening paragraph
+#: says a map is built to prevent.
+TS_GHOSTS = """\
+// export function lineCommented() {}
+/**
+ * export class DocCommented {}
+ * export const DOC_CONSTANT = 1;
+ */
+/*
+export function blockCommented() {}
+export interface BlockCommented {}
+*/
+export const quoted = "export interface InsideAString {}";
+export const real = 1;
+"""
+
+
+@pytest.fixture(name="rich_repo")
+def rich_repo_fixture(tmp_path: Path) -> Path:
+    """Decorated Python, the TypeScript shapes this repo really uses, and the
+    declarations that only look like declarations."""
+    root = _init(tmp_path / "rich")
+    _write(root, "pkg/decorated.py", DECORATED_MODULE)
+    _write(root, "pkg/stub.pyi", "def stubbed() -> int: ...\n")
+    _write(root, "web/shapes.ts", TS_REAL_SHAPES)
+    _write(root, "web/ghosts.ts", TS_GHOSTS)
+    _commit(root, "feat: the shapes the first fixture does not hold")
+    return root
+
+
+@pytest.fixture(name="awkward_paths_repo")
+def awkward_paths_repo_fixture(tmp_path: Path) -> Path:
+    """Tracked paths whose names git does not print verbatim.
+
+    `git ls-files` C-quotes any path holding a byte above 0x7f, so a tracked
+    `pkg_Ω.py` is printed as `"pkg_\\316\\251.py"` — a path that exists on no
+    filesystem. Verified in a scratch repository on this machine. A build
+    that splits the output into lines and opens what it finds records a
+    parse failure for a file that parses, under a path nothing can look up.
+    """
+    root = _init(tmp_path / "awkward")
+    _write(root, "pkg/ascii.py", "def plain():\n    return 1\n")
+    _write(root, "pkg/omega_Ω.py", "def omega():\n    return 1\n")
+    _write(root, "web/with space.ts", "export const SPACED = 1;\n")
+    _commit(root, "feat: paths git does not print verbatim")
+    return root
+
+
+@pytest.fixture(name="unreadable_source_repo")
+def unreadable_source_repo_fixture(tmp_path: Path) -> Path:
+    """Two tracked, *supported* paths that cannot be read.
+
+    Both are reachable without doing anything exotic: `git rm --cached` is
+    rare, but deleting a file without committing the delete is what every
+    working tree looks like mid-edit, and a symlink whose target is gone is
+    an ordinary state of a tree that tracks links.
+    """
+    root = _init(tmp_path / "unreadable-source")
+    _write(root, "survivor.py", "def survivor():\n    return 1\n")
+    _write(root, "deleted.py", "def deleted():\n    return 1\n")
+    (root / "dangling.ts").symlink_to(root / "nowhere.ts")
+    _commit(root, "feat: two supported paths that will not read")
+    (root / "deleted.py").unlink()
+    return root
+
+
+@pytest.fixture(name="duplicate_names_repo")
+def duplicate_names_repo_fixture(tmp_path: Path) -> Path:
+    """One name defined in three files, plus two paths a SQL `LIKE` confuses.
+
+    `a_b.py` and `axb.py` differ by one character, and that character is
+    `LIKE`'s single-character wildcard.
+    """
+    root = _init(tmp_path / "dupes")
+    for n in range(3):
+        _write(root, f"pkg/mod{n}.py", "def calculate_total_price():\n    return 0\n")
+    _write(root, "pkg/a_b.py", "def underscored():\n    return 1\n")
+    _write(root, "pkg/axb.py", "def crossed():\n    return 1\n")
+    _commit(root, "feat: one name, three sites")
+    return root
+
+
+@pytest.fixture(name="window_repo")
+def window_repo_fixture(tmp_path: Path) -> Path:
+    """Names sitting exactly on both edges of R5.5's lossless window.
+
+    For the 13-character query `parse_request` the window is
+    [ceil(39/7), floor(91/3)] = [6, 30]. `parse_` is 6 characters and scores
+    2*6/19 = 0.63; the 29-character name scores 2*13/42 = 0.62. Both clear
+    difflib's 0.6 cutoff, both are inside the window, and both are dropped by
+    any narrower window an implementer might reach for instead — a length
+    delta of +-5, say, which looks reasonable and silently loses them.
+    """
+    root = _init(tmp_path / "window")
+    _write(
+        root,
+        "edges.py",
+        "def parse_():\n    return 1\n\n\ndef parse_request_xxxxxxxxxxxxxxx():\n    return 2\n",
+    )
+    _write(root, "other.py", "def wholly_unrelated_identifier():\n    return 3\n")
+    _commit(root, "feat: both window edges")
+    return root
+
+
+def _source_line(root: Path, path: str, line: int) -> str:
+    return (root / path).read_text(encoding="utf-8").splitlines()[line - 1]
+
+
+def _declares(text: str, name: str, kind: SymbolKind) -> bool:
+    """Whether a line of source really declares `name` as `kind`.
+
+    An oracle independent of the extractor: the row says a symbol is at a
+    line, and the file either holds its declaration there or the row is
+    wrong. An off-by-one, a decorator line, and a name read out of a comment
+    all fail it, and none of them fail an expected-set comparison that was
+    written from the same misreading.
+    """
+    if not re.search(rf"\b{re.escape(name)}\b", text):
+        return False
+    if kind == SymbolKind.CLASS:
+        return bool(re.search(r"\b(class)\b", text))
+    if kind in (SymbolKind.FUNCTION, SymbolKind.METHOD):
+        return bool(re.search(r"\b(def|function|=>|\()", text))
+    if kind == SymbolKind.INTERFACE:
+        return "interface" in text
+    if kind == SymbolKind.TYPE_ALIAS:
+        return bool(re.search(r"\btype\b", text))
+    if kind == SymbolKind.ENUM:
+        return bool(re.search(r"\benum\b", text))
+    return bool(re.search(r"[:=]", text))
+
+
+# --------------------------------------------------------------------------
+# AC4 — the inherited-copy property the identity tests only approach
+# --------------------------------------------------------------------------
+
+
+def test_an_inherited_database_reads_as_absent_from_another_checkout(
+    session, workspace, worktree_pair
+):
+    """AC4's headline sentence, as behaviour rather than as derivation.
+
+    The database is copied into worktrees and scratch dirs, so a partition
+    built in the primary travels into every copy. The identity tests above
+    prove the two checkouts hash differently; none of them proves that a
+    reader in the second checkout therefore says NO_PARTITION. An
+    implementation that resolved the partition by workspace alone — one row
+    per workspace, the obvious shape — passes every one of them and hands the
+    worktree the primary's line numbers, which is the exact failure the sha
+    stamp exists to prevent and worse, because the sha would match.
+    """
+    primary, linked = worktree_pair
+    build_symbol_map(session, workspace.id, primary)
+
+    assert map_freshness(session, workspace.id, linked) == Freshness.NO_PARTITION
+    for read in (
+        definitions_for(session, workspace.id, linked, "render"),
+        outline_for(session, workspace.id, linked, "pkg/widget.py"),
+        suggest_names(session, workspace.id, linked, "rendr"),
+    ):
+        assert read.freshness == Freshness.NO_PARTITION
+        assert list(read.rows) == []
+
+
+def test_a_read_does_not_cross_into_another_checkouts_partition(session, workspace, worktree_pair):
+    """Two partitions, one workspace, one symbol name. A name lookup missing
+    its `partition_id` predicate returns both checkouts' rows, and the caller
+    cannot tell which line number belongs to the tree it is looking at —
+    `ix_symbol_map_symbol_name` is `(partition_id, name)` for this reason.
+    """
+    primary, linked = worktree_pair
+    build_symbol_map(session, workspace.id, primary)
+    build_symbol_map(session, workspace.id, linked)
+
+    from_primary = definitions_for(session, workspace.id, primary, "Widget")
+    from_linked = definitions_for(session, workspace.id, linked, "Widget")
+
+    assert [(r.path, r.line) for r in from_primary.rows] == [("pkg/widget.py", 8)]
+    assert [(r.path, r.line) for r in from_linked.rows] == [("pkg/widget.py", 10)]
+    assert from_primary.freshness == from_linked.freshness == Freshness.MATCHES
+
+
+def test_the_identity_ignores_how_the_path_is_spelled(tmp_path, monkeypatch):
+    """One checkout reached four ways is one partition. A hash over `str(path)`
+    gives four, and the fourth build silently founds a fifth partition rather
+    than replacing the first — the row growth the per-checkout key was priced
+    against, multiplied by however many spellings the callers use.
+    """
+    root = _init(tmp_path / "spelling")
+    (root / "sub").mkdir()
+    canonical = identify(root)
+
+    assert identify(Path(f"{root}/")) == canonical
+    assert identify(root / ".") == canonical
+    assert identify(root / "sub" / "..") == canonical
+    monkeypatch.chdir(tmp_path)
+    assert identify(Path("spelling")) == canonical
+
+
+def test_one_workspace_and_one_identity_can_hold_only_one_partition(session, workspace, tmp_path):
+    """AC4 names the UNIQUE key; nothing above asks the database to enforce it.
+    Without it a rebuild that inserts before deleting leaves two partitions
+    for one checkout and every reader picks one arbitrarily.
+    """
+    root = _init(tmp_path / "unique")
+    _register_partition(session, workspace.id, root)
+
+    session.add(
+        SymbolMapPartition(
+            workspace_id=workspace.id,
+            checkout_identity=identify(root),
+            checkout_root=str(Path(os.path.realpath(root))),
+            head_sha="1" * 40,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        session.commit()
+    session.rollback()
+
+
+def test_one_checkout_under_two_workspaces_keeps_two_partitions(
+    session, workspace, other_workspace, mapped_repo
+):
+    """The key is (workspace, identity), not identity. Two workspaces pointed
+    at one tree must not share a partition, and the second build must not
+    delete the first's rows on its way in.
+    """
+    first = build_symbol_map(session, workspace.id, mapped_repo)
+    second = build_symbol_map(session, other_workspace.id, mapped_repo)
+
+    assert len(session.exec(select(SymbolMapPartition)).all()) == 2
+    assert first.symbol_rows == second.symbol_rows
+    for ws in (workspace, other_workspace):
+        read = definitions_for(session, ws.id, mapped_repo, "render")
+        assert read.freshness == Freshness.MATCHES
+        assert len(read.rows) == 3
+
+
+# --------------------------------------------------------------------------
+# R3.1 — enumeration against paths and trees that do not cooperate
+# --------------------------------------------------------------------------
+
+
+def test_a_path_git_does_not_print_verbatim_is_still_the_path_on_disk(
+    session, workspace, awkward_paths_repo
+):
+    """Measured, not supposed: `git ls-files` prints `pkg/omega_Ω.py` as
+    `"pkg/omega_\\316\\251.py"`, quotes included, unless the call passes `-z`
+    or `core.quotePath=false`. Splitting the default output on newlines yields
+    a path that cannot be opened, so the file parses nowhere, is recorded as a
+    parse failure, and is filed under a name no `outline_for` will ever be
+    asked for. Nothing above would notice: every other fixture is ASCII.
+    """
+    files = tracked_files(awkward_paths_repo)
+
+    assert "pkg/omega_Ω.py" in files
+    assert "web/with space.ts" in files
+    assert not any(path.startswith('"') or "\\3" in path for path in files)
+
+    report = build_symbol_map(session, workspace.id, awkward_paths_repo)
+    partition = _partition(session, workspace.id, awkward_paths_repo)
+    rows = _file_rows(session, partition.id)
+
+    assert report.parse_failures == 0
+    assert rows["pkg/omega_Ω.py"].parse_status == ParseStatus.PARSED
+    assert [r.name for r in _symbols_in(session, partition.id, "pkg/omega_Ω.py")] == ["omega"]
+    assert [r.name for r in _symbols_in(session, partition.id, "web/with space.ts")] == ["SPACED"]
+
+
+def test_an_untracked_or_ignored_file_is_not_in_the_map(session, workspace, mapped_repo):
+    """The map's domain is what git tracks. A build that walked the directory
+    instead would index `node_modules`, `.venv` and every build artifact —
+    tens of thousands of rows per partition, against a design priced at a few
+    thousand — and would report symbols for files no commit contains.
+    """
+    _write(mapped_repo, ".gitignore", "ignored.py\n")
+    _write(mapped_repo, "ignored.py", "def ignored_symbol():\n    return 1\n")
+    _commit(mapped_repo, "chore: ignore one of them")
+    _write(mapped_repo, "untracked.py", "def untracked_symbol():\n    return 1\n")
+
+    build_symbol_map(session, workspace.id, mapped_repo)
+    partition = _partition(session, workspace.id, mapped_repo)
+    names = {r.name for r in _symbol_rows(session, partition.id)}
+
+    assert set(_file_rows(session, partition.id)) == set(tracked_files(mapped_repo))
+    assert "ignored.py" not in _file_rows(session, partition.id)
+    assert "untracked.py" not in _file_rows(session, partition.id)
+    assert "ignored_symbol" not in names
+    assert "untracked_symbol" not in names
+
+
+def test_a_tracked_source_that_cannot_be_read_is_recorded_rather_than_fatal(
+    session, workspace, unreadable_source_repo
+):
+    """R3.3 proves an *unsupported* file is never opened. A supported one is,
+    and git lists paths the filesystem will not produce bytes for: a file
+    deleted but not yet committed as deleted, and a symlink whose target is
+    gone. An unguarded `read_bytes()` raises `FileNotFoundError` out of the
+    build loop, so one mid-edit working tree loses the whole map rather than
+    one file — and the failure arrives as a traceback from a cache refresh,
+    which is the shape 'No silent failures' asks to be a recorded result.
+    """
+    report = build_symbol_map(session, workspace.id, unreadable_source_repo)
+    partition = _partition(session, workspace.id, unreadable_source_repo)
+    rows = _file_rows(session, partition.id)
+
+    assert [r.name for r in _symbols_in(session, partition.id, "survivor.py")] == ["survivor"]
+    for path in ("deleted.py", "dangling.ts"):
+        assert rows[path].parse_status == ParseStatus.PARSE_FAILED, path
+        assert rows[path].parse_error, path
+        assert _symbols_in(session, partition.id, path) == []
+    assert report.parse_failures == 2
+    assert report.files_seen == len(rows)
+
+
+def test_a_tree_with_no_supported_source_is_an_empty_map_not_a_missing_one(
+    session, workspace, tmp_path
+):
+    """Zero symbols is a legitimate answer and must not be spelled the same
+    way as 'never built'. A build that declines to write a partition when it
+    extracted nothing makes every later read say NO_PARTITION, and 282's
+    not-found channel then reports 'no map' for a workspace that has one.
+    """
+    root = _init(tmp_path / "docs-only")
+    _write(root, "README.md", "# docs\n")
+    _write(root, "notes.txt", "notes\n")
+    _commit(root, "docs: no source at all")
+
+    report = build_symbol_map(session, workspace.id, root)
+
+    assert report.files_seen == 2
+    assert report.symbol_rows == 0
+    assert report.unsupported_files == 2
+    assert map_freshness(session, workspace.id, root) == Freshness.MATCHES
+    read = definitions_for(session, workspace.id, root, "anything")
+    assert read.freshness == Freshness.MATCHES
+    assert list(read.rows) == []
+
+
+def test_a_repository_with_no_commits_never_stores_a_sha_that_reads_as_fresh(
+    session, workspace, tmp_path
+):
+    """An unborn HEAD is the state of every repository between `git init` and
+    its first commit, and `git rev-parse HEAD` exits 128 there. Refusing is a
+    correct answer. Storing `""` is not: a partition whose `head_sha` is empty
+    compares equal to the next empty read, so the map reports MATCHES for a
+    tree it has never seen.
+    """
+    root = _init(tmp_path / "unborn")
+    _write(root, "pkg/thing.py", "def thing():\n    return 1\n")
+
+    try:
+        report = build_symbol_map(session, workspace.id, root)
+    except Exception as exc:
+        assert str(exc), "a refusal has to say what it refused"
+        session.rollback()
+        assert session.exec(select(SymbolMapPartition)).all() == []
+        return
+
+    assert report.head_sha, "an empty sha makes every later read falsely fresh"
+    assert _partition(session, workspace.id, root).head_sha == report.head_sha
+
+
+# --------------------------------------------------------------------------
+# R3.4 — Python shapes the first fixture does not hold
+# --------------------------------------------------------------------------
+
+
+def test_a_decorated_definition_is_recorded_at_its_own_line(session, workspace, rich_repo):
+    """Nothing in `PY_MODULE` carries a decorator, and this repository is full
+    of them. `ast` reports the `def` line; a line taken from the node's source
+    segment, or from `decorator_list[0]`, reports the decorator's. Either is
+    plausible, both are off by one or more, and a caller sent to `@property`
+    instead of the method is sent to a line that is not the definition.
+    """
+    build_symbol_map(session, workspace.id, rich_repo)
+    partition = _partition(session, workspace.id, rich_repo)
+
+    rows = _symbols_in(session, partition.id, "pkg/decorated.py")
+
+    assert {(r.name, r.kind, r.line, r.parent) for r in rows} == DECORATED_EXPECTED
+
+
+def test_every_python_row_points_at_a_line_that_declares_it(session, workspace, rich_repo):
+    """The oracle the expected-sets cannot be: the row claims a line, and the
+    file is asked whether that line declares that name. An expected set
+    written from the same misreading as the extractor agrees with it; the
+    source does not.
+    """
+    build_symbol_map(session, workspace.id, rich_repo)
+    partition = _partition(session, workspace.id, rich_repo)
+
+    checked = 0
+    for path in ("pkg/decorated.py", "pkg/stub.pyi"):
+        for row in _symbols_in(session, partition.id, path):
+            text = _source_line(rich_repo, path, row.line)
+            assert _declares(text, row.name, row.kind), f"{path}:{row.line} {row.name!r} {text!r}"
+            checked += 1
+
+    assert checked >= len(DECORATED_EXPECTED)
+
+
+def test_a_pyi_stub_is_extracted_as_python(session, workspace, rich_repo):
+    """`detect` maps `.pyi` to PYTHON above; no build test then asks whether a
+    stub actually produces rows. A dispatcher keyed on `.py` alone passes the
+    first and silently indexes none of the stubs."""
+    build_symbol_map(session, workspace.id, rich_repo)
+    partition = _partition(session, workspace.id, rich_repo)
+    row = _file_rows(session, partition.id)["pkg/stub.pyi"]
+
+    assert row.language == SourceLanguage.PYTHON
+    assert row.extractor_tier == ExtractorTier.PYTHON_AST
+    assert row.parse_status == ParseStatus.PARSED
+    assert [r.name for r in _symbols_in(session, partition.id, "pkg/stub.pyi")] == ["stubbed"]
+
+
+def test_a_utf8_bom_does_not_make_a_module_unparseable(session, workspace, tmp_path):
+    """The sibling of the latin-1 case, and the one that actually occurs in
+    the wild. `ast.parse` skips a BOM in bytes; a decode to `str` leaves
+    `\\ufeff` in front of the first statement and raises. Verified under this
+    suite's 3.11.
+    """
+    root = _init(tmp_path / "bom")
+    _write_bytes(root, "bom.py", b"\xef\xbb\xbfdef after_a_bom():\n    return 1\n")
+    _commit(root, "feat: a BOM")
+
+    report = build_symbol_map(session, workspace.id, root)
+    partition = _partition(session, workspace.id, root)
+
+    assert report.parse_failures == 0
+    assert [r.name for r in _symbols_in(session, partition.id, "bom.py")] == ["after_a_bom"]
+
+
+def test_the_interpreter_guard_fires_before_anything_is_written(session, workspace, mapped_repo):
+    """AC3.7 pins the raise. A guard placed at the end of the build — after
+    the rows are computed and the old partition deleted — raises the same
+    error and leaves the workspace with no map at all, which is the state the
+    guard exists to avoid reaching by a different route.
+    """
+    with mock.patch.object(sys, "version_info", (3, 9, 18, "final", 0)):
+        with pytest.raises(InterpreterTooOldError):
+            build_symbol_map(session, workspace.id, mapped_repo)
+    session.rollback()
+
+    assert session.exec(select(SymbolMapPartition)).all() == []
+    assert session.exec(select(SymbolMapFile)).all() == []
+    assert session.exec(select(SymbolMapSymbol)).all() == []
+    assert map_freshness(session, workspace.id, mapped_repo) == Freshness.NO_PARTITION
+
+
+# --------------------------------------------------------------------------
+# R4 — TypeScript shapes this repository really contains, and ghosts
+# --------------------------------------------------------------------------
+
+
+def test_the_export_shapes_this_repository_uses_are_extracted(session, workspace, rich_repo):
+    """Counted at HEAD a4d45f9f8f over `client/src/**`: `export async
+    function` in 15 files, a generic `export function f<T>` in 18,
+    `export default function` in 2, `export abstract class` in 1. `TS_MODULE`
+    above holds none of them, so a tier that matches only its shapes passes
+    the whole suite and loses the exports of thirty-odd real files — silently,
+    because a missing symbol is indistinguishable from an absent one without
+    this assertion.
+    """
+    build_symbol_map(session, workspace.id, rich_repo)
+    partition = _partition(session, workspace.id, rich_repo)
+
+    rows = _symbols_in(session, partition.id, "web/shapes.ts")
+
+    assert {(r.name, r.kind, r.line) for r in rows} == TS_REAL_SHAPES_EXPECTED
+
+
+def test_a_declaration_inside_a_comment_or_a_string_is_not_a_symbol(session, workspace, rich_repo):
+    """Five invented identifiers in twelve lines, two of them at column zero
+    inside a commented-out block — the shape a reader meets in any file whose
+    old implementation is still sitting above the new one. A line-oriented
+    regex that does not discard comments reports every one as a definition,
+    and `suggest_names` then offers an identifier that exists nowhere — the
+    'confidently wrong' answer the ticket's opening paragraph calls worse than
+    no map, arriving through the one tier that cannot parse its way out.
+    """
+    build_symbol_map(session, workspace.id, rich_repo)
+    partition = _partition(session, workspace.id, rich_repo)
+
+    names = {r.name for r in _symbols_in(session, partition.id, "web/ghosts.ts")}
+
+    assert names == {"quoted", "real"}
+
+
+def test_every_typescript_row_points_at_a_line_that_declares_it(session, workspace, rich_repo):
+    """The source as oracle, for the tier that has no parser to check itself
+    against. An off-by-one in a line counter that walks the file by hand
+    survives every expected-set in this suite and sends every TypeScript
+    lookup one line wrong.
+    """
+    build_symbol_map(session, workspace.id, rich_repo)
+    partition = _partition(session, workspace.id, rich_repo)
+
+    checked = 0
+    for path in ("web/shapes.ts", "web/ghosts.ts"):
+        for row in _symbols_in(session, partition.id, path):
+            text = _source_line(rich_repo, path, row.line)
+            assert _declares(text, row.name, row.kind), f"{path}:{row.line} {row.name!r} {text!r}"
+            checked += 1
+
+    assert checked >= len(TS_REAL_SHAPES_EXPECTED)
+
+
+# --------------------------------------------------------------------------
+# R5 — the readers, adversarially
+# --------------------------------------------------------------------------
+
+
+def test_every_reader_says_no_partition_before_any_build(session, workspace, mapped_repo):
+    """`map_freshness` is checked for NO_PARTITION above; the three readers
+    are not. A reader that assumes a partition exists raises `NoResultFound`
+    out of a code-hits channel on the first query against a fresh workspace,
+    which is every workspace once.
+    """
+    for read in (
+        definitions_for(session, workspace.id, mapped_repo, "render"),
+        outline_for(session, workspace.id, mapped_repo, "pkg/widget.py"),
+        suggest_names(session, workspace.id, mapped_repo, "rendr"),
+    ):
+        assert read.freshness == Freshness.NO_PARTITION
+        assert list(read.rows) == []
+
+
+def test_every_reader_carries_the_mismatch_verdict_after_head_moves(
+    session, workspace, mapped_repo
+):
+    """Only `definitions_for` is exercised against a moved HEAD above. The
+    verdict has to travel on all three, or a consumer that reads an outline or
+    takes a suggestion gets pre-edit line numbers with no way to know.
+    """
+    build_symbol_map(session, workspace.id, mapped_repo)
+    _write(mapped_repo, "pkg/later.py", "def later():\n    return 1\n")
+    _commit(mapped_repo, "feat: move HEAD past the build")
+
+    outline = outline_for(session, workspace.id, mapped_repo, "pkg/widget.py")
+    suggested = suggest_names(session, workspace.id, mapped_repo, "rendr")
+
+    assert outline.freshness == Freshness.SHA_MISMATCH
+    assert outline.rows, "stale rows are still returned, labelled stale"
+    assert suggested.freshness == Freshness.SHA_MISMATCH
+    assert "render" in suggested.rows
+
+
+def test_suggest_names_agrees_with_a_full_scan_oracle(session, workspace, window_repo):
+    """AC8's narrowing is only safe if it is lossless, and 'provably lossless'
+    is a claim about an implementation nobody has written yet. This computes
+    the unnarrowed answer with `difflib` over every name in the partition and
+    demands the narrowed one equal it. A window tightened for speed, a cutoff
+    nudged, or a limit applied before ranking all fail here and nowhere else.
+    """
+    build_symbol_map(session, workspace.id, window_repo)
+    partition = _partition(session, workspace.id, window_repo)
+    every_name = sorted({row.name for row in _symbol_rows(session, partition.id)})
+
+    read = suggest_names(session, workspace.id, window_repo, "parse_request")
+
+    assert list(read.rows) == difflib.get_close_matches("parse_request", every_name, 5, 0.6)
+
+
+def test_the_narrowing_window_keeps_the_names_on_its_own_boundaries(
+    session, workspace, window_repo
+):
+    """The two names a plausible-but-wrong window drops. For the 13-character
+    query the lossless window is [6, 30]: `parse_` is 6 characters and scores
+    0.63, `parse_request_xxxxxxxxxxxxxxx` is 29 and scores 0.62. A window of
+    +-5 characters, or one derived from the cutoff with the inequality the
+    wrong way round, returns neither and returns no error either.
+    """
+    build_symbol_map(session, workspace.id, window_repo)
+
+    read = suggest_names(session, workspace.id, window_repo, "parse_request")
+
+    assert set(read.rows) >= {"parse_", "parse_request_xxxxxxxxxxxxxxx"}
+    assert "wholly_unrelated_identifier" not in read.rows
+
+
+def test_suggest_names_offers_each_name_once(session, workspace, duplicate_names_repo):
+    """One name defined in three files fills three of the five suggestion
+    slots with the same string if the query selects rows rather than distinct
+    names — so a caller checking an invented identifier is offered one
+    candidate where it asked for five.
+    """
+    build_symbol_map(session, workspace.id, duplicate_names_repo)
+
+    read = suggest_names(session, workspace.id, duplicate_names_repo, "calculate_total_pric")
+
+    assert read.rows.count("calculate_total_price") == 1
+    assert len(read.rows) == len(set(read.rows))
+
+
+def test_no_reader_treats_its_argument_as_a_pattern(session, workspace, duplicate_names_repo):
+    """`_` and `%` are SQL's wildcards and ordinary characters in a Python
+    identifier and a path. A `LIKE` anywhere in the lookup turns
+    `outline_for("pkg/a_b.py")` into a match on `pkg/axb.py` as well, and a
+    name query of `%` into the whole map. The arguments are caller-supplied —
+    282 passes query terms an LLM wrote — so this is reachable, not theatrical.
+    """
+    build_symbol_map(session, workspace.id, duplicate_names_repo)
+
+    outline = outline_for(session, workspace.id, duplicate_names_repo, "pkg/a_b.py")
+    assert [r.name for r in outline.rows] == ["underscored"]
+
+    for pattern in ("%", "_", "calculate%", "'"):
+        read = definitions_for(session, workspace.id, duplicate_names_repo, pattern)
+        assert list(read.rows) == [], pattern
+        assert read.freshness == Freshness.MATCHES
+
+
+def test_the_readers_use_the_indexes_the_criteria_pay_for(
+    session, workspace, mapped_repo, recorded_sql
+):
+    """AC3 asks for five indexes that 'cover both access patterns'. Asserting
+    the indexes exist does not assert anything uses them: a lookup that filters
+    in Python after selecting the partition's rows, or one whose predicate
+    column order defeats `(partition_id, name)`, passes the DDL test and scans
+    the largest table in the schema on every query term.
+    """
+    build_symbol_map(session, workspace.id, mapped_repo)
+    recorded_sql.clear()
+
+    definitions_for(session, workspace.id, mapped_repo, "render")
+    outline_for(session, workspace.id, mapped_repo, "pkg/widget.py")
+
+    over_symbols = [
+        (statement, params)
+        for statement, params in recorded_sql
+        if "symbol_map_symbols" in statement and statement.lstrip().upper().startswith("SELECT")
+    ]
+    assert over_symbols, "the readers are expected to query the symbol table"
+    for statement, params in over_symbols:
+        plan = (
+            session.connection()
+            .exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", params)
+            .fetchall()
+        )
+        details = [row[-1] for row in plan]
+        assert not any(
+            re.match(r"SCAN (TABLE )?symbol_map_symbols\b", str(detail)) for detail in details
+        ), (statement, details)
+
+
+def test_two_builds_of_one_unchanged_tree_store_the_same_rows(session, workspace, mapped_repo):
+    """Determinism, stated as a property rather than hoped for. Extraction
+    order, a set iterated into the insert, or a dict keyed on something
+    unstable all produce a map that differs between two runs over identical
+    input — and a map that cannot reproduce itself cannot be compared against
+    the previous one, which is how 284 decides what to refresh.
+    """
+    first_report = build_symbol_map(session, workspace.id, mapped_repo)
+    first = sorted(
+        (r.qualified_name, r.name, r.kind, r.line, r.parent)
+        for r in _symbol_rows(session, _partition(session, workspace.id, mapped_repo).id)
+    )
+
+    second_report = build_symbol_map(session, workspace.id, mapped_repo)
+    second = sorted(
+        (r.qualified_name, r.name, r.kind, r.line, r.parent)
+        for r in _symbol_rows(session, _partition(session, workspace.id, mapped_repo).id)
+    )
+
+    assert first == second
+    assert first_report.symbol_rows == second_report.symbol_rows
+    assert first_report.head_sha == second_report.head_sha
+
+
+def test_a_file_with_thousands_of_declarations_is_extracted_completely(
+    session, workspace, tmp_path
+):
+    """The scale the measured repository actually has, in one file: ~47,000
+    symbols over 3,028 files is an average of fifteen and a tail far above it.
+    A regex that backtracks, a recursion over the AST, or a per-symbol
+    round-trip to the database each turn a 2,000-declaration module into a
+    test that does not finish — which is how this one fails. No wall-clock
+    bound is asserted: an absolute literal passes on an idle machine and
+    fails under load (`test_suite_clock_hermeticity.py`), and the failure
+    mode worth catching here is non-termination, not slowness.
+    """
+    root = _init(tmp_path / "wide")
+    _write(root, "wide.py", "".join(f"def fn_{n}():\n    return {n}\n\n" for n in range(2_000)))
+    _write(root, "wide.ts", "".join(f"export const CONST_{n} = {n};\n" for n in range(2_000)))
+    _commit(root, "feat: two thousand of each")
+
+    report = build_symbol_map(session, workspace.id, root)
+    partition = _partition(session, workspace.id, root)
+
+    assert report.symbol_rows == 4_000
+    assert len(_symbol_rows(session, partition.id)) == 4_000
+    last = {r.name: r.line for r in _symbols_in(session, partition.id, "wide.py")}
+    assert last["fn_0"] == 1
+    assert last["fn_1999"] == 1 + 3 * 1_999
+
+
+def test_the_retirement_repair_over_an_empty_finding_list_deletes_nothing(
+    session, workspace, mapped_repo
+):
+    """The repair's own boundary case. A repair that enumerates partitions
+    itself rather than acting on the violations it is handed deletes on a pass
+    that found nothing — including on the refusal path, where the detector
+    deliberately returns a finding that is not a partition.
+    """
+    build_symbol_map(session, workspace.id, mapped_repo)
+    before = len(_symbol_rows(session, _partition(session, workspace.id, mapped_repo).id))
+
+    assert partitions_module.retire_orphaned_partitions(session, []) == 0
+
+    assert len(session.exec(select(SymbolMapPartition)).all()) == 1
+    assert len(_symbol_rows(session, _partition(session, workspace.id, mapped_repo).id)) == before
