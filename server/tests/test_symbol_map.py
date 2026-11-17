@@ -1021,8 +1021,11 @@ def test_a_rebuild_replaces_the_partitions_rows_rather_than_accumulating_them(
     session, workspace, mapped_repo
 ):
     first = build_symbol_map(session, workspace.id, mapped_repo)
-    (mapped_repo / "pkg" / "other.py").write_text("def only_one():\n    return 1\n")
-    _commit(mapped_repo, "refactor: shrink other.py")
+    # The edit has to REMOVE a definition, not rename one: swapping
+    # `def render()` for `def only_one()` leaves the count where it was, and
+    # the assertion below then fails against a build that replaced correctly.
+    (mapped_repo / "pkg" / "other.py").write_text("# every definition here is gone\n")
+    _commit(mapped_repo, "refactor: empty other.py")
 
     second = build_symbol_map(session, workspace.id, mapped_repo)
     partition = _partition(session, workspace.id, mapped_repo)
@@ -1033,6 +1036,10 @@ def test_a_rebuild_replaces_the_partitions_rows_rather_than_accumulating_them(
     assert len(session.exec(select(SymbolMapPartition)).all()) == 1, (
         "one partition per (workspace, checkout), not one per build"
     )
+    assert [r.path for r in definitions_for(session, workspace.id, mapped_repo, "render").rows] == [
+        "pkg/widget.py",
+        "pkg/widget.py",
+    ], "the removed definition is gone from the map, not left behind beside the new rows"
 
 
 def test_a_failed_rebuild_leaves_the_previous_partition_intact(session, workspace, mapped_repo):

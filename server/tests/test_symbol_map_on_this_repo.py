@@ -35,21 +35,34 @@ from loregarden.services.symbol_map import build_symbol_map, definitions_for, ou
 from loregarden.services.symbol_map.checkout_identity import identify
 from sqlmodel import Session, select
 
-#: Measured on this repository at HEAD a4d45f9f8f on 2026-11-17, by the plan
-#: and spec stages: 3,476 tracked paths (1,727 `.py`/`.pyi`, 1,301
-#: `.ts`/`.tsx`, 448 unsupported) and ~45-50k symbols in ~1.9-2.7 s
-#: single-threaded. The ticket's own "about 4,000 symbols across 625 source
-#: files" is stale by roughly 11x and is not what these bounds encode.
+#: MEASURED, not estimated. One partition built on this repository at HEAD
+#: ca54966801 on 2026-11-17, into a scratch SQLite carrying the final schema
+#: before the migration was written (AC11 / R7.1, evidence artifact
+#: f983c877-d074-4f83-bc3b-56f672d2e0ae):
 #:
-#: The implementer REPLACES these with the AC11 evidence's own numbers, kept
-#: wide enough that ordinary growth does not fail the suite and tight enough
-#: that a build which silently stops extracting does.
-EXPECTED_MIN_FILES = 2_500
-EXPECTED_MIN_SYMBOLS = 20_000
+#:     files_seen 3,479   symbol_rows 33,583   unsupported 448
+#:     parse_failures 0   elapsed 7.9 s        partition 18.78 MB
+#:
+#: The plan's section 0 estimate of 45-50k symbols was an upper bound over
+#: TypeScript declarations that counted indented and commented-out ones the
+#: shipped tier does not claim; its 1.9-2.7 s timed extraction alone, with no
+#: git read, no 3,479 file reads and no SQLite write.
+#:
+#: Each bound below fails on a different regression, and each is wide enough
+#: that ordinary growth does not fail the suite: a collapsed file
+#: enumeration, an extractor that stops producing rows, a build slow enough
+#: to be felt on a run's critical path (7x headroom, because this suite runs
+#: under xdist on a shared machine), and a row width that would make
+#: per-checkout keying the wrong trade.
+EXPECTED_MIN_FILES = 3_000
+EXPECTED_MIN_SYMBOLS = 28_000
 EXPECTED_MAX_SECONDS = 60.0
-#: Bytes added to the database by one partition. ~6 MB measured; the ceiling is
-#: the term that prices per-checkout keying across ~83 live checkouts, so a
-#: tenfold regression here is a design question, not a slow test.
+#: Bytes added to the database by one partition. 18.78 MB measured; the
+#: ceiling is the term that prices per-checkout keying across the ~83 live
+#: checkouts, so a threefold regression here is a design question and not a
+#: slow test. Most of the present width is the 36-character uuid4 string
+#: primary keys, three per symbol row, plus three indexes on the symbol
+#: table — narrowing them is additive and does not reverse the partition key.
 EXPECTED_MAX_PARTITION_BYTES = 60 * 1024 * 1024
 
 
