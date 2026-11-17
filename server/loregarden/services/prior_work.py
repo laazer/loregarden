@@ -28,7 +28,12 @@ from loregarden.models.domain.enums import (
     MemoryStoreState,
     RetrievalEmptiness,
 )
-from loregarden.services.retrieval_basis import RetrievalBasis, untouched
+from loregarden.services.retrieval_basis import (
+    Reduction,
+    RetrievalBasis,
+    reduce_to,
+    untouched,
+)
 from loregarden.services.term_overlap import TermSelection, select_terms, terms
 from sqlmodel import Session, func, select
 
@@ -75,6 +80,7 @@ def _basis(
     emptiness: RetrievalEmptiness,
     selection: TermSelection | None = None,
     untouched_sentence: str = "",
+    reductions: dict[str, Reduction] | None = None,
 ) -> RetrievalBasis:
     return RetrievalBasis(
         corpus_total=corpus_total,
@@ -83,7 +89,9 @@ def _basis(
         legs=_LEGS_NOT_QUERIED,
         emptiness=emptiness,
         dropped_terms=dict(selection.dropped) if selection else {},
+        ceiling_applied=bool(selection and selection.ceiling_applied),
         untouched_sentence=untouched_sentence,
+        reductions=dict(reductions or {}),
     )
 
 
@@ -191,6 +199,17 @@ def search_prior_work(
     scored.sort(key=lambda row: row[0], reverse=True)
     emitted = scored[:limit]
     matched_ids = {ticket.id for _, ticket, _ in emitted}
+    # `not_examined` counts rows the scan never reached. This counts matches
+    # it *did* reach and then dropped, which is a different fact and the one
+    # a caller needs to know the answer was capped rather than exhausted. The
+    # omitted external ids travel inline, so a caller that wants a dropped
+    # match can ask for it by name.
+    results_reduction = reduce_to(
+        [ticket.external_id for _, ticket, _ in scored],
+        [ticket.external_id for _, ticket, _ in emitted],
+        reason=f"the reply carries at most {limit} results, best match first",
+        key=str,
+    )
     sentence = untouched(
         _zero_hit_areas(candidates, matched_ids),
         scope=f"the {scanned} settled tickets scanned in {slug or 'every workspace'}",
@@ -213,6 +232,7 @@ def search_prior_work(
             scanned=scanned,
             emptiness=(RetrievalEmptiness.MATCHED if results else RetrievalEmptiness.NO_OVERLAP),
             selection=selection,
+            reductions={"results": results_reduction},
             untouched_sentence=sentence,
         ),
     }

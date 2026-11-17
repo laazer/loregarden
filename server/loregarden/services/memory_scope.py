@@ -24,8 +24,8 @@ from loregarden.models.domain.enums import (
     MemoryStoreState,
     RetrievalEmptiness,
 )
-from loregarden.services.retrieval_basis import RetrievalBasis, untouched
-from loregarden.services.term_overlap import select_terms
+from loregarden.services.retrieval_basis import Reduction, RetrievalBasis, untouched
+from loregarden.services.term_overlap import TermSelection
 
 #: A workspace slug becomes a directory name under the vault, so it must be
 #: one bare segment: no separator, no traversal, no NUL.
@@ -98,35 +98,39 @@ def sample_readiness(
 
 
 def search_basis(
-    query: str,
     *,
     workspace_slug: str,
     readiness: dict[MemoryStoreKind, MemoryStoreState],
+    selection: TermSelection,
     node_type_counts: dict[str, int],
     graph_hits: list[dict[str, Any]],
     obsidian_hits: list[dict[str, Any]],
+    reductions: dict[str, Reduction] | None = None,
 ) -> RetrievalBasis:
     """Why a memory search answered with the hits it did.
 
+    `selection` is passed in rather than recomputed here: the caller searched
+    on those terms, and a basis that re-derived them could describe a
+    different query from the one that ran. `ceiling_applied` travels with it,
+    because an empty `dropped_terms` means "nothing was too common" only when
+    the ceiling ran — on this path it never does, since the memory graph has
+    no corpus count, and saying so is the honest answer AC8 asks for.
+
     `corpus_total` is the queried workspace's visible node count, which the
     graph already keeps per `node_type`, so this is arithmetic over a count
-    that was going to be taken anyway rather than a second scan. A `LIKE` over
-    the scope reads all of it, so `scanned` equals it and `not_examined` is
-    honestly zero — unlike `search_prior_work`, which stops at 400.
+    that was going to be taken anyway rather than a second scan. The term
+    search reads the whole scope, so `scanned` equals it and `not_examined` is
+    honestly zero — unlike `search_prior_work`, which stops at 400. What the
+    reply dropped *after* matching is a `Reduction`, not `not_examined`.
 
     The untouched sentence names zero-hit kinds in the QUERIED workspace only.
     Naming them in other workspaces would mean opening their SQLite files,
     which is exactly the speculative work the readiness sample exists to
     avoid, so the sentence says which scope it covers.
-
-    No corpus count reaches `select_terms` here: the graph leg gets the
-    allowlist and the floor, and the basis says the ceiling did not run rather
-    than reporting a share nobody measured.
     """
     corpus_total = sum(node_type_counts.values())
     hit_kinds = {hit.get("node_type") for hit in graph_hits}
     ranked = [kind for kind, _ in sorted(node_type_counts.items(), key=lambda pair: -pair[1])]
-    selection = select_terms(query)
     return RetrievalBasis(
         corpus_total=corpus_total,
         scanned=corpus_total,
@@ -134,10 +138,12 @@ def search_basis(
         legs={kind.value: state for kind, state in readiness.items()},
         emptiness=search_emptiness(readiness, selection.kept, graph_hits, obsidian_hits),
         dropped_terms=dict(selection.dropped),
+        ceiling_applied=selection.ceiling_applied,
         untouched_sentence=untouched(
             [kind for kind in ranked if kind not in hit_kinds],
             scope=f"workspace {workspace_slug.strip() or 'base'}",
         ),
+        reductions=dict(reductions or {}),
     )
 
 

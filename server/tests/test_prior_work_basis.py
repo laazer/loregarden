@@ -326,3 +326,79 @@ def test_the_document_frequency_is_counted_in_the_pass_that_already_tokenizes(
     basis = answer["basis"]
     assert basis.scanned <= basis.corpus_total
     assert basis.scanned <= _MAX_SCANNED
+
+
+# --- AC10 the cap is a reduction, and the omitted set travels inline -------
+
+
+def test_the_result_cap_is_recorded_as_a_reduction_over_what_matched(tmp_path):
+    """`scored[:limit]` recorded nothing: `len(scored)` was lost, so a caller
+    could not tell a complete answer from a capped one.
+
+    `not_examined` does not cover this. That counts rows the scan never
+    reached; these were matched and then dropped, which is the fact a caller
+    needs to know the answer understates itself.
+    """
+    session = _session(tmp_path)
+    for n in range(8):
+        _ticket(session, f"plumb-{n}", f"Smart import of markdown tickets number {n}")
+
+    answer = search_prior_work(session, "smart import markdown", workspace_slug="ws", limit=3)
+    reduction = answer["basis"].reductions["results"]
+
+    assert len(answer["results"]) == 3
+    assert (reduction.total, reduction.emitted, reduction.truncated) == (8, 3, 5)
+    assert reduction.reason.strip()
+
+
+def test_the_omitted_results_are_named_inline_so_the_cap_is_reversible(tmp_path):
+    """AC10 inlines the omitted set rather than persisting it: there is no
+    recovery store to read from, so ids that do not travel are unreachable."""
+    session = _session(tmp_path)
+    for n in range(6):
+        _ticket(session, f"plumb-{n}", f"Smart import of markdown tickets number {n}")
+
+    answer = search_prior_work(session, "smart import markdown", workspace_slug="ws", limit=2)
+    emitted = {hit["external_id"] for hit in answer["results"]}
+    omitted = set(answer["basis"].reductions["results"].omitted)
+
+    assert len(omitted) == 4
+    assert omitted.isdisjoint(emitted)
+    assert emitted | omitted == {f"plumb-{n}" for n in range(6)}
+
+
+def test_an_uncapped_answer_records_a_reduction_that_dropped_nothing(tmp_path):
+    """Absence of truncation is a measurement too: a missing reduction would
+    leave a reader unable to tell "nothing dropped" from "nobody counted"."""
+    session = _session(tmp_path)
+    _ticket(session, "only-one", "Smart import of markdown tickets")
+
+    reduction = search_prior_work(session, "smart import markdown", workspace_slug="ws")[
+        "basis"
+    ].reductions["results"]
+
+    assert (reduction.total, reduction.emitted, reduction.truncated) == (1, 1, 0)
+    assert list(reduction.omitted) == []
+
+
+def test_the_envelope_carries_the_omitted_ids_in_partial(client):
+    """The agent reads `partial`, not the service return. A reduction the tool
+    drops is the same truncation with more code behind it."""
+    from tests.mcp_helpers import call_mcp
+
+    response = call_mcp(
+        client,
+        "loregarden_search_prior_work",
+        {"query": "quantum blockchain renderer", "workspace_slug": "loregarden"},
+    )
+    payload = json.loads(response["result"]["content"][0]["text"])
+    results = payload["basis"]["reductions"]["results"]
+
+    # A scan that matched nothing still reports its reduction rather than
+    # omitting the key: "nothing was dropped" is a measurement, and an absent
+    # key would be indistinguishable from nobody counting.
+    assert results["omitted"] == []
+    assert results["total"] == 0
+    # Nothing was truncated, so `partial` says nothing — it lists what is
+    # missing, and a reduction that dropped nothing is not missing anything.
+    assert not any(key.startswith("truncated_") for key in payload["partial"])

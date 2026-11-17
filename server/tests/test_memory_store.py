@@ -785,9 +785,18 @@ def test_recall_related_never_pre_filters_through_search(vault_dir, tmp_path):
     assert len(ranked) == 1
 
 
-def test_service_search_still_substring_matches_and_keeps_its_envelope(vault_dir, tmp_path):
+def test_service_search_matches_on_terms_and_keeps_its_envelope(vault_dir, tmp_path):
     """AC3.8 / Cutover R6 — search() stays the loregarden_search_memory tool path;
-    envelope keys unchanged; vault memory peers are not in obsidian[]."""
+    envelope keys unchanged; vault memory peers are not in obsidian[].
+
+    `lg-code-knowledge-1113` changed what this path matches ON. It used to
+    LIKE the caller's whole phrase, so "throttle rate" found nothing in a node
+    titled "Trusted server throttle" with body "Cap the call rate." — which is
+    the retrieval regression AC8 exists to remove, since an agent asks a
+    question rather than typing a substring. The whole-phrase behaviour is
+    still pinned, on the surface that kept it: `MemoryGraphStore.search`, which
+    is what the operator Memory browser calls.
+    """
     service = _both_backends(vault_dir, tmp_path)
     service.upsert_memory(
         title="Trusted server throttle",
@@ -805,7 +814,15 @@ def test_service_search_still_substring_matches_and_keeps_its_envelope(vault_dir
     assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
     assert [row["title"] for row in found["graph"]] == ["Trusted server throttle"]
     assert all(row.get("note_type") == "blog_post" for row in found["obsidian"])
-    assert service.search("throttle rate", workspace_slug="lg")["graph"] == []
+
+    # The agent path reduces the question to terms, so words scattered across
+    # a node's title and body now match it.
+    scattered = service.search("throttle rate", workspace_slug="lg")["graph"]
+    assert [row["title"] for row in scattered] == ["Trusted server throttle"]
+
+    # The operator path does not, and must not: somebody typing a substring
+    # means a substring (spec A5, which exempts services/memory_browser.py).
+    assert service.require_graph("lg").search("throttle rate", workspace_slug="lg") == []
 
 
 # ---------------------------------------------------------------------------

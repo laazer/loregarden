@@ -28,7 +28,11 @@ from loregarden.models.domain.memory_enums import (
     RelationDirection,
 )
 from loregarden.services import term_overlap
-from loregarden.services.memory_authority import SEARCH_GRAPH_KINDS, SEARCH_OBSIDIAN_KINDS
+from loregarden.services.memory_agent_search import (
+    agent_search,
+    graph_rows_for_terms,
+    vault_notes_for_terms,
+)
 from loregarden.services.memory_export import export_node_to_vault
 from loregarden.services.memory_history import (
     ChangeAttribution,
@@ -50,7 +54,6 @@ from loregarden.services.memory_links import (
 from loregarden.services.memory_scope import (
     graph_path_for_workspace,
     sample_readiness,
-    search_basis,
 )
 from loregarden.services.memory_tag_repair import repair_split_json_tags
 from loregarden.services.path_resolve import (
@@ -515,6 +518,16 @@ class ObsidianMemoryStore:
             hits.extend(checkpoints[:remaining])
         return hits
 
+    def search_terms(
+        self,
+        search_terms: set[str],
+        *,
+        workspace_slug: str = "",
+        limit: int = 20,
+    ) -> list[MemoryNote]:
+        """Notes matching ANY term — the vault half of the agent path."""
+        return vault_notes_for_terms(self, search_terms, workspace_slug=workspace_slug, limit=limit)
+
     def _read_note(self, path: Path) -> MemoryNote | None:
         if not path.is_file():
             return None
@@ -569,12 +582,12 @@ class ObsidianMemoryStore:
 class MemoryGraphStore:
     """Structured memory graph backed by SQLite (safe for iCloud when using DELETE journal)."""
 
-    _NODE_COLUMNS = (
+    NODE_COLUMNS = (
         "id, title, body, tags_json, ticket_id, workspace_slug, "
         "node_type, created_at, updated_at, discredited, aliases_json, "
         "origin_kind, origin_ref"
     )
-    _VISIBLE_NODES = "COALESCE(discredited, 0) = 0"
+    VISIBLE_NODES = "COALESCE(discredited, 0) = 0"
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path.resolve()
@@ -671,7 +684,9 @@ class MemoryGraphStore:
         return self._connect()
 
     @staticmethod
-    def _node_row(row: sqlite3.Row) -> dict[str, Any]:
+    def node_row(row: sqlite3.Row) -> dict[str, Any]:
+        """One `memory_nodes` row as a dict. Public because
+        `memory_agent_search` maps rows for the agent's term search."""
         return {
             "id": row["id"],
             "title": row["title"],
@@ -828,13 +843,13 @@ class MemoryGraphStore:
         """One node by id, discredited or not — None only when it does not exist.
 
         An operator read: the discredit control acts on exactly the rows
-        `_VISIBLE_NODES` hides, so this must not filter them.
+        `VISIBLE_NODES` hides, so this must not filter them.
         """
         with self._connect() as conn:
             row = conn.execute(
-                f"SELECT {self._NODE_COLUMNS} FROM memory_nodes WHERE id = ?", (node_id,)
+                f"SELECT {self.NODE_COLUMNS} FROM memory_nodes WHERE id = ?", (node_id,)
             ).fetchone()
-        return self._node_row(row) if row else None
+        return self.node_row(row) if row else None
 
     def related_nodes(self, node_ids: list[str], *, workspace_slug: str) -> list[dict[str, Any]]:
         """Every visible node one `memory_relations` edge away, in both directions.
@@ -877,7 +892,7 @@ class MemoryGraphStore:
         clauses = ["workspace_slug = ?"] if slug else []
         params: list[Any] = [slug] if slug else []
         if not include_discredited:
-            clauses.append(self._VISIBLE_NODES)
+            clauses.append(self.VISIBLE_NODES)
         if node_type is not None:
             clauses.append("node_type = ?")
             params.append(node_type.value)
@@ -885,7 +900,7 @@ class MemoryGraphStore:
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT {self._NODE_COLUMNS}
+                SELECT {self.NODE_COLUMNS}
                 FROM memory_nodes
                 {where}
                 ORDER BY updated_at DESC
@@ -893,7 +908,7 @@ class MemoryGraphStore:
                 """,
                 (*params, limit),
             ).fetchall()
-        return [self._node_row(row) for row in rows]
+        return [self.node_row(row) for row in rows]
 
     def search(
         self,
@@ -919,7 +934,7 @@ class MemoryGraphStore:
         clauses = ["workspace_slug = ?"] if slug else []
         params: list[Any] = [slug] if slug else []
         if not include_discredited:
-            clauses.append(self._VISIBLE_NODES)
+            clauses.append(self.VISIBLE_NODES)
         clauses.append(
             "(title LIKE ? ESCAPE ? OR body LIKE ? ESCAPE ? "
             "OR tags_json LIKE ? ESCAPE ? OR aliases_json LIKE ? ESCAPE ?)"
@@ -931,7 +946,7 @@ class MemoryGraphStore:
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT {self._NODE_COLUMNS}
+                SELECT {self.NODE_COLUMNS}
                 FROM memory_nodes
                 WHERE {" AND ".join(clauses)}
                 ORDER BY updated_at DESC
@@ -939,7 +954,30 @@ class MemoryGraphStore:
                 """,
                 (*params, limit),
             ).fetchall()
-        return [self._node_row(row) for row in rows]
+        return [self.node_row(row) for row in rows]
+
+    def search_terms(
+        self,
+        search_terms: set[str],
+        *,
+        workspace_slug: str = "",
+        limit: int = 20,
+        node_type: MemoryNodeType | None = None,
+        include_discredited: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Visible nodes matching ANY term, best-matching first — the agent path.
+
+        `search` beside it stays a whole-phrase substring match, which is what
+        the operator Memory browser calls. See `memory_agent_search`.
+        """
+        return graph_rows_for_terms(
+            self,
+            search_terms,
+            workspace_slug=workspace_slug,
+            limit=limit,
+            node_type=node_type,
+            include_discredited=include_discredited,
+        )
 
     def list_relations(self, node_ids: list[str]) -> list[dict[str, Any]]:
         """Edges whose source and target are both in `node_ids` (766).
@@ -954,7 +992,7 @@ class MemoryGraphStore:
     def node_type_counts(self, workspace_slug: str) -> dict[str, int]:
         """Visible nodes per `node_type` in the workspace."""
         slug = workspace_slug.strip()
-        where = f"WHERE {self._VISIBLE_NODES}" + (" AND workspace_slug = ?" if slug else "")
+        where = f"WHERE {self.VISIBLE_NODES}" + (" AND workspace_slug = ?" if slug else "")
         with self._connect() as conn:
             rows = conn.execute(
                 f"SELECT node_type, COUNT(*) FROM memory_nodes {where} GROUP BY node_type",
@@ -1311,60 +1349,12 @@ class AgentMemoryService:
     ) -> dict[str, Any]:
         """Hits from both legs, with the basis for however many there are.
 
-        Cutover R6 — vault hits are blog_post | checkpoint, graph hits are
-        memory | learning.
-
-        `store_readiness` is sampled FIRST and decides whether the graph is
-        opened at all. That ordering is the criterion, not an optimisation:
-        constructing a `MemoryGraphStore` creates its file, so a basis built
-        by opening the store would report READ for a store that was never
-        configured — "silently absent" recorded as "read, and empty", which is
-        this module's own failure class.
+        The orchestration lives in `services/memory_agent_search.py`: the
+        reduction of the agent's question, the search of each leg on the
+        resulting tokens, and the cap that becomes a reportable `Reduction`
+        are one subject, and it is this ticket's subject.
         """
-        readiness = self.store_readiness(workspace_slug=workspace_slug)
-        obsidian_hits: list[dict[str, Any]] = []
-        graph_hits: list[dict[str, Any]] = []
-        graph = (
-            self._graph_for_workspace(workspace_slug)
-            if readiness[MemoryStoreKind.GRAPH] is MemoryStoreState.READ
-            else None
-        )
-        if self.obsidian:
-            obsidian_hits = [
-                {
-                    "id": n.id,
-                    "title": n.title,
-                    "body": n.body,
-                    "tags": n.tags,
-                    "ticket_id": n.ticket_id,
-                    "workspace_slug": n.workspace_slug,
-                    "note_type": n.note_type,
-                    "path": n.path,
-                    "source": "obsidian",
-                }
-                for n in self.obsidian.search(query, workspace_slug=workspace_slug, limit=limit)
-                if n.note_type in SEARCH_OBSIDIAN_KINDS
-            ]
-        if graph:
-            graph_hits = [
-                {**row, "source": "sqlite"}
-                for row in graph.search(query, workspace_slug=workspace_slug, limit=limit)
-                if row.get("node_type") in SEARCH_GRAPH_KINDS
-            ]
-        return {
-            "query": query,
-            "workspace_slug": workspace_slug.strip() or None,
-            "obsidian": obsidian_hits,
-            "graph": graph_hits,
-            "basis": search_basis(
-                query,
-                workspace_slug=workspace_slug,
-                readiness=readiness,
-                node_type_counts=(graph.node_type_counts(workspace_slug.strip()) if graph else {}),
-                graph_hits=graph_hits,
-                obsidian_hits=obsidian_hits,
-            ),
-        }
+        return agent_search(self, query, workspace_slug=workspace_slug, limit=limit)
 
     # How much of a body the dedupe key reads. Long enough that two notes
     # sharing an opening paragraph do not collide, short enough that the key

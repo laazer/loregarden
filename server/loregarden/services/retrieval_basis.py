@@ -179,6 +179,12 @@ class RetrievalBasis:
     #: Term -> why it was dropped, for the question an empty answer raises
     #: first: was my query even used?
     dropped_terms: Mapping[str, str] = field(default_factory=dict)
+    #: Whether the discriminativeness ceiling ran at all. Load-bearing beside
+    #: `dropped_terms`: an empty mapping means "nothing was too common" only if
+    #: the ceiling ran, and means "nobody measured" if it did not. The memory
+    #: graph leg has no corpus count, so it is always False there — which is
+    #: the honest answer AC8 asks for rather than a zero nobody measured.
+    ceiling_applied: bool = False
     #: One sentence naming zero-hit areas inside the scope that was queried.
     untouched_sentence: str = ""
     #: Always `None`; see the class docstring for `exported_into_store`.
@@ -236,6 +242,7 @@ class RetrievalBasis:
             "legs": {kind: state.value for kind, state in self.legs.items()},
             "emptiness": self.emptiness.value,
             "dropped_terms": dict(self.dropped_terms),
+            "ceiling_applied": self.ceiling_applied,
             "untouched_sentence": self.untouched_sentence,
             "exported_into_store": self.exported_into_store,
             "reductions": {
@@ -244,8 +251,37 @@ class RetrievalBasis:
                     "emitted": reduction.emitted,
                     "truncated": reduction.truncated,
                     "reason": reduction.reason,
+                    # Inline, because that is the entire recovery path: AC10
+                    # rejected a persisted store with a reference into it, so
+                    # a reduction that reported only a count would leave the
+                    # dropped rows unreachable rather than merely unfetched.
+                    "omitted": list(reduction.omitted),
                 }
                 for name, reduction in self.reductions.items()
             },
             "notes": list(self.notes),
         }
+
+
+def partial_reductions(basis: RetrievalBasis) -> dict[str, Any]:
+    """The `partial` entries for every collection this reply truncated.
+
+    One helper rather than a copy in each envelope: `tool_registry` and
+    `memory_tools` both answer the same question, and a second copy is how
+    one of them starts reporting a count where the other reports the ids.
+
+    Key -> VALUE, never a key name: the producer already holds the answer, so
+    naming only the key would discard it. Untruncated collections are absent
+    rather than present-and-zero, because `partial` is a list of what is
+    missing and a reduction that dropped nothing is not missing anything.
+    """
+    return {
+        f"truncated_{name}": {
+            "total": reduction.total,
+            "emitted": reduction.emitted,
+            "omitted": list(reduction.omitted),
+            "reason": reduction.reason,
+        }
+        for name, reduction in basis.reductions.items()
+        if reduction.truncated
+    }

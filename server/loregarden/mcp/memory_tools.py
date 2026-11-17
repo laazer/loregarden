@@ -25,6 +25,7 @@ from loregarden.services.artifact_service import block_ticket_for_unresolved_blo
 from loregarden.services.memory_store import AgentMemoryService
 from loregarden.services.operations.memory_discredit import refuse_unreasoned_discredit
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.retrieval_basis import partial_reductions
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ def _search_envelope(result: dict[str, Any]) -> dict[str, Any]:
     }
     if basis.dropped_terms:
         partial["terms"] = dict(basis.dropped_terms)
+    partial.update(partial_reductions(basis))
     return {**result, "basis": basis.as_dict(), "partial": partial}
 
 

@@ -21,7 +21,11 @@ import json
 import sqlite3
 
 import pytest
-from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
+from loregarden.models.domain.enums import (
+    MemoryStoreKind,
+    MemoryStoreState,
+    RetrievalEmptiness,
+)
 from loregarden.services.memory_store import AgentMemoryService, MemoryGraphStore
 from loregarden.services.retrieval_basis import RetrievalBasis
 
@@ -314,3 +318,89 @@ def test_no_backfill_in_this_change_defaults_a_provenance_column(graph_base):
         columns = {row[1]: row[4] for row in conn.execute("PRAGMA table_info(memory_nodes)")}
     assert columns["origin_kind"] is None
     assert columns["origin_ref"] is None
+
+
+# --- AC8 the agent's question is reduced before either leg is searched -----
+
+
+def test_an_agent_question_matches_a_node_its_whole_phrase_never_would(service):
+    """The regression this reduction exists to remove, as the reviewer found it.
+
+    An agent does not type a substring, it asks a question, and a question
+    LIKE'd whole essentially never matches. Before the reduction this exact
+    pair returned 0 hits for the question and 1 for a single word out of it —
+    which reads to the agent as "nothing is known".
+    """
+    _node(service, "ws", "Retrieval basis for memory store")
+
+    asked = service.search(
+        "how does the memory store build its retrieval basis", workspace_slug="ws"
+    )
+    assert len(asked["graph"]) == 1
+    assert len(service.search("retrieval", workspace_slug="ws")["graph"]) == 1
+
+
+def test_the_reduction_happens_at_the_agent_entry_point_not_in_the_graph_store(service, graph_base):
+    """Spec A5: the operator Memory browser keeps substring matching.
+
+    `services/memory_browser.py` calls `MemoryGraphStore.search` directly, so
+    that method must stay a whole-phrase match — somebody typing a substring
+    means a substring. Only the agent path reduces.
+    """
+    _node(service, "ws", "Retrieval basis for memory store")
+    graph = service.require_graph("ws")
+
+    assert (
+        graph.search("how does the memory store build its retrieval basis", workspace_slug="ws")
+        == []
+    )
+    assert len(graph.search("basis for memory", workspace_slug="ws")) == 1
+
+
+def test_a_term_keeps_its_escape_so_an_underscore_is_not_a_wildcard(service):
+    """The allowlist removed the metacharacters a query could carry, so this
+    is the second line rather than the only one — but a term is still caller
+    text, and our callers search for underscore-dense identifiers."""
+    _node(service, "ws", "About memory_store internals")
+    _node(service, "ws", "About memoryXstore internals")
+
+    hits = service.search("memory_store", workspace_slug="ws")["graph"]
+    assert [row["title"] for row in hits] == ["About memory_store internals"]
+
+
+def test_the_basis_says_the_ceiling_did_not_run_rather_than_reporting_a_zero(service):
+    """AC8 names this explicitly. There is no corpus count on the memory path,
+    so an empty `dropped_terms` must be distinguishable from a ceiling that
+    measured nothing — otherwise "no term was too common" and "nobody looked"
+    are the same answer."""
+    _node(service, "ws", "Retrieval basis for memory store")
+    basis = service.search("retrieval basis", workspace_slug="ws")["basis"]
+
+    assert basis.ceiling_applied is False
+    assert basis.dropped_terms == {}
+    assert basis.as_dict()["ceiling_applied"] is False
+
+
+def test_a_question_of_only_stopwords_reports_no_terms_rather_than_no_overlap(service):
+    """Reducing to nothing is its own emptiness, not a failed match."""
+    _node(service, "ws", "Retrieval basis for memory store")
+    # Every word here is either a stopword or under the four-character floor,
+    # so the allowlist builds no term at all.
+    basis = service.search("this that when then", workspace_slug="ws")["basis"]
+
+    assert basis.emptiness is RetrievalEmptiness.NO_TERMS
+
+
+def test_the_graph_cap_is_reported_as_a_reduction_with_its_omitted_ids(service):
+    """AC10's field family on the memory leg: the `limit` cap drops matches
+    that were found, which is a different fact from rows never scanned."""
+    for n in range(5):
+        _node(service, "ws", f"Retrieval note number {n}")
+
+    answer = service.search("retrieval", workspace_slug="ws", limit=2)
+    reduction = answer["basis"].reductions["graph"]
+
+    assert len(answer["graph"]) == 2
+    assert (reduction.total, reduction.emitted, reduction.truncated) == (5, 2, 3)
+    assert len(set(reduction.omitted)) == 3
+    assert set(reduction.omitted).isdisjoint({row["id"] for row in answer["graph"]})
