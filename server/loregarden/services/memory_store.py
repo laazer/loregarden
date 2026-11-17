@@ -123,6 +123,17 @@ class MemoryNodeNotFoundError(LookupError):
     """No graph node has this id in this workspace's shard."""
 
 
+class MemoryGraphNotConfiguredError(StoreUnconfigured):
+    """This installation has no memory graph for the workspace: a setup state,
+    not a bad request.
+
+    Named so `operation_routes` can answer it 409 rather than the generic 400
+    a bare `ValueError` gets; a `StoreUnconfigured` so the same raise reaches
+    an agent over MCP as a shaped reply with a remedy instead of `isError`.
+    Still a `ValueError` through that base, as it was before it had a name.
+    """
+
+
 class MemoryWriteNotAppliedError(RuntimeError):
     """A write returned but the row read back does not carry it.
 
@@ -1137,13 +1148,14 @@ class AgentMemoryService:
     def require_graph(self, workspace_slug: str) -> MemoryGraphStore:
         """The workspace's graph store, or AC3's typed condition when none is configured.
 
-        `StoreUnconfigured` is still a `ValueError`, so the `api/` handlers
-        that map one to a 400 are unaffected; what changes is that an agent
-        reaching this over MCP gets a remedy instead of `isError`.
+        `MemoryGraphNotConfiguredError` is a `StoreUnconfigured`, and so still a
+        `ValueError`: the `api/` handlers that map one to a 400 are unaffected,
+        `operation_routes` answers it 409 by name, and an agent reaching this
+        over MCP gets a remedy instead of `isError`.
         """
         graph = self._graph_for_workspace(workspace_slug)
         if not graph:
-            raise StoreUnconfigured("the memory graph")
+            raise MemoryGraphNotConfiguredError("the memory graph")
         return graph
 
     def list_graph_nodes(
