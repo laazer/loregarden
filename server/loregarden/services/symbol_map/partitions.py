@@ -43,12 +43,26 @@ REFUSAL_SUBJECT = "symbol-map-partition-sweep"
 
 
 def _refusal(detail: str) -> list[Violation]:
+    """Build the one refusal finding, and record its reason where a person
+    reads it.
+
+    The log belongs HERE and not at the two call sites (AC6.6). An
+    EXPECTED-with-repair invariant whose repair declines emits only
+    "repaired 0 of N" from `services/invariants.py`, so the reason a pass
+    refused is written nowhere else; putting it in the helper also means the
+    next refusal arm anyone adds cannot ship silent. The word "refused" is
+    load-bearing: `retire_orphaned_partitions` warns from this same logger
+    when it KEEPS a row it could not recheck, and that is an ordinary pass,
+    not a refusal.
+    """
+    reason = f"refused this pass: {detail}"
+    logger.warning("Symbol map partition sweep %s", reason)
     return [
         Violation(
             subject_id=REFUSAL_SUBJECT,
             ticket_id=None,
             entered_at=None,
-            detail=f"refused this pass: {detail}",
+            detail=reason,
         )
     ]
 
@@ -72,13 +86,8 @@ def orphaned_partitions(session: Session) -> list[Violation]:
         try:
             state = directory_state(row.checkout_root)
         except OSError as exc:
-            logger.warning(
-                "Symbol map partition %s at %s: the filesystem would not say whether "
-                "it is there, so the whole pass is refused",
-                row.id,
-                row.checkout_root,
-                exc_info=True,
-            )
+            # No log here: `_refusal` records it. Two records for one event
+            # is the regression this placement exists to prevent.
             return _refusal(f"the filesystem would not answer for {row.checkout_root!r} ({exc})")
         if state is DirectoryState.ABSENT:
             absent.append(row)
