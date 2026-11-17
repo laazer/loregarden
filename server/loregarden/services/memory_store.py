@@ -16,6 +16,7 @@ from loregarden.config import (
     resolved_obsidian_vault,
     settings,
 )
+from loregarden.mcp.shaped_errors import StoreUnconfigured
 from loregarden.models.domain.enums import (
     MemoryStoreKind,
     MemoryStoreState,
@@ -1061,10 +1062,10 @@ class AgentMemoryService:
         # without a graph: vault-only peer writes are not a valid path.
         graph = self._graph_for_workspace(workspace_slug)
         if not graph:
-            raise ValueError(
-                "Memory graph SQLite is not configured. Durable learnings require "
+            raise StoreUnconfigured(
+                "the memory graph. Durable learnings require "
                 "LOREGARDEN_MEMORY_SQLITE_URL (or iCloud defaults); vault-only writes "
-                "are not allowed."
+                "are not allowed"
             )
         name, derived = learning_title(title, content)
         result: dict[str, Any] = {
@@ -1106,10 +1107,10 @@ class AgentMemoryService:
     ) -> dict[str, Any]:
         graph = self._graph_for_workspace(workspace_slug)
         if not graph:
-            raise ValueError(
-                "Memory graph SQLite is not configured. Durable memory requires "
+            raise StoreUnconfigured(
+                "the memory graph. Durable memory requires "
                 "LOREGARDEN_MEMORY_SQLITE_URL (or iCloud defaults); vault-only writes "
-                "are not allowed."
+                "are not allowed"
             )
         node_id = node_id.strip() or str(uuid4())
         result: dict[str, Any] = {}
@@ -1134,10 +1135,15 @@ class AgentMemoryService:
         return result
 
     def require_graph(self, workspace_slug: str) -> MemoryGraphStore:
-        """The workspace's graph store; raises ValueError when none is configured."""
+        """The workspace's graph store, or AC3's typed condition when none is configured.
+
+        `StoreUnconfigured` is still a `ValueError`, so the `api/` handlers
+        that map one to a 400 are unaffected; what changes is that an agent
+        reaching this over MCP gets a remedy instead of `isError`.
+        """
         graph = self._graph_for_workspace(workspace_slug)
         if not graph:
-            raise ValueError("Memory graph SQLite is not configured.")
+            raise StoreUnconfigured("the memory graph")
         return graph
 
     def list_graph_nodes(

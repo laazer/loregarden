@@ -49,11 +49,20 @@ class RecoverableToolCondition(ValueError):
 
     def __init__(self, subject: str = "") -> None:
         self.subject = str(subject)
-        described = type(self).error
-        if self.subject:
-            described = f"{described}: {self.subject}"
-        self.error = described
-        super().__init__(described)
+        self.error = self.describe(self.subject)
+        super().__init__(self.error)
+
+    def describe(self, subject: str) -> str:
+        """The error line, and what `str(exc)` becomes.
+
+        Overridable because the live raise sites came first: a condition that
+        replaces an existing exception keeps the message its callers and tests
+        already match, and gains the remedy and guidance beside it. Changing
+        both at once would make a message regression look like this change
+        working.
+        """
+        base = type(self).error
+        return f"{base}: {subject}" if subject else base
 
 
 class StoreUnconfigured(RecoverableToolCondition):

@@ -23,6 +23,7 @@ messages.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -159,6 +160,118 @@ def test_the_not_indexed_reply_names_a_command_and_hands_the_session_back_to_fil
 
 def test_an_unknown_slug_condition_names_the_slug_it_could_not_resolve():
     assert "no-such-workspace" in shape(UnknownWorkspaceSlug("no-such-workspace"))["error"]
+
+
+# --- AC3 the conditions are reached by production code, not only by a patch -
+
+
+def _unpatched_call(session: Session, tool: str, arguments: dict) -> dict:
+    """One `tools/call` with NOTHING faked — the real tool body runs.
+
+    Every test above stubs `execute_tool` and hands it the condition, which
+    proves the boundary classifies a condition but can never prove that any
+    production path raises one. A condition class nothing raises passes all of
+    them and leaves the agent exactly where it was. These two start from a
+    tool argument instead.
+    """
+    response = protocol.handle_request(
+        session,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        },
+    )
+    session.commit()
+    return response
+
+
+@pytest.mark.parametrize("tool", ["loregarden_get_ticket", "loregarden_update_ticket"])
+def test_a_bad_ticket_id_from_a_real_tool_call_is_shaped_not_an_is_error(client, isolated_db, tool):
+    """The live raise for AC3's unknown-ticket condition, through the boundary.
+
+    `services/ticket_ids.resolve_one` raises `TicketNotFound`, which is the
+    only thing in this tree that means "unknown ticket external id". Until it
+    became a `RecoverableToolCondition` an agent that mistyped an id — or
+    passed one belonging to another workspace — met `isError` with nothing to
+    act on, while the sibling unknown-slug condition answered with a remedy.
+    Arbitrary is worse than uniformly bad.
+    """
+    with Session(isolated_db) as session:
+        response = _unpatched_call(
+            session,
+            tool,
+            {"ticket_id": "lg-nope-9999", "workspace_slug": "loregarden"},
+        )
+        assert _decisions(session) == [DECISION_SHAPED]
+
+    assert "isError" not in response["result"]
+    payload = json.loads(_text(response))
+    assert "lg-nope-9999" in payload["error"]
+    assert payload["remedy"].strip()
+    assert payload["guidance"].strip()
+
+
+def test_the_unknown_ticket_condition_is_what_the_resolver_actually_raises():
+    """Binds the class to its raise site, so neither can be deleted alone.
+
+    `UnknownTicketExternalId` existed for a round while nothing raised it and
+    `TicketNotFound` fell to the default internal-error branch. Identity is
+    asserted here rather than left to the integration test above, because a
+    second class covering the same condition is the way that comes back.
+    """
+    from loregarden.services.ticket_ids import TicketNotFound
+
+    assert issubclass(TicketNotFound, UnknownTicketExternalId)
+    assert shape(TicketNotFound("lg-nope-9999"))["shaped"] is True
+    # The message `api/` and a dozen tests already match is unchanged; the
+    # remedy rides beside it rather than inside it.
+    assert str(TicketNotFound("lg-nope-9999")) == "Ticket not found: 'lg-nope-9999'"
+
+
+def test_the_store_unconfigured_condition_is_what_the_memory_service_raises():
+    """The same binding for the other condition with a live raise site.
+
+    `AgentMemoryService.require_graph` and the two durable writers beside it
+    are what "the store is not configured" means in this tree.
+    """
+    from loregarden.services.memory_store import AgentMemoryService
+
+    # `graph_sqlite_base=None` falls back to the resolved setting, which is
+    # configured on a developer machine — the unconfigured case has to be the
+    # resolver answering None, which is what it does with no setting at all.
+    service = AgentMemoryService(obsidian=None, graph_sqlite_base=None)
+    with (
+        patch("loregarden.services.memory_store.resolved_memory_sqlite_path", return_value=None),
+        pytest.raises(StoreUnconfigured) as raised,
+    ):
+        service.require_graph("ws")
+    assert shape(raised.value)["shaped"] is True
+    assert shape(raised.value)["remedy"].strip()
+
+
+def test_every_condition_with_a_live_raise_site_is_reached_by_one():
+    """The two conditions that name a state this tree can actually be in are
+    raised by production code; the other three name states it cannot.
+
+    `StaleIndex` and `StaleServerBinary` have no subject here — there is no
+    symbol map, code index or call-edge store in this tree, which is why the
+    cache-key criterion went to lg-code-knowledge-284. They are declared so a
+    later ticket wires them rather than inventing a sixth vocabulary, and this
+    test records which is which so the gap is deliberate rather than missed.
+    """
+    root = Path(__file__).resolve().parents[1] / "loregarden"
+    sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in root.rglob("*.py")
+        if path.name != "shaped_errors.py"
+    )
+    for condition in (UnknownWorkspaceSlug, UnknownTicketExternalId, StoreUnconfigured):
+        assert condition.__name__ in sources, (
+            f"{condition.__name__} is declared and nothing raises it; "
+            "a condition no production path reaches cannot help an agent"
+        )
 
 
 # --- AC4 the shield narrows, pinned in both directions ----------------------
