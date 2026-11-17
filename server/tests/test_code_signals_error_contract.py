@@ -19,6 +19,7 @@ following this suite's existing pattern for fixtures used by name.
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -648,3 +649,183 @@ def test_a_directory_that_is_not_a_repository_still_carries_gits_own_exit(not_a_
 
     assert caught.value.returncode != 0
     assert caught.value.stderr
+
+
+# ==========================================================================
+# AC13, the rest of the family: a bad `repo_root` is not two `OSError`
+# subclasses, it is the whole `OSError` family the `cwd` resolution can raise
+#
+# AC13's lettered examples are `FileNotFoundError` (errno 2) and
+# `NotADirectoryError` (errno 20); its headline sentence is the contract —
+# `(GitSignalsReadError, GitSignalsParseError)` "demonstrably catches
+# everything `compute_git_signals` can raise for a bad `repo_root`". Measured
+# at HEAD 95f80daf3f, two more subclasses escape it:
+#
+#     a directory with mode 000  -> PermissionError: [Errno 13] ...
+#     a symlink pointing at itself -> OSError: [Errno 62] Too many levels ...
+#
+# The first one is the finding that matters, and it is a finding about the
+# FIX rather than only about HEAD. The cheapest guard that satisfies AC13's
+# two named roots is `if not repo_root.is_dir(): raise GitSignalsReadError`,
+# and `Path.is_dir()` is TRUE for a mode-000 directory: stat only needs the
+# parent's execute bit, while `chdir` needs the directory's own. So that
+# guard closes the missing path, closes the regular file, closes the symlink
+# loop (`is_dir()` swallows ELOOP and answers False) — and leaves a raw
+# `PermissionError` crossing the seam for the one root a real deployment
+# actually produces: a workspace checkout on a volume whose permissions
+# changed under a shared machine.
+#
+# An `OSError` conversion around the `run_git` call — the other
+# implementation AC13 already names — closes all four at once. These tests
+# are written so that only that one passes.
+# ==========================================================================
+
+
+@pytest.fixture(name="unenterable_repo_root")
+def unenterable_repo_root_fixture(tmp_path: Path):
+    """A directory that exists, IS a directory, and cannot be entered.
+
+    Mode 000: `stat` still answers (that needs the parent's execute bit), so
+    every `exists()`/`is_dir()` check passes, and only the `chdir` the
+    subprocess layer performs while resolving `cwd` fails. The mode is
+    restored on teardown so pytest's own `tmp_path` cleanup can remove it;
+    leaving it at 000 would turn a later housekeeping failure into noise that
+    looks like this test.
+
+    Skipped under euid 0, which ignores the permission bits entirely and
+    would make the fixture produce an ordinary, enterable directory — a
+    vacuously green test rather than an honest skip.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("euid 0 ignores the permission bits, so this root would be enterable")
+    root = tmp_path / "checkout-on-a-locked-volume"
+    root.mkdir()
+    os.chmod(root, 0o000)
+    try:
+        yield root
+    finally:
+        os.chmod(root, 0o755)
+
+
+@pytest.fixture(name="looping_repo_root")
+def looping_repo_root_fixture(tmp_path: Path) -> Path:
+    """A symlink pointing at itself: ELOOP, a plain `OSError` with no subclass.
+
+    Included because it is the one member of this family that carries no
+    dedicated exception class at all, so a guard written as a tuple of named
+    subclasses (`except (FileNotFoundError, NotADirectoryError)`) lets it
+    through while reading as exhaustive.
+    """
+    root = tmp_path / "checkout-pointing-at-itself"
+    root.symlink_to(root)
+    return root
+
+
+def test_a_repo_root_that_cannot_be_entered_raises_read_error_naming_the_path(
+    unenterable_repo_root, config
+):
+    """AC13's headline sentence, against the root its two examples miss.
+
+    The `is_dir()` assertion is the point of the test, not scaffolding: it
+    states the premise that separates this root from the other three, so a
+    guard that only asks `is_dir()` fails here and says why.
+    """
+    assert unenterable_repo_root.is_dir(), (
+        "premise: this root passes every is_dir() check and still cannot be entered"
+    )
+
+    with pytest.raises(GitSignalsReadError) as caught:
+        compute_git_signals(unenterable_repo_root, config)
+
+    assert str(unenterable_repo_root) in str(caught.value)
+
+
+def test_a_repo_root_that_is_a_symlink_loop_raises_read_error_naming_the_path(
+    looping_repo_root, config
+):
+    """The same criterion against an `OSError` with no subclass of its own."""
+    with pytest.raises(GitSignalsReadError) as caught:
+        compute_git_signals(looping_repo_root, config)
+
+    assert str(looping_repo_root) in str(caught.value)
+
+
+@pytest.mark.parametrize("root_fixture", ["unenterable_repo_root", "looping_repo_root"])
+def test_every_bad_root_is_refused_at_the_git_seam_not_only_the_two_named_ones(
+    root_fixture, config, request
+):
+    """The seam placement AC13 asks for, widened to the rest of the family.
+
+    Separate from the existing seam test rather than folded into it so the
+    two criteria-named roots and the two this round adds fail independently:
+    a guard that covers one pair and not the other then reports exactly which
+    half is missing instead of one collapsed failure.
+    """
+    root = request.getfixturevalue(root_fixture)
+
+    with pytest.raises(GitSignalsReadError) as caught:
+        git_history.read_history(root, config)
+
+    assert str(root) in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "root_fixture",
+    ["missing_repo_root", "file_repo_root", "unenterable_repo_root", "looping_repo_root"],
+)
+def test_no_bad_root_in_the_whole_oserror_family_escapes_the_two_error_contract(
+    root_fixture, config, request
+):
+    """AC13's closure, over every way the `cwd` resolution can fail.
+
+    `else: pytest.fail` is deliberate: a guard that quietly returned an empty
+    `GitSignals` for an unreadable checkout would satisfy a bare
+    `pytest.raises`-free closure test while committing the exact collapse
+    AC9 forbids — a failed read reported as "there is nothing here", which
+    `refresh_workspace_signals` would then write by deleting every good row.
+    """
+    root = request.getfixturevalue(root_fixture)
+
+    try:
+        compute_git_signals(root, config)
+    except (GitSignalsReadError, GitSignalsParseError):
+        pass
+    except Exception as error:  # noqa: BLE001 - the class of what escapes IS the assertion
+        pytest.fail(f"{type(error).__name__} escapes the package's two-error contract: {error}")
+    else:
+        pytest.fail(f"{root_fixture} was accepted rather than rejected")
+
+
+@pytest.mark.parametrize(
+    "root_fixture", ["file_repo_root", "unenterable_repo_root", "looping_repo_root"]
+)
+def test_no_bad_root_reaches_the_writers_delete(
+    root_fixture, session, workspace, authored_repo, config, request
+):
+    """AC9's no-rows-deleted property, over the rest of the family.
+
+    The existing version of this test covers the missing path only. Read with
+    no `session.rollback()` between the failure and the assertion, because
+    the property under test is that the writer never reached its delete —
+    not that a rollback undid one.
+    """
+    bad_root = request.getfixturevalue(root_fixture)
+    refresh_workspace_signals(session, workspace.id, authored_repo, config)
+    signals_before = {
+        row.file_path: row.churn_commits for row in _signal_rows(session, workspace.id)
+    }
+    pairs_before = {
+        (p.file_path, p.partner_path): p.support for p in _pair_rows(session, workspace.id)
+    }
+    assert signals_before
+    assert pairs_before
+
+    with pytest.raises(GitSignalsReadError):
+        refresh_workspace_signals(session, workspace.id, bad_root, config)
+
+    assert {
+        row.file_path: row.churn_commits for row in _signal_rows(session, workspace.id)
+    } == signals_before
+    assert {
+        (p.file_path, p.partner_path): p.support for p in _pair_rows(session, workspace.id)
+    } == pairs_before
