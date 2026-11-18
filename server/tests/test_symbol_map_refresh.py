@@ -672,8 +672,23 @@ def test_a_failure_between_the_delete_and_the_insert_leaves_the_old_rows(
 
     Read back on a SECOND connection, so the assertion is about what was
     COMMITTED and not about what this session happens to be holding
-    uncommitted. The failure is injected at the single row-minting site R4.2
-    pins, which is reached after the deletes and before the commit.
+    uncommitted.
+
+    **Where the failure is injected, and why it has to be there.** The target
+    is `store.uuid4`, which `apply_extractions` calls once, as the FIRST
+    statement of the insert loop: after `_drop_paths` has issued both deletes
+    and after the `session.flush()` that follows them, and before any new row
+    exists. That is the only window AC2 names, and a target outside it proves
+    nothing — an earlier one leaves "the old rows survived" trivially true
+    because nothing was ever deleted.
+
+    This test previously patched `store.SymbolMapSymbol`, which looks like the
+    row-minting site and is not: `_drop_paths` reads the same module global in
+    `delete(SymbolMapSymbol)`, so the patch raised `ArgumentError` out of
+    SQLAlchemy BEFORE a single DML statement reached SQLite. Measured: with a
+    `session.commit()` inserted after the `_drop_paths` call — the exact
+    non-atomicity this criterion forbids — the old test stayed green. With
+    `uuid4` as the target it goes red on "the OLD file row must survive".
 
     The caller's session must also survive: a bookkeeping write that shares a
     Session has to leave that Session usable on failure, or the recorder's
@@ -682,26 +697,30 @@ def test_a_failure_between_the_delete_and_the_insert_leaves_the_old_rows(
     build_symbol_map(session, workspace.id, refresh_repo)
     partition_id = _partition(session, workspace.id, refresh_repo).id
     before = _symbol_shape(session, partition_id)
+    before_file_ids = {path: row.id for path, row in _file_rows(session, partition_id).items()}
     _write(refresh_repo, "pkg/beta.py", BETA_REWRITTEN)
     _commit(refresh_repo, "feat: the write that will fail")
 
     def exploding(*args, **kwargs):
         raise RuntimeError("injected between the delete and the insert")
 
-    with mock.patch.object(store_module, "SymbolMapSymbol", side_effect=exploding):
+    with mock.patch.object(store_module, "uuid4", side_effect=exploding):
         report = refresh_at_run_entry(session, workspace.id, refresh_repo)
 
     assert report.ok is False
     assert report.reason is RefreshFailure.UNEXPECTED
     with Session(isolated_db) as committed:
-        assert _symbol_shape(committed, partition_id) == before
         rows = _file_rows(committed, partition_id)
-        assert "pkg/beta.py" in rows, "never a file row with zero symbols"
+        # The file row the refresh was replacing, and its id, both survived:
+        # the delete was rolled back rather than committed on its own.
+        assert "pkg/beta.py" in rows, "the OLD file row must survive"
+        assert {path: row.id for path, row in rows.items()} == before_file_ids
+        assert _symbol_shape(committed, partition_id) == before
         assert [
             row
             for row in _symbol_rows(committed, partition_id)
             if row.file_id == rows["pkg/beta.py"].id
-        ]
+        ], "never a file row with zero symbols"
     # The session the dispatch is still going to use is usable.
     assert map_status(session, workspace.id, refresh_repo).freshness is not None
 
