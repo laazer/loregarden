@@ -8,22 +8,33 @@ that keeps genuinely foreign objects committable.
 
 import ast
 import importlib.util
+import sys
 from pathlib import Path
 
-_CHECKER_PATH = (
-    Path(__file__).resolve().parents[2] / ".lefthook" / "scripts" / "py_organization_check.py"
-)
+import pytest
+
+_SCRIPTS = Path(__file__).resolve().parents[2] / ".lefthook" / "scripts"
+_CHECKER_PATH = _SCRIPTS / "py_organization_check.py"
 
 
-def _load_checker():
-    spec = importlib.util.spec_from_file_location("py_organization_check", _CHECKER_PATH)
+def _load_script(name: str):
+    spec = importlib.util.spec_from_file_location(name, _SCRIPTS / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
 
-checker = _load_checker()
+checker = _load_script("py_organization_check")
+
+
+#: The label every unclassified finding opens with, from the criterion's own
+#: words ("unclassified construct at <file>:<line>"). Spelled literally here
+#: rather than imported from `.lefthook/scripts/gate_unclassified.py` so that
+#: this file's existing coverage does not go dark while that module is being
+#: written; `test_gate_unclassified.py` pins the two to the same string.
+UNCLASSIFIED_LABEL = "unclassified construct at"
 
 
 def _errors(source: str, *, path: str = "service.py", touched: set[int] | None = None) -> list[str]:
@@ -83,3 +94,87 @@ def read(payload):
     return payload
 """
     assert _errors(source) == []
+
+
+# --------------------------------------------------------------------------- #
+# The borrowed label (lg-code-knowledge-1084, AC2)
+#
+# `_isinstance_targets` returns [] when the call has fewer than two arguments,
+# a splatted target, or a target that is not a readable type reference. Today
+# `isinstance_errors` prints ``isinstance(..., ?)`` and takes the TYPE-SWITCH
+# arm's advice — "dispatch on the type instead" — as though it had established
+# that the target was not a payload-shape check. It established nothing. That
+# borrowed advice is the defect: the gate must say it could not classify the
+# construct, and name it, instead of flattening it into a neighbouring arm.
+# --------------------------------------------------------------------------- #
+
+UNREADABLE_TARGETS = {
+    "no target at all": "def f(x):\n    return isinstance(x)\n",
+    "a splatted target": "def f(x, types):\n    return isinstance(x, *types)\n",
+    "a computed target": "def f(x, y):\n    return isinstance(x, type(y))\n",
+    "a subscripted target": "def f(x, table):\n    return isinstance(x, table['k'])\n",
+    "a splat inside a tuple": "def f(x, rest):\n    return isinstance(x, (dict, *rest))\n",
+}
+
+READABLE_TARGETS = {
+    "a payload shape": PAYLOAD_CHECK,
+    "a domain type": DOMAIN_CHECK,
+    "a dotted type": "def f(x):\n    return isinstance(x, models.Ticket)\n",
+    "a tuple of types": "def f(x):\n    return isinstance(x, (dict, list))\n",
+}
+
+
+def _unclassified(errors: list[str]) -> list[str]:
+    return [e for e in errors if UNCLASSIFIED_LABEL in e]
+
+
+@pytest.mark.parametrize("name", sorted(UNREADABLE_TARGETS))
+def test_an_unreadable_target_is_named_unclassified(name):
+    errors = _errors(UNREADABLE_TARGETS[name])
+
+    assert len(errors) == 1, f"{name}: {errors}"
+    assert _unclassified(errors) == errors, f"{name}: {errors}"
+    assert "isinstance" in errors[0]
+
+
+@pytest.mark.parametrize("name", sorted(UNREADABLE_TARGETS))
+def test_an_unreadable_target_borrows_neither_arms_advice(name):
+    """Taking one arm's advice is a claim the gate did not earn."""
+    message = _errors(UNREADABLE_TARGETS[name])[0]
+
+    assert "Pydantic" not in message
+    assert "polymorphism" not in message
+    assert "?" not in message, "`isinstance(..., ?)` reads as a known answer"
+
+
+@pytest.mark.parametrize("name", sorted(UNREADABLE_TARGETS))
+def test_the_unclassified_finding_names_the_call_s_own_file_and_line(name):
+    """Anchored at the `isinstance` call's own lineno, which the existing scope
+    filter already admits — the gate does not widen what it examines."""
+    message = _errors(UNREADABLE_TARGETS[name], path="src/pkg/mod.py")[0]
+    assert message.startswith("src/pkg/mod.py:2:")
+
+
+@pytest.mark.parametrize("name", sorted(READABLE_TARGETS))
+def test_a_readable_target_still_takes_its_named_arm(name):
+    """AC7a: the constructs the gate DOES name keep today's verdict."""
+    errors = _errors(READABLE_TARGETS[name])
+
+    assert len(errors) == 1, f"{name}: {errors}"
+    assert _unclassified(errors) == [], f"{name}: {errors}"
+
+
+def test_an_unreadable_target_is_still_diff_scoped():
+    source = UNREADABLE_TARGETS["a splatted target"]
+    assert _errors(source, touched={1}) == []
+    assert _errors(source, touched={2}) != []
+
+
+def test_an_unreadable_target_is_still_waivable():
+    source = "def f(x, types):\n    return isinstance(x, *types)  # py-org: allow-isinstance\n"
+    assert _errors(source) == []
+
+
+def test_tests_may_still_hold_an_unreadable_target():
+    source = UNREADABLE_TARGETS["a splatted target"]
+    assert _errors(source, path="tests/test_payloads.py") == []

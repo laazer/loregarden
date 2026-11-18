@@ -1,7 +1,12 @@
 import json
 
 import pytest
+from loregarden.models.domain.provenance import Provenance
+from loregarden.models.domain.schemas import WorkflowStageDef
+from loregarden.models.domain.tables import AgentRun
+from loregarden.services.finding_bar import finding_record
 from loregarden.services.stage_report import (
+    Finding,
     final_agent_message,
     parse_stage_report,
     stage_report_artifact_content,
@@ -455,3 +460,147 @@ def test_the_symmetric_closer_agents_write_is_accepted():
     report = parse_stage_report(stdout)
     assert report is not None
     assert report.status == "needs_rework"
+
+
+# --------------------------------------------------------------------------- #
+# Review findings carry provenance (lg-code-knowledge-1084, AC10)
+#
+# An agent can honestly answer what inferred a finding and how sure it is. It
+# cannot answer where that inferrer is WIRED — so `registered_at` is never
+# parsed from the payload; `finding_bar.finding_record` stamps it at admission
+# from facts the control plane already holds: the run's agent, and the stage's
+# registered agent/skill entry.
+# --------------------------------------------------------------------------- #
+
+
+def _finding_payload(**extra) -> str:
+    finding = {
+        "summary": "the resolver returns an empty list when git fails",
+        "blocking": True,
+        "trigger": "an unresolvable --base",
+        "path": "resolve_gate_scope -> run_git",
+        "impact": "a pass is reported over a scope nothing read",
+    }
+    finding.update(extra)
+    return json.dumps({"status": "needs_rework", "confidence": 0.7, "findings": [finding]})
+
+
+def _only_finding(payload: str) -> Finding:
+    report = parse_stage_report(_wrap(payload))
+    assert report is not None
+    (finding,) = report.findings
+    return finding
+
+
+def _run() -> AgentRun:
+    return AgentRun(
+        run_code="run_test",
+        workspace_id="ws",
+        agent_id="python_reviewer",
+        stage_key="review-static",
+    )
+
+
+def _stage() -> WorkflowStageDef:
+    return WorkflowStageDef(
+        key="review-static",
+        name="Static review",
+        agent_id="python_reviewer",
+        skill_name="review",
+    )
+
+
+def test_a_payload_carrying_the_two_honest_fields_round_trips_onto_the_finding():
+    finding = _only_finding(_finding_payload(inferred_by="python_reviewer", confidence=0.4))
+
+    assert finding.provenance is not None
+    assert finding.provenance.inferred_by == "python_reviewer"
+    assert finding.provenance.confidence == 0.4
+
+
+def test_a_payload_carrying_only_inferred_by_records_the_omission():
+    """It must not invent a site for a field the agent was never offered."""
+    finding = _only_finding(_finding_payload(inferred_by="python_reviewer"))
+
+    assert finding.provenance is not None
+    assert finding.provenance.registered_at == ""
+    assert finding.provenance.confidence is None
+
+
+def test_a_payload_claiming_a_registration_site_does_not_get_one_from_the_parser():
+    """`registered_at` is not a field of the payload; `extra='ignore'` drops it."""
+    finding = _only_finding(
+        _finding_payload(inferred_by="python_reviewer", registered_at="totally.made.up")
+    )
+
+    assert finding.provenance is not None
+    assert finding.provenance.registered_at == ""
+
+
+def test_a_payload_with_neither_field_carries_no_provenance_at_all():
+    """Absent is honest; an empty triple would read as a recorded inference."""
+    assert _only_finding(_finding_payload()).provenance is None
+
+
+def test_an_unparseable_confidence_does_not_lose_the_finding():
+    """Every payload field is optional text; a finding with a bad part is still
+    a finding, recorded as such."""
+    report = parse_stage_report(_wrap(_finding_payload(confidence="very")))
+    assert report is not None
+    assert len(report.findings) == 1
+
+
+def test_finding_record_stamps_the_registration_site_at_admission():
+    finding = _only_finding(_finding_payload(inferred_by="python_reviewer", confidence=0.4))
+    record = finding_record(finding, _run(), _stage())
+
+    site = record["provenance"]["registered_at"]
+    assert site, "the control plane holds this fact; it must reach the history"
+    assert "review-static" in site
+    assert "python_reviewer" in site
+
+
+def test_finding_record_keeps_the_two_fields_the_agent_answered():
+    finding = _only_finding(_finding_payload(inferred_by="a_reviewer", confidence=0.4))
+    record = finding_record(finding, _run(), _stage())
+
+    assert record["provenance"]["inferred_by"] == "a_reviewer"
+    assert record["provenance"]["confidence"] == 0.4
+
+
+def test_finding_record_falls_back_to_the_run_s_agent_when_the_payload_said_nothing():
+    finding = _only_finding(_finding_payload())
+    record = finding_record(finding, _run(), _stage())
+
+    assert record["provenance"]["inferred_by"] == "python_reviewer"
+    assert record["provenance"]["registered_at"]
+
+
+def test_the_registry_wins_over_a_site_the_finding_already_carries():
+    """The rule, at its sharpest: a value that reached the dataclass by any
+    route is replaced by the registry's answer, not merged with it."""
+    finding = Finding(
+        summary="a finding that named its own wiring",
+        provenance=Provenance(inferred_by="someone", registered_at="not.where.it.is.wired"),
+    )
+    record = finding_record(finding, _run(), _stage())
+
+    assert record["provenance"]["registered_at"] != "not.where.it.is.wired"
+    assert "review-static" in record["provenance"]["registered_at"]
+
+
+def test_an_unregistered_stage_records_the_omission_rather_than_inventing_a_site():
+    finding = _only_finding(_finding_payload(inferred_by="python_reviewer"))
+    record = finding_record(finding, _run(), None)
+
+    assert record["provenance"]["registered_at"] == ""
+
+
+def test_the_record_still_carries_everything_it_did_before():
+    finding = _only_finding(_finding_payload(inferred_by="python_reviewer"))
+    record = finding_record(finding, _run(), _stage())
+
+    assert record["summary"] == "the resolver returns an empty list when git fails"
+    assert record["blocking"] is True
+    assert record["trigger"] == "an unresolvable --base"
+    assert record["disposition"] is None
