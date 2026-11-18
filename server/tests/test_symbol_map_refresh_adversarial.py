@@ -25,6 +25,7 @@ refresh still passes.
 
 from __future__ import annotations
 
+import subprocess
 import threading
 from datetime import timedelta
 from pathlib import Path
@@ -53,6 +54,8 @@ from loregarden.services.symbol_map import store as store_module
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.refresh import RefreshFailure
 from loregarden.services.symbol_map.sources import ChangedPaths, ChangedPathsOutcome, changed_paths
+from loregarden.services.worktree_snapshot import TreeSnapshot, read_tree
+from sqlalchemy import event
 from sqlmodel import Session, select
 from tests.symbol_map_repos import (  # noqa: F401 - fixtures resolved by name
     ALPHA_MODULE,
@@ -840,3 +843,314 @@ def test_the_testable_core_raises_on_an_unborn_head_and_the_wrapper_reports_it(
     assert report.ok is False
     assert report.reason is RefreshFailure.UNBORN_HEAD
     assert map_status(session, workspace.id, unborn_repo).freshness is Freshness.NO_PARTITION
+
+
+# ==========================================================================
+# test-break, second round: the five mutants the suite could not see
+#
+# The first round of this module was written before the implementation
+# existed, so every assertion in it was aimed at a design rather than at
+# code. With the writer in the tree a stronger question is available, and it
+# is the one verify's AC2 finding says to ask: mutate the shipped code and
+# watch whether anything goes red. Twelve mutations were run against
+# `tests/test_symbol_map_refresh.py`, this module, `test_symbol_map_run_entry.py`
+# and `test_symbol_map.py`; seven died and FIVE survived a green 242-test run:
+#
+#   M2  `_untracked` returns an empty set instead of None when git fails
+#   M4  `head_of` drops the root comparison and trusts any snapshot
+#   M6  `apply_extractions` stops advancing `built_at`
+#   M10 `_verdict` lets `UnbornHeadError` escape the reader
+#   M12 `_drop_paths` resolves its file ids OUTSIDE the write transaction
+#
+# Each one is a criterion with no detector, so each gets one below. The
+# production code is correct in all five cases: these tests are green on the
+# shipped tree and red on their mutant, and the pairing was measured rather
+# than reasoned about.
+# ==========================================================================
+
+
+def test_an_unreadable_untracked_list_is_never_read_as_a_clean_tree(
+    session, workspace, refresh_repo
+):
+    """AC1's union half, which a failed `ls-files --others` can forge.
+
+    The diff covers tracked paths. Brand-new modules — the commonest thing an
+    implementer stage produces — are reached only by the untracked scan, and
+    `_untracked` answers None for "I could not look" precisely so it cannot be
+    confused with "there are none". An empty set in its place is the whole
+    silent failure in one line: the delta looks OK, the refresh succeeds, the
+    sha advances onto a tree whose newest file was never read, and every later
+    read answers MATCHES. Worse than no map, because the grep fallback the
+    design relies on never fires.
+
+    Mutant M2: `return None` -> `return frozenset()` in `sources._untracked`.
+    """
+    build_symbol_map(session, workspace.id, refresh_repo)
+    base = _partition(session, workspace.id, refresh_repo).head_sha
+    _write(refresh_repo, "pkg/brand_new.py", "def brand_new():\n    return 1\n")
+
+    real = sources_module.run_git
+
+    def blind_to_untracked(args, **kwargs):
+        if list(args[:2]) == ["ls-files", "--others"]:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: could not open index")
+        return real(args, **kwargs)
+
+    with mock.patch.object(sources_module, "run_git", side_effect=blind_to_untracked):
+        delta = changed_paths(refresh_repo, base)
+        report = refresh_symbol_map(session, workspace.id, refresh_repo)
+
+    assert delta.outcome is ChangedPathsOutcome.GIT_FAILED
+    assert (delta.changed, delta.deleted) == (frozenset(), frozenset())
+    assert report.ok is False
+    assert report.reason is RefreshFailure.GIT_FAILED
+
+    session.expire_all()
+    partition = _partition(session, workspace.id, refresh_repo)
+    assert partition.head_sha == base, "a delta nobody could read advanced the sha"
+    assert partition.refresh_started_at is None
+    assert "pkg/brand_new.py" not in _file_rows(session, partition.id)
+
+
+def test_a_snapshot_that_could_not_see_the_tree_is_not_an_empty_tree(
+    session, workspace, refresh_repo
+):
+    """The same confusion one layer up, where the caller supplies it.
+
+    `TreeSnapshot.dirty_paths` is None on exactly the same contract, and the
+    executor hands the refresh a snapshot on every dispatch. A `None` read as
+    "clean" would drop the untracked half without git ever failing, so the
+    fall-through to git is the behaviour and not an implementation detail.
+    """
+    build_symbol_map(session, workspace.id, refresh_repo)
+    base = _partition(session, workspace.id, refresh_repo).head_sha
+    _write(refresh_repo, "pkg/brand_new.py", "def brand_new():\n    return 1\n")
+    unreadable = TreeSnapshot(
+        repo_root=refresh_repo, head_sha=base, branch="main", dirty_paths=None
+    )
+
+    delta = changed_paths(refresh_repo, base, tree=unreadable)
+
+    assert delta.outcome is ChangedPathsOutcome.OK
+    assert "pkg/brand_new.py" in delta.changed, "an unreadable snapshot was read as a clean tree"
+
+
+def test_a_snapshot_of_another_checkout_never_stamps_this_map(
+    session, workspace, ancestor_checkouts
+):
+    """AC1 keys the map to a checkout; the sha has to come from the same one.
+
+    `head_of` takes HEAD from the caller's snapshot to save a process, and
+    that shortcut is only sound while the snapshot is a reading of THIS root.
+    Two checkouts of one repository at two shas is the ordinary state of this
+    machine — ~102 live worktrees off one checkout — so handing the refresh
+    the wrong snapshot is a mix-up a dispatch can actually make. The map would
+    then carry a sha describing a tree nothing read: `map_status` answers
+    SHA_MISMATCH forever on a map that is in fact current, and the next
+    refresh diffs against a commit this working tree never stood on.
+
+    Mutant M4: delete the `os.path.realpath(...) == os.path.realpath(...)`
+    conjunct from `refresh.head_of`.
+    """
+    primary, cold, _ = ancestor_checkouts
+    build_symbol_map(session, workspace.id, primary)
+    _write(primary, "pkg/alpha.py", "def alpha():\n    return 99\n")
+    true_head = _commit(primary, "feat: the primary moves on its own")
+    foreign = read_tree(cold)
+    assert foreign.head_sha and foreign.head_sha != true_head, "the fixture lost its two shas"
+
+    report = refresh_symbol_map(session, workspace.id, primary, tree=foreign)
+
+    session.expire_all()
+    partition = _partition(session, workspace.id, primary)
+    assert report.ok is True
+    assert report.head_sha == true_head
+    assert partition.head_sha == true_head, "this map was stamped with another checkout's HEAD"
+    assert map_status(session, workspace.id, primary).freshness is Freshness.MATCHES
+
+
+def test_built_at_advances_on_every_successful_refresh_including_the_no_op(
+    session, workspace, refresh_repo
+):
+    """AC3 names `built_at` twice, and nothing was watching it.
+
+    It is the only thing `age_ms` is derived from, so a refresh that advances
+    the sha and leaves `built_at` behind produces the one answer AC11 exists
+    to prevent: a map that reports MATCHES and, in the same breath, an age
+    that keeps growing. An operator reading "fresh, 4 hours behind" cannot
+    tell which half to believe.
+
+    The no-op pass is asserted in the same test because AC3 pins it
+    separately — the sha and `built_at` advance, and no file row is touched —
+    and because "nothing changed" is the path where skipping the stamp is the
+    tempting optimisation.
+
+    Mutant M6: delete `partition.built_at = stamped_at` from
+    `store.apply_extractions`.
+    """
+    build_symbol_map(session, workspace.id, refresh_repo)
+    partition = _partition(session, workspace.id, refresh_repo)
+    ids_before = {path: row.id for path, row in _file_rows(session, partition.id).items()}
+
+    backdated = utcnow().replace(tzinfo=None) - timedelta(hours=1)
+    partition.built_at = backdated
+    session.add(partition)
+    session.commit()
+
+    quiet = refresh_symbol_map(session, workspace.id, refresh_repo)
+
+    session.expire_all()
+    partition = _partition(session, workspace.id, refresh_repo)
+    assert quiet.ok is True
+    assert quiet.files_reanalyzed == 0
+    assert partition.built_at > backdated, "a no-op refresh left the map's age climbing"
+    assert {
+        path: row.id for path, row in _file_rows(session, partition.id).items()
+    } == ids_before, "a no-op refresh re-minted file rows"
+
+    backdated_again = utcnow().replace(tzinfo=None) - timedelta(hours=1)
+    partition.built_at = backdated_again
+    session.add(partition)
+    session.commit()
+    _write(refresh_repo, "pkg/beta.py", BETA_REWRITTEN)
+    _commit(refresh_repo, "feat: one real change")
+
+    busy = refresh_symbol_map(session, workspace.id, refresh_repo)
+
+    session.expire_all()
+    partition = _partition(session, workspace.id, refresh_repo)
+    assert busy.ok is True
+    assert busy.files_reanalyzed == 1
+    assert partition.built_at > backdated_again
+
+
+def test_a_reader_on_a_checkout_with_no_commit_reports_rather_than_raises(
+    session, workspace, unborn_repo
+):
+    """AC11's "never refuses", at the reader rather than at the writer.
+
+    `test_the_testable_core_raises_on_an_unborn_head_and_the_wrapper_reports_it`
+    covers the WRITE side. The read side is the one AC11 actually names — "the
+    live `UnbornHeadError` escape from `head_sha` is caught and reported as
+    `NO_PARTITION`" — and it needs a partition row standing over a checkout
+    with no commit, which is reachable for the reason the schema docstring
+    gives: this database is copied into other checkouts, and a copy can land
+    beside a tree that has no commit yet.
+
+    An exception out of `map_status` is strictly worse than a stale answer. It
+    is raised on the READ path, so it reaches 282, 283 and 300 rather than the
+    writer, and it fails the very query the grep fallback exists to keep
+    answerable.
+
+    Mutant M10: delete the `except sources.UnbornHeadError` arm from
+    `freshness._verdict`.
+    """
+    session.add(
+        SymbolMapPartition(
+            workspace_id=workspace.id,
+            checkout_identity=identify(unborn_repo),
+            checkout_root=str(unborn_repo),
+            head_sha="0" * 40,
+            built_at=utcnow(),
+        )
+    )
+    session.commit()
+
+    status = map_status(session, workspace.id, unborn_repo)
+
+    assert status.freshness is Freshness.NO_PARTITION
+    assert (status.age_ms, status.files_behind, status.build_progress) == (0, 0, 0.0)
+    assert (
+        definitions_for(session, workspace.id, unborn_repo, "thing").status.freshness
+        is Freshness.NO_PARTITION
+    )
+    assert (
+        outline_for(session, workspace.id, unborn_repo, "pkg/thing.py").status.freshness
+        is Freshness.NO_PARTITION
+    )
+
+
+def test_the_losing_writer_resolves_its_file_ids_inside_its_own_transaction(
+    isolated_db, session, workspace, other_workspace, refresh_repo
+):
+    """AC5, with the interleaving forced instead of hoped for.
+
+    The existing AC5 test starts two threads and asserts they both finish. The
+    race it is aimed at only opens when the loser resolves its file ids before
+    the winner commits, and whether that happens depends on machine load: the
+    implementer saw it at `-n 4` and the same test passes here against the
+    pre-fix shape. A detector that needs a busy box is not a detector.
+
+    So the order is imposed through a `before_cursor_execute` listener — a
+    public SQLAlchemy seam, not a patched module global — holding the winner
+    inside its write transaction until the loser has reached the statement
+    that resolves its ids. Both waits are bounded, so a wrong ordering fails
+    the test rather than hanging the suite.
+
+    Shipped, the loser's first statement is the DELETE carrying its id
+    subquery: SQLite blocks it on the winner's write lock and it resolves the
+    ids the winner committed. Resolved beforehand in Python, it deletes the
+    file rows by path while holding ids that no longer exist, which strands
+    the winner's symbol rows under a foreign key that is enforced on this
+    engine.
+
+    Mutant M12: resolve `doomed` with `session.exec(...).all()` before the
+    DELETE in `store._drop_paths`.
+    """
+    build_symbol_map(session, workspace.id, refresh_repo)
+    workspace_id = workspace.id
+    _write(refresh_repo, "pkg/beta.py", BETA_REWRITTEN)
+    _write(refresh_repo, "pkg/alpha.py", "def alpha():\n    return 11\n")
+    _commit(refresh_repo, "feat: work for both writers")
+    build_symbol_map(session, other_workspace.id, refresh_repo)
+    bystander = _partition(session, other_workspace.id, refresh_repo).id
+    expected_symbols = _symbol_shape(session, bystander)
+    expected_files = _file_shape(session, bystander)
+    session.commit()
+
+    #: The winner is inside its write transaction, past its deletes.
+    holding = threading.Event()
+    #: The loser has reached the statement that resolves its file ids.
+    resolved = threading.Event()
+    failures: list[BaseException] = []
+
+    def order_the_two_writers(conn, cursor, statement, parameters, context, executemany):
+        if "symbol_map_files" not in statement:
+            return
+        name = threading.current_thread().name
+        if name == "writer-a" and statement.lstrip().lower().startswith(
+            "insert into symbol_map_files"
+        ):
+            holding.set()
+            resolved.wait(timeout=_JOIN_TIMEOUT_SECONDS)
+        elif name == "writer-b" and not resolved.is_set():
+            holding.wait(timeout=_JOIN_TIMEOUT_SECONDS)
+            resolved.set()
+
+    def refresh() -> None:
+        try:
+            with Session(isolated_db) as own:
+                refresh_symbol_map(own, workspace_id, refresh_repo)
+        except BaseException as exc:  # noqa: BLE001 - re-raised below as the assertion
+            failures.append(exc)
+
+    event.listen(isolated_db, "before_cursor_execute", order_the_two_writers)
+    try:
+        threads = [threading.Thread(target=refresh, name=f"writer-{n}") for n in ("a", "b")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
+    finally:
+        event.remove(isolated_db, "before_cursor_execute", order_the_two_writers)
+
+    assert [thread.is_alive() for thread in threads] == [False, False]
+    assert holding.is_set() and resolved.is_set(), "the interleaving this test needs never happened"
+    assert failures == [], [repr(exc) for exc in failures]
+
+    session.expire_all()
+    partition = _partition(session, workspace_id, refresh_repo)
+    _assert_no_orphans(session, partition.id)
+    assert _symbol_shape(session, partition.id) == expected_symbols
+    assert _file_shape(session, partition.id) == expected_files
+    assert partition.refresh_started_at is None
