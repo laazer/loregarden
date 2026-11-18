@@ -27,6 +27,7 @@ from loregarden.mcp.tool_args import FINDING_SCHEMA
 from loregarden.models.domain import provenance as provenance_module
 from loregarden.models.domain.memory_enums import InferredGroupKind
 from loregarden.models.domain.provenance import Provenance
+from loregarden.services.operations.run_callbacks import StageFinding
 
 # --------------------------------------------------------------------------- #
 # AC9 — the value
@@ -136,6 +137,19 @@ def test_neither_new_field_is_required():
     """`_FindingPayload` already sets `extra='ignore'` with every field
     optional, so no agent's existing report breaks."""
     assert FINDING_SCHEMA["required"] == ["summary"]
+
+
+def test_the_schema_the_tool_actually_advertises_carries_the_same_asymmetry():
+    """`FINDING_SCHEMA` is the written contract; `StageFinding` is what
+    `loregarden_complete_stage` puts in front of an agent (`items_like` renders
+    it into the tool's JSON schema). A field only in the first is a field no
+    agent is ever offered, so both are pinned.
+    """
+    properties = StageFinding.model_json_schema()["properties"]
+    assert "inferred_by" in properties
+    assert "confidence" in properties
+    assert "registered_at" not in properties
+    assert StageFinding.model_json_schema().get("required") == ["summary"]
 
 
 # --------------------------------------------------------------------------- #
