@@ -474,7 +474,10 @@ def test_no_map_freshness_spelling_survives_anywhere_in_server():
     offenders = [
         str(path.relative_to(SERVER_ROOT))
         for path in _server_sources()
-        if "map_freshness" in path.read_text(encoding="utf-8")
+        # This module itself names the dead spelling, in the docstring above
+        # and in this test's own name. Scanning for the string would make the
+        # test permanently red for the prose that records the removal.
+        if path != Path(__file__).resolve() and "map_freshness" in path.read_text(encoding="utf-8")
     ]
 
     assert offenders == []

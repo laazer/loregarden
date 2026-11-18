@@ -238,11 +238,20 @@ def test_a_partial_build_is_completed_rather_than_failed(migrated_engine):
 
 
 def test_the_migration_is_registered_once_after_the_code_signals_migration():
-    ids = [mid for mid, _ in MIGRATIONS]
-    registered = [mid for mid in ids if "symbol_map" in mid]
+    """281's schema migration is registered exactly once, after the one it
+    follows. The id is permanent: the database records it, and renaming it
+    runs the body again under the new name.
 
-    assert len(registered) == 1, "exactly one symbol-map migration id"
-    assert ids.index(registered[0]) > ids.index("20261116_code_signals")
+    lg-code-knowledge-284 appends `20261118_symbol_map_refresh` beside it.
+    That one is its own ticket's test (`test_symbol_map_refresh.py` asserts it
+    is registered AFTER this one, which is the ordering that matters); what
+    this test owns is that 281's id is still there, still once, and still in
+    the right place.
+    """
+    ids = [mid for mid, _ in MIGRATIONS]
+
+    assert ids.count("20261117_symbol_map") == 1, "exactly one id for 281's schema"
+    assert ids.index("20261117_symbol_map") > ids.index("20261116_code_signals")
 
 
 def test_the_symbol_set_is_relational_and_carries_no_source_text(migrated_engine):

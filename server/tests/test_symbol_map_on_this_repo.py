@@ -322,7 +322,20 @@ def measurement_worktree_fixture(tmp_path: Path, repo_root: Path):
 
 
 def _touch_sources(root: Path, count: int) -> list[str]:
-    """Append a comment to *count* tracked Python modules and commit them."""
+    """Append a comment to *count* tracked Python modules, and leave them UNCOMMITTED.
+
+    Uncommitted is the realistic shape, not a shortcut: the delta oracle
+    diffs the stored sha against the WORKING TREE precisely because every
+    mid-stage edit this control plane makes is uncommitted, so a warm pass
+    measured over committed edits would measure the easier half of its own
+    contract.
+
+    It also keeps git's hooks out of a latency measurement. A freshly cut
+    worktree has no `server/.venv`, so a `git commit` here runs lefthook's
+    pre-commit, which fails on the missing environment and — on the gates
+    that do find one — builds a throwaway virtualenv inside the tree being
+    timed.
+    """
     paths = sorted(
         str(path.relative_to(root))
         for path in (root / "server" / "loregarden" / "services").glob("*.py")
@@ -331,8 +344,6 @@ def _touch_sources(root: Path, count: int) -> list[str]:
     for relative in paths:
         with (root / relative).open("a", encoding="utf-8") as handle:
             handle.write("\n# measured edit (lg-code-knowledge-284)\n")
-    for args in (["add", "-A"], ["commit", "-q", "-m", "measure: a realistic stage edit"]):
-        run_git(args, cwd=root, check=True, capture_output=True, text=True)
     return paths
 
 
