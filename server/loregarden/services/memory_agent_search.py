@@ -22,7 +22,7 @@ was too common".
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
 from loregarden.models.domain.memory_enums import MemoryNodeType
@@ -40,11 +40,12 @@ if TYPE_CHECKING:  # import cycle: these are this module's callers
         ObsidianMemoryStore,
     )
 
-#: How many matching rows a leg reads before the reply's own cap applies. The
-#: gap between this and `limit` is what makes the cap a reduction we can
-#: report rather than rows that silently never existed; the bound itself
-#: stays, because an unbounded read is how a store becomes the cost centre.
-TERM_SEARCH_SCAN_CAP = 500
+#: How many vault notes one leg reads before it stops. The vault has no
+#: predicate to narrow with — matching means reading the file — so this bound
+#: stays, and whatever it leaves unread is reported as `not_examined` rather
+#: than silently dropped. The graph leg needs no equivalent: its predicate
+#: runs in SQL, so it reads matches rather than the scope.
+VAULT_SCAN_CAP = 500
 
 
 def terms_matched(node: dict[str, Any], search_terms: set[str]) -> int:
@@ -69,7 +70,6 @@ def graph_rows_for_terms(
     search_terms: set[str],
     *,
     workspace_slug: str = "",
-    limit: int = 20,
     node_type: MemoryNodeType | None = None,
     include_discredited: bool = False,
 ) -> list[dict[str, Any]]:
@@ -90,6 +90,18 @@ def graph_rows_for_terms(
 
     Ranked by how many distinct terms a row matched, so a node answering
     four terms outranks one answering a single common word.
+
+    **Every match is read; there is no SQL cap here.** There was one, and it
+    made the reply lie: `LIMIT 500` with `ORDER BY updated_at DESC` returned
+    the 500 most recent matches and ranked only those, while the basis went
+    on reporting `scanned == corpus_total` and `not_examined == 0`. With 520
+    matches, twenty were never read, never ranked, and named nowhere — the
+    emitted set reported as the matched set, which is this ticket's own
+    failure class. The caller caps the reply and records what it dropped, so
+    the cap is a `Reduction` whose `omitted` can actually name rows.
+
+    The predicate is already narrow — one workspace, visible rows, at least
+    one term — so this reads matches rather than the table.
     """
     if not search_terms:
         return []
@@ -120,13 +132,25 @@ def graph_rows_for_terms(
             FROM memory_nodes
             WHERE {" AND ".join(clauses)}
             ORDER BY updated_at DESC
-            LIMIT ?
             """,  # noqa: S608 - only bind-parameter marks are interpolated
-            (*params, limit),
+            tuple(params),
         ).fetchall()
     scored = [store.node_row(row) for row in rows]
     scored.sort(key=lambda node: terms_matched(node, search_terms), reverse=True)
     return scored
+
+
+class VaultScan(NamedTuple):
+    """What the vault leg matched, and how much of it was read to find out.
+
+    Two fields because they answer two different questions, and collapsing
+    them is how a leg reports its emitted set as its matched set: `matches`
+    is everything that matched, `examined` is how many notes were read at
+    all. The caller caps `matches` and records the difference.
+    """
+
+    matches: list[MemoryNote]
+    examined: int
 
 
 def vault_notes_for_terms(
@@ -134,17 +158,21 @@ def vault_notes_for_terms(
     search_terms: set[str],
     *,
     workspace_slug: str = "",
-    limit: int = 20,
-) -> list[MemoryNote]:
+    scan_cap: int = VAULT_SCAN_CAP,
+) -> VaultScan:
     """Notes matching ANY of `search_terms`, for the agent entry point.
 
-    The vault half of the same reduction `MemoryGraphStore.search_terms`
-    makes on the graph: an agent's question matches nothing as one
-    contiguous substring, and reducing only one leg would make the two
-    disagree about what was asked.
+    The vault half of the same reduction the graph leg makes: an agent's
+    question matches nothing as one contiguous substring, and reducing only
+    one leg would make the two disagree about what was asked.
+
+    Returns every match rather than the first `limit` of them. It used to
+    truncate here and the caller recorded nothing, so a vault leg with 30
+    matching blog posts answered five and reported no reduction at all —
+    the graph leg's cap was made reportable and this identical one was not.
     """
     if not search_terms:
-        return []
+        return VaultScan(matches=[], examined=0)
 
     def _matches(notes: list[MemoryNote]) -> list[MemoryNote]:
         found: list[MemoryNote] = []
@@ -155,21 +183,18 @@ def vault_notes_for_terms(
         return found
 
     # Two passes, as in `search`: default roots stay checkpoint-blind so a
-    # Memory-filled list_notes(limit=500) cannot starve checkpoints.
-    non_checkpoint = _matches(store.list_notes(workspace_slug=workspace_slug, limit=500))
-    checkpoints = _matches(
-        store.list_notes(
-            workspace_slug=workspace_slug,
-            include_checkpoints=True,
-            note_type="checkpoint",
-            limit=500,
-        )
+    # Memory-filled scan cannot starve checkpoints.
+    standard = store.list_notes(workspace_slug=workspace_slug, limit=scan_cap)
+    checkpoints = store.list_notes(
+        workspace_slug=workspace_slug,
+        include_checkpoints=True,
+        note_type="checkpoint",
+        limit=scan_cap,
     )
-    hits = non_checkpoint[:limit]
-    remaining = limit - len(hits)
-    if remaining > 0:
-        hits.extend(checkpoints[:remaining])
-    return hits
+    return VaultScan(
+        matches=_matches(standard) + _matches(checkpoints),
+        examined=len(standard) + len(checkpoints),
+    )
 
 
 def agent_search(
@@ -190,6 +215,10 @@ def agent_search(
     store would report READ for a store that was never configured — "silently
     absent" recorded as "read, and empty", which is this layer's own failure
     class.
+
+    Each leg reports what it MATCHED and what it EMITTED separately. Those are
+    different sets whenever a cap binds, and reporting the second as the first
+    is the defect this whole module exists to avoid one level down.
     """
     readiness = service.store_readiness(workspace_slug=workspace_slug)
     selection = select_terms(query)
@@ -197,34 +226,35 @@ def agent_search(
     graph_hits: list[dict[str, Any]] = []
     reductions: dict[str, Reduction] = {}
     graph = (
-        service._graph_for_workspace(workspace_slug)
+        service.graph_for_workspace(workspace_slug)
         if readiness[MemoryStoreKind.GRAPH] is MemoryStoreState.READ
         else None
     )
+
+    vault_corpus = vault_examined = 0
     if service.obsidian:
-        obsidian_hits = [
-            {
-                "id": n.id,
-                "title": n.title,
-                "body": n.body,
-                "tags": n.tags,
-                "ticket_id": n.ticket_id,
-                "workspace_slug": n.workspace_slug,
-                "note_type": n.note_type,
-                "path": n.path,
-                "source": "obsidian",
-            }
-            for n in service.obsidian.search_terms(
-                selection.kept, workspace_slug=workspace_slug, limit=limit
-            )
-            if n.note_type in SEARCH_OBSIDIAN_KINDS
-        ]
+        vault_corpus = service.obsidian.count_notes(workspace_slug=workspace_slug)
+        scan = vault_notes_for_terms(
+            service.obsidian, selection.kept, workspace_slug=workspace_slug
+        )
+        vault_examined = scan.examined
+        matched_notes = [n for n in scan.matches if n.note_type in SEARCH_OBSIDIAN_KINDS]
+        emitted_notes = matched_notes[:limit]
+        obsidian_hits = [_vault_hit(note) for note in emitted_notes]
+        reductions["obsidian"] = reduce_to(
+            [note.id for note in matched_notes],
+            [note.id for note in emitted_notes],
+            reason=f"the reply carries at most {limit} vault hits",
+            key=str,
+        )
+
+    graph_corpus = 0
     if graph:
+        counts = graph.node_type_counts(workspace_slug.strip())
+        graph_corpus = sum(counts.values())
         matched_rows = [
             {**row, "source": "sqlite"}
-            for row in graph.search_terms(
-                selection.kept, workspace_slug=workspace_slug, limit=TERM_SEARCH_SCAN_CAP
-            )
+            for row in graph.search_terms(selection.kept, workspace_slug=workspace_slug)
             if row.get("node_type") in SEARCH_GRAPH_KINDS
         ]
         graph_hits = matched_rows[:limit]
@@ -234,6 +264,9 @@ def agent_search(
             reason=f"the reply carries at most {limit} graph hits",
             key=str,
         )
+    else:
+        counts = {}
+
     return {
         "query": query,
         "workspace_slug": workspace_slug.strip() or None,
@@ -243,9 +276,29 @@ def agent_search(
             workspace_slug=workspace_slug,
             readiness=readiness,
             selection=selection,
-            node_type_counts=(graph.node_type_counts(workspace_slug.strip()) if graph else {}),
+            node_type_counts=counts,
+            # Both legs, because a reply holding vault hits beside a
+            # graph-only corpus_total of 0 fires the basis's own
+            # "zero corpus carries no information" note against an answer
+            # that did match.
+            corpus_total=graph_corpus + vault_corpus,
+            scanned=graph_corpus + vault_examined,
             graph_hits=graph_hits,
             obsidian_hits=obsidian_hits,
             reductions=reductions,
         ),
+    }
+
+
+def _vault_hit(note: MemoryNote) -> dict[str, Any]:
+    return {
+        "id": note.id,
+        "title": note.title,
+        "body": note.body,
+        "tags": note.tags,
+        "ticket_id": note.ticket_id,
+        "workspace_slug": note.workspace_slug,
+        "note_type": note.note_type,
+        "path": note.path,
+        "source": "obsidian",
     }

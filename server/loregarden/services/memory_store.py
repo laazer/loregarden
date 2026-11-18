@@ -29,6 +29,7 @@ from loregarden.models.domain.memory_enums import (
 )
 from loregarden.services import term_overlap
 from loregarden.services.memory_agent_search import (
+    VaultScan,
     agent_search,
     graph_rows_for_terms,
     vault_notes_for_terms,
@@ -436,6 +437,17 @@ class ObsidianMemoryStore:
                 return notes
         return notes
 
+    def count_notes(self, *, workspace_slug: str = "", include_checkpoints: bool = True) -> int:
+        """How many note files sit in the scope, without reading any of them.
+
+        The corpus half of the vault's basis. `list_notes` reads every file it
+        walks, so counting through it would make reporting the scope cost as
+        much as searching it; the paths are the scope, and globbing them is
+        cheap.
+        """
+        roots = self._standard_note_roots(workspace_slug, include_checkpoints=include_checkpoints)
+        return sum(1 for _ in self._iter_note_paths(roots))
+
     @staticmethod
     def _iter_note_paths(roots: list[Path]):
         for root in roots:
@@ -518,15 +530,14 @@ class ObsidianMemoryStore:
             hits.extend(checkpoints[:remaining])
         return hits
 
-    def search_terms(
-        self,
-        search_terms: set[str],
-        *,
-        workspace_slug: str = "",
-        limit: int = 20,
-    ) -> list[MemoryNote]:
-        """Notes matching ANY term — the vault half of the agent path."""
-        return vault_notes_for_terms(self, search_terms, workspace_slug=workspace_slug, limit=limit)
+    def search_terms(self, search_terms: set[str], *, workspace_slug: str = "") -> VaultScan:
+        """Every note matching ANY term, and how many were read to find out.
+
+        See `memory_agent_search.VaultScan`: separating the matched set from
+        the emitted set is the caller's job, because only the caller knows the
+        reply's cap.
+        """
+        return vault_notes_for_terms(self, search_terms, workspace_slug=workspace_slug)
 
     def _read_note(self, path: Path) -> MemoryNote | None:
         if not path.is_file():
@@ -961,20 +972,20 @@ class MemoryGraphStore:
         search_terms: set[str],
         *,
         workspace_slug: str = "",
-        limit: int = 20,
         node_type: MemoryNodeType | None = None,
         include_discredited: bool = False,
     ) -> list[dict[str, Any]]:
-        """Visible nodes matching ANY term, best-matching first — the agent path.
+        """EVERY visible node matching ANY term, best-matching first.
 
-        `search` beside it stays a whole-phrase substring match, which is what
-        the operator Memory browser calls. See `memory_agent_search`.
+        No `limit`: the caller caps the reply and records what it dropped, so
+        a cap becomes a `Reduction` that can name rows rather than rows nobody
+        read. `search` beside it stays a whole-phrase substring match, which
+        is what the operator Memory browser calls.
         """
         return graph_rows_for_terms(
             self,
             search_terms,
             workspace_slug=workspace_slug,
-            limit=limit,
             node_type=node_type,
             include_discredited=include_discredited,
         )
@@ -1036,7 +1047,13 @@ class AgentMemoryService:
         """
         return self._graph_path_for_workspace(workspace_slug)
 
-    def _graph_for_workspace(self, workspace_slug: str) -> MemoryGraphStore | None:
+    def graph_for_workspace(self, workspace_slug: str) -> MemoryGraphStore | None:
+        """The workspace's graph store, or None when none is configured.
+
+        Public because `memory_agent_search` needs it: reaching through an
+        underscore from another module was the quieter option and the wrong
+        one, as it was for `node_row`/`NODE_COLUMNS`/`VISIBLE_NODES`.
+        """
         path = self._graph_path_for_workspace(workspace_slug)
         if not path:
             return None
@@ -1109,7 +1126,7 @@ class AgentMemoryService:
         """
         # Cutover R2 — GRAPH is the record; vault is a labelled export. Fail closed
         # without a graph: vault-only peer writes are not a valid path.
-        graph = self._graph_for_workspace(workspace_slug)
+        graph = self.graph_for_workspace(workspace_slug)
         if not graph:
             raise StoreUnconfigured(
                 "the memory graph. Durable learnings require "
@@ -1154,7 +1171,7 @@ class AgentMemoryService:
         origin_kind: MemoryOriginKind | None = None,
         origin_ref: str | None = None,
     ) -> dict[str, Any]:
-        graph = self._graph_for_workspace(workspace_slug)
+        graph = self.graph_for_workspace(workspace_slug)
         if not graph:
             raise StoreUnconfigured(
                 "the memory graph. Durable memory requires "
@@ -1191,7 +1208,7 @@ class AgentMemoryService:
         `operation_routes` answers it 409 by name, and an agent reaching this
         over MCP gets a remedy instead of `isError`.
         """
-        graph = self._graph_for_workspace(workspace_slug)
+        graph = self.graph_for_workspace(workspace_slug)
         if not graph:
             raise MemoryGraphNotConfiguredError("the memory graph")
         return graph
@@ -1418,7 +1435,7 @@ class AgentMemoryService:
         learning is still recalled — it is history, not an error — but it
         should not take a slot its replacement could have had.
         """
-        graph = self._graph_for_workspace(workspace_slug)
+        graph = self.graph_for_workspace(workspace_slug)
         if not graph or not rows:
             return rows
         try:
@@ -1438,7 +1455,7 @@ class AgentMemoryService:
         answer `recall_related` gives, since no hits could have come from it.
         """
         try:
-            graph = self._graph_for_workspace(workspace_slug)
+            graph = self.graph_for_workspace(workspace_slug)
             return (
                 graph.related_nodes(node_ids, workspace_slug=workspace_slug.strip())
                 if graph
@@ -1448,7 +1465,7 @@ class AgentMemoryService:
             raise MemoryStoreReadError(MemoryStoreKind.GRAPH) from exc
 
     def _graph_candidates(self, workspace_slug: str) -> list[dict[str, Any]]:
-        graph = self._graph_for_workspace(workspace_slug)
+        graph = self.graph_for_workspace(workspace_slug)
         if not graph:
             return []
         return [

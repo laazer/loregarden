@@ -198,7 +198,12 @@ def search_prior_work(
 
     scored.sort(key=lambda row: row[0], reverse=True)
     emitted = scored[:limit]
-    matched_ids = {ticket.id for _, ticket, _ in emitted}
+    # Every ticket that MATCHED, not every ticket that fitted in the reply.
+    # Built from `emitted` this said "Nothing matched under milestone-B" in
+    # the same basis whose reductions['results'].omitted named a milestone-B
+    # ticket — one reply making two opposite claims, which is this ticket's
+    # own failure class one layer in.
+    matched_ids = {ticket.id for _, ticket, _ in scored}
     # `not_examined` counts rows the scan never reached. This counts matches
     # it *did* reach and then dropped, which is a different fact and the one
     # a caller needs to know the answer was capped rather than exhausted. The

@@ -263,18 +263,32 @@ class RetrievalBasis:
         }
 
 
-def partial_reductions(basis: RetrievalBasis) -> dict[str, Any]:
-    """The `partial` entries for every collection this reply truncated.
+def envelope_partial(
+    basis: RetrievalBasis, *, extra: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """The whole `partial` field for an MCP reply, built in one place.
 
-    One helper rather than a copy in each envelope: `tool_registry` and
-    `memory_tools` both answer the same question, and a second copy is how
-    one of them starts reporting a count where the other reports the ids.
+    `tool_registry` and `memory_tools` both answer the same question, and
+    each used to spell the `dropped_terms -> partial["terms"]` branch
+    separately. That is how two envelopes start disagreeing about what
+    partiality looks like, so the shared shape lives here and each caller
+    passes only what is genuinely its own (`extra`): a degraded leg for the
+    memory tool, an unexamined-rows count for prior work.
 
     Key -> VALUE, never a key name: the producer already holds the answer, so
-    naming only the key would discard it. Untruncated collections are absent
-    rather than present-and-zero, because `partial` is a list of what is
-    missing and a reduction that dropped nothing is not missing anything.
+    naming only the key would discard it. Entries are absent rather than
+    present-and-zero, because `partial` is a list of what is missing and a
+    reduction that dropped nothing is not missing anything.
     """
+    partial: dict[str, Any] = dict(extra or {})
+    if basis.dropped_terms:
+        partial["terms"] = dict(basis.dropped_terms)
+    partial.update(partial_reductions(basis))
+    return partial
+
+
+def partial_reductions(basis: RetrievalBasis) -> dict[str, Any]:
+    """The `partial` entries for every collection this reply truncated."""
     return {
         f"truncated_{name}": {
             "total": reduction.total,

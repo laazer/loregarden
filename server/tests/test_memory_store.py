@@ -611,7 +611,7 @@ def test_recall_related_reads_graph_and_ignores_vault_memory(vault_dir, tmp_path
         workspace_slug="lg",
         note_type="memory",
     )
-    graph = service._graph_for_workspace("lg")
+    graph = service.graph_for_workspace("lg")
     graph.upsert_node(
         title="Retry budget",
         body="A throttled server returns before the trusted retry loop runs.",
@@ -628,7 +628,7 @@ def test_recall_related_works_with_the_graph_alone(tmp_path):
     """AC3.3 — obsidian=None is the real deployment shape for a machine with no
     vault; the graph must still be ranked."""
     service = AgentMemoryService(obsidian=None, graph_sqlite_base=tmp_path / "LG" / "memory.db")
-    service._graph_for_workspace("lg").upsert_node(
+    service.graph_for_workspace("lg").upsert_node(
         title="Retry budget",
         body="A throttled server returns before the trusted retry loop runs.",
         workspace_slug="lg",
@@ -684,13 +684,13 @@ def test_recall_related_ranks_graph_nodes_only(vault_dir, tmp_path):
         workspace_slug="lg",
         note_type="memory",
     )
-    service._graph_for_workspace("lg").upsert_node(
+    service.graph_for_workspace("lg").upsert_node(
         title="Retry budget",
         body="A throttled server returns before the trusted retry loop runs.",
         workspace_slug="lg",
         node_type="memory",
     )
-    service._graph_for_workspace("lg").upsert_node(
+    service.graph_for_workspace("lg").upsert_node(
         title="Weak throttle mention",
         body="throttled once.",
         workspace_slug="lg",
@@ -708,11 +708,11 @@ def test_recall_related_ranks_a_newer_graph_node_above_an_equally_matching_older
     """AC3.5 / AC2 — the recency tiebreak among GRAPH candidates."""
     service = _both_backends(vault_dir, tmp_path)
     with frozen_clock("2026-01-01T00:00:00+00:00"):
-        service._graph_for_workspace("lg").upsert_node(
+        service.graph_for_workspace("lg").upsert_node(
             title="Older throttle node", body="trusted server", workspace_slug="lg"
         )
     with frozen_clock("2026-02-01T00:00:00+00:00"):
-        service._graph_for_workspace("lg").upsert_node(
+        service.graph_for_workspace("lg").upsert_node(
             title="Newer throttle node", body="trusted server", workspace_slug="lg"
         )
 
@@ -731,7 +731,7 @@ def test_recall_related_truncates_to_its_limit_keeping_the_top_ranked(vault_dir,
     of the recency tiebreak: truncation must drop the WEAKEST, not the last one
     enumerated, so a limit applied before ranking fails here as well."""
     service = _both_backends(vault_dir, tmp_path)
-    graph = service._graph_for_workspace("lg")
+    graph = service.graph_for_workspace("lg")
     graph.upsert_node(title="Weakest throttle note", body="Body.", workspace_slug="lg")
     graph.upsert_node(title="Trusted server", body="Body.", workspace_slug="lg")
     graph.upsert_node(title="Trusted server throttle", body="Body.", workspace_slug="lg")
@@ -750,7 +750,7 @@ def test_recall_related_truncates_to_its_limit_keeping_the_top_ranked(vault_dir,
 def test_recall_related_does_not_enumerate_obsidian(vault_dir, tmp_path):
     """AC3.6 / Cutover R5 — vault list_notes is off the durable recall path."""
     service = _both_backends(vault_dir, tmp_path)
-    service._graph_for_workspace("lg").upsert_node(
+    service.graph_for_workspace("lg").upsert_node(
         title="Trusted server throttle", body="Cap the rate.", workspace_slug="lg"
     )
 
@@ -767,7 +767,7 @@ def test_recall_related_never_pre_filters_through_search(vault_dir, tmp_path):
     whatever survived the whole-query substring match, i.e. almost always
     nothing. Neither store's search may be touched."""
     service = _both_backends(vault_dir, tmp_path)
-    service._graph_for_workspace("lg").upsert_node(
+    service.graph_for_workspace("lg").upsert_node(
         title="Retry budget",
         body="A throttled server returns before the trusted retry loop runs.",
         workspace_slug="lg",
@@ -1285,7 +1285,7 @@ def test_recall_related_candidate_cap_unchanged_with_checkpoints_present(vault_d
             run_id=f"run-flood-{index}",
             entry=f"### Assumption\nflood entry {index} trusted server throttle",
         )
-    service._graph_for_workspace("loregarden").upsert_node(
+    service.graph_for_workspace("loregarden").upsert_node(
         title="Trusted server throttle",
         body="Cap the call rate.",
         workspace_slug="loregarden",

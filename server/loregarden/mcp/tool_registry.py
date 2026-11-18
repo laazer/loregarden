@@ -47,7 +47,7 @@ from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.ui_action_tools import HANDLERS as UI_ACTION_HANDLERS
 from loregarden.mcp.ux_answers_tools import HANDLERS as UX_ANSWERS_HANDLERS
 from loregarden.services.prior_work import search_prior_work
-from loregarden.services.retrieval_basis import partial_reductions
+from loregarden.services.retrieval_basis import envelope_partial
 
 ToolHandler = Callable[[Session, dict[str, Any]], str]
 
@@ -67,16 +67,14 @@ def _search_prior_work(session: Session, arguments: dict[str, Any]) -> str:
         exclude_ticket_id=arguments.get("ticket_id", ""),
     )
     basis = answer["basis"]
-    partial: dict[str, Any] = {}
-    if basis.not_examined:
-        partial["not_examined"] = basis.not_examined
-    if basis.dropped_terms:
-        partial["terms"] = dict(basis.dropped_terms)
-    # A cap is partiality of a different kind from `not_examined`: these rows
-    # were matched and then dropped, so the reply understates the answer
-    # rather than the scope. The omitted ids ride along, which is what makes
-    # the truncation reversible without a second store to read from.
-    partial.update(partial_reductions(basis))
+    # `not_examined` is this envelope's own entry: rows the scan never
+    # reached. A cap is partiality of a different kind — those rows were
+    # matched and then dropped — and `envelope_partial` carries it with the
+    # omitted ids inline, which is what makes the truncation reversible
+    # without a second store to read from.
+    partial = envelope_partial(
+        basis, extra={"not_examined": basis.not_examined} if basis.not_examined else None
+    )
     return json.dumps(
         {"results": answer["results"], "basis": basis.as_dict(), "partial": partial},
         indent=2,

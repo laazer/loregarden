@@ -402,3 +402,29 @@ def test_the_envelope_carries_the_omitted_ids_in_partial(client):
     # Nothing was truncated, so `partial` says nothing — it lists what is
     # missing, and a reduction that dropped nothing is not missing anything.
     assert not any(key.startswith("truncated_") for key in payload["partial"])
+
+
+def test_a_milestone_whose_only_match_fell_past_the_limit_is_not_called_untouched(tmp_path):
+    """One basis cannot make two opposite claims about the same milestone.
+
+    `matched_ids` was built from the emitted results, so a milestone whose
+    only match was dropped by the cap was named in `untouched_sentence` as
+    having nothing — in the same basis whose `reductions['results'].omitted`
+    named that very ticket.
+    """
+    session = _session(tmp_path)
+    for n in range(6):
+        ticket = _ticket(session, f"a-{n}", "Smart import of markdown plumbing")
+        ticket.milestone = "milestone-A"
+        session.add(ticket)
+    late = _ticket(session, "b-0", "Smart import of markdown")
+    late.milestone = "milestone-B"
+    session.add(late)
+    session.commit()
+
+    basis = search_prior_work(session, "smart import markdown", workspace_slug="ws", limit=5)[
+        "basis"
+    ]
+
+    assert "b-0" in basis.reductions["results"].omitted, "the repro needs b-0 to be dropped"
+    assert "milestone-B" not in basis.untouched_sentence

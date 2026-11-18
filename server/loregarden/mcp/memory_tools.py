@@ -25,7 +25,7 @@ from loregarden.services.artifact_service import block_ticket_for_unresolved_blo
 from loregarden.services.memory_store import AgentMemoryService
 from loregarden.services.operations.memory_discredit import refuse_unreasoned_discredit
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.retrieval_basis import partial_reductions
+from loregarden.services.retrieval_basis import envelope_partial
 
 logger = logging.getLogger(__name__)
 
@@ -90,14 +90,14 @@ def _search_envelope(result: dict[str, Any]) -> dict[str, Any]:
     not as the word "graph".
     """
     basis = result["basis"]
-    partial: dict[str, Any] = {
-        kind: state.value
-        for kind, state in basis.legs.items()
-        if state is not MemoryStoreState.READ
-    }
-    if basis.dropped_terms:
-        partial["terms"] = dict(basis.dropped_terms)
-    partial.update(partial_reductions(basis))
+    partial = envelope_partial(
+        basis,
+        extra={
+            kind: state.value
+            for kind, state in basis.legs.items()
+            if state is not MemoryStoreState.READ
+        },
+    )
     return {**result, "basis": basis.as_dict(), "partial": partial}
 
 

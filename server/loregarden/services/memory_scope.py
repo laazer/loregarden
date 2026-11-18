@@ -103,6 +103,8 @@ def search_basis(
     readiness: dict[MemoryStoreKind, MemoryStoreState],
     selection: TermSelection,
     node_type_counts: dict[str, int],
+    corpus_total: int,
+    scanned: int,
     graph_hits: list[dict[str, Any]],
     obsidian_hits: list[dict[str, Any]],
     reductions: dict[str, Reduction] | None = None,
@@ -116,25 +118,29 @@ def search_basis(
     the ceiling ran — on this path it never does, since the memory graph has
     no corpus count, and saying so is the honest answer AC8 asks for.
 
-    `corpus_total` is the queried workspace's visible node count, which the
-    graph already keeps per `node_type`, so this is arithmetic over a count
-    that was going to be taken anyway rather than a second scan. The term
-    search reads the whole scope, so `scanned` equals it and `not_examined` is
-    honestly zero — unlike `search_prior_work`, which stops at 400. What the
-    reply dropped *after* matching is a `Reduction`, not `not_examined`.
+    `corpus_total` and `scanned` are measured by the caller and cover every
+    leg it actually read. They used to be derived here from the graph's node
+    counts alone, which made a vault-only reply report `corpus_total == 0`
+    beside its own hits — firing this module's "zero corpus carries no
+    information" note against an answer that did match. `node_type_counts`
+    still arrives, but only to name zero-hit kinds.
+
+    `not_examined` is the difference and is a real number on this path: the
+    vault has no predicate to narrow with, so its scan cap can leave notes
+    unread. What the reply dropped *after* matching is a `Reduction`, which
+    is a different fact and is reported separately.
 
     The untouched sentence names zero-hit kinds in the QUERIED workspace only.
     Naming them in other workspaces would mean opening their SQLite files,
     which is exactly the speculative work the readiness sample exists to
     avoid, so the sentence says which scope it covers.
     """
-    corpus_total = sum(node_type_counts.values())
     hit_kinds = {hit.get("node_type") for hit in graph_hits}
     ranked = [kind for kind, _ in sorted(node_type_counts.items(), key=lambda pair: -pair[1])]
     return RetrievalBasis(
         corpus_total=corpus_total,
-        scanned=corpus_total,
-        not_examined=0,
+        scanned=scanned,
+        not_examined=corpus_total - scanned,
         legs={kind.value: state for kind, state in readiness.items()},
         emptiness=search_emptiness(readiness, selection.kept, graph_hits, obsidian_hits),
         dropped_terms=dict(selection.dropped),

@@ -478,3 +478,81 @@ def test_the_argument_coercer_strips_too_which_is_why_empty_is_refused(client):
         "loregarden_search_memory", {"query": "retrieval", "workspace_slug": "   "}
     )
     assert coerced["workspace_slug"] == ""
+
+
+# --- the emitted set is never reported as the matched set ------------------
+
+
+def _bulk_nodes(service, slug: str, count: int, title: str) -> None:
+    """Rows written straight to SQLite: 520 upserts is a slow way to say 520."""
+    service.require_graph(slug)
+    with sqlite3.connect(service.graph_path(slug)) as conn:
+        conn.executemany(
+            "INSERT INTO memory_nodes (id, title, body, tags_json, ticket_id, workspace_slug,"
+            " node_type, created_at, updated_at, discredited, aliases_json)"
+            " VALUES (?, ?, '', '[]', '', ?, 'memory',"
+            " '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 0, '[]')",
+            [(f"n-{i}", f"{title} {i}", slug) for i in range(count)],
+        )
+
+
+def test_every_graph_match_is_read_and_counted_not_just_the_first_page(service):
+    """The SQL cap used to drop matches nobody ever heard about.
+
+    `LIMIT 500` with `ORDER BY updated_at DESC` returned the 500 most recent
+    matches and ranked only those, while the basis reported
+    `scanned == corpus_total` and `not_examined == 0`. With 520 matches,
+    twenty were never read, never ranked and named nowhere — the emitted set
+    reported as the matched set, which is this ticket's own subject.
+    """
+    _bulk_nodes(service, "ws", 520, "retrievalterm node")
+
+    answer = service.search("retrievalterm", workspace_slug="ws", limit=20)
+    basis = answer["basis"]
+    reduction = basis.reductions["graph"]
+
+    assert reduction.total == 520, "the reduction must count matches, not the page"
+    assert reduction.emitted == len(answer["graph"]) == 20
+    assert reduction.emitted + reduction.truncated == 520
+    assert len(set(reduction.omitted)) == 500, "every dropped match is named"
+    assert (basis.corpus_total, basis.scanned, basis.not_examined) == (520, 520, 0)
+
+
+def test_the_vault_cap_is_reported_like_the_graph_cap(vault_dir_for_terms):
+    """The graph leg's cap was made reportable and the identical vault one
+    was not: 30 matching blog posts at limit=5 gave five hits and an empty
+    `reductions`."""
+    service = vault_dir_for_terms
+
+    answer = service.search("retrievalterm", workspace_slug="ws", limit=5)
+    reduction = answer["basis"].reductions["obsidian"]
+
+    assert len(answer["obsidian"]) == 5
+    assert (reduction.total, reduction.emitted, reduction.truncated) == (30, 5, 25)
+    assert len(set(reduction.omitted)) == 25
+
+
+def test_a_vault_only_reply_does_not_report_a_zero_corpus_beside_its_hits(vault_dir_for_terms):
+    """`corpus_total` was the graph's node count alone, so a vault-only reply
+    said `corpus_total 0` next to five hits — firing the basis's own
+    "zero corpus carries no information" note against an answer that matched.
+    """
+    basis = vault_dir_for_terms.search("retrievalterm", workspace_slug="ws", limit=5)["basis"]
+
+    assert basis.corpus_total >= 30
+    assert basis.scanned >= 30
+    assert basis.emptiness is RetrievalEmptiness.MATCHED
+
+
+@pytest.fixture(name="vault_dir_for_terms")
+def vault_dir_for_terms_fixture(tmp_path):
+    from loregarden.services.memory_store import ObsidianMemoryStore
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    store = ObsidianMemoryStore(vault)
+    for n in range(30):
+        store.upsert_blog_post(
+            ticket_id=f"t-{n}", workspace_slug="ws", title=f"retrievalterm post {n}", body="body"
+        )
+    return AgentMemoryService(obsidian=store, graph_sqlite_base=None)
