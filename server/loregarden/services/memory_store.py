@@ -54,6 +54,7 @@ from loregarden.services.memory_links import (
 )
 from loregarden.services.memory_scope import (
     graph_path_for_workspace,
+    require_bare_segment,
     sample_readiness,
 )
 from loregarden.services.memory_tag_repair import repair_split_json_tags
@@ -1072,9 +1073,21 @@ class AgentMemoryService:
         )
 
     def status(self, *, workspace_slug: str = "") -> dict[str, Any]:
+        """Where this workspace's stores are, refusing a slug that is not one.
+
+        The rule runs FIRST and independently of whether a graph base is
+        configured, because the vault half rewrites rather than refuses:
+        `ObsidianMemoryStore._workspace_segment` slugifies, so `'../../other'`
+        reported the directory `other` and `'./loregarden'` reported a live
+        workspace's own Memory, Learnings, BlogPosts and Checkpoints. Every
+        one of those paths is inside the vault, so an assertion about escaping
+        the vault passes while the agent is told it is reading a workspace it
+        is not.
+        """
+        require_bare_segment(workspace_slug)
         obsidian_vault = resolved_obsidian_vault()
         memory_db = resolved_memory_sqlite_path(workspace_slug)
-        slug = workspace_slug.strip()
+        slug = workspace_slug
         return {
             "enabled": self.obsidian is not None or memory_db is not None,
             "workspace_slug": slug or None,

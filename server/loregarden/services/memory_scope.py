@@ -32,6 +32,33 @@ from loregarden.services.term_overlap import TermSelection
 _BARE_SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
 
+def require_bare_segment(workspace_slug: str) -> str:
+    """The one slug rule. Returns the slug, or raises naming the refusal.
+
+    Separated from `graph_path_for_workspace` so the rule can be asked
+    *without* a configured base. `config.resolved_memory_sqlite_path` answers
+    `None` when no graph is configured, and the vault half of
+    `AgentMemoryService.status` slugifies rather than refusing — so a rule
+    that only ran once a base existed would let `'./loregarden'` report
+    another workspace's Memory, Learnings, BlogPosts and Checkpoints
+    directories, every one of them inside the vault and so invisible to any
+    assertion about escaping it.
+
+    `''` is the only value that means "no slug given". Whitespace is caller
+    text, and stripping it to empty is one MCP argument away from the shared
+    multi-tenant base file.
+    """
+    if workspace_slug == "":
+        return workspace_slug
+    if not _BARE_SEGMENT.fullmatch(workspace_slug) or workspace_slug in {".", ".."}:
+        raise ValueError(
+            f"workspace_slug {workspace_slug!r} is not a bare path segment; "
+            "it is refused rather than rewritten, because rewriting it would "
+            "silently point this workspace at a different graph file"
+        )
+    return workspace_slug
+
+
 def graph_path_for_workspace(base: Path | None, workspace_slug: str) -> Path | None:
     """The workspace's graph file, or the shared base when no slug is given.
 
@@ -47,16 +74,11 @@ def graph_path_for_workspace(base: Path | None, workspace_slug: str) -> Path | N
     every tenant's rows out of the multi-tenant base file, which
     `MemoryGraphStore.search` filters only for a non-empty slug.
     """
+    require_bare_segment(workspace_slug)
     if not base:
         return None
     if workspace_slug == "":
         return base
-    if not _BARE_SEGMENT.fullmatch(workspace_slug) or workspace_slug in {".", ".."}:
-        raise ValueError(
-            f"workspace_slug {workspace_slug!r} is not a bare path segment; "
-            "it is refused rather than rewritten, because rewriting it would "
-            "silently point this workspace at a different graph file"
-        )
     return base.parent / workspace_slug / base.name
 
 
