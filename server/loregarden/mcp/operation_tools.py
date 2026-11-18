@@ -64,6 +64,9 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.UPDATE_TICKET.value: OperationId.TICKET_UPDATE,
     McpTool.SET_TICKET_WORKFLOW.value: OperationId.TICKET_WORKFLOW_SET,
     McpTool.MERGE_PULL_REQUEST.value: OperationId.TICKET_PULL_REQUEST_MERGE,
+    # The asserted-not-proven debt class.
+    McpTool.RECORD_ASSERTED_NOT_PROVEN.value: OperationId.ASSERTED_CLAIM_RECORD,
+    McpTool.OPEN_CLAIMS.value: OperationId.ASSERTED_CLAIMS_OPEN,
 }
 
 

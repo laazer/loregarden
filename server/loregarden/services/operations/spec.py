@@ -112,6 +112,10 @@ class OperationId(StrEnum):
     TICKET_UPDATE = "ticket_update"
     TICKET_WORKFLOW_SET = "ticket_workflow_set"
     TICKET_PULL_REQUEST_MERGE = "ticket_pull_request_merge"
+    #: The asserted-not-proven debt class (`asserted_claims.py`): write one
+    #: member, and read the class.
+    ASSERTED_CLAIM_RECORD = "asserted_claim_record"
+    ASSERTED_CLAIMS_OPEN = "asserted_claims_open"
 
 
 @dataclass(frozen=True)
