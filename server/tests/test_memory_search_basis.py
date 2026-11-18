@@ -129,7 +129,14 @@ def test_a_degraded_leg_appears_in_partial_as_key_to_value(client):
     assert isinstance(partial, dict)
     assert not isinstance(partial, list)
     assert all(isinstance(value, (str, int, float, bool, dict, list)) for value in partial.values())
-    assert set(partial) <= {kind.value for kind in MemoryStoreKind} | {"terms", "truncated"}
+    assert set(partial) <= {kind.value for kind in MemoryStoreKind} | {
+        "terms",
+        "truncated_graph",
+        "truncated_obsidian",
+    }
+    assert not any(key.startswith("truncated_") for key in partial), (
+        "nothing was truncated here; the truncated form is pinned separately"
+    )
 
 
 def test_the_untouched_sentence_covers_the_queried_workspace_only(service):
@@ -556,3 +563,199 @@ def vault_dir_for_terms_fixture(tmp_path):
             ticket_id=f"t-{n}", workspace_slug="ws", title=f"retrievalterm post {n}", body="body"
         )
     return AgentMemoryService(obsidian=store, graph_sqlite_base=None)
+
+
+# --- AC10(d) the truncated leg reaches the agent in the envelope -----------
+
+
+def _memory_service_for_mcp(tmp_path, *, graph_nodes: int, vault_posts: int, slug: str):
+    """A two-legged service `from_settings` can be replaced by.
+
+    Both legs are filled so one `tools/call` can assert what AC10(d) asks
+    for: `basis.reductions['obsidian']` BESIDE `basis.reductions['graph']`,
+    each carrying its own inline omitted set through the envelope.
+    """
+    from loregarden.services.memory_store import ObsidianMemoryStore
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    store = ObsidianMemoryStore(vault)
+    for n in range(vault_posts):
+        store.upsert_blog_post(
+            ticket_id=f"t-{n}", workspace_slug=slug, title=f"retrievalterm post {n}", body="body"
+        )
+    base = tmp_path / "Loregarden" / "memory.db"
+    base.parent.mkdir(parents=True)
+    service = AgentMemoryService(obsidian=store, graph_sqlite_base=base)
+    graph = service.require_graph(slug)
+    for n in range(graph_nodes):
+        graph.upsert_node(
+            title=f"retrievalterm node {n}",
+            workspace_slug=slug,
+            node_type="memory",
+        )
+    return service
+
+
+def _truncated_search_envelope(client, service, *, limit: int) -> dict:
+    from unittest.mock import patch
+
+    from tests.mcp_helpers import call_mcp
+
+    with patch.object(AgentMemoryService, "from_settings", return_value=service):
+        response = call_mcp(
+            client,
+            "loregarden_search_memory",
+            {"query": "retrievalterm", "workspace_slug": "loregarden", "limit": limit},
+        )
+    assert "isError" not in response["result"], response
+    return json.loads(response["result"]["content"][0]["text"])
+
+
+def test_the_envelope_carries_truncated_graph_with_its_omitted_ids(client, tmp_path):
+    """A TRUNCATED agent memory search, read where an agent meets it.
+
+    Only the untruncated form was pinned
+    (`test_a_degraded_leg_appears_in_partial_as_key_to_value` asserts no
+    `truncated_` key at all), so nothing stopped the envelope from dropping
+    the key family that carries a cap's omitted rows. The omitted set travels
+    inline and there is no store to look those ids up in later, so an
+    envelope that omits it loses them permanently — this test must fail
+    against such an envelope.
+    """
+    service = _memory_service_for_mcp(tmp_path, graph_nodes=5, vault_posts=0, slug="loregarden")
+
+    payload = _truncated_search_envelope(client, service, limit=2)
+    entry = payload["partial"]["truncated_graph"]
+
+    assert (entry["total"], entry["emitted"]) == (5, 2)
+    assert len(set(entry["omitted"])) == 3
+    assert set(entry["omitted"]).isdisjoint({hit["id"] for hit in payload["graph"]})
+    assert entry["reason"].strip(), "a truncation names why it truncated"
+
+
+def test_the_envelope_carries_both_legs_reductions_not_only_the_graph(client, tmp_path):
+    """`reductions['obsidian']` beside `reductions['graph']`, same shape.
+
+    The vault leg's cap was the one that went unreported for a round, so the
+    pin asserts the two legs agree rather than that the graph leg works.
+    """
+    service = _memory_service_for_mcp(tmp_path, graph_nodes=8, vault_posts=30, slug="loregarden")
+
+    payload = _truncated_search_envelope(client, service, limit=3)
+    partial = payload["partial"]
+
+    assert {"truncated_graph", "truncated_obsidian"} <= set(partial)
+    for key in ("truncated_graph", "truncated_obsidian"):
+        entry = partial[key]
+        assert set(entry) == {"total", "emitted", "omitted", "reason"}
+        assert entry["emitted"] == 3
+        assert entry["emitted"] + len(entry["omitted"]) == entry["total"]
+    assert payload["basis"]["reductions"]["obsidian"]["truncated"] == 27
+    assert payload["basis"]["reductions"]["graph"]["truncated"] == 5
+
+
+def test_no_envelope_field_claims_the_scope_was_exhausted_when_a_cap_bound(client, tmp_path):
+    """Over-cap on both legs: nothing may read as "that was all of it"."""
+    service = _memory_service_for_mcp(tmp_path, graph_nodes=8, vault_posts=30, slug="loregarden")
+
+    payload = _truncated_search_envelope(client, service, limit=3)
+    basis = payload["basis"]
+
+    assert len(payload["graph"]) + len(payload["obsidian"]) == 6
+    assert basis["reductions"]["graph"]["total"] == 8
+    assert basis["reductions"]["obsidian"]["total"] == 30
+    assert basis["emptiness"] == RetrievalEmptiness.MATCHED.value
+
+
+# --- AC7(e) the slug rule exists once -------------------------------------
+
+
+_SLUG_SHAPES = ["../other", "../../other", "   ", "..", "a/b", ""]
+
+
+@pytest.fixture(name="configured_base")
+def configured_base_fixture(tmp_path):
+    """Point `config._memory_sqlite_base_path` at a real vault-shaped base.
+
+    The agreement below is only meaningful with a base configured: with none,
+    both entry points answer `None` for every slug and agree vacuously.
+    """
+    from unittest.mock import patch
+
+    base = tmp_path / "Loregarden" / "memory.db"
+    base.parent.mkdir(parents=True)
+    with patch("loregarden.config._memory_sqlite_base_path", return_value=base):
+        yield base
+
+
+def _graph_path_answer(base, slug):
+    """What `memory_scope` answers for `slug`: a path, or the refusal."""
+    from loregarden.services.memory_scope import graph_path_for_workspace
+
+    try:
+        return graph_path_for_workspace(base, slug)
+    except ValueError:
+        return ValueError
+
+
+def _config_answer(slug):
+    from loregarden.config import resolved_memory_sqlite_path
+
+    try:
+        return resolved_memory_sqlite_path(slug)
+    except ValueError:
+        return ValueError
+
+
+@pytest.mark.parametrize("slug", _SLUG_SHAPES, ids=repr)
+def test_the_two_entry_points_agree_on_every_slug_shape(configured_base, slug):
+    """One slug rule, not two.
+
+    `config.resolved_memory_sqlite_path` is a verbatim unguarded copy of the
+    rule (`base.parent / slug / base.name`), so it answers with a path for
+    slugs every read and write path refuses. It must delegate to
+    `memory_scope.graph_path_for_workspace`; a private second copy is the
+    second copy by construction, which is the argument `services/sql_like.py`
+    exists for.
+    """
+    assert _config_answer(slug) == _graph_path_answer(configured_base, slug)
+
+
+def test_a_bare_slug_still_resolves_to_its_own_file_through_config(configured_base):
+    """Delegating must not move a live workspace's graph file."""
+    assert _config_answer("loregarden") == configured_base.parent / "loregarden" / "memory.db"
+
+
+def test_an_empty_slug_still_resolves_to_the_shared_base_file_through_config(configured_base):
+    """`''` legitimately means the shared base and keeps working."""
+    assert _config_answer("") == configured_base
+
+
+def test_status_raises_rather_than_reporting_a_path_outside_the_vault(configured_base):
+    """`AgentMemoryService.status()` is how the unguarded copy is reached.
+
+    `loregarden_memory_status(workspace_slug='../../other')` hands an agent a
+    `memory_sqlite_path` outside the vault for a slug `search`,
+    `upsert_memory` and `append_learning` all refuse.
+    """
+    service = AgentMemoryService(obsidian=None, graph_sqlite_base=None)
+    with pytest.raises(ValueError, match="bare path segment"):
+        service.status(workspace_slug="../../other")
+
+
+def test_status_still_answers_for_a_slug_the_rule_accepts(configured_base):
+    """The guard must refuse traversal without refusing ordinary workspaces."""
+    service = AgentMemoryService(obsidian=None, graph_sqlite_base=None)
+    reported = service.status(workspace_slug="loregarden")["memory_sqlite_path"]
+    assert reported == str(configured_base.parent / "loregarden" / "memory.db")
+
+
+def test_the_memory_status_tool_never_reports_a_path_outside_the_vault(client, configured_base):
+    """The leak as an agent reaches it: one `tools/call` argument."""
+    from tests.mcp_helpers import call_mcp
+
+    response = call_mcp(client, "loregarden_memory_status", {"workspace_slug": "../../other"})
+    payload = json.dumps(response)
+
+    assert "other/memory.db" not in payload
