@@ -178,3 +178,120 @@ def test_an_unreadable_target_is_still_waivable():
 def test_tests_may_still_hold_an_unreadable_target():
     source = UNREADABLE_TARGETS["a splatted target"]
     assert _errors(source, path="tests/test_payloads.py") == []
+
+
+# --------------------------------------------------------------------------- #
+# AC2 — the shapes the criterion's own list only gestures at
+#
+# "fewer than two args, a splat, a non-literal target" is a description of a
+# space, not an enumeration of it. These are the corners of that space that the
+# five cases above do not reach, and each one is a call the gate recognizes as
+# its subject (an `isinstance()` on an admitted line) and cannot read a target
+# out of. Flattening any of them into an arm is the same borrowed label.
+# --------------------------------------------------------------------------- #
+
+MORE_UNREADABLE_TARGETS = {
+    "no arguments at all": "def f():\n    return isinstance()\n",
+    "a splatted subject": "def f(args):\n    return isinstance(*args)\n",
+    "a keyword-splatted target": "def f(x, kw):\n    return isinstance(x, **kw)\n",
+    "a target built by a call": "def f(x):\n    return isinstance(x, tuple(known()))\n",
+    "a target read off self": "def f(self, x):\n    return isinstance(x, self.kinds[0])\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(MORE_UNREADABLE_TARGETS))
+def test_a_further_unreadable_shape_is_named_unclassified(name):
+    errors = _errors(MORE_UNREADABLE_TARGETS[name])
+
+    assert len(errors) == 1, f"{name}: {errors}"
+    assert _unclassified(errors) == errors, f"{name}: {errors}"
+
+
+@pytest.mark.parametrize("name", sorted(MORE_UNREADABLE_TARGETS))
+def test_a_further_unreadable_shape_borrows_neither_arms_advice(name):
+    message = _errors(MORE_UNREADABLE_TARGETS[name])[0]
+
+    assert "Pydantic" not in message
+    assert "polymorphism" not in message
+
+
+def test_the_gate_does_not_crash_on_a_call_shape_python_would_refuse_at_runtime():
+    """`isinstance()` and `isinstance(*args)` are parseable and would raise at
+    runtime. A gate that raises instead of reporting is the file-level failure
+    this ticket's sibling already names, arriving through the construct-level
+    door — and `main` would exit non-zero with a traceback, not a finding.
+    """
+    for source in ("def f():\n    return isinstance()\n", "def f(a):\n    return isinstance(*a)\n"):
+        assert len(_errors(source)) == 1, source
+
+
+def test_each_unreadable_call_gets_its_own_finding():
+    """Two calls, two findings: a detector that reports once per file loses the
+    second, which is this ticket's defect one level up."""
+    source = "def f(x, types, table):\n    a = isinstance(x, *types)\n    return isinstance(x, table['k'])\n"
+    errors = _errors(source)
+
+    assert len(errors) == 2, errors
+    assert _unclassified(errors) == errors
+    assert {e.split(":")[1] for e in errors} == {"2", "3"}
+
+
+def test_a_readable_and_an_unreadable_call_each_keep_their_own_verdict():
+    """The arms must not contaminate each other within one file."""
+    source = (
+        "def f(payload, types):\n"
+        "    if not isinstance(payload, dict):\n"
+        "        return None\n"
+        "    return isinstance(payload, *types)\n"
+    )
+    errors = _errors(source)
+
+    assert len(errors) == 2, errors
+    assert len(_unclassified(errors)) == 1, errors
+    assert any("Pydantic" in e for e in errors), errors
+
+
+def test_the_same_source_reports_the_same_findings_twice():
+    """Determinism: a finding whose text shifts between runs cannot be waived or
+    reproduced from the message a developer was shown."""
+    source = UNREADABLE_TARGETS["a splat inside a tuple"]
+    assert _errors(source) == _errors(source)
+
+
+# --------------------------------------------------------------------------- #
+# AC8 — the arm is measured against the live tree, on THIS gate too
+#
+# The silent-except side has `test_the_live_tree_holds_no_unclassifiable_
+# constructs`; this is its missing twin, and it is the one that matters more:
+# the tree holds 398 `isinstance()` calls, so a recognizer written wide here
+# fails every workspace's next commit. Measured at this stage: of those 398, 0
+# have a target that is not an `ast.Name`/`ast.Attribute` (alone or in a tuple),
+# so the expected count is 0 and this is a live guard from the first implement
+# round rather than after it.
+# --------------------------------------------------------------------------- #
+
+
+def test_the_live_tree_holds_no_unclassifiable_isinstance_calls():
+    repo_root = Path(__file__).resolve().parents[2]
+    # Named explicitly rather than `server/`: `server/.venv` is thousands of
+    # third-party files written for other interpreters, and walking it would
+    # measure something other than this repository.
+    trees = [
+        repo_root / "server" / "loregarden",
+        repo_root / ".lefthook" / "scripts",
+        repo_root / "scripts",
+    ]
+
+    offenders: list[str] = []
+    for tree in trees:
+        for py in sorted(tree.rglob("*.py")):
+            if "__pycache__" in py.parts:
+                continue
+            source = py.read_text(encoding="utf-8")
+            lines = source.splitlines()
+            errors = checker.isinstance_errors(
+                py, ast.parse(source), lines, set(range(1, len(lines) + 2))
+            )
+            offenders.extend(_unclassified(errors))
+
+    assert offenders == [], f"{len(offenders)} unclassified; a count in the hundreds is the gate"

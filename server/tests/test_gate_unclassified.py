@@ -250,3 +250,48 @@ def test_the_wording_between_the_parts_does_not_depend_on_the_parts():
 def test_the_message_is_one_line():
     """It is appended to a gate's finding list, which prints one line each."""
     assert "\n" not in vocabulary.unclassified_message(_item())
+
+
+# --------------------------------------------------------------------------- #
+# AC4 / AC3 — "imported by both gates", asserted directly
+#
+# The conformance test in `test_gate_scope_visibility.py` infers the shared
+# module from two gates producing byte-identical wording, which a gate that
+# copied the sentence also satisfies until someone edits one copy. These assert
+# the import itself, and that the three-valued contract is wired rather than
+# shipped as a decorative enum nothing returns — R1, the ticket's own defect
+# applied to its fix.
+# --------------------------------------------------------------------------- #
+
+_ADOPTERS = ("py_silent_except_check", "py_organization_check")
+
+
+def _source_of(name: str) -> str:
+    return (_SCRIPTS / f"{name}.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("adopter", _ADOPTERS)
+def test_both_gates_import_the_vocabulary_module(adopter):
+    tree = ast.parse(_source_of(adopter))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    assert "gate_unclassified" in imported, f"{adopter} must word this through the shared module"
+
+
+@pytest.mark.parametrize("adopter", _ADOPTERS)
+def test_neither_gate_spells_the_label_itself(adopter):
+    """A second copy of the wording is a second thing that can drift, which is
+    what one vocabulary module exists to prevent."""
+    assert vocabulary.UNCLASSIFIED_LABEL not in _source_of(adopter)
+
+
+def test_the_three_outcomes_are_used_rather_than_merely_named():
+    """AC3 asks that every classifier in scope RETURN one of three outcomes. An
+    `Outcome` no adopter ever names is the collapse the criterion forbids,
+    carried out silently."""
+    users = [name for name in _ADOPTERS if "Outcome" in _source_of(name)]
+    assert users, "neither gate references Outcome; the contract is decorative"

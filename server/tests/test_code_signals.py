@@ -2196,3 +2196,36 @@ def test_an_unknown_path_still_returns_none_rather_than_an_empty_triple(
 ):
     refresh_workspace_signals(session, workspace.id, authored_repo, config)
     assert signals_for_path(session, workspace.id, "src/nowhere.py") is None
+
+
+def test_the_triple_rides_on_the_read_model_and_not_on_a_column():
+    """AC11, and the one way this change could take the whole repository down.
+
+    `db/shared_database_guard.py` refuses a migration `origin/main` does not
+    ship, and `0138` reached the live database from a worktree two weeks before
+    it merged and locked every main build out of writing. A column added for
+    provenance would be that story again, for a field resolved at read time and
+    needed by nothing stored.
+    """
+    columns = set(FileGitSignal.model_fields)
+    assert "provenance" not in columns
+    assert "inferred_by" not in columns
+    assert "registered_at" not in columns
+    assert "confidence" not in columns
+
+
+def test_the_read_model_resolves_the_triple_without_the_store_persisting_it(
+    session, workspace, authored_repo, config
+):
+    """The complement: the field is absent from the row AND present on the read,
+    so "no column" cannot be satisfied by not resolving it at all."""
+    refresh_workspace_signals(session, workspace.id, authored_repo, config)
+    row = session.exec(
+        select(FileGitSignal).where(
+            FileGitSignal.workspace_id == workspace.id,
+            FileGitSignal.file_path == "src/core.py",
+        )
+    ).one()
+
+    assert not hasattr(row, "provenance")
+    assert signals_for_path(session, workspace.id, "src/core.py").provenance

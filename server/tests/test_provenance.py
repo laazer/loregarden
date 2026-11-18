@@ -136,3 +136,57 @@ def test_neither_new_field_is_required():
     """`_FindingPayload` already sets `extra='ignore'` with every field
     optional, so no agent's existing report breaks."""
     assert FINDING_SCHEMA["required"] == ["summary"]
+
+
+# --------------------------------------------------------------------------- #
+# AC9 — the registry rule, closed on the routes the keyword check leaves open
+# --------------------------------------------------------------------------- #
+
+
+def _provenance_calls(path: Path) -> list[ast.Call]:
+    return [
+        node
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if type(node) is ast.Call
+        and (getattr(node.func, "id", "") or getattr(node.func, "attr", "")) == "Provenance"
+    ]
+
+
+def _server_python_files() -> list[Path]:
+    root = Path(__file__).resolve().parents[1] / "loregarden"
+    return [py for py in sorted(root.rglob("*.py")) if "__pycache__" not in py.parts]
+
+
+def test_no_caller_types_a_registration_site_as_a_literal_positional():
+    """`Provenance("classify_path", "loregarden.x.y")` is the same forbidden
+    claim written without the keyword, and the keyword check cannot see it.
+
+    `registered_at` is the second field, so a second positional argument that is
+    a non-empty string constant is a site typed at the construction site.
+    """
+    offenders: list[str] = []
+    for py in _server_python_files():
+        for call in _provenance_calls(py):
+            if len(call.args) < 2:
+                continue
+            site = call.args[1]
+            if type(site) is ast.Constant and site.value:
+                offenders.append(f"{py}:{call.lineno}")
+    assert offenders == [], "registered_at must come from the registry, not a literal"
+
+
+def test_no_caller_reaches_the_field_through_a_copy_or_a_dict_update():
+    """The third route: building the value honestly and then overwriting the
+    site with a literal (`model_copy(update={"registered_at": "..."})`,
+    `replace(p, registered_at="...")`, a dict literal fed to the model)."""
+    offenders: list[str] = []
+    for py in _server_python_files():
+        for node in ast.walk(ast.parse(py.read_text(encoding="utf-8"))):
+            if type(node) is not ast.Dict:
+                continue
+            for key, value in zip(node.keys, node.values):
+                if type(key) is not ast.Constant or key.value != "registered_at":
+                    continue
+                if type(value) is ast.Constant and value.value:
+                    offenders.append(f"{py}:{node.lineno}")
+    assert offenders == [], "a site smuggled in through a dict is still typed by its producer"

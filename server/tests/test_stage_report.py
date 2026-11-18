@@ -1,9 +1,13 @@
+import ast
+import inspect
 import json
+from pathlib import Path
 
 import pytest
 from loregarden.models.domain.provenance import Provenance
 from loregarden.models.domain.schemas import WorkflowStageDef
 from loregarden.models.domain.tables import AgentRun
+from loregarden.services import finding_bar
 from loregarden.services.finding_bar import finding_record
 from loregarden.services.stage_report import (
     Finding,
@@ -604,3 +608,79 @@ def test_the_record_still_carries_everything_it_did_before():
     assert record["blocking"] is True
     assert record["trigger"] == "an unresolvable --base"
     assert record["disposition"] is None
+
+
+# --------------------------------------------------------------------------- #
+# AC10 — "no overload and no shim", asserted rather than assumed
+#
+# Every test above passes against `finding_record(finding, run=None,
+# stage=None)`, which is exactly the compatibility shim the internal posture
+# forbids: the old three call sites keep working, nothing stamps a site, and the
+# criterion reads as met. The signature and the call sites are the only places
+# that distinguish a migration from a shim.
+# --------------------------------------------------------------------------- #
+
+
+def test_finding_record_takes_the_run_and_the_stage_as_required_arguments():
+    signature = inspect.signature(finding_record)
+    required = [
+        name
+        for name, parameter in signature.parameters.items()
+        if parameter.default is inspect.Parameter.empty
+    ]
+    assert required == ["finding", "run", "stage"], signature
+
+
+def test_calling_finding_record_the_old_way_is_a_failure_not_a_default():
+    """A shim would silently record a finding with no provenance at all."""
+    finding = _only_finding(_finding_payload(inferred_by="python_reviewer"))
+    with pytest.raises(TypeError):
+        finding_record(finding)
+
+
+def test_every_call_site_in_finding_bar_passes_all_three():
+    """AC10 names the four sites and requires them migrated in this change. A
+    site left on the old shape is a finding recorded with no site, reached
+    through the ordinary path nobody re-reads.
+    """
+    source = Path(finding_bar.__file__).read_text(encoding="utf-8")
+    calls = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if type(node) is ast.Call
+        and (getattr(node.func, "id", "") or getattr(node.func, "attr", "")) == "finding_record"
+    ]
+
+    assert calls, "the call sites moved; this test is measuring the wrong module"
+    for call in calls:
+        passed = len(call.args) + len(call.keywords)
+        assert passed == 3, f"finding_bar.py:{call.lineno} passes {passed} arguments"
+
+
+def test_the_stamped_site_names_the_registered_agent_not_the_run_s_agent():
+    """`registered_at` is the STAGE's registered entry. A run dispatched to a
+    pinned agent that differs from the stage's own registration must still
+    resolve to the registration, or the field records who ran rather than where
+    the classifier is wired — which is the thing the producer cannot answer.
+    """
+    run = AgentRun(
+        run_code="run_test",
+        workspace_id="ws",
+        agent_id="a_pinned_reviewer",
+        stage_key="review-static",
+    )
+    record = finding_record(_only_finding(_finding_payload()), run, _stage())
+
+    assert "python_reviewer" in record["provenance"]["registered_at"]
+    assert "a_pinned_reviewer" not in record["provenance"]["registered_at"]
+
+
+def test_the_record_is_json_serialisable_with_the_triple_on_it():
+    """It is written to the stage history; a dataclass left nested in the dict
+    fails at the writer, after the stage has already reported success."""
+    record = finding_record(
+        _only_finding(_finding_payload(inferred_by="python_reviewer", confidence=0.4)),
+        _run(),
+        _stage(),
+    )
+    assert json.loads(json.dumps(record))["provenance"]["confidence"] == 0.4

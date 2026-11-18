@@ -987,3 +987,301 @@ def test_the_live_tree_holds_no_unclassifiable_constructs():
         for lineno, message in _unclassified(checker.violations_in(py, repo=repo_root))
     ]
     assert offenders == []
+
+
+# --------------------------------------------------------------------------- #
+# AC1 / AC3 / AC5 — the recognizer is only as wide as the walk it rides on
+#
+# `_paths_through` walks handler bodies and the blocks `_nested_blocks` returns.
+# It descends into neither a `_SCOPE_STMTS` body (a nested def or class, whose
+# statements do not run on the handler's path) nor the `try` the handler belongs
+# to. Every construct below is one this gate PARSES and that walk never reaches,
+# so it is NOT-APPLICABLE and must produce nothing at all.
+#
+# These are the tests an `ast.walk(handler)` implementation fails while passing
+# every positive case above, and an `ast.walk(tree)` one fails hardest. That is
+# the ticket's R2 — a recognizer written wide, so both gates start firing on
+# ordinary code — and it is only catchable from the negative side.
+# --------------------------------------------------------------------------- #
+
+
+def _module(body: str) -> str:
+    return "import logging\nlogger = logging.getLogger(__name__)\n\n" + textwrap.dedent(body)
+
+
+#: Each holds an `ast.Match` (the construct the positive cases prove IS named
+#: when the walk reaches it) somewhere the walk does not go.
+OUT_OF_THE_WALK_S_REACH = {
+    "in a nested def inside the handler": _module(
+        """
+        def f(path):
+            try:
+                return read(path)
+            except Exception as exc:
+                def later():
+                    match path:
+                        case _:
+                            return None
+                logger.warning("read failed: %s", exc)
+        """
+    ),
+    "in a nested async def inside the handler": _module(
+        """
+        def f(path):
+            try:
+                return read(path)
+            except Exception as exc:
+                async def later():
+                    match path:
+                        case _:
+                            return None
+                logger.warning("read failed: %s", exc)
+        """
+    ),
+    "in a nested class inside the handler": _module(
+        """
+        def f(path):
+            try:
+                return read(path)
+            except Exception as exc:
+                class Later:
+                    match path:
+                        case _:
+                            kind = 1
+                logger.warning("read failed: %s", exc)
+        """
+    ),
+    "in the try body the handler guards": _module(
+        """
+        def f(path):
+            try:
+                match path:
+                    case _:
+                        return read(path)
+            except Exception as exc:
+                logger.warning("read failed: %s", exc)
+        """
+    ),
+    "in the try's else clause": _module(
+        """
+        def f(path):
+            try:
+                value = read(path)
+            except Exception as exc:
+                logger.warning("read failed: %s", exc)
+            else:
+                match value:
+                    case _:
+                        return value
+        """
+    ),
+    "in the try's finally clause": _module(
+        """
+        def f(path):
+            try:
+                return read(path)
+            except Exception as exc:
+                logger.warning("read failed: %s", exc)
+            finally:
+                match path:
+                    case _:
+                        close(path)
+        """
+    ),
+    "in a function with no handler at all": _module(
+        """
+        def f(path):
+            match path:
+                case _:
+                    return read(path)
+        """
+    ),
+    "at module level": _module(
+        """
+        match __name__:
+            case _:
+                CONFIGURED = True
+        """
+    ),
+    "in a sibling function, in a file that has a handler": _module(
+        """
+        def f(path):
+            try:
+                return read(path)
+            except Exception as exc:
+                logger.warning("read failed: %s", exc)
+
+        def g(path):
+            match path:
+                case _:
+                    return None
+        """
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(OUT_OF_THE_WALK_S_REACH))
+def test_a_construct_the_walk_never_reaches_is_not_applicable(tmp_path, name):
+    source = OUT_OF_THE_WALK_S_REACH[name]
+    ast.parse(source)  # a case that does not parse would prove nothing while green
+    path = _write(tmp_path, source)
+
+    assert _unclassified(checker.violations_in(path, repo=None)) == [], name
+
+
+@pytest.mark.parametrize("name", sorted(OUT_OF_THE_WALK_S_REACH))
+def test_a_construct_the_walk_never_reaches_leaves_the_verdict_untouched(tmp_path, name):
+    """Not merely "no unclassified finding": no finding. Each handler here
+    reports its failure at warning level and is clean today."""
+    path = _write(tmp_path, OUT_OF_THE_WALK_S_REACH[name])
+    assert checker.violations_in(path, repo=None) == [], name
+
+
+def test_a_construct_in_a_nested_def_is_still_named_when_that_def_has_its_own_handler(tmp_path):
+    """The complement, so the test above cannot be satisfied by ignoring every
+    construct that has a `def` above it: the nested def's OWN handler body is
+    walked, and the construct in it is a subject."""
+    source = _module(
+        """
+        def f(path):
+            def later():
+                try:
+                    return read(path)
+                except Exception as exc:
+                    match path:
+                        case _:
+                            pass
+                    logger.warning("read failed: %s", exc)
+            return later
+        """
+    )
+    path = _write(tmp_path, source)
+    assert len(_unclassified(checker.violations_in(path, repo=None))) == 1
+
+
+# --------------------------------------------------------------------------- #
+# AC1 — "each must become an unclassified finding", counted
+# --------------------------------------------------------------------------- #
+
+
+def test_two_unclassifiable_constructs_in_one_handler_are_both_named(tmp_path):
+    """A finding deduplicated per handler names the first and loses the second,
+    which is this ticket's defect with a smaller blast radius."""
+    source = _module(
+        """
+        def f(path):
+            try:
+                return read(path)
+            except Exception as exc:
+                match path:
+                    case _:
+                        pass
+                try:
+                    close(path)
+                except* OSError:
+                    pass
+                logger.warning("read failed: %s", exc)
+        """
+    )
+    path = _write(tmp_path, source)
+    findings = _unclassified(checker.violations_in(path, repo=None))
+
+    assert len(findings) == 2, findings
+    named = " ".join(message for _lineno, message in findings)
+    assert "Match" in named
+    assert "TryStar" in named
+
+
+def test_two_handlers_each_get_their_own_finding_at_their_own_anchor(tmp_path):
+    """Anchored at the ENCLOSING handler, so two handlers cannot collapse onto
+    one line — the touched-line filter would then drop a staged finding."""
+    source = _module(
+        """
+        def f(path):
+            try:
+                return read(path)
+            except Exception as exc:
+                match path:
+                    case _:
+                        pass
+                logger.warning("first: %s", exc)
+
+        def g(path):
+            try:
+                return read(path)
+            except Exception as exc:
+                match path:
+                    case _:
+                        pass
+                logger.warning("second: %s", exc)
+        """
+    )
+    path = _write(tmp_path, source)
+    findings = _unclassified(checker.violations_in(path, repo=None))
+
+    assert len(findings) == 2, findings
+    assert len({lineno for lineno, _ in findings}) == 2, findings
+
+
+def test_the_same_file_reports_the_same_findings_twice(tmp_path):
+    """Determinism: a gate whose output depends on set iteration order makes a
+    pre-commit failure impossible to reproduce from the message."""
+    path = _write(tmp_path, _in_a_handler(_synthesize(ast.Match)))
+    assert checker.violations_in(path, repo=None) == checker.violations_in(path, repo=None)
+
+
+def test_an_unclassifiable_construct_does_not_displace_the_silent_finding(tmp_path):
+    """A handler can be both silent AND hold a construct the gate cannot grade.
+    Reporting one instead of the other loses a finding either way.
+    """
+    source = _module(
+        """
+        def f(path):
+            try:
+                return read(path)
+            except Exception:
+                match path:
+                    case _:
+                        pass
+        """
+    )
+    path = _write(tmp_path, source)
+    violations = checker.violations_in(path, repo=None)
+
+    assert len(_unclassified(violations)) == 1, violations
+    assert len(violations) == 2, "the silent handler is still reported for being silent"
+
+
+# --------------------------------------------------------------------------- #
+# AC5 — the finding is diff-scoped the same way every other finding is
+# --------------------------------------------------------------------------- #
+
+
+def test_precommit_leaves_an_untouched_unclassifiable_construct_alone(repo: Path):
+    """The anchor test proves the lineno; this proves the filter actually uses it.
+
+    An unclassifiable construct committed before this gate grew its arm is
+    inherited debt. A gate that blocks a commit over it blocks every workspace's
+    next commit, which is how a correct recognizer still ships as an outage.
+    """
+    src = repo / "src" / "pkg"
+    src.mkdir(parents=True)
+    (src / "mod.py").write_text(_in_a_handler(_synthesize(ast.Match)), encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "inherited debt")
+
+    (src / "mod.py").write_text(
+        _in_a_handler(_synthesize(ast.Match)) + "\n\ndef g():\n    return 1\n", encoding="utf-8"
+    )
+    _git(repo, "add", "-A")
+
+    result = _run_gate(repo, "src/pkg/mod.py")
+    assert result.returncode == 0, result.stdout
+
+
+def test_an_unclassifiable_construct_in_a_test_file_is_exempt(tmp_path):
+    """Tests hold deliberately odd constructs; the gate already exempts them (in
+    `main`, like every other finding) and this arm must not be the one exception
+    that reaches in."""
+    path = _write(tmp_path, _in_a_handler(_synthesize(ast.Match)), name="test_thing.py")
+    assert checker.main([str(path)]) == 0
