@@ -41,6 +41,7 @@ from loregarden.models.domain import (
 from loregarden.services.symbol_map import definitions_for
 from loregarden.services.symbol_map import refresh as refresh_module
 from loregarden.services.symbol_map import sources as sources_module
+from loregarden.services.symbol_map import store as store_module
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.ticket_worktree import resolve_ticket_root
 from loregarden.testing.factories import make_workspace_ticket
@@ -255,3 +256,39 @@ def test_the_report_reaches_the_warning_surface(db_session: Session, dispatch_ca
     assert any(type(value).__name__ == "RefreshReport" for value in seen), (
         "warn_before_run never received the refresh report"
     )
+
+
+def test_a_second_dispatch_on_an_unchanged_worktree_re_parses_nothing(
+    db_session: Session, dispatch_case
+):
+    """AC1's actual payoff, measured where it is paid rather than in a unit
+    test over a `tmp_path` repository.
+
+    Worktrees are cut per ticket and then dispatched into repeatedly — six run
+    starts in one minute at the measured peak — and most of those dispatches
+    stand on a tree the previous one already mapped. If the warm path at THIS
+    call site is not warm, the ticket's 7.9 s cold build is paid per dispatch
+    and every other criterion still passes.
+    """
+    ticket, _workspace, _primary = dispatch_case
+    with mock.patch.object(stage_turn, "run_print_mode", side_effect=_silent_agent):
+        CliAgentExecutor(db_session).execute(
+            _make_run(db_session, ticket, "run-entry-warm-first"), ticket
+        )
+    parsed: list[str] = []
+    real = store_module.extraction_for
+
+    def recording(repo_root, path):
+        parsed.append(path)
+        return real(repo_root, path)
+
+    with (
+        mock.patch.object(store_module, "extraction_for", side_effect=recording),
+        mock.patch.object(stage_turn, "run_print_mode", side_effect=_silent_agent),
+    ):
+        completed = CliAgentExecutor(db_session).execute(
+            _make_run(db_session, ticket, "run-entry-warm-second"), ticket
+        )
+
+    assert completed.status is RunStatus.SUCCEEDED
+    assert parsed == [], f"a warm dispatch re-parsed {len(parsed)} files"
