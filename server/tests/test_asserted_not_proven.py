@@ -28,14 +28,14 @@ import json
 from pathlib import Path
 
 import pytest
-from loregarden.mcp.asserted_not_proven_tools import HANDLERS
+from loregarden.mcp.operation_tools import OPERATION_TOOLS
 from loregarden.mcp.tool_ids import (
     AUTO_APPROVED_MCP_TOOLS,
     STAGE_DEFAULT_MCP_TOOLS,
     TICKET_SCOPED_MCP_TOOLS,
     McpTool,
 )
-from loregarden.mcp.tool_registry import EXTENDED_TOOLS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
@@ -802,7 +802,7 @@ def test_the_write_tool_is_classified_in_all_four_places():
     assert tool in STAGE_DEFAULT_MCP_TOOLS
     assert tool in AUTO_APPROVED_MCP_TOOLS
     assert tool in TICKET_SCOPED_MCP_TOOLS
-    assert tool.value in EXTENDED_TOOLS
+    assert tool.value in OPERATION_TOOLS
 
 
 def test_the_read_tool_is_registered_and_auto_approves():
@@ -811,21 +811,30 @@ def test_the_read_tool_is_registered_and_auto_approves():
     tool = McpTool.OPEN_CLAIMS
     assert tool.value == "loregarden_open_claims"
     assert tool in AUTO_APPROVED_MCP_TOOLS
-    assert tool.value in EXTENDED_TOOLS
+    assert tool.value in OPERATION_TOOLS
 
 
-def test_both_handlers_are_exported_for_the_registry():
-    assert set(HANDLERS) == {McpTool.RECORD_ASSERTED_NOT_PROVEN.value, McpTool.OPEN_CLAIMS.value}
+def test_both_tools_are_operations():
+    """A tool declared outside the operations seam carries a second copy of its
+    own arguments; `test_operations.py` refuses one, and so does this."""
+    assert {McpTool.RECORD_ASSERTED_NOT_PROVEN.value, McpTool.OPEN_CLAIMS.value} <= set(
+        OPERATION_TOOLS
+    )
 
 
 # --------------------------------------------------------------------------- #
-# The write tool, through its own handler
+# The write tool, through the surface an agent reaches
 # --------------------------------------------------------------------------- #
+
+
+def _write_tool(session, arguments: dict) -> str:
+    """The tool as MCP calls it: through `execute_tool` into its operation."""
+    return execute_tool(session, McpTool.RECORD_ASSERTED_NOT_PROVEN.value, dict(arguments))
 
 
 def test_the_write_tool_records_a_claim_and_is_idempotent(db_session, ticket):
     """R10.1 through the surface an agent actually calls."""
-    handler = HANDLERS[McpTool.RECORD_ASSERTED_NOT_PROVEN.value]
+    handler = _write_tool
     arguments = {
         "ticket_id": ticket.external_id,
         "operation": ClaimOperation.RECORD.value,
@@ -842,7 +851,7 @@ def test_the_write_tool_records_a_claim_and_is_idempotent(db_session, ticket):
 
 def test_the_write_tool_refuses_prose_as_an_owed_artifact(db_session, ticket):
     """AC12(b) at the boundary an agent reaches, not only in the model."""
-    handler = HANDLERS[McpTool.RECORD_ASSERTED_NOT_PROVEN.value]
+    handler = _write_tool
     with pytest.raises(ValueError) as excinfo:
         handler(
             db_session,
@@ -857,7 +866,7 @@ def test_the_write_tool_refuses_prose_as_an_owed_artifact(db_session, ticket):
 
 def test_recording_a_claim_is_the_normal_path_not_a_failure_to_file(db_session, ticket):
     """AC1. No approval, no waiver, no gate: a well-formed claim is accepted."""
-    handler = HANDLERS[McpTool.RECORD_ASSERTED_NOT_PROVEN.value]
+    handler = _write_tool
     result = json.loads(
         handler(
             db_session,

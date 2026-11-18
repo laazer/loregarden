@@ -28,12 +28,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from loregarden.mcp.asserted_not_proven_tools import (
-    ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS,
-    HANDLERS,
-    _repo_root,
-)
+from loregarden.mcp.asserted_not_proven_tools import ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS
+from loregarden.mcp.operation_tools import operation_tool_schema
 from loregarden.mcp.tool_ids import McpTool
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AssertedClaimStatus,
     AssertedNotProvenKind,
@@ -52,6 +50,7 @@ from loregarden.services.asserted_not_proven.tree_section import (
     SECTION_HEADING,
     asserted_not_proven_section,
 )
+from loregarden.services.operations.asserted_claims import repo_root as _repo_root
 from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from loregarden.services.workspace_paths import resolve_workspace_root
 from tests.asserted_not_proven_helpers import (
@@ -530,14 +529,19 @@ def test_the_read_tool_takes_exactly_four_parameters():
     definition = next(
         d for d in ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS if d["name"] == McpTool.OPEN_CLAIMS
     )
-    properties = definition["inputSchema"]["properties"]
+    properties = operation_tool_schema(str(definition["name"]))["properties"]
     assert set(properties) == {"ticket_id", "member_kind", "status", "workspace_slug"}
     assert set(properties["status"]["enum"]) == {"open", "closable", "settled", "all"}
 
 
+def _read_tool(session, arguments: dict) -> str:
+    """The tool as MCP calls it: through `execute_tool` into its operation."""
+    return execute_tool(session, McpTool.OPEN_CLAIMS.value, dict(arguments))
+
+
 def test_the_read_tool_returns_the_response_shape(db_session, workspace, repo, ticket):
     register_claim(db_session, ticket, parse_claim(claim_values()))
-    handler = HANDLERS[McpTool.OPEN_CLAIMS.value]
+    handler = _read_tool
     response = json.loads(handler(db_session, {"workspace_slug": workspace.slug}))
     assert set(response) >= {
         "question",
@@ -552,7 +556,7 @@ def test_the_read_tool_returns_the_response_shape(db_session, workspace, repo, t
 
 
 def test_the_read_tool_refuses_an_unknown_status(db_session, workspace, repo):
-    handler = HANDLERS[McpTool.OPEN_CLAIMS.value]
+    handler = _read_tool
     with pytest.raises(ValueError):
         handler(db_session, {"workspace_slug": workspace.slug, "status": "maybe"})
 
