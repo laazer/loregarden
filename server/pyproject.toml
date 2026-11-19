@@ -51,6 +51,7 @@ dev = [
     "ruff>=0.9.0",
     "pylint>=3.3",
     "mypy>=1.14",
+    "mutmut>=3.8,<4",
 ]
 # Only pulled in by scripts/build-backend.sh when packaging the desktop
 # sidecar — not part of the default dev sync, so `uv run`/tests stay fast.
@@ -109,6 +110,63 @@ markers = [
 # acquisitions, all of which SIGALRM does interrupt.
 timeout = 120
 timeout_method = "signal"
+
+# Mutation-testing PILOT (lg-build-verification-2639). Scoped to ONE module on
+# purpose: this measures what a mutation gate would cost, it is not a gate.
+# Nothing in lefthook.yml or the orchestration profiles runs it — `task
+# mutation:server` does, under the capacity ledger.
+#
+# mutmut reads this from the CWD, so it must be run from `server/`
+# (configuration.py:_config_reader), and it mutates a COPY at `server/mutants/`
+# (runners/harness.py, change_cwd("mutants")) — never the working tree.
+[tool.mutmut]
+# AC-1: the ONE pilot module. A second path here is a second pilot.
+source_paths = ["loregarden/services/queue_lanes.py"]
+only_mutate = ["loregarden/services/queue_lanes.py"]
+
+# The module's own directly-covering tests, measured and recorded in the
+# `Mutation pilot — module selection` artifact. mutmut appends these as the
+# pytest test selection (configuration.py:155).
+pytest_add_cli_args_test_selection = [
+    "tests/test_queue_lanes.py",
+    "tests/test_lane_claim_atomicity.py",
+    "tests/test_lane_resize.py",
+    "tests/test_one_lane_per_ticket.py",
+    "tests/test_queue_slot_claims.py",
+    "tests/test_queue_slot_occupancy.py",
+]
+
+pytest_add_cli_args = [
+    # The AC-6 kill matrix. mutmut's own test-level data is COVERAGE — a map
+    # of tests by mangled function name — and never kills; substituting it
+    # omits exactly the tests that touch the code and assert nothing. A test
+    # scans for that map's name here, so it is described rather than spelled.
+    "-p",
+    "mutmut_killers",
+    # REQUIRED FOR CORRECTNESS, not for speed, and not a slow default to
+    # delete. mutmut forces `-x` at runners/harness.py:140 and appends this
+    # list after it (line 128). `-x` is store_const const=1 dest=maxfail, and
+    # `--maxfail=0` writes the same dest, so the later value wins. Keeping
+    # `-x` would record only the first killer of each mutant, so a test that
+    # really killed something is listed as having killed nothing — a false
+    # "delete this test", the most expensive output this pilot can produce.
+    # It is also the dominant cost term; AC-12 carries it as the fixed cost of
+    # having a kill matrix at all.
+    "--maxfail=0",
+]
+
+# The plugin must be IN the sandbox as well as loaded: pytest runs with
+# cwd=mutants, so a `-p mutmut_killers` with no copied module fails the run.
+also_copy = ["scripts/mutation/mutmut_killers.py"]
+
+# This suite reaches deep call stacks through the orchestrator; 8 keeps the
+# trampoline's bookkeeping bounded without cutting the pilot module's own
+# frames out of the picture.
+max_stack_depth = 8
+
+# Do not pay for mutants no test can reach. They land in `no tests`, which is
+# a category the reducer already reports separately from `survived`.
+mutate_only_covered_lines = true
 
 [tool.ruff]
 target-version = "py310"

@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "_comment": "Mutation-testing PILOT (lg-build-verification-2639). Scoped to ONE file on purpose: this measures what a mutation gate would cost, it is not a gate. Run it with `task mutation:client`, which holds a capacity grant; nothing in lefthook.yml or CI runs it. Concurrency is NOT set here — scripts/mutation/run-client.sh sizes it from the grant, and forces jest to one worker inside each Stryker worker so the grant is not spent N times over.",
+  "packageManager": "npm",
+  "testRunner": "jest",
+  "jest": {
+    "projectType": "custom",
+    "configFile": "jest.config.cjs"
+  },
+  "mutate": ["src/lib/usabilityCheck.ts"],
+  "coverageAnalysis": "perTest",
+  "reporters": ["json", "clear-text", "progress"],
+  "jsonReporter": {
+    "fileName": "../mutation-out/client-run.json"
+  },
+  "tempDirName": ".stryker-tmp",
+  "ignorePatterns": [
+    ".stryker-tmp",
+    "data/",
+    ".profile/",
+    "server/.venv",
+    "server/mutants",
+    "node_modules/.cache",
+    "dist",
+    "coverage"
+  ],
+  "disableTypeChecks": false,
+  "timeoutMS": 60000
+}
