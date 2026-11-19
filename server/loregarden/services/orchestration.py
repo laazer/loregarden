@@ -35,6 +35,7 @@ from loregarden.services.approval_ignore import ignore_approval
 from loregarden.services.approval_resolution import (
     apply_gate_resolution,
     apply_park_resolution,
+    refuse_rerunning_a_closed_ticket,
 )
 from loregarden.services.artifact_service import record_blocking_issue
 from loregarden.services.block_classification import resolve_block_decision
@@ -46,6 +47,10 @@ from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.gate_approvals import create_workflow_gate_approval, gate_would_skip_work
 from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.landing import land_before_done
+from loregarden.services.operator_questions import (
+    refuse_unappliable_answer,
+    resolve_operator_question,
+)
 from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
 from loregarden.services.run_completion import (
@@ -55,6 +60,7 @@ from loregarden.services.run_completion import (
 )
 from loregarden.services.run_concurrency import find_active_orchestration_run
 from loregarden.services.run_errors import failure_reason
+from loregarden.services.run_failure import set_run_status
 from loregarden.services.run_finality import claim_completion, refuse_late_completion
 from loregarden.services.run_log_stream import bootstrap_run_log
 from loregarden.services.scheduling import schedule_orchestration
@@ -1037,7 +1043,6 @@ class OrchestrationService:
         run = stored
         if not claim_completion(self.session, run.id, status):
             return refuse_late_completion(self.session, run, status=status)
-        run.status = status
         run.stdout = stdout
         # A failure with nothing written against it is indistinguishable from a
         # failure nobody looked at. `failure_reason` never returns "", so the
@@ -1053,6 +1058,7 @@ class OrchestrationService:
             run.stderr = recovered
         else:
             run.stderr = stderr
+        set_run_status(run, status, failure_text=run.stderr)
         run.finished_at = datetime.now(timezone.utc)
         self.session.add(run)
         self.session.commit()
@@ -1152,6 +1158,7 @@ class ApprovalService(ExitActionApprovalMixin):
             raise ValueError("Approval not found")
         if approval.status != ApprovalStatus.PENDING:
             raise ValueError("Approval already resolved")
+        refuse_rerunning_a_closed_ticket(self.session, approval)
         # Approve and reject both close it; neither may lose unpublished work.
         refuse_closing_unpublished(self.session, approval)
 
@@ -1160,6 +1167,9 @@ class ApprovalService(ExitActionApprovalMixin):
             # actions permit (an empty or unreadable gate permits nothing).
             self._refuse_gate_that_skips_work(approval, approved=approved)
             self._reject_unsupported_approve(approval)
+        refuse_unappliable_answer(
+            self.session, approval, approved=approved, answers=answers, response_text=response_text
+        )
 
         rework_route_key = route_to_stage_key.strip()
         if rework_route_key:
@@ -1323,6 +1333,10 @@ class ApprovalService(ExitActionApprovalMixin):
             self._apply_block_decision(
                 ticket, approval, approved=approved, response_text=response_text
             )
+        elif approval.kind == ApprovalKind.OPERATOR_QUESTION and resolve_operator_question(
+            self.session, self.orchestration, ticket, approval, approved=approved
+        ):
+            self._resume_orchestration(ticket)
 
     def _apply_block_decision(
         self, ticket: Ticket, approval: Approval, *, approved: bool, response_text: str

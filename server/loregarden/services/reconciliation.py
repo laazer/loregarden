@@ -60,17 +60,20 @@ from loregarden.services.invariant_registry import (
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
+    CLOSED_TICKETS_TAKE_NO_ANSWERS,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     EVERY_BLOCK_IS_SETTLED,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     EXHAUSTED_GATES_BLOCK,
+    FAILED_RUNS_HAVE_A_FAILURE_KIND,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     HELD_REPAIRS_READ_IN_PROGRESS,
     HELD_TICKETS_RESUME,
     LAND_VERIFICATION_RAN,
+    LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN,
     LANDED_WORK_IS_COMMITTED,
     LANDED_WORK_REACHES_THE_BASE,
     LANDING_BLOCKS_CLEAR,
@@ -327,6 +330,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     SweepStep("mark_parked_waits", mark_parked_waits),
     _invariant(HELD_TICKETS_RESUME),
     _invariant(UNDECIDED_FINDINGS_DO_NOT_RUN),
+    _invariant(CLOSED_TICKETS_TAKE_NO_ANSWERS),
     # A finding whose source finished without a scope round: the decision it
     # waits for can never be asked for, so it is deferred here or never.
     _invariant(FINDINGS_OUTLIVE_THEIR_SOURCE),
@@ -348,6 +352,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Report-only and bounded by its own `since`: it reads R3's land-verification
     # receipt, never a suite — the tick is 30s and the suite is 901s.
     _invariant(LAND_VERIFICATION_RAN),
+    # The other half of that answer: a receipt the subject of the detector wrote
+    # itself (lg-milestone-that-1423). Report-only, and a BACKSTOP only — the
+    # guard at the artifact doors is the prevention, and a forgery that copies
+    # every key and stamps no run is invisible here by construction.
+    _invariant(LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN),
     # An active row whose recorded checkout is gone: the control plane goes on
     # believing a checkout is there, and `resolve_execution_root` reuses the
     # row (lg-external-harness-1452). The self-repair that destroyed the
@@ -380,6 +389,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # rewrote the verdict and wiped its stderr (lg-run-durability-2093). The repair
     # writes the lost history back onto the row; the status is left as acted on.
     _invariant(RUNS_COMPLETE_ONCE),
+    # After RUNS_COMPLETE_ONCE, which may settle a run; at boot too, since the
+    # repair is also the backfill of runs failed before the guard.
+    _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND),
     # A ticket created over a write-time size cap: the write guards make that
     # unreachable, so a violation dated after they landed is a writer that
     # walked around one (lg-milestone-that-2250). Report-only — only a person
