@@ -96,6 +96,7 @@ _HARNESS_SIGNATURES = (
     "died of an infrastructure failure",
     "Workspace Trust Required",
     "usage limit",
+    "hit your session limit",
     "could not examine",
     CAPACITY_UNAVAILABLE_PREFIX,
 )
@@ -174,9 +175,22 @@ def _decision_rounds(session: Session, ticket: Ticket, stage_key: str) -> int:
     )
 
 
-def _raise_decision(
-    session: Session, ticket: Ticket, *, stage_key: str, message: str, options: list[str]
+def raise_decision(
+    session: Session,
+    ticket: Ticket,
+    *,
+    stage_key: str,
+    message: str,
+    options: list[str],
+    annotations: dict[str, object] | None = None,
 ) -> Approval:
+    """The pending decision on `stage_key`, filed now unless one is already open.
+
+    Public for `operator_questions`, whose blocking questions are this same
+    decision raised before the stage reports `blocked`; the report that follows
+    finds it open and files nothing twice. `annotations` are stored beside the
+    question in `tool_input_json` (an operator question's default and target).
+    """
     existing = session.exec(
         select(Approval).where(
             Approval.ticket_id == ticket.id,
@@ -202,7 +216,9 @@ def _raise_decision(
         level="high",
         stage_key=stage_key,
         impact=message,
-        tool_input_json=json.dumps(_decision_question(stage_key, message, options)),
+        tool_input_json=json.dumps(
+            {**_decision_question(stage_key, message, options), **(annotations or {})}
+        ),
         status=ApprovalStatus.PENDING,
     )
     session.add(approval)
@@ -267,7 +283,7 @@ def record_block(
     )
     session.commit()
     if kind is BlockKind.DECISION:
-        _raise_decision(
+        raise_decision(
             session, ticket, stage_key=stage_key, message=message, options=list(options or [])
         )
     return kind
