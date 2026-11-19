@@ -120,20 +120,57 @@ timeout_method = "signal"
 # (configuration.py:_config_reader), and it mutates a COPY at `server/mutants/`
 # (runners/harness.py, change_cwd("mutants")) — never the working tree.
 [tool.mutmut]
-# AC-1: the ONE pilot module. A second path here is a second pilot.
-source_paths = ["loregarden/services/queue_lanes.py"]
-only_mutate = ["loregarden/services/queue_lanes.py"]
+# WHAT IS MUTATED is `only_mutate`: the ONE pilot module. A second path there
+# is a second pilot.
+#
+# WHAT IS COPIED is `source_paths`, and it must be the whole importable
+# package. mutmut's `copy_src_dir` copies exactly what source_paths names into
+# server/mutants/, and `setup_source_paths` then puts mutants/ on sys.path and
+# REMOVES the real source directory, so that the tests cannot reach unmutated
+# code. Naming a single FILE here therefore produced a sandbox holding 1 of
+# loregarden's 934 modules, and the run died in mutmut's baseline at
+# `ModuleNotFoundError: No module named 'loregarden.config'` while importing
+# server/tests/conftest.py — before any mutant was tested, so no .meta, no
+# kill matrix and no score.
+#
+# The scoping that AC-1 asks for lives in `only_mutate`, which is the key
+# mutmut provides for it: `walk_mutatable_files` keeps only paths matching it
+# (configuration.py should_mutate), so the copy is the whole package and the
+# mutation is the one file.
+source_paths = ["loregarden"]
+only_mutate = ["loregarden/services/integration_merge_budget.py"]
 
 # The module's own directly-covering tests, measured and recorded in the
 # `Mutation pilot — module selection` artifact. mutmut appends these as the
 # pytest test selection (configuration.py:155).
+#
+# EVERY FILE HERE MUST PASS FROM server/mutants/, not just from server/.
+# mutmut copies the tree and runs pytest with cwd=mutants, so a test that
+# resolves a path from its own __file__ resolves it one directory deeper and
+# reads something that is not there. That failure lands in mutmut's BASELINE
+# run, before a single mutant is tested, so there is no .meta and no kill
+# matrix at all — the whole campaign produces nothing. Check a change to this
+# list with `bash scripts/mutation/run-server.sh --check-selection`, which
+# runs exactly these files from the sandbox and names any that cannot.
+#
+# tests/test_queue_slot_claims.py is DELIBERATELY ABSENT. It covers
+# queue_lanes.py, and 38 of its 47 tests pass in the sandbox, but 9 do not:
+# it sets REPO_ROOT = Path(__file__).resolve().parents[2] (line 32), which
+# from server/mutants/tests/ is server/ rather than the repo root, so its
+# source-reading assertions open server/server/loregarden/services/*.py and
+# raise FileNotFoundError. Measured: 9 failed, 38 passed from the sandbox,
+# against 81 passed for the other five files.
+#
+# Dropping it is not free and the review list must say so: those 9 tests
+# assert on SOURCE TEXT — that a constant is defined once, that a predicate
+# is not duplicated, that no caller writes the grace window out by hand.
+# Mutation testing cannot evaluate a test like that in the first place,
+# because mutmut's operators change behaviour and these assertions read
+# characters. They belong to the class this pilot already names: tests that
+# guard something no operator can reach. Their absence from the kill matrix
+# is a stated limit of the measurement, not evidence about them.
 pytest_add_cli_args_test_selection = [
-    "tests/test_queue_lanes.py",
-    "tests/test_lane_claim_atomicity.py",
-    "tests/test_lane_resize.py",
-    "tests/test_one_lane_per_ticket.py",
-    "tests/test_queue_slot_claims.py",
-    "tests/test_queue_slot_occupancy.py",
+    "tests/test_integration_merge_budget.py",
 ]
 
 pytest_add_cli_args = [

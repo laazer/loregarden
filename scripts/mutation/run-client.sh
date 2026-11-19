@@ -15,7 +15,10 @@ OUT_DIR="${MUTATION_OUT_DIR:-$REPO_ROOT/mutation-out}"
 CONTROL=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --control) CONTROL="$2"; shift 2 ;;
+    # Resolved to an absolute path: both scripts cd into server/ or client/
+    # before the reducer runs, so a path the operator typed relative to the
+    # repo root would not be found from there.
+    --control) CONTROL="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done

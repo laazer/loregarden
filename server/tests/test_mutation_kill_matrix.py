@@ -729,6 +729,99 @@ def _executable_lines(script_path):
     )
 
 
+def _mutmut_config():
+    """The [tool.mutmut] table as mutmut will read it."""
+    return tomllib.loads(_SERVER_PYPROJECT.read_text())["tool"]["mutmut"]
+
+
+def test_source_paths_is_the_whole_package_not_the_pilot_file():
+    """mutmut copies source_paths; it does not copy only what it mutates.
+
+    `copy_src_dir` copies exactly what `source_paths` names into
+    server/mutants/, and `setup_source_paths` then puts mutants/ on sys.path
+    and REMOVES the real source directory so the tests cannot reach unmutated
+    code. Naming the single pilot FILE here produced a sandbox holding 1 of
+    loregarden's 934 modules, and the run died in mutmut's baseline at
+    `ModuleNotFoundError: No module named 'loregarden.config'` while importing
+    server/tests/conftest.py — before any mutant ran, so no .meta and no
+    score.
+    """
+    source_paths = _mutmut_config()["source_paths"]
+    assert source_paths == ["loregarden"], (
+        "source_paths must be the importable package, because mutmut copies it "
+        "wholesale and then hides the original from sys.path"
+    )
+
+
+def test_the_pilot_is_scoped_by_only_mutate_to_exactly_one_module():
+    # This is where "one pilot module" lives now. source_paths cannot carry it
+    # (see above), and `walk_mutatable_files` filters on only_mutate, so this
+    # is the key mutmut actually provides for the job.
+    only_mutate = _mutmut_config()["only_mutate"]
+    assert len(only_mutate) == 1, "a second entry here is a second pilot"
+    assert only_mutate[0].endswith(".py")
+
+
+@pytest.mark.parametrize(
+    "selected",
+    tomllib.loads(_SERVER_PYPROJECT.read_text())["tool"]["mutmut"][
+        "pytest_add_cli_args_test_selection"
+    ],
+)
+def test_no_selected_test_file_resolves_paths_from_its_own_location(selected):
+    """Every selected file must be runnable from server/mutants/.
+
+    mutmut runs pytest with cwd=mutants, so a test that resolves a path from
+    its own __file__ resolves it one directory deeper and opens something that
+    is not there. That failure lands in the BASELINE run, before any mutant is
+    tested, so the campaign writes no .meta, no kill matrix and no score —
+    hours spent to produce nothing.
+
+    This is a cheap static proxy for `run-server.sh --check-selection`, which
+    is the real check because it runs the files from the sandbox. It exists
+    because the real check costs a sandbox generation and this one costs a
+    read: tests/test_queue_slot_claims.py was in this list with
+    `REPO_ROOT = Path(__file__).resolve().parents[2]` at line 32, and nothing
+    in a suite of 91 passing config tests could see it.
+    """
+    source = (_ROOT / "server" / selected).read_text()
+    for hazard in ("Path(__file__).resolve().parents", "__file__).parent.parent"):
+        assert hazard not in source, (
+            f"{selected} resolves a path from its own location, which moves when "
+            "mutmut copies the tree to server/mutants/. Drop it from "
+            "pytest_add_cli_args_test_selection (saying why, since its tests then "
+            "appear nowhere in the review list) or pick another pilot module."
+        )
+
+
+def test_run_server_offers_the_sandbox_check_that_config_tests_cannot_do():
+    # No number of passing config tests can see the sandbox; only a run from
+    # the copied tree can. The flag exists so that check costs one command.
+    script = _executable_lines(_RUN_SERVER)
+    # The exact option arm, not the bare string: the failure message further
+    # down names the flag too, and renaming the arm to --check-selectionXX
+    # still contains "--check-selection" as a prefix. A substring standing in
+    # for a behaviour is the defect class this file keeps meeting.
+    assert "--check-selection) CHECK_SELECTION=1" in script
+    # And the check must prove it is testing the sandbox rather than the real
+    # package: the venv's editable install made a bare pytest run from
+    # mutants/ import the REAL loregarden and report 81 passed for a selection
+    # that then failed mutmut's own baseline.
+    assert "PYTHONPATH" in script
+    assert "*/mutants/loregarden/*" in script
+
+
+def test_the_stryker_run_excludes_tests_that_assert_on_source_text():
+    # usabilityCheckRepeatedText.test.ts readFileSync's usabilityCheck.ts and
+    # asserts the source CONTAINS four literals. Stryker rewrites that file to
+    # instrument it, so the assertion cannot hold and the DRY RUN fails before
+    # any mutant is tested — exit 1, no json report. It is the TypeScript twin
+    # of the Python file dropped from the mutmut selection.
+    jest_config = json.loads(_STRYKER_CONFIG.read_text())["jest"]["config"]
+    ignored = jest_config["testPathIgnorePatterns"]
+    assert any("usabilityCheckRepeatedText" in pattern for pattern in ignored)
+
+
 def _also_copy_entries():
     """The `also_copy` list as mutmut will read it."""
     return tomllib.loads(_SERVER_PYPROJECT.read_text())["tool"]["mutmut"]["also_copy"]
