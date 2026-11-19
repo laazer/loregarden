@@ -33,6 +33,7 @@ from loregarden.services.capacity_blocks import (
     refile_capacity_violations,
 )
 from loregarden.services.closed_sources import parents_closed_without_their_work
+from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
 from loregarden.services.done_ticket_ship import (
@@ -75,6 +76,7 @@ from loregarden.services.reference_survey.invariant_checks import (
     remap_unsplit_violations,
     unsplit_map_violations,
 )
+from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
 from loregarden.services.run_finality import completions, note_overwritten_runs, overwritten_runs
 from loregarden.services.scope_invariants import (
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
@@ -1429,6 +1431,7 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
+    CLOSED_TICKETS_TAKE_NO_ANSWERS,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     HELD_REPAIRS_READ_IN_PROGRESS,
     SETTLED_HOLDS_READ_BLOCKED,
@@ -1471,6 +1474,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     LANDED_WORK_REACHES_THE_BASE,
     RUNS_COMPLETE_ONCE,
+    FAILED_RUNS_HAVE_A_FAILURE_KIND,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     ORPHANED_SYMBOL_MAP_PARTITION,
