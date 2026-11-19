@@ -359,14 +359,24 @@ def parse_stryker_run(document):
                 }
             )
 
-    performance = document.get("performance") or {}
-    wall_clock_ms = sum(performance.get(phase, 0) for phase in ("setup", "initialRun", "mutation"))
+    # ABSENT IS NOT ZERO. Stryker's json reporter does not always carry a
+    # `performance` block (a real 10.1.1 run of 548 mutants over 16m24s
+    # carried none), and summing a missing block gives 0.0 — a wall clock of
+    # zero seconds beside a sixteen-minute run, which a reader takes as a
+    # measurement. `run-client.sh` therefore writes its own measured seconds
+    # into the report as `wall_clock_seconds` and that wins; with neither
+    # present this stays None, which reports as unknown rather than as none.
+    measured = document.get("wall_clock_seconds")
+    if measured is None:
+        performance = document.get("performance") or {}
+        phases = [performance.get(phase) for phase in ("setup", "initialRun", "mutation")]
+        measured = sum(p for p in phases if p) / 1000 if any(phases) else None
 
     return {
         "side": "client",
         "tool": "stryker",
         "tool_version": (document.get("framework") or {}).get("version"),
-        "wall_clock_seconds": wall_clock_ms / 1000,
+        "wall_clock_seconds": measured,
         "operators_in_play": sorted(operators),
         "mutants": mutants,
         "tests": _freeze_tests(tests),

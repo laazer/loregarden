@@ -224,6 +224,15 @@ tasks:
       `task mutation:server -- --control scripts/mutation/fixtures/control-predictions-server.json`
       No score is reported unless the control's predictions — written BEFORE
       the run — all match their outcomes.
+
+      Before spending the campaign, check the selection can run at all:
+      `task mutation:server -- --check-selection` runs the configured test
+      files from mutmut's own sandbox copy. A test that resolves paths from
+      its own __file__ fails there, and it fails in the BASELINE run — so the
+      campaign writes no .meta and no score however long it ran.
+
+      `task mutation:server -- --mutants '<glob>'` runs one function's mutants,
+      which proves the pipeline in minutes rather than hours.
     dir: "{{.ROOT_DIR}}"
     cmds:
       - >-

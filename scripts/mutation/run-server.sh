@@ -30,18 +30,20 @@ while [ $# -gt 0 ]; do
     # repo root would not be found from there.
     --control) CONTROL="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
     # Run the configured test selection FROM THE SANDBOX and stop. This is the
-    # check that is worth its 20 seconds: mutmut runs pytest with cwd=mutants,
+    # check that is worth its 90 seconds: mutmut runs pytest with cwd=mutants,
     # a test that resolves paths from its own __file__ resolves them one
     # directory deeper there, and that failure lands in the BASELINE run — so
     # the campaign produces no .meta, no kill matrix and no score, after
     # however long it took to get there. No number of passing config tests can
     # see this; only a run from the copied tree can.
     --check-selection) CHECK_SELECTION=1; shift ;;
-    # Run only the mutants matching a filter, e.g.
-    #   --mutants 'loregarden.services.queue_lanes.x_claim_lane__mutmut_1'
-    # The full pilot module is 1021 mutants x its whole covering set, which is
-    # hours of exclusive heavy capacity. This makes the PIPELINE provable in
-    # minutes without pretending the campaign has been run.
+    # Run only the mutants matching a filter (fnmatch, per mutmut's own
+    # collect_source_file_mutation_data), e.g.
+    #   --mutants 'loregarden.services.integration_merge_budget.x__failed_turns__mutmut_*'
+    # A whole pilot module is hundreds of mutants x its whole covering set,
+    # which `--maxfail=0` makes unconditional — hours of exclusive heavy
+    # capacity. This makes the PIPELINE provable in minutes without pretending
+    # the campaign has been run.
     --mutants) MUTANT_FILTER="$2"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac

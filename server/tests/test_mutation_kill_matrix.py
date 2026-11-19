@@ -729,6 +729,31 @@ def _executable_lines(script_path):
     )
 
 
+def test_an_absent_stryker_performance_block_reports_unknown_not_zero():
+    """A zero that is not a measurement is worse than a gap that says so.
+
+    Stryker's json reporter does not reliably carry a `performance` block: a
+    real 10.1.1 run of 548 mutants over 16 minutes 24 seconds carried none,
+    and the reducer summed the absent block to 0.0 — a wall clock of zero
+    seconds printed beside it, which a reader takes as measured.
+    """
+    reducer = _load_reducer()
+    document = copy.deepcopy(json.loads((_FIXTURES / "stryker-pilot-run.json").read_text()))
+    document.pop("performance", None)
+    assert reducer.parse_stryker_run(document)["wall_clock_seconds"] is None
+
+
+def test_the_run_script_records_the_wall_clock_it_measured():
+    # The script is the thing that watched the clock. The server side already
+    # says this through collect_server_run.py --wall-clock-seconds.
+    reducer = _load_reducer()
+    document = copy.deepcopy(json.loads((_FIXTURES / "stryker-pilot-run.json").read_text()))
+    document.pop("performance", None)
+    document["wall_clock_seconds"] = 984.0
+    assert reducer.parse_stryker_run(document)["wall_clock_seconds"] == 984.0
+    assert "record_wall_clock.py" in _executable_lines(_RUN_CLIENT)
+
+
 def _mutmut_config():
     """The [tool.mutmut] table as mutmut will read it."""
     return tomllib.loads(_SERVER_PYPROJECT.read_text())["tool"]["mutmut"]

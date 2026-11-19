@@ -65,6 +65,13 @@ REPORT="$OUT_DIR/client-run.json"
   exit 1
 }
 
+# Stryker's json reporter does not reliably carry a `performance` block, and
+# a summed-absent block is 0.0 — a wall clock of zero beside a sixteen-minute
+# run. This script is what actually watched the clock, so it records what it
+# measured. The server side says the same fact the same way, through
+# collect_server_run.py --wall-clock-seconds.
+python3 "$REPO_ROOT/scripts/mutation/record_wall_clock.py" "$REPORT" "$((finished - started))"
+
 reduce_args=(--side client --report "$REPORT")
 [ -n "$CONTROL" ] && reduce_args+=(--control "$CONTROL")
 python3 "$REPO_ROOT/scripts/mutation/kill_matrix.py" "${reduce_args[@]}" \
