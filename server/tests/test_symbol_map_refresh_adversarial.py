@@ -320,13 +320,22 @@ def test_the_age_of_a_map_built_a_moment_ago_is_measured_in_milliseconds(
 
     This test cannot fail on a machine running in UTC. It fails on every other
     one, which is where this control plane is actually used.
+
+    The ceiling is the window this test itself took, not a literal: the age of a
+    map built inside that window cannot exceed it, however slow the machine is,
+    while a UTC offset exceeds it by orders of magnitude.
     """
+    before = utcnow()
     build_symbol_map(session, workspace.id, refresh_repo)
 
     status = map_status(session, workspace.id, refresh_repo)
+    window_ms = (utcnow() - before).total_seconds() * 1000
 
     assert status.freshness is Freshness.MATCHES
-    assert 0 <= status.age_ms < 60_000, f"age_ms={status.age_ms} looks like a timezone offset"
+    assert 0 <= status.age_ms <= window_ms, (
+        f"age_ms={status.age_ms} exceeds the {window_ms:.0f}ms this build and read took, "
+        "so it is an offset rather than an age"
+    )
 
 
 def test_a_built_at_in_the_future_does_not_produce_a_negative_age(session, workspace, refresh_repo):
