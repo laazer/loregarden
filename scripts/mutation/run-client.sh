@@ -48,20 +48,52 @@ unset LOREGARDEN_CAPACITY_WORKERS
 echo "stryker concurrency: $STRYKER_CONCURRENCY (jest: 1 worker inside each, from stryker.config.json)"
 
 cd "$CLIENT"
+
+# WHERE STRYKER ACTUALLY WRITES, read from the config that decides it.
+#
+# The json reporter's path has no CLI form (there is no --jsonReporter.fileName
+# in Stryker 10), so client/stryker.config.json is the only place it is set and
+# $MUTATION_OUT_DIR cannot move it. Deriving the path here instead of rebuilding
+# it from $OUT_DIR keeps the freshness check below pointed at the file Stryker
+# writes rather than at one it never will. $MUTATION_OUT_DIR still chooses where
+# the REDUCED report goes, which is this script's own output.
+REPORT="$(python3 -c '
+import json, pathlib, sys
+config = json.loads(pathlib.Path("stryker.config.json").read_text(encoding="utf-8"))
+print(pathlib.Path(config["jsonReporter"]["fileName"]).resolve())
+')"
+
+# A STALE REPORT MUST NOT BE READ AS THIS RUN'S.
+#
+# mutation-out/ is gitignored and persists between runs, and the reporter path
+# is the same every time. Without this, a Stryker that dies before writing
+# anything leaves the PREVIOUS run's report in place, the existence check
+# below passes, record_wall_clock.py stamps this run's seconds onto it —
+# erasing the last sign it is stale — and the reducer prints a complete
+# mutation score for a run that never happened, with exit 0.
+#
+# Removing it first is what makes "the file exists" mean "this run wrote it".
+rm -f "$REPORT"
+
 started=$(date +%s)
-# Stryker exits non-zero on a surviving mutant, which is the pilot's normal
-# outcome — so its status is CAPTURED rather than discarded. A bare `|| true`
-# here once turned "stryker refused the command line" into "stryker wrote no
-# json report", which points the operator at the wrong cause entirely.
+# Stryker exits non-zero whenever a mutant SURVIVED, which is a pilot's normal
+# outcome, so the status alone cannot say whether the run failed. The question
+# that can is whether this run produced a report of its own — hence the rm
+# above. The status is still captured, and reported beside the missing report,
+# because a bare `|| true` once turned "stryker refused the command line" into
+# "stryker wrote no json report" and pointed the operator at the wrong cause.
 stryker_status=0
 "${TEST_NICE[@]}" npx stryker run --concurrency "$STRYKER_CONCURRENCY" || stryker_status=$?
 finished=$(date +%s)
 echo "stryker wall clock: $((finished - started))s (exit $stryker_status)"
 
-REPORT="$OUT_DIR/client-run.json"
 [ -f "$REPORT" ] || {
   echo "stryker wrote no json report at $REPORT (stryker exited $stryker_status)" >&2
-  [ "$stryker_status" -ne 0 ] && echo "  stryker itself failed — read its output above; the missing report is a symptom" >&2
+  if [ "$stryker_status" -ne 0 ]; then
+    echo "  stryker itself failed — read its output above; the missing report is a symptom" >&2
+  fi
+  echo "  refusing to reduce: there is no report from THIS run, and a score from" >&2
+  echo "  an older one would be indistinguishable from a real result." >&2
   exit 1
 }
 

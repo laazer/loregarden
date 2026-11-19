@@ -729,6 +729,44 @@ def _executable_lines(script_path):
     )
 
 
+def test_run_client_refuses_to_reduce_a_report_this_run_did_not_write():
+    """A stale report must not be read as this run's.
+
+    mutation-out/ is gitignored and persists between runs, and the json
+    reporter's path is the same every time. Without removing it first: Stryker
+    dies before writing anything, the previous run's report is still there, the
+    existence check passes, record_wall_clock.py stamps this run's seconds onto
+    it — erasing the last sign it is stale — and the reducer prints a complete
+    mutation score, exit 0, for a run that never happened. Reproduced with a
+    failing npx shim: EXIT=0, mutants_total 6, killed 2, denominator 4.
+
+    The condition is "no FRESH report", not "status != 0": Stryker exits
+    non-zero whenever a mutant survived, which is the pilot's normal outcome,
+    so failing on the status would reject every healthy run.
+    """
+    script = _executable_lines(_RUN_CLIENT)
+    assert 'rm -f "$REPORT"' in script
+    # Ordering is the whole guarantee: removing it AFTER the run would delete
+    # the report the reducer needs, and removing it before is what makes "the
+    # file exists" mean "this run wrote it".
+    assert script.index('rm -f "$REPORT"') < script.index("npx stryker run")
+    # And the status must not be the failure condition on its own.
+    assert "stryker_status" in script
+
+
+def test_run_client_checks_the_path_stryker_actually_writes():
+    # $MUTATION_OUT_DIR cannot move Stryker's output: the json reporter's path
+    # has no CLI form in Stryker 10, so client/stryker.config.json is the only
+    # place it is set. Rebuilding the path from $MUTATION_OUT_DIR pointed the
+    # existence check at a file Stryker never writes.
+    script = _executable_lines(_RUN_CLIENT)
+    assert "jsonReporter" in script, (
+        "REPORT must be derived from the config that sets the reporter path, "
+        "not rebuilt from $MUTATION_OUT_DIR"
+    )
+    assert 'REPORT="$OUT_DIR/client-run.json"' not in script
+
+
 def test_an_absent_stryker_performance_block_reports_unknown_not_zero():
     """A zero that is not a measurement is worse than a gap that says so.
 
