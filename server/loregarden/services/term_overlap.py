@@ -21,6 +21,12 @@ Corpus counts arrive as an argument; no `Session` reaches this module, and
 where no corpus count exists the selection says the ceiling did not run rather
 than reporting a zero nobody measured.
 
+A third policy, `MAX_QUERY_TERMS`, bounds how many terms a question asks with
+at all, on both paths. It is here rather than in the graph leg because both
+legs read the selection: a bound applied where the SQL is built would leave
+the vault leg matching terms the graph never asked about. Its drops carry
+their own reason and travel the same route the ceiling's do.
+
 `_SCORED_BODY_CHARS` bounds how much of a candidate's body is scored. Overlap
 over an unbounded body ranks by note *length* rather than relevance — the live
 vault runs memory notes at ~292B average / 3389B max and learnings at ~583B
@@ -118,6 +124,24 @@ MIN_CEILING_CORPUS = 20
 #: How many of the rarest terms survive a ceiling that dropped everything.
 DEFAULT_FLOOR = 2
 
+#: How many terms one question may ask with, whichever leg answers it.
+#:
+#: The graph leg builds one four-predicate `OR` group per surviving term, and
+#: SQLite refuses an expression tree past `SQLITE_MAX_EXPR_DEPTH`. Measured on
+#: this branch, 995 terms search fine and 996 raise "Expression tree is too
+#: large (maximum depth 1000)" — which is a *build* constant, not a contract,
+#: so a cap chosen just under the measured break would be green here and red
+#: on a SQLite built with a lower limit. 64 is better than a tenfold margin
+#: against it, and is also about where a question stops being a question: no
+#: real ask carries sixty-four distinct discriminative words, so the bound is
+#: reached by machine-generated text rather than by anyone's sentence.
+#:
+#: The bound sits HERE, where the terms are selected, and never inside
+#: `memory_agent_search.graph_rows_for_terms`. A cap on the graph leg would
+#: leave the vault leg matching terms the graph never asked about, and the two
+#: legs would then be answering different questions while reporting one.
+MAX_QUERY_TERMS = 64
+
 
 @dataclass(frozen=True)
 class TermSelection:
@@ -133,6 +157,31 @@ class TermSelection:
     kept: set[str]
     dropped: dict[str, str] = field(default_factory=dict)
     ceiling_applied: bool = False
+
+
+def _apply_cap(kept: set[str], cap: int = MAX_QUERY_TERMS) -> tuple[set[str], dict[str, str]]:
+    """`kept` bounded to `cap` terms, and the ones that did not fit, with why.
+
+    Longest first, because no corpus count exists on the memory leg and length
+    is the standing proxy for rarity there — and ties break on the term itself,
+    because `terms()` returns a `set` and slicing one would make the same
+    question narrow differently per `PYTHONHASHSEED`: one agent asking one
+    thing twice, getting two answers and two `partial["terms"]`.
+
+    The drops carry their own reason rather than the ceiling's. They are two
+    different things an agent can do next: a ceiling drop means the word
+    separates nothing and a shorter question would not help, a cap drop means
+    the question was too long and asking the rest again would.
+    """
+    if len(kept) <= cap:
+        return kept, {}
+    ordered = sorted(kept, key=lambda term: (-len(term), term))
+    reason = (
+        f"the question asked with {len(kept)} terms and this search asks with "
+        f"at most {cap} at once; the {cap} longest were kept, so ask again "
+        "with the rest to cover them"
+    )
+    return set(ordered[:cap]), dict.fromkeys(ordered[cap:], reason)
 
 
 def select_terms(
@@ -156,7 +205,8 @@ def select_terms(
     frequencies = document_frequency or {}
     ceiling_applied = corpus_total >= MIN_CEILING_CORPUS and document_frequency is not None
     if not ceiling_applied:
-        return TermSelection(kept=built, ceiling_applied=False)
+        kept, capped = _apply_cap(built)
+        return TermSelection(kept=kept, dropped=capped, ceiling_applied=False)
 
     threshold = corpus_total // CEILING_SHARE
     dropped = {
@@ -174,7 +224,8 @@ def select_terms(
         rarest = sorted(dropped, key=lambda term: (frequencies.get(term, 0), term))[: max(floor, 0)]
         kept = set(rarest)
         dropped = {term: reason for term, reason in dropped.items() if term not in kept}
-    return TermSelection(kept=kept, dropped=dropped, ceiling_applied=True)
+    kept, capped = _apply_cap(kept)
+    return TermSelection(kept=kept, dropped={**dropped, **capped}, ceiling_applied=True)
 
 
 def _scored_text(candidate: dict[str, Any]) -> str:
