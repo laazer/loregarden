@@ -111,7 +111,9 @@ export interface Approval {
     | "rework_pause"
     | "stage_park"
     /** A stage blocked on a choice only a person should make; asked with options (749). */
-    | "block_decision";
+    | "block_decision"
+    /** A workflow agent's question it carried on past with a default (2710). */
+    | "operator_question";
   /** Present on `human_action`: what the agent prepared before handing over. */
   prepared_action?: PreparedAction | null;
   /** Set on a card the reference survey filed. */
@@ -226,6 +228,19 @@ export interface ChatWait {
   log_path: string;
   registered_at: string;
   deadline: string;
+  /** Last line the waited child wrote; "" before it writes one. */
+  log_line: string;
+  /** The thread's ticket's landing in flight; null when none, or not a ticket chat. */
+  landing: ChatWaitLanding | null;
+}
+
+/** A landing in flight on a wait's ticket. */
+export interface ChatWaitLanding {
+  /** Where it is, in one line. */
+  summary: string;
+  /** Tests through the running check, and its total, when the check reports them. */
+  done: number | null;
+  total: number | null;
 }
 
 /** What the resolved adapter can do. One matrix, shared by every chat surface. */
