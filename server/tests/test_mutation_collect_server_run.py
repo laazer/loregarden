@@ -618,3 +618,329 @@ def test_the_collector_shells_out_to_nothing():
     source = _COLLECTOR.read_text(encoding="utf-8")
     for call in ("subprocess.", "os.system(", "os.popen(", "mutmut run", "stryker run"):
         assert call not in source, f"the collector invokes {call!r}"
+
+
+# --------------------------------------------------------------------------- #
+# Adversarial (test-break): shapes the pilot module really has, which the
+# fixtures above do not
+# --------------------------------------------------------------------------- #
+#
+# Everything above is one module-level function per mutant name. The module
+# AC-3 selects is ordinary server code, which means classes — and mutmut mangles
+# a method as `xǁClassǁmethod__mutmut_N`, so two classes with a method of the
+# same name produce two runs of mutants whose names differ only in a part the
+# collector's `_function_of` throws away. That is not a corner: `spend`, `run`,
+# `save`, `to_dict` on two classes of one module is the ordinary case.
+
+
+_TWO_CLASSES_SOURCE = '''"""Two classes, one method name — mutmut mangles the class into the name."""
+
+
+class Budget:
+    def spend(self, amount):
+        self.left = self.left - amount
+        return self.left
+
+
+class Ledger:
+    def spend(self, amount):
+        return amount * 2
+
+
+def free(value):
+    return value + 1
+'''
+
+# `return amount * 2` in `Ledger.spend` — nowhere near `Budget.spend`, so an
+# index that confuses the two is visible as a line, not only as an operator.
+_LEDGER_BODY_LINE = 12
+
+_PRAGMA_AND_COVERAGE_SOURCE = '''"""Both hazards in one file: a pragma in one function, a dead line in another."""
+
+
+def build(name, tag):
+    return dict(
+        name=name,
+        tag=tag,  # pragma: no mutate
+    )
+
+
+def classify(value, limit):
+    if value > limit:
+        return "over"
+    return "under"
+'''
+
+# `if value > limit:` in `classify`, below the pragma that drops a mutation in
+# `build`. A fix for either hazard alone leaves this file wrong.
+_PRAGMA_AND_COVERAGE_DEAD_LINE = 12
+
+_SECOND_SOURCE = '''"""A second pilot source in the same run."""
+
+
+def tally(rows):
+    return len(rows) + 1
+'''
+
+
+def _qualified_name_by_def_line(code):
+    """`{line of the `def`: mutmut's mangled function name}` for one module.
+
+    mutmut mangles a method as `xǁClassǁmethod` and a function as `x_name`
+    (`utils/format_utils.py`), and the `def` line is what tells two methods of
+    the same name apart. libcst and ast agree on that line for an undecorated
+    `def`, and these fixtures carry no decorators.
+    """
+    names = {}
+
+    def walk(node, prefix):
+        for child in ast.iter_child_nodes(node):
+            if type(child) is ast.ClassDef:
+                walk(child, [*prefix, child.name])
+            elif type(child) in (ast.FunctionDef, ast.AsyncFunctionDef):
+                names[child.lineno] = (
+                    "ǁ".join(["x", *prefix, child.name]) if prefix else "x_" + child.name
+                )
+
+    walk(ast.parse(code), [])
+    return names
+
+
+def _expected_index_qualified(relative, code, covered_lines=None, excluded_lines=None):
+    """`_expected_index`, but keyed by the mangled name rather than the bare one.
+
+    The helper above groups mutations under `function.name.value`, which is
+    `spend` for both `Budget.spend` and `Ledger.spend`. That grouping is the
+    very confusion under test here, so the ground truth must not share it:
+    group by the identity of the enclosing `def` instead, which is unique.
+    """
+    operator_by_node = {}
+    keepalive = []
+    original = file_mutation.mutation_operators
+
+    def tagging(operator):
+        def tagged(node):
+            for mutated in operator(node):
+                keepalive.append(mutated)
+                operator_by_node[id(mutated)] = operator.__name__
+                yield mutated
+
+        tagged.__name__ = operator.__name__
+        return tagged
+
+    file_mutation.mutation_operators = [
+        (node_type, tagging(operator)) for node_type, operator in original
+    ]
+    try:
+        module, mutations, _, _ = create_mutations(relative, code, covered_lines, excluded_lines)
+    finally:
+        file_mutation.mutation_operators = original
+
+    positions = MetadataWrapper(module, unsafe_skip_copy=True).resolve(PositionProvider)
+    mangled_by_line = _qualified_name_by_def_line(code)
+
+    entries = {}
+    for mutation in mutations:
+        function = mutation.contained_by_top_level_function
+        if function is None:
+            continue
+        mangled = mangled_by_line.get(positions.get(function).start.line)
+        assert mangled, "the ground-truth helper no longer matches mutmut's naming"
+        position = positions.get(mutation.original_node)
+        entries.setdefault(mangled, []).append(
+            {
+                "line": position.start.line if position else None,
+                "operator": operator_by_node[id(mutation.mutated_node)],
+            }
+        )
+
+    mutated = mutate_file_contents(relative, code, covered_lines, excluded_lines)
+    expected = {}
+    for name in mutated.mutant_names:
+        mangled, _, index = name.rpartition("__mutmut_")
+        produced = entries[mangled]
+        assert int(index) <= len(produced), (
+            f"{name}: mutmut named more mutants for {mangled} than it generated mutations"
+        )
+        entry = produced[int(index) - 1]
+        expected[get_mutant_name(Path(relative), name)] = {
+            "file": relative,
+            "line": entry["line"],
+            "operator": entry["operator"],
+        }
+    return expected
+
+
+@pytest.fixture
+def two_classes_sandbox(tmp_path, monkeypatch):
+    relative = "loregarden/services/example_two_classes.py"
+    sandbox = _build_sandbox(tmp_path, monkeypatch, relative, _TWO_CLASSES_SOURCE)
+    sandbox.expected = _expected_index_qualified(relative, _TWO_CLASSES_SOURCE)
+    return sandbox
+
+
+@pytest.fixture
+def pragma_and_coverage_sandbox(tmp_path, monkeypatch):
+    code = _PRAGMA_AND_COVERAGE_SOURCE
+    covered = set(range(1, len(code.splitlines()) + 1)) - {_PRAGMA_AND_COVERAGE_DEAD_LINE}
+    return _build_sandbox(
+        tmp_path,
+        monkeypatch,
+        "loregarden/services/example_both_hazards.py",
+        code,
+        covered_lines=covered,
+        excluded_lines=set(),
+    )
+
+
+def test_the_two_class_fixture_really_shares_a_method_name(two_classes_sandbox):
+    """The hazard is in the fixture, not only in the test's intent.
+
+    Both classes must contribute mutants under the same bare method name, and
+    their lines must differ — otherwise a confused index would be right by
+    accident and the test below would prove nothing.
+    """
+    names = set(two_classes_sandbox.meta()["exit_code_by_key"])
+    budget = {name for name in names if "ǁBudgetǁspend" in name}
+    ledger = {name for name in names if "ǁLedgerǁspend" in name}
+    assert budget and ledger, f"the fixture generated no paired method mutants: {sorted(names)}"
+
+    lines = {entry["line"] for entry in two_classes_sandbox.expected.values()}
+    assert len(lines) > 1, "every mutant on one line cannot distinguish a confused index"
+    assert _LEDGER_BODY_LINE in lines, (
+        f"line {_LEDGER_BODY_LINE} is Ledger.spend's only mutable line and must carry mutants"
+    )
+
+
+def test_a_method_name_shared_by_two_classes_is_never_indexed_against_the_wrong_one(
+    two_classes_sandbox,
+):
+    """AC-13 (ii) over mutmut's `ǁ` mangling, which is how a method is named.
+
+    `_function_of` keeps only the last `ǁ` segment, so `Budget.spend` and
+    `Ledger.spend` collapse into one bucket of mutations. The ambiguity guard
+    does not fire, because it compares a count against a count: two classes
+    with two mutations each produce four mutants and four mutations, which
+    agree. Every `Ledger.spend` mutant is then handed the line and the operator
+    of the `Budget.spend` mutant with the same ordinal — a confident wrong
+    `file:line  operator` on a review list, which is the one output this pilot
+    exists not to produce.
+
+    Either answer satisfies the criterion: index the mutant correctly, or name
+    it as a gap. What is forbidden is the third thing the collector does today
+    — printing a line and an operator it never verified.
+    """
+    document, stdout = two_classes_sandbox.collect()
+    index = document["mutant_index"]
+
+    wrong = {
+        name: {"reported": index[name], "actual": expected}
+        for name, expected in two_classes_sandbox.expected.items()
+        if name in index and index[name] != expected
+    }
+    assert not wrong, (
+        "a mutant was indexed against another class's method of the same name:\n"
+        + json.dumps(wrong, indent=2, ensure_ascii=False)
+    )
+
+    for name in sorted(set(two_classes_sandbox.expected) - set(index)):
+        assert name in stdout, (
+            f"{name} could not be indexed and must be named on stdout rather than "
+            "disappearing from the report"
+        )
+
+
+def test_a_module_function_beside_two_classes_keeps_its_own_line(two_classes_sandbox):
+    """The collapse must not be answered by dropping the whole file.
+
+    `free` is an ordinary module-level function in the same module as the two
+    colliding methods. A fix that reaches for "index nothing in a file that has
+    an ambiguity" passes the test above and empties the review list's operator
+    column, which AC-9 requires to be there.
+    """
+    document, _ = two_classes_sandbox.collect()
+    index = document["mutant_index"]
+    free = {name: entry for name, entry in index.items() if "x_free__" in name}
+    assert free, "no module-level function mutant survived indexing at all"
+    for name, entry in free.items():
+        assert entry == two_classes_sandbox.expected[name], f"{name} is indexed wrongly"
+
+
+def test_a_pragma_and_an_uncovered_line_in_one_file_shift_nothing(pragma_and_coverage_sandbox):
+    """Both AC-13 hazards at once, which is the state of any real module.
+
+    The two defects have different causes — an append-ordered operator list for
+    the pragma, an unfiltered re-generation for the coverage — and a fix for
+    one leaves the other. A file carrying both is the only fixture that can say
+    so, because each single-hazard fixture passes under the other's fix alone.
+    """
+    document, stdout = pragma_and_coverage_sandbox.collect()
+    index = document["mutant_index"]
+
+    wrong = {
+        name: {"reported": index[name], "actual": expected}
+        for name, expected in pragma_and_coverage_sandbox.expected.items()
+        if name in index and index[name] != expected
+    }
+    assert not wrong, (
+        "a pragma and an uncovered line in one file moved the index off the run:\n"
+        + json.dumps(wrong, indent=2)
+    )
+    assert not [
+        name for name, entry in index.items() if entry["line"] == _PRAGMA_AND_COVERAGE_DEAD_LINE
+    ], f"line {_PRAGMA_AND_COVERAGE_DEAD_LINE} was uncovered and generated no mutant"
+    for name in sorted(set(pragma_and_coverage_sandbox.expected) - set(index)):
+        assert name in stdout, f"{name} is unindexed and must be named"
+
+
+def test_every_source_of_a_multi_file_run_is_indexed(tmp_path, monkeypatch):
+    """`--source` is `action="append"`, and the index is one dict for all of them.
+
+    The reducer's own tests already pin that a second file moves the score
+    rather than being dropped; nothing yet pins that the collector's index
+    survives a second file. A derivation that keys anything by the bare
+    function name, or that reads one file's artifacts for every file, is
+    visible here and nowhere else.
+    """
+    first = _build_sandbox(tmp_path, monkeypatch, _PILOT_RELATIVE, _PILOT_SOURCE)
+
+    second_relative = "loregarden/services/example_second.py"
+    second = _build_sandbox(tmp_path, monkeypatch, second_relative, _SECOND_SOURCE)
+    assert second.root == first.root
+
+    stdout = io.StringIO()
+    with redirect_stdout(stdout):
+        exit_code = collector.main(
+            [
+                "--server-root",
+                str(first.root),
+                "--source",
+                _PILOT_RELATIVE,
+                "--source",
+                second_relative,
+                "--kill-matrix-dir",
+                str(first.kill_matrix_dir),
+                "--wall-clock-seconds",
+                "12.5",
+                "--out",
+                str(first.out),
+            ]
+        )
+    assert exit_code == 0
+    document = json.loads(first.out.read_text(encoding="utf-8"))
+
+    assert set(document["meta"]) == {_PILOT_RELATIVE, second_relative}
+    index = document["mutant_index"]
+    expected = {**first.expected, **second.expected}
+    wrong = {
+        name: {"reported": index[name], "actual": entry}
+        for name, entry in expected.items()
+        if name in index and index[name] != entry
+    }
+    assert not wrong, "a second source moved the first file's index:\n" + json.dumps(
+        wrong, indent=2
+    )
+    assert {entry["file"] for entry in index.values()} == {
+        _PILOT_RELATIVE,
+        second_relative,
+    }, "one of the two sources contributed no indexed mutant at all"

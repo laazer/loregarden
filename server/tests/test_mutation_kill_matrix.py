@@ -1330,3 +1330,167 @@ def test_a_missing_operator_list_is_not_silently_an_empty_one(server_document):
     assert payload.get("operators_in_play") != [], (
         "an absent operator list must not be reported as an empty one"
     )
+
+
+# --------------------------------------------------------------------------- #
+# Adversarial (test-break): the three ways this pilot loses a test off the
+# review list, which is the direction nobody audits
+# --------------------------------------------------------------------------- #
+#
+# The expensive output of this pilot is a test wrongly listed as killing
+# nothing — AC-6 says so about `-x`, and the whole `--maxfail=0` argument is
+# built on it. But every rule above checks the list's CONTENTS. Nothing yet
+# checks what silently leaves it. A test disappears from the review list in
+# exactly three ways, and each is a false "this test is fine" rather than a
+# false "delete this test": its killer row never arrives, its name is shared
+# with a test that did kill something, or its import error is credited to it
+# as a kill. All three fail closed in the flattering direction.
+
+
+def test_a_killed_mutant_with_a_recorded_killer_names_no_gap(server_document):
+    """The control for the test below: the whole fixture reports no gap.
+
+    Without this, a reducer that always reported every killed mutant as a gap
+    would pass the next test and tell a reader nothing.
+    """
+    payload = reducer.reduce_run(server_document, side="server", control=None)
+    assert payload["killed_without_recorded_killer"] == []
+
+
+def test_a_killed_mutant_whose_kill_matrix_row_never_arrived_is_named(server_document):
+    """A plugin that loaded for some mutants and not others must not pass as whole.
+
+    The collector refuses a kill matrix that is entirely empty, because a
+    silent `also_copy` failure otherwise reads as "nothing killed anything".
+    A PARTIAL failure has no such guard and is the more likely one: one pytest
+    process crashed before `pytest_sessionfinish`, one row failed to write, one
+    mutant ran under a stale `MUTMUT_KILL_MATRIX_DIR`. mutmut still scores that
+    mutant `killed` from its exit code, so the score is unaffected and nothing
+    looks wrong — while every test that really killed it loses its only
+    recorded kill and lands on the review list as a candidate for deletion.
+    That is precisely the output AC-6 spends `--maxfail=0` to avoid, arriving
+    by a different road.
+
+    A timeout is NOT this: a mutant killed by SIGXCPU took the process down
+    before any row could be written, so an absent row there is expected and
+    must not be reported as a gap.
+    """
+    document = copy.deepcopy(server_document)
+    killed = f"{PILOT}.x_classify__mutmut_1"
+    assert document["meta"]["loregarden/services/example_pilot.py"]["exit_code_by_key"][killed] == 1
+    lost_killers = document["kill_matrix"].pop(killed)["failing"]
+    assert lost_killers, "the fixture's killed mutant must have had recorded killers"
+
+    payload = reducer.reduce_run(document, side="server", control=None)
+
+    assert killed in payload["killed_without_recorded_killer"], (
+        "a mutant mutmut scored killed with no recorded killer is a hole in the kill "
+        "matrix, and the report must name it: the score cannot see it and the review "
+        f"list is what it corrupts. Report: {payload['killed_without_recorded_killer']}"
+    )
+    # And the damage is real, which is why it has to be named: the test that
+    # killed it is now on the review list.
+    assert any(row["test"] in lost_killers for row in payload["zero_kill_tests"]), (
+        "the point of naming the gap is that a real killer has just become a zero-killer"
+    )
+    # The timeout is not dragged in with it.
+    assert f"{PILOT}.x_threshold__mutmut_3" not in payload["killed_without_recorded_killer"]
+
+
+def test_two_tests_sharing_a_name_are_not_one_test(client_document):
+    """Stryker's `tests` map is keyed by id; two files may hold the same title.
+
+    `_stryker_test_names` resolves id -> name and the report is then keyed by
+    NAME, so a test called "examplePilot > classifies a large budget" in a
+    second file is merged with the one in the first. Jest titles repeat across
+    files constantly ("renders", "returns null when empty"), and the merge is
+    one-directional in the damaging way: the killer's kills are credited to the
+    pair, so the test that killed nothing vanishes from the review list.
+
+    The merged pair here is a killer (id 0) and a newcomer (id 3) that covers
+    one mutant and kills none — the exact row AC-11 exists to produce.
+    """
+    document = copy.deepcopy(client_document)
+    shared = document["testFiles"]["src/lib/__tests__/examplePilot.test.ts"]["tests"][0]["name"]
+    document["testFiles"]["src/lib/__tests__/examplePilotMore.test.ts"] = {
+        "tests": [{"id": "3", "name": shared, "location": {"start": {"line": 4, "column": 3}}}]
+    }
+    survived = next(
+        mutant
+        for block in document["files"].values()
+        for mutant in block["mutants"]
+        if mutant["status"] == "Survived"
+    )
+    survived["coveredBy"] = [*survived.get("coveredBy", []), "3"]
+
+    report = reducer.parse_stryker_run(document)
+    zero_killers = {row["test"] for row in reducer.zero_kill_tests(report)}
+
+    assert any(shared in test for test in zero_killers), (
+        "a test that covered a surviving mutant and killed nothing was absorbed into a "
+        "same-named test that did kill something, and left the review list entirely; "
+        f"zero-kill list: {sorted(zero_killers)}"
+    )
+    killers = [
+        test for test, entry in report["tests"].items() if shared in test and entry["killed"]
+    ]
+    assert killers, "and the test that really killed something must still be credited"
+
+
+def test_a_failure_outside_the_call_phase_is_not_credited_as_a_kill():
+    """A mutant that breaks an import fails every test in the module at SETUP.
+
+    `KillMatrixRecorder` credits any `report.failed` to `failing`, whatever
+    phase it came from, while a PASS is only counted in the call phase. Under
+    that asymmetry one import-fatal mutant credits every test in the file with
+    a kill it did not make — and a test only has to be credited once to leave
+    the review list for good. `server/tests/conftest.py` imports 20+ loregarden
+    modules at module scope, which is the same reason AC-7 (iii) excludes these
+    mutants from the ratio; the kill matrix has to exclude them from the
+    killers for the same reason, or the review list empties itself.
+
+    A setup error is still an observation and must still be recorded — this is
+    about which bucket, not about dropping it. The bucket's name is the
+    implementer's to choose.
+    """
+    plugin = _load_plugin()
+    recorder = plugin.KillMatrixRecorder(f"{PILOT}.x_classify__mutmut_1", Path("/unused"))
+
+    node = "tests/test_example_pilot.py::test_asserts_nothing_about_classify"
+    recorder.pytest_runtest_logreport(
+        _Report(nodeid=node, when="setup", failed=True, longrepr="ImportError: no module named x")
+    )
+
+    assert node not in recorder.row["failing"], (
+        "a test that errored while its module was being imported did not detect the "
+        "mutant; crediting it removes it from the review list permanently"
+    )
+    assert any(node in bucket for bucket in recorder.row.values()), (
+        "the observation must still be recorded somewhere — a dropped one is a test "
+        "result that vanished between the run and the report"
+    )
+
+
+def test_a_call_phase_failure_is_still_a_kill():
+    """The control for the test above: the rule must not stop crediting killers."""
+    plugin = _load_plugin()
+    recorder = plugin.KillMatrixRecorder(f"{PILOT}.x_classify__mutmut_1", Path("/unused"))
+
+    node = "tests/test_example_pilot.py::test_classify_rounds_to_the_floor"
+    recorder.pytest_runtest_logreport(
+        _Report(nodeid=node, when="call", failed=True, longrepr="assert 'over' == 'under'")
+    )
+
+    assert node in recorder.row["failing"]
+
+
+class _Report:
+    """The handful of `TestReport` attributes the plugin reads."""
+
+    def __init__(self, *, nodeid, when, failed=False, skipped=False, passed=False, longrepr=None):
+        self.nodeid = nodeid
+        self.when = when
+        self.failed = failed
+        self.skipped = skipped
+        self.passed = passed
+        self.longrepr = longrepr
