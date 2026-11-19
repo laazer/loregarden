@@ -51,6 +51,22 @@ print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["tool"]["mutmut"
 echo "pilot module: $PILOT_SOURCE"
 echo "workers: $TEST_WORKERS"
 
+# STAGE THE PLUGIN WHERE mutmut CAN ACTUALLY COPY IT.
+#
+# `also_copy` entries resolve against mutmut's CWD (server/), it copies with
+# shutil.copy2 and never mkdirs the destination parent, and only mutants/
+# itself goes on sys.path. So the plugin has to be a top-level file in server/
+# at run time; a nested path is either silently skipped (it does not exist
+# from here) or a FileNotFoundError. See the comment on `also_copy` in
+# server/pyproject.toml for the three mutmut 3.8.1 lines that force this.
+#
+# It is staged, not committed, so the repository keeps one copy of the plugin,
+# under scripts/mutation/ where the rest of the pilot lives.
+STAGED_PLUGIN="$SERVER/mutmut_killers.py"
+cleanup() { rm -f "$STAGED_PLUGIN"; }
+trap cleanup EXIT
+cp "$REPO_ROOT/scripts/mutation/mutmut_killers.py" "$STAGED_PLUGIN"
+
 started=$(date +%s)
 cd "$SERVER"
 # `|| true`: mutmut exits non-zero whenever any mutant survived, which is the
@@ -61,6 +77,17 @@ cd "$SERVER"
 finished=$(date +%s)
 wall_clock=$((finished - started))
 echo "mutmut wall clock: ${wall_clock}s"
+
+# The one failure mode this key has is the tool quietly doing nothing, so say
+# so here rather than letting it surface as an empty review list six hundred
+# seconds downstream. copy_also_copy_files skips a missing path with a bare
+# `continue`, which is a silent failure by any reading of this repo's rules.
+[ -f "$SERVER/mutants/mutmut_killers.py" ] || {
+  echo "mutmut did not copy the kill-matrix plugin into its sandbox:" >&2
+  echo "  expected $SERVER/mutants/mutmut_killers.py" >&2
+  echo "  check [tool.mutmut] also_copy names a TOP-LEVEL file that exists in $SERVER" >&2
+  exit 1
+}
 
 uv run python "$REPO_ROOT/scripts/mutation/collect_server_run.py" \
   --server-root "$SERVER" \

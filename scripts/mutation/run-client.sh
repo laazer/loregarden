@@ -28,29 +28,39 @@ mkdir -p "$OUT_DIR"
 # THE GRANT IS SPENT ONCE, NOT N TIMES OVER.
 #
 # client/jest.config.cjs:24-27 already reads $LOREGARDEN_CAPACITY_WORKERS and
-# sets jest's maxWorkers from it. Stryker runs N workers, and each one spawns
-# its own jest. Left alone that is N x N processes against a grant of N, which
-# does not fail honestly — it presents as flake under load, which is the most
-# expensive way for a capacity bug to show up.
+# sets jest's maxWorkers from it. Stryker runs N workers, and each one runs
+# jest. Left alone that is N x N against a grant of N, which does not fail
+# honestly — it presents as flake under load, the most expensive way for a
+# capacity bug to show up.
 #
-# So: Stryker's concurrency takes the grant, and jest is forced to ONE worker
-# inside each Stryker worker by unsetting the variable jest.config.cjs reads
-# and passing --maxWorkers=1 explicitly (an explicit flag wins there).
+# Stryker's concurrency takes the grant here. Forcing jest to ONE worker
+# inside each Stryker worker is NOT done on this command line: the jest
+# runner's options are config-file only, and `stryker run --jest.config` is
+# rejected with "unknown option" in Stryker 10. It lives in
+# client/stryker.config.json under jest.config.maxWorkers, which the runner
+# layers over jest.config.cjs. Also unset the variable here so a jest started
+# any other way inside this run cannot read the whole grant.
 STRYKER_CONCURRENCY="$TEST_WORKERS"
 unset LOREGARDEN_CAPACITY_WORKERS
-echo "stryker concurrency: $STRYKER_CONCURRENCY (jest: 1 worker inside each)"
+echo "stryker concurrency: $STRYKER_CONCURRENCY (jest: 1 worker inside each, from stryker.config.json)"
 
 cd "$CLIENT"
 started=$(date +%s)
-"${TEST_NICE[@]}" npx stryker run \
-  --concurrency "$STRYKER_CONCURRENCY" \
-  --jest.config '{"maxWorkers":1}' \
-  || true  # Stryker exits non-zero on a surviving mutant; that is the pilot's normal outcome.
+# Stryker exits non-zero on a surviving mutant, which is the pilot's normal
+# outcome — so its status is CAPTURED rather than discarded. A bare `|| true`
+# here once turned "stryker refused the command line" into "stryker wrote no
+# json report", which points the operator at the wrong cause entirely.
+stryker_status=0
+"${TEST_NICE[@]}" npx stryker run --concurrency "$STRYKER_CONCURRENCY" || stryker_status=$?
 finished=$(date +%s)
-echo "stryker wall clock: $((finished - started))s"
+echo "stryker wall clock: $((finished - started))s (exit $stryker_status)"
 
 REPORT="$OUT_DIR/client-run.json"
-[ -f "$REPORT" ] || { echo "stryker wrote no json report at $REPORT" >&2; exit 1; }
+[ -f "$REPORT" ] || {
+  echo "stryker wrote no json report at $REPORT (stryker exited $stryker_status)" >&2
+  [ "$stryker_status" -ne 0 ] && echo "  stryker itself failed — read its output above; the missing report is a symptom" >&2
+  exit 1
+}
 
 reduce_args=(--side client --report "$REPORT")
 [ -n "$CONTROL" ] && reduce_args+=(--control "$CONTROL")

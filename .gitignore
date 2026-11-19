@@ -66,3 +66,7 @@ claude-plugin/.claude-plugin/types/
 server/mutants/
 client/.stryker-tmp/
 mutation-out/
+# run-server.sh stages the kill-matrix plugin here for the duration of a
+# run (mutmut's also_copy resolves against server/ and only copies
+# top-level files). Its trap removes it; a SIGKILL would not.
+server/mutmut_killers.py

@@ -16,11 +16,19 @@ key: one row per mutant, holding the SET of test node ids in each outcome.
 
 It reaches mutmut's sandbox through two `[tool.mutmut]` keys, both required:
 
-    also_copy          = [..., "scripts/mutation/mutmut_killers.py"]   # it is THERE
-    pytest_add_cli_args = ["-p", "mutmut_killers", ...]                # it is LOADED
+    also_copy           = ["mutmut_killers.py"]          # it is THERE
+    pytest_add_cli_args = ["-p", "mutmut_killers", ...]  # it is LOADED
 
 mutmut runs pytest with `cwd=mutants`, so a plugin outside `also_copy` is not
 in the sandbox at all and `-p mutmut_killers` fails the entire run.
+
+`also_copy` names a bare top-level filename because mutmut 3.8.1 resolves the
+entry against its own CWD (server/), copies it with `shutil.copy2` without
+creating the destination's parent, and puts only `mutants/` on sys.path. A
+nested path is therefore skipped in silence or raises FileNotFoundError, and
+is unimportable either way. `run-server.sh` stages this file to
+`server/mutmut_killers.py` for the run and deletes it afterwards, so the
+repository keeps exactly one copy of it, here.
 
 Rows are written to `$MUTMUT_KILL_MATRIX_DIR`, one JSON file per mutant, because
 mutmut runs each mutant in its own pytest process and a shared file would race.
@@ -43,6 +51,15 @@ from pathlib import Path
 _TIMEOUT_MARKER = re.compile(r"Failed:\s+Timeout\s|timeout:\s|_pytest\.timeout", re.IGNORECASE)
 
 _BUCKETS = ("failing", "passed", "skipped", "timed_out")
+
+# mutmut drives its own phases through the same variable, with these literals
+# standing in for a mutant name (`mutmut/__main__.py`: "fail" at the
+# baseline check, "stats" while collecting coverage, plus "list_all_tests"
+# and "mutant_generation"). They are pytest runs, so without this they each
+# write a row and arrive at the collector looking like a mutant that nothing
+# killed. An empty value is mutmut saying "no mutant", and is already handled
+# by the `if not mutant_under_test` guard below.
+_MUTMUT_PHASE_SENTINELS = frozenset({"fail", "stats", "list_all_tests", "mutant_generation"})
 
 
 class KillMatrixRecorder:
@@ -94,6 +111,10 @@ def pytest_configure(config):
         # Not a mutmut-driven run (or the run script did not say where to
         # write). Record nothing rather than guess a destination — a row
         # written somewhere nobody merges is worse than no row at all.
+        return
+    if mutant_under_test in _MUTMUT_PHASE_SENTINELS:
+        # One of mutmut's own phases, not a mutant. Writing a row here would
+        # put a non-mutant on the review list with no line and no operator.
         return
     config.pluginmanager.register(
         KillMatrixRecorder(mutant_under_test, Path(out_dir)), "mutmut-kill-matrix-recorder"

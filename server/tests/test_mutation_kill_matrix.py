@@ -74,6 +74,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import tomllib
 
 _ROOT = Path(__file__).resolve().parents[2]
 _REDUCER = _ROOT / "scripts" / "mutation" / "kill_matrix.py"
@@ -81,6 +82,8 @@ _PLUGIN = _ROOT / "scripts" / "mutation" / "mutmut_killers.py"
 _FIXTURES = _ROOT / "scripts" / "mutation" / "fixtures"
 _SERVER_PYPROJECT = _ROOT / "server" / "pyproject.toml"
 _STRYKER_CONFIG = _ROOT / "client" / "stryker.config.json"
+_RUN_SERVER = _ROOT / "scripts" / "mutation" / "run-server.sh"
+_RUN_CLIENT = _ROOT / "scripts" / "mutation" / "run-client.sh"
 
 PILOT = "loregarden.services.example_pilot"
 
@@ -107,6 +110,14 @@ def _missing_deliverables():
     if "[tool.mutmut]" not in _SERVER_PYPROJECT.read_text():
         missing.append("the [tool.mutmut] block (server/pyproject.toml)")
     return missing
+
+
+def _load_plugin():
+    """Import the kill-matrix plugin by path, as `-p mutmut_killers` would."""
+    spec = importlib.util.spec_from_file_location("mutmut_killers_under_test", _PLUGIN)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _load_reducer():
@@ -707,10 +718,123 @@ def test_mutmut_config_names_the_sandbox_settings(setting):
     assert setting in _mutmut_block()
 
 
+def _executable_lines(script_path):
+    """A shell script with its comment lines removed.
+
+    An assertion over the whole file cannot tell a flag that RUNS from a
+    comment explaining why it must not be used.
+    """
+    return "\n".join(
+        line for line in script_path.read_text().splitlines() if not line.lstrip().startswith("#")
+    )
+
+
+def _also_copy_entries():
+    """The `also_copy` list as mutmut will read it."""
+    return tomllib.loads(_SERVER_PYPROJECT.read_text())["tool"]["mutmut"]["also_copy"]
+
+
 def test_mutmut_config_copies_the_kill_matrix_plugin_into_the_sandbox():
     # mutmut runs pytest with cwd=mutants/. A plugin that is not in `also_copy`
     # is not there, and `-p mutmut_killers` fails the whole run.
-    assert "scripts/mutation/mutmut_killers.py" in _mutmut_block()
+    #
+    # This assertion used to be `"scripts/mutation/mutmut_killers.py" in
+    # _mutmut_block()`, and it PASSED against a config that copied nothing:
+    # the string was in the file, and the path it named did not exist from
+    # server/. Asserting a substring of a config is not asserting that the
+    # config works. What it has to pin is the shape mutmut can actually act on.
+    assert "mutmut_killers.py" in _also_copy_entries()
+
+
+@pytest.mark.parametrize("entry", _also_copy_entries())
+def test_every_also_copy_entry_is_a_bare_top_level_filename(entry):
+    """Three constraints in mutmut 3.8.1 (utils/file_utils.py), all load-bearing.
+
+    `copy_also_copy_files` resolves each entry against mutmut's CWD — server/,
+    where pyproject.toml is, NOT the repo root. It skips a missing path with a
+    bare `continue`, so a wrong entry is a SILENT no-op. It copies with
+    `shutil.copy2` and never mkdirs the destination's parent, so a nested path
+    that does exist raises FileNotFoundError instead. And `setup_source_paths`
+    puts only `mutants/` on sys.path, so `-p <name>` can import nothing but a
+    top-level module there.
+
+    A nested entry therefore fails three different ways and works in none.
+    """
+    assert "/" not in entry, (
+        f"{entry!r} is nested: mutmut resolves also_copy against server/, "
+        "copies without mkdir, and only puts mutants/ on sys.path"
+    )
+
+
+def test_run_server_stages_the_plugin_where_mutmut_can_copy_it():
+    # `also_copy = ["mutmut_killers.py"]` is only true at run time if something
+    # puts that file in server/. The repository keeps one copy, under
+    # scripts/mutation/, so run-server.sh stages it and removes it after.
+    #
+    # Over executable lines, not the whole file: commenting the trap out left
+    # its text in place, and an earlier version of this test passed on that.
+    script = _executable_lines(_RUN_SERVER)
+    assert "scripts/mutation/mutmut_killers.py" in script
+    assert "$SERVER/mutmut_killers.py" in script
+    assert "trap cleanup EXIT" in script
+
+
+def test_run_server_refuses_a_run_whose_plugin_never_reached_the_sandbox():
+    # copy_also_copy_files skips a missing path in silence. The only symptom
+    # downstream is a review list with nothing in it, which reads as good news.
+    #
+    # The path has to be in the `[ -f ... ]` TEST, not merely in the error
+    # message that test prints — weakening the condition and leaving the
+    # message intact is exactly how this check would rot.
+    script = _executable_lines(_RUN_SERVER)
+    assert '[ -f "$SERVER/mutants/mutmut_killers.py" ]' in script
+    assert "exit 1" in script
+
+
+def test_the_plugin_ignores_mutmuts_own_phases():
+    # mutmut sets MUTANT_UNDER_TEST to "fail", "stats", "list_all_tests" and
+    # "mutant_generation" for its own pytest runs (mutmut/__main__.py). Each
+    # would otherwise write a row and reach the report looking like a mutant
+    # with no line, no operator and no killer.
+    #
+    # Asserted against the imported frozenset, not the source text: the names
+    # also appear in the comment above it, so a source-substring check passed
+    # even after the set itself was emptied.
+    assert _load_plugin()._MUTMUT_PHASE_SENTINELS == frozenset(
+        {"fail", "stats", "list_all_tests", "mutant_generation"}
+    )
+
+
+def test_the_plugin_registers_nothing_for_one_of_those_phases(monkeypatch, tmp_path):
+    """The guard, exercised rather than read.
+
+    A `fail.json` and a `stats.json` in the kill-matrix directory is what this
+    looked like before: two rows that no .meta knows about, each reaching the
+    report as a mutant nothing killed.
+    """
+    plugin = _load_plugin()
+    monkeypatch.setenv("MUTMUT_KILL_MATRIX_DIR", str(tmp_path))
+
+    class _Recorder:
+        def __init__(self):
+            self.registered = []
+
+        def register(self, plugin_obj, name):
+            self.registered.append(name)
+
+        def get_plugin(self, name):
+            return None
+
+    for phase in ("fail", "stats", "list_all_tests", "mutant_generation"):
+        monkeypatch.setenv("MUTANT_UNDER_TEST", phase)
+        config = type("Config", (), {"pluginmanager": _Recorder()})()
+        plugin.pytest_configure(config)
+        assert config.pluginmanager.registered == [], phase
+
+    monkeypatch.setenv("MUTANT_UNDER_TEST", f"{PILOT}.x_classify__mutmut_1")
+    config = type("Config", (), {"pluginmanager": _Recorder()})()
+    plugin.pytest_configure(config)
+    assert config.pluginmanager.registered == ["mutmut-kill-matrix-recorder"]
 
 
 def test_the_kill_matrix_plugin_keys_its_output_by_the_mutant_under_test():
@@ -726,6 +850,40 @@ def test_the_coverage_map_is_never_used_as_the_kill_matrix():
         if path.is_file() and path.suffix in (".py", ".sh", ".json", ".toml"):
             assert "tests_by_mangled_function_name" not in path.read_text(), path
     assert "tests_by_mangled_function_name" not in _mutmut_block()
+
+
+def test_jest_is_held_to_one_worker_inside_each_stryker_worker():
+    # jest.config.cjs reads $LOREGARDEN_CAPACITY_WORKERS, so N Stryker workers
+    # each running jest spend the grant N times over. That does not fail
+    # honestly; it presents as flake under load.
+    config = json.loads(_STRYKER_CONFIG.read_text())
+    assert config["jest"]["config"]["maxWorkers"] == 1
+    # The config file is the ONLY place this can live: the jest runner's
+    # options have no CLI form, and `stryker run --jest.config` is rejected
+    # with "unknown option" in Stryker 10 — which run-client.sh then reported
+    # as a missing json report, pointing the operator at the wrong cause.
+    #
+    # Comments are excluded on purpose: run-client.sh explains at that line
+    # why the flag is not there, and the explanation is the thing that stops
+    # the next reader from adding it back.
+    assert "--jest." not in _executable_lines(_RUN_CLIENT)
+
+
+def test_run_client_reports_strykers_own_exit_code_when_the_report_is_missing():
+    # A bare `|| true` turned "stryker refused the command line" into
+    # "stryker wrote no json report".
+    script = _RUN_CLIENT.read_text()
+    assert "stryker_status" in script
+    assert "|| stryker_status=$?" in script
+
+
+def test_stryker_config_keeps_the_projects_own_jest_config():
+    # jest.config.maxWorkers is layered OVER jest.config.cjs by the runner's
+    # mergeConfigSettings — it must not replace it, or the swc transform, the
+    # jsdom environment and the setup files all go with it.
+    config = json.loads(_STRYKER_CONFIG.read_text())
+    assert config["jest"]["configFile"] == "jest.config.cjs"
+    assert config["jest"]["projectType"] == "custom"
 
 
 def test_stryker_config_scopes_the_pilot_and_asks_for_per_test_coverage():

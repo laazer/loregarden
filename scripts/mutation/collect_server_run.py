@@ -159,14 +159,31 @@ def _operators_in_play() -> list[str]:
     return sorted({operator.__name__ for _, operator in file_mutation.mutation_operators})
 
 
-def _merge_kill_matrix(kill_matrix_dir: Path) -> dict[str, dict]:
+def _merge_kill_matrix(kill_matrix_dir: Path, mutant_names: set[str]) -> dict[str, dict]:
+    """Merge the plugin's per-mutant rows, keeping only rows that ARE mutants.
+
+    mutmut drives its own phases through MUTANT_UNDER_TEST too — "fail" for
+    the baseline check and "stats" while collecting coverage, among others
+    (`mutmut/__main__.py`). The plugin already declines to write those, but
+    this is the half that cannot be fooled by a stale row left in the output
+    directory by an older build: `mutant_names` comes from mutmut's own .meta,
+    so anything outside it is not a mutant of this run.
+
+    Dropped rows are returned, not swallowed: a row this function discards in
+    silence is a test result that vanished between the run and the report.
+    """
     rows = {}
+    dropped = []
     for path in sorted(kill_matrix_dir.glob("*.json")):
         row = json.loads(path.read_text(encoding="utf-8"))
-        rows[row["mutant"]] = {
+        name = row["mutant"]
+        if name not in mutant_names:
+            dropped.append(name)
+            continue
+        rows[name] = {
             bucket: row.get(bucket, []) for bucket in ("failing", "passed", "skipped", "timed_out")
         }
-    return rows
+    return rows, dropped
 
 
 def main(argv=None):
@@ -195,7 +212,15 @@ def main(argv=None):
         meta[relative] = json.loads(meta_path.read_text(encoding="utf-8"))
         mutant_index.update(_derive_index(server_root / relative, relative))
 
-    kill_matrix = _merge_kill_matrix(Path(args.kill_matrix_dir))
+    mutant_names = {key for block in meta.values() for key in block.get("exit_code_by_key", {})}
+    kill_matrix, dropped_rows = _merge_kill_matrix(Path(args.kill_matrix_dir), mutant_names)
+    if dropped_rows:
+        # Named, not counted: "3 rows dropped" tells a reader nothing about
+        # whether they were mutmut's own phases or real mutants the .meta is
+        # missing, and those two want opposite responses.
+        print(f"ignored {len(dropped_rows)} kill-matrix row(s) that are not mutants of this run:")
+        for name in sorted(dropped_rows):
+            print(f"  {name}")
     if not kill_matrix:
         raise SystemExit(
             "the kill matrix is empty: `-p mutmut_killers` wrote no rows. mutmut still "
