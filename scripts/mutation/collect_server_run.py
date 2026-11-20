@@ -274,11 +274,6 @@ def _derive_index(
             derived_without_meta.append(qualified)
             continue
         mangled_function = mangled_name.rpartition("__mutmut_")[0] + "__mutmut"
-        # The run renamed the function to the mutant's name; the candidates
-        # above carry the original one. Rename the run's copy back, anchored on
-        # `def <name>(` — a bare substring replace would also hit a recursive
-        # call in the body, and a `$`-anchored one matches nothing at all,
-        # because the suffix sits mid-line on the `def`.
         entries = candidates.get(mangled_function)
         if not entries:
             # The run wrote a mutant for a function no current generation
@@ -286,6 +281,11 @@ def _derive_index(
             # here can be verified, and a guess is the thing AC-13 forbids.
             unverified.append(qualified)
             continue
+        # The run renamed the function to the mutant's name; the candidates
+        # carry the original one. Rename the run's copy back, anchored on
+        # `def <name>(` — a bare substring replace would also hit a recursive
+        # call in the body, and a `$`-anchored one matches nothing at all,
+        # because the suffix sits mid-line on the `def`.
         original_name = entries[0]["function"].name.value
         wanted = _normalise(source.replace(f"def {mangled_name}(", f"def {original_name}(", 1))
         matches = {
