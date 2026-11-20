@@ -43,14 +43,20 @@ class WaiverItem:
     reason: str
 
 
+#: The fewest words a finding's `judgment` takes to say why no test shows it.
+MIN_JUDGMENT_WORDS = 6
+
+
 @dataclass(frozen=True)
 class Finding:
     """One finding a review, verify or gate stage reported (`finding_bar`).
 
     A blocking finding is a reject only when it says how the defect is reached
     (`trigger`), what runs between there and the defect (`path`), and what a
-    person using the system would meet (`impact`). Any other finding says where
-    it went (`disposition`, and `ticket` for `assigned_ticket`).
+    person using the system would meet (`impact`), and either names a `test`
+    that fails at the rejected commit (`reject_tests`) or says in `judgment`
+    why no test can show the defect. Any other finding says where it went
+    (`disposition`, and `ticket` for `assigned_ticket`).
     """
 
     summary: str
@@ -62,11 +68,20 @@ class Finding:
     ticket: str = ""
     #: The disposition as the agent wrote it, when it was not one we know.
     disposition_as_written: str = ""
+    #: The test that reproduces the defect, as `path::name` (pytest) or
+    #: `path::"exact name"` (jest), failing at the commit the finding rejects.
+    test: str = ""
+    #: Why no test can show this defect (copy, layout, a design call), when
+    #: the finding names none. Shorter than `MIN_JUDGMENT_WORDS` is no reason.
+    judgment: str = ""
 
     def missing_parts(self) -> list[str]:
-        """Which of trigger, path and impact a blocking finding leaves empty."""
+        """Which of trigger, path, impact and test-or-judgment a blocking finding leaves out."""
         parts = {"trigger": self.trigger, "path": self.path, "impact": self.impact}
-        return [name for name, value in parts.items() if not value]
+        missing = [name for name, value in parts.items() if not value]
+        if not self.test and len(self.judgment.split()) < MIN_JUDGMENT_WORDS:
+            missing.append("failing test or judgment")
+        return missing
 
 
 @dataclass(frozen=True)
@@ -124,6 +139,11 @@ class StageReport:
     findings: list[Finding] = field(default_factory=list)
     #: In a recheck round, the answer about each prior blocking finding.
     rechecks: list[Recheck] = field(default_factory=list)
+    #: What the later stages should know that they would otherwise rediscover:
+    #: where the relevant code is, and the traps. Shown to them by
+    #: `agents.stage_digest`; parsed apart so a malformed note cannot cost the
+    #: report its status.
+    notes_for_next_stage: str = ""
 
 
 def _embedded_strings(node: object):
@@ -220,6 +240,26 @@ class _CriteriaPayload(BaseModel):
     unmet_criteria: list[str] | None = Field(default=None)
 
 
+class _NotesPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    notes_for_next_stage: str | None = Field(default=None)
+
+
+#: A note is a pointer list, not a report; long ones belong in an artifact.
+MAX_NEXT_STAGE_NOTES_CHARS = 2000
+
+
+def _notes_of(payload: str) -> str:
+    """The run's notes for later stages, or "" when it left none or they are unusable."""
+    try:
+        parsed = _NotesPayload.model_validate_json(payload)
+    except ValidationError:
+        logger.warning("stage report notes_for_next_stage could not be parsed", exc_info=True)
+        return ""
+    return (parsed.notes_for_next_stage or "").strip()[:MAX_NEXT_STAGE_NOTES_CHARS]
+
+
 def _criteria_of(payload: str) -> list[str]:
     """The criteria an agent named, or none when the field is unusable."""
     try:
@@ -295,6 +335,8 @@ class _FindingPayload(BaseModel):
     impact: str | None = ""
     disposition: str | None = ""
     ticket: str | None = ""
+    test: str | None = ""
+    judgment: str | None = ""
 
 
 def _finding_of(item: _FindingPayload) -> Finding:
@@ -312,6 +354,8 @@ def _finding_of(item: _FindingPayload) -> Finding:
         disposition=disposition,
         ticket=(item.ticket or "").strip(),
         disposition_as_written=written if disposition is None else "",
+        test=(item.test or "").strip(),
+        judgment=(item.judgment or "").strip(),
     )
 
 
@@ -440,6 +484,7 @@ def _build_report(payload: str) -> StageReport | None:
         waivers=_waivers_of(payload),
         findings=_findings_of(payload),
         rechecks=_rechecks_of(payload),
+        notes_for_next_stage=_notes_of(payload),
     )
 
 
@@ -540,6 +585,9 @@ class CliResultEnvelope(BaseModel):
     result: str = ""
     #: The session the run's turn belonged to; what a resume continues.
     session_id: str = ""
+    #: The CLI's own verdict on the turn: an auth failure or an exhausted budget
+    #: still closes with a `result`, carrying the error as its text.
+    is_error: bool = False
 
 
 def result_envelope(stdout: str) -> CliResultEnvelope | None:
