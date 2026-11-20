@@ -1437,21 +1437,26 @@ def test_two_tests_sharing_a_name_are_not_one_test(client_document):
     assert killers, "and the test that really killed something must still be credited"
 
 
-def test_a_failure_outside_the_call_phase_is_not_credited_as_a_kill():
+def test_a_failure_outside_the_call_phase_is_credited_but_marked():
     """A mutant that breaks an import fails every test in the module at SETUP.
 
-    `KillMatrixRecorder` credits any `report.failed` to `failing`, whatever
-    phase it came from, while a PASS is only counted in the call phase. Under
-    that asymmetry one import-fatal mutant credits every test in the file with
-    a kill it did not make — and a test only has to be credited once to leave
-    the review list for good. `server/tests/conftest.py` imports 20+ loregarden
-    modules at module scope, which is the same reason AC-7 (iii) excludes these
-    mutants from the ratio; the kill matrix has to exclude them from the
-    killers for the same reason, or the review list empties itself.
+    Which is a kill — the operator decided this one, overriding the assumption
+    this stage first proceeded on ("a setup error credits no killer"). The
+    binding answer is: **credit it, but mark those killers so the review list
+    can discount them.** The suite's earlier reading — that a test which never
+    reached its call phase detected nothing, so crediting it takes every test
+    in the file off the review list for good — is the argument the mark now
+    carries instead of the exclusion.
 
-    A setup error is still an observation and must still be recorded — this is
-    about which bucket, not about dropping it. The bucket's name is the
-    implementer's to choose.
+    So both facts have to survive into the row: the test killed this mutant,
+    AND the way it killed it was by erroring. `errored` is where the mark
+    already lives (the plugin writes that bucket today and the collector
+    carries it through the merge), so the credit is additive: the node is in
+    `failing` as well.
+
+    The bucket names are the suite's choice. The requirement is that the
+    reducer can tell an error-credited kill from an assertion, because that is
+    the only thing a reviewer can discount.
     """
     plugin = _load_plugin()
     recorder = plugin.KillMatrixRecorder(f"{PILOT}.x_classify__mutmut_1", Path("/unused"))
@@ -1461,18 +1466,22 @@ def test_a_failure_outside_the_call_phase_is_not_credited_as_a_kill():
         _Report(nodeid=node, when="setup", failed=True, longrepr="ImportError: no module named x")
     )
 
-    assert node not in recorder.row["failing"], (
-        "a test that errored while its module was being imported did not detect the "
-        "mutant; crediting it removes it from the review list permanently"
+    assert node in recorder.row["failing"], (
+        "a failure outside the call phase is credited as a kill (operator decision); "
+        "the review list discounts it from the mark, it is not withheld here"
     )
-    assert any(node in bucket for bucket in recorder.row.values()), (
-        "the observation must still be recorded somewhere — a dropped one is a test "
-        "result that vanished between the run and the report"
+    assert node in recorder.row["errored"], (
+        "and it must be MARKED: a credit with no mark is indistinguishable from an "
+        "assertion that caught the mutant, which is what the reviewer has to discount"
     )
 
 
-def test_a_call_phase_failure_is_still_a_kill():
-    """The control for the test above: the rule must not stop crediting killers."""
+def test_a_call_phase_failure_is_a_kill_and_is_not_marked():
+    """The control: an ordinary assertion failure must carry no error mark.
+
+    Without this, a plugin that marked every failure would satisfy the test
+    above and the mark would mean nothing.
+    """
     plugin = _load_plugin()
     recorder = plugin.KillMatrixRecorder(f"{PILOT}.x_classify__mutmut_1", Path("/unused"))
 
@@ -1482,6 +1491,70 @@ def test_a_call_phase_failure_is_still_a_kill():
     )
 
     assert node in recorder.row["failing"]
+    assert node not in recorder.row["errored"], (
+        "an assertion that caught the mutant is not an error-credited kill"
+    )
+
+
+def test_an_error_credited_kill_reaches_the_report_marked(server_document):
+    """The mark has to arrive where the review list is read, not stop at the row.
+
+    A test credited by an import error is not on the zero-kill list any more —
+    that is what crediting means — so a reviewer meets it as an ordinary
+    killer. The discount is only possible if the report says which of its kills
+    were errors, per mutant, and names the tests whose kills were ALL errors:
+    those are the ones that look like killers and detected nothing, and they
+    are what the first reading of this rule was trying to protect.
+    """
+    document = copy.deepcopy(server_document)
+    mutant = f"{PILOT}.x_classify__mutmut_2"  # exit 0 in the fixture: a survivor
+    block = document["meta"]["loregarden/services/example_pilot.py"]["exit_code_by_key"]
+    block[mutant] = 1  # the import-fatal mutant mutmut scored as a kill
+    only_errored = "tests/test_example_pilot.py::test_classify_logs_the_budget"
+    document["kill_matrix"][mutant] = {
+        "failing": [only_errored],
+        "passed": [],
+        "skipped": [],
+        "timed_out": [],
+        "errored": [only_errored],
+    }
+
+    report = reducer.parse_mutmut_run(document)
+    payload = reducer.reduce_run(document, side="server", control=None)
+    entry = report["tests"][only_errored]
+
+    assert mutant in entry["killed"], "the kill is credited (operator decision)"
+    assert mutant in entry["killed_by_error"], (
+        "and the report must mark WHICH kills were errors; a reviewer cannot discount "
+        f"what the report does not distinguish. Entry: {entry}"
+    )
+    assert only_errored in _mutant(report, mutant)["killed_by_error"], (
+        "the mutant's own row must name its error-credited killers, because that is the "
+        "row a reviewer reads beside its file:line operator"
+    )
+    assert only_errored in payload["killers_only_by_error"], (
+        "a test whose every recorded kill is an error looks like a killer and detected "
+        "nothing; the review list must be able to find it in one read"
+    )
+    assert only_errored not in {row["test"] for row in payload["zero_kill_tests"]}, (
+        "it is credited, so it is not a zero-killer — the discount list is the mechanism, "
+        "not the zero-kill list"
+    )
+
+
+def test_a_test_that_killed_by_asserting_is_not_on_the_discount_list(server_document):
+    """The control for the discount list: a real killer must stay off it."""
+    payload = reducer.reduce_run(server_document, side="server", control=None)
+    report = reducer.parse_mutmut_run(server_document)
+
+    real_killer = "tests/test_example_pilot.py::test_classify_rounds_to_the_floor"
+    assert report["tests"][real_killer]["killed"], "fixture guard: this test kills something"
+    assert report["tests"][real_killer]["killed_by_error"] == []
+    assert real_killer not in payload["killers_only_by_error"]
+    assert payload["killers_only_by_error"] == [], (
+        "nothing in the untouched fixture was credited by an error, so the discount list "
+        "is empty — a list that is never empty is a list nobody reads"
+    )
 
 
 class _Report:

@@ -247,7 +247,9 @@ class _Sandbox:
     def rewrite_meta(self, meta):
         self.meta_path.write_text(json.dumps(meta, indent=4), encoding="utf-8")
 
-    def write_kill_matrix_row(self, mutant, failing=(), passed=(), skipped=(), timed_out=()):
+    def write_kill_matrix_row(
+        self, mutant, failing=(), passed=(), skipped=(), timed_out=(), errored=()
+    ):
         self.kill_matrix_dir.mkdir(parents=True, exist_ok=True)
         safe = "".join(c if c.isalnum() or c in "_.-" else "_" for c in mutant)
         (self.kill_matrix_dir / f"{safe}.json").write_text(
@@ -258,6 +260,7 @@ class _Sandbox:
                     "passed": list(passed),
                     "skipped": list(skipped),
                     "timed_out": list(timed_out),
+                    "errored": list(errored),
                 },
                 indent=1,
             ),
@@ -944,3 +947,28 @@ def test_every_source_of_a_multi_file_run_is_indexed(tmp_path, monkeypatch):
         _PILOT_RELATIVE,
         second_relative,
     }, "one of the two sources contributed no indexed mutant at all"
+
+
+def test_the_error_mark_survives_the_kill_matrix_merge(uncovered_sandbox):
+    """`errored` is where an error-credited kill is marked, so it has to arrive.
+
+    The operator's decision for this ticket is that a failure outside the call
+    phase IS credited as a kill, discounted on the review list from a mark
+    rather than withheld. `_merge_kill_matrix` rebuilds each row bucket by
+    bucket from a fixed list of names, so a bucket missing from that list is
+    dropped in silence — and a mark that does not survive the merge leaves the
+    credit behind with nothing to discount it by, which is the one outcome the
+    decision rules out.
+    """
+    real = sorted(uncovered_sandbox.meta()["exit_code_by_key"])[0]
+    errored = "tests/test_example_pilot.py::test_imports_the_module_and_asserts_nothing"
+    uncovered_sandbox.write_kill_matrix_row(real, failing=[errored], errored=[errored])
+
+    document, _ = uncovered_sandbox.collect()
+    row = document["kill_matrix"][real]
+
+    assert row["failing"] == [errored], "the credit must reach the report"
+    assert row.get("errored") == [errored], (
+        "and so must the mark: a credited kill the report cannot tell from an assertion "
+        f"is one a reviewer cannot discount. Row: {row}"
+    )
