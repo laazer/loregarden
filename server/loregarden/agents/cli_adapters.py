@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from loregarden.agents.cli_tool_ids import STAGE_ASK_CLI_TOOLS
 from loregarden.agents.mcp_context import (
     append_mcp_cli_args,
     mcp_cli_env,
@@ -20,6 +21,7 @@ from loregarden.agents.tool_grants import claude_tool_flags
 from loregarden.config import settings
 from loregarden.mcp.caller import ORCHESTRATED_ENV, RUN_ID_ENV
 from loregarden.models.domain import ChatSurface, CliAdapter
+from loregarden.models.domain.enums import CliTool
 from loregarden.models.domain.schemas import StudioAgentToolGrants
 from loregarden.services.cli_settings import (
     adapter_model_pins_apply,
@@ -162,6 +164,13 @@ def _claude_permission_mode() -> str:
     return os.environ.get("LOREGARDEN_CLAUDE_PERMISSION_MODE", settings.claude_permission_mode)
 
 
+#: Long enough for the reject check to run the reviewer's tests from a cold
+#: `uv run` (`stage_report_reject`). Claude Code's default is 60s, and a hook
+#: past its timeout lets the stop through, so a slow test is checked at
+#: completion instead, never trapping the turn.
+STAGE_REPORT_HOOK_TIMEOUT_SECONDS = 600
+
+
 def stage_report_hook_settings() -> str:
     """``--settings`` JSON installing the stage-report ``Stop`` hook.
 
@@ -184,7 +193,11 @@ def _stage_report_stop_hook() -> dict[str, object]:
         f"{shlex.quote(sys.executable)} -m loregarden.agents.stage_report_stop_hook "
         f"--db {shlex.quote(str(db_path))}"
     )
-    return {"hooks": [{"type": "command", "command": command}]}
+    return {
+        "hooks": [
+            {"type": "command", "command": command, "timeout": STAGE_REPORT_HOOK_TIMEOUT_SECONDS}
+        ]
+    }
 
 
 def _control_plane_http_hook() -> dict[str, object]:
@@ -684,17 +697,26 @@ def cursor_resume_invocation(
 
 
 def claude_resume_invocation(
-    invocation: CliInvocation, *, session_id: str, prompt: str
+    invocation: CliInvocation,
+    *,
+    session_id: str,
+    prompt: str,
+    system_prompt_file: Path | None = None,
 ) -> CliInvocation:
     """`invocation` again, continuing claude session `session_id` with `prompt`.
 
     Every flag is kept, the stage prompt in ``--append-system-prompt-file``
     included: a system prompt is not part of a session's history, so a resumed
-    turn without it would lose the stage contract. Print mode replaces the fixed
-    user prompt with ``prompt``; interactive mode leaves argv's prompt alone,
-    since the permission bridge sends ``prompt`` as the session's next message.
+    turn without it would lose the stage contract. ``system_prompt_file``, when
+    given, replaces that file: it is the prompt the session started under
+    (`session_prompt`), and passing it back unchanged keeps the session's cached
+    history valid. Print mode replaces the fixed user prompt with ``prompt``;
+    interactive mode leaves argv's prompt alone, since the permission bridge
+    sends ``prompt`` as the session's next message.
     """
     argv = list(invocation.argv)
+    if system_prompt_file is not None:
+        argv[argv.index("--append-system-prompt-file") + 1] = str(system_prompt_file)
     if not invocation.interactive:
         user_prompt = argv.index("--append-system-prompt-file") + 2
         argv[user_prompt] = prompt
@@ -726,14 +748,97 @@ def session_resume_unsupported(adapter: str) -> str:
 
 
 def session_resume_invocation(
-    invocation: CliInvocation, *, session_id: str, prompt: str
+    invocation: CliInvocation,
+    *,
+    session_id: str,
+    prompt: str,
+    system_prompt_file: Path | None = None,
 ) -> CliInvocation:
-    """`invocation` continuing session `session_id` with `prompt` as the next turn."""
+    """`invocation` continuing session `session_id` with `prompt` as the next turn.
+
+    ``system_prompt_file`` applies to claude only: cursor takes the stage prompt
+    as the session's first message, which is already part of its history.
+    """
     if invocation.adapter == CliAdapter.CLAUDE:
-        return claude_resume_invocation(invocation, session_id=session_id, prompt=prompt)
+        return claude_resume_invocation(
+            invocation,
+            session_id=session_id,
+            prompt=prompt,
+            system_prompt_file=system_prompt_file,
+        )
     if invocation.adapter == CliAdapter.CURSOR:
         return cursor_resume_invocation(invocation, session_id=session_id, prompt=prompt)
     raise ValueError(session_resume_unsupported(invocation.adapter))
+
+
+def claude_stage_ask_invocation(
+    *,
+    session_id: str,
+    prompt: str,
+    cwd: Path,
+    system_prompt_file: Path | None,
+    model: str,
+    max_budget_usd: str,
+) -> CliInvocation:
+    """A one-turn question to claude session `session_id`, in a fork, read-only.
+
+    For `services.stage_ask`. ``--fork-session`` gives the turn a new session id,
+    so the asked run's own transcript is never appended to. ``system_prompt_file``
+    is the prompt that session started under (`session_prompt`) and ``model`` the
+    one it ran on: both are part of the cache prefix. The turn keeps
+    ``STAGE_ASK_CLI_TOOLS`` and nothing else: every other CLI tool is removed
+    (``--disallowedTools``), no MCP server is loaded (``--strict-mcp-config``
+    with no config), and ``dontAsk`` refuses anything not on the allowlist. The
+    prompt goes before the variadic tool flags, which would swallow it after.
+    """
+    argv = [
+        _bin("claude", "LOREGARDEN_CLAUDE_BIN"),
+        "-p",
+        "--verbose",
+        "--output-format",
+        "stream-json",
+        "--resume",
+        session_id,
+        "--fork-session",
+    ]
+    if system_prompt_file is not None:
+        argv.extend(["--append-system-prompt-file", str(system_prompt_file)])
+    argv.extend(
+        [
+            prompt,
+            "--permission-mode",
+            "dontAsk",
+            "--strict-mcp-config",
+            "--max-budget-usd",
+            max_budget_usd,
+        ]
+    )
+    _append_model_flag(argv, model)
+    argv.extend(
+        [
+            "--allowedTools",
+            ",".join(sorted(tool.value for tool in STAGE_ASK_CLI_TOOLS)),
+            "--disallowedTools",
+            ",".join(sorted(tool.value for tool in CliTool if tool not in STAGE_ASK_CLI_TOOLS)),
+        ]
+    )
+    return CliInvocation(
+        argv=argv,
+        adapter=CliAdapter.CLAUDE.value,
+        cwd=str(cwd),
+        resume_session_id=session_id,
+        model=model,
+    )
+
+
+def ran_on_claude(command: str) -> bool:
+    """Whether a run's recorded command (`AgentRun.command`) invoked the claude CLI.
+
+    The command is the run's argv joined by spaces, so its first word is the
+    binary. A terminal handoff's ``[terminal-handoff]`` prefix is not one.
+    """
+    binary = command.split(" ", 1)[0]
+    return bool(binary) and Path(binary).name == Path(_bin("claude", "LOREGARDEN_CLAUDE_BIN")).name
 
 
 DEFAULT_OPENCODE_USER_PROMPT = (
