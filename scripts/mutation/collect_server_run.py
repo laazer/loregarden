@@ -11,8 +11,8 @@ under its own key:
                   mutants and reports a score higher than the run measured.
     mutant_index  file / line / operator per mutant. mutmut persists NEITHER
                   the operator nor the original-source line anywhere, so this
-                  is derived here, by re-running mutmut's own generation pass
-                  with its operators wrapped (see `_derive_index`).
+                  is recovered here from the mutated file the run WROTE (see
+                  `_derive_index`), never from a second generation pass.
     kill_matrix   the AC-6 plugin's rows, one JSON file per mutant, merged.
 
 This lives beside `kill_matrix.py` and not inside it on purpose: the reducer
@@ -20,133 +20,293 @@ is pure by contract — no subprocess, no filesystem beyond the report it is
 handed — and a collector is all filesystem. Keeping them apart is what lets
 the reducer's rules be tested in milliseconds against checked-in fixtures.
 
-A gap in the derivation is reported, never blanked: an unmatched mutant is
-simply absent from `mutant_index`, and the reducer lists it under
-`unindexed_mutants` rather than printing an empty operator cell, which a
-reader of a review list takes as "no operator reached this".
+WHY THE INDEX IS MATCHED AGAINST THE RUN'S OWN OUTPUT, AND NOT RE-DERIVED.
+An earlier version of this file re-ran `mutate_file_contents` / `create_mutations`
+with no `covered_lines`, then paired the run's `__mutmut_N` with the N-th
+mutation of that unfiltered pass. Two things make that wrong, and both are
+quiet (AC-13):
+
+  * The run generates under `mutate_only_covered_lines = true`, so
+    `MutationVisitor._should_mutate_node` skips every node whose start line is
+    uncovered. Mutants are numbered sequentially per function, so ONE dropped
+    mutation renumbers every later mutant in that function and the whole tail
+    of the column points one mutation on. Measured on the pilot module: 87 ->
+    86 mutants, 6 of 86 printed with a confident wrong `file:line` and operator.
+  * The operator was recorded by APPEND ORDER, but `_removes_ignored_code`
+    (`file_mutation.py:238`) drops a mutation AFTER the operator has already
+    yielded it, so every operator after the first `# pragma: no mutate` in a
+    file shifted by one.
+
+What is used instead: `mutants/<path>.py` and its `.spans` index are artifacts
+of the real run, so the exact source of mutant `N` can be read back. Each one
+is matched, text for text, against the candidates of an unfiltered pass whose
+operators are tagged BY NODE IDENTITY (append order is the second defect
+above). A mutant that matches exactly one candidate is indexed with that
+candidate's line and operator; anything else — no match, or two candidates
+disagreeing about line or operator — is left out and NAMED, because a review
+list with a confident wrong `file:line  operator` is the one output this pilot
+exists not to produce.
+
+A gap is reported, never blanked: an unmatched mutant is simply absent from
+`mutant_index`, printed by name on stdout, and listed by the reducer under
+`unindexed_mutants` rather than printed with an empty operator cell, which a
+reader takes as "no operator reached this".
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
+import textwrap
 from pathlib import Path
 
+import libcst as cst
 from libcst.metadata import MetadataWrapper, PositionProvider
 from mutmut.mutation import file_mutation
-from mutmut.mutation.file_mutation import create_mutations, mutate_file_contents
-
-_MUTANT_SUFFIX = re.compile(r"^(?P<base>.+)__mutmut_(?P<index>\d+)$")
-_SEPARATOR = "ǁ"  # mutmut's class/method separator in a mutant name
-
-
-def _module_prefix(source_path: Path) -> str:
-    """`loregarden/services/queue_lanes.py` -> `loregarden.services.queue_lanes.`"""
-    return ".".join(source_path.with_suffix("").parts) + "."
+from mutmut.mutation.data import LineSpan, MutantLineSpans, read_line_spans
+from mutmut.mutation.file_mutation import create_mutations, deep_replace
+from mutmut.mutation.trampoline_templates import mangle_function_name
+from mutmut.utils.format_utils import get_mutant_name, is_mutated_method_name
 
 
-def _function_of(mutant_name: str) -> str | None:
-    """The source function a mutant name belongs to.
+def _tagged_operators(operator_by_node_id: dict[int, str], keepalive: list):
+    """mutmut's operator registry, wrapped so each mutated node knows its operator.
 
-    `x_classify__mutmut_3`          -> `classify`
-    `xǁBudgetǁspend__mutmut_2`      -> `spend`
+    Tagged by node IDENTITY rather than by append order: `MutationVisitor`
+    drops a mutation in `_removes_ignored_code` after the operator has already
+    yielded it, so an order-paired list shifts every later operator in the file
+    by one. `keepalive` is load-bearing — a dropped node is otherwise
+    unreferenced, and CPython reuses the id of a collected object, which would
+    make the mapping lie.
     """
-    match = _MUTANT_SUFFIX.match(mutant_name)
-    if not match:
-        return None
-    base = match.group("base")
-    if _SEPARATOR in base:
-        return base.split(_SEPARATOR)[-1]
-    return base[2:] if base.startswith("x_") else None
+
+    def tagging(operator):
+        def tagged(node):
+            for mutated in operator(node):
+                keepalive.append(mutated)
+                operator_by_node_id[id(mutated)] = operator.__name__
+                yield mutated
+
+        tagged.__name__ = operator.__name__
+        return tagged
+
+    return [
+        (node_type, tagging(operator)) for node_type, operator in file_mutation.mutation_operators
+    ]
 
 
-def _index_of(mutant_name: str) -> int | None:
-    match = _MUTANT_SUFFIX.match(mutant_name)
-    return int(match.group("index")) if match else None
+def _mangled_name_by_function(module: cst.Module) -> dict[int, str]:
+    """`id(FunctionDef)` -> the name mutmut mangles its mutants under.
 
-
-def _mutations_by_function(source_path: Path, code: str):
-    """mutmut's own generation pass, with every operator wrapped to say its name.
-
-    `Mutation` records the nodes but not the operator that produced them, and
-    the operator is exactly what AC-9 requires the report to carry. Wrapping
-    the registry is the only place that fact exists.
+    Keyed by node identity and carrying the class, because `Budget.spend` and
+    `Ledger.spend` are `xǁBudgetǁspend__mutmut` and `xǁLedgerǁspend__mutmut`:
+    grouping by the bare `spend` merges two functions whose mutants differ only
+    in the part a bare name throws away.
     """
-    produced: list[str] = []
+    mangled: dict[int, str] = {}
+    for statement in module.body:
+        if type(statement) is cst.FunctionDef:
+            mangled[id(statement)] = (
+                mangle_function_name(name=statement.name.value, class_name=None) + "__mutmut"
+            )
+        elif type(statement) is cst.ClassDef and type(statement.body) is cst.IndentedBlock:
+            for member in statement.body.body:
+                if type(member) is cst.FunctionDef:
+                    mangled[id(member)] = (
+                        mangle_function_name(
+                            name=member.name.value, class_name=statement.name.value
+                        )
+                        + "__mutmut"
+                    )
+    return mangled
+
+
+def _candidates_by_mangled_name(source_path: Path, code: str) -> dict[str, list[dict]]:
+    """Every mutation mutmut's operators can produce for one file, by function.
+
+    Unfiltered on purpose: this is the pool the run's real mutants are matched
+    AGAINST, not a stand-in for them. Nothing here is indexed until the mutated
+    file the run wrote says it is that mutation.
+    """
+    operator_by_node_id: dict[int, str] = {}
+    keepalive: list = []
     original = file_mutation.mutation_operators
-    wrapped = [(node_type, _tagging(operator, produced)) for node_type, operator in original]
-
-    file_mutation.mutation_operators = wrapped
+    file_mutation.mutation_operators = _tagged_operators(operator_by_node_id, keepalive)
     try:
         module, mutations, _, _ = create_mutations(str(source_path), code)
     finally:
         file_mutation.mutation_operators = original
 
     positions = MetadataWrapper(module, unsafe_skip_copy=True).resolve(PositionProvider)
+    mangled_by_function = _mangled_name_by_function(module)
 
-    by_function: dict[str, list[dict]] = {}
-    for mutation, operator_name in zip(mutations, produced, strict=False):
+    candidates: dict[str, list[dict]] = {}
+    for mutation in mutations:
         function = mutation.contained_by_top_level_function
         if function is None:
             continue
+        mangled = mangled_by_function.get(id(function))
+        if mangled is None:
+            continue
         position = positions.get(mutation.original_node)
-        by_function.setdefault(function.name.value, []).append(
+        candidates.setdefault(mangled, []).append(
             {
+                "function": function,
+                "mutation": mutation,
                 "line": position.start.line if position else None,
-                "operator": operator_name,
+                "operator": operator_by_node_id[id(mutation.mutated_node)],
+                "module": module,
             }
         )
-    return by_function
+    return candidates
 
 
-def _tagging(operator, produced: list[str]):
-    """Wrap one operator so every mutation it yields records its name, in order."""
+def _is_mutant_function(name: str) -> bool:
+    """Is this generated function a MUTANT, rather than mutmut's own scaffolding?
 
-    def tagged(node):
-        for mutated in operator(node):
-            produced.append(operator.__name__)
-            yield mutated
+    `is_mutated_method_name` accepts anything with `__mutmut` in it, which
+    includes the `__mutmut_orig` copy of the unmutated function that mutmut
+    writes beside every mutant. Those are not mutants, have no `.meta` verdict,
+    and would otherwise be reported once per function as "exists in mutants/
+    with no verdict" — four lines of noise on the pilot module, which is how a
+    real divergence between the two documents stops being noticed.
+    """
+    if not is_mutated_method_name(name):
+        return False
+    return name.rpartition("__mutmut_")[2].isdigit()
 
-    tagged.__name__ = operator.__name__
-    return tagged
+
+def _normalise(source: str) -> str:
+    """Compare a generated function by its code, not by its placement.
+
+    A method's source arrives indented by its class and padded by the blank
+    lines between definitions; neither says anything about which mutation it is.
+    """
+    return textwrap.dedent(source).strip()
 
 
-def _derive_index(source_path: Path, repo_relative: str) -> dict[str, dict]:
-    """file / line / operator for every mutant mutmut will generate for one file."""
+def _run_function_sources(mutants_root: Path, relative: str) -> dict[str, str]:
+    """The source of every mutant function in `mutants/<relative>.py`, by name.
+
+    `.spans` is the index mutmut writes for exactly this, and reading it costs
+    one seek per mutant instead of parsing a file many times the size of its
+    source. Where a run left no `.spans` (an older mutmut), the mutated file is
+    parsed instead — the same fact, read the slow way, rather than an empty
+    index nobody is told about.
+    """
+    mutated_path = mutants_root / relative
+    if not mutated_path.exists():
+        return {}
+
+    spans_path = mutants_root / (relative + ".spans")
+    if spans_path.exists():
+        raw = json.loads(spans_path.read_text(encoding="utf-8"))
+        if raw.get("version") == MutantLineSpans.format_version:
+            names = [name for name in raw["spans"] if _is_mutant_function(name)]
+            spans = [LineSpan(*raw["spans"][name]) for name in names]
+            return dict(zip(names, read_line_spans(mutated_path, spans), strict=True))
+
+    mutated_module = cst.parse_module(mutated_path.read_text(encoding="utf-8"))
+    sources: dict[str, str] = {}
+
+    def collect(body):
+        for statement in body:
+            if type(statement) is cst.FunctionDef and _is_mutant_function(statement.name.value):
+                sources[statement.name.value] = mutated_module.code_for_node(statement)
+            elif type(statement) is cst.ClassDef and type(statement.body) is cst.IndentedBlock:
+                collect(statement.body.body)
+
+    collect(mutated_module.body)
+    return sources
+
+
+def _derive_index(
+    source_path: Path, mutants_root: Path, repo_relative: str, meta_keys: set[str]
+) -> tuple[dict[str, dict], list[str], list[str]]:
+    """Recover `file / line / operator` for the mutants THIS RUN generated.
+
+    Returns `(index, unverified, derived_without_meta)`:
+
+      index                 one entry per mutant whose source in `mutants/` is
+                            matched by exactly one candidate mutation.
+      unverified            `.meta` keys that could not be matched — no mutant
+                            function of that name in the run's output, or two
+                            candidates disagreeing about line or operator.
+      derived_without_meta  mutant functions the run WROTE that `.meta` carries
+                            no verdict for. The two documents disagree about
+                            what was tested, and that is evidence, not noise.
+    """
     code = source_path.read_text(encoding="utf-8")
-    mutant_names = list(mutate_file_contents(str(source_path), code).mutant_names)
-    by_function = _mutations_by_function(source_path, code)
+    run_sources = _run_function_sources(mutants_root, repo_relative)
+    candidates = _candidates_by_mangled_name(source_path, code)
 
-    # A function name that is ambiguous (the same method name mutated on two
-    # classes) cannot be matched by name, and a guess here would put a wrong
-    # operator beside a real mutant in a review list. Leave those out; the
-    # reducer reports them as unindexed, which is the honest answer.
-    counts: dict[str, int] = {}
-    for mutant_name in mutant_names:
-        function = _function_of(mutant_name)
-        if function:
-            counts[function] = counts.get(function, 0) + 1
-    ambiguous = {name for name, count in counts.items() if count != len(by_function.get(name, []))}
+    index: dict[str, dict] = {}
+    unverified: list[str] = []
+    derived_without_meta: list[str] = []
 
-    prefix = _module_prefix(Path(repo_relative))
-    index = {}
-    for mutant_name in mutant_names:
-        function = _function_of(mutant_name)
-        position = _index_of(mutant_name)
-        if not function or position is None or function in ambiguous:
+    # Rendered ONCE per candidate, not once per (mutant, candidate) pair: a
+    # function with N mutants has N candidates, and rendering inside both loops
+    # is N^2 CST renders of a whole function. The pilot module would survive
+    # that; a 500-mutant module in one function would not.
+    rendered_by_mangled_function: dict[str, list[tuple[str, int | None, str]]] = {}
+    for mangled_function, entries in candidates.items():
+        rendered_by_mangled_function[mangled_function] = [
+            (
+                _normalise(
+                    candidate["module"].code_for_node(
+                        deep_replace(
+                            candidate["function"],
+                            candidate["mutation"].original_node,
+                            candidate["mutation"].mutated_node,
+                        )
+                    )
+                ),
+                candidate["line"],
+                candidate["operator"],
+            )
+            for candidate in entries
+        ]
+
+    for mangled_name, source in run_sources.items():
+        qualified = get_mutant_name(Path(repo_relative), mangled_name)
+        if qualified not in meta_keys:
+            derived_without_meta.append(qualified)
             continue
-        entries = by_function.get(function) or []
-        if not 1 <= position <= len(entries):
+        mangled_function = mangled_name.rpartition("__mutmut_")[0] + "__mutmut"
+        # The run renamed the function to the mutant's name; the candidates
+        # above carry the original one. Rename the run's copy back, anchored on
+        # `def <name>(` — a bare substring replace would also hit a recursive
+        # call in the body, and a `$`-anchored one matches nothing at all,
+        # because the suffix sits mid-line on the `def`.
+        entries = candidates.get(mangled_function)
+        if not entries:
+            # The run wrote a mutant for a function no current generation
+            # produces — the source moved under the run's artifacts. Nothing
+            # here can be verified, and a guess is the thing AC-13 forbids.
+            unverified.append(qualified)
             continue
-        entry = entries[position - 1]
-        index[prefix + mutant_name] = {
-            "file": repo_relative,
-            "line": entry["line"],
-            "operator": entry["operator"],
+        original_name = entries[0]["function"].name.value
+        wanted = _normalise(source.replace(f"def {mangled_name}(", f"def {original_name}(", 1))
+        matches = {
+            (line, operator)
+            for rendered, line, operator in rendered_by_mangled_function.get(mangled_function, [])
+            if rendered == wanted
         }
-    return index
+        if len(matches) != 1:
+            # Zero: no operator in play produces the code the run actually ran.
+            # More than one: they disagree about the line or the operator, and
+            # picking either would print a column nothing verified.
+            unverified.append(qualified)
+            continue
+        line, operator = matches.pop()
+        index[qualified] = {"file": repo_relative, "line": line, "operator": operator}
+
+    for qualified in meta_keys:
+        if qualified not in index and qualified not in unverified:
+            unverified.append(qualified)
+
+    return index, sorted(unverified), sorted(derived_without_meta)
 
 
 def _operators_in_play() -> list[str]:
@@ -181,7 +341,8 @@ def _merge_kill_matrix(kill_matrix_dir: Path, mutant_names: set[str]) -> dict[st
             dropped.append(name)
             continue
         rows[name] = {
-            bucket: row.get(bucket, []) for bucket in ("failing", "passed", "skipped", "timed_out")
+            bucket: row.get(bucket, [])
+            for bucket in ("failing", "passed", "skipped", "timed_out", "errored")
         }
     return rows, dropped
 
@@ -200,17 +361,44 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     server_root = Path(args.server_root).resolve()
+    mutants_root = server_root / "mutants"
     meta = {}
     mutant_index = {}
+    unverified: list[str] = []
+    derived_without_meta: list[str] = []
     for relative in args.source:
-        meta_path = server_root / "mutants" / (relative + ".meta")
+        meta_path = mutants_root / (relative + ".meta")
         if not meta_path.exists():
             # Loudly, not as an empty block: a missing .meta means mutmut never
             # recorded that file, and a run document quietly short of one file
             # is a score reported over the remainder.
             raise SystemExit(f"no mutmut .meta for {relative} at {meta_path} — did the run finish?")
         meta[relative] = json.loads(meta_path.read_text(encoding="utf-8"))
-        mutant_index.update(_derive_index(server_root / relative, relative))
+        index, unmatched, orphaned = _derive_index(
+            server_root / relative,
+            mutants_root,
+            relative,
+            set(meta[relative].get("exit_code_by_key", {})),
+        )
+        mutant_index.update(index)
+        unverified.extend(unmatched)
+        derived_without_meta.extend(orphaned)
+
+    if unverified:
+        # BY NAME, never as a count. "6 mutants unindexed" cannot be acted on;
+        # the names can be read back out of `mutants/` by hand, and they are
+        # the same names the reducer lists under `unindexed_mutants`.
+        print(f"could not verify {len(unverified)} mutant(s) against the run's own output;")
+        print("  these carry no line and no operator rather than a guessed one:")
+        for name in sorted(unverified):
+            print(f"  {name}")
+    if derived_without_meta:
+        # The other direction: the run WROTE this mutant and recorded no
+        # verdict for it. The two documents disagree about what was tested,
+        # which is evidence about the run, not a rounding error in the report.
+        print(f"{len(derived_without_meta)} mutant(s) exist in mutants/ with no .meta verdict:")
+        for name in sorted(derived_without_meta):
+            print(f"  {name}")
 
     mutant_names = {key for block in meta.values() for key in block.get("exit_code_by_key", {})}
     kill_matrix, dropped_rows = _merge_kill_matrix(Path(args.kill_matrix_dir), mutant_names)

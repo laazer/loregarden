@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 # --------------------------------------------------------------------------- #
@@ -120,7 +121,7 @@ def _mutmut_row(kill_matrix, mutant_id):
     row = kill_matrix.get(mutant_id) or {}
     return {
         bucket: list(row.get(bucket) or [])
-        for bucket in ("failing", "passed", "skipped", "timed_out")
+        for bucket in ("failing", "passed", "skipped", "timed_out", "errored")
     }
 
 
@@ -183,6 +184,12 @@ def _mutmut_tests(kill_matrix):
         ("passed", "passed"),
         ("skipped", "skipped"),
         ("timed_out", "timed out"),
+        # A failure outside the call phase: the mutant broke the test's import
+        # or its fixture, which is not the test detecting anything. It is an
+        # observation (the test ran against this mutant), so it counts as
+        # coverage, and it is deliberately NOT in the `failing` bucket the
+        # kills are read from.
+        ("errored", "errored"),
     )
     tests = {}
     for mutant_id in sorted(kill_matrix):
@@ -284,11 +291,31 @@ def parse_mutmut_run(document):
 
 
 def _stryker_test_names(document):
-    names = {}
-    for test_file in (document.get("testFiles") or {}).values():
+    """Test id -> the name the report is keyed by, kept DISTINCT per test.
+
+    Stryker's `tests` map is keyed by id, and the report here is keyed by the
+    human-readable name — so two tests sharing a title merge into one row.
+    Jest titles repeat across files constantly ("renders", "returns null when
+    empty"), and the merge is one-directional in the damaging way: the killer's
+    kills are credited to the pair, so the test that killed NOTHING disappears
+    off the review list entirely. That is a false "this test is fine", which is
+    the direction nobody audits.
+
+    So a name carried by more than one test id is qualified with the file it
+    came from. A unique name is left exactly as the tool reported it — the
+    qualifier is for the collision, not a prefix on every row.
+    """
+    raw = {}
+    for file_path, test_file in (document.get("testFiles") or {}).items():
         for test in test_file.get("tests") or []:
-            names[test["id"]] = test.get("name") or f"<unnamed test id {test['id']}>"
-    return names
+            raw[test["id"]] = (file_path, test.get("name") or f"<unnamed test id {test['id']}>")
+
+    counts = Counter(name for _, name in raw.values())
+    shared = {name for name, count in counts.items() if count > 1}
+    return {
+        test_id: (f"{name} ({file_path})" if name in shared else name)
+        for test_id, (file_path, name) in raw.items()
+    }
 
 
 def _stryker_name(names, test_id):
@@ -413,6 +440,32 @@ def score(report):
     }
 
 
+def killed_without_recorded_killer(report):
+    """Mutants the tool scored killed that the kill matrix has no killer for.
+
+    A HOLE IN THE KILL MATRIX IS INVISIBLE TO THE SCORE. The collector refuses
+    a kill matrix that is entirely empty, because a silent `also_copy` failure
+    otherwise reads as "nothing killed anything". A PARTIAL failure has no such
+    guard and is the likelier one: a pytest process that died before
+    `pytest_sessionfinish`, a row that failed to write, a mutant run under a
+    stale `MUTMUT_KILL_MATRIX_DIR`. The tool still scores that mutant from its
+    exit code, so the number is unaffected and nothing looks wrong — while
+    every test that really killed it loses its only recorded kill and lands on
+    the review list as a deletion candidate. That is the output AC-6 spends
+    `--maxfail=0` to avoid, arriving by another road.
+
+    A timeout is NOT this: the mutant took the process down (SIGXCPU) before
+    any row could be written, so an absent row there is expected.
+    """
+    return [
+        mutant["mutant_id"]
+        for mutant in report["mutants"]
+        if mutant["classification"] == CLASSIFICATION_KILLED
+        and mutant["category"] == CATEGORY_KILLED
+        and not mutant["killed_by"]
+    ]
+
+
 def zero_kill_tests(report):
     """Every test the run observed that killed no mutant — a REVIEW list.
 
@@ -515,6 +568,7 @@ def reduce_run(document, *, side, control):
         "excluded": [{**m, "report_line": _report_line(m)} for m in excluded],
         "zero_kill_tests": zero_kill_tests(report),
         "unindexed_mutants": report["unindexed_mutants"],
+        "killed_without_recorded_killer": killed_without_recorded_killer(report),
         "kill_matrix_rows": report["kill_matrix_rows"],
     }
 

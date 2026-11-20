@@ -50,7 +50,7 @@ from pathlib import Path
 # report to name which instrument fired.
 _TIMEOUT_MARKER = re.compile(r"Failed:\s+Timeout\s|timeout:\s|_pytest\.timeout", re.IGNORECASE)
 
-_BUCKETS = ("failing", "passed", "skipped", "timed_out")
+_BUCKETS = ("failing", "passed", "skipped", "timed_out", "errored")
 
 # mutmut drives its own phases through the same variable, with these literals
 # standing in for a mutant name (`mutmut/__main__.py`: "fail" at the
@@ -78,6 +78,20 @@ class KillMatrixRecorder:
             self.row["skipped"].add(node_id)
             return
         if report.failed:
+            if report.when != "call":
+                # A FAILURE OUTSIDE THE CALL PHASE DID NOT DETECT THE MUTANT.
+                # An import-fatal mutant errors every test in a module during
+                # setup, and `server/tests/conftest.py` imports 20+ loregarden
+                # modules at module scope, so that is one whole suite. Credited
+                # as kills, one such mutant takes every test in the file off
+                # the review list for good — a test only has to be credited
+                # once. AC-7 (iii) excludes these mutants from the ratio for
+                # the same reason; the killers have to exclude them too.
+                #
+                # Recorded, not dropped: a discarded observation is a test
+                # result that vanished between the run and the report.
+                self.row["errored"].add(node_id)
+                return
             # Every failing test is credited, not just the first. That is what
             # `--maxfail=0` buys: under mutmut's forced `-x` only the first
             # killer is ever seen, so a real killer is recorded as having
