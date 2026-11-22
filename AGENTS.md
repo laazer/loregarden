@@ -62,6 +62,7 @@ loregarden/
 | Docker reaping / probes | `services/docker_reaper.py`, `services/docker_probe.py` | `reap_docker_leases` never frees what `probe_lease_liveness` could not verify, because docker ps prints nothing both when nothing matched and when it could not ask |
 | Docker waits / throttling | `services/docker_wait_estimate.py`, `services/docker_poll_guard.py` | `estimate_waits` separates a forecast from a TTL bound; `note_poll` refuses a fast poll without stamping the clock |
 | Is the ledger being used? | `services/docker_unaccounted.py` | `unaccounted_containers` is the only signal distinguishing an adopted ledger from an ignored one. Both otherwise read as capacity-free with nothing reaped |
+| Human gates / review | `services/gate_approvals.py`, `services/gate_checklist.py`, `services/approval_views.py`, `services/review_queue.py`, `services/review_launcher.py`, `services/review_kit.py`; client `hooks/useApprovalResolution.ts`, `components/ApprovalCard.tsx`, `pages/ReviewPage.tsx`, `lib/homeNeedsYou.ts` | `create_workflow_gate_approval` raises a stage's workflow-gate approval; approving it marks the stage done. `expand_gate_checklist_for_ticket` fills the checklist (scenes from the landing merge). `approval_to_view` is what the inbox and Review page render; `useApprovalResolution` resolves one. `build_review_queue` groups pending gates by `Ticket.landed_branch`, set when a tree member lands on its root's integration branch (services/land_ticket.py). `ReviewLauncher` runs a workspace's `.loregarden/review.yaml`; the attach-evidence MCP tool stores the review kit |
 | Local instances (branch servers/clients) | `services/local_instances.py`, `api/local_instances.py` | Templates only; launching, the registry (`~/.lore-eden/instances`) and the router are `lore_eden.instances`. A branch server boots with `LOREGARDEN_SANDBOX=1` on a DB snapshot (see `Settings.sandbox`). `python -m lore_eden.instances --project loregarden url main` finds main |
 
 ## THE DATABASE IS THE SOURCE OF TRUTH
@@ -91,7 +92,7 @@ task server                    # backend only
 task client                    # frontend only
 
 # Backend edits are NOT picked up automatically:
-touch server/.self-improve-restart     # reload the backend
+./scripts/reload-backend.sh            # reload the backend; exit 1 + traceback if refused
 
 # Tests
 server/.venv/bin/python -m pytest server/tests/ -q          # backend
@@ -156,6 +157,29 @@ task cli -- mcp call loregarden_get_ticket ticket_id=lg-verdict-outcome-137  # e
     2. In your module, set `after=` to the id that merged first (the other side of the fork).
     3. Run `uv run pytest tests/test_migration_registry.py`; it should pass with no fork.
   - Change only `after`, never either id. The live database records ids, so a renamed id runs again, and `test_no_merged_id_has_been_renamed_or_removed` rejects it. If the fork reached main, repoint whichever of the two merged later.
+
+## ADDING ONE OF THESE? IT IS REGISTERED SOMEWHERE ELSE TOO
+
+Several rules here have the shape "a new X must also appear in Y", and Y is
+not next to X. Each is held by a test that walks the tree (a *registry check*),
+which runs on pre-commit (`registry-checks` in `lefthook.yml`) whenever a
+staged file is under `server/loregarden`, `server/tests` or `client/src`.
+
+| You add | Also | Held by |
+|---|---|---|
+| A REST route in `api/*.py` | Run it through `run_rest_operation` with an `Operation` (`services/operations/`, id in `spec.py`, tuple in `call.py`). A request body is an `OperationBody` cut from the args model. A refusal of a new kind gets its status in `api/operation_routes.py` `_STATUSES`. The route ledger only shrinks | `test_operations.py`, `test_operation_route_bodies.py` |
+| An MCP tool | `McpTool` in `mcp/tool_ids.py`, backed by an operation (the tool ledger only shrinks) | `test_operations.py` |
+| A UI action (`useAgentAction`) | An entry in `services/ui_action_catalog.py` | `test_ui_actions.py` |
+| An app page | The `AppPage` union, `PAGE_PATHS` and `pageFromPath` in `lib/appNavigation.ts`; the route in `App.tsx`; `lib/visualQaRoutes.json`; `UiPage` in `services/ui_action_catalog.py`; a `SIDEBAR_PAGES` entry if it belongs in the rail | `tsc -b` for `PAGE_PATHS` (a `Record<AppPage, …>`); `lib/__tests__/pageRegistry.test.ts` for `pageFromPath`, the route and `visualQaRoutes.json`; `test_ui_actions.py` for `UiPage`; sidebar tests read `SIDEBAR_PAGES` |
+| A CSS rule with `overflow: auto/scroll` and a bound height | An entry in `test/scrollRegionsBaseline.ts` with its measured reason. If nothing in it can take focus: `tabIndex={0}`, `scroll-focus-ring`, a role and a name on the element, and a keyboard test and an empty-state test in that component's own test file | `scrollRegions*.test.ts` |
+| A `className` | A rule that defines it | `classNamesResolve.test.ts` |
+| A `useQuery` with `refetchInterval` | `usePolledReadFailure` (+ `StaleReadNotice`) instead of branching on `isError` | `polledReadFailurePosture.test.ts` |
+| A dialog | `ModalShell`, or `useDialogFocusTrap` + `useDialogDismiss` | `dialogsTrapFocus.test.ts` |
+
+**Writing a new whole-tree test?** Opt it in where it is written, so the
+pre-commit step finds it without a list to keep: `pytestmark =
+pytest.mark.registry` in a pytest module, or a `// @registry-check` line in a
+jest file. Opt in only fast tests (seconds, no network, no full-volume DB).
 
 ## ANTI-PATTERNS (THIS PROJECT)
 
