@@ -83,6 +83,14 @@ _MUTMUT_STATUS_BY_EXIT_CODE = {
 _MUTMUT_NOT_CHECKED = "not checked"
 _MUTMUT_UNKNOWN = "suspicious"
 
+# The plugin's buckets, in one place for this file's two readers (`_mutmut_row`
+# and `_mutmut_tests`). `mutmut_killers.py` keeps its own copy on purpose: it is
+# staged into mutmut's sandbox alone, as a bare top-level filename, and cannot
+# import anything from here. `errored` must stay in this tuple — it is the mark
+# that makes an error-credited kill discountable, and a bucket dropped at a
+# reader is dropped in silence.
+_KILL_MATRIX_BUCKETS = ("failing", "passed", "skipped", "timed_out", "errored")
+
 _MUTMUT_TIMEOUT_EXIT_CODES = frozenset({24, -24, 36, 152, 255})
 _MUTMUT_NO_TESTS_EXIT_CODES = frozenset({5, 33})
 
@@ -119,10 +127,7 @@ def _mutmut_row(kill_matrix, mutant_id):
     the caller checks `kill_matrix_rows` for it.
     """
     row = kill_matrix.get(mutant_id) or {}
-    return {
-        bucket: list(row.get(bucket) or [])
-        for bucket in ("failing", "passed", "skipped", "timed_out", "errored")
-    }
+    return {bucket: list(row.get(bucket) or []) for bucket in _KILL_MATRIX_BUCKETS}
 
 
 def _classify_mutmut(exit_code, row):
@@ -185,10 +190,12 @@ def _mutmut_tests(kill_matrix):
         ("skipped", "skipped"),
         ("timed_out", "timed out"),
         # A failure outside the call phase: the mutant broke the test's import
-        # or its fixture, which is not the test detecting anything. It is an
-        # observation (the test ran against this mutant), so it counts as
-        # coverage, and it is deliberately NOT in the `failing` bucket the
-        # kills are read from.
+        # or its fixture. By the operator's decision that IS a kill, so the
+        # plugin writes the node to `failing` as well and the credit is read
+        # from there like any other. This bucket is the MARK on that credit:
+        # `killed_by_error` below, and `killers_only_by_error` on the reduced
+        # payload, are what let a reviewer discount a test that looks like a
+        # killer and detected nothing.
         ("errored", "errored"),
     )
     tests = {}
@@ -197,19 +204,39 @@ def _mutmut_tests(kill_matrix):
         for bucket, observed in observations:
             for test_id in row[bucket]:
                 entry = tests.setdefault(
-                    test_id, {"killed": set(), "observed_as": set(), "covered": set()}
+                    test_id,
+                    {
+                        "killed": set(),
+                        "killed_by_error": set(),
+                        "observed_as": set(),
+                        "covered": set(),
+                    },
                 )
                 entry["observed_as"].add(observed)
                 entry["covered"].add(mutant_id)
                 if bucket == "failing":
                     entry["killed"].add(mutant_id)
+        # The mark applies only where there is a credit to mark. A node in
+        # `errored` that never reached `failing` (an older row, written before
+        # the operator's override) is coverage, not a kill — calling it an
+        # error-credited kill would invent a kill the score never counted.
+        for test_id in _killed_by_error(row):
+            tests[test_id]["killed_by_error"].add(mutant_id)
     return _freeze_tests(tests)
+
+
+def _killed_by_error(row):
+    """The tests whose kill of this mutant came via the `errored` mark."""
+    return sorted(set(row["failing"]) & set(row["errored"]))
 
 
 def _freeze_tests(tests):
     return {
         test_id: {
             "killed": sorted(entry["killed"]),
+            # Rebuilt from a fixed key list, so a key added above and missed
+            # here is dropped on the way out with the suite still green.
+            "killed_by_error": sorted(entry["killed_by_error"]),
             "observed_as": sorted(entry["observed_as"]),
             "covered": sorted(entry["covered"]),
         }
@@ -268,6 +295,9 @@ def parse_mutmut_run(document):
                     "classification": classification,
                     "category": category,
                     "killed_by": sorted(row["failing"]),
+                    # The row a reviewer reads beside `file:line  operator`, so
+                    # the mark has to be on it and not only on the test entry.
+                    "killed_by_error": _killed_by_error(row),
                     "timeout_instrument": instrument,
                 }
             )
@@ -363,7 +393,17 @@ def parse_stryker_run(document):
             for test_id in dict.fromkeys(covered_ids + killed_by_ids):
                 entry = tests.setdefault(
                     _stryker_name(names, test_id),
-                    {"killed": set(), "observed_as": set(), "covered": set()},
+                    # `killed_by_error` is always empty on this side: Stryker
+                    # reports a killer, not the pytest phase it failed in, so
+                    # there is nothing to mark. The key is present because
+                    # `_freeze_tests` is shared and a reader of the report
+                    # should not have to know which tool produced it.
+                    {
+                        "killed": set(),
+                        "killed_by_error": set(),
+                        "observed_as": set(),
+                        "covered": set(),
+                    },
                 )
                 entry["covered"].add(mutant_id)
                 if test_id in killed_by_ids:
@@ -382,6 +422,7 @@ def parse_stryker_run(document):
                     "classification": classification,
                     "category": category,
                     "killed_by": sorted(_stryker_name(names, test_id) for test_id in killed_by_ids),
+                    "killed_by_error": [],
                     "timeout_instrument": instrument,
                 }
             )
@@ -463,6 +504,23 @@ def killed_without_recorded_killer(report):
         if mutant["classification"] == CLASSIFICATION_KILLED
         and mutant["category"] == CATEGORY_KILLED
         and not mutant["killed_by"]
+    ]
+
+
+def killers_only_by_error(report):
+    """The discount list: tests whose EVERY recorded kill came via an error.
+
+    These are the tests that look like killers and detected nothing. Crediting
+    a failure outside the call phase (the operator's decision) takes them off
+    `zero_kill_tests` for good, so without this list the discount is a manual
+    cross-reference nobody performs. A test that killed one mutant by asserting
+    is not here, however many of its other kills were errors — it demonstrably
+    detects something.
+    """
+    return [
+        test_id
+        for test_id, entry in report["tests"].items()
+        if entry["killed"] and set(entry["killed"]) == set(entry["killed_by_error"])
     ]
 
 
@@ -567,6 +625,7 @@ def reduce_run(document, *, side, control):
         "not_killed": [{**m, "report_line": _report_line(m)} for m in not_killed],
         "excluded": [{**m, "report_line": _report_line(m)} for m in excluded],
         "zero_kill_tests": zero_kill_tests(report),
+        "killers_only_by_error": killers_only_by_error(report),
         "unindexed_mutants": report["unindexed_mutants"],
         "killed_without_recorded_killer": killed_without_recorded_killer(report),
         "kill_matrix_rows": report["kill_matrix_rows"],

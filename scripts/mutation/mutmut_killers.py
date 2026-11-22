@@ -79,19 +79,18 @@ class KillMatrixRecorder:
             return
         if report.failed:
             if report.when != "call":
-                # A FAILURE OUTSIDE THE CALL PHASE DID NOT DETECT THE MUTANT.
-                # An import-fatal mutant errors every test in a module during
-                # setup, and `server/tests/conftest.py` imports 20+ loregarden
-                # modules at module scope, so that is one whole suite. Credited
-                # as kills, one such mutant takes every test in the file off
-                # the review list for good — a test only has to be credited
-                # once. AC-7 (iii) excludes these mutants from the ratio for
-                # the same reason; the killers have to exclude them too.
-                #
-                # Recorded, not dropped: a discarded observation is a test
-                # result that vanished between the run and the report.
+                # A FAILURE OUTSIDE THE CALL PHASE IS A KILL, AND IS MARKED.
+                # The operator decided this: credit it, and mark it so the
+                # review list can discount it. The cost the mark pays for is
+                # real — an import-fatal mutant errors every test in a module
+                # during setup, and `server/tests/conftest.py` imports 20+
+                # loregarden modules at module scope, so one such mutant
+                # credits a whole suite, and a credited test leaves
+                # `zero_kill_tests` for good. So the credit goes in `failing`
+                # and the mark in `errored`, and the reducer turns the pair
+                # into `killed_by_error` / `killers_only_by_error`: the tests
+                # that look like killers and detected nothing.
                 self.row["errored"].add(node_id)
-                return
             # Every failing test is credited, not just the first. That is what
             # `--maxfail=0` buys: under mutmut's forced `-x` only the first
             # killer is ever seen, so a real killer is recorded as having
