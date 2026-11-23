@@ -13,8 +13,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.repo_paths import REPO_ROOT
 
-_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = REPO_ROOT
 _SELECTOR = _ROOT / ".lefthook" / "scripts" / "select_pytest_targets.py"
 _SCRUBBED_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
 
@@ -44,10 +45,10 @@ selector = _load()
         "server/pyproject.toml",
         "server/loregarden/data/seed.json",
         "lefthook.yml",
+        ".lefthook/lefthook-local.yml",
         "agent_context/orchestration/default.yaml",
         "agent_context/workflows/default.yaml",
         "agent_context/README.md",
-        "CLAUDE.md",
     ],
 )
 def test_unmappable_change_runs_everything(path):
@@ -63,6 +64,10 @@ def test_unmappable_change_runs_everything(path):
         ["server/loregarden/services/doctor.py", "client/src/App.tsx"],
         ["agent_context/agents/misc_agents/repair_v1.md"],
         ["agent_context/skills/refactor/SKILL.md"],
+        [".lefthook/scripts/sync-deps.sh"],
+        ["scripts/reload-backend.sh", "server/loregarden/services/doctor.py"],
+        ["CLAUDE.md"],
+        [".github/pull_request_template.md", "docs/tauri.md"],
     ],
 )
 def test_mappable_change_is_narrowed(paths):
@@ -117,6 +122,18 @@ def test_string_reference_counts_as_an_import(fake_repo: Path):
     """importlib.import_module("loregarden.x") is invisible to an import-only walk."""
     selected = selector.select(fake_repo, ["server/loregarden/services/leaf.py"])
     assert "test_dynamic.py" in _names(selected)
+
+
+def test_select_direct_keeps_only_the_tests_importing_the_module_themselves(fake_repo: Path):
+    """test_middle reaches leaf only through middle, so the direct ring drops it;
+    test_dynamic names leaf itself (a string import counts) and stays."""
+    selected = selector.select_direct(fake_repo, ["server/loregarden/services/leaf.py"])
+    assert _names(selected) == {"test_dynamic.py"}
+    assert set(selected) <= set(selector.select(fake_repo, ["server/loregarden/services/leaf.py"]))
+
+
+def test_select_direct_ignores_changed_tests_and_non_modules(fake_repo: Path):
+    assert selector.select_direct(fake_repo, ["server/tests/test_unrelated.py"]) == []
 
 
 def test_changed_test_file_runs_itself(fake_repo: Path):
@@ -249,6 +266,122 @@ def test_a_constant_names_a_prose_file_by_path_suffix_or_basename(constant, name
 
 
 # --------------------------------------------------------------------------- #
+# hook and repo scripts: named by path, module name or import, never the graph
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def script_repo(fake_repo: Path) -> Path:
+    """`run.sh` runs `gate.py`, which imports `helper`; tests name each a different way."""
+    hooks = fake_repo / ".lefthook" / "scripts"
+    hooks.mkdir(parents=True)
+    (hooks / "run.sh").write_text('python3 .lefthook/scripts/gate.py "$@"\n', encoding="utf-8")
+    (hooks / "gate.py").write_text("from helper import parse\n", encoding="utf-8")
+    (hooks / "helper.py").write_text("def parse(): ...\n", encoding="utf-8")
+    (hooks / "lonely.sh").write_text("echo hi\n", encoding="utf-8")
+    (fake_repo / "scripts").mkdir()
+    (fake_repo / "scripts" / "reload.sh").write_text("touch x\n", encoding="utf-8")
+    (fake_repo / "scripts" / "unnamed.sh").write_text("echo\n", encoding="utf-8")
+    pkg = fake_repo / "server" / "loregarden" / "services"
+    (pkg / "runner.py").write_text('SCRIPT = "lonely.sh"\n', encoding="utf-8")
+
+    tests = fake_repo / "server" / "tests"
+    bodies = {
+        "test_runs_hook.py": 'HOOK = ROOT / ".lefthook" / "scripts" / "run.sh"',
+        "test_spec_gate.py": 'spec = spec_from_file_location("gate", PATH)',
+        "test_imports_helper.py": "import helper",
+        "test_reload.py": 'SCRIPT = "scripts/reload.sh"',
+        "test_runner.py": "from loregarden.services import runner",
+        "test_bystander.py": 'NAME = "something else.sh"',
+    }
+    for name, body in bodies.items():
+        (tests / name).write_text(f"{body}\ndef test_t():\n    pass\n", encoding="utf-8")
+    return fake_repo
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        # Named by its own path; nothing reaches it.
+        ("scripts/reload.sh", {"test_reload.py"}),
+        # By module name; and run.sh, which runs it, brings in test_runs_hook.
+        (".lefthook/scripts/gate.py", {"test_spec_gate.py", "test_runs_hook.py"}),
+        # Imported by gate.py, which run.sh runs: every way in is selected.
+        (
+            ".lefthook/scripts/helper.py",
+            {"test_imports_helper.py", "test_spec_gate.py", "test_runs_hook.py"},
+        ),
+        # Named only by a package module: the tests importing that module.
+        (".lefthook/scripts/lonely.sh", {"test_runner.py"}),
+        # Named by nothing: zero, which the CLI turns into the full suite.
+        ("scripts/unnamed.sh", set()),
+    ],
+)
+def test_a_script_change_selects_the_tests_that_reach_it(
+    script_repo: Path, changed: str, expected: set[str]
+):
+    assert _names(selector.select(script_repo, [changed])) == expected
+
+
+def test_repo_markdown_selects_the_tests_naming_it_and_the_scripts_that_read_it(
+    script_repo: Path,
+):
+    (script_repo / "CLAUDE.md").write_text("# rules\n", encoding="utf-8")
+    (script_repo / ".lefthook" / "scripts" / "md_check.py").write_text(
+        'ALLOWED = {"CLAUDE.md"}\n', encoding="utf-8"
+    )
+    tests = script_repo / "server" / "tests"
+    (tests / "test_reads_rules.py").write_text(
+        'RULES = ROOT / "CLAUDE.md"\ndef test_t():\n    pass\n', encoding="utf-8"
+    )
+    (tests / "test_md_check.py").write_text(
+        'NAME = "md_check"\ndef test_t():\n    pass\n', encoding="utf-8"
+    )
+
+    assert _names(selector.select(script_repo, ["CLAUDE.md"])) == {
+        "test_reads_rules.py",
+        "test_md_check.py",
+    }
+
+
+def test_a_deleted_script_still_selects_what_named_it(script_repo: Path):
+    (script_repo / ".lefthook" / "scripts" / "helper.py").unlink()
+
+    selected = _names(selector.select(script_repo, [".lefthook/scripts/helper.py"]))
+
+    assert "test_imports_helper.py" in selected
+
+
+@pytest.mark.parametrize(
+    ("names", "rel", "named"),
+    [
+        ({"sync-deps.sh"}, ".lefthook/scripts/sync-deps.sh", True),
+        ({"scripts/sync-deps.sh"}, ".lefthook/scripts/sync-deps.sh", True),
+        ({"py_organization_check"}, ".lefthook/scripts/py_organization_check.py", True),
+        # A stem names a Python module only; `capture` is not `capture.sh`.
+        ({"capture"}, ".lefthook/scripts/capture.sh", False),
+        ({"sync-deps"}, ".lefthook/scripts/sync-deps.sh", False),
+    ],
+)
+def test_a_name_reaches_a_script_by_path_basename_or_module(names, rel, named):
+    assert selector.names_script(frozenset(names), rel) is named
+
+
+def test_cli_narrows_a_hook_only_change(script_repo: Path):
+    _git(script_repo, "init", "-q", ".")
+    _git(script_repo, "config", "user.email", "t@example.com")
+    _git(script_repo, "config", "user.name", "t")
+    _git(script_repo, "add", "-A")
+    _git(script_repo, "commit", "-qm", "base")
+    (script_repo / "scripts" / "reload.sh").write_text("touch y\n", encoding="utf-8")
+    _git(script_repo, "commit", "-aqm", "revise the reload script")
+
+    result = _run_cli(script_repo, "HEAD~1")
+    assert result.returncode == selector.EXIT_SELECTED, result.stderr
+    assert result.stdout.split() == ["server/tests/test_reload.py"]
+
+
+# --------------------------------------------------------------------------- #
 # the CLI contract the hook depends on
 # --------------------------------------------------------------------------- #
 
@@ -257,9 +390,9 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=_SCRUBBED_ENV)
 
 
-def _run_cli(repo: Path, base: str) -> subprocess.CompletedProcess:
+def _run_cli(repo: Path, base: str, *extra: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(_SELECTOR), "--repo", str(repo), "--base", base],
+        [sys.executable, str(_SELECTOR), "--repo", str(repo), "--base", base, *extra],
         capture_output=True,
         text=True,
         env=_SCRUBBED_ENV,
@@ -294,6 +427,77 @@ def test_cli_signals_full_suite_with_a_reason(git_repo: Path):
     result = _run_cli(git_repo, "HEAD~1")
     assert result.returncode == selector.EXIT_RUN_EVERYTHING
     assert "lefthook.yml" in result.stderr
+
+
+def test_a_full_run_still_names_what_the_mappable_changes_reach(git_repo: Path, tmp_path: Path):
+    """`lefthook.yml` forces the full suite; the leaf change's tests go first in it."""
+    (git_repo / "lefthook.yml").write_text("x: 1\n", encoding="utf-8")
+    leaf = git_repo / "server" / "loregarden" / "services" / "leaf.py"
+    leaf.write_text("VALUE = 2\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-qm", "touch repo config and leaf")
+    out = tmp_path / "run-first.txt"
+
+    result = _run_cli(git_repo, "HEAD~1", "--run-first-out", str(out))
+
+    assert result.returncode == selector.EXIT_RUN_EVERYTHING, result.stderr
+    assert "lefthook.yml" in result.stderr
+    assert result.stdout == ""
+    assert out.read_text(encoding="utf-8").split() == [
+        "server/tests/test_dynamic.py",
+        "server/tests/test_middle.py",
+    ]
+
+
+def test_run_first_puts_the_closest_tests_first(fake_repo: Path):
+    """Changed tests, then direct importers, then transitive ones — not alphabetical.
+
+    "Reaches" is most of the real suite for a widely imported module (691 of
+    ~720 files for `git_subprocess.py`); in path order the broken test there
+    ran 4546th of 14386, and closest-first moved it to 859th.
+    """
+    tests = fake_repo / "server" / "tests"
+    (tests / "test_aaa_transitive.py").write_text(
+        "from loregarden.services import middle\n\ndef test_a():\n    assert middle\n",
+        encoding="utf-8",
+    )
+    (tests / "test_zzz_changed.py").write_text("def test_c():\n    pass\n", encoding="utf-8")
+
+    order = selector.run_first(
+        fake_repo,
+        ["lefthook.yml", "server/loregarden/services/leaf.py", "server/tests/test_zzz_changed.py"],
+    )
+
+    assert [path.name for path in order] == [
+        "test_zzz_changed.py",
+        "test_dynamic.py",
+        "test_aaa_transitive.py",
+        "test_middle.py",
+    ]
+
+
+def test_a_narrowed_run_names_its_selection_to_run_first(git_repo: Path, tmp_path: Path):
+    leaf = git_repo / "server" / "loregarden" / "services" / "leaf.py"
+    leaf.write_text("VALUE = 2\n", encoding="utf-8")
+    _git(git_repo, "commit", "-aqm", "change leaf")
+    out = tmp_path / "run-first.txt"
+
+    result = _run_cli(git_repo, "HEAD~1", "--run-first-out", str(out))
+
+    assert result.returncode == selector.EXIT_SELECTED, result.stderr
+    assert out.read_text(encoding="utf-8").split() == result.stdout.split()
+
+
+def test_an_unmappable_only_diff_names_nothing_to_run_first(git_repo: Path, tmp_path: Path):
+    (git_repo / "lefthook.yml").write_text("x: 1\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-qm", "touch repo config")
+    out = tmp_path / "run-first.txt"
+
+    result = _run_cli(git_repo, "HEAD~1", "--run-first-out", str(out))
+
+    assert result.returncode == selector.EXIT_RUN_EVERYTHING
+    assert out.read_text(encoding="utf-8") == ""
 
 
 def test_cli_runs_everything_when_nothing_is_reachable(git_repo: Path):
@@ -418,6 +622,13 @@ def test_both_pre_push_runners_stop_at_the_first_failure():
     assert len(pytest_calls) >= 2, f"expected both invocation sites, found {pytest_calls}"
     for call in pytest_calls:
         assert call.startswith("pytest -x "), f"call site is no longer fail-fast: {call}"
+        # `-x` stops at a failure only once the run reaches it: last push's
+        # failures go first, so the re-push after a fix answers in seconds.
+        assert " --ff " in call, f"call site no longer runs last failures first: {call}"
+        # Without it xdist hands worker 1 the whole front of the collection.
+        assert " --maxschedchunk=1 " in call, f"call site no longer runs in order: {call}"
+    # A full run starts with what the change reaches (pytest_run_first.py).
+    assert '-p pytest_run_first --run-first="$RUN_FIRST"' in server
 
     for line in client.splitlines():
         stripped = line.strip()

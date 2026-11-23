@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import type { AgentQuestion, Approval } from "../api/client";
 import { defaultAnswers, isOverride, operatorQuestionMeta, stagedAnswers } from "../lib/operatorQuestions";
+import { parkRejectLabel } from "../utils/approvalCriteria";
 import { BringInChangesButton } from "./BringInChangesButton";
 import { CloseOnlyActions } from "./CloseOnlyActions";
 import { PreparedActionPanel } from "./PreparedActionPanel";
@@ -153,12 +154,14 @@ export function ApprovalCard({
   hasDuplicate = false,
   isSubmitting,
   compact = false,
+  showWorkspace = true,
   collapsible = false,
   clampBrief = false,
   inspectLabel = "Inspect",
   onExpand,
   impactText,
   stagedAnswer,
+  onOpenReview,
 }: {
   approval: Approval;
   onApprove: (payload?: ApprovalResolvePayload) => void;
@@ -172,6 +175,13 @@ export function ApprovalCard({
   hasDuplicate?: boolean;
   isSubmitting?: boolean;
   compact?: boolean;
+  /**
+   * Whether the subtitle names the approval's workspace. `false` where a
+   * heading above the card already does — the grouped inbox drawer — so the
+   * slug is not repeated once per card. The reader overlay's subtitle is
+   * unaffected: no heading is on screen there.
+   */
+  showWorkspace?: boolean;
   /** Clamp an over-tall body and offer `onExpand` instead of scrolling the rail. */
   collapsible?: boolean;
   /** Clamp a long brief in place, with its own toggle — for full-width surfaces. */
@@ -182,6 +192,11 @@ export function ApprovalCard({
   impactText?: string;
   /** An answer the operator already stated (to Baxter), preselected for them to confirm. */
   stagedAnswer?: string;
+  /**
+   * Open this gate on the review page. Omitted where there is no route to open
+   * it into (a container pane, the review page itself), which removes the button.
+   */
+  onOpenReview?: () => void;
 }) {
   // A decision block is asked the way an agent's question is — same payload
   // shape, same options, same answer — so it shares the whole question path.
@@ -379,8 +394,19 @@ export function ApprovalCard({
             <span> · {approval.cli_adapter} permission</span>
           )}
           {isQuestion && approval.cli_adapter && <span> · {approval.cli_adapter} question</span>}
-          {!compact && approval.workspace_slug && <span> · {approval.workspace_slug}</span>}
+          {showWorkspace && !compact && approval.workspace_slug && (
+            <span> · {approval.workspace_slug}</span>
+          )}
         </div>
+        {/* A stage gate is what the review page walks: there the build is one
+            click away, with the criteria and the agent's captures beside it. */}
+        {onOpenReview && approval.kind === "workflow_gate" && approval.ticket_id && (
+          <div style={{ marginBottom: 8 }}>
+            <Button variant="primary" compact onClick={onOpenReview}>
+              {approval.stage_key === "playtest" ? "Playtest" : "Open in Review"}
+            </Button>
+          </div>
+        )}
         {isExitActionGate ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 8 }}>
             {humanRequired.map((action) => (
@@ -791,7 +817,7 @@ export function ApprovalCard({
             Retry without waiving
           </Button>
         ) : null}
-        {/* The server refuses a reject on an operator question; Ignore closes one unanswered. */}
+        {/* An operator question is confirmed or overridden; Ignore closes one unanswered. */}
         {!isOperatorQuestion && (
           <Button
             variant="secondary"
@@ -799,7 +825,7 @@ export function ApprovalCard({
             disabled={isSubmitting}
             onClick={isGate ? () => setRejectModalOpen(true) : () => onReject()}
           >
-            {isQuestion ? "Decline" : isPermission ? "Deny" : isPark ? "Leave parked" : "Reject"}
+            {isQuestion ? "Decline" : isPermission ? "Deny" : isPark ? parkRejectLabel(approval) : "Reject"}
           </Button>
         )}
         {onIgnore && (

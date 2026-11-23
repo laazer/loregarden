@@ -93,6 +93,11 @@ NEEDS_A_DISPATCHED_SURVEY_PASS = frozenset(
 #   blocked, and its honest answer here is a refusal. test_ticket_deferral.py drives
 #   it over MCP against a blocked ticket.
 NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
+#   loregarden_ask_earlier_stage -> resumes an earlier stage's claude session in a
+#   subprocess, so a well-formed call needs a stage run, an earlier one with a session
+#   and a checkout, and a claude CLI. test_stage_ask.py drives it through execute_tool
+#   with the subprocess mocked.
+NEEDS_A_CLAUDE_SESSION = "loregarden_ask_earlier_stage"
 
 
 def _rpc(client: TestClient, method: str, params: dict | None = None, rpc_id: int = 1) -> dict:
@@ -337,6 +342,7 @@ def _args_for(
         "loregarden_list_instances": {},
         "loregarden_launch_instance": {"template": "smoke-no-such-template"},
         "loregarden_instance_status": {"instance_id": "smoke-no-such-instance"},
+        "loregarden_restart_instance": {"instance_id": "smoke-no-such-instance"},
         "loregarden_stop_instance": {"instance_id": "smoke-no-such-instance"},
         # UI actions: no tab is connected here, so invoke answers with a named
         # `no_tab` failure payload rather than hanging or raising.
@@ -403,6 +409,11 @@ def _args_for(
             "evidence_kind": "real_surface",
             "title": "smoke evidence",
             "content_json": json.dumps({"status": 200}),
+        },
+        "loregarden_claim_paths": {
+            "run_id": run_id,
+            "paths": ["server/smoke_claim.py"],
+            "reason": "smoke: declaring a file the plan did not name",
         },
         "loregarden_update_ticket": {"ticket_id": ticket_id, "state": "in_progress"},
         "loregarden_create_ticket": {
@@ -546,6 +557,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_ask_operator",
         "loregarden_list_operator_questions",
         "loregarden_attach_evidence",
+        "loregarden_claim_paths",
         "loregarden_search_prior_work",
         "loregarden_check_organization",
         "loregarden_doctor",
@@ -587,6 +599,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_list_instances",
         "loregarden_launch_instance",
         "loregarden_instance_status",
+        "loregarden_restart_instance",
         "loregarden_stop_instance",
         "loregarden_list_ui_actions",
         "loregarden_invoke_ui_action",
@@ -604,6 +617,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         *NEEDS_A_DISPATCHED_SURVEY_PASS,
         *NEEDS_A_QUEUED_PULL_REQUEST,
         NEEDS_A_BLOCKED_TICKET,
+        NEEDS_A_CLAUDE_SESSION,
     }
     assert set(ordered) | exempt >= advertised, (
         f"tool advertised but not covered here: {sorted(advertised - (set(ordered) | exempt))}"

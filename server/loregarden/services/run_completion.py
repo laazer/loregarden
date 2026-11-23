@@ -79,14 +79,18 @@ from loregarden.services.operation_criteria import (
     operation_criteria_message,
     pending_operation_criteria,
 )
+from loregarden.services.operator_questions import apply_queued_overrides
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
+from loregarden.services.orchestration_resume import resume_orchestration
 from loregarden.services.read_evidence import record_read_evidence
 from loregarden.services.recheck_round import prior_findings
+from loregarden.services.rework_brief import rework_context
 from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
     rework_reroute_count,
 )
 from loregarden.services.rework_pause import file_rework_pause
+from loregarden.services.rework_routing import handoff_target, owner_of_finding
 from loregarden.services.run_log_stream import finalize_run_log_artifact
 from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.spec_snapshot import record_spec_drift
@@ -160,25 +164,6 @@ def _rework_target(stages, from_key: str, reroute_to_stage: str, reroute_to_agen
     return reject_fallback_key(stages, from_key, reroute_to_agent) or ""
 
 
-def _rework_context(report: StageReport, stderr: str) -> str:
-    """What the rerouted agent is told, reason and grounds together.
-
-    The contract asks a rejecting stage to name the acceptance criteria its
-    finding makes false, and nothing read them — the complaint reached the
-    target stage without the evidence behind it, which is the half of
-    lg-workflow-integrity-205 that was never delivered.
-
-    Appended rather than replacing the prose: `reroute_context` is written for
-    the agent that has to act, and the criteria say what "done" would mean.
-    """
-    context = report.reroute_context or stderr[:2000] or "Agent run failed"
-    criteria = report.unmet_criteria
-    if not criteria:
-        return context
-    listed = "\n".join(f"- {item}" for item in criteria)
-    return f"{context}\n\nAcceptance criteria reported unmet:\n{listed}"
-
-
 def _reroute_or_block_for_rework(
     orch: OrchestrationService,
     ticket: Ticket,
@@ -193,9 +178,23 @@ def _reroute_or_block_for_rework(
     either reroute upstream or — if this target has already been rerouted to the
     loop cap — block for a human instead of bouncing the work yet again.
     """
-    full_context = _rework_context(report, stderr)
+    full_context = rework_context([("", report)], stderr[:2000])
     target_stage = _rework_target(
         stages, run.stage_key, report.reroute_to_stage or "", report.reroute_to_agent or ""
+    )
+    by_key = {stage.key: stage for stage in stages}
+    handoff_to = handoff_target(
+        by_key.get(run.stage_key),
+        agent_id=run.agent_id,
+        target_stage=target_stage,
+        reroute_to_agent=report.reroute_to_agent or "",
+    )
+    # A reject that names no agent goes to the implementer owning the files it
+    # cites, rather than back through keyword routing (`rework_routing`).
+    next_agent = report.reroute_to_agent or (
+        owner_of_finding(by_key.get(target_stage), full_context)
+        if target_stage != run.stage_key
+        else ""
     )
     exhausted = record_reroute_exhausts_budget(
         orch.session,
@@ -204,6 +203,7 @@ def _reroute_or_block_for_rework(
         from_stage=run.stage_key,
         context=full_context,
         run_id=run.id,
+        handoff_to=handoff_to,
     )
     if exhausted is not ReworkStopReason.NONE:
         split = split_instead_of_pausing(
@@ -267,7 +267,7 @@ def _reroute_or_block_for_rework(
             next_stage_key=report.reroute_to_stage or "",
             # The same channel `loregarden_complete_stage(next_agent=...)` uses,
             # so a reject reported either way dispatches the same agent next.
-            next_agent=report.reroute_to_agent or "",
+            next_agent=next_agent,
             blocking_issues=_blocking_issue(orch.session, ticket, run, full_context),
         )
     except ValueError:
@@ -445,6 +445,9 @@ def complete_run_tail(
         parse_stage_report(stdout),
         priors=prior_findings(orch.session, ticket, run),
     )
+    if report is not None and report.notes_for_next_stage:
+        run.next_stage_notes = report.notes_for_next_stage
+        orch.session.add(run)
     if report is not None and run.verdict_channel is StageVerdictChannel.UNKNOWN:
         # Only when the tool did not already claim it: an agent that called
         # `complete_stage` and also printed the sentinel used the typed channel,
@@ -477,6 +480,7 @@ def complete_run_tail(
         payload={"status": status.value},
     )
     if advance_workflow:
+        _apply_overrides_queued_behind(orch, ticket)
         workspace = workspace_for_ticket(orch.session, ticket)
         if workspace:
             refresh_execution_artifacts(
@@ -487,6 +491,12 @@ def complete_run_tail(
             )
     finalize_run_log_artifact(run, status=status, stderr=stderr)
     return run
+
+
+def _apply_overrides_queued_behind(orch: OrchestrationService, ticket: Ticket) -> None:
+    """The operator answered while this run held the ticket; their override waited for now."""
+    if apply_queued_overrides(orch.session, orch, ticket):
+        resume_orchestration(orch.session, ticket)
 
 
 def release_execution_slot(orch: OrchestrationService, run: AgentRun) -> None:

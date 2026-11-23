@@ -145,6 +145,7 @@ def build_orchestration_context(
             "scene, level, harness, fixture, or entry point needed to exercise this change must "
             "exist and be committed when you finish, and your stage report must name the files "
             "the operator should open and run.",
+            *_review_kit_lines(),
         ]
 
     if posture is not None:
@@ -160,12 +161,64 @@ def build_orchestration_context(
             posture.contract,
         ]
 
-    lines += _why_youre_here_lines(session, ticket, run, stage_key)
-    lines += _unresolved_context_lines(session, ticket, run, stage_def)
-    lines += recheck_context_lines(session, ticket, run)
-    lines += deferral_context_lines(session, ticket)
+    lines += turn_context_lines(session, ticket, run, stage_def)
 
     return "\n".join(lines)
+
+
+def _review_kit_lines() -> list[str]:
+    """How the gate's reviewer gets what this stage saw, not just a file list.
+
+    The Review page shows a kit beside each gate: screenshots, links, and
+    endpoint checks the reviewer can send. Nothing filled it until the stage
+    that made the change was told the tool and the shape.
+    """
+    return [
+        "",
+        "Hand the reviewer a review kit, so they can check the change instead of hunting for it. "
+        'Call `loregarden_attach_evidence` with `evidence_kind: "real_surface"` and a '
+        "`content_json` carrying a `review` block — include whichever parts apply, at least one:",
+        "",
+        "```json",
+        '{"review": {',
+        '  "screenshots": [{"path": "/abs/path/shot.png", "caption": "What it shows"}],',
+        '  "links": [{"path": "/the-page", "label": "Where to look"}],',
+        '  "requests": [{"name": "List items", "method": "GET", "path": "/api/items",',
+        '                "expect_status": 200}]',
+        "}}",
+        "```",
+        "",
+        "- **screenshots**: PNG/JPEG/GIF files you captured of the changed screen or scene "
+        "(10 MB each, 12 at most). They are copied in when you attach, so a temp path is fine.",
+        "- **links**: pages where the change can be seen, as a `path` on the app (`/work-items`). "
+        "The review page opens it on whichever instance of this branch is running, and can "
+        "capture it; use `url` only for a page outside the app.",
+        "- **requests**: endpoints this change added or altered, as a path (never a full URL); "
+        "the reviewer sends each against their local server and sees whether the status matches.",
+        "",
+        "A malformed kit is refused whole and the error names the field; fix it and attach again.",
+    ]
+
+
+def turn_context_lines(
+    session: Session | None,
+    ticket: Ticket,
+    run: AgentRun,
+    stage_def: WorkflowStageDef | None,
+) -> list[str]:
+    """The sections that change from one run of a stage to the next.
+
+    A resumed rework round keeps the system prompt its session started under
+    (changing it re-caches the session's whole history), so these travel in the
+    resumed turn's message instead (`rework_resume.follow_up_prompt`).
+    """
+    stage_key = run.stage_key or ticket.workflow_stage_key
+    return [
+        *_why_youre_here_lines(session, ticket, run, stage_key),
+        *_unresolved_context_lines(session, ticket, run, stage_def),
+        *recheck_context_lines(session, ticket, run),
+        *deferral_context_lines(session, ticket),
+    ]
 
 
 def _why_youre_here_lines(

@@ -28,6 +28,7 @@ from loregarden.services.operations.disk_operations import (
 )
 from loregarden.services.operations.github_issue_operations import IssueNotLinked
 from loregarden.services.operations.initiatives import PlanNotFound
+from loregarden.services.operations.review_operations import CaptureNotFound
 from loregarden.services.organization_gate_service import UnknownWorkspaceError
 from loregarden.services.pull_request_merge import MergeFailed, MergeRefused
 from loregarden.services.run_resolution import RunNotFound
@@ -78,6 +79,7 @@ _STATUSES: Mapping[type[Exception], _Status] = {
     NoDiskScan: _Status(404),
     DiskNodeNotFound: _Status(404),
     IssueNotLinked: _Status(404),
+    CaptureNotFound: _Status(404),
     UnknownWorkspaceError: _Status(404),
     MemoryRelationError: _Status(422),
     MemoryGraphNotConfiguredError: _Status(409),
@@ -143,6 +145,8 @@ def run_rest_operation(
     except WorkQueued as queued:
         raise HTTPException(409, detail=queued.as_dict()) from queued
     except ValidationError as exc:  # a ValueError, answered with its field errors
-        raise HTTPException(422, exc.errors(include_url=False)) from exc
+        # No context: a validator's own `ValueError` rides in `ctx`, cannot be
+        # encoded as JSON, and turned a 422 into a bare 500. Its words are in `msg`.
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
     except _REFUSALS as exc:
         raise _refused(exc, refusals or {}) from exc

@@ -51,6 +51,7 @@ from loregarden.mcp.organization_tool import TOOL_DEFINITION as ORGANIZATION_TOO
 from loregarden.mcp.own_spec_edits import keeps_own_spec_edits
 from loregarden.mcp.reference_tool import TOOL_DEFINITION as REFERENCE_TOOL_DEFINITION
 from loregarden.mcp.research_tools import RESEARCH_TOOL_DEFINITIONS
+from loregarden.mcp.stage_ask_tool import STAGE_ASK_TOOL_DEFINITIONS
 from loregarden.mcp.survey_tools import TOOL_DEFINITIONS as SURVEY_TOOL_DEFINITIONS
 from loregarden.mcp.ticket_edit_tools import normalize_update_ticket_args
 from loregarden.mcp.ticket_ops_tools import (
@@ -435,7 +436,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     list(EVIDENCE_KINDS),
                 ),
                 "title": _string_prop("Short description of what was captured."),
-                "content_json": _string_prop("Captured output as a JSON string."),
+                "content_json": _string_prop(
+                    "Captured output as a JSON string. To hand a human reviewer what to "
+                    "look at, add a `review` object: `screenshots` [{path, caption}] "
+                    "(PNG/JPEG/GIF/WebP files on this machine, copied in at attach "
+                    "time), `links` [{url, label}] to a running server, and `requests` "
+                    "[{name, method, path, body, expect_status}] the reviewer can send "
+                    "from the review page against a local instance. Use real_surface."
+                ),
             },
             required=["run_id", "evidence_kind", "title"],
         ),
@@ -443,6 +451,17 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.ATTACH_ARTIFACT,
         "description": "Attach an artifact (log, diff, test output) to a ticket.",
+    },
+    {
+        "name": McpTool.CLAIM_PATHS,
+        "description": (
+            "Declare files you are about to change, before you change them, when the plan "
+            "did not name them: a signature change, a moved module, a new shared helper. "
+            "Open tickets in the same landing tree see the claim in their next stage prompt, "
+            "so they can keep clear. The reply names any sibling already claiming those "
+            "files. Your own ticket only; at most 25 paths (claim a directory with a "
+            "trailing /)."
+        ),
     },
     {
         "name": McpTool.REQUEST_APPROVAL,
@@ -734,6 +753,7 @@ TOOL_DEFINITIONS.extend(UX_ANSWERS_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(RESEARCH_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FIX_COVERAGE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(OPERATOR_QUESTION_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(STAGE_ASK_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(DISCOVERY_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(CRITERION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(MERGE_QUEUE_TOOL_DEFINITIONS)

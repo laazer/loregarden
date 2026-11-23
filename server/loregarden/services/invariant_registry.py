@@ -66,8 +66,10 @@ from loregarden.services.parallel_queue import (
     record_ghost_reclaim,
     release_slot,
 )
+from loregarden.services.proven_evidence_ledger import PROVEN_EVIDENCE_IS_NOT_HELD_OPEN
 from loregarden.services.queue_repair import held_but_blocked, rearm_held
 from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_with_nothing
+from loregarden.services.queued_override_invariant import QUEUED_OVERRIDES_APPLY
 from loregarden.services.reference_survey.invariant_checks import (
     cleared_card_violations,
     close_cleared_card_violations,
@@ -76,6 +78,7 @@ from loregarden.services.reference_survey.invariant_checks import (
     remap_unsplit_violations,
     unsplit_map_violations,
 )
+from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
 from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
 from loregarden.services.run_finality import completions, note_overwritten_runs, overwritten_runs
 from loregarden.services.scope_invariants import (
@@ -88,6 +91,8 @@ from loregarden.services.settled_hold_checks import (
     settled_hold_violations,
 )
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
+from loregarden.services.stale_park_invariant import STALE_PARKS_ARE_CLOSED
+from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
     retire_orphaned_partitions,
@@ -339,8 +344,11 @@ def _landed_with_uncommitted_work(session: Session) -> list[Violation]:
                     subject_id=worktree.id,
                     ticket_id=ticket.id,
                     entered_at=ticket.resolved_at,
-                    detail=f"{ticket.external_id}: {len(paths)} file(s) uncommitted in "
-                    f"{worktree.worktree_path}: {', '.join(paths)}",
+                    # Files before the tree: the finding keeps only the first
+                    # _DETAIL_LIMIT characters, and a long worktree path in front
+                    # once pushed the file names (what a person acts on) out of it.
+                    detail=f"{ticket.external_id}: {len(paths)} file(s) uncommitted "
+                    f"({', '.join(paths)}) in {worktree.worktree_path}",
                 )
             )
     return found
@@ -568,10 +576,15 @@ REFUSED_LANDINGS_WAIT_FOR_A_CHANGE = Invariant(
     # branch or the target (or a person) gives the landing another answer.
     repair=None,
     reentry=InvariantReentry.DEFECT,
-    since=date(2026, 11, 7),
+    # The guard that covers every writer: `land_ticket` itself refuses standing
+    # tips (#904, merged 2026-11-18 20:39 UTC). The 2026-11-07 guard sat only in
+    # the terminal sweep, so the orchestrator's finish and the MCP tool kept
+    # retrying (lg-protocol-executors-1612 on 11-13, lg-run-economics-2636 on
+    # 11-16); dating re-entry from it blamed this test for writers it never had.
+    since=date(2026, 11, 19),
     prevented_by=(
         "server/tests/test_terminal_stage_sweep.py"
-        "::test_a_landing_its_tests_refused_is_not_retried_on_the_same_tips"
+        "::test_land_ticket_itself_does_not_run_the_suite_again_on_refused_tips"
     ),
     unrepaired_action=(
         "Read the refusal on the ticket's Outputs tab, fix the branch (or wait out a "
@@ -1432,6 +1445,7 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
+    QUEUED_OVERRIDES_APPLY,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     HELD_REPAIRS_READ_IN_PROGRESS,
     SETTLED_HOLDS_READ_BLOCKED,
@@ -1470,11 +1484,15 @@ INVARIANTS: tuple[Invariant, ...] = (
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
+    PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
+    REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     RUN_PARENTS_END_WITH_THEIR_RUN,
     LANDED_WORK_REACHES_THE_BASE,
     RUNS_COMPLETE_ONCE,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
+    STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    STALE_PARKS_ARE_CLOSED,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     ORPHANED_SYMBOL_MAP_PARTITION,

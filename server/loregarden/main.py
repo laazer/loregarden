@@ -28,6 +28,7 @@ from loregarden.api import (
     events,
     gate_presets,
     github_issues,
+    handoffs,
     inbox,
     initiatives,
     instance_templates,
@@ -48,12 +49,14 @@ from loregarden.api import (
     reference_library,
     reference_repos,
     reference_research,
+    review,
     runs,
     stage_fanout,
     studio,
     system,
     terminal,
     ticket_autopilot,
+    ticket_claims,
     ticket_conversation,
     ticket_handoff,
     ticket_landing,
@@ -83,6 +86,7 @@ from loregarden.services.chat_thinking import clear_orphaned_chat_turn_thinking
 from loregarden.services.chat_wait_watch import resume_chat_waits
 from loregarden.services.ci_poll_scheduler import start_ci_poll_loop
 from loregarden.services.drain import begin_drain, end_drain, wait_for_quiescence
+from loregarden.services.follow_main import remember_running_build
 from loregarden.services.github_push_on_edit import start_push_worker
 from loregarden.services.github_sync_scheduler import start_github_sync_loop
 from loregarden.services.initiative_planner_service import fail_interrupted_planner_turns
@@ -238,6 +242,8 @@ async def lifespan(app: FastAPI):
         else:
             _recover_previous_boot(session)
 
+    if not settings.sandbox:
+        remember_running_build()
     background_loops = _start_background_loops()
     # After boot, so nothing finds this server before it can answer.
     advertised = register_main()
@@ -318,8 +324,10 @@ app.include_router(tickets.router, prefix="/api")
 app.include_router(ticket_conversation.router, prefix="/api")
 app.include_router(ticket_pull_request.router, prefix="/api")
 app.include_router(ticket_landing.router, prefix="/api")
+app.include_router(ticket_claims.router, prefix="/api")
 app.include_router(ticket_autopilot.router, prefix="/api")
 app.include_router(ticket_handoff.router, prefix="/api")
+app.include_router(handoffs.router, prefix="/api")
 app.include_router(initiatives.router, prefix="/api")
 app.include_router(living_map.router, prefix="/api")
 app.include_router(diff_review.router, prefix="/api")
@@ -334,6 +342,7 @@ app.include_router(composer_notes.router, prefix="/api")
 app.include_router(views.router, prefix="/api")
 app.include_router(system.router, prefix="/api")
 app.include_router(inbox.router, prefix="/api")
+app.include_router(review.router, prefix="/api")
 app.include_router(events.router, prefix="/api")
 app.include_router(docker_capacity.router, prefix="/api")
 app.include_router(machine_disk.router, prefix="/api")

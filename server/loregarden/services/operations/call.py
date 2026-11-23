@@ -11,14 +11,17 @@ from typing import Any
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
+from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
 from loregarden.services.operations.initiatives import INITIATIVES
 from loregarden.services.operations.memory_discredit import MEMORY_DISCREDIT
 from loregarden.services.operations.memory_operations import MEMORY_OPERATIONS
 from loregarden.services.operations.merge_queue_ops import MERGE_QUEUE_OPS
 from loregarden.services.operations.operator_questions import OPERATOR_QUESTIONS
 from loregarden.services.operations.organization_operations import ORGANIZATION_OPERATIONS
+from loregarden.services.operations.path_claim_operations import PATH_CLAIM_OPERATIONS
 from loregarden.services.operations.pull_request_merges import PULL_REQUEST_MERGES
 from loregarden.services.operations.research_record import RESEARCH_RECORD
+from loregarden.services.operations.review_operations import REVIEW_OPERATIONS
 from loregarden.services.operations.run_callbacks import RUN_CALLBACKS
 from loregarden.services.operations.spec import (
     Caller,
@@ -28,6 +31,7 @@ from loregarden.services.operations.spec import (
     OperationUnavailable,
     ReadOperationWrote,
 )
+from loregarden.services.operations.stage_asks import STAGE_ASKS
 from loregarden.services.operations.survey_queue import SURVEY_QUEUE
 from loregarden.services.operations.ticket_links import TICKET_LINKS
 from loregarden.services.operations.ticket_lists import TICKET_LISTS
@@ -56,11 +60,15 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *MEMORY_OPERATIONS,
         *DOCKER_CAPACITY_OPERATIONS,
         *DISK_OPERATIONS,
+        *REVIEW_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
         *ORGANIZATION_OPERATIONS,
         *TICKET_WRITES,
         *PULL_REQUEST_MERGES,
         *OPERATOR_QUESTIONS,
+        *PATH_CLAIM_OPERATIONS,
+        *HANDOFF_OPERATIONS,
+        *STAGE_ASKS,
     )
 }
 

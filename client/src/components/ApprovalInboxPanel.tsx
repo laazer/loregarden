@@ -1,6 +1,6 @@
 import { useDialogDismiss } from "../hooks/useDialogDismiss";
 import { type Approval } from "../api/client";
-import { navigateToTicket } from "../lib/useAppNavigation";
+import { navigateToReview, navigateToTicket } from "../lib/useAppNavigation";
 import { useNotificationStore } from "../state/notificationStore";
 import { useUiStore } from "../state/uiStore";
 import { IconCloseButton } from "./IconCloseButton";
@@ -44,7 +44,12 @@ export function ApprovalInboxPanel() {
 
   // Every workspace: an approval is blocking a run, and hiding one because the
   // sidebar is pointed elsewhere is how a run sits parked for an afternoon.
-  const approvalCount = usePendingApprovalCount("", inboxOpen);
+  // `coldFailure` comes back beside the count because the two zeros are not the
+  // same zero, and only the hook holding the query can tell them apart.
+  const { count: approvalCount, coldFailure: approvalsColdFailure } = usePendingApprovalCount(
+    "",
+    inboxOpen,
+  );
 
   /**
    * Inspect opens the ticket's Approvals tab, which lists this card with the
@@ -58,16 +63,30 @@ export function ApprovalInboxPanel() {
     setInboxOpen(false);
   };
 
+  // Playtest / Open in Review: the page it opens is the one on screen, so the
+  // drawer closes as it does for Inspect.
+  const openReview = (approval: Approval) => {
+    navigateToReview(approval);
+    setInboxOpen(false);
+  };
+
   // Escape and the overlay agree: both close the inbox. Above the early
   // return, because a hook that runs only while the panel is open changes
   // the hook count between renders.
   useDialogDismiss(inboxOpen ? () => setInboxOpen(false) : null);
 
+
   if (!inboxOpen) return null;
 
   const notificationCount = notifications.length;
   const totalCount = approvalCount + notificationCount;
-  const empty = approvalCount === 0 && notificationCount === 0;
+  // A cold approvals failure counts as zero, so without the third conjunct a
+  // server that is down renders "Inbox zero — nothing needs your attention":
+  // a confident false statement that outlives the toast. Taking the other
+  // branch mounts `ApprovalsList`, which reports the failure where the cards
+  // would be. A failed refetch over data the drawer already has is not a cold
+  // failure, so the cards and the counts stay exactly as they were.
+  const empty = approvalCount === 0 && notificationCount === 0 && !approvalsColdFailure;
 
   return (
     <>
@@ -91,7 +110,12 @@ export function ApprovalInboxPanel() {
                   <span className="inbox-section-title">Approvals</span>
                   <span className="count-pill">{approvalCount}</span>
                 </div>
-                <ApprovalsList workspaceSlug="" isActive={inboxOpen} onInspect={inspectApproval} />
+                <ApprovalsList
+                  workspaceSlug=""
+                  isActive={inboxOpen}
+                  onInspect={inspectApproval}
+                  onOpenReview={openReview}
+                />
               </section>
 
               <section className="inbox-section" aria-label="Run notifications">

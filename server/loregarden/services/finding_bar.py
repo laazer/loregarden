@@ -14,6 +14,11 @@ is not a reject: the stage proceeds as passed, and the history records why
 (`reject_not_admitted`). A finding that does not block says where it went
 (`FindingDisposition`) and is recorded (`findings_recorded`), never dropped.
 
+A blocking finding also names a test that fails at the commit it rejects, or
+says why no test can show the defect (`reject_tests`). The shape is checked
+here, purely; running the test happens once per run, at completion, and the
+outcome is on record, so a re-judged lane reads it back (`settled_as_recorded`).
+
 Judging is decided by who ran (`JUDGING_AGENTS`) or the stage's type (verify,
 gate). `admitted` is pure, so the parallel-stage reconciler can re-judge a lane
 as often as it likes; `admit_run_report` records, once per run, at completion.
@@ -22,12 +27,15 @@ as often as it likes; `admit_run_report` records, once per run, at completion.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 
+from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import (
     AgentRun,
     DomainEvent,
     EventType,
+    OrchestrationRun,
     RecheckStatus,
     StageReportStatus,
     StageType,
@@ -35,7 +43,15 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.models.domain.orchestrator_decisions import OrchestratorDecision
+from loregarden.models.domain.provenance import Provenance
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.reject_tests import (
+    RejectTestCheck,
+    check_reject_tests,
+    record_reject_tests,
+    refuted_reason,
+    standing,
+)
 from loregarden.services.stage_report import Finding, StageReport, parse_stage_report
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session, select
@@ -169,10 +185,58 @@ def settle_review(
     return admitted(report, agent_id=agent_id, stage=stage)
 
 
-def finding_record(finding: Finding) -> dict:
-    """A finding as the history's evidence carries it."""
+@dataclass(frozen=True)
+class StageRegistry:
+    """Where a review finding's classifier is wired: the stage's own registration.
+
+    A `SynthesizerRegistry` keyed by stage key, which is the stable id a review
+    finding has. The stage's REGISTERED agent/skill entry, never the run's
+    dispatched one: a run sent to a pinned agent would otherwise record who ran
+    rather than where the classifier is wired, which is the thing the producer
+    cannot answer about itself. A stage this registry does not know resolves to
+    the empty string — the omission, recorded rather than invented.
+    """
+
+    stages: Mapping[str, WorkflowStageDef]
+
+    def registered_at(self, synthesizer_id: str) -> str:
+        stage = self.stages.get(synthesizer_id)
+        if stage is None:
+            return ""
+        entry = ".".join(part for part in (stage.agent_id, stage.skill_name) if part)
+        return f"workflow_stage.{stage.key}.{entry}" if entry else f"workflow_stage.{stage.key}"
+
+
+def _stamped(finding: Finding, run: AgentRun | None, stage: WorkflowStageDef | None) -> Provenance:
+    """The finding's provenance as the control plane can honestly state it.
+
+    `inferred_by` keeps the agent's answer when it gave one — that is the field
+    the agent-facing schema deliberately offers — and falls back to the run's
+    agent. `confidence` is the agent's or absent. `registered_at` comes from
+    the registry and OVERWRITES whatever the finding carried: a site that
+    reached the dataclass by any route is a producer naming its own wiring.
+    """
+    carried = finding.provenance
+    registry = StageRegistry({stage.key: stage} if stage is not None else {})
+    key = stage.key if stage is not None else (run.stage_key if run is not None else "")
+    return Provenance(
+        inferred_by=(carried.inferred_by if carried and carried.inferred_by else "")
+        or (run.agent_id if run is not None else ""),
+        registered_at=registry.registered_at(key),
+        confidence=carried.confidence if carried else None,
+    )
+
+
+def finding_record(finding: Finding, run: AgentRun | None, stage: WorkflowStageDef | None) -> dict:
+    """A finding as the history's evidence carries it, provenance stamped at admission.
+
+    `run` and `stage` are required, not defaulted: a default would let a caller
+    that passed neither record a finding with no site at all, through the
+    ordinary path nobody re-reads.
+    """
     record = asdict(finding)
     record["disposition"] = finding.disposition.value if finding.disposition else None
+    record["provenance"] = asdict(_stamped(finding, run, stage))
     return record
 
 
@@ -181,23 +245,80 @@ def _stage(session: Session, ticket: Ticket, stage_key: str) -> WorkflowStageDef
     return next((stage for stage in stages if stage.key == stage_key), None)
 
 
+#: The decisions this module records about one run.
+_RUN_DECISIONS = frozenset(
+    {
+        OrchestratorDecision.REJECT_NOT_ADMITTED,
+        OrchestratorDecision.FINDINGS_RECORDED,
+        OrchestratorDecision.RECHECK_RECORDED,
+        OrchestratorDecision.REJECT_TESTS_RECORDED,
+    }
+)
+
+
+def _run_decisions(session: Session, run_id: str) -> list[dict]:
+    events = session.exec(
+        select(DomainEvent.payload_json)
+        .where(DomainEvent.run_id == run_id)
+        .where(DomainEvent.type == EventType.ORCHESTRATOR_DECISION)
+    ).all()
+    payloads = [json.loads(payload or "{}") for payload in events]
+    return [payload for payload in payloads if payload.get("decision") in _RUN_DECISIONS]
+
+
 def _already_recorded(session: Session, run: AgentRun) -> bool:
     """Whether a decision of this module is already on record for `run`.
 
     A run completes once, but a reattaching server can settle a run again;
     the record is kept to one.
     """
-    events = session.exec(
-        select(DomainEvent.payload_json)
-        .where(DomainEvent.run_id == run.id)
-        .where(DomainEvent.type == EventType.ORCHESTRATOR_DECISION)
-    ).all()
-    kinds = {
-        OrchestratorDecision.REJECT_NOT_ADMITTED,
-        OrchestratorDecision.FINDINGS_RECORDED,
-        OrchestratorDecision.RECHECK_RECORDED,
-    }
-    return any(json.loads(payload or "{}").get("decision") in kinds for payload in events)
+    return bool(_run_decisions(session, run.id))
+
+
+def settled_as_recorded(
+    session: Session, run_id: str, report: StageReport | None
+) -> StageReport | None:
+    """``report`` as its run's recorded decision settled it.
+
+    The pure bar cannot run a test, so a lane re-judged after completion reads
+    back what running them found: a reject not admitted is a pass, and a
+    finding whose test was refuted does not block.
+    """
+    if report is None or report.status not in _REJECTS:
+        return report
+    for payload in _run_decisions(session, run_id):
+        decision = payload.get("decision")
+        if decision == OrchestratorDecision.REJECT_NOT_ADMITTED:
+            return _as_pass(report)
+        if decision == OrchestratorDecision.REJECT_TESTS_RECORDED:
+            refuted = {note.get("test") for note in payload.get("refuted") or []}
+            return replace(
+                report,
+                findings=[
+                    replace(f, blocking=False) if f.blocking and f.test in refuted else f
+                    for f in report.findings
+                ],
+            )
+    return report
+
+
+def _orch_run_of(session: Session, run: AgentRun) -> OrchestrationRun | None:
+    if not run.orchestration_run_id:
+        return None
+    return session.get(OrchestrationRun, run.orchestration_run_id)
+
+
+def _test_bar(
+    session: Session, ticket: Ticket, run: AgentRun, report: StageReport
+) -> tuple[StageReport, RejectTestCheck, str]:
+    """Run the tests ``report``'s blocking findings name: the report as it stands, and why not."""
+    check = check_reject_tests(
+        session, ticket, report.findings, orch_run=_orch_run_of(session, run)
+    )
+    findings = standing(report.findings, check)
+    if unadmitted_reason(findings):
+        return _as_pass(replace(report, findings=findings)), check, refuted_reason(check)
+    return replace(report, findings=findings), check, ""
 
 
 def record_unadmitted_reject(
@@ -205,24 +326,31 @@ def record_unadmitted_reject(
     ticket: Ticket,
     *,
     agent_id: str,
-    stage_key: str,
+    stage: WorkflowStageDef | None,
+    run: AgentRun | None,
     claimed: str,
     reason: str,
     findings: list[Finding],
-    run_id: str | None,
 ) -> None:
+    """The stage and the run, not their ids: the findings recorded here carry
+    provenance, and `finding_record` resolves it from both."""
+    stage_key = stage.key if stage is not None else (run.stage_key if run is not None else "")
     record_orchestrator_decision(
         session,
         ticket,
         decision=OrchestratorDecision.REJECT_NOT_ADMITTED,
         stage_key=stage_key,
-        run_id=run_id,
+        run_id=run.id if run is not None else None,
         reason=(
             f"{agent_id} reported {claimed} on '{stage_key}', which is not a reject: {reason}. "
-            "A blocking finding states its trigger, the path to the defect and the impact; "
+            "A blocking finding states its trigger, the path to the defect and the impact, "
+            "and names a test failing at the rejected commit or why no test can show it; "
             "the stage proceeds as passed and its findings are on record."
         ),
-        evidence={"claimed": claimed, "findings": [finding_record(f) for f in findings]},
+        evidence={
+            "claimed": claimed,
+            "findings": [finding_record(f, run, stage) for f in findings],
+        },
     )
 
 
@@ -241,7 +369,9 @@ def admit_run_report(
     report carried findings that do not block.
     """
     if priors and report is not None:
-        return _admit_recheck(session, ticket, run, report, priors)
+        return _admit_recheck(
+            session, ticket, run, report, priors, _stage(session, ticket, run.stage_key)
+        )
     if report is None or not report.findings and report.status not in _REJECTS:
         return report
     stage = _stage(session, ticket, run.stage_key)
@@ -249,17 +379,29 @@ def admit_run_report(
         return report
     settled, reason = admitted(report, agent_id=run.agent_id, stage=stage)
     if _already_recorded(session, run):
-        return settled
+        return settled_as_recorded(session, run.id, settled)
+    if not reason and settled is not None and settled.status in _REJECTS:
+        settled, check, reason = _test_bar(session, ticket, run, settled)
+        if not reason:
+            record_reject_tests(
+                session,
+                ticket,
+                agent_id=run.agent_id,
+                stage_key=run.stage_key,
+                run_id=run.id,
+                criteria=settled.unmet_criteria,
+                check=check,
+            )
     if reason:
         record_unadmitted_reject(
             session,
             ticket,
             agent_id=run.agent_id,
-            stage_key=run.stage_key,
+            stage=stage,
+            run=run,
             claimed=report.status,
             reason=reason,
             findings=report.findings,
-            run_id=run.id,
         )
         return settled
     non_blocking = [finding for finding in report.findings if not finding.blocking]
@@ -274,7 +416,7 @@ def admit_run_report(
                 f"{run.agent_id} recorded {len(non_blocking)} finding(s) on '{run.stage_key}' "
                 "that do not block, each with where it went."
             ),
-            evidence={"findings": [finding_record(f) for f in non_blocking]},
+            evidence={"findings": [finding_record(f, run, stage) for f in non_blocking]},
         )
     return settled
 
@@ -285,6 +427,7 @@ def _admit_recheck(
     run: AgentRun,
     report: StageReport,
     priors: list[PriorFinding],
+    stage: WorkflowStageDef | None,
 ) -> StageReport | None:
     settled, reason = rechecked(report, priors)
     if _already_recorded(session, run):
@@ -317,7 +460,9 @@ def _admit_recheck(
                 }
                 for prior, status, note in rows
             ],
-            "new_findings": [finding_record(f) for f in settled.findings] if settled else [],
+            "new_findings": (
+                [finding_record(f, run, stage) for f in settled.findings] if settled else []
+            ),
         },
     )
     if reason:
@@ -325,13 +470,74 @@ def _admit_recheck(
             session,
             ticket,
             agent_id=run.agent_id,
-            stage_key=run.stage_key,
+            stage=stage,
+            run=run,
             claimed=report.status,
             reason=reason,
             findings=report.findings,
-            run_id=run.id,
         )
     return settled
+
+
+def reject_not_shown_message(check: RejectTestCheck, *, then: str) -> str:
+    """What an agent whose reject's tests all pass is told, ending in what to do ``then``."""
+    return (
+        f"This reject does not stand: {refuted_reason(check)}. A blocking finding names "
+        "a test that fails at this commit: write it so it reproduces the defect, run it "
+        f"to watch it fail, and {then}. If no test can show the defect, say why in the "
+        "finding's judgment instead. If the defect is not there, pass."
+    )
+
+
+class RejectNotShown(ValueError):
+    """A judging agent's reject named tests, and none of them fails.
+
+    A ValueError so both tool boundaries turn it into an ``isError`` result
+    carrying this message, with nothing written, while the agent is still live
+    to fix the test or pass.
+    """
+
+
+def refuse_unshown_reject(
+    session: Session,
+    ticket: Ticket,
+    stage: WorkflowStageDef,
+    run: AgentRun | None,
+    *,
+    outcome: str,
+    findings: list[Finding] | None,
+) -> None:
+    """Raise when a reject's blocking findings stand only on tests that do not fail.
+
+    The agent is the stage run's, else the stage's own, as `complete_stage` reads it.
+
+    Only the tests are judged here. A reject whose findings are incomplete is
+    `tool_outcome`'s, which settles it as a pass. A reject that stands has its
+    tests recorded here, against the criteria its report block names if it
+    printed one by now; completion then finds the record and runs nothing again.
+    """
+    agent_id = (run.agent_id if run else "") or stage.agent_id or ""
+    if findings is None or outcome == StageReportStatus.PASS or not is_judging(agent_id, stage):
+        return
+    if unadmitted_reason(findings):
+        return
+    check = check_reject_tests(
+        session, ticket, findings, orch_run=_orch_run_of(session, run) if run else None
+    )
+    if unadmitted_reason(standing(findings, check)):
+        raise RejectNotShown(
+            reject_not_shown_message(check, then=f"call {McpTool.COMPLETE_STAGE.value} again")
+        )
+    report = parse_stage_report(run.stdout or "") if run else None
+    record_reject_tests(
+        session,
+        ticket,
+        agent_id=agent_id,
+        stage_key=stage.key,
+        run_id=run.id if run else None,
+        criteria=report.unmet_criteria if report else [],
+        check=check,
+    )
 
 
 def tool_outcome(
@@ -359,11 +565,11 @@ def tool_outcome(
         session,
         ticket,
         agent_id=agent_id,
-        stage_key=stage.key,
+        stage=stage,
+        run=run,
         claimed="reject",
         reason=reason,
         findings=findings,
-        run_id=run.id if run else None,
     )
     return StageReportStatus.PASS.value
 

@@ -85,13 +85,18 @@ from loregarden.services.invariant_registry import (
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     ORPHANED_SYMBOL_MAP_PARTITION,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
+    PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
     PUBLISH_CARDS_CLOSE,
+    QUEUED_OVERRIDES_APPLY,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
+    REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
     RUN_FILINGS_ARE_FINDINGS,
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNS_COMPLETE_ONCE,
     SETTLED_HOLDS_READ_BLOCKED,
+    STALE_PARKS_ARE_CLOSED,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
+    STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
     TICKET_BRANCHES_HOLD_HISTORY,
@@ -331,6 +336,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     _invariant(HELD_TICKETS_RESUME),
     _invariant(UNDECIDED_FINDINGS_DO_NOT_RUN),
     _invariant(CLOSED_TICKETS_TAKE_NO_ANSWERS),
+    # An override queued behind a run that ended outside completion.
+    _invariant(QUEUED_OVERRIDES_APPLY),
     # A finding whose source finished without a scope round: the decision it
     # waits for can never be asked for, so it is deferred here or never.
     _invariant(FINDINGS_OUTLIVE_THEIR_SOURCE),
@@ -380,6 +387,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A recorded unresolved name that left OPEN without CLEAR/WAIVER is an
     # unaudited delete. Restore the previous OPEN; do not invent an audit row.
     _invariant(UNRESOLVED_OPEN_SHRINK_IS_AUDITED),
+    # A missing-evidence name whose proof is at HEAD holds every pass as rework.
+    _invariant(PROVEN_EVIDENCE_IS_NOT_HELD_OPEN),
+    # A rework pause raised on hand-offs rather than rejections (report-only).
+    _invariant(REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS),
     # A run-scoped host lease whose orchestration has ended: 0.5 cpu nobody is
     # using, with a live `holder_pid` the reaper will therefore never judge
     # (lg-machine-resource-1923). EXPECTED — a SIGKILL of the server skips
@@ -392,6 +403,14 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After RUNS_COMPLETE_ONCE, which may settle a run; at boot too, since the
     # repair is also the backfill of runs failed before the guard.
     _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND),
+    # A run still in flight ten minutes after its stop: nothing honoured it
+    # (lg-workflow-integrity-2751). Settled CANCELLED, which leaves the stage
+    # PENDING with no block, as the stop would have.
+    _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
+    # A park card whose stage left AWAITING without it being answered (a
+    # requeue, a hand move): every answer on it would move a stage it no longer
+    # describes (lg-workflow-integrity-2759). Closed as superseded.
+    _invariant(STALE_PARKS_ARE_CLOSED),
     # A ticket created over a write-time size cap: the write guards make that
     # unreachable, so a violation dated after they landed is a writer that
     # walked around one (lg-milestone-that-2250). Report-only — only a person
