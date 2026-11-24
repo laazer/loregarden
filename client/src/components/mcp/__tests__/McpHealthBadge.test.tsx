@@ -154,6 +154,17 @@ describe("the five arms", () => {
     expect(badge()).not.toHaveClass("mcp-health--ok");
   });
 
+  it("ages the result, because a stale pass is not a current one", () => {
+    // Ported from the superseded `components/__tests__/McpHealthBadge.test.tsx`,
+    // whose other three tests chose the arm from `last_health_ok` — the
+    // behaviour criterion 11 replaces. The ageing is orthogonal to the arms
+    // and is the one assertion there worth keeping.
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    render(<McpHealthBadge server={checked("answered", { last_checked_at: twoHoursAgo })} />);
+
+    expect(badge()).toHaveTextContent(/2h ago/);
+  });
+
   it("gives the five arms five distinct appearances", () => {
     const classes = new Set<string>();
     const texts = new Set<string>();

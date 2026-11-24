@@ -2,6 +2,7 @@ import type { McpServerActivity, McpServerView } from "../../api/client";
 import { McpActivityFeed } from "./McpActivityFeed";
 import { McpHealthBadge } from "./McpHealthBadge";
 import { initials } from "./mcpRouting";
+import { Button } from "../ui/Button";
 
 function StatCard({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
@@ -52,16 +53,20 @@ export function McpServerDetail({
       <McpHealthBadge server={server} />
       {server.description && <p className="mcp-detail-desc">{server.description}</p>}
 
+      {/* The remedy for the badge's reached-no-verdict arm. Disabled while a
+          check runs — that is what stops a double fire — and the label says a
+          check is running rather than only greying out, so a screen reader is
+          told why the control will not respond. */}
       <div className="mcp-detail-actions">
-        <button type="button" className="btn-secondary" onClick={onCheckHealth} disabled={isChecking}>
+        <Button variant="secondary" onClick={onCheckHealth} disabled={isChecking}>
           {isChecking ? "Checking…" : "Check now"}
-        </button>
-        <button type="button" className="btn-secondary" onClick={onEdit}>
+        </Button>
+        <Button variant="secondary" onClick={onEdit}>
           Edit
-        </button>
-        <button type="button" className="btn-secondary" onClick={onRemove} disabled={isRemoving}>
+        </Button>
+        <Button variant="secondary" onClick={onRemove} disabled={isRemoving}>
           {isRemoving ? "Removing…" : "Remove"}
-        </button>
+        </Button>
       </div>
 
       <div className="mcp-stat-grid">

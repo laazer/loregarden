@@ -454,6 +454,19 @@ export interface McpServerView {
   rate_limit_per_min: number;
   /** Empty means never checked — not the same as checked and failing. */
   last_checked_at: string;
+  /**
+   * Why the last check ended the way it did, as a closed value rather than a
+   * sentence: one of `answered`, `http_error`, `not_json_rpc`,
+   * `refused_initialize`, `timed_out`, `not_configured`,
+   * `command_not_found`, `credential_missing`, `transport_error`, or
+   * `not_recorded` (nobody recorded one — never a guessed cause).
+   *
+   * This, and never `last_health_error` prose, is what the health badge reads.
+   * Kept a `string` like `transport` and `tool_policy` beside it, so a value
+   * this client has not met yet arrives rather than failing to parse.
+   */
+  last_health_outcome: string;
+  /** Derived server-side from the outcome: true only for `answered`. */
   last_health_ok: boolean;
   last_health_latency_ms: number;
   last_health_error: string;

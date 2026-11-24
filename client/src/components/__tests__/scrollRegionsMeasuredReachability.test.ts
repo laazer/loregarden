@@ -1039,7 +1039,7 @@ describe("bounded scrolling regions, measured on both axes", () => {
     { frozen: "components/ImportTicketsModal.tsx:207", now: "components/ImportTicketsModal.tsx:207" },
     { frozen: "components/PreparedActionPanel.tsx:107", now: "components/PreparedActionPanel.tsx:107" },
     { frozen: "components/StageFanoutReview.tsx:170", now: "components/StageFanoutReview.tsx:183" },
-    { frozen: "components/UsageModal.tsx:160", now: "components/UsageModal.tsx:172" },
+    { frozen: "components/UsageModal.tsx:160", now: "components/UsageModal.tsx:188" },
     { frozen: "components/chat/ComposerNotes.tsx:34", now: "components/chat/ComposerNotes.tsx:34" },
     { frozen: "components/chat/LiveThinkingStream.tsx:75", now: "components/chat/LiveThinkingStream.tsx:77" },
     { frozen: "components/chat/primitives/AgentPrimitive.tsx:86", now: "components/chat/primitives/AgentPrimitive.tsx:86" },
@@ -1075,7 +1075,10 @@ describe("bounded scrolling regions, measured on both axes", () => {
     // over the word "Loading…". AC8 required the three substitute states to
     // move into their own pane in its place, and that pane is a placeholder
     // branch by measurement — one line of text, no control, no collection.
-    "components/UsageModal.tsx:190",
+    // Moved 190 -> 206 by lg-code-knowledge-1335, which added the null
+    // `share_percent` arm above it in the same file. Same site, same verdict,
+    // re-derived line — no row added and none removed.
+    "components/UsageModal.tsx:206",
     "components/chat/DockChatWelcome.tsx:57",
     "pages/BranchTriagePage.tsx:242",
     "pages/InitiativePlanPage.tsx:247",

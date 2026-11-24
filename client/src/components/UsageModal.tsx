@@ -3,6 +3,7 @@ import { IconCloseButton } from "./IconCloseButton";
 import type { UsageBreakdownItem, UsageMeter, UsageProviderSnapshot, UsageSnapshot } from "../api/client";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
+import { MutedDash } from "./ui/MutedDash";
 
 interface UsageModalProps {
   open: boolean;
@@ -119,14 +120,29 @@ function ProviderSection({
               <div className="usage-breakdown-name">{item.name}</div>
               <div className="usage-breakdown-meta">
                 <span>{breakdownLabel(item)}</span>
-                <span>{item.share_percent.toFixed(0)}% share</span>
+                {/* `share_percent` is null when the provider's measured total
+                    was zero. `.toFixed(0)` threw on it and took the whole
+                    modal with it; a measured 0 is still a measurement and
+                    still prints. */}
+                <span>
+                  {item.share_percent === null ? (
+                    <MutedDash reason="share of this provider's activity not measured" />
+                  ) : (
+                    `${item.share_percent.toFixed(0)}% share`
+                  )}
+                </span>
               </div>
-              <div className="usage-meter-track">
-                <div
-                  className="usage-meter-fill"
-                  style={{ width: `${Math.max(4, item.share_percent)}%`, background: "var(--acc)" }}
-                />
-              </div>
+              {/* No track at all for an unmeasured share: `Math.max(4, null)`
+                  is 4, so the old expression drew a visible sliver for a share
+                  that does not exist, and an empty track reads as zero. */}
+              {item.share_percent !== null && (
+                <div className="usage-meter-track">
+                  <div
+                    className="usage-meter-fill"
+                    style={{ width: `${Math.max(4, item.share_percent)}%`, background: "var(--acc)" }}
+                  />
+                </div>
+              )}
             </div>
           ))}
         </div>

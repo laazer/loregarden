@@ -181,13 +181,13 @@ export const BASELINE: readonly BaselineEntry[] = [
         reason: "tabbable",
       },
       {
-        where: "components/UsageModal.tsx:172",
+        where: "components/UsageModal.tsx:188",
         reason: "tabbable",
       },
       {
-        where: "components/UsageModal.tsx:190",
+        where: "components/UsageModal.tsx:206",
         reason: "placeholder-site",
-        note: "the loading / nothing-reported branch (UsageModal.tsx:190), one line of text with no control and no collection. It replaces the fixed region above rather than living inside it, because a tab stop announcing \"Usage by provider\" over the word \"Loading…\" is the dead stop AC8 forbids. The error line is NOT one of its states: react-query keeps stale data across a failed refetch, so it renders beside the region instead (UsageModal.tsx:165).",
+        note: "the loading / nothing-reported branch (UsageModal.tsx:206), one line of text with no control and no collection. It replaces the fixed region above rather than living inside it, because a tab stop announcing \"Usage by provider\" over the word \"Loading…\" is the dead stop AC8 forbids. The error line is NOT one of its states: react-query keeps stale data across a failed refetch, so it renders beside the region instead (UsageModal.tsx:181).",
       },
       {
         where: "components/studio/AgentDeleteConfirm.tsx:60",
@@ -594,13 +594,13 @@ export const BASELINE: readonly BaselineEntry[] = [
         reason: "tabbable",
       },
       {
-        where: "components/UsageModal.tsx:172",
+        where: "components/UsageModal.tsx:188",
         reason: "tabbable",
       },
       {
-        where: "components/UsageModal.tsx:190",
+        where: "components/UsageModal.tsx:206",
         reason: "placeholder-site",
-        note: "the loading / nothing-reported branch (UsageModal.tsx:190), one line of text with no control and no collection. It replaces the fixed region above rather than living inside it, because a tab stop announcing \"Usage by provider\" over the word \"Loading…\" is the dead stop AC8 forbids. The error line is NOT one of its states: react-query keeps stale data across a failed refetch, so it renders beside the region instead (UsageModal.tsx:165).",
+        note: "the loading / nothing-reported branch (UsageModal.tsx:206), one line of text with no control and no collection. It replaces the fixed region above rather than living inside it, because a tab stop announcing \"Usage by provider\" over the word \"Loading…\" is the dead stop AC8 forbids. The error line is NOT one of its states: react-query keeps stale data across a failed refetch, so it renders beside the region instead (UsageModal.tsx:181).",
       },
       {
         where: "components/studio/AgentDeleteConfirm.tsx:60",
