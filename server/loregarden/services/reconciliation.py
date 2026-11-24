@@ -55,12 +55,14 @@ from loregarden.services.integration_branch_health import check_integration_bran
 from loregarden.services.invariant_registry import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     AWAITING_STAGES_ARE_ASKED,
+    BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
+    CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     EVERY_BLOCK_IS_SETTLED,
@@ -104,6 +106,7 @@ from loregarden.services.invariant_registry import (
     UNAVAILABLE_GATES_ARE_NOT_WORK,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
+    WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
@@ -205,6 +208,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # rows naming no occupant, this one reads a held entry against its ticket's
     # state, so either order gives the same answer.
     _invariant(HELD_REPAIRS_READ_IN_PROGRESS),
+    # Before the lanes are driven: a waiting entry whose own run is live would be
+    # started a second time by that pass.
+    _invariant(WAITING_ENTRIES_HAVE_NO_LIVE_WORK),
     SweepStep("reconcile_lanes", _reconcile_lanes),
     # After the lanes are driven, which is where a hold settles: a settled hold
     # whose stage is still re-armed is blocked again here (1420).
@@ -434,6 +440,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # found. Not at startup: it is a filesystem walk that repairs nothing a
     # minute later would not.
     _invariant(ORPHANED_SYMBOL_MAP_PARTITION, at_startup=False),
+    # After everything that settles a run or finishes a ticket this pass, so a run
+    # that concluded a step ago is graded now. Not at startup: the first passes
+    # grade a backlog, and boot should not wait on it (lg-improved-memory-2772).
+    _invariant(CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS, at_startup=False),
+    _invariant(BRIEFINGS_COUNT_WHAT_THEY_DELIVERED, at_startup=False),
 )
 
 
