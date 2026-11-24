@@ -16,6 +16,7 @@ import httpx
 from loregarden.config import settings
 from loregarden.services import claude_session_usage, codex_usage
 from loregarden.services.cli_settings import resolve_effective_adapter, resolve_model_for_adapter
+from loregarden.services.rates import rate
 from loregarden.services.transcript_token_index import TranscriptRow, scan_tokens_by_model
 from loregarden.services.usage_rate_limit import (
     credential_fingerprint,
@@ -50,15 +51,39 @@ class UsageBreakdownItem:
     name: str
     amount: float
     unit: str
-    share_percent: float
+    #: `None` when nothing was counted: a share over a zero grand total is not
+    #: 0% of the activity, there is no share to report. Never coerced to a
+    #: number on the way out or on the way back from the cache.
+    share_percent: float | None
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "amount": round(self.amount, 2),
             "unit": self.unit,
-            "share_percent": round(self.share_percent, 1),
+            "share_percent": (None if self.share_percent is None else round(self.share_percent, 1)),
         }
+
+
+def _share_percent(amount: float, grand_total: float) -> float | None:
+    """`amount` as a percentage of `grand_total`, or `None` when nothing was counted.
+
+    `services.rates.rate` owns the zero-denominator guard; this scales its
+    fraction to the percentage the breakdown reports. `places` is set well past
+    the one place `as_dict` displays, so the rounding here is only the guard's
+    and not a second truncation of a real share.
+    """
+    fraction = rate(amount, grand_total, places=10)
+    return None if fraction is None else fraction * 100
+
+
+def _cached_share(value: Any) -> float | None:
+    """A cached `share_percent`, keeping not-applicable not-applicable.
+
+    Absent and `null` are the same fact — the second is what the producer
+    writes now, the first is every row cached before it did.
+    """
+    return None if value is None else float(value)
 
 
 @dataclass
@@ -581,7 +606,7 @@ def _scan_claude_logs(days_back: int = 7) -> list[UsageBreakdownItem]:
             name=name,
             amount=amount,
             unit="tokens",
-            share_percent=amount / grand_total * 100 if grand_total else 0,
+            share_percent=_share_percent(amount, grand_total),
         )
         for name, amount in totals.items()
     ]
@@ -957,7 +982,7 @@ def _scan_cursor_activity(days_back: int = 7) -> list[UsageBreakdownItem]:
             name=name,
             amount=float(count),
             unit="events",
-            share_percent=count / grand_total * 100 if grand_total else 0,
+            share_percent=_share_percent(count, grand_total),
         )
         for name, count in sorted(totals.items(), key=lambda item: item[1], reverse=True)
     ][:8]
@@ -1191,7 +1216,11 @@ def _breakdown_from_cache(rows: Any) -> list[UsageBreakdownItem]:
                 name=str(row.get("name") or ""),
                 amount=float(row.get("amount") or 0),
                 unit=str(row.get("unit") or ""),
-                share_percent=float(row.get("share_percent") or 0),
+                # Not `or 0`: a null written by the producer above, or a row
+                # cached before this change carried the key at all, is
+                # not-applicable. Coercing it here would reintroduce the
+                # defect one layer down, after the fix.
+                share_percent=_cached_share(row.get("share_percent")),
             )
         )
     return items

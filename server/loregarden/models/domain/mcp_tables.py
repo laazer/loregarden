@@ -8,7 +8,8 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import uuid4
 
-from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.enums import str_enum_column, utcnow
+from loregarden.models.domain.mcp_health_enums import McpHealthOutcome
 from sqlmodel import Field, SQLModel
 
 
@@ -61,6 +62,16 @@ class McpServer(SQLModel, table=True):
     #: checked, which is a different thing from checked-and-failing and reads
     #: differently in the UI.
     last_checked_at: str = ""
+    #: What the last check observed, as a closed value. `NOT_RECORDED` is the
+    #: default and the honest answer for a server nobody has checked: a
+    #: default naming a cause would paint every new registration red before
+    #: anything dialled it.
+    last_health_outcome: McpHealthOutcome = Field(
+        default=McpHealthOutcome.NOT_RECORDED,
+        sa_column=str_enum_column(McpHealthOutcome, McpHealthOutcome.NOT_RECORDED),
+    )
+    #: Derived from `last_health_outcome`; stored because the gateway's reads
+    #: and every existing consumer already use it.
     last_health_ok: bool = False
     last_health_latency_ms: int = 0
     #: Why the last check failed, in terms an operator can act on. Empty when

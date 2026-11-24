@@ -69,6 +69,7 @@ def to_view(server: McpServer) -> McpServerView:
         tool_policy=server.tool_policy,
         rate_limit_per_min=server.rate_limit_per_min,
         last_checked_at=server.last_checked_at,
+        last_health_outcome=server.last_health_outcome,
         last_health_ok=server.last_health_ok,
         last_health_latency_ms=server.last_health_latency_ms,
         last_health_error=server.last_health_error,

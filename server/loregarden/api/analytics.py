@@ -8,6 +8,7 @@ from loregarden.db.session import get_session
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.services.gate_eval import gate_scorecard
 from loregarden.services.orchestration_profile import OrchestrationProfile
+from loregarden.services.rates import rate
 from loregarden.services.rework_feedback import MAX_REWORK_REROUTES
 from loregarden.services.stage_attempt_stats import (
     DEFAULT_LOOKBACK_DAYS,
@@ -38,10 +39,14 @@ def _build_metrics(session: Session, *, workspace_id: str | None, range: str) ->
 
     rows = session.exec(stmt).all()
 
-    metrics_by_type: dict[str, dict] = {}
+    metrics_by_type: dict[str | None, dict] = {}
 
     for run, ticket in rows:
-        ticket_type = ticket.work_item_type.value if ticket.work_item_type else "unknown"
+        # AC4: a ticket that carries no work type is `None`, not the string
+        # "unknown" sitting in the same keyspace as `bug` and `feature`. The
+        # spelling reached the operator as a card titled "unknown"; the client
+        # keys its card off a sentinel rather than the null.
+        ticket_type = ticket.work_item_type.value if ticket.work_item_type else None
 
         if ticket_type not in metrics_by_type:
             metrics_by_type[ticket_type] = {
@@ -84,11 +89,13 @@ def _build_metrics(session: Session, *, workspace_id: str | None, range: str) ->
         avg_duration = sum(durations) / len(durations) if durations else 0
         min_duration = min(durations) if durations else 0
         max_duration = max(durations) if durations else 0
-        success_rate = successes / count if count > 0 else 0
-        last_7_success_rate = (
-            last_7_days["successes"] / last_7_days["count"] if last_7_days["count"] > 0 else 0
-        )
 
+        # AC2: a rate over zero runs is not-applicable, never 0 — a type with
+        # runs in the window and none in the last seven is live `task` today,
+        # and the old `else 0` had the client grade it "poor" and warn about
+        # runs that never happened. `failures` is derived in the same
+        # expression that names it, so "how many failed" is never left to be
+        # reconstructed from a rate rounded to four places.
         metrics.append(
             {
                 "ticket_type": ticket_type,
@@ -96,9 +103,13 @@ def _build_metrics(session: Session, *, workspace_id: str | None, range: str) ->
                 "avg_duration_seconds": round(avg_duration, 2),
                 "min_duration_seconds": round(min_duration, 2),
                 "max_duration_seconds": round(max_duration, 2),
-                "success_rate": round(success_rate, 4),
+                "successes": successes,
+                "failures": count - successes,
+                "success_rate": rate(successes, count),
                 "last_7_days_count": last_7_days["count"],
-                "last_7_days_success_rate": round(last_7_success_rate, 4),
+                "last_7_days_successes": last_7_days["successes"],
+                "last_7_days_failures": last_7_days["count"] - last_7_days["successes"],
+                "last_7_days_success_rate": rate(last_7_days["successes"], last_7_days["count"]),
             }
         )
 

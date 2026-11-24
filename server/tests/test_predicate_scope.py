@@ -118,16 +118,38 @@ def _returns_a_bool(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
     Annotation rather than inference: every module in `SCANNED_MODULES` is
     fully annotated, and inferring from `return` statements would class
-    `-> bool | None` and `-> Verdict` alike.
+    `-> Verdict` alongside the booleans.
+
+    `bool | None` counts. This ticket's own container predicate is three-valued
+    on purpose — `None` where nothing was measured, because `False` there would
+    be the reassuring false the whole ticket is about — and a predicate that
+    can answer "I do not know" needs its scope classified MORE than a plain
+    bool, not less. A census that skipped them would have a permanent blind
+    spot, and a blind detector and a measured zero are the same output.
     """
-    returns = node.returns
+    return _is_bool_annotation(node.returns)
+
+
+def _is_bool_annotation(annotation: ast.expr | None) -> bool:
+    """`bool`, `"bool"`, or `bool | None` in any order."""
     # py-org: allow-isinstance - ast node dispatch
-    if isinstance(returns, ast.Name):
-        return returns.id == "bool"
+    if isinstance(annotation, ast.Name):
+        return annotation.id == "bool"
     # py-org: allow-isinstance - ast node dispatch
-    if isinstance(returns, ast.Constant):
-        return returns.value == "bool"
+    if isinstance(annotation, ast.Constant):
+        return annotation.value == "bool"
+    # py-org: allow-isinstance - ast node dispatch
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        sides = (annotation.left, annotation.right)
+        return any(_is_bool_annotation(side) for side in sides) and all(
+            _is_bool_annotation(side) or _is_none(side) for side in sides
+        )
     return False
+
+
+def _is_none(annotation: ast.expr) -> bool:
+    # py-org: allow-isinstance - ast node dispatch
+    return isinstance(annotation, ast.Constant) and annotation.value is None
 
 
 def _annotated_bool_attribute(node: ast.AnnAssign) -> bool:
@@ -179,8 +201,15 @@ def _named_booleans(tree: ast.Module) -> set[str]:
 
 
 def _is_predicate_name(name: str) -> bool:
-    bare = name.lstrip("_")
-    return bare.startswith(("is_", "has_"))
+    """Whether a name reads as a predicate about a subject.
+
+    Matched on a WORD, not only on a prefix: `scope_has_parse_failure` is a
+    predicate and a leading-prefix check never sees it. A prefix-only census
+    would silently exempt every predicate that names its scope first — which
+    is exactly the naming a container-scoped predicate invites.
+    """
+    words = name.lstrip("_").split("_")
+    return bool(words) and (words[0] == "is" or "has" in words)
 
 
 @functools.cache

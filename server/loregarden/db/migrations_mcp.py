@@ -160,3 +160,31 @@ def m_mcp_server_tool_catalog(conn: Connection) -> None:
             ),
         },
     )
+
+
+def m_mcp_server_health_outcome(conn: Connection) -> None:
+    """What the last health check OBSERVED, not just whether it was ok.
+
+    `last_health_ok` is one bool covering a timeout, a missing command, a
+    missing credential, an HTTP error, a non-JSON-RPC body and a refused
+    `initialize`, split only by the prose in `last_health_error`. This column
+    carries the cause as a closed value, so definitive and transient are split
+    at the reporting layer rather than inferred from a sentence.
+
+    Every existing row is backfilled to the explicit not-recorded arm, and
+    deliberately NOT to a cause read out of `last_health_error`: parsing "No
+    response within 8.0s" into `timed_out` would mint a synthesised value
+    indistinguishable from a measured one — the very defect this ticket's
+    sibling criterion exists to remove — inside the fix for this one. Nothing
+    observed those rows' outcomes, so nothing may claim one.
+    """
+    add_columns_if_missing(
+        conn,
+        "mcp_servers",
+        {
+            "last_health_outcome": (
+                "ALTER TABLE mcp_servers ADD COLUMN last_health_outcome "
+                "TEXT NOT NULL DEFAULT 'not_recorded'"
+            ),
+        },
+    )

@@ -45,6 +45,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.symbol_map import (
+    ParseCoverage,
     build_symbol_map,
     definitions_for,
     map_status,
@@ -451,17 +452,32 @@ def test_build_progress_is_derived_from_rows_and_not_written_by_a_progress_loop(
     assert "files_behind" not in columns
 
 
-def test_map_status_is_a_frozen_value_with_exactly_four_fields():
-    """AC11, as a shape. A fifth field added by a later ticket without a
-    decision is how a value object becomes a bag."""
-    status = MapStatus(freshness=Freshness.MATCHES, age_ms=0, files_behind=0, build_progress=1.0)
+def test_map_status_is_a_frozen_value_with_exactly_five_fields():
+    """AC11, as a shape. A sixth field added by a later ticket without a
+    decision is how a value object becomes a bag.
 
-    assert (status.freshness, status.age_ms, status.files_behind, status.build_progress) == (
-        Freshness.MATCHES,
-        0,
-        0,
-        1.0,
+    lg-code-knowledge-1335 adds the fifth with a decision: `coverage`, the
+    parse completeness of the set the status describes, so a `MapRead` ships
+    its rows and the completeness of the index behind them in one value. It
+    is named here rather than defaulted — the constructor refusing is the
+    only mechanical guard that no arm inherits a coverage nobody decided.
+    """
+    coverage = ParseCoverage(files_in_scope=1, parsed=1, unsupported=0, parse_failed=0)
+    status = MapStatus(
+        freshness=Freshness.MATCHES,
+        age_ms=0,
+        files_behind=0,
+        build_progress=1.0,
+        coverage=coverage,
     )
+
+    assert (
+        status.freshness,
+        status.age_ms,
+        status.files_behind,
+        status.build_progress,
+        status.coverage,
+    ) == (Freshness.MATCHES, 0, 0, 1.0, coverage)
     with pytest.raises((AttributeError, TypeError, ValueError)):
         status.age_ms = 5
 

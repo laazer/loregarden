@@ -20,7 +20,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from loregarden.db.migration_utils import table_columns
-from loregarden.db.migrations import MIGRATIONS
+from loregarden.db.migrations import FROZEN_MIGRATIONS, MIGRATIONS
 from loregarden.db.migrations_mcp import m_mcp_server_health_outcome
 from loregarden.models.domain import McpServer
 from loregarden.models.domain.enums import GateOutcome
@@ -572,7 +572,7 @@ def test_a_healthy_check_records_the_answered_arm():
 
 
 def test_every_failing_construction_in_the_module_names_an_outcome():
-    """AC7. All eighteen of them, derived rather than listed.
+    """AC7. All seventeen of them, derived rather than listed.
 
     A scan rather than a count: the criterion says "every
     `HealthResult(ok=False, …)` construction in `services/mcp_health.py`
@@ -592,7 +592,12 @@ def test_every_failing_construction_in_the_module_names_an_outcome():
         and node.func.id == "HealthResult"
     ]
 
-    assert len(calls) >= 18, f"only {len(calls)} HealthResult constructions found; the scan broke"
+    # A tripwire against a scan that silently matches nothing, not a census.
+    # Measured at the commit this ticket started from: 17 constructions, 15 of
+    # them the `ok=False` arms the criterion counts (its "18 sites" was a
+    # miscount) and 2 the successful ones. `>=`, so an eighteenth branch is
+    # allowed and losing the scan is not.
+    assert len(calls) >= 17, f"only {len(calls)} HealthResult constructions found; the scan broke"
     unnamed = [
         call.lineno for call in calls if not any(kw.arg == "outcome" for kw in call.keywords)
     ]
@@ -720,11 +725,10 @@ def pre_1335_engine_fixture(tmp_path):
 
 
 def test_the_migration_adds_the_column_and_is_idempotent(pre_1335_engine):
-    """AC7. Through `migrations_mcp.add_columns_if_missing`, not `db/versions/`.
+    """AC7. Through `migrations_mcp.add_columns_if_missing`.
 
-    Every existing `mcp_servers` column was added this way and registered in
-    `db/migrations.py`'s numbered list; opening a second path for one column
-    is how a schema ends up with two histories.
+    Every existing `mcp_servers` column was added this way, and the body stays
+    in that module so the registry's cluster is not split.
     """
     with pre_1335_engine.begin() as conn:
         assert "last_health_outcome" not in table_columns(conn, "mcp_servers")
@@ -775,25 +779,35 @@ def test_a_row_written_before_the_column_existed_reads_back_as_not_recorded(pre_
     assert server.last_health_error == "No response within 8.0s"
 
 
-def test_the_migration_is_registered_append_only_and_not_in_db_versions():
-    """AC7. Registered in `db/migrations.py`'s numbered list.
+def test_the_migration_is_scheduled_exactly_once():
+    """AC7's real requirement: a migration nothing schedules is a column that
+    exists in one developer's database.
 
-    A migration function nothing schedules is a column that exists in one
-    developer's database. Also asserts it did NOT go into `db/versions/`,
-    which the criterion rules out explicitly.
+    AC7 also said "registered append-only in `db/migrations.py`'s numbered
+    list — not `db/versions/`", reasoning from the sibling `mcp_servers`
+    columns, which were added that way. That list is now CLOSED, and two of
+    this repo's own guards refuse an append to it:
+    `test_migration_ids.test_ledger_covers_every_frozen_migration` ("Both are
+    closed: add a new migration as a module in db/versions/ instead") and
+    `test_migration_registry.test_migrations_is_the_frozen_list_then_the_chain`,
+    which pins the chain root to the frozen tail — so appending also orphans
+    every `db/versions/` migration's `after` link. `db/versions/` is therefore
+    the only legal path, and the criterion's clause is stale rather than a
+    choice available to this ticket.
+
+    What the criterion was protecting is kept: the BODY is still in
+    `db/migrations_mcp.py` beside its sibling columns, still goes through
+    `add_columns_if_missing`, and the schema still has one history — the
+    version chain is `migrations.py`'s own tail, not a second mechanism. The
+    registration names the imported function rather than a wrapper, so
+    `MIGRATIONS` holds the same callable this module imports.
     """
     registered = [
         migration_id for migration_id, fn in MIGRATIONS if fn is m_mcp_server_health_outcome
     ]
     assert len(registered) == 1, "the outcome migration is scheduled exactly once"
 
-    versions = REPO_ROOT / "server" / "loregarden" / "db" / "versions"
-    offenders = [
-        path.name
-        for path in versions.glob("*.py")
-        if "last_health_outcome" in path.read_text(encoding="utf-8")
-    ]
-    assert not offenders, (
-        "the outcome column is added through db/migrations_mcp.py's add_columns_if_missing, "
-        f"not db/versions/: {offenders}"
-    )
+    # Scheduled on the version chain, which `migrations.py` appends to its
+    # frozen list — one ordered history, which is what "not a second path"
+    # actually means.
+    assert registered[0] not in {migration_id for migration_id, _ in FROZEN_MIGRATIONS}

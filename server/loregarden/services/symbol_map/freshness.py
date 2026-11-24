@@ -24,17 +24,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from loregarden.models.domain.enums import utcnow
-from loregarden.models.domain.symbol_map_enums import ChangedPathsOutcome, Freshness
+from loregarden.models.domain.symbol_map_enums import ChangedPathsOutcome, Freshness, ParseStatus
 from loregarden.models.domain.symbol_map_tables import SymbolMapFile, SymbolMapPartition
+from loregarden.services.rates import rate
 from loregarden.services.symbol_map import sources
 from loregarden.services.symbol_map.checkout_identity import identify
+from loregarden.services.symbol_map.values import UNMEASURED_COVERAGE, ParseCoverage
 from sqlalchemy import func
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 #: What a read with no partition at all reports. `age_ms` has no referent
 #: there, and 0 says so; a sentinel such as -1 would be a second way to spell
-#: "no partition" that every consumer would have to learn.
-_COLD = (0, 0, 0.0)
+#: "no partition" that every consumer would have to learn. The coverage is
+#: UNMEASURED rather than four zeros: nothing was indexed, so nobody looked,
+#: and four zeros would claim a complete index over a repository that has none.
+_COLD = (0, 0, 0.0, UNMEASURED_COVERAGE)
 
 
 @dataclass(frozen=True)
@@ -50,7 +54,14 @@ class MapStatus:
     files_behind: int
     #: Indexed files over indexed-plus-behind: 1.0 when fresh, 0.0 when cold.
     #: Derived from rows at read time, never written by a progress loop.
-    build_progress: float
+    #: `None` when there is no denominator — a repository that indexed nothing
+    #: and is behind by nothing is not a fully-built index (lg-code-knowledge-1335).
+    build_progress: float | None
+    #: The parse completeness of the set this status describes, so every
+    #: `MapRead` ships its rows and the completeness of the index behind them
+    #: in one value. Deliberately without a default: a default would let an
+    #: arm nobody decided inherit a claim about coverage it never measured.
+    coverage: ParseCoverage
 
 
 def partition_for(
@@ -136,27 +147,59 @@ def _indexed_files(session: Session, partition_id: str) -> int:
     )
 
 
+def _coverage(session: Session, partition_id: str) -> ParseCoverage:
+    """The parse coverage of ONE partition's indexed rows.
+
+    Scoped on `partition_id`, never on the table: two checkouts of two
+    workspaces hold rows side by side, and a count without the predicate
+    would report the broken tree's failure against the clean one.
+
+    One grouped query rather than three counts, so the four numbers cannot
+    come from four moments of the same session and disagree.
+    """
+    counted = dict(
+        session.exec(
+            select(SymbolMapFile.parse_status, func.count())
+            .where(SymbolMapFile.partition_id == partition_id)
+            .group_by(col(SymbolMapFile.parse_status))
+        ).all()
+    )
+    parsed = counted.get(ParseStatus.PARSED, 0)
+    unsupported = counted.get(ParseStatus.UNSUPPORTED_LANGUAGE, 0)
+    failed = counted.get(ParseStatus.PARSE_FAILED, 0)
+    return ParseCoverage(
+        files_in_scope=parsed + unsupported + failed,
+        parsed=parsed,
+        unsupported=unsupported,
+        parse_failed=failed,
+    )
+
+
 def status_for(
     session: Session, repo_root: Path, partition: SymbolMapPartition | None
 ) -> MapStatus:
     """The status of an ALREADY-RESOLVED partition, so a reader that has one
     in hand does not look it up twice and risk the two disagreeing."""
     if partition is None:
-        age_ms, files_behind, build_progress = _COLD
+        age_ms, files_behind, build_progress, coverage = _COLD
         return MapStatus(
             freshness=Freshness.NO_PARTITION,
             age_ms=age_ms,
             files_behind=files_behind,
             build_progress=build_progress,
+            coverage=coverage,
         )
     freshness = _verdict(partition, repo_root)
     if freshness is Freshness.NO_PARTITION:
-        age_ms, files_behind, build_progress = _COLD
+        # A partition exists but there is no commit to compare it against, so
+        # nothing it holds can be trusted — including its coverage.
+        age_ms, files_behind, build_progress, coverage = _COLD
         return MapStatus(
             freshness=freshness,
             age_ms=age_ms,
             files_behind=files_behind,
             build_progress=build_progress,
+            coverage=coverage,
         )
     if freshness is Freshness.MATCHES:
         return MapStatus(
@@ -164,6 +207,7 @@ def status_for(
             age_ms=_age_ms(partition.built_at),
             files_behind=0,
             build_progress=1.0,
+            coverage=_coverage(session, partition.id),
         )
     behind = _files_behind(partition, repo_root)
     indexed = _indexed_files(session, partition.id)
@@ -174,9 +218,13 @@ def status_for(
         files_behind=behind,
         # A repository whose only commit is empty indexes nothing and is
         # behind by nothing. `0 / 0` is a ZeroDivisionError out of a function
-        # specified never to refuse — and raised on the READ path, so it would
-        # reach every consumer rather than the writer.
-        build_progress=(indexed / total) if total else 1.0,
+        # specified never to refuse; the old answer was 1.0, a fully-built
+        # index for a repository that indexed nothing. There is no rate.
+        build_progress=rate(indexed, total),
+        # A sha mismatch is a statement about freshness, not about parse
+        # coverage: the rows the index holds were parsed or not parsed
+        # whatever the tree has since done.
+        coverage=_coverage(session, partition.id),
     )
 
 

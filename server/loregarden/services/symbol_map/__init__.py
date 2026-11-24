@@ -10,6 +10,7 @@ which is what makes everything downstream of it cheap.
     definitions_for(session, workspace_id, repo_root, name)         -> MapRead[list[SymbolLocation]]
     outline_for(session, workspace_id, repo_root, path)             -> MapRead[list[SymbolLocation]]
     suggest_names(session, workspace_id, repo_root, name, limit=5)  -> MapRead[list[str]]
+    unparsed_files(session, workspace_id, repo_root)                -> MapRead[list[UnparsedFile]]
     map_status(session, workspace_id, repo_root)                    -> MapStatus
 
 `repo_root` is explicit on every one of them and the package never reads a
@@ -22,7 +23,15 @@ Every reader returns a `MapRead` carrying a `MapStatus` beside its rows, so
 "there is no map", "the map describes another commit", "a peer is writing it
 right now" and "the map has nothing for this" never collapse into one empty
 list — and the answer names how far behind it is rather than only that it is
-stale.
+stale. `MapStatus` is those freshness values plus a `ParseCoverage`
+(lg-code-knowledge-1335), so a read also ships the parse completeness of the
+set it just searched: `definitions_for('foo')` used to return `[]` under
+`Freshness.MATCHES` while N files in scope had failed to parse, which is an
+honest-looking NOT FOUND over an index that is missing a file. `unparsed_files`
+is the enumeration behind that count, so no consumer walks `SymbolMapFile`
+itself — a walk can list the rows but cannot report what the index is missing.
+Note the two numbers are different facts: `coverage.files_in_scope` describes
+what the index DOES hold, `files_behind` what it does not describe at all.
 
 The map IS built in production now (lg-code-knowledge-284):
 `refresh_at_run_entry` runs from `CliAgentExecutor.execute`, once the run's
@@ -51,9 +60,14 @@ from loregarden.services.symbol_map.store import (
     definitions_for,
     outline_for,
     suggest_names,
+    unparsed_files,
+)
+from loregarden.services.symbol_map.values import (
+    ParseCoverage,  # noqa: F401 - the coverage value every MapStatus carries
+    UnparsedFile,  # noqa: F401 - the defect row `unparsed_files` hands back
 )
 
-#: Exactly the seven functions. Consumers import from here and nothing deeper.
+#: Exactly the eight functions. Consumers import from here and nothing deeper.
 __all__ = [
     "build_symbol_map",
     "definitions_for",
@@ -62,4 +76,5 @@ __all__ = [
     "refresh_at_run_entry",
     "refresh_symbol_map",
     "suggest_names",
+    "unparsed_files",
 ]

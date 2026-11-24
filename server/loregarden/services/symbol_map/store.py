@@ -53,7 +53,12 @@ from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.extract import extract
 from loregarden.services.symbol_map.freshness import MapStatus, partition_for, status_for
 from loregarden.services.symbol_map.sources import head_sha, tracked_files
-from loregarden.services.symbol_map.values import FileExtraction, detect, tier_for
+from loregarden.services.symbol_map.values import (
+    FileExtraction,
+    UnparsedFile,
+    detect,
+    tier_for,
+)
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete
 from sqlmodel import Session, col, select
@@ -417,6 +422,47 @@ def outline_for(
         key=lambda location: location.line,
     )
     return MapRead(rows=locations, status=status)
+
+
+def unparsed_files(
+    session: Session, workspace_id: str, repo_root: Path
+) -> MapRead[list[UnparsedFile]]:
+    """Every file the index holds no symbols for, ordered by path.
+
+    The enumeration this package provides so no consumer walks
+    `SymbolMapFile` itself. A hand-rolled walk can list the rows but cannot
+    report what the index is *missing*, which is why this returns a `MapRead`
+    like every other reader: the defect list arrives with the freshness and
+    the parse coverage of the index it was read from.
+
+    Both reasons a file has no symbols are returned, not only the failures. A
+    list of failures alone would make `parse_status` a constant on every row.
+    """
+    partition = partition_for(session, workspace_id, repo_root)
+    if partition is None:
+        return MapRead(rows=[], status=status_for(session, repo_root, None))
+    rows = session.exec(
+        select(SymbolMapFile).where(
+            SymbolMapFile.partition_id == partition.id,
+            col(SymbolMapFile.parse_status) != ParseStatus.PARSED,
+        )
+    ).all()
+    # Sorted explicitly, like every other reader here: an unordered
+    # enumeration would make a diff of two reports show phantom changes the
+    # first time SQLite picked a different plan.
+    unparsed = sorted(
+        (
+            UnparsedFile(
+                path=row.path,
+                language=row.language,
+                parse_status=row.parse_status,
+                parse_error=row.parse_error,
+            )
+            for row in rows
+        ),
+        key=lambda row: row.path,
+    )
+    return MapRead(rows=unparsed, status=status_for(session, repo_root, partition))
 
 
 def _length_window(length: int) -> tuple[int, int]:

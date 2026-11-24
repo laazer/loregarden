@@ -27,6 +27,7 @@ from loregarden.models.domain.enums_exit_actions import (
     ApprovalResolutionAction,
     ExitActionResolutionMode,
 )
+from loregarden.models.domain.mcp_health_enums import McpHealthOutcome
 from loregarden.models.domain.stage_input_enums import StageInput
 from loregarden.models.domain.work_item_types import WorkItemType
 from pydantic import ConfigDict, model_validator
@@ -1364,6 +1365,10 @@ class McpServerView(SQLModel):
     #: Empty means never checked — distinct from checked-and-failing, and the
     #: UI says so rather than showing a server as healthy by default.
     last_checked_at: str = ""
+    #: The cause, as a closed value. Every arm of the health badge is chosen
+    #: from this field alone: no arm may be selected by matching on
+    #: `last_health_error` prose.
+    last_health_outcome: McpHealthOutcome = McpHealthOutcome.NOT_RECORDED
     last_health_ok: bool = False
     last_health_latency_ms: int = 0
     last_health_error: str = ""

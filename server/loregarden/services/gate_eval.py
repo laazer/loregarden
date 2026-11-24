@@ -44,6 +44,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.gate_eval_classify import canonical_stage, classify_gate_failure
 from loregarden.services.gate_producer import GateProducer, ProducerJoin, pick_producer
+from loregarden.services.rates import rate
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select
 
@@ -253,9 +254,18 @@ class GateScorecard(BaseModel):
     by_workspace: dict[str, ScoreLine]
     #: workspace → transition → line.
     by_transition: dict[str, dict[str, ScoreLine]]
-    #: "adapter/model" of the episode's first attempt → line. "unknown/unknown"
-    #: when no producer could be joined.
+    #: "adapter/model" of the episode's first attempt → line. Fully-attributed
+    #: keys only: a synthesised element is distinguishable from a real one by
+    #: type, not by spelling, so the two unattributed arms are separate fields
+    #: below rather than an "unknown/unknown" key in this real keyspace.
     by_producer: dict[str, ScoreLine]
+    #: Adapter → line, for episodes whose adapter was joined and whose model
+    #: was not. Keyed on the adapter because the half that WAS attributed is
+    #: information, and folding every such episode into one bucket discards it.
+    model_unknown_by_adapter: dict[str, ScoreLine] = {}
+    #: Episodes with no adapter — nothing could be attributed. `None`, never a
+    #: zero-episode line, when every episode was attributed.
+    unattributed: ScoreLine | None = None
     never_passed: list[NeverPassed]
     harness_causes: dict[GateFailureCategory, int]
     unknown_failures: list[UnknownFailure]
@@ -264,26 +274,22 @@ class GateScorecard(BaseModel):
     unreadable_events: int = 0
 
 
-def _rate(numerator: int, denominator: int) -> float | None:
-    return round(numerator / denominator, 4) if denominator else None
-
-
 def score(episodes: Sequence[GateEpisode]) -> ScoreLine:
     repairs = [ep for ep in episodes if ep.needed_repair]
     to_pass = [ep.attempts_to_pass for ep in episodes if ep.attempts_to_pass is not None]
     kinds = Counter(f.kind for ep in episodes for f in ep.failures)
     return ScoreLine(
         episodes=len(episodes),
-        first_attempt_clean_rate=_rate(
+        first_attempt_clean_rate=rate(
             sum(ep.first_attempt_clean for ep in episodes), len(episodes)
         ),
-        first_pass_rate=_rate(sum(ep.first_pass for ep in episodes), len(episodes)),
-        harness_blocked_rate=_rate(
+        first_pass_rate=rate(sum(ep.first_pass for ep in episodes), len(episodes)),
+        harness_blocked_rate=rate(
             sum(GateFailureKind.HARNESS in ep.failure_kinds for ep in episodes), len(episodes)
         ),
         repair_episodes=len(repairs),
-        repair_recovery_rate=_rate(sum(ep.eventually_passed for ep in repairs), len(repairs)),
-        identical_resubmission_rate=_rate(
+        repair_recovery_rate=rate(sum(ep.eventually_passed for ep in repairs), len(repairs)),
+        identical_resubmission_rate=rate(
             sum(ep.repeated_identical_failure for ep in repairs), len(repairs)
         ),
         attempts_to_pass_median=float(median(to_pass)) if to_pass else None,
@@ -292,10 +298,18 @@ def score(episodes: Sequence[GateEpisode]) -> ScoreLine:
     )
 
 
-def _producer_key(ep: GateEpisode) -> str:
-    adapter = ep.producer.adapter.value if ep.producer and ep.producer.adapter else "unknown"
-    model = ep.producer.model if ep.producer and ep.producer.model else "unknown"
-    return f"{adapter}/{model}"
+def _attribution(ep: GateEpisode) -> tuple[str | None, str | None]:
+    """The episode's (adapter, model), either side `None` when unrecorded.
+
+    A `None` here routes the episode to its own typed field rather than
+    minting a key shaped like a real `adapter/model` pair. An adapter with no
+    model keeps its adapter; a model with no adapter is wholly unattributed,
+    since neither keyspace can hold it.
+    """
+    if ep.producer is None:
+        return None, None
+    adapter = ep.producer.adapter.value if ep.producer.adapter else None
+    return adapter, (ep.producer.model or None)
 
 
 def build_scorecard(
@@ -304,10 +318,18 @@ def build_scorecard(
     by_ws: dict[str, list[GateEpisode]] = defaultdict(list)
     by_tr: dict[str, dict[str, list[GateEpisode]]] = defaultdict(lambda: defaultdict(list))
     by_prod: dict[str, list[GateEpisode]] = defaultdict(list)
+    model_unknown: dict[str, list[GateEpisode]] = defaultdict(list)
+    unattributed: list[GateEpisode] = []
     for ep in episodes:
         by_ws[ep.workspace].append(ep)
         by_tr[ep.workspace][ep.transition].append(ep)
-        by_prod[_producer_key(ep)].append(ep)
+        adapter, model = _attribution(ep)
+        if adapter is None:
+            unattributed.append(ep)
+        elif model is None:
+            model_unknown[adapter].append(ep)
+        else:
+            by_prod[f"{adapter}/{model}"].append(ep)
     failures = [f for ep in episodes for f in ep.failures]
     joins = Counter(f.producer.join.value if f.producer else "none" for f in failures)
     return GateScorecard(
@@ -318,6 +340,10 @@ def build_scorecard(
             for ws, trs in sorted(by_tr.items())
         },
         by_producer={key: score(eps) for key, eps in sorted(by_prod.items())},
+        model_unknown_by_adapter={
+            adapter: score(eps) for adapter, eps in sorted(model_unknown.items())
+        },
+        unattributed=score(unattributed) if unattributed else None,
         never_passed=[
             NeverPassed(
                 ticket_ref=ep.ticket_ref,
