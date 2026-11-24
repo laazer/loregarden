@@ -1481,3 +1481,136 @@ def test_stored_snapshot_is_none_when_nothing_has_been_read(tmp_path, monkeypatc
     monkeypatch.setattr(usage_service, "_usage_cache_path", lambda: tmp_path / "absent.json")
 
     assert usage_service.snapshot_from_stored_cache() is None
+
+
+# --------------------------------------------------------------------------
+# lg-code-knowledge-1335, AC2: `share_percent` is not-applicable over a zero
+# grand total, and the nullable is never coerced back to a number at a
+# boundary.
+#
+# NOTE for the implementer and for review: the zero-denominator arm at
+# `usage_service.py:584` is not reachable through `_scan_claude_logs`' own
+# inputs. `_transcript_row` returns None for any row whose tokens are `<= 0`,
+# so a non-empty `totals` always sums above zero; `_scan_cursor_activity`'s
+# arm at `:960` is likewise unreachable, because `COUNT(*)` per GROUP BY is
+# never 0. The guard is therefore exercised at the seam below the function
+# (`scan_tokens_by_model`, the filesystem scanner) rather than through a
+# transcript fixture that cannot produce it. The reachable half of this
+# criterion is the cache boundary.
+# --------------------------------------------------------------------------
+
+
+def test_a_zero_grand_total_leaves_the_share_not_applicable():
+    """AC2. `share_percent is None`, never 0.
+
+    A zero share says "this model is 0% of the activity"; the honest answer
+    when nothing was counted is that there is no share to report. The scanner
+    is patched rather than fed a transcript because no transcript can produce
+    a zero total (see the note above).
+    """
+    with patch.object(usage_service, "scan_tokens_by_model", return_value={"claude-opus-5": 0.0}):
+        items = usage_service._scan_claude_logs()
+
+    assert [item.name for item in items] == ["claude-opus-5"]
+    assert items[0].share_percent is None
+
+
+def test_a_measured_zero_share_is_still_a_zero():
+    """Kills the mutant that returns None whenever the share rounds to nothing.
+
+    One model with a single token beside one with a million has a real share
+    of ~0.0001%, which is a measurement and not an absence. A helper that
+    collapsed a falsy result to None would pass the test above and erase it.
+    """
+    with patch.object(
+        usage_service,
+        "scan_tokens_by_model",
+        return_value={"big": 1_000_000.0, "tiny": 1.0},
+    ):
+        items = usage_service._scan_claude_logs()
+
+    shares = {item.name: item.share_percent for item in items}
+    assert shares["big"] is not None and shares["big"] > 99
+    assert shares["tiny"] is not None
+    assert shares["tiny"] < 1
+
+
+def test_the_breakdown_item_serialises_a_missing_share_as_null():
+    """AC2. The nullable reaches the wire.
+
+    `as_dict` rounds `share_percent` to one place, which raises `TypeError` on
+    None today. The payload must carry `null` rather than 0 — the client keys
+    its muted em-dash off exactly this.
+    """
+    item = usage_service.UsageBreakdownItem(
+        name="claude-opus-5", amount=0.0, unit="tokens", share_percent=None
+    )
+
+    assert item.as_dict()["share_percent"] is None
+
+
+def test_a_cached_null_share_is_not_rehydrated_as_zero():
+    """AC2. `None` means not-applicable and is never coerced at the boundary.
+
+    `_breakdown_from_cache` reads `float(row.get("share_percent") or 0)`, so a
+    `null` written by the branch above comes back as `0.0` — the defect
+    reintroduced one layer down, after the fix. Named because it is invisible
+    from the producer's own tests: every test above passes with this coercion
+    in place.
+    """
+    rehydrated = usage_service._breakdown_from_cache(
+        [{"name": "claude-opus-5", "amount": 0.0, "unit": "tokens", "share_percent": None}]
+    )
+
+    assert [item.name for item in rehydrated] == ["claude-opus-5"]
+    assert rehydrated[0].share_percent is None
+
+
+def test_a_cached_real_share_still_rehydrates_as_a_number():
+    """The control for the test above: removing the `or 0` must not turn every
+    cached share into None."""
+    rehydrated = usage_service._breakdown_from_cache(
+        [{"name": "claude-opus-5", "amount": 10.0, "unit": "tokens", "share_percent": 79.2}]
+    )
+
+    assert rehydrated[0].share_percent == 79.2
+
+
+def test_a_cached_share_that_is_absent_entirely_is_also_not_applicable():
+    """A row written before this change carries no `share_percent` key at all.
+
+    Reading it as 0 would claim a measured zero share for every cached entry
+    from before the migration; the honest answer is the same not-applicable
+    the null arm gets.
+    """
+    rehydrated = usage_service._breakdown_from_cache(
+        [{"name": "claude-opus-5", "amount": 10.0, "unit": "tokens"}]
+    )
+
+    assert rehydrated[0].share_percent is None
+
+
+def test_the_provider_payload_carries_a_null_share_through_to_the_client():
+    """The whole serialisation path, not the one dataclass.
+
+    `GET /api/usage` returns the dict `ProviderUsage.as_dict()` builds, with
+    no Pydantic response model between it and the client, so this is the last
+    place a `None` can be coerced before `UsageModal.tsx:122` meets it. Every
+    test above can pass while `ProviderUsage.as_dict` still rounds the share
+    on its way out.
+    """
+    provider = usage_service.ProviderUsage(
+        provider="claude",
+        logged_in=True,
+        breakdown=[
+            usage_service.UsageBreakdownItem(
+                name="claude-opus-5", amount=0.0, unit="tokens", share_percent=None
+            ),
+            usage_service.UsageBreakdownItem(
+                name="claude-sonnet-5", amount=10.0, unit="tokens", share_percent=79.24
+            ),
+        ],
+    )
+
+    shares = [item["share_percent"] for item in provider.as_dict()["breakdown"]]
+    assert shares == [None, 79.2]

@@ -18,6 +18,10 @@ export function mcpServer(overrides: Partial<McpServerView> = {}): McpServerView
     rate_limit_per_min: 0,
     last_checked_at: "",
     last_health_ok: false,
+    // lg-code-knowledge-1335: the badge chooses every arm from the outcome,
+    // never from `last_health_error` prose. A server right after registering
+    // has no recorded outcome, which is its own arm and not a cause.
+    last_health_outcome: "not_recorded",
     last_health_latency_ms: 0,
     last_health_error: "",
     tools: [],

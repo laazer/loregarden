@@ -10,6 +10,7 @@ would still look plausible.
 import json
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 from loregarden.cli.gate_eval import render_table
 from loregarden.models.domain import (
@@ -27,7 +28,7 @@ from loregarden.services.gate_eval import (
     build_scorecard,
     gate_scorecard,
 )
-from loregarden.services.gate_producer import ProducerJoin
+from loregarden.services.gate_producer import GateProducer, ProducerJoin
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_orchestration_run, make_ticket, make_workspace
 
@@ -295,3 +296,250 @@ def test_endpoint_serves_the_scorecard(client: TestClient, db_session: Session):
 def test_table_names_every_episode_that_never_passed():
     card = build_scorecard(build_episodes([ev(F, FORMAT, minute=0, ticket="STUCK-9")]))
     assert "STUCK-9" in render_table(card)
+
+
+# --------------------------------------------------------------------------
+# lg-code-knowledge-1335, AC4: a synthesised element is distinguishable from
+# a real one by type, not by spelling.
+#
+# `_producer_key` built `f"{adapter}/{model}"` and minted "unknown/unknown"
+# and the half-real "claude_code/unknown" into the same `dict[str, ScoreLine]`
+# keyspace as real producers. A consumer reading `by_producer` cannot tell a
+# model literally called "unknown" from an episode nobody could attribute.
+# --------------------------------------------------------------------------
+
+
+def _producer(adapter: CliAdapter | None, model: str | None) -> GateProducer:
+    return GateProducer(
+        agent_run_id="run-1",
+        agent_id="backend_implementer",
+        adapter=adapter,
+        model=model,
+        join=ProducerJoin.RECORDED,
+    )
+
+
+def _with_producer(event: GateEvent, producer: GateProducer | None) -> GateEvent:
+    return event.model_copy(update={"producer": producer})
+
+
+def test_by_producer_holds_only_fully_attributed_keys():
+    """AC4. `by_producer` is the real keyspace and nothing else is in it."""
+    card = build_scorecard(
+        build_episodes(
+            [
+                _with_producer(
+                    ev(P, minute=0, ticket="real"), _producer(CliAdapter.CLAUDE, "opus")
+                ),
+                _with_producer(ev(P, minute=0, ticket="half"), _producer(CliAdapter.CLAUDE, None)),
+                _with_producer(ev(P, minute=0, ticket="none"), None),
+            ]
+        )
+    )
+
+    assert list(card.by_producer) == ["claude/opus"]
+
+
+@pytest.mark.parametrize("key", ["unknown/unknown", "claude/unknown", "claude_code/unknown"])
+def test_no_synthesised_key_is_ever_minted(key: str):
+    """AC4. "No key in `by_producer` contains a synthesised component."
+
+    Parametrized over all three spellings the old `_producer_key` could
+    produce, including the half-real one: an adapter-known/model-unknown
+    episode is the case a single `unknown/unknown` check would miss, and it is
+    the more dangerous of the two because it reads as a real producer.
+    """
+    card = build_scorecard(
+        build_episodes(
+            [
+                _with_producer(ev(P, minute=0, ticket="half"), _producer(CliAdapter.CLAUDE, None)),
+                _with_producer(ev(P, minute=0, ticket="none"), None),
+                _with_producer(ev(P, minute=0, ticket="model"), _producer(None, "opus")),
+            ]
+        )
+    )
+
+    assert key not in card.by_producer
+    assert not any("unknown" in produced for produced in card.by_producer)
+
+
+def test_an_unattributed_episode_is_reachable_only_through_its_own_typed_field():
+    """AC4. The episode is not dropped — it moves to a field of its own.
+
+    Dropping it would be the other failure: a scorecard that silently omits
+    every episode it could not attribute reports a producer breakdown over a
+    subset and says nothing about the subset.
+    """
+    card = build_scorecard(
+        build_episodes(
+            [
+                _with_producer(
+                    ev(P, minute=0, ticket="real"), _producer(CliAdapter.CLAUDE, "opus")
+                ),
+                _with_producer(ev(F, PY_ORG, minute=0, ticket="none"), None),
+                _with_producer(ev(P, minute=5, ticket="none"), None),
+            ]
+        )
+    )
+
+    assert card.unattributed is not None
+    assert card.unattributed.episodes == 1
+    assert card.by_producer["claude/opus"].episodes == 1
+
+
+def test_an_adapter_known_model_unknown_episode_keeps_its_adapter():
+    """AC4. "Each get their own typed field beside it."
+
+    Keyed by adapter, because the half-attributed arm is not one bucket: a
+    cursor episode whose model is unrecorded and a claude one are different
+    facts, and folding them together discards the half that WAS attributed —
+    which is the information the old `claude_code/unknown` key at least
+    carried.
+    """
+    card = build_scorecard(
+        build_episodes(
+            [
+                _with_producer(ev(P, minute=0, ticket="c"), _producer(CliAdapter.CLAUDE, None)),
+                _with_producer(ev(P, minute=0, ticket="u"), _producer(CliAdapter.CURSOR, None)),
+                _with_producer(ev(P, minute=5, ticket="u2"), _producer(CliAdapter.CURSOR, None)),
+            ]
+        )
+    )
+
+    assert {key: line.episodes for key, line in card.model_unknown_by_adapter.items()} == {
+        "claude": 1,
+        "cursor": 2,
+    }
+    assert card.by_producer == {}
+
+
+def test_an_episode_with_a_model_and_no_adapter_is_wholly_unattributed():
+    """The fourth corner of the matrix, and the one the criterion does not name.
+
+    A model with no adapter cannot be placed in either keyspace: `by_producer`
+    needs both, and `model_unknown_by_adapter` is keyed on the adapter. It
+    must not quietly become an `unknown/opus` key, and it must not vanish.
+    """
+    card = build_scorecard(
+        build_episodes([_with_producer(ev(P, minute=0, ticket="m"), _producer(None, "opus"))])
+    )
+
+    assert card.by_producer == {}
+    assert card.model_unknown_by_adapter == {}
+    assert card.unattributed is not None
+    assert card.unattributed.episodes == 1
+
+
+def test_the_arms_are_absent_rather_than_empty_when_nothing_reaches_them():
+    """AC4 follows this repo's convention: `None`, never a zero-episode line.
+
+    A `ScoreLine` with `episodes=0` reports `first_pass_rate=None` and reads in
+    the CLI table as a producer that ran nothing — a row for a thing that does
+    not exist. Absence is the honest shape, and it is the one
+    `ScoreLine`'s own docstring already argues for.
+    """
+    card = build_scorecard(
+        build_episodes(
+            [_with_producer(ev(P, minute=0, ticket="real"), _producer(CliAdapter.CLAUDE, "opus"))]
+        )
+    )
+
+    assert card.unattributed is None
+    assert card.model_unknown_by_adapter == {}
+
+
+def test_producer_coverage_still_accounts_for_how_attribution_happened():
+    """AC4. `producer_coverage.by_join` is unchanged.
+
+    It answers a different question — by which join a failure was tied to a
+    run — and moving the unattributed episodes out of `by_producer` must not
+    change it. Named because the tempting implementation is to reuse one of
+    them as the other's account.
+    """
+    card = build_scorecard(
+        build_episodes(
+            [
+                _with_producer(
+                    ev(F, PY_ORG, minute=0, ticket="real"), _producer(CliAdapter.CLAUDE, "opus")
+                ),
+                _with_producer(ev(F, PY_ORG, minute=0, ticket="none"), None),
+            ]
+        )
+    )
+
+    assert card.producer_coverage.failures == 2
+    assert card.producer_coverage.by_join == {"none": 1, "recorded": 1}
+
+
+def test_every_episode_is_printed_exactly_once():
+    """AC4. "`cli/gate_eval.py`'s formatter still prints every episode once."
+
+    The arithmetic, not the eyeball: the episodes summed over every line the
+    producer section prints must equal the total. A formatter that rendered
+    `by_producer` and forgot the two new arms would drop episodes silently —
+    the table would simply be shorter, and nothing would say so.
+    """
+    card = build_scorecard(
+        build_episodes(
+            [
+                _with_producer(ev(P, minute=0, ticket="a"), _producer(CliAdapter.CLAUDE, "opus")),
+                _with_producer(ev(P, minute=0, ticket="b"), _producer(CliAdapter.CURSOR, "gpt-5")),
+                _with_producer(ev(P, minute=0, ticket="c"), _producer(CliAdapter.CLAUDE, None)),
+                _with_producer(ev(P, minute=0, ticket="d"), None),
+            ]
+        )
+    )
+    table = render_table(card)
+
+    accounted = sum(line.episodes for line in card.by_producer.values())
+    accounted += sum(line.episodes for line in card.model_unknown_by_adapter.values())
+    accounted += card.unattributed.episodes if card.unattributed else 0
+    assert accounted == card.overall.episodes == 4
+
+    assert "claude/opus" in table
+    assert "cursor/gpt-5" in table
+    # Both new arms reach the operator, and neither is spelled as a key in the
+    # real keyspace.
+    assert "unknown/unknown" not in table
+    assert "claude/unknown" not in table
+
+
+def test_the_table_still_renders_when_neither_new_arm_is_populated():
+    """The ordinary case, which is every real scorecard today.
+
+    A formatter that unconditionally printed "unattributed: None" would put a
+    line about nothing into every report — the same defect as a zero-episode
+    ScoreLine, one layer out.
+    """
+    card = build_scorecard(
+        build_episodes(
+            [_with_producer(ev(P, minute=0, ticket="a"), _producer(CliAdapter.CLAUDE, "opus"))]
+        )
+    )
+
+    table = render_table(card)
+
+    assert "claude/opus" in table
+    assert "None" not in table
+
+
+def test_the_scorecard_json_carries_the_new_arms(client: TestClient, db_session: Session):
+    """The endpoint and the CLI read the same model, so the arms must serialise.
+
+    `/api/parallel/gate-scorecard` returns `card.model_dump(mode="json")`, and
+    a field typed `ScoreLine | None` that Pydantic refuses to dump is a 500
+    out of an endpoint whose empty answer must never double as its error
+    channel.
+    """
+    ws = make_workspace(db_session, slug="eval-arms")
+    ticket = make_ticket(db_session, workspace_id=ws.id, external_id="EVAL-ARMS")
+    _gate_row(db_session, ticket.id, ws.id, T0, outcome="failed", message=FORMAT)
+
+    response = client.get("/api/parallel/gate-scorecard", params={"workspace": "eval-arms"})
+
+    assert response.status_code == 200
+    card = response.json()["scorecard"]
+    assert card["by_producer"] == {}
+    # Nothing joined, so the one episode is wholly unattributed.
+    assert card["unattributed"]["episodes"] == 1
+    assert card["model_unknown_by_adapter"] == {}

@@ -494,3 +494,60 @@ def empty_tree_repo_fixture(tmp_path: Path) -> Path:
     root = _init(tmp_path / "empty-tree")
     _git(root, "commit", "-q", "--allow-empty", "-m", "chore: nothing yet")
     return root
+
+
+# --------------------------------------------------------------------------
+# lg-code-knowledge-1335: trees whose parse coverage is a known, exact number.
+#
+# `broken_repo` above holds TWO parse failures (`bad.py` and
+# `undecodable.ts`), which is the wrong shape for AC5: the criterion asks for
+# a status that names "exactly one parse failure in scope", and a fixture
+# with two cannot tell "counted the failures" from "counted the files it
+# could not parse plus one". These two are built so every one of
+# `files_in_scope`, `parsed`, `unsupported` and `parse_failed` is a distinct
+# small number, so no two of them can be swapped without a test going red.
+# --------------------------------------------------------------------------
+
+#: The module whose only definition is unreachable: `ast.parse` refuses the
+#: whole file, so `only_in_the_broken_file` is in no row of the map. A lookup
+#: for it is the honest-NOT-FOUND-that-is-actually-a-parse-failure case.
+UNPARSEABLE_MODULE = "def only_in_the_broken_file(:\n    return 1\n"
+
+#: The neighbour that parsed. `also_here` is defined ONLY here, so a lookup
+#: for it returns a row while the same scope still holds a parse failure —
+#: which is the `ts_node_is_error` trap: the row you got back is fine, and the
+#: index behind it is not complete.
+PARSED_NEIGHBOUR = "def also_here():\n    return 2\n"
+
+
+@pytest.fixture(name="one_failure_repo")
+def one_failure_repo_fixture(tmp_path: Path) -> Path:
+    """Three tracked paths: one parsed, one unsupported, one parse failure.
+
+    files_in_scope=3, parsed=1, unsupported=1, parse_failed=1 — four numbers,
+    three of them distinct, and `files_in_scope` the only one that is their
+    sum. A coverage value that reported the same count in two fields cannot
+    pass over this tree.
+    """
+    root = _init(tmp_path / "one-failure")
+    _write(root, "neighbour.py", PARSED_NEIGHBOUR)
+    _write(root, "broken.py", UNPARSEABLE_MODULE)
+    _write(root, "README.md", "# one failure\n")
+    _commit(root, "feat: exactly one file that will not parse")
+    return root
+
+
+@pytest.fixture(name="clean_repo")
+def clean_repo_fixture(tmp_path: Path) -> Path:
+    """The control for `one_failure_repo`: the same shape, nothing broken.
+
+    Two tracked paths, both of them readable: files_in_scope=2, parsed=1,
+    unsupported=1, parse_failed=0. AC5's second test asserts that the same
+    empty lookup over this tree names ZERO failures, which is the assertion
+    that makes the first one mean something.
+    """
+    root = _init(tmp_path / "clean")
+    _write(root, "neighbour.py", PARSED_NEIGHBOUR)
+    _write(root, "README.md", "# clean\n")
+    _commit(root, "feat: nothing to fail on")
+    return root
