@@ -496,6 +496,19 @@ A waiver asserting a control is decorative, or that a parent renders the empty s
 Beyond the gate, review what it cannot see: does the empty state say something useful, does the
 error name the thing that failed, does the loading state match the length of the wait.
 
+The `ts-unreachable` gate (`ts_unreachable_check.cjs`, loregarden only) keeps unused code tied to
+the work it waits for. It walks imports from `client/index.html` over the whole tree, so it also
+catches a module stranded by an import you removed elsewhere. A module the app does not reach is
+wired in, deleted with its tests, or says which open ticket needs it, in its own comment:
+
+    // kept-for: lg-hive-workplace-72 - the Pixi floor its click criteria need
+
+The marker covers what that module imports. `loregarden_get_ticket` returns a ticket's marked
+modules as `kept_code`, and `loregarden_doctor` (`kept_code_tickets`) reports a marker whose ticket
+is over or unknown. When you wire the code in, the gate fails until you remove the marker.
+`used-by: <repo path> - <reason>` is for a module only a script or a registry test loads. **Before
+deleting code as unused, look for its marker, then search open tickets for its name.**
+
 The `ts-theme` gate (`ts_theme_check.cjs`, loregarden only) keeps surfaces on the theme. Colors
 are defined once, as tokens on `:root` in `index.css`, and a light theme will arrive as a second
 token set under `[data-theme]`. A hardcoded color is a place it will not reach. On changed lines
@@ -682,13 +695,17 @@ A fix that leaves nothing persisted (a crash, a wrong label, a typo) says
   `env -u GIT_DIR -u GIT_WORK_TREE` workaround is no longer needed. Still scrub the env if you
   invoke pytest yourself from a context that already has `GIT_DIR` set (e.g. nested in a hook),
   because the server's own git helpers pass the ambient environment through.
-- **Pre-push runs only the tests your commits reach.** `select_pytest_targets.py` walks the
-  import graph (string constants included, so `import_module("loregarden.x")` counts) and pytest
-  runs that subset; jest runs `--changedSince`. A hook or repo script (`.lefthook/scripts/`,
+- **Pre-push runs only the tests nearest your commits, closest first.** `select_pytest_targets.py`
+  walks the import graph (string constants included, so `import_module("loregarden.x")` counts)
+  and pytest runs the tests within two imports of a changed module, plus those that read the
+  package's source or name a changed file; jest runs `--changedSince`. A landing runs
+  everything its diff reaches (`LOREGARDEN_TESTS_BASE`). A hook or repo script (`.lefthook/scripts/`,
   `scripts/`) selects the tests that name it, or name a script that runs or imports it. Anything
-  unmappable (`conftest.py`, `pyproject.toml`, `lefthook.yml`, another non-Python file, anything
+  unmappable (`conftest.py`, `pyproject.toml`, another non-Python file, anything
   else outside `server/`/`client/`) falls back to the full suite, as does selecting zero tests. CI still runs everything, so a green push *predicts*
-  CI rather than proving it. `LOREGARDEN_FULL_TESTS=1` forces the full run;
+  CI rather than proving it. Test files that passed on the same committed tree in the last day,
+  by hand or in an earlier push, are not run again (`pass_receipt.py`), so commit before the run
+  you want to count. `LOREGARDEN_FULL_TESTS=1` forces the full run;
   `LOREGARDEN_TESTS_BASE=<ref>` asks what a given range would run.
 
 - **Land a PR through the merge queue, not `gh pr merge`.** `loregarden_enqueue_merge

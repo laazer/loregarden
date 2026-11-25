@@ -166,6 +166,10 @@ pre-commit:
             # Motion check (layout-property animation, hardcoded durations, reduced-motion policy)
             glob: "client/**/*.css"
             run: bash .lefthook/scripts/ts-motion.sh {staged_files}
+          - name: ts-unreachable
+            # Every client module is imported, or names the open ticket it waits for (kept-for:)
+            glob: "client/**/*.{ts,tsx}"
+            run: bash .lefthook/scripts/ts-unreachable.sh
 
 # commit-msg — the one hook that sees both a merge's result and its message:
 #   - merge-drops: a merge concluded by hand may not delete a file only its own
@@ -222,17 +226,18 @@ pre-push:
       # Server tests (ruff full + pytest on reached tests)
       # The script directories too: their ruff runs here, and their tests live
       # in server/tests (select_pytest_targets.py selects the tests naming them).
+      # push-server-tests.sh queues nothing for tests that passed on this tree.
       glob: *server_tests_glob
       skip:
         - run: bash .lefthook/scripts/staged-push.sh server-tests
       interactive: true
       run: >-
+        bash .lefthook/scripts/push-server-tests.sh
         bash .lefthook/scripts/capacity-run.sh "pre-push server-tests"
         --footprint heavy --workspace loregarden
         -- bash .lefthook/scripts/server-tests.sh
-    # `stack` (2 cpus / 4 GB), not `heavy`: on a 7-cpu host pool a heavy client
-    # run can never sit beside another push's heavy server suite, so a ~30s
-    # jest run waited out a 15-45 minute one. Measured 2026-10-03, full run:
+    # `stack` (2 cpus / 4 GB), not `heavy`: it fits beside a heavy server suite
+    # more often, and a ~30s jest run once waited out a 15-45 minute one. Measured 2026-10-03, full run:
     # 83s at 4 workers, 132s at 2, peak 2.6-2.9 GB; at 2 workers beside a full
     # 4-worker server suite, 294s and green, no timeouts. The queue is strictly
     # first-come, first-served, so this pays off when a client run reaches the

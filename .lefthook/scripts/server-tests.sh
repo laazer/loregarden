@@ -18,7 +18,13 @@
 # Land verification runs this too (agent_context/orchestration/loregarden.yaml),
 # in a detached tree at the candidate merge, with LOREGARDEN_TESTS_BASE set to
 # the target's tip — so a landing runs the tests its own diff reaches.
+#
+# --lint-only stops after the ruff steps: push-server-tests.sh asks for that when
+# every test this would run has already passed on this tree.
 set -euo pipefail
+
+LINT_ONLY=""
+[ "${1:-}" = "--lint-only" ] && LINT_ONLY=1
 
 # shellcheck source=hook-noninteractive.sh
 source "$(cd "$(dirname "$0")" && pwd)/hook-noninteractive.sh"
@@ -73,7 +79,9 @@ RUN_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/loregarden-pytest-XXXXXX")"
 BASETEMP="$RUN_TEMP/pytest"
 mkdir -p "$BASETEMP"
 trap 'rc=$?; progress_finish "$rc"; rm -rf "$RUN_TEMP" 2>/dev/null || true' EXIT
-progress_begin "server-tests" 5
+STEPS=5
+[ -n "$LINT_ONLY" ] && STEPS=3
+progress_begin "server-tests" "$STEPS"
 
 # Fail fast. `-x` stops at the first failure instead of collecting every one,
 # because the first failure is the only one worth reading: a cascade dominates
@@ -99,6 +107,9 @@ progress_begin "server-tests" 5
 # One at a time, workers take tests in collection order. Measured on 2337 tests
 # at -n 4: 412s vs 408s and 345s vs 362s, i.e. within run-to-run noise.
 #
+# A narrowed run needs no plugin: the selector prints the closest tests first
+# and pytest collects files in the order it is handed them.
+#
 # CI still runs to completion without `-x`, so the total count is never lost —
 # this only changes which report arrives first, and how long a broken push waits
 # to be told.
@@ -112,6 +123,9 @@ progress_step "ruff format --check"
 progress_step "ruff on scripts outside server/"
 bash "$ROOT/.lefthook/scripts/py-scripts-ruff.sh" check
 bash "$ROOT/.lefthook/scripts/py-scripts-ruff.sh" format --check
+if [ -n "$LINT_ONLY" ]; then
+  exit 0
+fi
 
 BASE="$(push_base "$ROOT")"
 
@@ -130,7 +144,7 @@ else
   set +e
   # The server interpreter, not `python3`: a 3.9 on PATH cannot parse a module
   # using `match`, and an import graph missing its edges selects too little.
-  TARGETS="$(bash "$ROOT/.lefthook/scripts/server_python.sh" "$ROOT/.lefthook/scripts/select_pytest_targets.py" --repo "$ROOT" --base "$BASE" --run-first-out "$RUN_FIRST_REPO" 2>"$ERR_FILE")"
+  TARGETS="$(bash "$ROOT/.lefthook/scripts/server_python.sh" "$ROOT/.lefthook/scripts/select_pytest_targets.py" --repo "$ROOT" --base "$BASE" ${SELECT_REACH[@]+"${SELECT_REACH[@]}"} --run-first-out "$RUN_FIRST_REPO" 2>"$ERR_FILE")"
   SELECT_STATUS=$?
   set -e
   if [ $SELECT_STATUS -ne 0 ]; then
@@ -186,7 +200,7 @@ else
     FILES+=("$rel")
   done <<< "$TARGETS"
 
-  echo "pre-push: ${#FILES[@]} test file(s) reach the pushed changes:"
+  echo "pre-push: ${#FILES[@]} test file(s) reach the pushed changes, closest first:"
   printf '  %s\n' "${FILES[@]}"
   echo "pre-push: (CI runs the full suite; LOREGARDEN_FULL_TESTS=1 to run it here)"
   progress_step "pytest on ${#FILES[@]} file(s)"

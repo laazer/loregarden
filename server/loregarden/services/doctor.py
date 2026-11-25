@@ -52,6 +52,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.doctor_dev_server import (
     check_dev_server_reload,
+    check_native_python,
     check_server_follows_main,
 )
 from loregarden.services.doctor_docker import check_docker_capacity, check_docker_unaccounted
@@ -64,6 +65,7 @@ from loregarden.services.git_subprocess import (
     gh_logins,
     run_git,
 )
+from loregarden.services.kept_code import check_kept_code_tickets
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.stage_parking import park_stage
@@ -733,6 +735,7 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.BACKEND_RELOAD_SENTINEL: check_backend_reload_sentinel,
     DoctorCheck.DEV_SERVER_RELOAD: check_dev_server_reload,
     DoctorCheck.SERVER_FOLLOWS_MAIN: check_server_follows_main,
+    DoctorCheck.NATIVE_PYTHON: check_native_python,
     DoctorCheck.CLI_CREDENTIALS: check_cli_credentials,
     DoctorCheck.GIT_PORTABILITY: check_git_portability,
     DoctorCheck.STAGE_REPORT_CONTRACT: check_stage_report_contract,
@@ -747,6 +750,7 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.GH_ACCOUNT: check_gh_account,
     DoctorCheck.AGENT_DETACH_TRANSPORT: check_agent_detach_transport,
     DoctorCheck.LANDED_FILES_REACH_BASE: check_landed_files_reach_base,
+    DoctorCheck.KEPT_CODE_TICKETS: check_kept_code_tickets,
 }
 
 
