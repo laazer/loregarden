@@ -39,6 +39,7 @@ from loregarden.services.doctor import (
 from loregarden.services.git_subprocess import GH_USER_ENV, GhAccountUnavailable, GhLogin
 from loregarden.services.preflight_ledger import PreflightLedger
 from sqlmodel import Session
+from tests.repo_paths import REPO_ROOT
 from tests.worktree_helpers import git, make_repo
 
 
@@ -443,3 +444,249 @@ def test_a_configured_account_with_no_gh_fails(session, workspace, repo, monkeyp
         finding = check_gh_account(session, workspace, repo)
 
     assert finding.status is DoctorStatus.FAIL
+
+
+# --------------------------------------------------------------------------
+# The threshold audit (lg-code-knowledge-1354, AC5 and AC12)
+#
+# The audit is an operator-facing TEXT, not a pane, so its wording is the
+# deliverable and is asserted here. Most of these tests build a `ThresholdAudit`
+# and call the formatter directly: the formatter is pure, so the wording is
+# pinned without a scan, and the two tests that need a real scan do a real scan.
+# --------------------------------------------------------------------------
+
+from loregarden.models.domain.threshold_enums import ResolutionOutcome  # noqa: E402
+from loregarden.services.thresholds.audit import (  # noqa: E402
+    TIER1_DETAIL_CAP,
+    ThresholdAudit,
+    Tier1Failure,
+    audit_finding,
+    run_audit,
+)
+from loregarden.services.thresholds.documents import SOURCE_DOCS, ResolutionMode  # noqa: E402
+from loregarden.services.thresholds.registry import THRESHOLDS  # noqa: E402
+from loregarden.services.thresholds.scan import Tier2Class  # noqa: E402
+
+GENERATOR_COMMAND = "python scripts/generate_threshold_docs.py"
+STALE_TEST_ID = "server/tests/test_threshold_docs.py::test_generated_block_is_current"
+
+
+def _audit(**overrides) -> ThresholdAudit:
+    """A healthy audit, so a test varies exactly one disposition."""
+    fields = {
+        "documents_quoting": 19,
+        "documents_resolving": 19,
+        "tier1_examined": 24,
+        "tier1_unresolved": (),
+        "tier1_unenforced": 4,
+        "tier2_not_evaluated": 7,
+        "tier2_class_counts": dict.fromkeys(Tier2Class, 3),
+        "mode_counts": dict.fromkeys(ResolutionMode, 0),
+        "not_evaluated_documents": (),
+        "single_digit_hole": 2,
+        "fenced_block_hole": 5,
+        "unreadable": (),
+    }
+    fields.update(overrides)
+    return ThresholdAudit(**fields)
+
+
+def _failure(index: int) -> Tier1Failure:
+    return Tier1Failure(
+        path="AGENTS.md",
+        line=200 + index,
+        key="SKILL_PROMPT_CAP",
+        quoted=str(3000 + index),
+        constant="3000",
+        outcome=ResolutionOutcome.MISMATCHED,
+    )
+
+
+def test_threshold_audit_first_line_counts():
+    """AC12 clause (c): four counts, plus the fifth the spec adds, on one line —
+    and the resolving count never appears without the NOT_EVALUATED count beside
+    it, so 'nothing checked this' cannot read as 'checked and fine'."""
+    finding = audit_finding(_audit())
+    first = finding.finding.splitlines()[0]
+
+    for count in ("19", "4", "7"):
+        assert count in first, first
+    assert "0" in first, first
+    assert "not evaluated" in first.lower(), first
+    assert "unenforced" in first.lower(), first
+
+
+def test_the_resolving_count_is_never_published_without_the_not_evaluated_count():
+    """Weakness: dropping the NOT_EVALUATED count when it is zero puts the
+    audit back in the state AC12 clause (c) exists to prevent — on the one tree
+    where a reader is most likely to trust it."""
+    for not_evaluated in (0, 7):
+        first = audit_finding(_audit(tier2_not_evaluated=not_evaluated)).finding.splitlines()[0]
+        assert "not evaluated" in first.lower(), (not_evaluated, first)
+        assert str(not_evaluated) in first, (not_evaluated, first)
+
+
+def test_threshold_audit_is_not_a_preflight_check():
+    """AC12 clause (b): a preflight FAIL parks every stage in every workspace
+    behind a hand-cleared approval, so one prose number out of step would halt
+    the control plane. The docstring must say so and why."""
+    assert DoctorCheck.THRESHOLD_AUDIT not in DISPATCH_PREFLIGHT_CHECKS
+    docstring = doctor.check_threshold_audit.__doc__ or ""
+    assert "DISPATCH_PREFLIGHT_CHECKS" in docstring
+    assert "park" in docstring.lower()
+
+
+def test_threshold_audit_is_registered_so_it_actually_runs():
+    """Weakness: a check absent from `CHECKS` runs nowhere and every wording
+    test above still passes."""
+    assert DoctorCheck.THRESHOLD_AUDIT in CHECKS
+
+
+def test_threshold_audit_remediation_is_populated():
+    """AC12 clause (d): read off the model, not grepped, because `DoctorFinding`
+    has no `extra=forbid` and silently drops an unknown key — which is how
+    `check_studio_draft_drift` shipped a FAIL with no fix text
+    (lg-code-knowledge-2809)."""
+    finding = audit_finding(_audit(tier1_unresolved=(_failure(1),), documents_resolving=18))
+
+    assert finding.status is DoctorStatus.FAIL
+    assert GENERATOR_COMMAND in finding.remediation
+    assert STALE_TEST_ID in finding.remediation
+    assert len(finding.remediation.splitlines()) == 1
+
+
+def test_threshold_audit_fails_only_on_tier1_unresolved():
+    """AC12 clause (f)."""
+    assert audit_finding(_audit()).status is DoctorStatus.PASS
+    assert audit_finding(_audit(tier2_not_evaluated=99)).status is DoctorStatus.PASS
+    assert audit_finding(_audit(tier1_unenforced=99)).status is DoctorStatus.PASS
+    failing = audit_finding(_audit(tier1_unresolved=(_failure(1),)))
+    assert failing.status is DoctorStatus.FAIL
+
+
+def test_unenforced_alone_is_a_pass_not_a_fail():
+    """AC4: an UNENFORCED quote is neither resolving nor unresolved. Weakness:
+    folding it into the fail set is the shortcut that makes the honest third
+    value unusable, and folding it into the resolving count hides it."""
+    finding = audit_finding(_audit(documents_resolving=0, tier1_unenforced=4))
+    assert finding.status is DoctorStatus.PASS
+    assert "4" in finding.finding
+
+
+def test_unreadable_corpus_is_warn_not_pass():
+    """AC12 clause (f) and CLAUDE.md's own conflict-check bug: a scan that read
+    nothing is WARN, never PASS with '0 unresolved'."""
+    finding = audit_finding(_audit(unreadable=("CLAUDE.md", "skills.body:absorb-adapt")))
+
+    assert finding.status is DoctorStatus.WARN
+    assert "CLAUDE.md" in finding.finding
+    assert "skills.body:absorb-adapt" in finding.finding
+    assert "0 unresolved" not in finding.finding
+
+
+def test_an_audit_that_examined_nothing_is_warn_not_pass():
+    """A zero may be the detector. Weakness: a scan whose corpus resolved to
+    nothing reports every count as zero, which reads as a spotless tree."""
+    finding = audit_finding(_audit(documents_quoting=0, documents_resolving=0, tier1_examined=0))
+    assert finding.status is DoctorStatus.WARN
+
+
+def test_tier1_detail_is_capped_at_ten_and_states_the_total():
+    """AC12 clause (e): at most 10, stating the total when capped, as
+    `path:line — document says N, <constant> is M`."""
+    assert TIER1_DETAIL_CAP == 10
+    failures = tuple(_failure(i) for i in range(1, 15))
+    finding = audit_finding(_audit(tier1_unresolved=failures, documents_resolving=5))
+
+    detail = [line for line in finding.finding.splitlines() if "AGENTS.md:" in line]
+    assert len(detail) == TIER1_DETAIL_CAP, detail
+    assert "14" in finding.finding
+    assert "AGENTS.md:201 — document says 3001, " in finding.finding
+    assert "3000" in detail[0]
+
+
+def test_exactly_ten_failures_are_listed_without_a_truncation_notice():
+    """Boundary: the cap is 'at most 10', so ten is the whole list and the
+    'and N more' sentence must not appear."""
+    failures = tuple(_failure(i) for i in range(1, 11))
+    finding = audit_finding(_audit(tier1_unresolved=failures, documents_resolving=9))
+
+    detail = [line for line in finding.finding.splitlines() if "AGENTS.md:" in line]
+    assert len(detail) == 10
+    assert "more" not in finding.finding.lower()
+
+
+def test_healthy_tree_is_one_line():
+    """AC12 clause (e): at 19 quoting documents an exhaustive list is 19 lines
+    of noise on a clean tree."""
+    finding = audit_finding(_audit())
+    assert finding.status is DoctorStatus.PASS
+    assert len(finding.finding.strip().splitlines()) == 1
+    assert finding.remediation == ""
+
+
+def test_the_per_class_and_hole_counts_are_published():
+    """AC5: the audit also publishes the per-class Tier-2 counts, the two stated
+    holes' counts, and the count of documents in each resolution mode. A hole
+    with no number beside it is the exemption that reads as coverage."""
+    finding = audit_finding(_audit())
+    body = finding.finding.lower()
+    for member in Tier2Class:
+        assert member.value in body, member
+    for member in ResolutionMode:
+        assert member.value.lower() in body, member
+    assert "single" in body
+    assert "fence" in body
+
+
+def test_a_raising_scan_is_never_a_pass(session, workspace, repo):
+    """`run_checks` turns a raising check into a FAIL; this pins that the
+    threshold check does not swallow its own scan error into a clean audit."""
+    with mock.patch(
+        "loregarden.services.doctor.run_audit", side_effect=OSError("corpus unreadable")
+    ):
+        finding = doctor.check_threshold_audit(session, workspace, repo)
+    assert finding.status is not DoctorStatus.PASS
+    assert "corpus unreadable" in finding.finding
+
+
+def test_the_check_runs_the_real_audit_over_the_live_corpus(session, workspace, repo):
+    """The integration end: the formatter tests above all accept a constructed
+    audit, so without this nothing proves the check is wired to a real scan."""
+    finding = doctor.check_threshold_audit(session, workspace, REPO_ROOT)
+    assert finding.check is DoctorCheck.THRESHOLD_AUDIT
+    assert finding.finding.strip()
+    assert finding.status is not DoctorStatus.FAIL, finding.finding
+
+
+def test_the_live_audit_counts_the_corpus_it_was_given():
+    audit = run_audit(REPO_ROOT, docs=SOURCE_DOCS, thresholds=THRESHOLDS, db_bodies={})
+    assert audit.documents_quoting > 0
+    assert audit.documents_quoting <= len(SOURCE_DOCS)
+    assert audit.tier1_examined >= 20
+
+
+def test_threshold_audit_changes_no_react_surface():
+    """AC12 clause (j): no file under `client/src/pages` or
+    `client/src/components` is touched, and `grep -rli doctor client/src`
+    matches two test files and no page or component.
+
+    A later ticket that adds a pane reopens all five states; this is what keeps
+    that an explicit decision rather than a drift.
+    """
+    import subprocess
+
+    proc = subprocess.run(
+        ["grep", "-rli", "doctor", "client/src"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    hits = sorted(line for line in proc.stdout.splitlines() if line.strip())
+    offenders = [
+        hit
+        for hit in hits
+        if hit.startswith(("client/src/pages", "client/src/components")) and "__tests__" not in hit
+    ]
+    assert offenders == [], offenders
