@@ -21,9 +21,7 @@ from loregarden.services.thresholds.interpolate import UnresolvedThreshold
 from sqlmodel import Session
 
 
-def _attach(
-    session: Session, ticket: Ticket, run: AgentRun, *, title: str, message: str
-) -> None:
+def _attach(session: Session, ticket: Ticket, run: AgentRun, *, title: str, message: str) -> None:
     OrchestrationCallbackService(session).attach_artifact(
         ticket,
         kind=ArtifactKind.ERROR,

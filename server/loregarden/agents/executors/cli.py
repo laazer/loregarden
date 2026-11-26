@@ -1163,4 +1163,3 @@ class CliAgentExecutor:
         report_prompt_truncations(self.session, ticket, run, truncations)
         report_unresolved_thresholds(self.session, ticket, run, unresolved)
         return prompt
-
