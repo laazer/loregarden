@@ -104,9 +104,9 @@ Thresholds this document quotes, from the registry (`python scripts/generate_thr
 | Key | Quoted | Where it lives | Provenance |
 |---|---|---|---|
 | `ENTRANCE_DURATION_MS` | 600–800ms (no constant enforces it) | `@lore-eden/ui tokens/specs.ts, outside this checkout` | not evaluated |
-| `T_FAST` | 120 (no constant enforces it) | `client/src/index.css --t-fast, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
-| `T_MED` | 200 (no constant enforces it) | `client/src/index.css --t-med, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
-| `T_SLOW` | 300 (no constant enforces it) | `client/src/index.css --t-slow, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
-| `T_STAGGER` | 40 (no constant enforces it) | `client/src/index.css --t-stagger, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
+| `T_FAST` | 120 ms | `client/src/index.css --t-fast, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
+| `T_MED` | 200 ms | `client/src/index.css --t-med, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
+| `T_SLOW` | 300 ms | `client/src/index.css --t-slow, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
+| `T_STAGGER` | 40 ms | `client/src/index.css --t-stagger, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
 | `STAGGER_SEQUENCE_MS` | 500 (no constant enforces it) | `nowhere in code: the motion guidance states it as a judgement` | reasoned — past this a list is animating rather than appearing |
 <!-- loregarden:thresholds:end -->

@@ -385,3 +385,34 @@ def test_unenforced_is_not_counted_as_resolving(tmp_path):
     assert audit.documents_resolving == 0
     assert audit.tier1_unresolved == ()
     assert audit.tier1_unenforced == 1
+
+
+def _named_in_tree_path(spec: ThresholdSpec) -> str:
+    """The first path in `where_the_constant_lives` that exists in this checkout."""
+    for token in spec.where_the_constant_lives.replace(",", " ").split():
+        candidate = token.strip("`'\"")
+        if "/" in candidate and (Path(REPO_ROOT) / candidate).is_file():
+            return candidate
+    return ""
+
+
+def test_no_unenforced_row_names_a_constant_that_lives_in_this_checkout():
+    """AC7: prose and constant cannot drift without one of them being visibly wrong.
+
+    A `none:` locator means no constant enforces the number (AC4), so the
+    registry is allowed to hold its value. A row that declares `none:` while
+    naming a file inside this checkout holds a value for a constant that really
+    is in the tree, and nothing reads it: editing that file leaves the registry,
+    the generated block and every agent-facing document quoting the row stating
+    the old number, with the audit at PASS and this suite green.
+
+    Observed 2026-11-26: `--t-fast: 0.12s` -> `0.5s` in `client/src/index.css`
+    left `threshold_audit` PASS and `motion_v1.md` still telling the frontend
+    implementer `120ms`.
+    """
+    offenders = [
+        f"{spec.key}: locator {spec.locator!r} but the constant is in {_named_in_tree_path(spec)}"
+        for spec in THRESHOLDS
+        if spec.locator.startswith("none:") and _named_in_tree_path(spec)
+    ]
+    assert offenders == [], offenders

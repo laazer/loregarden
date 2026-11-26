@@ -479,14 +479,17 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see=NOT_EVALUATED_WORDS,
     ),
     # The motion tokens. `client/src/index.css` declares them in SECONDS
-    # (`--t-fast: 0.12s`); the millisecond figure the motion guidance quotes is
-    # that same value in another unit, and the textual resolver reads integers
-    # only. Registered with their source rather than given an invented constant
-    # or a resolver that infers a unit conversion AC7 says must be declared.
+    # (`--t-fast: 0.12s`) and every document quotes them in milliseconds, so
+    # each row declares `ms` and the resolver converts through the registered
+    # `("s", "ms")` pair in `resolve.SOURCE_UNIT_CONVERSIONS` — the same
+    # declared-unit mechanism that matches `10 MB` against `10485760`. These
+    # were `none:` rows until a resolver gap was mistaken for an absence: a
+    # `var(--t-fast)` transition and `.lefthook/scripts/ts_motion_check.cjs`
+    # both read the token, so a constant does enforce them, and holding the
+    # value here let `--t-fast: 0.12s -> 0.5s` pass every check.
     _row(
         "T_FAST",
-        "none:client/src/index.css declares it in seconds (--t-fast: 0.12s), and this resolver"
-        " reads integers only",
+        "ts:client/src/index.css:--t-fast",
         unit="ms",
         value_display="120",
         provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
@@ -494,13 +497,12 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         reason="",
         where="client/src/index.css --t-fast, mirrored from @lore-eden/ui tokens/specs.ts",
         change_condition="change the token set in @lore-eden/ui first; index.css mirrors it",
-        rerun_after=_SCAN_TEST,
+        rerun_after=_BLOCK_TEST,
         cannot_see="whether the motion at this duration reads as deliberate",
     ),
     _row(
         "T_MED",
-        "none:client/src/index.css declares it in seconds (--t-med: 0.2s), and this resolver"
-        " reads integers only",
+        "ts:client/src/index.css:--t-med",
         unit="ms",
         value_display="200",
         provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
@@ -508,13 +510,12 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         reason="",
         where="client/src/index.css --t-med, mirrored from @lore-eden/ui tokens/specs.ts",
         change_condition="change the token set in @lore-eden/ui first; index.css mirrors it",
-        rerun_after=_SCAN_TEST,
+        rerun_after=_BLOCK_TEST,
         cannot_see="whether the motion at this duration reads as deliberate",
     ),
     _row(
         "T_SLOW",
-        "none:client/src/index.css declares it in seconds (--t-slow: 0.3s), and this resolver"
-        " reads integers only",
+        "ts:client/src/index.css:--t-slow",
         unit="ms",
         value_display="300",
         provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
@@ -522,13 +523,12 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         reason="",
         where="client/src/index.css --t-slow, mirrored from @lore-eden/ui tokens/specs.ts",
         change_condition="change the token set in @lore-eden/ui first; index.css mirrors it",
-        rerun_after=_SCAN_TEST,
+        rerun_after=_BLOCK_TEST,
         cannot_see="whether a panel needs the slowest step at all",
     ),
     _row(
         "T_STAGGER",
-        "none:client/src/index.css declares it in seconds (--t-stagger: 0.04s), and this"
-        " resolver reads integers only",
+        "ts:client/src/index.css:--t-stagger",
         unit="ms",
         value_display="40",
         provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
@@ -536,7 +536,7 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         reason="",
         where="client/src/index.css --t-stagger, mirrored from @lore-eden/ui tokens/specs.ts",
         change_condition="change the token set in @lore-eden/ui first; index.css mirrors it",
-        rerun_after=_SCAN_TEST,
+        rerun_after=_BLOCK_TEST,
         cannot_see="how long the whole sequence takes, which depends on the item count",
     ),
     _row(

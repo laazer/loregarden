@@ -303,7 +303,7 @@ def _numeral_int(numeral: str) -> int | None:
 
 def _resolve_quote(repo_root: Path, spec, numeral: int) -> tuple[ResolutionOutcome, str, str]:
     """What the code says about `numeral` quoted against `spec`."""
-    resolved = resolve_locator(repo_root, spec.locator)
+    resolved = resolve_locator(repo_root, spec.locator, spec.unit)
     if resolved.outcome is ResolutionOutcome.UNENFORCED:
         return ResolutionOutcome.UNENFORCED, f"{spec.key}: {resolved.reason}", spec.value_display
     if resolved.outcome is not ResolutionOutcome.RESOLVED or resolved.value is None:
@@ -370,7 +370,7 @@ def _attribute(
         return None
     if numeral is not None:
         for row in rows:
-            resolved = resolve_locator(repo_root, row.locator)
+            resolved = resolve_locator(repo_root, row.locator, row.unit)
             if (
                 resolved.value is not None
                 and value_in_declared_unit(resolved.value, row.unit) == numeral

@@ -10,9 +10,19 @@ Four locator kinds, none of which imports anything:
 - ``ts:<path>:<SYMBOL>`` — a `const SYMBOL = <number>` (a FUNCTION-LOCAL one
   included, resolved where it is rather than hoisted, because hoisting is a
   `client/**` edit) or a `--token: <number><unit>` custom property. The unit on
-  a CSS token is stripped lexically, which is a different mechanism from the
-  row's DECLARED unit conversion and must stay that way: a `px` stripper let
-  loose on the `10 MB` row would make it match three different numbers.
+  a CSS token is READ, never guessed, and what happens to it depends on whether
+  the row declares a conversion for the pair:
+
+  * `(written, declared)` in `SOURCE_UNIT_CONVERSIONS` — converted by that
+    factor, so `--t-fast: 0.12s` against a row declaring `ms` is 120. This is
+    the row's declared unit doing the work, the same mechanism that matches
+    `10 MB` against `10485760`; an undeclared pair converts nothing.
+  * otherwise, an integer is taken as written and the unit suffix is stripped
+    lexically, which is how `--fs-micro: 11px` is 11. That strip must stay
+    separate from a conversion: a `px` stripper let loose on the `10 MB` row
+    would make it match three different numbers.
+  * otherwise (a fraction nobody declared a conversion for) `NO_CONSTANT`,
+    naming both units, because the alternative is to read `0.12s` as 0.
 - ``sh:<path>:<NAME>`` — both `${NAME:-N}` and `NAME=N`; both forms are in
   `.lefthook/scripts/`.
 - ``none:<why>`` — no constant enforces it, and `<why>` is the recorded reason.
@@ -28,6 +38,7 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from loregarden.models.domain.threshold_enums import ResolutionOutcome
@@ -78,6 +89,21 @@ UNIT_FACTORS: dict[str, int] = {
     "reroutes": 1,
     "exit code": 1,
     "count": 1,
+}
+
+#: What one of the unit the CODE writes is worth in the unit a ROW declares,
+#: for the pairs where the two genuinely differ. Declared as pairs on purpose:
+#: a resolver free to convert any unit into any other would make a row match a
+#: number it has no relationship to, and that is the opposite of a drift check.
+#:
+#: `client/src/index.css` writes every motion token in seconds (`--t-fast:
+#: 0.12s`) and every document quotes them in milliseconds, which is the only
+#: disagreement in the registry. `px` appears in no pair, so the font-scale
+#: rows can only ever be read as written.
+SOURCE_UNIT_CONVERSIONS: dict[tuple[str, str], int] = {
+    ("s", "ms"): 1000,
+    ("seconds", "ms"): 1000,
+    ("minutes", "seconds"): 60,
 }
 
 
@@ -133,7 +159,10 @@ def _arithmetic(node: ast.expr, budget: list[int]) -> int | None:
     return combined if abs(combined) <= _MAX_ARITHMETIC_VALUE else None
 
 
-def _resolve_python(root: Path, rel: str, symbol: str) -> Resolved:
+def _resolve_python(root: Path, rel: str, symbol: str, declared_unit: str) -> Resolved:
+    # A Python constant is written in its own unit and read as written; only
+    # the CSS limb meets a unit the code spells differently from the row.
+    del declared_unit
     text, reason = _read(root / rel)
     if reason:
         return _no_constant(reason)
@@ -174,25 +203,67 @@ _JS_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
 
-def _resolve_ts(root: Path, rel: str, symbol: str) -> Resolved:
+def _as_written(number: str) -> int | None:
+    """``number`` as an integer, or None when it is written as a fraction."""
+    try:
+        decimal = Decimal(number)
+    except InvalidOperation:
+        return None
+    return int(decimal) if decimal == decimal.to_integral_value() else None
+
+
+def _css_number(rel: str, symbol: str, number: str, written: str, declared: str) -> Resolved:
+    """A custom property's number, converted only through a DECLARED pair.
+
+    See the module docstring: the written unit is read off the declaration,
+    never guessed, and the only thing that may rescale the number is a pair the
+    row's own unit puts in `SOURCE_UNIT_CONVERSIONS`.
+    """
+    pair = (written.strip().lower(), declared.strip().lower())
+    factor = SOURCE_UNIT_CONVERSIONS.get(pair)
+    if factor is not None:
+        try:
+            converted = Decimal(number) * factor
+        except InvalidOperation:
+            return _no_constant(f"{rel} declares {symbol} as {number!r}, which is not a number")
+        if converted != converted.to_integral_value():
+            return _no_constant(
+                f"{rel} declares {symbol} as {number}{written}, which is not a whole "
+                f"number of {pair[1]}"
+            )
+        value = int(converted)
+        return Resolved(outcome=ResolutionOutcome.RESOLVED, value=value, value_in_unit=value)
+    value = _as_written(number)
+    if value is None:
+        return _no_constant(
+            f"{rel} declares {symbol} as {number}{written}, and no conversion from "
+            f"{written!r} to the row's declared unit {declared!r} is registered in "
+            "resolve.SOURCE_UNIT_CONVERSIONS"
+        )
+    return Resolved(outcome=ResolutionOutcome.RESOLVED, value=value, value_in_unit=value)
+
+
+def _resolve_ts(root: Path, rel: str, symbol: str, declared_unit: str) -> Resolved:
     text, reason = _read(root / rel)
     if reason:
         return _no_constant(reason)
     stripped = _JS_LINE_COMMENT_RE.sub("", _BLOCK_COMMENT_RE.sub("", text))
     if symbol.startswith("--"):
-        # A CSS custom property. The unit is stripped lexically here; see the
-        # module docstring on why that is not the row's declared unit.
-        pattern = re.compile(rf"{re.escape(symbol)}(?![\w-])\s*:\s*(-?\d+)[a-z%]*\s*[;}}]")
-        kind = "custom property"
-    else:
         pattern = re.compile(
-            rf"(?:const|let|var)\s+{re.escape(symbol)}(?![\w$])"
-            r"(?:\s*:\s*[^=;]+)?\s*=\s*(-?\d+)\b"
+            rf"{re.escape(symbol)}(?![\w-])\s*:\s*(-?\d+(?:\.\d+)?)\s*([a-z%]*)\s*[;}}]"
         )
-        kind = "const"
+        matches = pattern.findall(stripped)
+        if not matches:
+            return _no_constant(f"{rel} declares no custom property {symbol}")
+        number, written_unit = matches[-1]
+        return _css_number(rel, symbol, number, written_unit, declared_unit)
+    pattern = re.compile(
+        rf"(?:const|let|var)\s+{re.escape(symbol)}(?![\w$])"
+        r"(?:\s*:\s*[^=;]+)?\s*=\s*(-?\d+)\b"
+    )
     matches = pattern.findall(stripped)
     if not matches:
-        return _no_constant(f"{rel} declares no {kind} {symbol}")
+        return _no_constant(f"{rel} declares no const {symbol}")
     value = int(matches[-1])
     return Resolved(outcome=ResolutionOutcome.RESOLVED, value=value, value_in_unit=value)
 
@@ -200,7 +271,9 @@ def _resolve_ts(root: Path, rel: str, symbol: str) -> Resolved:
 _SH_COMMENT_RE = re.compile(r"(?<!\$)#[^\n]*")
 
 
-def _resolve_sh(root: Path, rel: str, symbol: str) -> Resolved:
+def _resolve_sh(root: Path, rel: str, symbol: str, declared_unit: str) -> Resolved:
+    # As for Python: a shell default is read in the unit it is written in.
+    del declared_unit
     text, reason = _read(root / rel)
     if reason:
         return _no_constant(reason)
@@ -222,8 +295,14 @@ def _resolve_sh(root: Path, rel: str, symbol: str) -> Resolved:
 _RESOLVERS = {"python": _resolve_python, "ts": _resolve_ts, "sh": _resolve_sh}
 
 
-def resolve_locator(repo_root: Path, locator: str) -> Resolved:
-    """What the code at ``repo_root`` says for ``locator``, or why it does not."""
+def resolve_locator(repo_root: Path, locator: str, declared_unit: str = "") -> Resolved:
+    """What the code at ``repo_root`` says for ``locator``, or why it does not.
+
+    ``declared_unit`` is the row's own unit, and the only thing it can do is
+    select a registered conversion for a unit the code spells differently (see
+    `SOURCE_UNIT_CONVERSIONS`). Called without it, every locator still reads
+    the number as the code writes it.
+    """
     kind, _, tail = locator.partition(":")
     if not kind or not tail.strip():
         return _no_constant(f"{locator!r} is not a locator (expected `kind:…`)")
@@ -238,7 +317,7 @@ def resolve_locator(repo_root: Path, locator: str) -> Resolved:
     rel, _, symbol = tail.partition(":")
     if not rel.strip() or not symbol.strip():
         return _no_constant(f"{locator!r} names no path and symbol")
-    return resolver(Path(repo_root), rel.strip(), symbol.strip())
+    return resolver(Path(repo_root), rel.strip(), symbol.strip(), declared_unit)
 
 
 def value_in_declared_unit(value: int, unit: str) -> int | None:
@@ -265,7 +344,7 @@ def resolve_row(repo_root: Path, spec) -> Resolved:
     `spec` is a `registry.ThresholdSpec`; it is not imported here because the
     registry imports this module.
     """
-    resolved = resolve_locator(repo_root, spec.locator)
+    resolved = resolve_locator(repo_root, spec.locator, spec.unit)
     if resolved.outcome is not ResolutionOutcome.RESOLVED or resolved.value is None:
         return resolved
     in_unit = value_in_declared_unit(resolved.value, spec.unit)
@@ -294,6 +373,7 @@ def resolve_row(repo_root: Path, spec) -> Resolved:
 
 __all__ = [
     "Resolved",
+    "SOURCE_UNIT_CONVERSIONS",
     "UNIT_FACTORS",
     "quoted_number",
     "resolve_locator",
