@@ -214,7 +214,13 @@ _CSS_TOKEN_RE = re.compile(r"(?<![\w-])--[a-z][\w-]*")
 #: the colon would put the cue on one side of it and the number on the other.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
-_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+#: A fence opens with a run of at least three backticks or tildes and closes
+#: only on a run of the SAME character at least as long. Toggling one boolean on
+#: every run closes the outer fence at the first inner one, which hands the rest
+#: of the block back to the scanner: `ui_primitives_v1.md` wraps four-backtick
+#: examples around three-backtick ones, and a cue sentence after the inner fence
+#: would be reported as a Tier-1 failure against a registry the sample is not in.
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
 def _sentences(line: str) -> list[tuple[int, int]]:
@@ -373,6 +379,29 @@ def _attribute(
     return rows[0]
 
 
+def _content_lines(lines: list[str]) -> list[tuple[int, str, bool]]:
+    """Each line worth reading, paired with whether it sits inside a fence.
+
+    Blank lines and the fence markers themselves are dropped; what is left is
+    `(index, line, in_fence)`. A fence closes only on a run of the same
+    character at least as long as the one that opened it.
+    """
+    out: list[tuple[int, str, bool]] = []
+    fence: str | None = None
+    for index, line in enumerate(lines):
+        opener = _FENCE_RE.match(line)
+        if opener is not None:
+            run = opener.group(1)
+            if fence is None:
+                fence = run
+            elif run[0] == fence[0] and len(run) >= len(fence):
+                fence = None
+            continue
+        if line.strip():
+            out.append((index, line, fence is not None))
+    return out
+
+
 def scan_text(text: str, *, path: str, repo_root: Path, thresholds=()) -> list[Quote]:
     """Every numeral occurrence in `text`, classified and checked."""
     repo_root = Path(repo_root)
@@ -382,13 +411,7 @@ def scan_text(text: str, *, path: str, repo_root: Path, thresholds=()) -> list[Q
 
     quotes: list[Quote] = []
     dated_only: list[Quote] = []
-    in_fence = False
-    for index, line in enumerate(lines):
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-            continue
-        if not line.strip():
-            continue
+    for index, line, in_fence in _content_lines(lines):
         spans = _class_spans(line)
         sentences = _sentences(line)
         for match in _NUMERAL_RE.finditer(line):
@@ -556,8 +579,13 @@ def scan_corpus(repo_root: Path, *, docs, thresholds, db_bodies) -> ScanResult:
             continue
         quotes.extend(scan_text(text, path=row.path, repo_root=repo_root, thresholds=thresholds))
     for name, body in db_bodies.items():
+        # A None body is a body an operator owns, which `documents.db_bodies`
+        # says in its own docstring "is a different fact from 'could not read
+        # it'". `run_audit` publishes that set as `not_evaluated_documents`;
+        # recording it here as well would publish one body as both facts and
+        # force WARN on a tree whose only condition is a deliberate non-check.
+        # `unreadable` belongs to the read that actually failed, above.
         if body is None:
-            unreadable.append(name)
             continue
         quotes.extend(scan_text(body, path=name, repo_root=repo_root, thresholds=thresholds))
     return ScanResult(quotes=tuple(quotes), unreadable=tuple(unreadable))

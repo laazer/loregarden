@@ -695,6 +695,59 @@ def test_the_live_audit_counts_the_corpus_it_was_given():
     assert audit.tier1_examined >= 20
 
 
+def test_an_operator_owned_body_is_not_evaluated_rather_than_unreadable():
+    """AC12 clauses (e) and (f), and the ticket's own third value.
+
+    `documents.db_bodies` returns None for a body an operator owns and says in
+    its own docstring that this "is a different fact from 'could not read it'".
+    `scan.scan_corpus` appends it to `unreadable`, which is the WARN channel for
+    a corpus the scan could not open, so a tree whose only condition is a
+    deliberate non-check reports WARN with "could not be read" and a remediation
+    telling the operator to make a readable file readable. That is 'not
+    evaluated' being published as 'evaluated and broken', in the one ticket
+    whose subject is that those are different facts.
+    """
+    from loregarden.services.thresholds.audit import audit_finding, run_audit
+    from loregarden.services.thresholds.documents import SOURCE_DOCS
+    from loregarden.services.thresholds.registry import THRESHOLDS
+
+    audit = run_audit(
+        REPO_ROOT,
+        docs=SOURCE_DOCS,
+        thresholds=THRESHOLDS,
+        db_bodies={"skills.body:operator-owned": None},
+    )
+
+    assert audit.not_evaluated_documents == ("skills.body:operator-owned",)
+    assert audit.unreadable == ()
+    finding = audit_finding(audit)
+    assert finding.status is DoctorStatus.PASS, finding.finding
+    assert "could not be read" not in finding.finding
+
+
+def test_the_audit_reads_this_checkout_not_the_workspace_under_test(session, workspace, tmp_path):
+    """AC12 clause (f), and `check_threshold_audit`'s own docstring.
+
+    That docstring states the corpus "is read from THIS checkout rather than
+    from the workspace under test: the registry's locators are paths in this
+    tree". The check passes the caller's `repo_root` straight through, so
+    `loregarden_doctor workspace_slug=blobert` scans blobert's AGENTS.md against
+    loregarden's registry and names loregarden's thirteen corpus documents as
+    unreadable. Measured against the real blobert checkout: WARN, with a
+    remediation telling the operator to declare blobert's missing files in
+    loregarden's SOURCE_DOCS. One threshold-shaped sentence in that tree turns
+    it into a FAIL about a registry that does not describe it.
+    """
+    foreign = tmp_path / "other-workspace"
+    foreign.mkdir()
+    (foreign / "AGENTS.md").write_text("The cap is 1200 lines at most.\n", encoding="utf-8")
+
+    finding = doctor.check_threshold_audit(session, workspace, foreign)
+
+    assert finding.status is not DoctorStatus.FAIL, finding.finding
+    assert "could not be read" not in finding.finding, finding.finding
+
+
 def test_threshold_audit_changes_no_react_surface():
     """AC12 clause (j): no file under `client/src/pages` or
     `client/src/components` is touched, and `grep -rli doctor client/src`

@@ -74,6 +74,7 @@ from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.thresholds.audit import audit_finding, run_audit
 from loregarden.services.thresholds.documents import SOURCE_DOCS, db_bodies
 from loregarden.services.thresholds.registry import THRESHOLDS
+from loregarden.services.thresholds.render import default_repo_root
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from sqlmodel import Session, select
 
@@ -744,17 +745,21 @@ def check_threshold_audit(session: Session, workspace: Workspace, repo_root: Pat
 
     The corpus is loregarden's own `SOURCE_DOCS` plus the database bodies an
     agent reads, so it is read from THIS checkout rather than from the workspace
-    under test: the registry's locators are paths in this tree.
+    under test: the registry's locators are paths in this tree. `repo_root` is
+    therefore IGNORED, and taken from `render.default_repo_root()` instead; the
+    argument stays in the signature because every entry in `CHECKS` has it.
+    Passing it through would scan another workspace's AGENTS.md against this
+    registry and name this checkout's corpus as unreadable there.
 
     WHAT IT DOES NOT CATCH: a number in a document the table does not declare,
     and a numeral inside a fenced block. Both are counted and published as
     stated holes rather than left as a silence, because an exemption with no
     number beside it reads as coverage.
     """
-    del workspace
+    del workspace, repo_root
     try:
         audit = run_audit(
-            repo_root,
+            default_repo_root(),
             docs=SOURCE_DOCS,
             thresholds=THRESHOLDS,
             db_bodies=db_bodies(session),
