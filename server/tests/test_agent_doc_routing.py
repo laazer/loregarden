@@ -238,7 +238,7 @@ def test_the_pipeline_stages_decoy_is_retired():
             "pipeline_stages_v1",
             "-e",
             r"\.pipeline\b",
-            "server",
+            "server/loregarden",
             "agent_context",
         ],
         cwd=REPO,
@@ -246,6 +246,10 @@ def test_the_pipeline_stages_decoy_is_retired():
         text=True,
         check=False,
     )
+    # `server/loregarden` rather than `server`: this module names the retired
+    # document in its own docstring and in the pattern above, so a grep over the
+    # test tree reports itself and the assertion could never pass. The claim is
+    # about the product code and the context tree, which is what is scanned.
     hits = [line for line in proc.stdout.splitlines() if "/__pycache__/" not in line]
     assert hits == [], hits
 

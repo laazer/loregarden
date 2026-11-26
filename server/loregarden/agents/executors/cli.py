@@ -17,6 +17,10 @@ from loregarden.agents.executors.dispatch_warnings import (
     warn_before_run,
 )
 from loregarden.agents.executors.pre_dispatch_checks import park_unless_fit_to_run
+from loregarden.agents.executors.prompt_reports import (
+    report_prompt_truncations,
+    report_unresolved_thresholds,
+)
 from loregarden.agents.executors.prompt_size import record_prompt_size
 from loregarden.agents.executors.rework_round import prepare_round, run_round
 from loregarden.agents.executors.run_evidence import (
@@ -57,7 +61,6 @@ from loregarden.agents.stage_digest import stage_digest_for
 from loregarden.agents.verify_context import build_verify_context
 from loregarden.models.domain import (
     AgentRun,
-    ArtifactKind,
     ContractAudience,
     MemoryBriefingAssembly,
     RunStatus,
@@ -87,7 +90,6 @@ from loregarden.services.handoff_tree_status import (
 from loregarden.services.learning_outcomes import confidence_for
 from loregarden.services.memory_briefing_telemetry import record_briefing
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import ProfileUnreadableError
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
@@ -104,6 +106,10 @@ from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import VERIFY_STAGE_TYPE
 from loregarden.services.symbol_map import refresh_at_run_entry
 from loregarden.services.target_branch import TargetBranchError, resolve_target_branch
+from loregarden.services.thresholds.interpolate import (
+    UnresolvedThreshold,
+    resolve_placeholders,
+)
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.workspace_paths import (
@@ -1037,6 +1043,7 @@ class CliAgentExecutor:
         # than threading another conditional through the assembly; each block
         # carries its own leading blank line and drops out when empty.
         truncations: list[PromptTruncation] = []
+        unresolved: list[UnresolvedThreshold] = []
         blocks: list[list[str]] = [
             [
                 f"# Run: {run.run_code}",
@@ -1110,26 +1117,32 @@ class CliAgentExecutor:
             # run on cursor, which does not pick up CLAUDE.md the way Claude
             # Code does.
             titled_block("## Repository map", code_map_reference(repo_root)),
-            skill_prompt_block(skill_name, skill_body),
-            titled_block(AGENT_ROLE_HEADING, role_body),
-            raw_block(build_studio_prompt_sections(agent, transport=transport, stage_run=True)),
+            skill_prompt_block(skill_name, skill_body, unresolved=unresolved),
+            titled_block(AGENT_ROLE_HEADING, role_body, unresolved=unresolved),
+            raw_block(
+                build_studio_prompt_sections(agent, transport=transport, stage_run=True),
+                unresolved=unresolved,
+            ),
             titled_block(
                 "## Loregarden control-plane module",
                 mcp_doc,
                 cap=CONTROL_PLANE_MODULE_CAP,
                 truncations=truncations,
+                unresolved=unresolved,
             ),
             titled_block(
                 "## Memory protocol module",
                 memory_doc,
                 cap=MEMORY_PROTOCOL_MODULE_CAP,
                 truncations=truncations,
+                unresolved=unresolved,
             ),
             titled_block(
                 "## Chat UI primitives",
                 ui_primitives_doc,
                 cap=UI_PRIMITIVES_MODULE_CAP,
                 truncations=truncations,
+                unresolved=unresolved,
             ),
             [
                 "",
@@ -1138,44 +1151,16 @@ class CliAgentExecutor:
                 "Do not bypass workspace permission checks.",
             ],
             # Last, because it governs the last thing the agent emits.
-            titled_block("## Stage report contract", stage_report_doc),
+            titled_block("## Stage report contract", stage_report_doc, unresolved=unresolved),
         ]
         prompt = "\n".join(line for block in blocks for line in block)
-        self._report_prompt_truncations(ticket, run, truncations)
+        # The blocks above are the render choke points, and they resolve before
+        # their caps. This last pass catches a placeholder that reached the
+        # prompt through a field no block owns — a ticket description, an
+        # acceptance criterion — so no render path can emit a raw `{{lg:`.
+        prompt, late = resolve_placeholders(prompt)
+        unresolved.extend(late)
+        report_prompt_truncations(self.session, ticket, run, truncations)
+        report_unresolved_thresholds(self.session, ticket, run, unresolved)
         return prompt
 
-    def _report_prompt_truncations(
-        self, ticket: Ticket, run: AgentRun, truncations: list[PromptTruncation]
-    ) -> None:
-        """Say out loud that an agent was handed less than the prompt intended.
-
-        A cap that bites removes instructions the agent is then judged against,
-        and it used to do so with no log, no artifact and no trace — the
-        gatekeeper agent lost its entire approve/reject contract this way and
-        the run looked normal (lg-workflow-integrity-91). `titled_block` already
-        logged; this puts it where an operator reviewing the ticket will find
-        it.
-        """
-        if not truncations:
-            return
-        detail = "\n".join(f" - {record.describe()}" for record in truncations)
-        OrchestrationCallbackService(self.session).attach_artifact(
-            ticket,
-            kind=ArtifactKind.ERROR,
-            title=f"Prompt truncated — {run.stage_key or run.agent_id}",
-            content={
-                "message": (
-                    "This run's prompt exceeded its size caps and was cut before the "
-                    f"agent saw it:\n{detail}\n\n"
-                    "The agent was judged on instructions it did not fully receive. Cuts "
-                    "are made at a section boundary, so what arrived is whole sections — "
-                    "but the dropped ones are gone. Shorten the source document or raise "
-                    "the cap."
-                ),
-                "run_code": run.run_code,
-                "agent_id": run.agent_id,
-                "stage_key": run.stage_key or "",
-                "command": "",
-            },
-            run_id=run.id,
-        )

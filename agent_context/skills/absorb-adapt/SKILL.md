@@ -83,7 +83,7 @@ System-evolution work here most often fails by landing somewhere inert.
 - **A skill reaches an agent only if named** — a stage's `run.skill_name` or
   `studio_agents.default_skill`. A misspelled one raises `SkillNotFoundError`;
   an unreferenced one is dead weight. Bodies are truncated at
-  `SKILL_PROMPT_CAP` (3000 chars) when rendered into a prompt, so a long skill
+  `SKILL_PROMPT_CAP` ({{lg:threshold:SKILL_PROMPT_CAP}} chars) when rendered into a prompt, so a long skill
   silently loses its tail — keep the load-bearing part first.
 - **`alwaysApply: true` does nothing here** (Cursor convention). A common asset
   reaches an agent only if a role body says to read it or `executors/cli.py`

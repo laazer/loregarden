@@ -26,10 +26,10 @@ You are looking for a change that alters what somebody sees, clicks, waits for, 
 ## What the surface is for — decide this first
 
 The five states below are shape. A surface can have every one of them and still be useless,
-because shape says nothing about whether a person can act on what they see. Measured here: the
+because shape says nothing about whether a person can act on what they see. Measured 2026-09-28 on the live database: the
 Monitor tab handled all five states and printed 138 findings as a wall of "Stage 'review' ran 4
 times…" with no ticket named and no link, 85 of the 94 on tickets that had finished weeks
-earlier. The Memory map drew a force graph over 33 records and 0 links. The Initiatives page was
+earlier. Measured 2026-09-28, the Memory map drew a force graph over 33 records and 0 links. The Initiatives page was
 one centred sentence while 74 milestones sat waiting for an initiative.
 
 So three decisions come before the states, each written as an acceptance criterion:
@@ -59,9 +59,9 @@ The question from the step above picks the layout. Name the layout in the criter
 - **Timeline**: "when, in what order, how long?"
 - **Tree**: "what belongs under what?", nested more than one level.
 - **Graph**: "what connects to what?", and only when the data has edges.
-- **Cards**: a few summaries of equal weight, about 12 at most.
+- **Cards**: a few summaries of equal weight, about {{lg:threshold:CARDS_AT_MOST}} at most (`CARDS_AT_MOST`; no constant enforces it).
 
-A table is a real `<table>`, never a CSS grid of `<div>`s styled as rows; a grid is one opaque blob to a screen reader and to an agent. At the volume you measured, say what groups the rows (over ~12 near-identical rows) and what filters them (over ~50).
+A table is a real `<table>`, never a CSS grid of `<div>`s styled as rows; a grid is one opaque blob to a screen reader and to an agent. At the volume you measured, say what groups the rows (over ~{{lg:threshold:REPEATED}} near-identical rows, `REPEATED`) and what filters them (over ~{{lg:threshold:LONG_LIST}}, `LONG_LIST`).
 
 Forms and imports open in a modal (`ModalShell`), whatever the layout around them: the
 page shows records and holds the button that opens the form. Only a single field (search,
@@ -75,7 +75,7 @@ name them is not under-specified in the abstract — it is going to ship with th
 the default is a blank pane.
 
 1. **Loading** — what is on screen between the click and the data. Not a spinner by reflex: a
-   skeleton where the shape is known, nothing at all where the wait is under ~200ms.
+   skeleton where the shape is known, nothing at all where the wait is under ~{{lg:threshold:SKELETON_WAIT_MS}}ms (`SKELETON_WAIT_MS`; no constant enforces it).
 2. **Empty** — zero rows, on purpose. It must not look like the failure state. Say what would
    be here and how to get one.
 3. **Error** — the request failed. What the user is told, in words that name the thing that

@@ -402,6 +402,9 @@ class DoctorCheck(str, Enum):
     NATIVE_GIT = "native_git"
     #: A module kept for a ticket (`kept-for:`) whose ticket is over or unknown.
     KEPT_CODE_TICKETS = "kept_code_tickets"
+    #: A number an agent-facing document quotes that the code does not enforce,
+    #: and how much of the corpus nothing checked (`services.thresholds.audit`).
+    THRESHOLD_AUDIT = "threshold_audit"
 
 
 class PortabilityState(str, Enum):
