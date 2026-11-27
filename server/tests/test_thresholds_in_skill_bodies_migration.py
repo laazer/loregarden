@@ -16,14 +16,18 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from loregarden.db.migrations_block_kind_prompts import AUTOMATED_EDITORS
 from loregarden.db.versions.thresholds_in_skill_bodies import (
+    PROSE_BODY_EDITS,
     ROLE_BODY_EDITS,
+    ROUTING_BODY_EDITS,
     SKILL_BODY_EDITS,
     m_thresholds_in_skill_bodies,
 )
 from loregarden.models.domain import Skill, StudioAgent
 from loregarden.services.skill_service import seed_builtin_skills
 from loregarden.services.studio_service import seed_builtin_agents
+from loregarden.services.thresholds.documents import MACHINE_AUTHORS
 from loregarden.services.thresholds.interpolate import PLACEHOLDER_PREFIX
 from sqlalchemy import text
 from sqlmodel import Session, select
@@ -245,3 +249,65 @@ def test_an_operator_owned_row_is_counted_as_not_evaluated_by_the_audit(seeded):
     named = [name for name in audit.not_evaluated_documents if edit.slug in name]
     assert named, audit.not_evaluated_documents
     assert named[0] in audit_finding(audit).finding
+
+
+def test_a_role_body_an_operator_edited_is_left_alone(seeded):
+    """AC1: 'a row an operator owns is left alone and counted' is stated for
+    both `skills.body` and `studio_agents.role_body`, and 'Overwriting an
+    operator-edited skill or role body' is out of scope.
+
+    Weakness this covers: `_edit_skill` reads ownership two ways (`built_in`
+    and a person's row in `skill_versions`), but `_edit_role` reads only
+    `built_in`, so a built-in role body a person edited in Studio is rewritten.
+    Every other role-body migration in this tree goes through
+    `migrations_role_refresh.refresh_role_from_seed`, which person-gates on
+    `studio_agent_versions.created_by` and snapshots what it writes.
+
+    The assertion is over EVERY role-body edit list, so a fix cannot land on
+    one slug and leave the rest.
+    """
+    role_edits = (*ROLE_BODY_EDITS, *PROSE_BODY_EDITS, *ROUTING_BODY_EDITS)
+    slugs = sorted({edit.slug for edit in role_edits})
+    with Session(seeded) as session:
+        kept: dict[str, str] = {}
+        for slug in slugs:
+            row = _agent(session, slug)
+            for edit in role_edits:
+                if edit.slug == slug:
+                    row.role_body = row.role_body.replace(edit.after, edit.before)
+            row.role_body = f"{row.role_body}\n\nMy own note, written in Studio.\n"
+            session.add(row)
+            session.flush()
+            session.execute(
+                text(
+                    "INSERT INTO studio_agent_versions (id, agent_id, version, "
+                    "snapshot_json, created_by, change_note, created_at) VALUES "
+                    "(:id, :a, 99, '{}', 'operator', 'hand edit', '2026-01-01')"
+                ),
+                {"id": str(uuid4()), "a": row.id},
+            )
+            kept[slug] = row.role_body
+        session.commit()
+
+    _apply(seeded)
+
+    with Session(seeded) as session:
+        overwritten = [slug for slug in slugs if _agent(session, slug).role_body != kept[slug]]
+    assert overwritten == [], f"operator-edited role bodies were rewritten: {overwritten}"
+
+
+def test_the_machine_authors_are_the_ones_this_tree_writes():
+    """A version writer this control plane uses must not read as a person.
+
+    `0137` counted the studio-agent reconciler as an editor and refreshed 2 of
+    27 role bodies; `migrations_block_kind_prompts.AUTOMATED_EDITORS` is where
+    that lesson is recorded. `MACHINE_AUTHORS` is spelt out separately (that
+    module imports `agents.registry`, and the generator imports `documents`),
+    so nothing but this test keeps the two in step — and the gap is not
+    cosmetic: measured on the live database 2026-11-26, `reconcile` wrote 642
+    of 765 `studio_agent_versions` rows, so a list missing it leaves the
+    migration writing no role body at all.
+    """
+    assert AUTOMATED_EDITORS <= set(MACHINE_AUTHORS), sorted(
+        AUTOMATED_EDITORS - set(MACHINE_AUTHORS)
+    )

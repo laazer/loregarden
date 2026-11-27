@@ -23,7 +23,9 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from loregarden.db.migration_utils import table_exists
+from loregarden.db.migrations_role_refresh import snapshot_agent_version
 from loregarden.db.versions import migration
+from loregarden.services.thresholds.documents import MACHINE_AUTHORS
 from sqlalchemy import Connection, text
 
 logger = logging.getLogger(__name__)
@@ -188,9 +190,10 @@ _SKILL_SNAPSHOT_FIELDS = (
     "built_in",
 )
 
-#: Writers that are this control plane rather than a person. Anything else in a
-#: version's `created_by` means somebody edited the body and owns it.
-_MACHINE_AUTHORS = ("migration", "seed", "reconciler")
+#: Read from `services/thresholds/documents.py`, which is the module the audit
+#: reads ownership with: a body this migration rewrites must not be the same
+#: body the audit publishes as operator-owned, so the two share one vocabulary.
+_MACHINE_AUTHORS = MACHINE_AUTHORS
 
 
 @migration("20261126_thresholds_in_skill_bodies", after="20261126_person_judgment_roles_again")
@@ -202,9 +205,9 @@ def m_thresholds_in_skill_bodies(conn: Connection) -> None:
         return
     for edit in SKILL_BODY_EDITS:
         _edit_skill(conn, edit)
-    if not table_exists(conn, "studio_agents"):
+    if not table_exists(conn, "studio_agents") or not table_exists(conn, "studio_agent_versions"):
         logger.warning(
-            "no studio_agents table; threshold placeholders were not carried into role bodies"
+            "no studio_agents tables; threshold placeholders were not carried into role bodies"
         )
         return
     for edit in (*ROLE_BODY_EDITS, *PROSE_BODY_EDITS, *ROUTING_BODY_EDITS):
@@ -212,13 +215,28 @@ def m_thresholds_in_skill_bodies(conn: Connection) -> None:
 
 
 def _person_owns_skill(conn: Connection, skill_id: str) -> bool:
+    return _a_person_edited(conn, "skill_versions", "skill_id", skill_id)
+
+
+def _person_owns_role(conn: Connection, agent_id: str) -> bool:
+    """Whether a person's edit is in this agent's version history.
+
+    `built_in` alone is not ownership: an operator who edits a built-in role
+    body in Studio leaves the flag at 1 and appends a version. `0137` got this
+    wrong in both directions, which is why both halves are asked here and in
+    `services/thresholds/documents.py:db_bodies`.
+    """
+    return _a_person_edited(conn, "studio_agent_versions", "agent_id", agent_id)
+
+
+def _a_person_edited(conn: Connection, table: str, owner_column: str, owner_id: str) -> bool:
     placeholders = ", ".join(f"'{author}'" for author in _MACHINE_AUTHORS)
     rows = conn.execute(
         text(
-            "SELECT 1 FROM skill_versions WHERE skill_id = :id AND "
+            f"SELECT 1 FROM {table} WHERE {owner_column} = :id AND "
             f"created_by NOT IN ({placeholders}) LIMIT 1"
         ),
-        {"id": skill_id},
+        {"id": owner_id},
     ).fetchall()
     return bool(rows)
 
@@ -289,9 +307,16 @@ def _edit_role(conn: Connection, edit: BodyEdit) -> None:
     )
     if row is None or not row["built_in"]:
         return
+    if _person_owns_role(conn, row["id"]):
+        logger.warning(
+            "role body %r carries a person's edit; its threshold numbers were left as written",
+            edit.slug,
+        )
+        return
     if edit.after in row["role_body"] or edit.before not in row["role_body"]:
         return
     now = datetime.now(timezone.utc)
+    version = row["version"] + 1
     conn.execute(
         text(
             "UPDATE studio_agents SET role_body = :body, version = :version, updated_at = :now "
@@ -299,8 +324,17 @@ def _edit_role(conn: Connection, edit: BodyEdit) -> None:
         ),
         {
             "body": row["role_body"].replace(edit.before, edit.after),
-            "version": row["version"] + 1,
+            "version": version,
             "now": now,
             "id": row["id"],
         },
+    )
+    # A version bump with no history row leaves the write with no record of
+    # itself, which is what every other role-body migration here avoids.
+    snapshot_agent_version(
+        conn,
+        agent_id=row["id"],
+        version=version,
+        note="Thresholds are interpolated, not copied (lg-code-knowledge-1354)",
+        now=now,
     )

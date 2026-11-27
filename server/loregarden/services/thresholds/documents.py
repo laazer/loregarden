@@ -37,8 +37,13 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from loregarden.models.domain import Skill, StudioAgent
-from sqlmodel import Session, select
+from loregarden.models.domain import (
+    Skill,
+    SkillVersion,
+    StudioAgent,
+    StudioAgentVersion,
+)
+from sqlmodel import Session, col, select
 
 
 class ResolutionMode(StrEnum):
@@ -308,38 +313,79 @@ SKILL_BODY_PREFIX = "skills.body"
 ROLE_BODY_PREFIX = "studio_agents.role_body"
 
 
+#: Writers that are this control plane rather than a person. Anything else in a
+#: version's `created_by` means somebody edited that body and owns it.
+#: `db/versions/thresholds_in_skill_bodies.py` reads the same tuple from here, so
+#: the audit cannot call a body operator-owned that the migration then rewrites.
+#:
+#: `reconcile` is the studio-agent reconciler and MUST be in this list: it wrote
+#: 642 of the 765 `studio_agent_versions` rows on the live database (measured
+#: 2026-11-26), so a list missing it calls 33 of 33 role bodies operator-owned
+#: and the migration writes none of them. `0137` made that exact mistake and
+#: refreshed 2 of 27 bodies; `migrations_block_kind_prompts.AUTOMATED_EDITORS`
+#: records the lesson and is held in step by
+#: `test_thresholds_in_skill_bodies_migration.py::test_the_machine_authors_are_the_ones_this_tree_writes`.
+#: It is spelt out here rather than imported because that constant's module
+#: imports `agents.registry`, and `scripts/generate_threshold_docs.py` imports
+#: this one. `reconciler` is kept beside it: nothing writes it, and dropping it
+#: would be a change to the skill gate this ticket did not ask for.
+MACHINE_AUTHORS = ("migration", "seed", "reconcile", "reconciler")
+
+
 def db_bodies(session: Session) -> dict[str, str | None]:
     """The bodies an agent actually reads, by address.
 
     `None` means an operator owns that body: this ticket rewrites nobody's text,
     so nothing here checks it either, and the audit publishes it as a document
     nothing evaluated. That is a different fact from "could not read it".
+
+    Ownership is read the same two ways for both kinds, because
+    `db/versions/thresholds_in_skill_bodies.py` leaves a body alone on exactly
+    those two conditions: `built_in = 0`, or a person's row in the version
+    history even while `built_in` stays 1. A role body read one way and
+    rewritten another is the drift this ticket exists to stop, one level up.
     """
     bodies: dict[str, str | None] = {}
+    person_edited_skills = _skills_a_person_edited(session)
+    person_edited_agents = _agents_a_person_edited(session)
     for skill in session.exec(select(Skill)).all():
-        owned = not skill.built_in or _has_person_version(session, skill.id)
+        owned = not skill.built_in or skill.id in person_edited_skills
         bodies[f"{SKILL_BODY_PREFIX}:{skill.slug}"] = None if owned else skill.body
     for agent in session.exec(select(StudioAgent)).all():
-        bodies[f"{ROLE_BODY_PREFIX}:{agent.slug}"] = agent.role_body
+        owned = not agent.built_in or agent.id in person_edited_agents
+        bodies[f"{ROLE_BODY_PREFIX}:{agent.slug}"] = None if owned else agent.role_body
     return bodies
 
 
-def _has_person_version(session: Session, skill_id: str) -> bool:
-    """Whether a person's edit is in this skill's version history."""
-    from sqlalchemy import text as sql_text
+def _skills_a_person_edited(session: Session) -> set[str]:
+    """Skill ids a person's edit is in the version history of.
 
-    rows = session.execute(
-        sql_text(
-            "SELECT created_by FROM skill_versions WHERE skill_id = :id AND "
-            "created_by NOT IN ('migration', 'seed', 'reconciler')"
-        ),
-        {"id": skill_id},
-    ).fetchall()
-    return bool(rows)
+    One query for the whole history rather than one per skill: `db_bodies` is on
+    the doctor check's path and asks this of every row in the table.
+    """
+    return set(
+        session.exec(
+            select(col(SkillVersion.skill_id)).where(
+                col(SkillVersion.created_by).notin_(MACHINE_AUTHORS)
+            )
+        ).all()
+    )
+
+
+def _agents_a_person_edited(session: Session) -> set[str]:
+    """Agent ids a person's edit is in the version history of."""
+    return set(
+        session.exec(
+            select(col(StudioAgentVersion.agent_id)).where(
+                col(StudioAgentVersion.created_by).notin_(MACHINE_AUTHORS)
+            )
+        ).all()
+    )
 
 
 __all__ = [
     "CODE_ROOT_KINDS",
+    "MACHINE_AUTHORS",
     "ROLE_BODY_PREFIX",
     "SKILL_BODY_PREFIX",
     "SOURCE_DOCS",
