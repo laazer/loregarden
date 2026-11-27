@@ -176,8 +176,11 @@ export function buildToolActs(
   prevShownId: string | null,
 ): ToolActsModel {
   const phase = runPhase(run.status);
-  // Model steps (THINK/OUT) are not calls: they have no result line, and no act.
-  const calls = runCalls(run, phase !== "ended").filter((call) => call.place !== "model");
+  // The THINK/OUT pseudo-call is not a call: it has no result line, and no act. Dropped by its
+  // tool id, which `runCalls` is the sole producer of, never by its place — TodoWrite,
+  // ExitPlanMode and EnterPlanMode are real calls that classify to the same Model place, and a
+  // place filter swallowed all three (S9).
+  const calls = runCalls(run, phase !== "ended").filter((call) => call.tool !== "model");
   const times = absolutise(run.startedAt, calls.map((call) => call.time));
 
   const acts: ToolAct[] = [];

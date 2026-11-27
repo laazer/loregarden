@@ -297,17 +297,12 @@ export type MapCallState = "running" | "done" | "failed" | "unknown";
 export interface MapCall {
   /** Stable across polls while the line stays in the log's 1000-line tail. */
   id: string;
-  /** Position in the run's own log, which is the only order a log line can be trusted on. */
-  lineIndex: number;
   runId: string;
-  agentName: string;
   place: MapPlaceId;
   tool: string;
   label: string;
   time: string;
   state: MapCallState;
-  /** Finished calls folded into this feed row: same run, same place, back to back. */
-  folded: number;
 }
 
 export interface MapAgent {
@@ -337,10 +332,6 @@ export interface AgentMapModel {
   agents: MapAgent[];
   /** All eleven places, the desk included, so a desk call is counted and not dropped. */
   places: MapPlaceState[];
-  /** Newest first, at most FEED_ROWS; model steps left out. */
-  feed: MapCall[];
-  /** Every call on the map, oldest first; the view pulses the ones it has not seen. */
-  calls: MapCall[];
   anyActive: boolean;
 }
 
@@ -359,7 +350,6 @@ export function agentDisplayName(agentId: string): string {
  * accused whichever tool the run happened to touch before it died.
  */
 export function runCalls(run: Pick<MapRunInput, "runId" | "agentId" | "lines">, active: boolean): MapCall[] {
-  const name = agentDisplayName(run.agentId);
   const calls: MapCall[] = [];
   const seen = new Map<string, number>();
   // A holder, not a `let`: TypeScript cannot see the closure below assign it.
@@ -368,7 +358,6 @@ export function runCalls(run: Pick<MapRunInput, "runId" | "agentId" | "lines">, 
   const make = (
     event: { place: MapPlaceId; tool: string; label: string },
     time: string,
-    lineIndex: number,
     state: MapCallState,
   ): MapCall => {
     const key = `${run.runId}|${time}|${event.place}|${event.tool}|${event.label}`;
@@ -376,27 +365,24 @@ export function runCalls(run: Pick<MapRunInput, "runId" | "agentId" | "lines">, 
     seen.set(key, n + 1);
     const call: MapCall = {
       id: `${key}|${n}`,
-      lineIndex,
       runId: run.runId,
-      agentName: name,
       place: event.place,
       tool: event.tool,
       label: event.label,
       time,
       state,
-      folded: 0,
     };
     calls.push(call);
     return call;
   };
-  run.lines.forEach((line, lineIndex) => {
+  run.lines.forEach((line) => {
     const event = classifyLine(line);
     if (event === null) return;
     if (event.kind === "model") {
       // A run of THINK/OUT lines is one model step, not one per streamed chunk. A model step is
       // not a call: it has no result line of its own, so it is never `done`, and it leaves the
       // open call alone rather than closing it.
-      if (!inModel) make({ place: "model", tool: "model", label: "thinking" }, line.time, lineIndex, "unknown");
+      if (!inModel) make({ place: "model", tool: "model", label: "thinking" }, line.time, "unknown");
       inModel = true;
       return;
     }
@@ -407,33 +393,13 @@ export function runCalls(run: Pick<MapRunInput, "runId" | "agentId" | "lines">, 
     } else if (event.kind === "call") {
       // The call it supersedes did not succeed; the log simply never said what became of it.
       if (cursor.open) cursor.open.state = "unknown";
-      const call = make(event, line.time, lineIndex, event.failed ? "failed" : "running");
+      const call = make(event, line.time, event.failed ? "failed" : "running");
       cursor.open = event.failed ? null : call;
     }
   });
   // A run that has ended has nothing in flight, and did not finish what it was holding.
   if (!active && cursor.open) cursor.open.state = "unknown";
   return calls;
-}
-
-/** Back-to-back finished calls of one run at one place read as one row, `+N`. */
-function foldFeed(calls: readonly MapCall[]): MapCall[] {
-  const rows: MapCall[] = [];
-  for (const call of calls) {
-    const prev = rows[rows.length - 1];
-    if (
-      prev &&
-      prev.runId === call.runId &&
-      prev.place === call.place &&
-      prev.state === "done" &&
-      call.state === "done"
-    ) {
-      rows[rows.length - 1] = { ...call, folded: prev.folded + 1 };
-      continue;
-    }
-    rows.push(call);
-  }
-  return rows;
 }
 
 export function buildAgentMap(runs: readonly MapRunInput[]): AgentMapModel {
@@ -446,7 +412,6 @@ export function buildAgentMap(runs: readonly MapRunInput[]): AgentMapModel {
   }));
   const byId = new Map(places.map((p) => [p.place.id, p]));
   const agents: MapAgent[] = [];
-  const all: MapCall[] = [];
 
   runs.forEach((run) => {
     const active = ACTIVE_LEDGER_STATUSES.has(run.status.toLowerCase());
@@ -461,7 +426,6 @@ export function buildAgentMap(runs: readonly MapRunInput[]): AgentMapModel {
       if (call.state === "running") state.running += 1;
       if (call.state === "failed") state.failures += 1;
     }
-    all.push(...calls);
     agents.push({
       runId: run.runId,
       runCode: run.runCode,
@@ -475,20 +439,11 @@ export function buildAgentMap(runs: readonly MapRunInput[]): AgentMapModel {
     });
   });
 
-  // A log line carries a wall-clock time only (HH:MM:SS) with no date, and run `c2113a06`
-  // spans 00:00:00-23:59:44, so sorting on that string puts the end of a midnight-spanning run
-  // before its start. Line order is the only order a log can be trusted on, and it is the
-  // order `all` is already in: each run's calls as its own log wrote them, runs in map order.
-  const ordered = all;
-  return {
-    agents,
-    places,
-    // Model steps light their place but stay out of the feed: one sits
-    // between every pair of calls, and would fill half its rows with "thinking".
-    feed: foldFeed(ordered.filter((c) => c.place !== "model")).slice(-FEED_ROWS).reverse(),
-    calls: ordered,
-    anyActive: agents.some((a) => a.active),
-  };
+  // Only what a component reads: the run list, the place counts, and whether anything is at
+  // work. Collapsing consecutive calls into acts is `buildToolActs`'s job and only its job
+  // (S10) — a second rule here folded `done` pairs alone and disagreed with it on an
+  // `unknown`-state run.
+  return { agents, places, anyActive: agents.some((a) => a.active) };
 }
 
 // ---- geometry ------------------------------------------------------------------------------------
