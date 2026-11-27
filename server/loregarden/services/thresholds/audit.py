@@ -69,6 +69,13 @@ class ThresholdAudit:
 
     documents_quoting: int = 0
     documents_resolving: int = 0
+    #: Documents with at least one Tier-1 quote whose every Tier-1 quote is
+    #: `UNENFORCED`. Their own bucket, because the third value has to hold at
+    #: the DOCUMENT level too: without it such a document sits inside
+    #: `documents_quoting` and inside neither of the other two, so "N quote and
+    #: M resolve" beside "0 Tier-1 unresolved" reads as a drift ratio on a tree
+    #: with no drift. The three buckets partition `documents_quoting`.
+    documents_unenforced_only: int = 0
     tier1_examined: int = 0
     tier1_unresolved: tuple[Tier1Failure, ...] = ()
     tier1_unenforced: int = 0
@@ -111,6 +118,11 @@ def run_audit(
     return ThresholdAudit(
         documents_quoting=len(quoting),
         documents_resolving=len(resolved_paths - failed_paths),
+        # Every Tier-1 outcome is RESOLVED, MISMATCHED, NO_CONSTANT or
+        # UNENFORCED (the scanner emits NOT_EVALUATED only on Tier 2), so what
+        # is left once the failing and the resolving documents are removed is
+        # exactly the set whose every Tier-1 quote no constant enforces.
+        documents_unenforced_only=len(quoting - failed_paths - resolved_paths),
         tier1_examined=len(tier1),
         tier1_unresolved=tuple(
             Tier1Failure(
@@ -139,8 +151,14 @@ def _first_line(audit: ThresholdAudit) -> str:
     """The question an operator asks, answered in one line.
 
     "Is any number an agent is being told right now different from what the code
-    enforces, and how much did nothing check?" — five counts, and the resolving
+    enforces, and how much did nothing check?" — the counts, and the resolving
     count never appears without the not-evaluated count beside it.
+
+    Two things are said here and not only in a docstring, because here is where
+    an operator reads them: the document counts partition into three buckets, so
+    an unenforced-only document is not presented as failing to resolve; and a
+    class count that reads zero by CONVENTION rather than by measurement says so
+    on the line it is printed on.
     """
     classes = ", ".join(
         f"{member.value} {audit.tier2_class_counts.get(member, 0)}" for member in Tier2Class
@@ -148,12 +166,18 @@ def _first_line(audit: ThresholdAudit) -> str:
     modes = ", ".join(
         f"{member.value} {audit.mode_counts.get(member, 0)}" for member in ResolutionMode
     )
+    unresolved_documents = len({failure.path for failure in audit.tier1_unresolved})
     return (
-        f"{audit.documents_quoting} agent-facing documents quote a registered number and "
-        f"{audit.documents_resolving} resolve; {len(audit.tier1_unresolved)} Tier-1 unresolved; "
+        f"{audit.documents_quoting} agent-facing documents quote a registered number: "
+        f"{audit.documents_resolving} resolve, {unresolved_documents} hold an unresolved "
+        f"quote, {audit.documents_unenforced_only} quote only numbers no constant enforces; "
+        f"{len(audit.tier1_unresolved)} Tier-1 unresolved; "
         f"{audit.tier2_not_evaluated} Tier-2 not evaluated; "
         f"{audit.tier1_unenforced} Tier-1 registered-unenforced. "
-        f"Tier-2 classes: {classes}. "
+        f"Tier-2 classes: {classes} "
+        f"(`{Tier2Class.DATE.value}` reads 0 over any real corpus by convention, not by "
+        f"measurement: a date span is counted as a date quote only when its sentence holds "
+        f"no other numeral). "
         f"Stated holes: single-digit quotes {audit.single_digit_hole}, "
         f"numerals inside a fence {audit.fenced_block_hole}. "
         f"Document modes: {modes}. "

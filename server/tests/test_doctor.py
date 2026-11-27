@@ -757,8 +757,19 @@ def test_threshold_audit_changes_no_react_surface():
     files and the tree has one, and this test must not fail for a reason the
     ticket is not about. A later ticket that adds a pane reopens all five
     states; this is what keeps that an explicit decision rather than a drift.
+
+    THE DETECTOR ASSERTS IT RAN before it trusts its silence (AC12 clause (j),
+    finding lg-code-knowledge-2812). `grep` is shelled with `check=False`, so in
+    a tree where `client/src` is absent or unreadable — a server-only checkout,
+    a sparse clone, a future tree move — it exits non-zero with empty stdout,
+    `offenders` is empty, and an empty list would read as "no React surface was
+    touched" when nothing was looked at. That is the guard AC2 already applies
+    to the corpus scan, applied to this grep.
     """
     import subprocess
+
+    client_src = Path(REPO_ROOT) / "client" / "src"
+    assert client_src.is_dir(), f"nothing to examine: {client_src} is not a directory"
 
     proc = subprocess.run(
         ["grep", "-rli", "doctor", "client/src"],
@@ -767,10 +778,85 @@ def test_threshold_audit_changes_no_react_surface():
         text=True,
         check=False,
     )
+    # 0 matched, 1 matched nothing; 2 and above is grep itself failing, which is
+    # the case an empty `offenders` would otherwise launder into a pass.
+    assert proc.returncode in (0, 1), (proc.returncode, proc.stderr)
     hits = sorted(line for line in proc.stdout.splitlines() if line.strip())
+    assert hits, "the grep matched nothing at all, so it examined nothing worth trusting"
     offenders = [
         hit
         for hit in hits
         if hit.startswith(("client/src/pages", "client/src/components")) and "__tests__" not in hit
     ]
     assert offenders == [], offenders
+
+
+def test_an_unenforced_only_document_is_accounted_for_at_the_document_level():
+    """AC5 clause (iii) / finding lg-code-knowledge-2813: an UNENFORCED quote is
+    neither resolving nor unresolved — the invariant
+    `test_unenforced_alone_is_a_pass_not_a_fail` states at the QUOTE level — and
+    the DOCUMENT counts must hold the same distinction.
+
+    Measured on this tree, `agent_context/agents/common_assets/test_selection_v1.md`
+    holds Tier-1 quotes that are all UNENFORCED, so it sits inside
+    `documents_quoting` and inside neither `documents_resolving` (no RESOLVED
+    quote) nor `tier1_unresolved` (no failure). `documents_resolving` is
+    `len(resolved_paths - failed_paths)`, so the pair publishes as
+    "4 … quote a registered number and 3 resolve; 0 Tier-1 unresolved" — a drift
+    ratio on a tree with no drift. Every quoting document must land in exactly
+    one published bucket, and that bucket's count must reach the first line.
+    """
+    from loregarden.models.domain.threshold_enums import ResolutionOutcome
+    from loregarden.services.thresholds.audit import audit_finding, run_audit
+    from loregarden.services.thresholds.documents import SOURCE_DOCS
+    from loregarden.services.thresholds.registry import THRESHOLDS
+    from loregarden.services.thresholds.scan import QuoteTier, scan_corpus
+
+    result = scan_corpus(REPO_ROOT, docs=SOURCE_DOCS, thresholds=THRESHOLDS, db_bodies={})
+    per_document: dict[str, set] = {}
+    for quote in result.quotes:
+        if quote.tier is QuoteTier.TIER_1:
+            per_document.setdefault(quote.path, set()).add(quote.outcome)
+    unenforced_only = {
+        path
+        for path, outcomes in per_document.items()
+        if outcomes == {ResolutionOutcome.UNENFORCED}
+    }
+    assert unenforced_only, "no unenforced-only document in the corpus: this test examined nothing"
+
+    audit = run_audit(REPO_ROOT, docs=SOURCE_DOCS, thresholds=THRESHOLDS, db_bodies={})
+    unresolved_documents = {failure.path for failure in audit.tier1_unresolved}
+    published = getattr(audit, "documents_unenforced_only", None)
+    assert published is not None, (
+        "the document counts publish no bucket for a document whose every Tier-1 "
+        f"quote is UNENFORCED; these fall in the gap: {sorted(unenforced_only)}"
+    )
+    assert published == len(unenforced_only), (published, sorted(unenforced_only))
+    assert (
+        audit.documents_resolving + len(unresolved_documents) + published == audit.documents_quoting
+    ), (audit.documents_resolving, sorted(unresolved_documents), published, audit.documents_quoting)
+
+    first = audit_finding(audit).finding.splitlines()[0]
+    assert str(published) in first, first
+
+
+def test_the_no_react_surface_detector_fails_when_there_is_nothing_to_examine(tmp_path):
+    """AC12 clause (j) / finding lg-code-knowledge-2812: the detector must assert
+    it RAN before it trusts its silence.
+
+    `test_threshold_audit_changes_no_react_surface` shells `grep -rli doctor
+    client/src` with `check=False` and asserts nothing about the return code or
+    the hit count. Pointed at a tree with no `client/src` — a server-only
+    checkout, a sparse clone, a future tree move — grep exits non-zero with
+    empty stdout, `offenders` is empty, and the test passes having examined
+    nothing while reporting "no React surface was touched". Pointed at such a
+    tree it must FAIL. This is the guard AC2 already applies to the corpus scan.
+    """
+    import sys
+
+    (tmp_path / "server").mkdir()
+    with mock.patch.object(sys.modules[__name__], "REPO_ROOT", tmp_path):
+        with pytest.raises(AssertionError):
+            test_threshold_audit_changes_no_react_surface()
+
+    test_threshold_audit_changes_no_react_surface()
