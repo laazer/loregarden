@@ -31,6 +31,9 @@ from sqlmodel import Session
 
 #: A docker lease the smoke test seeds already released.
 SETTLED_LEASE_ID = "smoke-settled-lease"
+#: A docker lease the smoke test seeds still in line, for the one tool that
+#: refuses anything else (prioritizing changes only the line).
+WAITING_LEASE_ID = "smoke-waiting-lease"
 
 MCP_DIR = Path(__file__).resolve().parents[1] / "loregarden" / "mcp"
 #: Every module that owns dispatch for some slice of the tool surface. tools.py
@@ -246,6 +249,18 @@ def _args_for(
             "ticket_id": ticket_id,
             "not_a_state_bug": "smoke: the fix leaves nothing persisted behind",
         },
+        "loregarden_record_asserted_not_proven": {
+            "ticket_id": ticket_id,
+            "operation": "record",
+            "claim": "the smoke suite reaches every advertised tool over JSON-RPC",
+            "member_kind": "behaviour",
+            "qualifies_because": "smoke: recorded here to prove the write tool is wired",
+            "owed_artifact": "server/tests/test_mcp_all_tools_smoke.py::test_every_advertised_tool_is_callable",
+            "fallback": "list the tools by hand in review — named, not built",
+            "upstream_id": "lg-code-knowledge-1055",
+            "citation": "spec 6d686e57 §R10.9",
+        },
+        "loregarden_open_claims": {"workspace_slug": ws},
         "loregarden_pin_stage_agent": {
             "ticket_id": ticket_id,
             "agent_id": "backend_implementer",
@@ -352,6 +367,10 @@ def _args_for(
         # seeded already settled: the call is wired up and releases nothing.
         "loregarden_force_release_docker_lease": {
             "lease_id": SETTLED_LEASE_ID,
+            "reason": "smoke",
+        },
+        "loregarden_prioritize_capacity_lease": {
+            "lease_id": WAITING_LEASE_ID,
             "reason": "smoke",
         },
         # hooks_status only reads: the smoke test must not rewrite a real repo's
@@ -502,6 +521,16 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
                 DockerLease(
                     id=SETTLED_LEASE_ID, holder_label="smoke", status=DockerLeaseStatus.RELEASED
                 ),
+                # Bigger than any machine, so no drain a tool sets off grants it:
+                # the startup sweep measures the ceiling, so a claim of nothing fits.
+                DockerLease(
+                    id=WAITING_LEASE_ID,
+                    holder_label="smoke waiting",
+                    status=DockerLeaseStatus.WAITING,
+                    position=1,
+                    cpus=1_000_000.0,
+                    memory_mb=1_000_000_000,
+                ),
             ]
         )
         session.commit()
@@ -552,6 +581,8 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_attach_artifact",
         "loregarden_record_ux_answers",
         "loregarden_record_fix_coverage",
+        "loregarden_record_asserted_not_proven",
+        "loregarden_open_claims",
         "loregarden_write_document",
         "loregarden_list_artifacts",
         "loregarden_ask_operator",
@@ -596,6 +627,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_release_docker_capacity",
         "loregarden_docker_capacity_status",
         "loregarden_force_release_docker_lease",
+        "loregarden_prioritize_capacity_lease",
         "loregarden_list_instances",
         "loregarden_launch_instance",
         "loregarden_instance_status",

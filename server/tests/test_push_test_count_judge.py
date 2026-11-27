@@ -46,6 +46,7 @@ import pytest
 from loregarden.services.capacity_progress import LeaseProgress, describe_progress
 from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE
 from tests.repo_paths import REPO_ROOT
+from tests.source_ast import parse_path
 
 SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
 JUDGE = SCRIPTS / "judge_test_run.py"
@@ -626,18 +627,6 @@ def test_enforcement_lives_in_the_two_scripts_only() -> None:
 # ---- S-1 / S-2: the stated scope, and the corrected premise ----------------
 
 
-def test_the_unavailable_code_is_the_one_gate_runner_already_uses() -> None:
-    """S-1: `could_not_run` reuses gate_runner's existing vocabulary. The pointer
-    is to the constant, not to a call site, and that module gets no edit."""
-    assert GATE_EX_UNAVAILABLE == 69
-    assert JUDGE.exists(), "the judge is what reuses the vocabulary"
-    gate_runner = (REPO_ROOT / "server" / "loregarden" / "services" / "gate_runner.py").read_text(
-        encoding="utf-8"
-    )
-    assert "judge_test_run" not in gate_runner
-    assert COUNT_ENV not in gate_runner
-
-
 def test_nothing_parses_a_count_out_of_the_runners_output() -> None:
     """S-2 and C-2: measured, `-q` prints no `collected N items` line on a run, so
     a stdout parser matches nothing in exactly the cases this guard is about. The
@@ -670,7 +659,7 @@ def test_the_seam_leaves_the_runners_own_output_alone(tmp_path) -> None:
 
 def test_the_judge_needs_only_the_standard_library() -> None:
     """It runs from a git hook, before any project environment is guaranteed."""
-    tree = ast.parse(JUDGE.read_text(encoding="utf-8"))
+    tree = parse_path(JUDGE)
     roots = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):  # py-org: allow-isinstance - walking an AST

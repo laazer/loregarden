@@ -372,6 +372,11 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Input> components/editor/EditorStartPane.tsx:92",
   },
   {
+    selector: ".inbox-panel-body",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Button> components/inbox/InboxSection.tsx:59",
+  },
+  {
     selector: ".initiative-create-picked-list",
     reason: "tabbable",
   },
@@ -631,16 +636,6 @@ export const BASELINE: readonly BaselineEntry[] = [
     selector: ".studio-editor",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <Button> components/studio/gates/GateStudioPanel.tsx:277",
-  },
-  {
-    selector: ".studio-preview-card-body--compact",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
-  },
-  {
-    selector: ".studio-preview-modal-scroll",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
   },
   {
     selector: ".studio-version-body",

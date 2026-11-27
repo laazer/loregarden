@@ -395,6 +395,13 @@ class DoctorCheck(str, Enum):
     #: The dev server is not following main: its checkout is on another branch,
     #: has diverged, or refused the fast-forward (`services.follow_main`).
     SERVER_FOLLOWS_MAIN = "server_follows_main"
+    #: The server's Python is translated (Rosetta): twice the cpu for the same work.
+    NATIVE_PYTHON = "native_python"
+    #: The git the server and hooks spawn runs translated (Rosetta), or the hooks'
+    #: bash does, so the git a hook script runs itself starts translated.
+    NATIVE_GIT = "native_git"
+    #: A module kept for a ticket (`kept-for:`) whose ticket is over or unknown.
+    KEPT_CODE_TICKETS = "kept_code_tickets"
 
 
 class PortabilityState(str, Enum):
@@ -520,6 +527,11 @@ class ArtifactKind(StrEnum):
     #: in the bad state are repaired, which invariant catches re-entry, which test
     #: proves prevention, and the learning (`services.fix_coverage`).
     FIX_COVERAGE = "fix_coverage"
+    #: One claim we believe without proof: the artifact it is owed, the fallback
+    #: named and not built, and the reason it joined the class
+    #: (`services.asserted_not_proven`). The column stays `str`, so this member
+    #: needs no migration.
+    ASSERTED_NOT_PROVEN = "asserted_not_proven"
     #: One landing's verification receipt: whether a suite ran against the tree
     #: this ticket landed, and what it said (`services.land_verification`). A
     #: kind of its own rather than a title convention, because the Outputs tab's

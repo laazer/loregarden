@@ -57,6 +57,7 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.CREATE_MEMORY_RELATION.value: OperationId.MEMORY_RELATION_CREATE,
     McpTool.DOCKER_CAPACITY_STATUS.value: OperationId.DOCKER_CAPACITY_STATUS,
     McpTool.FORCE_RELEASE_DOCKER_LEASE.value: OperationId.DOCKER_LEASE_FORCE_RELEASE,
+    McpTool.PRIORITIZE_CAPACITY_LEASE.value: OperationId.DOCKER_LEASE_PRIORITIZE,
     McpTool.DISK_USAGE.value: OperationId.DISK_USAGE,
     McpTool.SYNC_GITHUB_ISSUES.value: OperationId.GITHUB_ISSUES,
     McpTool.CHECK_ORGANIZATION.value: OperationId.ORGANIZATION_CHECK,
@@ -68,6 +69,9 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     # A stage's question for the operator, and the ticket's list of them.
     McpTool.ASK_OPERATOR.value: OperationId.OPERATOR_QUESTION_ASK,
     McpTool.LIST_OPERATOR_QUESTIONS.value: OperationId.OPERATOR_QUESTION_LIST,
+    # The asserted-not-proven debt class.
+    McpTool.RECORD_ASSERTED_NOT_PROVEN.value: OperationId.ASSERTED_CLAIM_RECORD,
+    McpTool.OPEN_CLAIMS.value: OperationId.ASSERTED_CLAIMS_OPEN,
     # A stage's question to an earlier stage on its ticket.
     McpTool.ASK_EARLIER_STAGE.value: OperationId.STAGE_ASK,
 }

@@ -63,11 +63,13 @@ from loregarden.services.invariant_registry import (
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
+    DIFFS_SHOW_NO_DELETED_FILE_HEADER,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     EVERY_BLOCK_IS_SETTLED,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     EXHAUSTED_GATES_BLOCK,
+    EXTERNAL_RUNS_RECORD_THEIR_START,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
@@ -83,13 +85,16 @@ from loregarden.services.invariant_registry import (
     LANDINGS_CARRY_THE_WORK,
     LANDINGS_SURVIVE_THEIR_BRANCH,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
+    NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     ORPHANED_SYMBOL_MAP_PARTITION,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
+    PARKED_STARTS_KEEP_THEIR_KEY,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
     PUBLISH_CARDS_CLOSE,
+    QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
     QUEUED_OVERRIDES_APPLY,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
     REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
@@ -106,7 +111,9 @@ from loregarden.services.invariant_registry import (
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
     UNAVAILABLE_GATES_ARE_NOT_WORK,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
+    UNJUDGED_GATES_CLOSE,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
+    UNSTARTED_RUNS_HOLD_NO_START_KEY,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
@@ -415,10 +422,23 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # PENDING with no block, as the stop would have.
     _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
     _invariant(IDLE_TICKETS_ARE_HELD),
+    # A start's idempotency key on a claim that never ran, or missing from the run
+    # a lane started for it: a retry would replay nothing, or start a second run
+    # (lg-workflow-integrity-2797).
+    _invariant(UNSTARTED_RUNS_HOLD_NO_START_KEY),
+    _invariant(PARKED_STARTS_KEEP_THEIR_KEY),
     # A park card whose stage left AWAITING without it being answered (a
     # requeue, a hand move): every answer on it would move a stage it no longer
     # describes (lg-workflow-integrity-2759). Closed as superseded.
     _invariant(STALE_PARKS_ARE_CLOSED),
+    # A stage sign-off waiting on a person whose ticket's review kit says nothing
+    # is theirs to judge: opened outside a run, or the kit came later
+    # (lg-gate-studio-2810). Approved, with the kit's proof on the history.
+    _invariant(UNJUDGED_GATES_CLOSE),
+    # A stage dispatched past one whose gate never ran: the builtin driver runs an
+    # owed gate before it picks a stage, so one dated after that is a path around
+    # it (lg-workflow-integrity-2777). Report-only; the next gate clears it.
+    _invariant(NO_STAGE_RUNS_PAST_AN_UNRUN_GATE),
     # A ticket created over a write-time size cap: the write guards make that
     # unreachable, so a violation dated after they landed is a writer that
     # walked around one (lg-milestone-that-2250). Report-only — only a person
@@ -436,6 +456,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # queue after its entry stopped leaves nothing for anyone to do
     # (lg-milestone-that-2641).
     _invariant(STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR, at_startup=False),
+    # A queued entry still naming a head that left the line (lg-milestone-that-2808).
+    # DB only; at startup too, so labels a dead process left behind are right at boot.
+    _invariant(QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD),
     # A map partition whose checkout is gone. Inert when it ships: nothing
     # builds the map in production yet (lg-code-knowledge-281), so the table
     # is empty and the detector reports nothing to judge rather than nothing
@@ -447,6 +470,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # grade a backlog, and boot should not wait on it (lg-improved-memory-2772).
     _invariant(CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS, at_startup=False),
     _invariant(BRIEFINGS_COUNT_WHAT_THEY_DELIVERED, at_startup=False),
+    # Stored diffs a parser fixed since rendered wrongly. Not at startup: it
+    # reads every diff artifact naming the bad row, and nothing waits on it.
+    _invariant(DIFFS_SHOW_NO_DELETED_FILE_HEADER, at_startup=False),
+    # External runs that finished with no start commit; report-only, since the
+    # commit cannot be recovered (lg-verdict-outcome-2756).
+    _invariant(EXTERNAL_RUNS_RECORD_THEIR_START, at_startup=False),
 )
 
 

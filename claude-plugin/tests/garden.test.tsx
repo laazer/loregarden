@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
-import { BAR_CELLS, failedToday, filledCells, needsYouRows, parseApprovals, parseRuns, parseTickets, readGarden } from '../hooks/garden-data'
+import { BAR_CELLS, failedToday, filledCells, needsYouRows, parseApprovals, parseRuns, parseTickets, readGarden, waitText } from '../hooks/garden-data'
 
 const PANE = {
   plugin: 'loregarden',
@@ -77,7 +77,7 @@ const queue = {
 const capacity = {
   host: { ceiling: { cpus: 7, memory_mb: 48332 }, in_use: { cpus: 6, memory_mb: 12288 } },
   holders: [
-    // The live case: a suite that reported FAILED 75 minutes ago and still holds 4 CPUs.
+    // A suite that reported FAILED 75 minutes ago, has used no CPU for 22, and still holds 4.
     {
       lease_id: 'h1',
       holder_label: '2490 full server suite (2) · paper-review-2610@claude/dispatch-idempotency · pid 79180',
@@ -87,6 +87,31 @@ const capacity = {
       memory_mb: 8192,
       held_seconds: 7200,
       progress: { summary: 'FAILED: pytest on 1 file(s) (5/5)', reported_at: '2026-11-09T14:45:00+00:00' },
+      activity: { idle_seconds: 1325, looks_hung: true },
+    },
+    // Live on 2026-11-25: a test overwrote the suite's report, and the suite went on working.
+    {
+      lease_id: 'h3',
+      holder_label: 'server baseline · vacwt · pid 18683',
+      holder: { what: 'server baseline', worktree: 'vacwt', pid: 18683 },
+      footprint: 'heavy',
+      cpus: 3,
+      memory_mb: 8192,
+      held_seconds: 6600,
+      progress: { summary: 'passed: the test step · 7/7 (100%)', reported_at: '2026-11-09T15:40:00+00:00' },
+      activity: { idle_seconds: 30, looks_hung: false },
+    },
+    // Held by a build that samples nothing: an old report, and no verdict to draw.
+    {
+      lease_id: 'h4',
+      holder_label: 'landing 12 · pid 400',
+      holder: { what: 'landing 12', pid: 400 },
+      footprint: 'heavy',
+      cpus: 3,
+      memory_mb: 8192,
+      held_seconds: 2400,
+      progress: { summary: 'pytest (1/2)', reported_at: '2026-11-09T15:30:00+00:00' },
+      activity: null,
     },
     // Held by the run on lane 1: drawn on that ticket's card, not as its own.
     { lease_id: 'h2', holder_label: 'run r9', agent_run_id: 'r9', ticket_id: 't9', footprint: 'stack', cpus: 2, memory_mb: 4096, held_seconds: 300 },
@@ -124,16 +149,17 @@ type Answer = { status: number; ok: boolean; headers: Record<string, string>; te
 const ok = (body: unknown): Answer => ({ status: 200, ok: true, headers: {}, text: JSON.stringify(body) })
 const down: Answer = { status: 502, ok: false, headers: {}, text: '' }
 
-/** The engine beneath the plugin: a server answering by path, and a record of the status line and toasts. */
-function engine(on: On, answer: (path: string) => Answer) {
-  const seen = { status: [] as (string | undefined)[], toasts: [] as string[] }
+/** The engine beneath the plugin: a server answering by path, and a record of the panes, status line and toasts. */
+function engine(on: On, answer: (path: string) => Answer, paneRefusal = '') {
+  const seen = { opened: [] as string[], status: [] as (string | undefined)[], toasts: [] as string[] }
   on('command.register', () => ({ value: { command: 'garden' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_, e) => {
+    seen.opened.push(e.id)
+    return paneRefusal ? { deny: paneRefusal } : { value: { isPlaced: true } }
+  })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('clock.now', () => ({ value: NOW }))
-  // Timers never fire here: each test reads through /garden, so nothing outlives it.
-  on('clock.every', () => ({ deny: 'no timers in a test' }))
-  on('clock.after', () => ({ deny: 'no timers in a test' }))
+  // Held until a test moves it, so no timer outlives a test.
+  const clock = mock.clock(on, { now: NOW })
   on('http.fetch', (_, e) => ({ value: answer(e.url.replace('http://127.0.0.1:8000', '')) }))
   on('ui.status', (_, e) => {
     seen.status.push(e.text)
@@ -143,7 +169,7 @@ function engine(on: On, answer: (path: string) => Answer) {
     seen.toasts.push(e.text)
     return { value: undefined }
   })
-  return seen
+  return { ...seen, clock }
 }
 
 const SERVER = (path: string) => (path in ANSWERS ? ok(ANSWERS[path]) : down)
@@ -188,7 +214,11 @@ test("the panel's sections, capacity first, answer from the server on every surf
     expect(await ui.find({ type: 'Text', text: /CPU 6\/7/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /run r9/ })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /pid 79180/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /silent for 1h, still holding/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /no CPU or progress for 22m, may be hung · last: FAILED/ })).toBeDefined()
+    // Only that one: a working command with an old report is not called hung.
+    expect(await ui.find({ type: 'Text', text: /hung · last: (passed|pytest)/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /passed: the test step · 7\/7 \(100%\) · 20m/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /no report for 30m, CPU use not measured · last: pytest/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Waiting for capacity · 1/ })).toBeDefined()
 
     // Recent activity.
@@ -209,6 +239,42 @@ test('an unreachable server says so, with a way to retry, and toasts once per ou
   expect(seen.toasts).toHaveLength(1)
   expect(seen.status.at(-1)).toBe('🥀 Loregarden unreachable')
   await ui.unmount()
+})
+
+test('a session start leaves the panel closed by default', async ($, on) => {
+  const seen = engine(on, SERVER)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(seen.opened).toEqual([])
+})
+
+// The desktop app starts a session with nothing attached and nobody at the prompt.
+for (const start of [
+  { surface: 'terminal', isInteractive: true },
+  { surface: null, isInteractive: false },
+] as const) {
+  const where = start.surface ?? 'nothing attached yet'
+  test(`openOnStart opens the panel once, every source read: ${where}`, { options: { openOnStart: true } }, async ($, on) => {
+    const seen = engine(on, SERVER)
+    await $.session.start({ cwd: '/', ...start })
+    await seen.clock.settle()
+
+    expect(seen.opened).toEqual(['loregarden-garden'])
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await ui.find({ type: 'Link', text: /^#830$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /reference_surveyor/ })).toBeDefined()
+    await ui.unmount()
+  })
+}
+
+test('openOnStart says why a refused panel is missing, and the session still starts', { options: { openOnStart: true } }, async ($, on) => {
+  const seen = engine(on, SERVER, 'another plugin holds it')
+  const started = await $.session.start({ cwd: '/here', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+
+  expect(started).toEqual({ cwd: '/here' })
+  expect(seen.toasts).toHaveLength(1)
+  expect(seen.toasts[0]).toContain('another plugin holds it')
 })
 
 test('one source failing names it and leaves the other sections working', async ($, on) => {
@@ -320,4 +386,13 @@ test('a meter fills in proportion and stays inside its cells, even past the ceil
   expect(filledCells(0, 7)).toBe(0)
   expect(filledCells(9, 7)).toBe(BAR_CELLS)
   expect(filledCells(3, 0)).toBe(0)
+})
+
+test('a capacity wait shows the range it likely falls in, and only where there is one', () => {
+  const wait = (seconds: number | null, low: number | null, high: number | null) =>
+    waitText({ waitSeconds: seconds, waitLowSeconds: low, waitHighSeconds: high })
+  expect(wait(2400, 720, 5400)).toBe('~40m, 12m–1h')
+  expect(wait(600, null, null)).toBe('~10m')
+  expect(wait(600, 605, 610)).toBe('~10m')
+  expect(wait(null, null, null)).toBe('')
 })

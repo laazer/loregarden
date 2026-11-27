@@ -36,9 +36,11 @@ from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
+from loregarden.services.diff_artifact_repair import DIFFS_SHOW_NO_DELETED_FILE_HEADER
 from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
+from loregarden.services.external_run_boundary import EXTERNAL_RUNS_RECORD_THEIR_START
 from loregarden.services.finding_placement_checks import (
     follow_ups_under_their_source,
     unrecorded_children_of_a_run,
@@ -60,6 +62,7 @@ from loregarden.services.learning_ledger_invariants import (
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
 )
 from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_live_run_refusal
+from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.parallel_queue import (
@@ -93,6 +96,10 @@ from loregarden.services.scope_invariants import (
 )
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
 from loregarden.services.stale_park_invariant import STALE_PARKS_ARE_CLOSED
+from loregarden.services.start_key_invariants import (
+    PARKED_STARTS_KEEP_THEIR_KEY,
+    UNSTARTED_RUNS_HOLD_NO_START_KEY,
+)
 from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
@@ -118,6 +125,8 @@ from loregarden.services.unavailable_gate_blocks import (
     refile_as_harness,
     work_blocks_from_unavailable_gates,
 )
+from loregarden.services.ungated_stage_invariant import NO_STAGE_RUNS_PAST_AN_UNRUN_GATE
+from loregarden.services.unjudged_gate_invariant import UNJUDGED_GATES_CLOSE
 from loregarden.services.unpublished_trees import publish_trees as _publish_unpublished_trees
 from loregarden.services.unpublished_trees import violations as _unpublished_tree_violations
 from loregarden.services.unresolved_ledger import (
@@ -1258,6 +1267,8 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
+    DIFFS_SHOW_NO_DELETED_FILE_HEADER,
+    EXTERNAL_RUNS_RECORD_THEIR_START,
     QUEUED_OVERRIDES_APPLY,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
@@ -1308,9 +1319,14 @@ INVARIANTS: tuple[Invariant, ...] = (
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     IDLE_TICKETS_ARE_HELD,
     STALE_PARKS_ARE_CLOSED,
+    UNJUDGED_GATES_CLOSE,
+    NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
+    QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
     ORPHANED_SYMBOL_MAP_PARTITION,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
+    UNSTARTED_RUNS_HOLD_NO_START_KEY,
+    PARKED_STARTS_KEEP_THEIR_KEY,
 )

@@ -220,6 +220,87 @@ describe("DockerQueueBoard", () => {
     expect(within(screen.getByTestId("docker-waiting-w2")).getByText("2")).toBeInTheDocument();
   });
 
+  it("shows the range a wait is likely to fall in, beside the figure", () => {
+    render(
+      <DockerQueueBoard
+        status={status({
+          waiting: [
+            lease({
+              lease_id: "w1",
+              status: "waiting",
+              position: 1,
+              estimated_wait_seconds: 2400,
+              estimated_wait_low_seconds: 720,
+              estimated_wait_high_seconds: 5400,
+              estimate_basis: "history",
+            }),
+          ],
+        })}
+        {...idle}
+      />,
+    );
+
+    const row = within(screen.getByTestId("docker-waiting-w1"));
+    expect(row.getByText("starts in ≈ 40m")).toBeInTheDocument();
+    expect(row.getByText("likely 12m–1.5h")).toBeInTheDocument();
+  });
+
+  it("states no range where there is none, or where both ends read the same", () => {
+    render(
+      <DockerQueueBoard
+        status={status({
+          waiting: [
+            lease({
+              lease_id: "w1",
+              status: "waiting",
+              position: 1,
+              estimated_wait_seconds: 900,
+              estimate_basis: "ttl_bound",
+            }),
+            lease({
+              lease_id: "w2",
+              status: "waiting",
+              position: 2,
+              estimated_wait_seconds: 600,
+              estimated_wait_low_seconds: 590,
+              estimated_wait_high_seconds: 605,
+              estimate_basis: "history",
+            }),
+          ],
+        })}
+        {...idle}
+      />,
+    );
+
+    expect(screen.getByText("starts in ≤ 15m")).toBeInTheDocument();
+    expect(screen.getByText("starts in ≈ 10m")).toBeInTheDocument();
+    expect(screen.queryByText(/likely/)).not.toBeInTheDocument();
+  });
+
+  it("says why a claim was put ahead of the line, on a waiter and on a holder", () => {
+    render(
+      <DockerQueueBoard
+        status={status({
+          holders: [lease({ lease_id: "h1", priority_reason: "unblocks every suite" })],
+          waiting: [
+            lease({
+              lease_id: "w1",
+              status: "waiting",
+              position: 1,
+              priority_reason: "fix push stuck behind 16 suites",
+            }),
+            lease({ lease_id: "w2", status: "waiting", position: 2 }),
+          ],
+        })}
+        {...idle}
+      />,
+    );
+
+    expect(screen.getByTestId("docker-priority-w1")).toHaveTextContent("fix push stuck behind 16 suites");
+    expect(screen.getByTestId("docker-priority-h1")).toHaveTextContent("unblocks every suite");
+    expect(screen.queryByTestId("docker-priority-w2")).not.toBeInTheDocument();
+  });
+
   it("says a wait is unknown rather than guessing", () => {
     render(
       <DockerQueueBoard
@@ -310,6 +391,17 @@ describe("DockerQueueBoard", () => {
     expect(within(screen.getByTestId("docker-slot-lease-1")).getByText("tsc -b (2/3)")).toBeInTheDocument();
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     expect(screen.queryByTestId("docker-progress-lease-2")).not.toBeInTheDocument();
+  });
+
+  it("marks a holder that looks hung, and not one that is only idle for now", () => {
+    const hung = lease({ lease_id: "hung", activity: { idle_seconds: 1325, looks_hung: true } });
+    const idling = lease({ lease_id: "idling", activity: { idle_seconds: 300, looks_hung: false } });
+    render(<DockerQueueBoard status={status({ holders: [hung, idling] })} {...idle} />);
+
+    const card = screen.getByTestId("docker-slot-hung");
+    expect(within(card).getByText("may be hung")).toBeInTheDocument();
+    expect(within(card).getByText(/no CPU or progress for 22m/)).toBeInTheDocument();
+    expect(within(screen.getByTestId("docker-slot-idling")).getByText("holding")).toBeInTheDocument();
   });
 
   it("links a lease to its ticket only when it names one", () => {

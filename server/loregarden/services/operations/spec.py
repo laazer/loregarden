@@ -95,7 +95,10 @@ class OperationId(StrEnum):
     MEMORY_STATUS = "memory_status"
     MEMORY_RELATION_CREATE = "memory_relation_create"
     DOCKER_CAPACITY_STATUS = "docker_capacity_status"
+    #: The board as the page reads it: no poll, no measuring; a read.
+    DOCKER_CAPACITY_BOARD = "docker_capacity_board"
     DOCKER_LEASE_FORCE_RELEASE = "docker_lease_force_release"
+    DOCKER_LEASE_PRIORITIZE = "docker_lease_prioritize"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
@@ -120,6 +123,10 @@ class OperationId(StrEnum):
     #: (`operator_questions.py`), and the list a ticket shows of them.
     OPERATOR_QUESTION_ASK = "operator_question_ask"
     OPERATOR_QUESTION_LIST = "operator_question_list"
+    #: The asserted-not-proven debt class (`asserted_claims.py`): write one
+    #: member, and read the class.
+    ASSERTED_CLAIM_RECORD = "asserted_claim_record"
+    ASSERTED_CLAIMS_OPEN = "asserted_claims_open"
     #: A stage run's question to an earlier stage on its ticket (`stage_asks.py`).
     STAGE_ASK = "stage_ask"
     #: The Review page: the queue, a capture, and the build launcher and try-it

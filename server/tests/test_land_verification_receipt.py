@@ -51,6 +51,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from unittest import mock
 
@@ -666,10 +667,10 @@ def test_the_armed_commands_are_in_the_only_form_that_can_execute():
     assert script[0] == "bash" and (REPO_ROOT / script[1]).is_file(), script
     assert shlex.split(JEST_COMMAND)[:3] == ["npm", "--prefix", "client"]
     # The base `_verify_candidate` exports is the one the script narrows by.
-    assert 'BASE="$(push_base "$ROOT")"' in (REPO_ROOT / script[1]).read_text(encoding="utf-8")
+    assert 'BASE="$(select_base "$ROOT")"' in (REPO_ROOT / script[1]).read_text(encoding="utf-8")
     push_base = REPO_ROOT / ".lefthook" / "scripts" / "push-base.sh"
     resolved = subprocess.run(
-        ["bash", "-c", 'source "$1" && push_base "$2"', "_", str(push_base), str(REPO_ROOT)],
+        ["bash", "-c", 'source "$1" && select_base "$2"', "_", str(push_base), str(REPO_ROOT)],
         env={**os.environ, LAND_BASE_ENV: "the-exported-base"},
         capture_output=True,
         text=True,
@@ -957,11 +958,19 @@ LANDED_SHA_WRITERS = frozenset(
 
 
 def _landed_sha_writers() -> set[tuple[str, str]]:
-    """Every `<expr>.landed_sha = …` under `loregarden/`, by file and function."""
+    """Every `<expr>.landed_sha = …` under `loregarden/`, by file and function.
+
+    Only files that spell the attribute are parsed: an assignment target names
+    it verbatim (after NFKC, as Python normalizes identifiers), and parsing the
+    whole package is most of this test's cost.
+    """
     package = REPO_ROOT / "server" / "loregarden"
     found: set[tuple[str, str]] = set()
     for source in sorted(package.rglob("*.py")):
-        tree = ast.parse(source.read_text(encoding="utf-8"))
+        text = source.read_text(encoding="utf-8")
+        if "landed_sha" not in unicodedata.normalize("NFKC", text):
+            continue
+        tree = ast.parse(text)
         for node in ast.walk(tree):
             if not isinstance(
                 node, ast.FunctionDef | ast.AsyncFunctionDef

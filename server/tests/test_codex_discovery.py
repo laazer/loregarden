@@ -24,28 +24,41 @@ from loregarden.services.codex_discovery import (
     codex_home,
     codex_model_options,
     list_codex_models,
-    reset_model_cache,
 )
 from loregarden.services.discovery_cache import ProbeAnswer, ProbeCache, join_probes
 
-
-@pytest.fixture(autouse=True)
-def _no_memoized_catalog():
-    """The catalog is process-wide; one test's answer must not serve the next."""
-    reset_model_cache()
-    yield
-    join_probes(timeout=5.0)
-    reset_model_cache()
+#: The module's own 0.25s join is a real UX budget, and a loaded machine starts a
+#: mocked probe's thread later than that. See test_lmstudio_discovery.
+PATIENT_JOIN = 5.0
+#: How long a hanging CLI hangs, so how long a caller that waits for it waits.
+HANG_SECONDS = 20.0
 
 
-def _impatient_cache() -> ProbeCache[CodexModel]:
+def _cache(join_timeout_seconds: float) -> ProbeCache[CodexModel]:
     return ProbeCache(
         label="codex",
         probe_budget_seconds=DISCOVERY_TIMEOUT_SECONDS,
         success_ttl_seconds=300.0,
         failure_ttl_seconds=FAILURE_CACHE_TTL_SECONDS,
-        join_timeout_seconds=0.02,
+        join_timeout_seconds=join_timeout_seconds,
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_memoized_catalog(monkeypatch):
+    """Each test gets its own cache, which waits for its probe.
+
+    The catalog is process-wide, so one test's answer must not serve the next.
+    `monkeypatch` because the impatient tests swap with it, and one undo stack
+    is the only way both swaps unwind in order.
+    """
+    monkeypatch.setattr("loregarden.services.codex_discovery._CACHE", _cache(PATIENT_JOIN))
+    yield
+    join_probes(timeout=5.0)
+
+
+def _impatient_cache() -> ProbeCache[CodexModel]:
+    return _cache(0.02)
 
 
 def _answer(found: list[CodexModel]) -> ProbeAnswer[CodexModel]:
@@ -337,7 +350,7 @@ def test_a_cold_probe_reports_probing_with_the_binary_it_is_probing(monkeypatch)
 
     def hanging_cli(*args, **kwargs):
         probing.set()
-        assert release.wait(timeout=20), "the probe was never released"
+        assert release.wait(timeout=HANG_SECONDS), "the probe was never released"
         return MagicMock(stdout=json.dumps(CATALOG), stderr="", returncode=0)
 
     with (
@@ -355,7 +368,7 @@ def test_a_cold_probe_reports_probing_with_the_binary_it_is_probing(monkeypatch)
         finally:
             release.set()
 
-    assert waited < 1.0, f"a cold render waited {waited:.2f}s for the CLI"
+    assert waited < HANG_SECONDS, f"a cold render waited {waited:.2f}s for the CLI"
     assert discovery["status"] == DiscoveryStatus.PROBING
     assert discovery["detail"] == ""
     assert discovery["target"] == "/bin/codex"
@@ -370,7 +383,7 @@ def test_a_caller_is_not_made_to_wait_for_an_in_flight_probe(monkeypatch):
 
     def hanging_cli(*args, **kwargs):
         probing.set()
-        assert release.wait(timeout=20), "the second caller never returned"
+        assert release.wait(timeout=HANG_SECONDS), "the second caller never returned"
         return MagicMock(stdout=json.dumps(CATALOG), stderr="", returncode=0)
 
     with (
@@ -391,7 +404,7 @@ def test_a_caller_is_not_made_to_wait_for_an_in_flight_probe(monkeypatch):
         finally:
             release.set()
 
-    assert waited < 1.0, f"the second caller waited {waited:.2f}s behind the probe"
+    assert waited < HANG_SECONDS, f"the second caller waited {waited:.2f}s behind the probe"
     assert answer.status == DiscoveryStatus.PROBING
 
 

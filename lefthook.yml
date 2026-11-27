@@ -28,9 +28,16 @@
 #     first failure is the one worth reading — a cascade dominates the output and
 #     picks the wrong suspect — and it bounds what a broken push costs on a
 #     loaded box. CI runs to completion, so the full count is never lost.
-#   - Both fall back to the full suite for any change they cannot map, and CI
-#     still runs everything on every PR — a green push predicts CI, it no longer
-#     proves it. LOREGARDEN_FULL_TESTS=1 runs the full suites here.
+#   - pytest never runs the full suite on a push: at most
+#     LOREGARDEN_PUSH_TEST_FILES (default 40) files nearest the change, or an
+#     even sample when it cannot map the change (push-base.sh). jest falls back
+#     to its full suite for a change it cannot map. CI and the merge queue run
+#     everything before anything lands — a green push predicts CI, it does not
+#     prove it. LOREGARDEN_FULL_TESTS=1 runs the full suites here. server-tests
+#     prints its time against LOREGARDEN_PUSH_BUDGET_SECONDS and logs every run,
+#     full-suite reason included (push_run_log.py report). A hard ceiling,
+#     LOREGARDEN_TEST_WALL_LIMIT_SECONDS (default 1800), stops and fails any hook
+#     pytest run, push or landing, naming the slowest files (wall_limit.py).
 #   - They run one after the other, NOT in parallel. server-tests is an xdist
 #     run that takes every core it can get; jest sharing those cores with it
 #     lost roughly 2x on wall-clock, and the stress tests that inherit jest's
@@ -118,6 +125,12 @@ pre-commit:
             # in a gate went undetected by the gate itself.
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
             run: bash .lefthook/scripts/server_python.sh .lefthook/scripts/py_silent_except_check.py {staged_files}
+          - name: py-ceiling-marker
+            # Python knowingly-insufficient ceiling markers
+            # The gate scripts are graded by the rules they enforce: this one names
+            # the marker in its own messages, so it has to clear its own bar.
+            glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
+            run: bash .lefthook/scripts/server_python.sh .lefthook/scripts/py_ceiling_marker_check.py {staged_files}
           - name: md-report
             # Report markdown written into the tree
             glob: "{*.md,**/*.md}"
@@ -166,6 +179,10 @@ pre-commit:
             # Motion check (layout-property animation, hardcoded durations, reduced-motion policy)
             glob: "client/**/*.css"
             run: bash .lefthook/scripts/ts-motion.sh {staged_files}
+          - name: ts-unreachable
+            # Every client module is imported, or names the open ticket it waits for (kept-for:)
+            glob: "client/**/*.{ts,tsx}"
+            run: bash .lefthook/scripts/ts-unreachable.sh
 
 # commit-msg — the one hook that sees both a merge's result and its message:
 #   - merge-drops: a merge concluded by hand may not delete a file only its own
@@ -222,17 +239,18 @@ pre-push:
       # Server tests (ruff full + pytest on reached tests)
       # The script directories too: their ruff runs here, and their tests live
       # in server/tests (select_pytest_targets.py selects the tests naming them).
+      # push-server-tests.sh queues nothing for tests that passed on this tree.
       glob: *server_tests_glob
       skip:
         - run: bash .lefthook/scripts/staged-push.sh server-tests
       interactive: true
       run: >-
+        bash .lefthook/scripts/push-server-tests.sh
         bash .lefthook/scripts/capacity-run.sh "pre-push server-tests"
         --footprint heavy --workspace loregarden
         -- bash .lefthook/scripts/server-tests.sh
-    # `stack` (2 cpus / 4 GB), not `heavy`: on a 7-cpu host pool a heavy client
-    # run can never sit beside another push's heavy server suite, so a ~30s
-    # jest run waited out a 15-45 minute one. Measured 2026-10-03, full run:
+    # `stack` (2 cpus / 4 GB), not `heavy`: it fits beside a heavy server suite
+    # more often, and a ~30s jest run once waited out a 15-45 minute one. Measured 2026-10-03, full run:
     # 83s at 4 workers, 132s at 2, peak 2.6-2.9 GB; at 2 workers beside a full
     # 4-worker server suite, 294s and green, no timeouts. The queue is strictly
     # first-come, first-served, so this pays off when a client run reaches the

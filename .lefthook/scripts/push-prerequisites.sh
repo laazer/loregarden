@@ -23,13 +23,13 @@ ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # asks; whenever that run would be the full suite, the answer is yes.
 server_tests_need_client() {
   local base targets
-  base="$(push_base "$ROOT")"
+  base="$(select_base "$ROOT")"
   if [ -n "${LOREGARDEN_FULL_TESTS:-}" ] || [ -z "$base" ]; then
     return 0
   fi
   # Its reason for refusing to narrow is server-tests.sh's to print.
   if ! targets="$(bash "$SCRIPT_DIR/server_python.sh" "$SCRIPT_DIR/select_pytest_targets.py" \
-    --repo "$ROOT" --base "$base" 2>/dev/null)"; then
+    --repo "$ROOT" --base "$base" ${SELECT_REACH[@]+"${SELECT_REACH[@]}"} 2>/dev/null)"; then
     return 0
   fi
   [ -n "$targets" ] || return 0
