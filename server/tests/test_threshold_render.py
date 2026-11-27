@@ -12,13 +12,14 @@ import re
 from pathlib import Path
 
 import pytest
-from loregarden.models.domain.threshold_enums import ProvenanceKind
+from loregarden.models.domain.threshold_enums import ProvenanceKind, ResolutionOutcome
 from loregarden.services.thresholds.registry import THRESHOLDS
 from loregarden.services.thresholds.render import (
     NOT_EVALUATED_WORDS,
     render_stated_provenance,
     render_threshold_block,
 )
+from loregarden.services.thresholds.resolve import resolve_row
 from tests.repo_paths import REPO_ROOT
 from tests.threshold_fixtures import python_const, spec
 
@@ -142,3 +143,135 @@ def test_the_footnote_and_the_block_come_from_the_same_renderer(tmp_path):
     assert row.where_the_constant_lives in footnote
     assert NOT_EVALUATED_WORDS in footnote.lower()
     assert render_stated_provenance((row,), repo_root=tmp_path) == footnote
+
+
+# --- AC5(ii): the header's REGISTRY counts are asserted, not just the file text ---
+#
+# `test_threshold_docs.py::test_generated_block_is_current` compares the file to
+# the renderer's output, so it proves the file matches the renderer and never
+# that the renderer counted correctly. Every number in the header was therefore
+# asserted by nothing — which is this ticket's own defect class, one step up.
+# These recompute the header's counts over `THRESHOLDS` independently of the
+# renderer, per AC5's restatement.
+
+#: Each header count, by the shortest phrase that distinguishes it. Narrow on
+#: purpose: a count the header stops publishing must fail here rather than be
+#: skipped, which is what AC4's rule asks of this surface.
+_HEADER_COUNTS = {
+    "total": r"(\d+) registered rows",
+    "resolving": r"(\d+) read their live value",
+    "unenforced": r"(\d+) are enforced by no constant",
+    "not_evaluated": r"(\d+) are not evaluated",
+}
+
+
+def _header_counts(block: str) -> dict[str, int]:
+    """The four counts the header publishes, parsed out of it."""
+    counts: dict[str, int] = {}
+    for name, pattern in _HEADER_COUNTS.items():
+        found = re.search(pattern, block)
+        assert found is not None, f"the header publishes no {name} count: {block.splitlines()[:4]}"
+        counts[name] = int(found.group(1))
+    return counts
+
+
+def _recount(rows, root: Path) -> dict[str, int]:
+    """The same four counts, computed over the rows without the renderer.
+
+    `resolve_row` is the resolver, not the renderer: the point of AC5's test is
+    that the header's arithmetic is checked by something other than the function
+    that produced it.
+    """
+    outcomes = [resolve_row(root, row).outcome for row in rows]
+    return {
+        "total": len(tuple(rows)),
+        "resolving": sum(1 for outcome in outcomes if outcome is ResolutionOutcome.RESOLVED),
+        "unenforced": sum(1 for outcome in outcomes if outcome is ResolutionOutcome.UNENFORCED),
+        "not_evaluated": sum(
+            1 for row in rows if row.provenance_kind is ProvenanceKind.NOT_EVALUATED
+        ),
+    }
+
+
+def test_the_header_counts_match_the_registry():
+    """AC5(ii): the block header's registry counts, recomputed over THRESHOLDS
+    independently of the renderer that printed them."""
+    block = render_threshold_block(THRESHOLDS, repo_root=REPO)
+    assert _header_counts(block) == _recount(THRESHOLDS, REPO)
+
+
+def test_the_header_counts_are_arithmetic_not_the_live_tree_s_numbers(tmp_path):
+    """Kills the mutant that hardcodes the live tree's header, or prints the row
+    count in all four places: a fixture registry whose four counts are all
+    different and none of them equal to the live registry's."""
+    rows = (
+        spec("RESOLVES", python_const(tmp_path, "a.py", "RESOLVES", "7"), value_display="7"),
+        spec("NO_CONSTANT_A", "none:nothing in this tree enforces it"),
+        spec("NO_CONSTANT_B", "none:nor this one"),
+        spec(
+            "UNJUSTIFIED_A",
+            python_const(tmp_path, "b.py", "UNJUSTIFIED_A", "1"),
+            value_display="1",
+            provenance_kind=ProvenanceKind.NOT_EVALUATED,
+            reason="",
+            source_url="",
+            cannot_see=NOT_EVALUATED_WORDS,
+        ),
+        spec(
+            "UNJUSTIFIED_B",
+            python_const(tmp_path, "c.py", "UNJUSTIFIED_B", "2"),
+            value_display="2",
+            provenance_kind=ProvenanceKind.NOT_EVALUATED,
+            reason="",
+            source_url="",
+            cannot_see=NOT_EVALUATED_WORDS,
+        ),
+        spec(
+            "UNJUSTIFIED_C",
+            python_const(tmp_path, "d.py", "UNJUSTIFIED_C", "3"),
+            value_display="3",
+            provenance_kind=ProvenanceKind.NOT_EVALUATED,
+            reason="",
+            source_url="",
+            cannot_see=NOT_EVALUATED_WORDS,
+        ),
+    )
+    block = render_threshold_block(rows, repo_root=tmp_path)
+    assert _header_counts(block) == {
+        "total": 6,
+        "resolving": 4,
+        "unenforced": 2,
+        "not_evaluated": 3,
+    }
+
+
+def test_the_not_evaluated_count_is_the_provenance_not_the_cannot_see_cell(tmp_path):
+    """Kills the proxy mutant. `cannot_see == 'not evaluated'` and
+    `provenance_kind is NOT_EVALUATED` name the same seven rows in this tree, so
+    counting either passes today. They are not the same fact: AC6 makes
+    NOT_EVALUATED a provenance value, and a row nobody justified whose blind spot
+    IS known would be counted as justified by the proxy — the honest third value
+    used as a hiding place, which is what AC4 exists to stop."""
+    rows = (
+        spec(
+            "UNJUSTIFIED_BUT_UNDERSTOOD",
+            python_const(tmp_path, "a.py", "UNJUSTIFIED_BUT_UNDERSTOOD", "11"),
+            value_display="11",
+            provenance_kind=ProvenanceKind.NOT_EVALUATED,
+            reason="",
+            source_url="",
+            cannot_see="whether text at this size is text anyone needs to read",
+        ),
+    )
+    block = render_threshold_block(rows, repo_root=tmp_path)
+    assert _header_counts(block)["not_evaluated"] == 1, block
+
+
+def test_the_header_prints_a_zero_not_evaluated_count_beside_the_resolving_count(tmp_path):
+    """AC5/AC4: neither publishing place ever prints a resolving count without
+    its not-evaluated count beside it. Kills the mutant that drops the clause
+    when it is zero, which would make 'nothing checked this' read as absent
+    rather than as a measured zero."""
+    rows = (spec("RESOLVES", python_const(tmp_path, "a.py", "RESOLVES", "7"), value_display="7"),)
+    counts = _header_counts(render_threshold_block(rows, repo_root=tmp_path))
+    assert counts == {"total": 1, "resolving": 1, "unenforced": 0, "not_evaluated": 0}
