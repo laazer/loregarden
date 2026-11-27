@@ -27,7 +27,10 @@ class McpTool(StrEnum):
     ATTACH_EVIDENCE = "loregarden_attach_evidence"
     ATTACH_ARTIFACT = "loregarden_attach_artifact"
     RECORD_UX_ANSWERS = "loregarden_record_ux_answers"
+    CLAIM_PATHS = "loregarden_claim_paths"
     RECORD_FIX_COVERAGE = "loregarden_record_fix_coverage"
+    ASK_OPERATOR = "loregarden_ask_operator"
+    LIST_OPERATOR_QUESTIONS = "loregarden_list_operator_questions"
     WRITE_DOCUMENT = "loregarden_write_document"
     LIST_ARTIFACTS = "loregarden_list_artifacts"
     READ_ARTIFACT = "loregarden_read_artifact"
@@ -63,6 +66,7 @@ class McpTool(StrEnum):
     CHECK_ORGANIZATION = "loregarden_check_organization"
     DOCTOR = "loregarden_doctor"
     DISK_USAGE = "loregarden_disk_usage"
+    BRANCH_MOVES = "loregarden_branch_moves"
     DEFER_TICKET = "loregarden_defer_ticket"
     FETCH_REFERENCE = "loregarden_fetch_reference"
     SEARCH_REFERENCE = "loregarden_search_reference"
@@ -77,11 +81,13 @@ class McpTool(StrEnum):
     RELEASE_DOCKER_CAPACITY = "loregarden_release_docker_capacity"
     DOCKER_CAPACITY_STATUS = "loregarden_docker_capacity_status"
     FORCE_RELEASE_DOCKER_LEASE = "loregarden_force_release_docker_lease"
+    PRIORITIZE_CAPACITY_LEASE = "loregarden_prioritize_capacity_lease"
     LIST_INSTANCES = "loregarden_list_instances"
     LIST_UI_ACTIONS = "loregarden_list_ui_actions"
     INVOKE_UI_ACTION = "loregarden_invoke_ui_action"
     LAUNCH_INSTANCE = "loregarden_launch_instance"
     INSTANCE_STATUS = "loregarden_instance_status"
+    RESTART_INSTANCE = "loregarden_restart_instance"
     STOP_INSTANCE = "loregarden_stop_instance"
     SYNC_GITHUB_ISSUES = "loregarden_sync_github_issues"
     GET_INITIATIVE_PLAN = "loregarden_get_initiative_plan"
@@ -93,6 +99,7 @@ class McpTool(StrEnum):
     REMOVE_INITIATIVE_MEMBER = "loregarden_remove_initiative_member"
     PROPOSE_FEATURE_CRITERIA = "loregarden_propose_feature_criteria"
     REGISTER_CHAT_WAIT = "loregarden_register_chat_wait"
+    ASK_EARLIER_STAGE = "loregarden_ask_earlier_stage"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -170,6 +177,7 @@ LOCAL_INSTANCE_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.LIST_INSTANCES,
     McpTool.LAUNCH_INSTANCE,
     McpTool.INSTANCE_STATUS,
+    McpTool.RESTART_INSTANCE,
     McpTool.STOP_INSTANCE,
 )
 
@@ -188,8 +196,14 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     # whichever stage settles them (ui-design, or the implementer that built the
     # surface) needs to be able to record them.
     McpTool.RECORD_UX_ANSWERS,
+    # Declares the files a run is about to change, for its siblings' prompts.
+    McpTool.CLAIM_PATHS,
     # A bug ticket's spec stage cannot pass without its fix coverage record.
     McpTool.RECORD_FIX_COVERAGE,
+    # A question the stage would otherwise have buried in a checkpoint: filed
+    # in the inbox with the default it carries on with (`operator_questions`).
+    McpTool.ASK_OPERATOR,
+    McpTool.LIST_OPERATOR_QUESTIONS,
     # The spec stage's scope round decides the findings filed against its
     # ticket. Offered to every stage like the fix coverage record; the handler
     # refuses any run but the source ticket's own spec (`mcp.discovery_tools`).
@@ -213,6 +227,10 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     # below for why this reverses the first cut.
     *DOCKER_CAPACITY_MCP_TOOLS,
     *LOCAL_INSTANCE_MCP_TOOLS,
+    # A fact or a reason an earlier stage on the ticket already has, asked of
+    # its session instead of re-derived. Offered to every stage; the handler
+    # refuses a judging one (`services.stage_ask`).
+    McpTool.ASK_EARLIER_STAGE,
 )
 
 MEMORY_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
@@ -272,12 +290,15 @@ READ_ONLY_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.DOCTOR,
         # Names and sizes from the disk scan; `rescan` walks metadata only.
         McpTool.DISK_USAGE,
+        # The branch-move ledger's rows; nothing on disk or in git is touched.
+        McpTool.BRANCH_MOVES,
         McpTool.DOCKER_CAPACITY_STATUS,
         # The queue's rows, plus one GitHub read of a testing entry's checks.
         McpTool.MERGE_QUEUE_STATUS,
         McpTool.GET_INITIATIVE_PLAN,
         McpTool.LIST_INSTANCES,
         McpTool.LIST_UI_ACTIONS,
+        McpTool.LIST_OPERATOR_QUESTIONS,
         # Also stamps `ready_at` the first time an instance answers — the
         # registry's own bookkeeping, not a change to anything it describes.
         McpTool.INSTANCE_STATUS,
@@ -309,6 +330,11 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.ATTACH_ARTIFACT,
         McpTool.RECORD_UX_ANSWERS,
         McpTool.RECORD_FIX_COVERAGE,
+        # A warning to siblings about the run's own ticket; it moves nothing.
+        McpTool.CLAIM_PATHS,
+        # Files an inbox card, or the decision block a stage would raise anyway;
+        # gating the question behind a click would ask whether it may ask.
+        McpTool.ASK_OPERATOR,
         # A scope round runs unattended, so an inbox card per finding would
         # stall it. The handler admits only the finding's own spec run, and
         # every decision carries a reason on the record.
@@ -345,7 +371,9 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
 #:
 #: `FORCE_RELEASE_DOCKER_LEASE` is deliberately NOT in this set: it takes
 #: capacity away from something that may still be running, which is the one
-#: action here that can hurt a peer.
+#: action here that can hurt a peer. Nor is `PRIORITIZE_CAPACITY_LEASE`: it
+#: puts one claim ahead of every other waiter, so an agent asking for it goes
+#: to the approval inbox rather than jumping the line on its own say-so.
 CAPACITY_LEASE_MCP_TOOLS: frozenset[McpTool] = frozenset(
     {
         McpTool.RESERVE_DOCKER_CAPACITY,
@@ -365,9 +393,11 @@ CAPACITY_LEASE_MCP_TOOLS: frozenset[McpTool] = frozenset(
 #: of this control plane on a spare port. Gating *stop* would leak: an agent
 #: that must wait on a human to clean up will not, and the instance holds its
 #: port and its snapshot until someone notices. Stop cannot reach main, which
-#: registered itself; the manager refuses with `not_managed`.
+#: registered itself; the manager refuses with `not_managed`. Restart is a stop
+#: and a launch of the same command, so both arguments cover it: it reaches
+#: only instances the launcher started, and runs only what a template built.
 LOCAL_INSTANCE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
-    {McpTool.LAUNCH_INSTANCE, McpTool.STOP_INSTANCE}
+    {McpTool.LAUNCH_INSTANCE, McpTool.RESTART_INSTANCE, McpTool.STOP_INSTANCE}
 )
 
 
@@ -391,6 +421,15 @@ NETWORK_EGRESS_MCP_TOOLS: frozenset[McpTool] = frozenset(
 #: pipeline agents the same way triage ops are.
 CHAT_WAIT_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.REGISTER_CHAT_WAIT})
 
+#: Asking an earlier stage one question. Auto-approved, in a set of its own
+#: because it spends money: it runs a model turn, which no set above does. What
+#: that turn can do is fixed by the handler, not the caller: Read/Glob/Grep in
+#: the earlier run's directory, no MCP, a forked session, a dollar budget and a
+#: timeout, and at most `stage_ask.MAX_ASKS_PER_RUN` per asking run. Gating it
+#: would put a click between a stage and an answer it asked for in order to
+#: save time, paid out of that stage's own timeout.
+STAGE_ASK_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.ASK_EARLIER_STAGE})
+
 AUTO_APPROVED_MCP_TOOLS: frozenset[McpTool] = (
     READ_ONLY_MCP_TOOLS
     | CONTROL_PLANE_WRITE_MCP_TOOLS
@@ -398,6 +437,7 @@ AUTO_APPROVED_MCP_TOOLS: frozenset[McpTool] = (
     | CAPACITY_LEASE_MCP_TOOLS
     | LOCAL_INSTANCE_WRITE_MCP_TOOLS
     | CHAT_WAIT_MCP_TOOLS
+    | STAGE_ASK_MCP_TOOLS
 )
 
 #: Tools whose safety depends on *which* action was asked for, not just the tool
@@ -523,6 +563,8 @@ TICKET_SCOPED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.ATTACH_ARTIFACT,
         McpTool.RECORD_UX_ANSWERS,
         McpTool.RECORD_FIX_COVERAGE,
+        McpTool.ASK_OPERATOR,
+        McpTool.LIST_OPERATOR_QUESTIONS,
         McpTool.ATTACH_EVIDENCE,
         McpTool.APPEND_CHECKPOINT,
         McpTool.APPEND_LEARNING,

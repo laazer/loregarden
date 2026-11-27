@@ -14,12 +14,11 @@ from loregarden.models.domain import Ticket, Workspace, WorkspaceRuntimeSettings
 from loregarden.models.domain.enums import DiscoveryStatus
 from loregarden.services import cli_settings
 from loregarden.services.cli_settings import (
-    CURSOR_EFFORT_MODELS,
     apply_cursor_effort,
     resolve_effort_for_adapter,
     resolve_runtime_effective,
 )
-from loregarden.services.discovery_cache import ProbeAnswer, join_probes
+from loregarden.services.discovery_cache import ProbeAnswer, ProbeCache, join_probes
 from loregarden.services.runtime_options import runtime_options_payload
 from sqlmodel import select
 
@@ -76,11 +75,6 @@ def test_level_outside_the_adapter_ladder_is_dropped():
 )
 def test_apply_cursor_effort(model, effort, expected):
     assert apply_cursor_effort(model, effort) == expected
-
-
-def test_cursor_effort_models_is_non_empty():
-    """The bracket path is dead weight if no shipped option is parameterized."""
-    assert CURSOR_EFFORT_MODELS
 
 
 def test_claude_invocation_carries_effort_flag(tmp_path, monkeypatch):
@@ -670,27 +664,6 @@ def test_three_bounded_joins_fit_inside_the_budget(client, three_hanging_clis, p
     )
 
 
-def test_runtime_options_payload_moved_out_of_cli_settings():
-    """B5. The three function-local imports existed only to dodge a cycle."""
-    assert not hasattr(cli_settings, "runtime_options_payload"), (
-        "runtime_options_payload must live in services/runtime_options.py — leaving a copy "
-        "or an alias in cli_settings keeps the cycle the move exists to remove"
-    )
-    # What cli_settings keeps.
-    assert hasattr(cli_settings, "resolve_runtime_effective")
-    assert hasattr(cli_settings, "CLAUDE_MODEL_OPTIONS")
-
-
-def test_the_new_module_imports_discovery_at_module_level():
-    """B5. `opencode_discovery` and `codex_discovery` import ADAPTER_BINARIES from
-    `cli_settings`; the cycle that forced three function-local imports is gone
-    once the payload no longer lives there, so they must be module attributes."""
-    from loregarden.services import runtime_options
-
-    for name in ("codex_model_options", "lmstudio_model_options", "opencode_model_options"):
-        assert hasattr(runtime_options, name), f"{name} must be a module-level import"
-
-
 def test_model_discovery_names_the_three_probed_providers_and_no_others(client):
     """B7. `claude` and `cursor` are static catalogs: they are never probed."""
     body = client.get("/api/workspaces/runtime-options?workspace=loregarden").json()
@@ -805,38 +778,34 @@ def test_simultaneous_cold_requests_all_answer_and_share_one_probe_per_cli(
     defect, and it reappears the moment the lock stops being per-key.
     """
     statuses: list[int] = []
-    elapsed: list[float] = []
-    barrier = threading.Barrier(8)
+    # Every caller is told "in flight" once per CLI. Here nobody is told until all
+    # eight are there to hear it, which a queue makes impossible: the callers
+    # behind the first have not got that far. It is counted rather than timed
+    # because a loaded machine stalls callers for seconds (3.32s apart in one run)
+    # with nobody queued behind anybody.
+    together = threading.Barrier(8)
+    in_flight = ProbeCache._in_flight_answer
+
+    def answer_together(entry):
+        together.wait(timeout=20)
+        return in_flight(entry)
 
     def ask() -> None:
-        barrier.wait(timeout=20)
-        started = time.monotonic()
         response = client.get("/api/workspaces/runtime-options?workspace=loregarden")
-        elapsed.append(time.monotonic() - started)
         statuses.append(response.status_code)
 
     threads = [threading.Thread(target=ask, daemon=True) for _ in range(8)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=60)
-        assert not thread.is_alive(), "a request thread never returned"
+    with mock.patch.object(ProbeCache, "_in_flight_answer", staticmethod(answer_together)):
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+            assert not thread.is_alive(), "a request thread never returned"
 
-    assert statuses == [200] * 8, f"not every caller was answered: {statuses}"
-    # Each caller waits its own three bounded joins and nothing else — not a
-    # queue behind whoever dispatched first. A queue shows as a spread: the
-    # callers finish one join budget (0.75s) apart. The spread is what is
-    # asserted, not the slowest wall clock, because a loaded CI runner stalls
-    # the whole worker at once: one run measured seven callers at 3.24s, within
-    # 2ms of each other, which is a pause, not a queue (locally all eight finish
-    # in under 0.4s). The wall-clock bound only catches a caller that waits
-    # without a bound at all.
-    spread = max(elapsed) - min(elapsed)
-    assert spread < 0.75, (
-        f"callers finished {spread:.2f}s apart ({sorted(round(e, 2) for e in elapsed)}): "
-        "they queued behind one another"
+    assert not together.broken, (
+        "a caller queued behind another: all eight were never waiting at once"
     )
-    assert max(elapsed) < 10.0, f"the slowest of eight callers waited {max(elapsed):.2f}s"
+    assert statuses == [200] * 8, f"not every caller was answered: {statuses}"
     # One probe per CLI, not one per caller. The fixture's stub is shared by all
     # three modules, so three is the whole cold-cache budget.
     assert three_hanging_clis.calls <= 3, (

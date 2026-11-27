@@ -3,6 +3,23 @@
 from datetime import datetime, timezone
 from enum import Enum, StrEnum
 
+# Re-exported so `models.domain.enums` stays the one address for a domain
+# vocabulary; they live next door only because this module hit its size cap.
+from loregarden.models.domain.memory_enums import (
+    MemoryBriefingAssembly as MemoryBriefingAssembly,
+)
+from loregarden.models.domain.memory_enums import (
+    MemoryBriefingOutcome as MemoryBriefingOutcome,
+)
+from loregarden.models.domain.memory_enums import (
+    MemoryStoreKind as MemoryStoreKind,
+)
+from loregarden.models.domain.memory_enums import (
+    MemoryStoreState as MemoryStoreState,
+)
+from loregarden.models.domain.memory_enums import (
+    RetrievalEmptiness as RetrievalEmptiness,
+)
 from sqlalchemy import Column
 from sqlalchemy import Enum as SAEnum
 
@@ -368,6 +385,23 @@ class DoctorCheck(str, Enum):
     #: several signed in and none configured, it is whichever is active — one
     #: here was read-only on every workspace repo while `git push` still worked.
     GH_ACCOUNT = "gh_account"
+    #: A done ticket whose landing added files the base's history has never
+    #: had: the landing was dropped before it was published, and the ticket
+    #: still reads delivered (lg-milestone-that-1316's six files).
+    LANDED_FILES_REACH_BASE = "landed_files_reach_base"
+    #: The dev server's last reload was refused (the new build does not import,
+    #: so the old one still serves) or failed (nothing may be serving).
+    DEV_SERVER_RELOAD = "dev_server_reload"
+    #: The dev server is not following main: its checkout is on another branch,
+    #: has diverged, or refused the fast-forward (`services.follow_main`).
+    SERVER_FOLLOWS_MAIN = "server_follows_main"
+    #: The server's Python is translated (Rosetta): twice the cpu for the same work.
+    NATIVE_PYTHON = "native_python"
+    #: The git the server and hooks spawn runs translated (Rosetta), or the hooks'
+    #: bash does, so the git a hook script runs itself starts translated.
+    NATIVE_GIT = "native_git"
+    #: A module kept for a ticket (`kept-for:`) whose ticket is over or unknown.
+    KEPT_CODE_TICKETS = "kept_code_tickets"
 
 
 class PortabilityState(str, Enum):
@@ -789,6 +823,9 @@ class ApprovalKind(str, Enum):
     #: way a CLI_QUESTION does, so the inbox renders it the same; resolving it
     #: records the choice as a checkpoint and requeues the ticket itself.
     BLOCK_DECISION = "block_decision"
+    #: A workflow agent's question it carried on past with a stated default
+    #: (`services.operator_questions`). Holds nothing until the gate does.
+    OPERATOR_QUESTION = "operator_question"
 
 
 class BlockOrigin(str, Enum):
@@ -1248,67 +1285,6 @@ class DevDocsError(StrEnum):
     INDEX_INVALID = "index_invalid"
 
 
-class MemoryBriefingOutcome(str, Enum):
-    """What one inherited-wisdom assembly actually did.
-
-    The distinction the whole briefing-telemetry ticket turns on is
-    ``STORE_ERROR``/``NO_STORE`` versus ``EMPTY``: a vault that would not open
-    and a vault that opened and held nothing produce the same empty prompt
-    section, and collapsing them is how retrieval stayed dead for a month
-    without anyone noticing.
-    """
-
-    BUILT = "built"
-    EMPTY = "empty"
-    STORE_ERROR = "store_error"
-    NO_STORE = "no_store"
-    SKIPPED = "skipped"
-
-
-class MemoryStoreKind(str, Enum):
-    """The stores a briefing reads, plus the factory that builds them.
-
-    ``CHECKPOINTS``, ``VAULT`` and ``GRAPH`` are real stores and are the only
-    keys ever present in ``store_states_json``. ``SERVICE`` is the store-factory
-    pseudo-store: it appears only in ``store_errors``, when
-    ``AgentMemoryService.from_settings()`` itself raised and no store was ever
-    reached.
-    """
-
-    CHECKPOINTS = "checkpoints"
-    VAULT = "vault"
-    GRAPH = "graph"
-    SERVICE = "service"
-
-
-class MemoryStoreState(str, Enum):
-    """What one store *was* during an assembly — never what its row count implies.
-
-    ``NOT_QUERIED`` is load-bearing. ``recall_related`` returns before touching
-    either recall store when the query tokenises to no terms, so neither READ
-    (nothing was read) nor UNCONFIGURED (the store exists) is true of it. It
-    never contributes to ``STORE_ERROR`` and never counts as READ.
-    """
-
-    READ = "read"
-    UNCONFIGURED = "unconfigured"
-    ERRORED = "errored"
-    NOT_QUERIED = "not_queried"
-
-
-class MemoryBriefingAssembly(str, Enum):
-    """Which prompt-assembly path built a briefing.
-
-    ``DISPATCH`` is supervised dispatch; ``RENDER`` is ``render_stage_prompt``,
-    which the terminal handoff also goes through. Two assemblies for one run is
-    a live path, and without this a legitimate pair is indistinguishable from a
-    double write.
-    """
-
-    DISPATCH = "dispatch"
-    RENDER = "render"
-
-
 class ChatSurface(StrEnum):
     """An operator-facing chat rail.
 
@@ -1473,3 +1449,12 @@ class RemovalOutcome(StrEnum):
     #: Every premise held, the removal failed, and the checkout is now under an
     #: unguessable name that only the reported path knows.
     PARKED = "parked"
+
+
+class StudioPromptMode(StrEnum):
+    """Which instructions close a Ticket Studio scoper prompt."""
+
+    CHAT = "chat"
+    CLARIFY = "clarify"
+    SCOPE = "scope"
+    SURVEY = "survey"

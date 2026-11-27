@@ -58,20 +58,27 @@ from loregarden.services.cli_auth_errors import format_cli_auth_hint, format_cli
 from loregarden.services.cli_output import extract_triage_reply
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.git_merge_noco import (
+    MoveRef,
     is_ancestor,
     read_branch_tips,
     rev,
     signs_commits,
 )
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_merge_budget import (
     INTEGRATION_MERGE_STAGE,
     harness_retry_at,
     merge_turn_refusal,
     refused_turns,
 )
-from loregarden.services.organization_gate_service import OrganizationScope, check_repo
+from loregarden.services.organization_gate_service import (
+    OrganizationScope,
+    check_merge_drops,
+    check_repo,
+)
 from loregarden.services.run_concurrency import new_run_code
+from loregarden.services.run_failure import set_run_status
 from loregarden.services.run_lease import lease_renewal
 from loregarden.services.run_log_stream import bootstrap_run_log, finalize_run_log_artifact
 from sqlmodel import Session
@@ -195,6 +202,14 @@ def merge_base_by_agent(
                     # and what it said, so it is not the same turn again.
                     refused=_previous_turn(refused[-1]) if refused else "",
                     about=about,
+                    move=mover(
+                        session,
+                        workspace,
+                        writer="integration_merge_agent.merge_turn",
+                        why=f"merge {base} into {branch} (turn {run.run_code})",
+                        run_id=run.id,
+                        repo_root=repo_root,
+                    ),
                 )
         except Exception as exc:
             # Loregarden's own failure, not the agent's: settle the run so it
@@ -246,13 +261,15 @@ def _start_run(
 
 
 def _finish_run(session: Session, run: AgentRun, resolution: MergeResolution, reply: str) -> None:
-    run.status = RunStatus.SUCCEEDED if resolution.ok else RunStatus.FAILED
-    if not resolution.ok:
-        if resolution.kind is None:
-            # Every failure path below names its kind; one that does not is
-            # counted, so a missed path costs a retry rather than buying endless ones.
-            logger.warning("Merge turn %s failed without a kind; counting it", run.run_code)
-        run.failure_kind = resolution.kind or BlockKind.WORK
+    if not resolution.ok and resolution.kind is None:
+        # Every failure path below names its kind; one that does not is
+        # counted, so a missed path costs a retry rather than buying endless ones.
+        logger.warning("Merge turn %s failed without a kind; counting it", run.run_code)
+    set_run_status(
+        run,
+        RunStatus.SUCCEEDED if resolution.ok else RunStatus.FAILED,
+        failure_kind=resolution.kind or BlockKind.WORK,
+    )
     run.stdout = reply
     run.stderr = "" if resolution.ok else resolution.detail[:4000]
     run.finished_at = utcnow()
@@ -282,6 +299,7 @@ def _merge_in_worktree(
     files: tuple[str, ...],
     refused: str,
     about: str,
+    move: MoveRef,
 ) -> tuple[MergeResolution, str]:
     branch_sha, base_sha = tips
     holder = Path(tempfile.mkdtemp(prefix="loregarden-integration-merge-"))
@@ -318,7 +336,7 @@ def _merge_in_worktree(
                     False, f"the merge turn failed ({turn.error}); {verdict.detail}", kind
                 ), turn.reply
             return verdict, turn.reply
-        return _move_branch(repo_root, tree, branch=branch, expected=branch_sha), turn.reply
+        return _move_branch(tree, branch=branch, expected=branch_sha, move=move), turn.reply
     finally:
         _remove_worktree(repo_root, tree)
         shutil.rmtree(holder, ignore_errors=True)
@@ -415,7 +433,29 @@ def _settle(
     verdict = _verify(tree, branch_sha=branch_sha, base_sha=base_sha, files=files)
     if not verdict.ok:
         return verdict
+    verdict = _keeps_branch_work(tree, branch=branch)
+    if not verdict.ok:
+        return verdict
     return _grade(tree, base=base, base_sha=base_sha)
+
+
+def _keeps_branch_work(tree: Path, *, branch: str) -> MergeResolution:
+    """Refuse a resolution that deleted a file only ``branch`` added.
+
+    Such a file holds a landing the base has never had, and dropping it is a
+    person's decision (8ee19bc68 dropped lg-milestone-that-1316's six files
+    this way, and every ancestry check read them as held).
+    """
+    checked = check_merge_drops(tree, "HEAD")
+    if checked.ok:
+        return MergeResolution(True)
+    if not checked.findings:
+        return _unable(f"cannot check what the merge deleted: {checked.message}")
+    return _refused(
+        f"the merge deletes files only {branch} added, so the work they hold would never "
+        f"reach the base: {', '.join(checked.findings)}. Keep them; if dropping one is "
+        "right, leave its conflict unresolved and say why, so a person decides."
+    )
 
 
 def _paths(tree: Path, *args: str) -> tuple[str, str]:
@@ -573,6 +613,8 @@ def merge_brief(
         "they pass.\n\n"
         "## Do not\n"
         "- commit, push, switch branches, rebase, reset, or abort the merge;\n"
+        f"- delete a file that only `{branch}` added: it holds a landed ticket's work, and a "
+        "merge that drops it is refused;\n"
         "- build another checkout or worktree to compare test results against; a failure "
         "this merge did not cause is not yours to fix here;\n"
         "- run the whole suite, or rerun a test file that already passed;\n"
@@ -633,15 +675,14 @@ def _grade(tree: Path, *, base: str, base_sha: str) -> MergeResolution:
     return _unable(detail)
 
 
-def _move_branch(repo_root: Path, tree: Path, *, branch: str, expected: str) -> MergeResolution:
+def _move_branch(tree: Path, *, branch: str, expected: str, move: MoveRef) -> MergeResolution:
     head = rev(tree, "HEAD")
-    moved = _git(repo_root, "update-ref", f"refs/heads/{branch}", head, expected)
-    if moved.returncode != 0:
+    refused = move(branch, head, expected)
+    if refused:
         # A sibling landed while the turn ran. Its work is kept; the next
         # dispatch finds the branch still behind the base and merges again.
         return _unable(
-            f"{branch} moved while the merge ran, so {head[:12]} was not applied: "
-            f"{_words(moved, 'git update-ref refused')}"
+            f"{branch} moved while the merge ran, so {head[:12]} was not applied: {refused}"
         )
     logger.warning("Merged the base into %s as %s (was %s)", branch, head[:12], expected[:12])
     return MergeResolution(True)

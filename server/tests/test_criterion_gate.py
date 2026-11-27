@@ -11,6 +11,7 @@ import json
 import shlex
 import subprocess
 import sys
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ import pytest
 from loregarden.models.domain import (
     BlockKind,
     CriterionDisposition,
+    DockerLease,
     DomainEvent,
     EventType,
     OrchestrationDriver,
@@ -34,7 +36,7 @@ from loregarden.models.domain import (
 from loregarden.services import criterion_split_creator  # noqa: F401 — installs the creator
 from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
 from loregarden.services.auto_decisions import auto_decisions_under
-from loregarden.services.criterion_check import _render, _runner_for
+from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.criterion_gate import check_criteria_if_due
 from loregarden.services.criterion_gate_stages import check_due, gate_of
 from loregarden.services.criterion_ledger import (
@@ -42,6 +44,8 @@ from loregarden.services.criterion_ledger import (
     settle_met,
     settlements_of,
 )
+from loregarden.services.gate_capacity import GateCapacityUnavailable, GateLease
+from loregarden.services.named_tests import _render, _runner_for
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import (
     CriterionTestCommand,
@@ -51,6 +55,7 @@ from loregarden.services.orchestration_profile import (
     orchestration_dir,
 )
 from loregarden.services.rework_feedback import latest_rework_context
+from loregarden.services.scope_invariants import DONE_TICKETS_HAVE_SETTLED_CRITERIA
 from loregarden.services.seed import seed_database
 from loregarden.services.unsettled_criteria_runs import done_tickets_with_unsettled_criteria
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -121,7 +126,7 @@ def env_fixture(checkout: Path):
     with (
         patch("loregarden.services.criterion_check.resolve_ticket_root", return_value=checkout),
         patch(
-            "loregarden.services.criterion_check.resolve_orchestration_profile",
+            "loregarden.services.named_tests.resolve_orchestration_profile",
             return_value=_profile([PYTEST]),
         ) as profile,
     ):
@@ -371,6 +376,26 @@ def test_the_detector_reports_a_ticket_done_with_a_criterion_unanswered(db_sessi
     assert done_tickets_with_unsettled_criteria(db_session) == []
 
 
+@pytest.mark.parametrize(
+    ("started_at", "reported"),
+    [(datetime(2026, 11, 7, 11, 44), False), (datetime(2026, 11, 8, 0, 0), True)],
+    ids=["the morning the check landed", "the first whole day after"],
+)
+def test_the_bound_is_the_day_after_the_check_landed(db_session, ticket, started_at, reported):
+    """#813 merged at 18:29 UTC on 2026-11-07. lg-milestone-that-1216's last run
+    started at 11:44 that morning, before the check existed, and a midnight bound
+    reported it as a falsified guard."""
+    run = _orch_run(db_session, ticket)
+    run.started_at = started_at
+    ticket.state = TicketState.DONE
+    db_session.add_all([run, ticket])
+    db_session.commit()
+
+    found = [v.ticket_id for v in done_tickets_with_unsettled_criteria(db_session)]
+    assert found == ([ticket.id] if reported else [])
+    assert DONE_TICKETS_HAVE_SETTLED_CRITERIA.since == date(2026, 11, 8)
+
+
 def test_a_split_shows_in_the_digest_of_the_tree_above_it(db_session, ticket, env):
     _met(db_session, ticket, CRITERIA[0], "server/tests/test_arms.py::test_reads_width")
     run = _orch_run(db_session, ticket)
@@ -502,3 +527,51 @@ def test_loregarden_reruns_a_criterions_jest_tests_through_the_client_runner():
     argv = shlex.split(_render(runner, [test_id]))
     assert argv == ["node", "client/scripts/criterion-jest.cjs", test_id]
     assert (orchestration_dir().parents[1] / argv[1]).is_file()
+
+
+def test_loremaker_reruns_a_criterions_server_tests_by_id():
+    commands = load_profile_from_path(orchestration_dir() / "loremaker.yaml").gates
+    test_id = "server/loremaker/loremaker/terminus/tests/unit/test_ledger.py::test_appends"
+
+    runner = _runner_for(test_id, commands.criterion_test_commands)
+
+    assert runner is not None
+    assert shlex.split(_render(runner, [test_id])) == ["sh", "ci/scripts/pytest_by_id.sh", test_id]
+    # No jest-by-name runner there yet: a client test is only checked to exist.
+    client = 'client/src/a.test.ts::"renders"'
+    assert _runner_for(client, commands.criterion_test_commands) is None
+
+
+ACQUIRE = "loregarden.services.named_tests.acquire_gate_capacity"
+
+
+def test_a_criteria_check_that_cannot_get_capacity_blocks_as_harness(db_session, ticket, env):
+    """lg-machine-resource-2621: the refusal escaped as the orchestrator stopping, filed WORK."""
+    _met(db_session, ticket, CRITERIA[0], "server/tests/test_arms.py::test_reads_width")
+    _met(db_session, ticket, CRITERIA[1], "server/tests/test_arms.py::test_names_the_arm")
+    refused = GateCapacityUnavailable(
+        "Gate commands for criteria check did not run: no service host capacity "
+        "(the line stopped moving)"
+    )
+    with patch(ACQUIRE, side_effect=refused):
+        blocked = check_criteria_if_due(db_session, _orch_run(db_session, ticket), ticket)
+    assert blocked
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
+    assert ticket.block_kind is BlockKind.HARNESS
+    assert CAPACITY_UNAVAILABLE_PREFIX in ticket.blocking_issues
+
+
+def test_the_criteria_check_claims_under_its_runs_parent_lease(db_session, ticket, env):
+    """A top-level claim queued behind the capacity its own orchestration held."""
+    _met(db_session, ticket, CRITERIA[0], "server/tests/test_arms.py::test_reads_width")
+    run = _orch_run(db_session, ticket)
+    parent = DockerLease(holder_label="parent", orchestration_run_id=run.id)
+    with (
+        patch("loregarden.services.named_tests.parent_lease_for", return_value=parent),
+        patch(ACQUIRE, return_value=GateLease()) as acquire,
+    ):
+        check_criteria_if_due(db_session, run, ticket)
+    acquire.assert_called_once()
+    assert acquire.call_args.kwargs["parent_lease_id"] == parent.id
+    assert acquire.call_args.kwargs["orchestration_run_id"] == run.id

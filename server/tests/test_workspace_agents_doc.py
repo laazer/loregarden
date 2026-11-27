@@ -14,8 +14,9 @@ import sys
 from pathlib import Path
 
 from loregarden.mcp.tool_ids import McpTool
+from tests.repo_paths import REPO_ROOT
 
-_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = REPO_ROOT
 _INSTALLER = _ROOT / "scripts" / "install_workspace_agents_doc.py"
 
 
@@ -146,7 +147,8 @@ def test_an_explicit_slug_overrides_the_recorded_one(tmp_path: Path):
     assert _install(target, slug="lore-eden") == 0
     text = target.read_text()
     assert "workspace_slug=lore-eden" in text
-    assert "blobert" not in text
+    # The slug, not the bare word: the rendered paths name this checkout, which may contain it.
+    assert "workspace_slug=blobert" not in text
 
 
 def test_paths_point_into_the_loregarden_checkout(tmp_path: Path):

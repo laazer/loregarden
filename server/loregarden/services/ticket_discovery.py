@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
+from loregarden.services.sql_like import like_contains
 from loregarden.services.ticket_ids import resolve as resolve_external_id
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, col, select
@@ -108,18 +109,38 @@ def list_tickets_mcp(
     if roots_only:
         query = query.where(col(Ticket.parent_ticket_id).is_(None))
     if search:
-        term = f"%{search.strip()}%"
+        term = like_contains(search.strip())
         query = query.where(
-            col(Ticket.title).like(term)
-            | col(Ticket.external_id).like(term)
+            col(Ticket.title).like(term.pattern, escape=term.escape)
+            | col(Ticket.external_id).like(term.pattern, escape=term.escape)
             # Someone searching a ticket they knew under its old id should find it.
-            | col(Ticket.legacy_external_id).like(term)
+            # `legacy_external_id` is underscore-dense, so the escape matters on
+            # the data side here as much as on the needle.
+            | col(Ticket.legacy_external_id).like(term.pattern, escape=term.escape)
         )
 
     cap = max(1, min(limit, 100))
     tickets = session.exec(query.order_by(Ticket.priority, Ticket.created_at).limit(cap)).all()
     rows = [compact_ticket_row(session, ticket) for ticket in tickets]
     return {"workspace_slug": workspace_slug, "count": len(rows), "tickets": rows}
+
+
+def _neighbor_row(ticket: Ticket) -> dict[str, Any]:
+    """A sibling or child, as much as an agent needs to tell them apart.
+
+    Neighbors share a parent and a workspace, which `self` and `parent` already
+    carry in full; repeating them, the uuid and the legacy id on every row made
+    the neighbor lists most of a read (31 KB of a 48 KB brief for a milestone
+    with 69 children). The external id resolves in every tool.
+    """
+    return {
+        "external_id": ticket.external_id,
+        "title": ticket.title,
+        "state": ticket.state.value,
+        "work_item_type": ticket.work_item_type.value,
+        "workflow_stage_key": ticket.workflow_stage_key,
+        "workflow_stage_status": ticket.workflow_stage_status.value,
+    }
 
 
 def ticket_neighbors_mcp(session: Session, ticket: Ticket) -> dict[str, Any]:
@@ -131,7 +152,7 @@ def ticket_neighbors_mcp(session: Session, ticket: Ticket) -> dict[str, Any]:
         if parent_ticket:
             parent = compact_ticket_row(session, parent_ticket)
             siblings = [
-                compact_ticket_row(session, sibling)
+                _neighbor_row(sibling)
                 for sibling in session.exec(
                     select(Ticket).where(
                         Ticket.parent_ticket_id == parent_ticket.id,
@@ -141,7 +162,7 @@ def ticket_neighbors_mcp(session: Session, ticket: Ticket) -> dict[str, Any]:
             ]
 
     children = [
-        compact_ticket_row(session, child)
+        _neighbor_row(child)
         for child in session.exec(
             select(Ticket).where(Ticket.parent_ticket_id == ticket.id).order_by(Ticket.priority)
         ).all()

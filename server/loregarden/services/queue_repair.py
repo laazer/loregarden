@@ -31,6 +31,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from loregarden.models.domain import (
+    ADVISORY_APPROVAL_KINDS,
     AgentRun,
     Approval,
     ApprovalStatus,
@@ -145,6 +146,8 @@ def awaiting_a_person(session: Session, ticket: Ticket) -> bool:
             select(Approval.id)
             .where(Approval.ticket_id == ticket.id)
             .where(Approval.status == ApprovalStatus.PENDING)
+            # A question the run carried on past is not the next move being a person's.
+            .where(col(Approval.kind).not_in(ADVISORY_APPROVAL_KINDS))
             .limit(1)
         ).first()
         is not None
@@ -192,9 +195,13 @@ def hold_for_repair(session: Session, entry: QueuedRun, ticket: Ticket, route: R
     one for half a minute. Re-armed, it reads in progress from the moment it is
     held. An interrupted stage is left as it is (`prepare_rerun` says why).
     """
+    # Read before the re-arm clears it: a hold that ends without its repair
+    # puts this kind back (`queue_repair_settle.reblock_settled`).
+    held_kind = ticket.block_kind
     refused = prepare_rerun(session, ticket)
     if refused:
         return refused
+    entry.held_block_kind = held_kind
     begin_repair(entry, route)
     session.add(entry)
     session.commit()

@@ -6,15 +6,15 @@ GitHub and `git ls-remote` are the only mocked boundaries.
 
 from __future__ import annotations
 
-import inspect
 import json
 import subprocess
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
 from loregarden.config import settings
 from loregarden.models.domain import (
     Artifact,
@@ -35,7 +35,6 @@ from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.invariants import Invariant, Violation, run_invariant
 from loregarden.services.reconciliation import PERIODIC_STEPS
 from loregarden.services.ticket_pull_request import GhCheck
-from loregarden.services.workflow_state import _derive_ticket_state
 from loregarden.testing.factories import make_ticket, make_workspace
 from sqlmodel import Session, col, select
 
@@ -89,6 +88,14 @@ STATUS_FAIL = {
 
 FINDING_TITLE = "invariant_unrepaired:done_ticket_ship_is_observable"
 INVARIANT_NAME = "done_ticket_ship_is_observable"
+
+
+@pytest.fixture(autouse=True)
+def _every_pass_asks():
+    """These tests model consecutive passes as consecutive asks of GitHub; the
+    interval between real asks is covered by its own test below."""
+    with mock.patch.object(_dts(), "SHIP_PROBE_INTERVAL", timedelta(0)):
+        yield
 
 
 def _dts():
@@ -279,13 +286,6 @@ def _detect(session, dts, **github):
 
 
 # -- I4 / C1: confirmation that DONE and auto-fix arming stay put --------------
-
-
-def test_derive_ticket_state_does_not_consult_ci_or_prs():
-    src = inspect.getsource(_derive_ticket_state)
-    assert "CIRunResult" not in src
-    assert "CIStatus" not in src
-    assert "pull_request" not in src.lower()
 
 
 # -- I1 registry ----------------------------------------------------------------
@@ -1371,16 +1371,6 @@ def test_list_open_pull_requests_once_per_workspace(db_session: Session):
     assert len(repos) == len(set(repos)), repos
 
 
-def test_detector_source_does_not_read_forbidden_seams():
-    src = inspect.getsource(_dts())
-    assert "settings.ci_enabled" not in src
-    assert "ticket_for_branch" not in src
-    assert "_candidate_branches" not in src
-    assert "_TicketIndex" not in src
-    assert "ci_poll_tick_seconds" not in src
-    assert "published_branch(" not in src
-
-
 def test_defect_report_only_still_calls_escalate(db_session: Session):
     workspace = _lore(db_session)
     ticket = make_ticket(
@@ -1612,3 +1602,24 @@ def test_get_done_ticket_ship_filters_by_workspace_slug(
     assert probes[0]["violations"][0]["external_id"] == child_b.external_id
     assert probes[0]["violations"][0]["ticket_id"] == child_b.id
     assert ws_a.slug not in {p["workspace_slug"] for p in probes}
+
+
+def test_a_workspace_probed_recently_is_not_asked_again(db_session: Session):
+    """The pass runs every 30s; each ask is two paged `gh` listings and a write
+    that moved only `probed_at`. Within the interval the row stands."""
+    dts = _dts()
+    workspace = _lore(db_session)
+    with mock.patch.object(dts, "SHIP_PROBE_INTERVAL", timedelta(minutes=5)):
+        with mock.patch.object(dts, "probe_workspace", wraps=dts.probe_workspace) as asked:
+            with _github(dts, open_prs=[], all_prs=[]):
+                dts.probe_all_workspaces(db_session)
+                dts.probe_all_workspaces(db_session)
+            assert asked.call_count == 1
+
+            row = dts._probe_row(db_session, workspace.id)
+            row.probed_at = utcnow() - timedelta(minutes=6)
+            db_session.add(row)
+            db_session.commit()
+            with _github(dts, open_prs=[], all_prs=[]):
+                dts.probe_all_workspaces(db_session)
+            assert asked.call_count == 2

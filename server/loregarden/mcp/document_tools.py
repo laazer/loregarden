@@ -19,14 +19,12 @@ from typing import Any
 
 from sqlmodel import Session
 
-from loregarden.mcp.tool_args import MAX_ARTIFACT_LIST_LIMIT
 from loregarden.mcp.tool_ids import McpTool
-from loregarden.mcp.tool_schemas import boolean_prop, integer_prop, string_prop, tool_schema
+from loregarden.mcp.tool_schemas import string_prop, tool_schema
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.ticket_documents import (
     DEFAULT_DOCUMENT_KIND,
     MAX_DOCUMENT_CHARS,
-    list_artifacts,
     read_artifact,
     write_document,
 )
@@ -71,21 +69,6 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "Returns titles, kinds, summaries and ids, not bodies; read one with "
             "loregarden_read_artifact. Read this before inferring a design decision "
             "from code."
-        ),
-        "inputSchema": tool_schema(
-            properties={
-                "ticket_id": _TICKET_ID,
-                "workspace_slug": _WORKSPACE,
-                "kind": string_prop("Only artifacts of this kind, e.g. document, plan, log."),
-                "include_ancestors": boolean_prop(
-                    "Also list the parent chain's artifacts (default true)."
-                ),
-                "latest_only": boolean_prop(
-                    "Collapse each ticket + kind + title to its newest version (default true)."
-                ),
-                "limit": integer_prop(f"Max items (default 50, max {MAX_ARTIFACT_LIST_LIMIT})."),
-            },
-            required=["ticket_id"],
         ),
     },
     {
@@ -133,26 +116,11 @@ def write_document_tool(session: Session, arguments: dict[str, Any]) -> str:
     )
 
 
-def list_artifacts_tool(session: Session, arguments: dict[str, Any]) -> str:
-    return json.dumps(
-        list_artifacts(
-            session,
-            _ticket(session, arguments),
-            kind=arguments.get("kind") or "",
-            include_ancestors=arguments["include_ancestors"],
-            latest_only=arguments["latest_only"],
-            limit=arguments["limit"],
-        ),
-        indent=2,
-    )
-
-
 def read_artifact_tool(session: Session, arguments: dict[str, Any]) -> str:
     return json.dumps(read_artifact(session, arguments["artifact_id"]), indent=2)
 
 
 HANDLERS = {
     McpTool.WRITE_DOCUMENT.value: write_document_tool,
-    McpTool.LIST_ARTIFACTS.value: list_artifacts_tool,
     McpTool.READ_ARTIFACT.value: read_artifact_tool,
 }

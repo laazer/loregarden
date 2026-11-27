@@ -28,6 +28,7 @@
 }
 
 .csb-filter {
+  padding: 5px 10px;
   max-width: 260px;
 }
 
@@ -253,6 +254,12 @@
 .csb-row--settled .csb-mark--done {
   border-color: transparent;
   background: color-mix(in srgb, var(--grn) 55%, var(--bg0));
+}
+
+/* Done on an earlier pass; a rework will run it again. */
+.csb-mark--rerun {
+  border-color: var(--rerun);
+  background: color-mix(in srgb, var(--rerun) 35%, var(--bg0));
 }
 
 .csb-mark--running {

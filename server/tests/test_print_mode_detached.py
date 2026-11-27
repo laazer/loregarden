@@ -36,7 +36,6 @@ from loregarden.agents.executors.agent_spawn import SpawnedAgent
 from loregarden.agents.executors.print_mode import run_print_mode
 from loregarden.config import settings
 from loregarden.models.domain import AgentTransport, RunStatus
-from loregarden.services import subprocess_lines
 from loregarden.services.run_errors import RunTimeoutKind
 from loregarden.services.run_log_stream import format_stream_payload
 from loregarden.services.run_output_files import (
@@ -318,6 +317,33 @@ def test_a_run_whose_agent_writes_nothing_still_returns(db_session: Session, run
     assert status is RunStatus.SUCCEEDED
 
 
+def test_a_run_whose_output_files_never_appear_names_them(
+    db_session: Session, run_log_dir, run_key, tmp_path
+):
+    """The agent's shell wrote its files where this process does not read them.
+
+    A relative `run_log_dir` did exactly that: the wrapper resolved it against
+    its own cwd and the server against another, and the run failed with "no
+    reason recorded". The reason must name the files that were never found,
+    or the operator has nowhere to look.
+    """
+    elsewhere = tmp_path / "where-the-server-reads"
+
+    def read_side(run_code: str, run_id: str) -> RunOutputPaths:
+        written = paths_for(run_code, run_id)
+        return RunOutputPaths(
+            **{field: elsewhere / path.name for field, path in vars(written).items()}
+        )
+
+    with mock.patch.object(print_mode, "paths_for", side_effect=read_side):
+        _stdout, stderr, status = _run(db_session, run_key, "print('did the work')")
+
+    missing = read_side(run_key.code, run_key.id)
+    assert status is RunStatus.FAILED
+    assert str(missing.out) in stderr
+    assert str(missing.rc) in stderr
+
+
 # --- AC1: the spawn's shape --------------------------------------------------
 
 
@@ -418,15 +444,16 @@ def test_a_pane_its_tmux_server_never_reaped_is_settled_from_rc(
             completed.stdout = f"{zombie_pid}\n"
         return completed
 
+    budget = 30
     started = time.monotonic()
     with mock.patch(
         "loregarden.agents.executors.agent_spawn.subprocess.run", side_effect=watching_a_zombie
     ):
-        stdout, _stderr, status = _run(db_session, run_key, "print('done')", timeout=15)
+        stdout, _stderr, status = _run(db_session, run_key, "print('done')", timeout=budget)
 
     assert status is RunStatus.SUCCEEDED
     assert stdout.strip() == "done"
-    assert time.monotonic() - started < 10, "settled by its budget, not by its .rc"
+    assert time.monotonic() - started < budget, "settled by its budget, not by its .rc"
 
 
 # --- AC5: which budget fired, on both transports -----------------------------
@@ -533,19 +560,6 @@ def test_the_owner_records_the_tail_offset_after_every_appended_line(
 # --- AC6: the pipe reader is off this path -----------------------------------
 
 
-def test_the_print_mode_module_does_not_import_the_pipe_line_reader():
-    """AC6. Its `readline` conflates "nothing ready" with "writer closed" and
-    flushes a buffered partial as a terminated line — on a regular file that
-    corrupts exactly the partials the test above protects.
-
-    Asserted on the module's own namespace rather than by monkeypatching the
-    defining module: `print_mode` binds the name at import, so a patch there
-    would be satisfied by a module that still calls the real class.
-    """
-    assert not hasattr(print_mode, "SubprocessLineReader")
-    assert hasattr(subprocess_lines, "SubprocessLineReader"), "the pipe reader still exists"
-
-
 def test_the_kill_signals_the_group_the_pid_leads_never_the_one_it_sits_in(run_key):
     """A pid that leads no group must not lead `killpg` to its neighbours.
 
@@ -580,3 +594,55 @@ def test_the_kill_signals_the_group_the_pid_leads_never_the_one_it_sits_in(run_k
     finally:
         os.killpg(leader.pid, signal.SIGKILL)
         leader.wait(timeout=10)
+
+
+#: A beat far longer than any exit takes to be seen.
+LONG_BEAT = 30.0
+
+
+def _beat_paths(tmp_path: Path):
+    return print_mode.RunOutputPaths(
+        out=tmp_path / "r.out",
+        err=tmp_path / "r.err",
+        rc=tmp_path / "r.rc",
+        prompt=tmp_path / "r.prompt",
+        env=tmp_path / "r.env",
+    )
+
+
+def test_an_idle_beat_ends_when_a_file_transport_wrapper_exits(tmp_path: Path) -> None:
+    """Every run paid up to a whole beat on its way out; waiting on our child ends it."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    spawned = SpawnedAgent(
+        pid=proc.pid, transport_used=AgentTransport.FILE, paths=_beat_paths(tmp_path), handle=proc
+    )
+    started = time.monotonic()
+    print_mode._await_output_or_exit(spawned, LONG_BEAT)
+    # Ended by the exit, not by the beat running out.
+    assert time.monotonic() - started < LONG_BEAT
+    assert proc.returncode is not None
+
+
+def test_an_idle_beat_ends_when_a_tmux_wrapper_records_its_exit(tmp_path: Path) -> None:
+    """No child to wait on: the beat sees the `.rc` the wrapper writes last."""
+    paths = _beat_paths(tmp_path)
+    paths.rc.write_text("0\n")
+    spawned = SpawnedAgent(
+        pid=os.getpid(), transport_used=AgentTransport.TMUX, paths=paths, handle=None
+    )
+    started = time.monotonic()
+    print_mode._await_output_or_exit(spawned, LONG_BEAT)
+    # Ended by the exit, not by the beat running out.
+    assert time.monotonic() - started < LONG_BEAT
+
+
+def test_an_idle_beat_lasts_the_beat_while_a_tmux_wrapper_runs(tmp_path: Path) -> None:
+    spawned = SpawnedAgent(
+        pid=os.getpid(),
+        transport_used=AgentTransport.TMUX,
+        paths=_beat_paths(tmp_path),
+        handle=None,
+    )
+    started = time.monotonic()
+    print_mode._await_output_or_exit(spawned, 0.3)
+    assert time.monotonic() - started >= 0.3

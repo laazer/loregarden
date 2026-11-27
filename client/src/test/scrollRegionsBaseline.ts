@@ -161,6 +161,10 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Input> components/NewViewModal.tsx:87",
     sites: [
       {
+        where: "components/machine/ModelDeleteModal.tsx:87",
+        reason: "tabbable",
+      },
+      {
         where: "components/DeleteViewConfirmModal.tsx:44",
         reason: "tabbable",
       },
@@ -368,6 +372,11 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Input> components/editor/EditorStartPane.tsx:92",
   },
   {
+    selector: ".inbox-panel-body",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Button> components/inbox/InboxSection.tsx:59",
+  },
+  {
     selector: ".initiative-create-picked-list",
     reason: "tabbable",
   },
@@ -431,6 +440,10 @@ export const BASELINE: readonly BaselineEntry[] = [
         reason: "tabbable",
       },
       {
+        where: "components/machine/DockerCleanupModal.tsx:245",
+        reason: "tabbable",
+      },
+      {
         where: "components/machine/DiskFoldersModal.tsx:131",
         reason: "tabbable",
       },
@@ -465,6 +478,15 @@ export const BASELINE: readonly BaselineEntry[] = [
     selector: ".reader-body",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
+  },
+  {
+    selector: ".review-page",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Link> components/TopbarPageSlot.tsx:78",
+  },
+  {
+    selector: ".review-log pre, .review-request-body, .review-response pre",
+    reason: "tabbable",
   },
   {
     selector: ".hierarchyTree",
@@ -552,6 +574,10 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Input> components/NewViewModal.tsx:87",
     sites: [
       {
+        where: "components/machine/ModelDeleteModal.tsx:87",
+        reason: "tabbable",
+      },
+      {
         where: "components/DeleteViewConfirmModal.tsx:44",
         reason: "tabbable",
       },
@@ -610,16 +636,6 @@ export const BASELINE: readonly BaselineEntry[] = [
     selector: ".studio-editor",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <Button> components/studio/gates/GateStudioPanel.tsx:277",
-  },
-  {
-    selector: ".studio-preview-card-body--compact",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
-  },
-  {
-    selector: ".studio-preview-modal-scroll",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
   },
   {
     selector: ".studio-version-body",

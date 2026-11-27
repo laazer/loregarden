@@ -12,6 +12,7 @@ import logging
 import os
 import secrets
 import threading
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from loregarden.agents.registry import get_agent
@@ -50,12 +51,12 @@ from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import CHAT_SURFACE_DEFAULT, resolve_chat_adapter
 from loregarden.services.interruption_messages import restart_interruption_message
 from loregarden.services.run_cancellation import request_cancel
-from loregarden.services.run_capacity import host_capacity_for_run
 from loregarden.services.run_concurrency import (
     TRIAGE_STAGE_KEY,
     find_active_run,
     new_run_code,
 )
+from loregarden.services.run_failure import set_run_status
 from loregarden.services.run_lease import supervised
 from loregarden.services.run_service import fail_stale_handoff_runs
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
@@ -307,7 +308,7 @@ class TriageTurnExecutor:
         turn_id = run.id
         run = self.session.get(AgentRun, run.id)
         if run:
-            run.status = status
+            set_run_status(run, status, failure_text=stderr)
             run.stderr = stderr[:4000]
             run.finished_at = datetime.now(timezone.utc)
             self.session.add(run)
@@ -353,7 +354,14 @@ def execute_triage_turn_background(run_id: str) -> None:
             # that thinks for longer than AGENT_RUN_LEASE is reaped mid-answer
             # by the sweep — 7 of the 10 lease expiries in the fortnight before
             # this were Baxter turns with `last_seen_at` never stamped.
-            with supervised(run.id, host_capacity_for_run(session, run)):
+            #
+            # No host lease, as Home and branch chat take none
+            # (`agent_turn_runner`): a person is waiting on this turn, and the
+            # heavy work it starts takes its own lease through `capacity run`.
+            # Claimed in the ordinary line, 7 of 93 turns in the month to
+            # 2026-11-13 sat over 5 minutes behind pre-push suites, one 29
+            # (lg-milestone-that-1425's triage, twice).
+            with supervised(run.id, nullcontext()):
                 TriageTurnExecutor(session).execute(run, ticket)
     except Exception as exc:
         logger.exception("Background triage turn failed: %s", run_id)
@@ -361,7 +369,7 @@ def execute_triage_turn_background(run_id: str) -> None:
             with Session(engine) as session:
                 run = session.get(AgentRun, run_id)
                 if run and run.status in {RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION}:
-                    run.status = RunStatus.FAILED
+                    set_run_status(run, RunStatus.FAILED, failure_text=str(exc))
                     run.stderr = str(exc)[:4000]
                     run.finished_at = datetime.now(timezone.utc)
                     session.add(run)
@@ -406,7 +414,7 @@ def fail_interrupted_triage_turns(
     ).all()
     settled: list[AgentRun] = []
     for run in orphaned:
-        run.status = RunStatus.FAILED
+        set_run_status(run, RunStatus.FAILED, failure_text=message)
         run.stderr = message[:4000]
         run.finished_at = datetime.now(timezone.utc)
         session.add(run)
@@ -473,7 +481,7 @@ def cancel_triage_turn(
         # is waiting on, so this is not a failure of the stop.
         logger.warning("Triage run %s would not take a cancel request", run.id)
 
-    run.status = RunStatus.FAILED
+    set_run_status(run, RunStatus.FAILED, failure_text=message)
     run.stderr = message[:4000]
     run.finished_at = datetime.now(timezone.utc)
     session.add(run)

@@ -35,9 +35,11 @@ from loregarden.services.git_merge_noco import (
     is_ancestor,
     merge_preview,
     merge_without_checkout,
+    read_branch_tips,
     rev,
 )
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_verification import (
     LandVerifier,
     VerifyOutcome,
@@ -48,7 +50,9 @@ from loregarden.services.landing_carried_work import empty_landing
 from loregarden.services.landing_refused import refused_at_tips
 from loregarden.services.landing_uncommitted import describe_uncommitted, uncommitted_at_landing
 from loregarden.services.target_branch import (
+    IntegrationConflictError,
     ensure_integration_branch,
+    resolve_target_branch,
     target_branch_name,
 )
 from loregarden.services.ticket_worktree import resolve_ticket_root
@@ -193,15 +197,26 @@ def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandR
         if target == base:
             return LandResult(ok=True, branch=branch, target=target, skipped=LandSkip.BASE_TARGET)
 
-        ensure_integration_branch(repo_root, target, base)
+        ensure_integration_branch(
+            repo_root,
+            target,
+            base,
+            move=mover(
+                session,
+                workspace,
+                writer="land_ticket.create",
+                why=f"create {target} from {base} for the tree's first landing",
+                repo_root=repo_root,
+            ),
+        )
 
         held = _held_without_shared_history(session, ticket, repo_root, landing, base)
         if held is not None:
             return held
 
-        failed = _refresh_branch(repo_root, branch, target)
-        if failed is not None:
-            return failed
+        not_ready = _ready_to_merge(session, ticket, workspace, repo_root, branch, target)
+        if not_ready is not None:
+            return not_ready
 
         subject = f"Land {ticket.external_id or ticket.id[:8]}: {ticket.title}".strip()
         # The whole of the guard's wiring. Every line of its logic is in
@@ -213,7 +228,18 @@ def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandR
         # outside this block can read it however this function exits.
         landing.verifier = verification
         outcome = merge_without_checkout(
-            repo_root, target=target, source=branch, subject=subject, verify=verification
+            repo_root,
+            target=target,
+            source=branch,
+            subject=subject,
+            verify=verification,
+            move=mover(
+                session,
+                workspace,
+                writer="land_ticket.land",
+                why=f"land {ticket.external_id or ticket.id[:8]} from {branch}",
+                repo_root=repo_root,
+            ),
         )
         if not outcome.ok:
             return LandResult(
@@ -256,6 +282,88 @@ def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandR
         )
 
 
+def _ready_to_merge(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    repo_root: Path,
+    branch: str,
+    target: str,
+) -> LandResult | None:
+    """Bring both refs current, then refuse a merge already refused at those tips.
+
+    Run after every exit that refuses or merges nothing, so those move no ref.
+    None means the merge may be verified and made.
+    """
+    _bring_target_up_to_base(session, ticket, workspace, repo_root)
+    failed = _refresh_branch(repo_root, branch, target)
+    if failed is not None:
+        return failed
+    return _refusal_standing(session, ticket, repo_root, branch, target)
+
+
+def _refusal_standing(
+    session: Session, ticket: Ticket, repo_root: Path, branch: str, target: str
+) -> LandResult | None:
+    """A failure, without running the suite, when it already refused these tips.
+
+    The guard used to live only in `landing_would_succeed`, which the terminal
+    sweep asks; every other caller (the orchestrator finishing the workflow, a
+    repair turn coming back to the terminal stage, the MCP tool) ran the whole
+    suite again on a merge it had just refused: lg-code-knowledge-1055 did so
+    four times in an hour. Checked here, after both refreshes, on the exact tips
+    the candidate merge would be made from. No receipt is owed: nothing ran.
+    """
+    target_sha, source_sha = _tips(repo_root, target, branch)
+    if not target_sha or not source_sha:
+        return None
+    if not refused_at_tips(
+        session, ticket, repo_root, target_sha=target_sha, source_sha=source_sha
+    ):
+        return None
+    return LandResult(
+        ok=False,
+        branch=branch,
+        target=target,
+        detail=(
+            f"Land verification already refused {branch} at {source_sha[:12]} onto {target} at "
+            f"{target_sha[:12]}, and neither has moved since. Its output is the latest Land "
+            "verification receipt on the Outputs tab. Commit a fix to the branch (or let the "
+            "target move) and land again; re-running the suite on the same tree cannot "
+            "answer differently."
+        ),
+    )
+
+
+def _bring_target_up_to_base(
+    session: Session, ticket: Ticket, workspace: Workspace, repo_root: Path
+) -> None:
+    """Refresh the integration branch from the base before merging onto it.
+
+    Dispatch used to be the only refresher, so a tree with no new dispatch
+    landed and verified every ticket against the base as it stood when its last
+    ticket was cut: a fix that reached the base afterwards never reached the
+    landing, and every retry re-ran the same failure (lg-milestone-that-1423).
+
+    A branch that cannot take its base is not resolved here: that is an agent
+    turn, and a landing does not wait on one. `resolve_target_branch` files the
+    conflict card for a person, and the landing goes on against the branch as
+    it is, which is what it did before this refresh existed.
+    """
+    try:
+        resolve_target_branch(
+            session, ticket, workspace, repo_root=repo_root, merge_conflicts=False
+        )
+    except IntegrationConflictError as exc:
+        logger.warning(
+            "Landing %s on %s without %s's newer commits: %s (conflict card filed)",
+            ticket.external_id,
+            exc.branch,
+            exc.base,
+            exc,
+        )
+
+
 def landing_would_succeed(session: Session, ticket: Ticket, workspace: Workspace) -> bool:
     """Whether landing this ticket on its integration branch would now succeed.
 
@@ -271,8 +379,7 @@ def landing_would_succeed(session: Session, ticket: Ticket, workspace: Workspace
     if target == base_branch(workspace):
         return False
     branch = resolve_ticket_branch(ticket)
-    source_sha = rev(repo_root, f"refs/heads/{branch}")
-    target_sha = rev(repo_root, f"refs/heads/{target}")
+    source_sha, target_sha = _tips(repo_root, branch, target)
     if not source_sha or not target_sha:
         return False
     if _uncommitted(session, ticket, workspace) is not None:
@@ -346,9 +453,9 @@ def _held_without_shared_history(
     (lg-milestone-that-1419).
     """
     branch, target = landing.branch, landing.target
-    branch_sha = rev(repo_root, f"refs/heads/{branch}")
+    branch_sha, target_sha = _tips(repo_root, branch, target)
     try:
-        holder = landing_commit(repo_root, branch_sha, rev(repo_root, f"refs/heads/{target}"))
+        holder = landing_commit(repo_root, branch_sha, target_sha)
     except RuntimeError as exc:
         return LandResult(
             ok=False,
@@ -520,6 +627,19 @@ def _stale(branch: str, path: str, words: str) -> str:
         f"refreshing {branch} left the worktree at {path} stale "
         f"and it could not be brought into line: {words}"
     )
+
+
+def _tips(repo_root: Path, *branches: str) -> list[str]:
+    """Each branch's tip, "" for one that does not exist, read in one git call.
+
+    A listing git refused reads every branch as missing, which is what a
+    refused per-branch `rev` answered; the refusal is logged rather than left
+    to look like absent branches.
+    """
+    tips = read_branch_tips(repo_root, *branches)
+    if tips.error:
+        logger.warning("Could not read branch tips in %s: %s", repo_root, tips.error)
+    return [tips.of(branch) for branch in branches]
 
 
 def _git(cwd: Path, *args: str):

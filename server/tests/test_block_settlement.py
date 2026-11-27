@@ -40,6 +40,7 @@ from loregarden.services.repair_brief import repair_brief_for
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds
+from tests.source_ast import parse_source
 
 PARALLEL_STAGE = "script_review"
 
@@ -291,8 +292,9 @@ BLOCK_WRITERS: dict[str, str] = {
         "dispatch (a denied permission, a scope denial) and the run it is inside then finishes "
         "through complete_run, which settles the block with the run's own message"
     ),
-    "api/orchestration.py:callback_block": "delegates: orchestration_callbacks.block_ticket",
-    "mcp/tools.py:execute_tool": "delegates: orchestration_callbacks.block_ticket",
+    "services/operations/run_callbacks.py:_block_ticket": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/approval_resolution.py:apply_park_resolution": (
         "exempt: a person rejected the park, so the block is their own decision, taken in the "
         "inbox item that is still in front of them — there is nothing to classify for them and "
@@ -338,8 +340,18 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/run_completion.py:advance_stage_after_run": "settles",
     "services/run_completion.py:_block_on_report": "settles",
     "services/run_service.py:settle_stranded_stages": "settles",
+    "services/run_service.py:_hold_idle_ticket": "delegates: orchestration_callbacks.block_ticket",
+    "services/queue_repair_settle.py:reblock_settled": (
+        "exempt: it restores a block that was already settled when it first blocked, with the "
+        "kind recorded then; the lane hold that re-armed it was that settlement's repair, and "
+        "it only ends once the hold's caps refuse another attempt, so a fresh settlement would "
+        "arm the very repair turn that was just refused"
+    ),
     "services/criterion_gate.py:_block": "delegates: orchestration_callbacks.block_ticket",
     "services/readiness_gate.py:block_if_unready": "delegates: orchestration_callbacks.block_ticket",
+    "services/readiness_gate.py:_hold_for_answers": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/stage_retry_budget.py:enforce_stage_retry_budget": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
@@ -411,7 +423,7 @@ def _sources() -> dict[str, str]:
 
 @functools.cache
 def _tree(relative: str) -> ast.Module:
-    return ast.parse(_sources()[relative], filename=relative)
+    return parse_source(_sources()[relative], relative)
 
 
 def _trees_mentioning(*needles: str) -> list[tuple[str, ast.Module]]:

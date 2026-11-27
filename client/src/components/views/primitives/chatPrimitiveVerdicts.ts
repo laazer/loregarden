@@ -1,3 +1,4 @@
+// used-by: client/src/components/views/__tests__/chatPanePrimitives.test.tsx - the recorded verdicts that test holds the registry to
 /**
  * The verdict on every chat primitive, as a view container (557).
  *
@@ -89,6 +90,13 @@ export const CHAT_PRIMITIVE_VERDICTS: Record<PrimitiveKind, ChatPrimitiveAudit> 
     reason:
       "Two string settings. The approve/advance mutations act on the fetched ticket rather " +
       "than navigating, so they stay useful inside a pane.",
+  },
+  operator_question: {
+    verdict: "chat-bound",
+    needs: "`approval_id` and `ticket_id`, plus the `answer` the operator gave in the thread.",
+    reason:
+      "It stages an answer someone said in a conversation; without the thread there is no " +
+      "answer to stage, and the inbox and the ticket's Needs you already show the bare question.",
   },
   workspace: {
     verdict: "adaptable",
@@ -217,6 +225,13 @@ export const CHAT_PRIMITIVE_VERDICTS: Record<PrimitiveKind, ChatPrimitiveAudit> 
     reason:
       "It answers one re-run of one question, in the thread that re-ran it; the candidates " +
       "table is where the question's current state lives.",
+  },
+  pr_cycle: {
+    verdict: "chat-bound",
+    needs: "`workspace_slug` and `branch`, plus the push's `pre_push` result, which only the writer saw.",
+    reason:
+      "Its Repair button asks the thread's agent to fix the failure, so it needs the thread; " +
+      "the merge queue board is where a PR's place in line lives outside a conversation.",
   },
   giphy: {
     verdict: "chat-bound",

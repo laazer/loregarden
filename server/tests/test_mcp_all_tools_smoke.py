@@ -15,12 +15,25 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from loregarden.mcp.operation_tools import OPERATION_TOOLS
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tool_registry import EXTENDED_TOOLS
 from loregarden.mcp.tools import _RUN_AWARE_HANDLERS, TOOL_DEFINITIONS, normalize_tool_arguments
-from loregarden.models.domain import AgentRun, RunStatus, Ticket
+from loregarden.models.domain import (
+    AgentRun,
+    DockerLease,
+    DockerLeaseStatus,
+    RunStatus,
+    Ticket,
+)
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session
+
+#: A docker lease the smoke test seeds already released.
+SETTLED_LEASE_ID = "smoke-settled-lease"
+#: A docker lease the smoke test seeds still in line, for the one tool that
+#: refuses anything else (prioritizing changes only the line).
+WAITING_LEASE_ID = "smoke-waiting-lease"
 
 MCP_DIR = Path(__file__).resolve().parents[1] / "loregarden" / "mcp"
 #: Every module that owns dispatch for some slice of the tool surface. tools.py
@@ -83,6 +96,11 @@ NEEDS_A_DISPATCHED_SURVEY_PASS = frozenset(
 #   blocked, and its honest answer here is a refusal. test_ticket_deferral.py drives
 #   it over MCP against a blocked ticket.
 NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
+#   loregarden_ask_earlier_stage -> resumes an earlier stage's claude session in a
+#   subprocess, so a well-formed call needs a stage run, an earlier one with a session
+#   and a checkout, and a claude CLI. test_stage_ask.py drives it through execute_tool
+#   with the subprocess mocked.
+NEEDS_A_CLAUDE_SESSION = "loregarden_ask_earlier_stage"
 
 
 def _rpc(client: TestClient, method: str, params: dict | None = None, rpc_id: int = 1) -> dict:
@@ -105,15 +123,15 @@ def _advertised(client: TestClient) -> set[str]:
 def _dispatched() -> set[str]:
     """Tool names the dispatcher actually routes — by branch or by handler table.
 
-    Four spellings count: the `name == "loregarden_x"` literal, the
+    Five spellings count: the `name == "loregarden_x"` literal, the
     `name == McpTool.X` form the organization gate requires of new branches, the
-    run-aware handler table in tools.py, and the EXTENDED_TOOLS table a tool registers in instead of growing
-    `execute_tool`'s chain. Reading the table through its import rather than by
+    run-aware handler table in tools.py, the EXTENDED_TOOLS table a tool registers in instead of growing
+    `execute_tool`'s chain, and OPERATION_TOOLS, where a tool runs an operation. Reading the table through its import rather than by
     regex is deliberate: its keys are enum members, so pattern-matching the
     source would miss them and report a routed tool as undispatched — the
     detector would be enforcing the anti-pattern.
     """
-    names: set[str] = set(EXTENDED_TOOLS) | set(_RUN_AWARE_HANDLERS)
+    names: set[str] = set(EXTENDED_TOOLS) | set(_RUN_AWARE_HANDLERS) | set(OPERATION_TOOLS)
     for src in MCP_DISPATCH_SRCS:
         text = src.read_text()
         names |= set(re.findall(r'name == "(loregarden_[a-z_]+)"', text))
@@ -290,6 +308,19 @@ def _args_for(
             "body": "# Smoke\n\nwritten by the MCP smoke test",
         },
         "loregarden_list_artifacts": {"ticket_id": ticket_id},
+        # High confidence and the asking stage itself: an advisory question that
+        # neither blocks the stage nor holds the gate.
+        "loregarden_ask_operator": {
+            "ticket_id": ticket_id,
+            "question": "Smoke: keep the default?",
+            "options": ["Yes", "No"],
+            "default": "Yes",
+            "confidence": "high",
+            "reversibility": "easy",
+            "affects": stage_key,
+            "stage_key": stage_key,
+        },
+        "loregarden_list_operator_questions": {"ticket_id": ticket_id, "include_settled": True},
         "loregarden_search_prior_work": {
             "query": "smoke prior work",
             "workspace_slug": "loregarden",
@@ -314,13 +345,20 @@ def _args_for(
         "loregarden_list_instances": {},
         "loregarden_launch_instance": {"template": "smoke-no-such-template"},
         "loregarden_instance_status": {"instance_id": "smoke-no-such-instance"},
+        "loregarden_restart_instance": {"instance_id": "smoke-no-such-instance"},
         "loregarden_stop_instance": {"instance_id": "smoke-no-such-instance"},
         # UI actions: no tab is connected here, so invoke answers with a named
         # `no_tab` failure payload rather than hanging or raising.
         "loregarden_list_ui_actions": {},
         "loregarden_invoke_ui_action": {"action": "navigate.page", "arguments": {"page": "queue"}},
+        # An unknown lease is an error for force release, so it names a lease
+        # seeded already settled: the call is wired up and releases nothing.
         "loregarden_force_release_docker_lease": {
-            "lease_id": "smoke-no-such-lease",
+            "lease_id": SETTLED_LEASE_ID,
+            "reason": "smoke",
+        },
+        "loregarden_prioritize_capacity_lease": {
+            "lease_id": WAITING_LEASE_ID,
             "reason": "smoke",
         },
         # hooks_status only reads: the smoke test must not rewrite a real repo's
@@ -368,6 +406,7 @@ def _args_for(
         },
         # No rescan: a smoke call reads the last scan (or says there is none).
         "loregarden_disk_usage": {},
+        "loregarden_branch_moves": {"workspace_slug": ws},
         "loregarden_doctor": {
             "workspace_slug": ws,
             "checks": ["git_core_bare", "git_env_leak"],
@@ -377,6 +416,11 @@ def _args_for(
             "evidence_kind": "real_surface",
             "title": "smoke evidence",
             "content_json": json.dumps({"status": 200}),
+        },
+        "loregarden_claim_paths": {
+            "run_id": run_id,
+            "paths": ["server/smoke_claim.py"],
+            "reason": "smoke: declaring a file the plan did not name",
         },
         "loregarden_update_ticket": {"ticket_id": ticket_id, "state": "in_progress"},
         "loregarden_create_ticket": {
@@ -452,15 +496,30 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     with Session(isolated_db) as session:
         seeded = session.get(Ticket, ticket_id)
         assert seeded is not None
-        session.add(
-            AgentRun(
-                run_code="smoke-run",
-                ticket_id=ticket_id,
-                workspace_id=seeded.workspace_id,
-                agent_id="planner",
-                stage_key=stage_key,
-                status=RunStatus.SUCCEEDED,
-            )
+        session.add_all(
+            [
+                AgentRun(
+                    run_code="smoke-run",
+                    ticket_id=ticket_id,
+                    workspace_id=seeded.workspace_id,
+                    agent_id="planner",
+                    stage_key=stage_key,
+                    status=RunStatus.SUCCEEDED,
+                ),
+                DockerLease(
+                    id=SETTLED_LEASE_ID, holder_label="smoke", status=DockerLeaseStatus.RELEASED
+                ),
+                # Bigger than any machine, so no drain a tool sets off grants it:
+                # the startup sweep measures the ceiling, so a claim of nothing fits.
+                DockerLease(
+                    id=WAITING_LEASE_ID,
+                    holder_label="smoke waiting",
+                    status=DockerLeaseStatus.WAITING,
+                    position=1,
+                    cpus=1_000_000.0,
+                    memory_mb=1_000_000_000,
+                ),
+            ]
         )
         session.commit()
     detail = client.get(f"/api/tickets/{ticket_id}").json()
@@ -486,7 +545,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     initiative = client.post(
         "/api/tickets", json={"title": "Smoke initiative", "work_item_type": "initiative"}
     )
-    assert initiative.status_code in (200, 201), initiative.text
+    assert initiative.status_code == 201, initiative.text
     initiative_id = initiative.json()["id"]
 
     chat_session_id = _feature_loop_chat(client)
@@ -512,11 +571,15 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_record_fix_coverage",
         "loregarden_write_document",
         "loregarden_list_artifacts",
+        "loregarden_ask_operator",
+        "loregarden_list_operator_questions",
         "loregarden_attach_evidence",
+        "loregarden_claim_paths",
         "loregarden_search_prior_work",
         "loregarden_check_organization",
         "loregarden_doctor",
         "loregarden_disk_usage",
+        "loregarden_branch_moves",
         "loregarden_get_initiative_plan",
         "loregarden_propose_initiative_schedule",
         "loregarden_propose_feature_criteria",
@@ -550,9 +613,11 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_release_docker_capacity",
         "loregarden_docker_capacity_status",
         "loregarden_force_release_docker_lease",
+        "loregarden_prioritize_capacity_lease",
         "loregarden_list_instances",
         "loregarden_launch_instance",
         "loregarden_instance_status",
+        "loregarden_restart_instance",
         "loregarden_stop_instance",
         "loregarden_list_ui_actions",
         "loregarden_invoke_ui_action",
@@ -570,6 +635,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         *NEEDS_A_DISPATCHED_SURVEY_PASS,
         *NEEDS_A_QUEUED_PULL_REQUEST,
         NEEDS_A_BLOCKED_TICKET,
+        NEEDS_A_CLAUDE_SESSION,
     }
     assert set(ordered) | exempt >= advertised, (
         f"tool advertised but not covered here: {sorted(advertised - (set(ordered) | exempt))}"
@@ -610,8 +676,21 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
 
 @pytest.mark.parametrize("tool", ["loregarden_get_ticket", "loregarden_complete_stage"])
 def test_unknown_ticket_is_a_clean_error_not_a_crash(client: TestClient, tool: str):
-    """Agents pass bad ids. That must surface as an error, not a 500."""
+    """Agents pass bad ids. That must surface, not be silently accepted or 500.
+
+    `lg-code-knowledge-1113` changed the shape this surfaces in, not whether
+    it surfaces: an unknown ticket id is one of the recoverable conditions,
+    so it now comes back as ordinary content carrying error/remedy/guidance
+    rather than as `isError` with nothing to act on. The property this test
+    exists for is unchanged and is asserted below — the call must never read
+    as a ticket that was found.
+    """
     body = _call(client, tool, {"ticket_id": "does-not-exist", "outcome": "proceed"})
-    assert "error" in body or body["result"].get("isError"), (
+    if "error" in body or body["result"].get("isError"):
+        return
+    payload = json.loads(body["result"]["content"][0]["text"])
+    assert "does-not-exist" in payload.get("error", ""), (
         f"{tool} silently accepted an unknown ticket_id"
     )
+    assert payload["remedy"].strip()
+    assert payload["guidance"].strip()

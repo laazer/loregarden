@@ -104,6 +104,11 @@ AGENTS: dict[str, dict] = {
         "role_file": "agents/common_assets/gdscript_reviewer_v1.md",
         "timeout": 600,
     },
+    "python_reviewer": {
+        "name": "Python Reviewer",
+        "role_file": "agents/misc_agents/python_reviewer_v1.md",
+        "timeout": 600,
+    },
     "verifier": {
         "name": "Verifier",
         "role_file": "agents/misc_agents/verifier_v1.md",

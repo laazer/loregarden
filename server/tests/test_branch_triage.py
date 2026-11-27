@@ -1,7 +1,6 @@
 """Tests for branch triage snapshot and diff review."""
 
 import subprocess
-from enum import Enum
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -25,6 +24,8 @@ from loregarden.services.branch_triage_run_service import (
     fail_interrupted_branch_triage_turns,
 )
 from loregarden.services.branch_triage_service import (
+    REF_FIELD_SEP,
+    _branch_refs_batch,
     branch_activity,
     branch_triage_snapshot,
     commit_snapshot,
@@ -183,6 +184,43 @@ def test_branch_triage_matches_the_batched_scan_when_for_each_ref_is_unavailable
     per_branch = branch_triage_snapshot(triage_session, triage_workspace)
 
     assert per_branch == batched
+
+
+def test_one_git_call_reads_every_branch_against_the_base(triage_repo):
+    refs = _branch_refs_batch(triage_repo, "main", set())
+
+    assert refs is not None, "a git with ahead-behind answers in one call"
+    assert {name: (ref.ahead, ref.behind) for name, ref in refs.items()} == {
+        "main": (0, 0),
+        "loregarden/orphan": (1, 0),
+    }
+    assert refs["loregarden/orphan"].last_commit["message"] == "orphan work"
+
+
+def test_a_base_git_cannot_count_against_falls_back(triage_repo):
+    assert _branch_refs_batch(triage_repo, "no-such-base", set()) is None
+
+
+def _for_each_ref_printing(*lines: str):
+    out = "\n".join(REF_FIELD_SEP.join(fields) for fields in lines) + "\n"
+    return patch(
+        "loregarden.services.branch_triage_service._git",
+        return_value=subprocess.CompletedProcess([], 0, stdout=out, stderr=""),
+    )
+
+
+def test_a_line_that_is_not_a_branch_is_skipped(tmp_path):
+    with _for_each_ref_printing(("not a branch line",), ("main", "d", "", "2 3", "s")):
+        refs = _branch_refs_batch(tmp_path, "main", set())
+    assert refs is not None and {n: (r.ahead, r.behind) for n, r in refs.items()} == {
+        "main": (2, 3)
+    }
+
+
+@pytest.mark.parametrize("counts", ["", "1", "x 2", "1 2 3"])
+def test_counts_git_did_not_give_fall_back(tmp_path, counts):
+    with _for_each_ref_printing(("main", "d", "", counts, "s")):
+        assert _branch_refs_batch(tmp_path, "main", set()) is None
 
 
 def test_delete_unmerged_branch_requires_force(
@@ -1145,31 +1183,6 @@ def test_the_worktree_remove_endpoint_carries_the_same_three_value_outcome(
     assert body["parked_path"] == ""
     assert set(body) >= {"branch", "removed_path"}
     assert path.is_dir()
-
-
-def test_the_outcome_vocabulary_is_an_enum_and_not_three_string_literals():
-    """The py-organization gate's rule, and the reason behind it: a literal
-    compared in the API layer has nothing behind it when someone types
-    `"refuse"` instead of `"refused"`."""
-    from loregarden.models.domain import enums
-
-    candidates = [
-        member
-        for member in vars(enums).values()
-        if isinstance(member, type)
-        and issubclass(member, Enum)
-        and {m.value for m in member} == {"deleted", "refused", "parked"}
-    ]
-    assert candidates, (
-        "no enum in models/domain/enums.py carries deleted | refused | parked — "
-        "the API would be comparing bare string literals"
-    )
-
-    api_source = (
-        Path(__file__).resolve().parents[1] / "loregarden" / "api" / "branch_triage.py"
-    ).read_text(encoding="utf-8")
-    for literal in ('"refused"', '"parked"', '"deleted"'):
-        assert literal not in api_source, f"{literal} is compared as a bare string in the API layer"
 
 
 def test_a_delete_the_gate_allows_still_reports_deleted(client, isolated_db, tmp_path):

@@ -22,6 +22,7 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from loregarden.services.native_git import git_binary
 from pydantic import BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,13 @@ GIT_LOCATION_ENV_VARS = (
 #: — the environment reaching the hole a committed `.gitattributes` opens.
 GIT_CONFIG_ENV_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 
+#: Set on every git (and gh) command the server runs, so the repo's own hooks can
+#: tell its worktrees from one a person or agent made in a shell. A server-made
+#: worktree has its toolchain linked (`link_ignored_toolchains`) or deliberately
+#: absent (land verification), and must not get a background install from
+#: `post-checkout` (`.lefthook/scripts/sync-deps.sh`).
+SERVER_GIT_ENV = "LOREGARDEN_SERVER_GIT"
+
 
 def scrubbed_git_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """`env` (default: the ambient environment) minus git's repo bindings and config.
@@ -60,6 +68,7 @@ def scrubbed_git_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
         base.pop(name, None)
     for name in [n for n in base if n.startswith(GIT_CONFIG_ENV_PREFIXES)]:
         base.pop(name, None)
+    base[SERVER_GIT_ENV] = "1"
     return base
 
 
@@ -80,12 +89,18 @@ def run_git(
     *index_file* is the one binding a caller may set, and only by naming it
     here: an inherited GIT_INDEX_FILE is scrubbed because nobody chose it, while
     a scratch index is how a tree is snapshotted without touching the real one.
+
+    The binary is `native_git.git_binary()`: PATH's git, unless that runs under
+    Rosetta on Apple silicon and a native one is installed. It goes in as
+    `executable`, so argv[0] stays `git` for everything that reads the argv.
     """
     child_env = scrubbed_git_env(env)
     if index_file is not None:
         child_env["GIT_INDEX_FILE"] = str(index_file)
+    binary = git_binary()
     return subprocess.run(
         ["git", *args],
+        executable=binary if binary != "git" else None,
         cwd=str(cwd) if cwd is not None else None,
         env=child_env,
         **kwargs,

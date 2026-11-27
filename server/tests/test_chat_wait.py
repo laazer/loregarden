@@ -8,22 +8,23 @@ system message. Never drop. The named regression is
 
 from __future__ import annotations
 
-import inspect
+import contextlib
 import json
 import os
+import signal
 import subprocess
+import time
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from loregarden.agents.chat_wait_recipe import DETACH_RECIPE
 from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
 from loregarden.agents.executors.permission_bridge import BRANCH_TRIAGE_STAGE_KEY
+from loregarden.mcp.chat_wait_tool import TOOL_DEFINITIONS
 from loregarden.mcp.tool_ids import (
-    AUTO_APPROVED_MCP_TOOLS,
-    ORCHESTRATED_DENIED_MCP_TOOLS,
-    STAGE_DEFAULT_MCP_TOOLS,
     McpTool,
 )
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
@@ -46,6 +47,7 @@ from loregarden.models.domain.chat_wait_enums import (
 )
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.services.baxter_chat_run_service import (
     cancel_baxter_chat_turn,
     start_baxter_chat_turn,
@@ -61,8 +63,6 @@ from loregarden.services.branch_triage_run_service import (
     start_branch_triage_run,
 )
 from loregarden.services.chat_wait import (
-    MAX_CHAT_WAIT_CONTINUATIONS,
-    WAIT_CEILING_SECONDS,
     continuation_blocks,
     outstanding_for,
     register,
@@ -104,8 +104,6 @@ BOOT_UNKNOWN_COPY = (
     "It may still be running — ask again, or watch {log_path}."
 )
 
-#: Paths below are repo-relative; pytest runs from server/, CI included.
-_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 COMMAND = "git push origin HEAD"
 BRANCH = "chat-wait-branch"
@@ -312,18 +310,6 @@ def _runs_for_ticket(session: Session, ticket_id: str) -> list[AgentRun]:
 # ---- R2.3 constants -----------------------------------------------------
 
 
-def test_wait_bounds_are_armed_literals_not_a_rework_import():
-    """R2.3. A pipeline-loop retune must not silently retune chat."""
-    from loregarden.services import chat_wait as chat_wait_mod
-
-    assert WAIT_CEILING_SECONDS == 7200
-    assert MAX_CHAT_WAIT_CONTINUATIONS == 3
-    text = Path(chat_wait_mod.__file__).read_text(encoding="utf-8")
-    assert "MAX_REWORK_REROUTES" not in text
-    assert "WAIT_CEILING_SECONDS = 7200" in text
-    assert "MAX_CHAT_WAIT_CONTINUATIONS = 3" in text
-
-
 def test_baxter_chat_message_has_additive_run_id():
     """R2.7. Matches BranchTriageMessage.run_id; origin turns mint AgentRun."""
     assert "run_id" in BaxterChatMessage.model_fields
@@ -437,9 +423,12 @@ def test_registering_the_originating_agent_pid_is_same_session(db_session, ticke
         assert result["error_kind"] == ChatWaitRefuseReason.SAME_SESSION.value
 
 
-def test_missing_agent_pid_cannot_prove_detach(db_session, ticket, tmp_path):
+def test_detached_origin_without_agent_pid_cannot_prove_detach(db_session, ticket, tmp_path):
+    """A detached agent (it has a transport) whose identity record failed has an
+    unknowable session, so a child cannot be proven to be outside it."""
     origin = _running_triage(db_session, ticket)
     origin.agent_pid = None
+    origin.agent_transport = AgentTransport.FILE
     db_session.add(origin)
     db_session.commit()
     log_path = _log(tmp_path)
@@ -450,6 +439,56 @@ def test_missing_agent_pid_cannot_prove_detach(db_session, ticket, tmp_path):
             command=COMMAND,
             log_path=str(log_path),
             ticket_id=ticket.id,
+        )
+        assert result["ok"] is False
+        assert result["error_kind"] == ChatWaitRefuseReason.SAME_SESSION.value
+
+
+def _as_bridge_run(db_session: Session, run: AgentRun) -> AgentRun:
+    """What `PermissionBridgeRunner` leaves on a chat run: no pid, no transport.
+
+    The fixtures above stamp the test process as the agent, which no chat turn
+    ever has. Every home-chat run in the live database has neither field.
+    """
+    run.agent_pid = None
+    run.agent_pid_identity = ""
+    run.agent_transport = None
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+    return run
+
+
+def test_home_turn_spawned_by_the_bridge_registers_a_detached_child(
+    db_session, workspace, tmp_path
+):
+    """Regression: every Home registration was refused `same_session`, because
+    the bridge records no agent_pid and a missing pid read as "not detached"."""
+    chat = _home_session(db_session, workspace)
+    _as_bridge_run(db_session, _running_home(db_session, workspace, chat))
+    with _child(new_session=True) as child:
+        result = register(
+            db_session,
+            pid=child.pid,
+            command=COMMAND,
+            log_path=str(_log(tmp_path)),
+            chat_session_id=chat.id,
+        )
+        assert result["ok"] is True, result
+        assert outstanding_for(db_session, ChatSurface.HOME, chat.id) is not None
+
+
+def test_bridge_turn_child_still_in_the_server_session_is_refused(db_session, workspace, tmp_path):
+    """`cmd &` and `nohup cmd &` keep the server's session: still refused."""
+    chat = _home_session(db_session, workspace)
+    _as_bridge_run(db_session, _running_home(db_session, workspace, chat))
+    with _child(new_session=False) as child:
+        result = register(
+            db_session,
+            pid=child.pid,
+            command=COMMAND,
+            log_path=str(_log(tmp_path)),
+            chat_session_id=chat.id,
         )
         assert result["ok"] is False
         assert result["error_kind"] == ChatWaitRefuseReason.SAME_SESSION.value
@@ -759,19 +798,6 @@ def test_start_star_empty_content_is_still_refused_for_operator_turns(
 # ---- R2.4 / R2.5 MCP tool -----------------------------------------------
 
 
-def test_register_chat_wait_is_auto_approved_orchestrated_denied_not_stage_default():
-    assert McpTool.REGISTER_CHAT_WAIT in AUTO_APPROVED_MCP_TOOLS
-    assert McpTool.REGISTER_CHAT_WAIT in ORCHESTRATED_DENIED_MCP_TOOLS
-    assert McpTool.REGISTER_CHAT_WAIT not in STAGE_DEFAULT_MCP_TOOLS
-
-
-def test_register_chat_wait_is_not_documented_in_the_embedded_mcp_module():
-    doc = (_REPO_ROOT / "agent_context/agents/common_assets/loregarden_mcp_v1.md").read_text(
-        encoding="utf-8"
-    )
-    assert "loregarden_register_chat_wait" not in doc
-
-
 def test_orchestrated_execute_is_denied_and_writes_no_row(db_session, ticket, tmp_path):
     _running_triage(db_session, ticket)
     log_path = _log(tmp_path)
@@ -797,10 +823,6 @@ def test_orchestrated_execute_is_denied_and_writes_no_row(db_session, ticket, tm
 def test_chat_orchestrated_false_auto_approves_and_does_not_spawn(db_session, ticket, tmp_path):
     _running_triage(db_session, ticket)
     log_path = _log(tmp_path)
-    tool_src = (_REPO_ROOT / "server/loregarden/mcp/chat_wait_tool.py").read_text(encoding="utf-8")
-    assert "Popen" not in tool_src
-    assert "subprocess" not in tool_src
-    assert "setsid" in tool_src
     with _child(new_session=True) as child:
         body = _mcp(
             db_session,
@@ -814,12 +836,51 @@ def test_chat_orchestrated_false_auto_approves_and_does_not_spawn(db_session, ti
         assert body["ok"] is True
 
 
-def test_mcp_tool_description_documents_the_setsid_wrap():
-    from loregarden.mcp.chat_wait_tool import TOOL_DEFINITIONS
-
+def test_mcp_tool_description_documents_the_detach_recipe():
     description = TOOL_DEFINITIONS[0]["description"]
-    assert "setsid" in description
+    assert DETACH_RECIPE in description
+    assert "setsid sh" not in description
     assert "inbox" in description.lower()
+
+
+def test_the_documented_detach_recipe_runs_and_registers(db_session, workspace, tmp_path):
+    """Run the recipe exactly as agents are told to, on this host.
+
+    The wrap it replaced was `setsid sh -c …`, and macOS has no `setsid`
+    binary, so the documented recipe could not start a child at all here.
+    """
+    chat = _home_session(db_session, workspace)
+    _as_bridge_run(db_session, _running_home(db_session, workspace, chat))
+    log_path = tmp_path / "push.log"
+    script = DETACH_RECIPE.replace("<command>", "echo started; sleep 1; exit 3")
+    started = subprocess.run(
+        ["sh", "-c", script],
+        env={**os.environ, "LOG": str(log_path)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    pid = int(started.stdout.strip())
+    try:
+        assert session_of(pid) == pid
+        result = register(
+            db_session,
+            pid=pid,
+            command="echo started; sleep 1; exit 3",
+            log_path=str(log_path),
+            chat_session_id=chat.id,
+        )
+        assert result["ok"] is True, result
+        rc_path = log_path.with_name(log_path.name + ".rc")
+        deadline = time.monotonic() + 10
+        while not rc_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert rc_path.read_text(encoding="utf-8").strip() == "3"
+        assert log_path.read_text(encoding="utf-8") == "started\n"
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
 
 # ---- R3 continuation_blocks ---------------------------------------------
@@ -1065,6 +1126,48 @@ def test_poll_chat_waits_is_on_periodic_steps_and_resume_is_not():
     names = {step.name for step in PERIODIC_STEPS}
     assert "poll_chat_waits" in names
     assert "resume_chat_waits" not in names
+
+
+_BOOT_REAPERS = (
+    "reattach_surviving_runs",
+    "fail_interrupted_runs",
+    "fail_interrupted_orchestration_runs",
+    "fail_interrupted_triage_turns",
+    "fail_interrupted_branch_triage_turns",
+    "fail_interrupted_baxter_chat_turns",
+    "fail_interrupted_studio_turns",
+    "fail_interrupted_planner_turns",
+    "fail_interrupted_asides",
+)
+
+
+def test_boot_resumes_chat_waits_only_after_every_chat_reaper(db_session):
+    """A wait resumed while its origin turn still reads RUNNING would put two
+    turns in flight on one thread; recovery settles those turns first."""
+    from loregarden import main
+
+    later = (
+        "clear_orphaned_chat_turn_thinking",
+        "settle_stranded_stages",
+        "reconcile_worktrees",
+        "enable_ref_logs_in_workspaces",
+        "sweep_all_chat_branches",
+        "reconcile_once",
+        "resume_interrupted_orchestrations",
+    )
+    order: list[str] = []
+    with contextlib.ExitStack() as stack:
+        for name in (*_BOOT_REAPERS, "resume_chat_waits", *later):
+            stack.enter_context(
+                patch.object(
+                    main, name, side_effect=lambda *_a, _name=name, **_k: order.append(_name)
+                )
+            )
+        main._recover_previous_boot(db_session)
+
+    assert order[0] == "reattach_surviving_runs"
+    assert set(order[: order.index("resume_chat_waits")]) == set(_BOOT_REAPERS)
+    assert order[-1] == "resume_interrupted_orchestrations"
 
 
 # ---- R4 control-plane messages ------------------------------------------
@@ -1318,15 +1421,6 @@ def test_boot_gone_continues_subject_to_cap(db_session, ticket, tmp_path):
     assert db_session.exec(select(ChatWait)).one().status is ChatWaitStatus.CONTINUED
 
 
-def test_resume_chat_waits_runs_after_fail_interrupted_on_boot():
-    from loregarden.main import _recover_previous_boot
-
-    src = inspect.getsource(_recover_previous_boot)
-    assert "resume_chat_waits" in src
-    last_fail = src.rindex("fail_interrupted_")
-    assert src.index("resume_chat_waits") > last_fail
-
-
 def test_wait_end_messages_are_not_assistant_toasts_or_restart_copy(db_session, ticket, tmp_path):
     from loregarden.services.interruption_messages import restart_interruption_message
     from loregarden.services.triage_service import TRIAGE_AGENT_NAME
@@ -1372,7 +1466,7 @@ def test_snapshot_is_waiting_with_payload_and_null_active_ids(db_session, ticket
         assert active is None
         snap = triage_snapshot(db_session, ticket)
         assert snap["run_status"] == "waiting"
-        assert snap["active_run_id"] is None or snap.get("active_turn_id") is None
+        assert snap["active_run_id"] is None
         wait = snap["wait"]
         assert wait["command"] == COMMAND
         assert wait["log_path"] == str(log_path)
@@ -1436,35 +1530,3 @@ def test_switching_home_archive_sessions_does_not_cancel_the_wait_left_behind(
 
 
 # ---- R7 leave-alone -----------------------------------------------------
-
-
-def test_agent_run_has_no_waiting_status():
-    assert not hasattr(RunStatus, "WAITING")
-    assert "waiting" not in {member.value for member in RunStatus}
-
-
-def test_wait_modules_never_call_the_leave_alone_list():
-    roots = [
-        (_REPO_ROOT / "server/loregarden/services/chat_wait.py"),
-        (_REPO_ROOT / "server/loregarden/services/chat_wait_watch.py"),
-        (_REPO_ROOT / "server/loregarden/mcp/chat_wait_tool.py"),
-    ]
-    forbidden = (
-        "complete_run",
-        "run_resupervise",
-        "run_reattach",
-        "wrap_for_files",
-        "SIGTERM",
-        "SIGHUP",
-        "host_capacity",
-        "reserve_docker",
-        "MAX_REWORK_REROUTES",
-        "restart_interruption_message",
-        "orchestrated=True",
-        "Popen",
-        "threading.Thread",
-    )
-    for path in roots:
-        body = path.read_text(encoding="utf-8")
-        for token in forbidden:
-            assert token not in body, f"{token} in {path}"

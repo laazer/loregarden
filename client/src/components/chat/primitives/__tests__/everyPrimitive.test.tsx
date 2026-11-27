@@ -23,6 +23,7 @@ const MINIMAL_PARTS: { [K in PrimitiveKind]: Extract<ChatPart, { primitive: K }>
   agent: { primitive: "agent", slug: "planner" },
   workflow: { primitive: "workflow", workflow_slug: "default" },
   gate: { primitive: "gate", ticket_id: "t1", stage_key: "verify" },
+  operator_question: { primitive: "operator_question", approval_id: "a1", ticket_id: "t1" },
   terminal: { primitive: "terminal", lines: [{ kind: "command", text: "ls" }] },
   edit: { primitive: "edit", content: "x" },
   calendar: {
@@ -44,13 +45,14 @@ const MINIMAL_PARTS: { [K in PrimitiveKind]: Extract<ChatPart, { primitive: K }>
   research_claim: { primitive: "research_claim", url: "https://github.com/acme/rigger", capability: "rigs" },
   research_project: { primitive: "research_project", url: "https://github.com/acme/rigger" },
   research_diff: { primitive: "research_diff", question_id: "q1" },
+  pr_cycle: { primitive: "pr_cycle", workspace_slug: "loregarden", branch: "chat/x" },
 };
 
 function renderPart(part: ChatPart) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>{renderChatPart(part, "part")}</MemoryRouter>
+      <MemoryRouter>{renderChatPart(part, "part", { laterUserReply: null })}</MemoryRouter>
     </QueryClientProvider>,
   );
 }

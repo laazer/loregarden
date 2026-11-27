@@ -126,6 +126,7 @@ def _attach_stage_progress(session: Session, active_runs: list[dict[str, Any]]) 
         progress = stage_progress(session, ticket) if ticket else None
         run["stages_done"] = progress.done if progress else None
         run["stages_total"] = progress.total if progress else None
+        run["stages_rerun"] = progress.rerun if progress else None
 
 
 def _label_runs(session: Session, runs: list[dict[str, Any]]) -> None:
@@ -242,7 +243,7 @@ def _build_lanes(
     attention_by_slot = QueueHistoryService(session).lane_attention()
 
     lanes: list[dict[str, Any]] = []
-    for slot_number in lanes_service.lane_numbers():
+    for slot_number in lanes_service.visible_lane_numbers():
         attention, attention_total = attention_by_slot.get(slot_number, ([], 0))
         lanes.append(
             {

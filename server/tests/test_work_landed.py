@@ -21,9 +21,12 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from unittest import mock
 
 import pytest
+from loregarden.services import git_merge_noco, work_landed
 from loregarden.services.work_landed import landing_commit
+from tests.source_ast import parse_path
 
 SERVICES = Path(__file__).resolve().parents[1] / "loregarden"
 
@@ -181,6 +184,37 @@ def test_every_shape_of_history_gets_its_answer(repo: _Repo, shape: Shape):
         repo.git("merge-base", "--is-ancestor", holder, repo.tip("main"))
 
 
+def _ancestry_check_fails(real_git: Callable[..., subprocess.CompletedProcess[str]]):
+    """`git merge-base --is-ancestor` exiting 128, as it does when git cannot tell."""
+
+    def git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            return subprocess.CompletedProcess(list(args), 128, "", "fatal: simulated")
+        return real_git(repo_root, *args)
+
+    return git
+
+
+@pytest.mark.parametrize("shape", SHAPES.values(), ids=SHAPES.keys())
+def test_a_failing_ancestry_check_never_reads_as_not_landed(repo: _Repo, shape: Shape):
+    """`is_ancestor` answers False when git fails, not only when the answer is no.
+
+    The answer is remembered for the life of the process, so a failure read as
+    "no" would pin a landed branch as unlanded until a restart. It cannot today:
+    every route past a False ancestry check either proves the answer with git
+    calls that raise on failure, or raises itself. This holds that in place for
+    every shape, so a change to the fallbacks that broke it fails here.
+    """
+    shape.build(repo)
+    work_landed._landing_commit.cache_clear()
+    with mock.patch.object(
+        git_merge_noco, "_git", side_effect=_ancestry_check_fails(git_merge_noco._git)
+    ):
+        holder = landing_commit(repo.root, repo.tip("feature"), repo.tip("main"))
+
+    assert bool(holder) is shape.landed
+
+
 # ---- one owner -------------------------------------------------------------
 
 #: The building blocks the question used to be answered with, ad hoc.
@@ -199,7 +233,7 @@ def test_no_surface_asks_the_question_any_other_way():
         relative = path.relative_to(SERVICES).as_posix()
         if relative in _OWNERS:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = parse_path(path)
         for node in ast.walk(tree):
             names = []
             if isinstance(node, ast.ImportFrom):  # py-org: allow-isinstance
@@ -211,3 +245,30 @@ def test_no_surface_asks_the_question_any_other_way():
         "Ask whether a branch's work is on a ref with work_landed.landing_commit: "
         f"{sorted(set(offenders))}"
     )
+
+
+def test_the_answer_for_a_commit_pair_is_remembered(tmp_path):
+    """Commits are immutable, so a pair's answer never changes; the ticket page
+    asked it for every prerequisite on every poll, at up to four git calls."""
+    work_landed._landing_commit.cache_clear()
+    with mock.patch.object(work_landed, "is_ancestor", return_value=True) as asked:
+        first = work_landed.landing_commit(tmp_path, "a" * 40, "b" * 40)
+        second = work_landed.landing_commit(tmp_path, "a" * 40, "b" * 40)
+
+    assert first == second == "a" * 40
+    assert asked.call_count == 1
+
+
+def test_git_failing_to_answer_is_not_remembered(tmp_path):
+    """A commit git does not have yet raises; once fetched, it must be asked again."""
+    work_landed._landing_commit.cache_clear()
+    with (
+        mock.patch.object(work_landed, "is_ancestor", return_value=False),
+        mock.patch.object(work_landed, "merge_base", return_value="f" * 40),
+        mock.patch.object(
+            work_landed, "superseding_commit", side_effect=[RuntimeError("bad object"), "c" * 40]
+        ),
+    ):
+        with pytest.raises(RuntimeError):
+            work_landed.landing_commit(tmp_path, "a" * 40, "b" * 40)
+        assert work_landed.landing_commit(tmp_path, "a" * 40, "b" * 40) == "c" * 40

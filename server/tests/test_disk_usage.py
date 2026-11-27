@@ -11,13 +11,15 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.mcp.disk_usage_tool import disk_usage_tool
 from loregarden.mcp.tool_ids import READ_ONLY_MCP_TOOLS, McpTool
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     DiskCleanupEvent,
     DiskCleanupMethod,
@@ -30,7 +32,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.disk_usage import cleanup, store
 from loregarden.services.disk_usage.roots import ScanPlan, ScanRoot, WorktreeRef, scan_plan
-from loregarden.services.disk_usage.safety import SafetyContext, assess
+from loregarden.services.disk_usage.safety import SafetyContext, assess, list_process_cwds
 from loregarden.services.disk_usage.scanner import (
     MIN_NODE_BYTES,
     KindHints,
@@ -38,6 +40,7 @@ from loregarden.services.disk_usage.scanner import (
     scan_roots,
 )
 from loregarden.services.git_subprocess import run_git
+from pydantic import ValidationError
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_ticket, make_workspace
 
@@ -572,6 +575,25 @@ def test_a_corrupt_stored_scan_raises_rather_than_reading_as_never_scanned(scan_
         store.latest_result()
 
 
+def _stored(entries: int) -> store.ScanResult:
+    stamp = datetime(2026, 11, 26, tzinfo=timezone.utc)
+    return store.ScanResult(started_at=stamp, finished_at=stamp, roots=[], tree=[], entries=entries)
+
+
+def test_the_stored_scan_is_read_once_and_again_when_it_changes(scan_file) -> None:
+    assert store.latest_result() is None, "nothing stored is never scanned"
+    store._write_result(_stored(1))
+    first = store.latest_result()
+
+    with mock.patch.object(store.ScanResult, "model_validate_json") as reread:
+        assert store.latest_result() is first, "an unchanged file is served from memory"
+    reread.assert_not_called()
+
+    store._write_result(_stored(2))
+    os.utime(scan_file, (1, 1))  # a different mtime, however fast the two writes were
+    assert store.latest_result().entries == 2
+
+
 # --- MCP tool --------------------------------------------------------------------
 
 
@@ -587,7 +609,7 @@ def test_the_tool_is_read_only_and_returns_names_and_sizes_only(isolated_db, tmp
     )
 
     with Session(isolated_db) as session:
-        answer = json.loads(disk_usage_tool(session, {}))
+        answer = json.loads(execute_tool(session, McpTool.DISK_USAGE.value, {}))
 
     assert McpTool.DISK_USAGE in READ_ONLY_MCP_TOOLS
     assert answer["tree"][0]["children"][0]["name"] == "secret.txt"
@@ -595,8 +617,8 @@ def test_the_tool_is_read_only_and_returns_names_and_sizes_only(isolated_db, tmp
 
 
 def test_the_tool_rejects_unknown_arguments(isolated_db) -> None:
-    with Session(isolated_db) as session, pytest.raises(ValueError, match="invalid arguments"):
-        disk_usage_tool(session, {"delete": "/"})
+    with Session(isolated_db) as session, pytest.raises(ValidationError, match="delete"):
+        execute_tool(session, McpTool.DISK_USAGE.value, {"delete": "/"})
 
 
 # --- API -------------------------------------------------------------------------
@@ -634,3 +656,43 @@ def test_execute_with_an_unknown_plan_is_a_conflict(client) -> None:
         "/api/machine/disk/cleanup/execute", json={"plan_id": "nope", "paths": ["/x"]}
     )
     assert response.status_code == 409
+
+
+# --- which processes sit in which directory --------------------------------------
+
+
+def _lsof_printing(stdout: str, returncode: int = 0):
+    return mock.patch(
+        "loregarden.services.disk_usage.safety.subprocess.run",
+        return_value=subprocess.CompletedProcess([], returncode, stdout=stdout, stderr="denied"),
+    )
+
+
+def test_lsof_fields_become_pid_command_and_directory():
+    # 13 has no command field; 14's name is not a path (an unreadable cwd).
+    with _lsof_printing("p12\ncpython\nn/Users/x\np13\nn/tmp\np14\ncbash\nnunknown\n", 1):
+        assert list_process_cwds() == [
+            ("12", "python", Path("/Users/x")),
+            ("13", "", Path("/tmp")),
+        ]
+
+
+def test_lsof_that_lists_nothing_is_no_answer():
+    with _lsof_printing("  \n", 1):
+        assert list_process_cwds() is None
+
+
+@pytest.mark.parametrize(
+    "failure", [FileNotFoundError("lsof"), subprocess.TimeoutExpired(["lsof"], 20)]
+)
+def test_lsof_that_cannot_run_is_no_answer(failure):
+    with mock.patch("loregarden.services.disk_usage.safety.subprocess.run", side_effect=failure):
+        assert list_process_cwds() is None
+
+
+def test_the_real_lsof_lists_this_process_in_its_directory():
+    cwds = list_process_cwds()
+    assert cwds is not None
+    assert (str(os.getpid()), Path.cwd().resolve()) in {
+        (pid, path.resolve()) for pid, _, path in cwds
+    }

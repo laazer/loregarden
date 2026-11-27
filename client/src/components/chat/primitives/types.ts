@@ -15,6 +15,7 @@ export type PrimitiveKind =
   | "agent"
   | "workflow"
   | "gate"
+  | "operator_question"
   | "terminal"
   | "edit"
   | "calendar"
@@ -29,7 +30,8 @@ export type PrimitiveKind =
   | "research_candidates"
   | "research_claim"
   | "research_project"
-  | "research_diff";
+  | "research_diff"
+  | "pr_cycle";
 
 export interface TextPart {
   primitive: "text";
@@ -133,6 +135,15 @@ export interface GatePart {
   title?: string | null;
 }
 
+/** An agent's question, with the answer the operator gave in chat staged for their press. */
+export interface OperatorQuestionPart {
+  primitive: "operator_question";
+  approval_id: string;
+  ticket_id: string;
+  answer?: string | null;
+  title?: string | null;
+}
+
 export interface TerminalLine {
   kind?: "command" | "stdout" | "stderr" | "status";
   text: string;
@@ -226,6 +237,18 @@ export interface QAItem {
   answer?: string;
 }
 
+/**
+ * The first user message after a card's own message, as the thread sees it.
+ *
+ * Presence — not the text — is what settles a `qa` card: `living_map/records.py`
+ * settles the Living Map on `any(later.role == USER …)`, so a reply that carried
+ * no text is still a reply, and treating it as none would put the card back in
+ * disagreement with the Map, which is the defect.
+ */
+export interface LaterUserReply {
+  text: string;
+}
+
 export interface QAPart {
   primitive: "qa";
   items?: QAItem[];
@@ -297,6 +320,20 @@ export interface ResearchDiffPart {
   title?: string | null;
 }
 
+/** A branch's way to the base: pre-push, then PR checks, then the merge queue. */
+export interface PrCyclePart {
+  primitive: "pr_cycle";
+  workspace_slug: string;
+  branch: string;
+  /** When the PR's head is not `branch`; otherwise the PR is found by branch. */
+  pr_number?: number | null;
+  /** Recorded by whoever saw the push finish; nothing can read it back later. */
+  pre_push?: "passed" | "failed" | "unknown";
+  /** The failing push's output, handed to the repair turn. */
+  pre_push_detail?: string;
+  title?: string | null;
+}
+
 export type ChatPart =
   | TextPart
   | ThinkingPart
@@ -310,6 +347,7 @@ export type ChatPart =
   | AgentPart
   | WorkflowPart
   | GatePart
+  | OperatorQuestionPart
   | TerminalPart
   | EditPart
   | CalendarPart
@@ -324,7 +362,8 @@ export type ChatPart =
   | ResearchCandidatesPart
   | ResearchClaimPart
   | ResearchProjectPart
-  | ResearchDiffPart;
+  | ResearchDiffPart
+  | PrCyclePart;
 
 export type UnknownPart = { primitive: string; [key: string]: unknown };
 

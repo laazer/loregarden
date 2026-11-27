@@ -30,8 +30,9 @@ import pytest
 import yaml
 from loregarden.models.domain import GateOutcome
 from loregarden.services import gate_runner
+from tests.repo_paths import REPO_ROOT
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = REPO_ROOT
 _SCRIPTS = _REPO_ROOT / ".lefthook" / "scripts"
 
 #: The scripts an orchestration profile or lefthook runs directly, each of which
@@ -40,6 +41,7 @@ GUARDED_ENTRY_POINTS = [
     "py_organization_check.py",
     "py_silent_except_check.py",
     "py_git_subprocess_check.py",
+    "py_ref_writers_check.py",
     "md_report_check.py",
     "gate_scope_json.py",
     "select_pytest_targets.py",

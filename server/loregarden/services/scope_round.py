@@ -24,6 +24,8 @@ are deferred, recorded on the ticket's history, and the ticket goes on.
 
 from __future__ import annotations
 
+import logging
+
 from loregarden.agents.registry import SPEC_AGENT_ID
 from loregarden.models.domain import (
     FindingDecision,
@@ -40,7 +42,9 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.stage_types import StageType
 from loregarden.services.acceptance_criteria import load_criteria
+from loregarden.services.criterion_names import resolve_criterion
 from loregarden.services.discovered_work import undecided, undecided_findings_of
+from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.rework_feedback import latest_rework_context, record_rework_feedback
@@ -53,6 +57,8 @@ from loregarden.services.workflow_state import (
     set_stage_status,
 )
 from sqlmodel import Session, col, func, select
+
+logger = logging.getLogger(__name__)
 
 #: Rounds in which a ticket may amend its own criteria. One round is the spec
 #: missing an instance of its own class; a second is a reviewer seeing what
@@ -93,7 +99,8 @@ def _brief(session: Session, ticket: Ticket, target: WorkflowStageDef) -> str:
         f"{ticket.external_id}, and its spec decides whether each is this ticket's work.\n\n"
         f"{listed}\n\n"
         "Read each one (loregarden_get_ticket) and decide it with loregarden_decide_finding: "
-        "amend (it is this ticket's work; give the criterion), follow_up (its parent's work), "
+        "amend (it is this ticket's work; give the criterion), follow_up (its parent's work; "
+        "give the parent's criterion it is needed for), "
         "defer (not this tree's work) or drop. Findings about the tests, guards or "
         "fixtures this ticket built are its own work: amend. Add anything you rule out of "
         "scope to the ticket's out_of_scope list with the reason. Report pass when every "
@@ -165,20 +172,42 @@ def decide_finding(
     reason: str,
     decided_by: str,
     criterion: str = "",
+    revise: bool = False,
 ) -> TicketDiscovery:
     """Record the scope decision on one finding and apply it. Commits.
 
     ``criterion`` is required for AMEND: it is what the source ticket will be
-    held to. ``decided_by`` is ``run:<id>`` for a spec run, which is what
+    held to. FOLLOW_UP requires it too, naming the parent's criterion the
+    finding is needed for (`_parent_criterion_served`). ``decided_by`` is ``run:<id>`` for a spec run, which is what
     `MAX_AMEND_ROUNDS` counts.
+
+    ``revise`` changes a decision already made: a wrong `follow_up` had no way
+    back but closing the finding and filing it again (lg-milestone-that-2604).
+    The row keeps who changed it, why, and what it was.
     """
-    discovery = undecided(session, finding.id)
-    if discovery is None:
-        raise ValueError(f"{finding.external_id} is not a finding waiting for a scope decision")
     if not reason.strip():
         raise ValueError("A reason is required: it is the record of why this was decided.")
+    discovery = undecided(session, finding.id)
+    previous = ""
+    if discovery is None:
+        discovery = _revisable(session, finding, decision, revise=revise)
+        previous = (
+            f" (revised from {discovery.decision.value if discovery.decision else 'undecided'}"
+            f" by {discovery.decided_by or 'unknown'}: {discovery.decision_reason})"
+        )
     orch = OrchestrationService(session)
     source = session.get(Ticket, discovery.source_ticket_id)
+    needed_for = ""
+    if decision is FindingDecision.FOLLOW_UP:
+        needed_for = _parent_criterion_served(session, finding, source, criterion)
+        _beside_its_source(session, finding, source)
+    if previous and finding.state is TicketState.WONT_DO and decision in _OPEN_DECISIONS:
+        # It was dropped; real work again, so it is open and its state is derived.
+        orch.update_ticket_manual(
+            finding, UpdateTicketRequest(state=TicketState.BACKLOG, auto_state=True)
+        )
+        finding.blocking_issues = ""
+        session.add(finding)
     if decision is FindingDecision.AMEND:
         if not criterion.strip():
             raise ValueError("amend needs the criterion the source ticket will be held to")
@@ -208,10 +237,126 @@ def decide_finding(
     discovery.decision = decision
     discovery.decided_at = utcnow()
     discovery.decided_by = decided_by
-    discovery.decision_reason = reason.strip()
+    discovery.decision_reason = reason.strip() + needed_for + previous
     session.add(discovery)
     session.commit()
+    if previous:
+        logger.warning(
+            "Scope decision on %s revised to %s by %s%s",
+            finding.external_id,
+            decision.value,
+            decided_by,
+            previous,
+        )
     return discovery
+
+
+#: Decisions under which a finding is work that stays open.
+_OPEN_DECISIONS = (FindingDecision.FOLLOW_UP, FindingDecision.DEFER)
+
+
+def _revisable(
+    session: Session, finding: Ticket, decision: FindingDecision, *, revise: bool
+) -> TicketDiscovery:
+    """The decided finding row ``revise`` may change, or why it may not."""
+    decided = session.exec(
+        select(TicketDiscovery)
+        .where(
+            TicketDiscovery.filed_ticket_id == finding.id,
+            col(TicketDiscovery.decision).is_not(None),
+        )
+        .order_by(col(TicketDiscovery.filed_at).desc())
+    ).first()
+    if decided is None or decided.decision is None:
+        raise ValueError(f"{finding.external_id} is not a finding waiting for a scope decision")
+    if not revise:
+        raise ValueError(
+            f"{finding.external_id} was already decided {decided.decision.value}; to change "
+            "that, decide it again with revise=true and say why."
+        )
+    if decided.decision is decision:
+        raise ValueError(f"{finding.external_id} is already decided {decision.value}.")
+    if decided.decision is FindingDecision.AMEND:
+        raise ValueError(
+            f"{finding.external_id} was folded into its source as a criterion. Remove that "
+            "criterion from the source first; a revision cannot take it back."
+        )
+    if finding.state is TicketState.DONE:
+        raise ValueError(f"{finding.external_id} is done; its scope is no longer a decision.")
+    return decided
+
+
+def _parent_criterion_served(
+    session: Session, finding: Ticket, source: Ticket | None, criterion: str
+) -> str:
+    """The parent's criterion a follow-up is needed for, as recorded with the decision.
+
+    A follow-up holds the source's parent open until it is done, and nothing
+    else stood behind that: on 2026-11-18, 17 open follow-ups held four parents
+    of init-pre-tinkercg-3, seven of them under lg-code-knowledge-273, a
+    milestone that states no criteria at all. A finding the parent needs is
+    needed for something the parent is held to, so the decision names it,
+    resolved like a reviewer's `unmet_criteria` (`resolve_criterion`). One
+    that names nothing the parent is held to is real work the parent does not
+    wait for: `defer`.
+    """
+    parent = (
+        session.get(Ticket, source.parent_ticket_id) if source and source.parent_ticket_id else None
+    )
+    if parent is None:
+        held = source.external_id if source else "its source"
+        raise ValueError(
+            f"{held} has no parent to own a follow-up of it. Decide "
+            f"{finding.external_id} amend, defer or drop."
+        )
+    criteria = load_criteria(parent.acceptance_criteria_json)
+    if not criteria:
+        raise ValueError(
+            f"follow_up holds {parent.external_id} open until {finding.external_id} is done, and "
+            f"{parent.external_id} states no acceptance criteria, so nothing it is held to can "
+            "need this. Decide it defer (it stays filed, and nothing waits on it), or give "
+            f"{parent.external_id} the criterion first (loregarden_update_ticket) if it truly "
+            "waits on this."
+        )
+    served = resolve_criterion(criteria, criterion) if criterion.strip() else None
+    if served is None:
+        named = (
+            f"{criterion.strip()!r} is not one of them" if criterion.strip() else "none was given"
+        )
+        raise ValueError(
+            f"follow_up holds {parent.external_id} open until {finding.external_id} is done, so "
+            f"it must name the criterion of {parent.external_id} it is needed for, as "
+            f"`criterion`, and {named}. Its criteria: "
+            + "; ".join(c[:80] for c in criteria)
+            + ". If it serves none of them, decide it defer: it stays filed, and nothing waits on it."
+        )
+    return f" Needed for {parent.external_id}'s criterion: {served[:200]}"
+
+
+def _beside_its_source(session: Session, finding: Ticket, source: Ticket | None) -> None:
+    """Move a follow-up out from under its source, to the parent that owns it.
+
+    Under its source, a follow-up is the source's owned child, and a parent
+    never runs its own stages: lg-milestone-that-1420 sat at verify with 1431
+    under it. Filings now go beside their source (`place_finding`); this is
+    for one filed before that, or by hand.
+    """
+    if source is None or finding.parent_ticket_id != source.id:
+        return
+    if source.parent_ticket_id is None:
+        raise ValueError(
+            f"{source.external_id} has no parent to own a follow-up of it. Decide "
+            f"{finding.external_id} amend, defer or drop."
+        )
+    try:
+        reparent_ticket(session, finding, source.parent_ticket_id)
+    except ValueError as exc:
+        raise ValueError(
+            f"follow_up would leave {finding.external_id} under {source.external_id}, so "
+            f"{source.external_id} could never run its own stages again, and it cannot "
+            f"move to {source.external_id}'s parent: {exc}. Decide it amend, defer or drop, "
+            "or file it again beside its source."
+        ) from exc
 
 
 def _same_round(session: Session, source_id: str, decided_by: str) -> bool:

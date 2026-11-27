@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 
 import type { BlockedOn, TicketState, WorkItemType } from "../api/client";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../lib/hive/speed";
 import { DEFAULT_HIVE_SKIN, normalizeHiveSkinId, resolveHiveSkinId, type HiveSkinId } from "../lib/hive/skins";
 import { navigateToPage } from "../lib/useAppNavigation";
+import { skipUnchangedWrites } from "./skipUnchangedStorage";
 
 /** The Console's panes. A ticket's workflow and outputs moved to its own page. */
 export type PaneId = "workspaces" | "tickets";
@@ -16,6 +17,9 @@ export type PaneId = "workspaces" | "tickets";
 export type PaneVisibility = Record<PaneId, boolean>;
 
 export type UtilityDockEdge = "bottom" | "right";
+
+/** A foldable part of the inbox drawer: a section, or one workspace's approvals. */
+export type InboxSectionKey = "approvals" | "notifications" | `approvals/${string}`;
 
 export type HiveView = "office" | "map";
 
@@ -129,6 +133,12 @@ interface UiState {
    */
   railDocked: boolean;
   /**
+   * The inbox sections the operator folded: the drawer's own two, and a
+   * workspace's approvals as `approvals/<slug>`. Persisted, so the drawer opens
+   * the way it was left; a workspace not seen before starts open.
+   */
+  inboxCollapsed: InboxSectionKey[];
+  /**
    * Whether the dock is also showing a shell.
    *
    * Off by default and remembered. Opening the first time spawns a real login
@@ -240,6 +250,7 @@ interface UiState {
   setCopilotWidth: (width: number) => void;
   setUtilityDockEdge: (edge: UtilityDockEdge) => void;
   setRailDocked: (docked: boolean) => void;
+  toggleInboxSection: (key: InboxSectionKey) => void;
   setHiveSkin: (skin: HiveSkinId | string) => void;
   setHiveView: (view: HiveView) => void;
   setHiveSpeedIndex: (index: number) => void;
@@ -269,6 +280,7 @@ type PersistedUiState = Pick<
   | "copilotWidth"
   | "utilityDockEdge"
   | "railDocked"
+  | "inboxCollapsed"
   | "terminalOpen"
 >;
 
@@ -301,6 +313,7 @@ export const useUiStore = create<UiState>()(
       copilotWidth: DEFAULT_COPILOT_WIDTH,
       utilityDockEdge: "bottom",
       railDocked: true,
+      inboxCollapsed: [],
       terminalOpen: false,
       dockPanelsVisible: false,
       screenDockEdge: null,
@@ -422,6 +435,12 @@ export const useUiStore = create<UiState>()(
         set({ copilotHeight: clampCopilotHeight(height) }),
       setCopilotWidth: (width) => set({ copilotWidth: clampCopilotWidth(width) }),
       setRailDocked: (railDocked) => set({ railDocked }),
+      toggleInboxSection: (key) =>
+        set(({ inboxCollapsed }) => ({
+          inboxCollapsed: inboxCollapsed.includes(key)
+            ? inboxCollapsed.filter((collapsed) => collapsed !== key)
+            : [...inboxCollapsed, key],
+        })),
       setUtilityDockEdge: (utilityDockEdge) =>
         set({ utilityDockEdge: normalizeUtilityDockEdge(utilityDockEdge), screenDockEdge: null }),
       setHiveSkin: (hiveSkin) => set({ hiveSkin: resolveHiveSkinId(hiveSkin) }),
@@ -443,6 +462,7 @@ export const useUiStore = create<UiState>()(
     }),
     {
       name: "loregarden-ui",
+      storage: createJSONStorage(() => skipUnchangedWrites(localStorage)),
       version: 15,
       migrate: (persistedState, version) => {
         const state = { ...(persistedState as Record<string, unknown>) };
@@ -537,6 +557,7 @@ export const useUiStore = create<UiState>()(
         copilotWidth: s.copilotWidth,
         utilityDockEdge: s.utilityDockEdge,
         railDocked: s.railDocked,
+        inboxCollapsed: s.inboxCollapsed,
         terminalOpen: s.terminalOpen,
         hiveSkin: s.hiveSkin,
         hiveView: s.hiveView,
