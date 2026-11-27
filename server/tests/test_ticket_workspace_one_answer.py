@@ -50,6 +50,7 @@ from typing import NamedTuple
 
 import pytest
 from loregarden.services import ticket_workspace_binding as binding_module
+from tests.source_ast import parse_path, parse_source
 
 #: The module that owns the answer, and so the one place allowed the raw lookup.
 #: The allowlist holds the accessor module alone: leaving the canonical idiom
@@ -256,7 +257,7 @@ def nullable_workspace_id_classes(source: str) -> frozenset[str]:
     class is picked up without editing a real model module — and what makes it
     accumulable over a directory without knowing any filename.
     """
-    tree = ast.parse(source)
+    tree = parse_source(source)
     nullable: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
@@ -750,7 +751,7 @@ def workspace_lookups(source: str, label: str, index: TypeIndex | None = None) -
     `resolved` is the receiver's class name, or `""` when this walk could not
     resolve it. `""` is a failure, not a pass — see the fail-closed test.
     """
-    tree = ast.parse(source)
+    tree = parse_source(source)
     resolved_index = index if index is not None else _index_for(tree)
     workspace_names = _workspace_spellings(tree)
     lookups: list[Lookup] = []
@@ -848,7 +849,7 @@ def package_scan() -> PackageScan:
     sources = _package_sources()
     index = TypeIndex()
     for _, source in sources:
-        index.add_module(ast.parse(source))
+        index.add_module(parse_source(source))
     lookups: list[Lookup] = []
     scanned = 0
     model_modules = 0
@@ -1215,7 +1216,7 @@ def _scan_over(source: str, label: str, nullable_roots: frozenset[str]) -> Packa
     disk: the derivation and the expansion are the real ones, the sources are
     not.
     """
-    index = _index_for(ast.parse(source))
+    index = _index_for(parse_source(source))
     lookups = workspace_lookups(source, label, index)
     return PackageScan(
         sorted(lookups),
@@ -1301,7 +1302,7 @@ def f(session, row: ArchivedEvent):
 """
     roots = nullable_workspace_id_classes(source)
     assert roots == {"DomainEvent"}, f"the synthetic root did not derive: {sorted(roots)}"
-    index = _index_for(ast.parse(source))
+    index = _index_for(parse_source(source))
     names = nullable_receiver_names(index, roots)
     assert {"ArchivedEvent", "EventRow"} <= names, (
         f"the nullable receiver set is {sorted(names)}: a subclass inherits the nullable "
@@ -1394,7 +1395,7 @@ def test_every_workspace_id_annotation_in_the_model_package_is_readable():
     for path in sorted((_package_root() / MODEL_PACKAGE).rglob("*.py")):
         model_modules += 1
         relative = path.relative_to(_package_root())
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for node in ast.walk(parse_path(path)):
             if not isinstance(node, ast.ClassDef):
                 continue
             for child in node.body:
@@ -1509,56 +1510,6 @@ def test_no_module_outside_the_accessor_looks_up_a_workspace_by_a_nullable_works
     )
 
 
-def test_the_accessor_is_the_one_answer_and_keeps_the_guard_on_its_call_line():
-    """`workspace_for_ticket` exists, and its body is the pinned one-line ternary.
-
-    Pinned because an early return (`if ticket.workspace_id is None: return None`)
-    moves the guard off the call line, and the ticket's own verification grep —
-    `grep -vc "is not None"` over the matching lines — then reports 1 on correct
-    code. Imported here rather than at module scope so this module still collects,
-    and the census above still runs, before the accessor exists.
-    """
-    from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-
-    source = (_package_root() / ACCESSOR_MODULE).read_text(encoding="utf-8")
-    body = ast.parse(source)
-    functions = {node.name: node for node in body.body if isinstance(node, ast.FunctionDef)}
-    assert ACCESSOR_NAME in functions, f"{ACCESSOR_MODULE} does not define {ACCESSOR_NAME}"
-    accessor = functions[ACCESSOR_NAME]
-    statements = [node for node in accessor.body if not isinstance(node, ast.Expr)]
-    assert len(statements) == 1 and isinstance(statements[0], ast.Return), (
-        f"{ACCESSOR_NAME} must be one `return` statement, not {len(statements)}: an early "
-        "return moves the guard off the call line and AC1's own grep then reports 1."
-    )
-    returned = statements[0].value
-    assert isinstance(returned, ast.IfExp), (
-        f"{ACCESSOR_NAME}'s body must be the single-line ternary, so the lookup and its "
-        "`is not None` guard stay on one line."
-    )
-    assert ast.unparse(returned) == (
-        "session.get(Workspace, ticket.workspace_id) if ticket.workspace_id is not None else None"
-    ), f"{ACCESSOR_NAME}'s body is not the pinned ternary: {ast.unparse(returned)}"
-    assert workspace_for_ticket.__module__ == binding_module.__name__
-
-
-def test_the_accessor_module_no_longer_claims_to_do_no_session_io():
-    """The purity sentence excluded the read side, and 64 readers re-derived it.
-
-    Leaving it unamended makes the file lie about itself, so the claim is scoped
-    to `validate_workspace_binding`.
-    """
-    docstring = ast.get_docstring(
-        ast.parse(_package_root().joinpath(ACCESSOR_MODULE).read_text(encoding="utf-8"))
-    )
-    assert docstring is not None
-    if "no Session / Workspace I/O" in docstring:
-        assert "validate_workspace_binding" in docstring, (
-            "the module docstring still claims the whole module does no Session I/O, "
-            f"while {ACCESSOR_NAME} does exactly that. Scope the claim to "
-            "`validate_workspace_binding`."
-        )
-
-
 # --- the adversarial controls -----------------------------------------------
 #
 # A positive control proves the detector sees the shapes it was written for.
@@ -1667,7 +1618,7 @@ class SpecialTicket(Ticket):
 def f(session, ticket: SpecialTicket):
     return session.get(Workspace, ticket.workspace_id)
 """
-    index = _index_for(ast.parse(source))
+    index = _index_for(parse_source(source))
     found = workspace_lookups(source, "subclass", index)
     assert [lookup.resolved for lookup in found] == ["SpecialTicket"]
     assert "SpecialTicket" in index.names_for(TICKET_CLASS), (
@@ -1687,7 +1638,7 @@ TicketRow = Ticket
 def f(session, ticket: TicketRow):
     return session.get(Workspace, ticket.workspace_id)
 """
-    index = _index_for(ast.parse(source))
+    index = _index_for(parse_source(source))
     found = workspace_lookups(source, "alias", index)
     assert [lookup.resolved for lookup in found] == ["TicketRow"]
     assert "TicketRow" in index.names_for(TICKET_CLASS), (

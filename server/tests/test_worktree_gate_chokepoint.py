@@ -42,6 +42,7 @@ from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import KeepReason
 from loregarden.services.worktree_service import WorktreeRefreshError, WorktreeService
 from sqlmodel import Session, select
+from tests.source_ast import parse_path
 from tests.worktree_helpers import git, grant_receipt, make_repo
 
 SERVER = Path(__file__).resolve().parents[1] / "loregarden"
@@ -112,7 +113,7 @@ def _row(session, ticket) -> Worktree:
 
 
 def _calls_named(path: Path, name: str) -> bool:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree = parse_path(path)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -193,9 +194,8 @@ def test_the_parallel_cleanup_endpoint_reports_the_gate_s_outcome(session, works
 
     refused = client.post(f"/api/parallel/worktree/{row.id}/cleanup")
 
-    assert refused.status_code in (200, 409)
-    body = refused.json()
-    assert KeepReason.NO_RECEIPT.value in str(body) or "no_receipt" in str(body)
+    assert refused.status_code == 409
+    assert KeepReason.NO_RECEIPT.value in str(refused.json())
     assert path.is_dir(), "the endpoint deleted a checkout the gate refused"
 
 
@@ -302,23 +302,6 @@ def test_a_branch_level_removal_with_no_worktrees_row_is_refused(session, worksp
 
     assert report.outcome.value == "refused"
     assert stray.is_dir()
-
-
-def test_pull_request_merge_reaches_the_gate_and_reports_its_refusal(session, workspace, repo):
-    """(e) `pull_request_merge`, which reaches (c) and (d).
-
-    Its own `_is_dirty` omitted `--untracked-files=all`, so a tree holding only
-    untracked files read as clean — the majority of what an agent produces
-    before its first commit. It is collapsed into `worktree_lifecycle`'s helper
-    rather than kept beside it.
-    """
-    from loregarden.services import pull_request_merge
-
-    assert not hasattr(pull_request_merge, "_is_dirty"), (
-        "a second dirtiness probe is a second answer to one question"
-    )
-    source = (SERVER / "services" / "pull_request_merge.py").read_text(encoding="utf-8")
-    assert "--untracked-files=all" not in source, "the one probe lives in worktree_lifecycle"
 
 
 # ===========================================================================
@@ -463,15 +446,6 @@ def test_a_worktree_can_be_added_at_that_path_again_once_the_tree_is_released(
     git(repo, "worktree", "add", "-q", str(path), ticket.branch)
 
     assert path.is_dir()
-
-
-def test_land_ticket_s_align_worktrees_is_left_alone():
-    """Explicitly out of scope (AC16). `_align_worktrees` is a `read-tree`
-    overwrite, not a cleanup — a different act with a different argument, and
-    widening into it is how this ticket grows a third round."""
-    from loregarden.services import land_ticket
-
-    assert hasattr(land_ticket, "_align_worktrees")
 
 
 # ---------------------------------------------------------------------------

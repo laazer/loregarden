@@ -34,7 +34,7 @@ from uuid import uuid4
 from loregarden.agents.mcp_context import (
     STAGE_REPORT_SECTION_TITLE,
     WORKFLOW_ENFORCEMENT_DOC_REL,
-    load_stage_report_contract_doc,
+    resolve_stage_report_contract,
 )
 from loregarden.config import resolved_database_path, settings
 from loregarden.db.migration_ledger import ledger_orphans
@@ -50,6 +50,12 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.doctor_dev_server import (
+    check_dev_server_reload,
+    check_native_git,
+    check_native_python,
+    check_server_follows_main,
+)
 from loregarden.services.doctor_docker import check_docker_capacity, check_docker_unaccounted
 from loregarden.services.doctor_landings import check_landed_files_reach_base
 from loregarden.services.git_subprocess import (
@@ -60,6 +66,7 @@ from loregarden.services.git_subprocess import (
     gh_logins,
     run_git,
 )
+from loregarden.services.kept_code import check_kept_code_tickets
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.stage_parking import park_stage
@@ -327,6 +334,10 @@ def check_stage_report_contract(
 ) -> DoctorFinding:
     """The stage-report contract reaches the agent's prompt with content in it.
 
+    A workspace whose own module lacks the section gets loregarden's copy
+    (`resolve_stage_report_contract`); that is reported as WARN. What follows is
+    the FAIL case, where neither copy has it.
+
     `load_stage_report_contract_doc` returns "" for two unrelated reasons and
     says nothing about either: the workflow-enforcement doc is absent from this
     workspace's agent_context, or the doc is there but its STAGE REPORT CONTRACT
@@ -341,13 +352,28 @@ def check_stage_report_contract(
     """
     # Either audience proves the section is there and readable; OTHER is the one
     # most stages are dispatched with.
-    contract = load_stage_report_contract_doc(
-        resolve_agent_context_dir(workspace), audience=ContractAudience.OTHER
-    )
-    if contract.strip():
+    agent_context_dir = resolve_agent_context_dir(workspace)
+    contract = resolve_stage_report_contract(agent_context_dir, audience=ContractAudience.OTHER)
+    if contract.fallback:
+        # WARN, not FAIL: agents get a working contract, so parking every
+        # dispatch over a missing workspace copy would stop work for nothing.
+        return DoctorFinding(
+            check=DoctorCheck.STAGE_REPORT_CONTRACT,
+            status=DoctorStatus.WARN,
+            finding=(
+                f"This workspace's {WORKFLOW_ENFORCEMENT_DOC_REL} has no "
+                f"'{STAGE_REPORT_SECTION_TITLE}' section; agents get loregarden's "
+                f"copy from {contract.source}."
+            ),
+            remediation=(
+                f"Add the '{STAGE_REPORT_SECTION_TITLE}' section to {WORKFLOW_ENFORCEMENT_DOC_REL} "
+                "under this workspace's agent_context to give it its own."
+            ),
+        )
+    if contract.text.strip():
         return _ok(
             DoctorCheck.STAGE_REPORT_CONTRACT,
-            f"Stage-report contract is {len(contract)} characters.",
+            f"Stage-report contract is {len(contract.text)} characters.",
         )
     return DoctorFinding(
         check=DoctorCheck.STAGE_REPORT_CONTRACT,
@@ -708,6 +734,10 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.REPO_HAS_COMMIT: check_repo_has_commit,
     DoctorCheck.DB_RESOLUTION: check_db_resolution,
     DoctorCheck.BACKEND_RELOAD_SENTINEL: check_backend_reload_sentinel,
+    DoctorCheck.DEV_SERVER_RELOAD: check_dev_server_reload,
+    DoctorCheck.SERVER_FOLLOWS_MAIN: check_server_follows_main,
+    DoctorCheck.NATIVE_PYTHON: check_native_python,
+    DoctorCheck.NATIVE_GIT: check_native_git,
     DoctorCheck.CLI_CREDENTIALS: check_cli_credentials,
     DoctorCheck.GIT_PORTABILITY: check_git_portability,
     DoctorCheck.STAGE_REPORT_CONTRACT: check_stage_report_contract,
@@ -722,6 +752,7 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.GH_ACCOUNT: check_gh_account,
     DoctorCheck.AGENT_DETACH_TRANSPORT: check_agent_detach_transport,
     DoctorCheck.LANDED_FILES_REACH_BASE: check_landed_files_reach_base,
+    DoctorCheck.KEPT_CODE_TICKETS: check_kept_code_tickets,
 }
 
 

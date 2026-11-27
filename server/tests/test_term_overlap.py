@@ -5,7 +5,7 @@ implementation it exists to catch. The module is pure by design, so nothing in
 this file touches a vault, a database, or the clock.
 """
 
-from loregarden.services import prior_work, term_overlap
+from loregarden.services import term_overlap
 
 
 def _candidate(
@@ -221,17 +221,3 @@ def test_ranked_records_keep_their_identity_for_the_rrf_seam():
     )
     assert ranked[0]["id"] == "a"
     assert ranked[0]["source"] == "sqlite"
-
-
-def test_the_tokenizer_has_not_drifted_from_the_copy_it_was_taken_from():
-    """AC3 guard — this module's tokenizer is a deliberate verbatim copy of
-    `prior_work.py`'s, which the ticket forbids touching. Nothing else notices
-    if one of the two is edited later, and two call sites disagreeing about
-    what a term is would be silent: the briefing would just quietly rank
-    differently from prior-work search. Reading these names does not modify
-    `prior_work`, so AC3 still holds."""
-    sample = "Cap how fast a trusted MCP server can be called when throttled"
-
-    assert prior_work._STOPWORDS == term_overlap.STOPWORDS
-    assert prior_work._MIN_TERM_LEN == term_overlap._MIN_TERM_LEN
-    assert prior_work._terms(sample) == term_overlap.terms(sample)

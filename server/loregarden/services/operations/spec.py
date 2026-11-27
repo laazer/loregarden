@@ -58,6 +58,10 @@ class OperationId(StrEnum):
     ARTIFACT_ATTACH = "artifact_attach"
     APPROVAL_REQUEST = "approval_request"
     ORCHESTRATION_COMPLETE = "orchestration_complete"
+    #: A run declares the files it is about to change (`path_claim_operations.py`).
+    PATHS_CLAIM = "paths_claim"
+    TICKET_SIBLING_CLAIMS = "ticket_sibling_claims"
+    HANDOFF_FEED = "handoff_feed"
     #: The edges between tickets (`ticket_links.py`).
     TICKET_DEPENDENCY_ADD = "ticket_dependency_add"
     TICKET_DEPENDENCY_REMOVE = "ticket_dependency_remove"
@@ -91,7 +95,10 @@ class OperationId(StrEnum):
     MEMORY_STATUS = "memory_status"
     MEMORY_RELATION_CREATE = "memory_relation_create"
     DOCKER_CAPACITY_STATUS = "docker_capacity_status"
+    #: The board as the page reads it: no poll, no measuring; a read.
+    DOCKER_CAPACITY_BOARD = "docker_capacity_board"
     DOCKER_LEASE_FORCE_RELEASE = "docker_lease_force_release"
+    DOCKER_LEASE_PRIORITIZE = "docker_lease_prioritize"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
@@ -120,6 +127,19 @@ class OperationId(StrEnum):
     #: member, and read the class.
     ASSERTED_CLAIM_RECORD = "asserted_claim_record"
     ASSERTED_CLAIMS_OPEN = "asserted_claims_open"
+    #: A stage run's question to an earlier stage on its ticket (`stage_asks.py`).
+    STAGE_ASK = "stage_ask"
+    #: The Review page: the queue, a capture, and the build launcher and try-it
+    #: request a person drives (`review_operations.py`).
+    REVIEW_QUEUE = "review_queue"
+    REVIEW_CAPTURE = "review_capture"
+    REVIEW_LAUNCH_STATUS = "review_launch_status"
+    REVIEW_LAUNCH = "review_launch"
+    REVIEW_LAUNCH_STOP = "review_launch_stop"
+    REVIEW_TRY = "review_try"
+    REVIEW_PREVIEW_STATUS = "review_preview_status"
+    REVIEW_PREVIEW_START = "review_preview_start"
+    REVIEW_CAPTURE_PAGES = "review_capture_pages"
 
 
 @dataclass(frozen=True)

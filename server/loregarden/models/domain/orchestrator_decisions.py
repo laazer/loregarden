@@ -125,6 +125,10 @@ class OrchestratorDecision(StrEnum):
     #: criterion answered for at the ticket's HEAD and nothing under it
     #: decided in a person's place (`criteria_sign_off`).
     SIGNED_OFF_ON_CRITERIA = "signed_off_on_criteria"
+    #: The gate was closed without a person because the ticket's review kit
+    #: says nothing in the change is a person's to judge, and says what proved
+    #: it instead (`unjudged_gates`).
+    SIGNED_OFF_NOTHING_TO_JUDGE = "signed_off_nothing_to_judge"
     #: A stage's declared inputs (`required_inputs`) were missing, so it was not
     #: started: the ticket blocked, or a start by hand was refused, naming them
     #: (`stage_readiness`). The evidence carries an estimate of the tokens spared.
@@ -145,6 +149,11 @@ class OrchestratorDecision(StrEnum):
     #: treated as a reject: the stage proceeded as passed (`finding_bar`). The
     #: evidence carries every finding it reported.
     REJECT_NOT_ADMITTED = "reject_not_admitted"
+    #: A review, verify or gate reject stood on the tests its blocking findings
+    #: named, run at the rejected commit (`reject_tests`). The evidence names the
+    #: criteria they answer, the tests, and which failed, were not run, or were
+    #: refuted; the criteria check reruns them at HEAD before the gate.
+    REJECT_TESTS_RECORDED = "reject_tests_recorded"
     #: A review, verify or gate stage reported findings that do not block, each
     #: with its disposition, and they are on record rather than dropped.
     FINDINGS_RECORDED = "findings_recorded"

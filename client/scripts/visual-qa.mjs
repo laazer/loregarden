@@ -16,6 +16,8 @@ import { loadavg } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { SETTLED, TRACK_FETCHES } from "./lib/pageSettled.mjs";
+
 const here = dirname(fileURLToPath(import.meta.url));
 
 // The same unusable-surface checks jest runs over the prod-shape fixtures
@@ -73,48 +75,18 @@ try {
   console.error(`could not list tickets for {ticket} routes: ${err}`);
 }
 
-// A surface is settled when the app has stopped asking its API for anything and
-// stopped adding or removing elements (no fetch in flight and no structural DOM
-// change for QUIET_MS; text-only updates such as a ticking clock do not count),
-// and nothing on it says it is still loading (`aria-busy="true"`, which
-// PaneSkeleton and the pending panes set). The DOM half closes the gap between a
-// pane mounting and its query's effect firing the fetch. That is the
-// app's own signal, where `networkidle` waits on every request the page makes:
-// under machine load it timed out after 30s on whichever surfaces were slowest
-// that run, and each such timeout used to fail the run as if the page were broken.
-const QUIET_MS = 500;
-const TRACK_FETCHES = `(() => {
-  const state = { inflight: 0, last: performance.now() };
-  window.__visualQa = state;
-  const fetch = window.fetch.bind(window);
-  window.fetch = (...args) => {
-    state.inflight += 1;
-    state.last = performance.now();
-    return fetch(...args).finally(() => {
-      state.inflight -= 1;
-      state.last = performance.now();
-    });
-  };
-  new MutationObserver(() => {
-    state.last = performance.now();
-  }).observe(document, { childList: true, subtree: true });
-})()`;
-const SETTLED = `(() => {
-  const s = window.__visualQa;
-  const root = document.getElementById("root");
-  return document.readyState === "complete" && root !== null && root.childElementCount > 0 &&
-    s.inflight === 0 && performance.now() - s.last >= ${QUIET_MS} &&
-    document.querySelector('[aria-busy="true"]') === null;
-})()`;
-
 mkdirSync(outDir, { recursive: true });
 const browser = await chromium.launch();
+
+const VIEWPORT = { width: 1440, height: 900 };
+/** A 13-inch laptop's window, and half a desktop screen. */
+const NARROWER_WIDTHS = [1280, 1024];
 
 class Unsettled extends Error {}
 
 /** One visit. Throws `Unsettled` when the page never settles within `budget`. */
 async function visit(route, budget) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: VIEWPORT });
   await page.addInitScript(TRACK_FETCHES);
   const errors = [];
   // Console errors are the cheapest signal that a surface rendered but is broken.
@@ -140,9 +112,19 @@ async function visit(route, budget) {
     throw err;
   }
   const settledMs = Date.now() - started;
-  const usability = await page.evaluate(
-    `(() => { ${usabilityCheck}; return findUsabilityProblems(document.body); })()`,
-  );
+  const check = () =>
+    page.evaluate(`(() => { ${usabilityCheck}; return findUsabilityProblems(document.body); })()`);
+  const usability = await check();
+  // Only a narrower window shows what a layout squeezes, and only squeezing is
+  // asked of it: the other shapes do not depend on the window's width.
+  for (const width of NARROWER_WIDTHS) {
+    await page.setViewportSize({ width, height: VIEWPORT.height });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    for (const problem of await check()) {
+      if (problem.kind === "squeezed-text") usability.push({ ...problem, detail: `at ${width}px wide: ${problem.detail}` });
+    }
+  }
+  await page.setViewportSize(VIEWPORT);
   const screenshot = join(outDir, `${route.name}.png`);
   await page.screenshot({ path: screenshot, fullPage: true });
   await page.close();

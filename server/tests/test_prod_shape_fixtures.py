@@ -19,7 +19,6 @@ import json
 import os
 from contextlib import ExitStack
 from datetime import datetime, timezone
-from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -29,20 +28,22 @@ from loregarden.main import app
 from loregarden.models.domain import AgentRun, Artifact, Ticket
 from loregarden.models.domain.enums import utcnow
 from loregarden.services import initiative_suggestions
-from loregarden.services.memory_store import AgentMemoryService
 from loregarden.testing.prod_shape import (
     CALIBRATION,
-    build_prod_shape,
     ci_history_ticket,
     prod_shape_id,
 )
 from loregarden.testing.prod_shape_activity import WINDOW as ACTIVITY_WINDOW
 from sqlalchemy import func
 from sqlmodel import Session, col, select
-
-FIXTURES = (
-    Path(__file__).resolve().parents[2] / "client" / "src" / "test" / "fixtures" / "prod-shape"
+from tests.prod_shape_templates import (
+    ProdShapeTemplate,
+    build_prod_shape_template,
+    restore_prod_shape,
 )
+from tests.repo_paths import REPO_ROOT
+
+FIXTURES = REPO_ROOT / "client" / "src" / "test" / "fixtures" / "prod-shape"
 RECORD = os.environ.get("LOREGARDEN_RECORD_FIXTURES") == "1"
 
 #: Written at record time and therefore different on every run; pinned so the
@@ -75,6 +76,10 @@ ENDPOINTS = {
     # The scenario's worked ticket, at the live p90 of runs and artifact rows.
     "ticket-history-artifacts.json": ("/api/tickets/{worked_ticket}/artifacts", {}),
     "ticket-history-ledger.json": ("/api/tickets/{worked_ticket}/ledger", {}),
+    # The Baxter dock's Handoffs tab: the worked ticket's chain, and the
+    # workspace's newest handoffs.
+    "handoffs-worked-ticket.json": ("/api/handoffs", {"ticket_id": "{worked_ticket}"}),
+    "handoffs-loregarden.json": ("/api/handoffs", {"workspace": "loregarden"}),
     # The ticket whose CI auto-fix loop ran to its retry limit.
     "ticket-ci-status.json": ("/api/ci/status/{ci_ticket}", {}),
     # The dashboard's "since you were away", over the live two-week volume.
@@ -114,7 +119,13 @@ ENDPOINTS = {
 #: Fixtures whose timestamps the scenario stamps itself, so they are reproducible
 #: as recorded — and must stay unpinned, because where a row sits on the ticket's
 #: timeline is read from them.
-_STAMPED = {"ticket-history-artifacts.json", "ticket-history-ledger.json", "ticket-ci-status.json"}
+_STAMPED = {
+    "ticket-history-artifacts.json",
+    "ticket-history-ledger.json",
+    "ticket-ci-status.json",
+    "handoffs-worked-ticket.json",
+    "handoffs-loregarden.json",
+}
 
 #: Fixtures whose response is computed from "now" (the sprint's dates), recorded
 #: with the clock pinned. The scenario's own timestamps are stamped at build
@@ -140,16 +151,22 @@ def _pin(value):
     return value
 
 
+@pytest.fixture(name="bare_prod_shape", scope="module")
+def bare_prod_shape_fixture(tmp_path_factory, schema_template) -> ProdShapeTemplate:
+    """The scenario alone, over the bare schema, built once per module; see
+    `tests/prod_shape_templates.py`."""
+    return build_prod_shape_template(tmp_path_factory.mktemp("bare-prod-shape"), schema_template)
+
+
 @pytest.fixture(name="api")
-def api_fixture(isolated_db):
+def api_fixture(isolated_db, bare_prod_shape):
     """The real app over the scenario alone — no bootstrap seed, whose ids are random."""
 
     def session_override():
         with Session(isolated_db) as session:
             yield session
 
-    with Session(isolated_db) as session:
-        build_prod_shape(session, graph_path=AgentMemoryService.from_settings().graph_path)
+    restore_prod_shape(bare_prod_shape, isolated_db, graphs=True)
     app.dependency_overrides[get_session] = session_override
     try:
         yield TestClient(app)
@@ -186,7 +203,9 @@ def test_fixture_matches_the_api(api, isolated_db, name):
             # "Since" is relative to the build, as the scenario's events are.
             params={
                 key: value.format(
-                    since=(utcnow() - ACTIVITY_WINDOW).isoformat(), largest_parent=largest_parent
+                    since=(utcnow() - ACTIVITY_WINDOW).isoformat(),
+                    largest_parent=largest_parent,
+                    worked_ticket=worked_ticket,
                 )
                 for key, value in params.items()
             },
@@ -209,10 +228,9 @@ def test_fixture_matches_the_api(api, isolated_db, name):
     )
 
 
-def test_worked_ticket_matches_its_calibration(isolated_db):
+def test_worked_ticket_matches_its_calibration(bare_prod_shape):
     """The history the Timeline and Outputs fixtures are recorded from is the
     live p90 — a drifted scenario is a fixture again."""
-    with Session(isolated_db) as session:
-        summary = build_prod_shape(session)
+    summary = bare_prod_shape.summary
     assert summary.worked_runs == CALIBRATION.worked_runs
     assert summary.worked_artifacts == CALIBRATION.worked_artifacts

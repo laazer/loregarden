@@ -11,7 +11,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
-from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -32,9 +31,10 @@ from loregarden.services.tree_ux_section import missing_card_title
 from loregarden.services.ux_answers import UxAnswers, is_surface, latest_ux_answers
 from pydantic import ValidationError
 from sqlmodel import Session, select
+from tests.repo_paths import REPO_ROOT
 from tests.worktree_helpers import commit_on, git, make_repo, make_tree_ticket
 
-_SCRIPT = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "pr_ux_section_check.py"
+_SCRIPT = REPO_ROOT / ".github" / "scripts" / "pr_ux_section_check.py"
 _spec = importlib.util.spec_from_file_location("pr_ux_section_check", _SCRIPT)
 assert _spec and _spec.loader
 check = importlib.util.module_from_spec(_spec)
@@ -265,6 +265,13 @@ def test_the_tool_refuses_what_the_check_would_refuse(session, tree):
 
     _record(session, c1, **ANSWERS)
     assert latest_ux_answers(session, c1) == UxAnswers(**ANSWERS)
+
+
+@pytest.mark.parametrize("field", ["question", "action", "real_data"])
+def test_an_answer_over_two_lines_is_refused(field):
+    """The PR section reads each field to its line end, so a second line would be lost."""
+    with pytest.raises(ValidationError, match="one line"):
+        UxAnswers(**{**ANSWERS, field: ANSWERS[field] + "\nand 3 more rows"})
 
 
 # --- the record agrees with the check --------------------------------------------

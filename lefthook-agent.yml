@@ -1,0 +1,6 @@
+# Kept only for Claude Code sessions started before `.claude/settings.json`
+# stopped setting LEFTHOOK_CONFIG=lefthook-agent.yml. Such a session still has
+# the variable, and without this file lefthook would run no hook and exit 0.
+# It adds nothing to lefthook.yml, which now holds the quiet output itself.
+extends:
+  - lefthook.yml

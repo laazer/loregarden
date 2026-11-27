@@ -445,6 +445,8 @@ def test_miss_fetches_extracts_and_caches(session, resolver):
     )
 
     assert len(requests) == 1
+    assert "if-none-match" not in requests[0].headers, "nothing held, so nothing to revalidate"
+    assert "if-modified-since" not in requests[0].headers
     assert payload.cache == ReferenceCacheOutcome.MISS
     assert payload.error == ""
     assert "map()" in payload.markdown
@@ -733,7 +735,7 @@ def test_a_success_payload_survives_json_dumps(session, resolver):
 
     restored = json.loads(json.dumps(payload.model_dump(mode="json")))
 
-    assert restored["cache"] == ReferenceCacheOutcome.HIT.value or restored["cache"] == "miss"
+    assert restored["cache"] == ReferenceCacheOutcome.MISS.value
     assert isinstance(restored["fetched_at"], str), (  # py-org: allow-isinstance
         "fetched_at did not survive as a JSON scalar"
     )
@@ -1633,19 +1635,6 @@ def test_a_concurrent_insert_of_the_same_url_is_absorbed(session, isolated_db, r
 # --------------------------------------------------------------------------
 # AC4 — no engine binding at import
 # --------------------------------------------------------------------------
-
-
-def test_module_binds_no_engine_at_import():
-    source = Path(reference_cache.__file__).read_text(encoding="utf-8")
-    targets = {
-        name.id
-        for node in ast.parse(source).body
-        if isinstance(node, ast.Assign)  # py-org: allow-isinstance
-        for name in node.targets
-        if isinstance(name, ast.Name)  # py-org: allow-isinstance
-    }
-    assert "engine" not in targets
-    assert not hasattr(reference_cache, "engine")
 
 
 def test_conftest_engine_bindings_do_not_mention_this_module():

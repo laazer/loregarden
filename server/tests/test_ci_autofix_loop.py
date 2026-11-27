@@ -12,6 +12,7 @@ history rail.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from unittest import mock
 
@@ -35,6 +36,7 @@ from loregarden.services import (
     git_automation,
     github_pr_listing,
 )
+from loregarden.services import ci_service as ci_service_module
 from loregarden.services import publish_tree as publish_tree_module
 from loregarden.services.ci_checks import OpenPullRequest, rollup
 from loregarden.services.ci_poll_scheduler import poll_workspace
@@ -270,6 +272,54 @@ def test_a_failing_pr_reopens_the_done_ticket_for_a_repair_turn(
     (plan,) = schedule.call_args.args[0]
     assert plan.stop_at_stage_key == "done"
     assert plan.timeout_seconds == settings.ci_auto_fix_timeout
+
+
+def test_a_fix_that_cannot_be_dispatched_is_recorded_refused(
+    session, workspace, repo, done_ticket, isolated_db, caplog
+):
+    branch = done_ticket.branch
+    refused = ci_autofix_dispatch.CIFixDispatch(False, "nothing could run it")
+    with (
+        mock.patch.object(ci_service_module, "dispatch_ci_fix", return_value=refused),
+        caplog.at_level(logging.WARNING, logger=ci_service_module.logger.name),
+    ):
+        _, outcome = _observe(
+            session, done_ticket, workspace, _pr(branch, _tip(repo, branch), FAILING)
+        )
+
+    assert outcome is not None
+    assert (outcome.refusal, outcome.detail) == (
+        AutoFixRefusal.DISPATCH_FAILED,
+        "nothing could run it",
+    )
+    assert any(r.levelno >= logging.WARNING for r in caplog.records), "a refused dispatch is logged"
+    with Session(isolated_db) as fresh:
+        (attempt,) = CIService(fresh).attempts(done_ticket.id)
+        assert attempt.status is AutoFixStatus.REFUSED
+        assert attempt.result_summary == "nothing could run it"
+        assert attempt.completed_at is not None
+
+
+def test_a_dispatched_attempt_is_committed_running(
+    session, workspace, repo, done_ticket, isolated_db
+):
+    branch = done_ticket.branch
+    _observe(session, done_ticket, workspace, _pr(branch, _tip(repo, branch), FAILING))
+
+    with Session(isolated_db) as fresh:
+        (attempt,) = CIService(fresh).attempts(done_ticket.id)
+        assert attempt.status is AutoFixStatus.RUNNING
+
+
+def test_a_pr_on_the_tickets_own_branch_syncs_nothing(session, workspace, repo, done_ticket):
+    branch = done_ticket.branch
+    with mock.patch.object(ci_service_module, "take_integration_branch") as take:
+        _, outcome = _observe(
+            session, done_ticket, workspace, _pr(branch, _tip(repo, branch), FAILING)
+        )
+
+    assert outcome is not None and outcome.dispatched, outcome
+    take.assert_not_called()
 
 
 def test_the_same_commit_is_one_result_and_one_attempt(session, workspace, repo, done_ticket):
@@ -638,8 +688,7 @@ def test_a_pr_maps_only_to_the_ticket_that_publishes_its_branch(session, workspa
 
 def test_a_workspace_whose_prs_cannot_be_listed_reports_it(session, workspace, gh_logs):
     gh_logs.return_value = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="no auth")
-    with mock.patch.dict(ci_poll_scheduler._last_list_error, clear=True):
-        poll = poll_workspace(session, workspace)
+    poll = poll_workspace(session, workspace)
     assert poll.errors and "no auth" in poll.errors[0]
 
 
@@ -652,8 +701,7 @@ def test_a_full_page_observes_what_it_read_and_reports_only_a_page_left_unread(
         _node(f"other/{n}", f"sha{n}", PASSING, number=100 + n) for n in range(PR_PAGE_SIZE - 1)
     ]
     gh_logs.return_value = _listing(nodes, has_next_page=has_next_page)
-    with mock.patch.dict(ci_poll_scheduler._last_list_error, clear=True):
-        poll = poll_workspace(session, workspace)
+    poll = poll_workspace(session, workspace)
 
     assert poll.observed == [done_ticket.external_id]
     if has_next_page:
@@ -664,8 +712,10 @@ def test_a_full_page_observes_what_it_read_and_reports_only_a_page_left_unread(
 
 def test_a_repeating_listing_failure_warns_once_not_every_tick(session, workspace, gh_logs, caplog):
     gh_logs.return_value = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="gone")
-    with mock.patch.dict(ci_poll_scheduler._last_list_error, clear=True):
+    with mock.patch.dict(ci_poll_scheduler._standing_errors, clear=True):
         polls = [poll_workspace(session, workspace) for _ in range(3)]
+        for poll in polls:
+            ci_poll_scheduler.report_tick_errors([poll])
 
     assert all(poll.errors for poll in polls), "every tick still reports the failure"
     warnings = [r for r in caplog.records if "could not list pull requests" in r.getMessage()]
@@ -684,6 +734,25 @@ def test_a_manual_trigger_with_nothing_failing_says_why(client, session, workspa
     res = client.post(f"/api/ci/trigger-auto-fix/{done_ticket.id}")
     assert res.status_code == 409
     assert res.json()["detail"]
+
+
+def test_the_override_endpoint_skips_the_result_and_status_shows_it(
+    client, session, workspace, repo, done_ticket
+):
+    pr = _pr(done_ticket.branch, _tip(repo, done_ticket.branch), RUNNING)
+    _observe(session, done_ticket, workspace, pr)
+
+    assert client.post(f"/api/ci/manual-override/{done_ticket.id}").status_code == 200
+
+    status = client.get(f"/api/ci/status/{done_ticket.id}").json()
+    assert status["ci_status"]["status"] == CIStatus.SKIPPED.value
+
+
+def test_a_ticket_with_no_ci_result_has_a_null_status_and_nothing_to_skip(client, done_ticket):
+    res = client.get(f"/api/ci/status/{done_ticket.id}")
+    assert (res.status_code, res.json()) == (200, {"ci_status": None, "auto_fix_history": []})
+
+    assert client.post(f"/api/ci/manual-override/{done_ticket.id}").status_code == 404
 
 
 # -- Reachable branches -------------------------------------------------------------

@@ -76,7 +76,7 @@ def lookup_entries(text: str) -> list[MapEntry]:
         notes = cells[2] if len(cells) > 2 else ""
         paths = _PATH.findall(location)
         # Symbols are named in the notes; the location column holds paths.
-        symbols = [s for s in _SYMBOL.findall(notes) if not s.endswith(("py", "ts"))]
+        symbols = _SYMBOL.findall(notes)
         if paths:
             entries.append(MapEntry(task=task, paths=paths, symbols=symbols))
     return entries
@@ -103,6 +103,8 @@ def _defines(source: str, symbol: str) -> bool:
         rf"^\s*(?:async\s+)?(?:def|class)\s+{name}\b",  # function or class
         rf"^{name}\s*[:=]",  # module-level constant or annotated global
         rf"[\"']{name}[\"']\s*:",  # dict/config key, e.g. "role_file":
+        # TypeScript: the map resolves client/src paths, so it names hooks and components too.
+        rf"^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|const|class|interface|type)\s+{name}\b",
     )
     return any(re.search(pattern, source, re.M) for pattern in patterns)
 

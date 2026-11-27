@@ -18,6 +18,7 @@ export type AppPage =
   | "queue"
   | "machine"
   | "branch-triage"
+  | "review"
   | "mcp"
   | "memory"
   | "workspaces";
@@ -83,10 +84,14 @@ const PAGE_PATHS: Record<AppPage, string> = {
   queue: "/machine/lanes",
   machine: "/machine",
   "branch-triage": "/branch-triage",
+  review: "/review",
   mcp: "/mcp",
   memory: "/memory",
   workspaces: "/workspaces",
 };
+
+/** Every page, for the checks that hold its route, reader and visual-QA entry in step. */
+export const APP_PAGES = Object.keys(PAGE_PATHS) as AppPage[];
 
 const TICKET_PATH_RE = /^\/tickets\/([^/]+)(?:\/([^/]+))?/;
 const VIEW_PATH_RE = /^\/view\/([^/]+)/;
@@ -433,6 +438,7 @@ export function pageFromPath(pathname: string): AppPage {
   if (pathname === "/branch-triage" || pathname.startsWith("/branch-triage/")) {
     return "branch-triage";
   }
+  if (pathname === "/review" || pathname.startsWith("/review/")) return "review";
   if (pathname === "/mcp" || pathname.startsWith("/mcp/")) return "mcp";
   if (pathname === "/memory" || pathname.startsWith("/memory/")) return "memory";
   if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "memory";
@@ -445,4 +451,14 @@ export function pageFromPath(pathname: string): AppPage {
 
 export function pathForPage(page: AppPage): string {
   return PAGE_PATHS[page];
+}
+
+/**
+ * The review page opened on one gate. Keyed by the approval id, not a list
+ * position: positions shift as other gates resolve, an id does not.
+ */
+export function reviewPathForApproval(approval: { id: string; workspace_slug: string }): string {
+  const params = new URLSearchParams({ approval: approval.id });
+  if (approval.workspace_slug) params.set("workspace", approval.workspace_slug);
+  return `${PAGE_PATHS.review}?${params.toString()}`;
 }

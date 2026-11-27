@@ -32,13 +32,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": McpTool.ENQUEUE_MERGE,
         "description": (
             "Put an open pull request in the merge queue, which merges it onto the tip of "
-            "main, waits for the required checks on that result, and lands exactly it. Use "
+            "main, waits for every check that runs on that result, and lands exactly it. Use "
             "this instead of `gh pr merge --auto`. Pass `ticket_id` for a tree's PR (any "
             "ticket in the tree; refused when it has no open PR, so publish it with "
             "loregarden_land_ticket first), or `pr_number` plus `workspace_slug` for any "
             "other PR, such as an interactive session's branch. A PR's branch is its "
             "author's: the queue pushes its staged commit there, and adopts a push the "
-            "author makes while it waits. A write: gated."
+            "author makes while it waits. To wait for it to land, run "
+            "`./scripts/loregarden-cli.sh merge-queue wait <entry id>` in the background "
+            "(exit 0 merged, 1 stopped, 75 no verdict) rather than polling. A write: gated."
         ),
     },
     {

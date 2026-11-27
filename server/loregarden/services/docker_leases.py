@@ -20,10 +20,11 @@ the winner.
 runs out" to "reapable when docker agrees nothing of it is running" — the whole
 difference between a TTL that guesses and one that checks.
 
-**Strict head-of-line.** Only the front of the queue is eligible, and the drain
-stops at the first waiter that does not fit. A stream of small claims would
-otherwise starve a large one indefinitely. Backfill is a real improvement and a
-real source of starvation bugs; it is deliberately not here yet.
+**Head-of-line, with one exception.** The drain stops at the first waiter that
+does not fit. A stream of small claims would otherwise starve a large one
+indefinitely. The exception is an agent run's or orchestration's small standing
+claim, which may pass a blocked head when doing so cannot delay it
+(`capacity_passing`). General backfill (lg-machine-resource-1925) is not here.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from datetime import datetime, timedelta, timezone
 
 from loregarden.config import settings
 from loregarden.models.domain import (
+    CapacityClass,
     CapacityPool,
     DockerCapacityPool,
     DockerFootprint,
@@ -48,6 +50,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.docker_tables import GLOBAL_POOL_ID, POOL_ROW_IDS
 from loregarden.models.domain.enums_capacity import DockerCeilingSource
+from loregarden.services.capacity_passing import may_pass_now, next_to_pass
 from loregarden.services.docker_capacity import (
     Ceiling,
     DockerInvoke,
@@ -63,6 +66,7 @@ from loregarden.services.docker_ledger import (
     load_gate_cpus,
     load_pool,
     pool_ceiling,
+    priority_position,
     shortfalls,
 )
 from loregarden.services.docker_subprocess import run_docker
@@ -78,6 +82,7 @@ from loregarden.services.host_capacity import (
     resolve_host_ceiling,
 )
 from loregarden.services.run_lease import pid_alive
+from loregarden.services.sweep_limit import first_grantable
 from sqlalchemy import bindparam, func, text, update
 from sqlmodel import Session, col, select
 
@@ -125,12 +130,10 @@ class DockerReservation:
     cpus: float = 0.0
     memory_mb: int = 0
     expires_at: datetime | None = None
-    #: Seconds until this claim is expected to start, or None when nothing
-    #: on record can predict it. Never a stand-in constant — see
-    #: `docker_wait_estimate`.
-    estimated_wait_seconds: int | None = None
-    #: Whether the estimate above is a forecast or an upper bound.
-    estimate_basis: DockerWaitBasis = DockerWaitBasis.UNKNOWN
+    #: When this claim is expected to start, and what kind of number that is.
+    #: Unknown when nothing on record can predict it, never a stand-in
+    #: constant — see `docker_wait_estimate`.
+    estimate: WaitEstimate = UNKNOWN_WAIT
     #: When the caller should ask again, scaled to the wait above.
     poll_after_seconds: int = 0
     message: str = ""
@@ -192,8 +195,7 @@ class DockerReservation:
             "cpus": self.cpus,
             "memory_mb": self.memory_mb,
             "expires_at": self.expires_at.isoformat() if self.expires_at else None,
-            "estimated_wait_seconds": self.estimated_wait_seconds,
-            "estimate_basis": self.estimate_basis.value,
+            **self.estimate.as_dict(),
             "poll_after_seconds": self.poll_after_seconds or None,
             "renew_after_seconds": None,
             "message": self.message,
@@ -411,7 +413,7 @@ def _return_capacity(session: Session, lease: DockerLease) -> None:
 # ---- the queue ---------------------------------------------------------
 
 
-def _take_position(session: Session) -> int:
+def take_position(session: Session) -> int:
     """The next place in line, incremented and read in one statement.
 
     `UPDATE … RETURNING` rather than compare-and-set on the value read first.
@@ -456,10 +458,11 @@ def _waiters(session: Session) -> list[DockerLease]:
 def drain_waiters(session: Session) -> list[str]:
     """Promote the front of the queue for as long as it fits. The only granter.
 
-    Strictly head-of-line: the walk stops at the first waiter that does not fit
-    rather than looking past it for something smaller. Skipping is how a stream
-    of light claims starves a heavy one forever, and a queue that is unfair is
-    harder to reason about than one that is merely slow.
+    Head-of-line: the walk stops at the first waiter that does not fit rather
+    than looking past it for something smaller. Skipping is how a stream of
+    light claims starves a heavy one forever. The one claim it does look past
+    the head for is a small standing one that cannot delay it
+    (`_book_next_grant`).
 
     Returns the ids promoted, so a caller can tell an operator what its release
     set moving.
@@ -492,11 +495,13 @@ def drain_waiters(session: Session) -> list[str]:
         # So: book, then compare-and-set the row, then refund if the row was
         # lost. The refund window over-counts the pool for an instant, which
         # errs towards refusing a claim rather than double-granting one.
-        if not _book_capacity_for(session, lease):
+        booked_for = _book_next_grant(session, lease)
+        if booked_for is None:
             break  # the head does not fit, which is what head-of-line means
+        lease = booked_for
 
         if not _claim_promotion(session, lease):
-            # A peer took this head, so it is no longer WAITING and the next
+            # A peer took this waiter, so it is no longer WAITING and the next
             # read returns whoever is first now — including anyone refused while
             # this booking made the pool look full.
             _return_capacity(session, lease)
@@ -505,6 +510,20 @@ def drain_waiters(session: Session) -> list[str]:
 
         promoted.append(lease.id)
     return promoted
+
+
+def _book_next_grant(session: Session, head: DockerLease) -> DockerLease | None:
+    """Book capacity for the head, or for a small claim that may pass it.
+
+    None when neither may start. The lease returned has its capacity booked and
+    its row still WAITING; the caller claims or refunds it.
+    """
+    if _book_capacity_for(session, head):
+        return head
+    passing = next_to_pass(session, head)
+    if passing is not None and _book_capacity_for(session, passing, ahead_of=head):
+        return passing
+    return None
 
 
 def _refresh_stale_host_load(session: Session) -> None:
@@ -536,14 +555,13 @@ def _head_waiter(session: Session) -> DockerLease | None:
     The pool and the queue move under this session whenever anything else
     grants or releases; a promotion decided from a cached read would compare
     against state that no longer exists.
+
+    A sweep whose repository already has one holding or ahead is passed over,
+    not waited behind (`sweep_limit`), so this reads the whole line — tens of
+    rows at the deepest it has been — and takes the first that rule lets through.
     """
     session.expire_all()
-    return session.exec(
-        select(DockerLease)
-        .where(DockerLease.status == DockerLeaseStatus.WAITING)
-        .order_by(DockerLease.position)
-        .limit(1)
-    ).first()
+    return first_grantable(session, _waiters(session))
 
 
 def _claim_promotion(session: Session, lease: DockerLease) -> bool:
@@ -573,7 +591,9 @@ def _claim_promotion(session: Session, lease: DockerLease) -> bool:
     return bool(result.rowcount == 1)
 
 
-def _book_capacity_for(session: Session, lease: DockerLease) -> bool:
+def _book_capacity_for(
+    session: Session, lease: DockerLease, *, ahead_of: DockerLease | None = None
+) -> bool:
     """Book this lease's price against the pool, retrying only real contention.
 
     A failed conditional UPDATE means either "the pool moved under this read" or
@@ -584,6 +604,10 @@ def _book_capacity_for(session: Session, lease: DockerLease) -> bool:
     A lease charged to two pools books both in one transaction: a miss on the
     second rolls back the first, so no observer sees the docker pool booked for
     a claim the host pool refused.
+
+    `ahead_of` is the blocked head this lease would pass. Whether it may is asked
+    after the revision is read, so a booking that changes the answer also fails
+    the compare-and-set: two drains cannot each pass the last claim that fits.
     """
     pools = CHARGED_POOLS[lease.pool]
     deadline = time.monotonic() + CLAIM_CONTENTION_BUDGET_SECONDS
@@ -594,6 +618,11 @@ def _book_capacity_for(session: Session, lease: DockerLease) -> bool:
         rows = {pool: load_pool(session, pool) for pool in pools}
         revisions = {pool: row.revision for pool, row in rows.items()}
         gated = {pool: load_gate_cpus(pool, row, lease) > 0 for pool, row in rows.items()}
+        if ahead_of is not None and not may_pass_now(
+            session, rows[CapacityPool.HOST], head=ahead_of, claim=lease
+        ):
+            session.commit()  # end the read this answer came from
+            return False
         if all(
             claim_pool_capacity(
                 session,
@@ -675,6 +704,9 @@ def reserve(
     holder_pid: int | None = None,
     pool: CapacityPool = CapacityPool.DOCKER,
     takes_slot: bool = True,
+    capacity_class: CapacityClass = CapacityClass.ORDINARY,
+    repo_key: str = "",
+    priority_reason: str = "",
     invoke: DockerInvoke = run_docker,
 ) -> DockerReservation:
     """Claim capacity in `pool`, take a place in line, or be told why neither.
@@ -682,7 +714,13 @@ def reserve(
     Refusals are returned, not raised, and each carries an `error_kind` — an
     agent that cannot tell "wait your turn" from "this will never fit" will do
     the wrong one of the two.
+
+    A `priority_reason` puts a new waiter in the priority tier, ahead of every
+    normal waiter and behind earlier priority ones; it never preempts a holder.
+    A retried priority reservation that finds its pending duplicate keeps the
+    place that duplicate already has.
     """
+    priority_reason = priority_reason.strip()
     if not settings.docker_capacity_enabled:
         return DockerReservation(
             state=DockerGrantState.REJECTED,
@@ -748,10 +786,16 @@ def reserve(
         holder_pid=holder_pid,
         pool=pool,
         takes_slot=takes_slot,
+        capacity_class=capacity_class,
+        repo_key=repo_key,
         footprint=footprint,
         cpus=price_cpus,
         memory_mb=price_memory,
-        position=_take_position(session),
+        position=(
+            priority_position(take_position(session)) if priority_reason else take_position(session)
+        ),
+        priority_reason=priority_reason,
+        prioritized_at=_now() if priority_reason else None,
         ttl_seconds=ttl,
     )
     session.add(lease)
@@ -870,8 +914,7 @@ def _queued_reservation(
         ahead=ahead,
         cpus=lease.cpus,
         memory_mb=lease.memory_mb,
-        estimated_wait_seconds=estimate.seconds,
-        estimate_basis=estimate.basis,
+        estimate=estimate,
         poll_after_seconds=poll_interval_for(estimate),
         message=(
             f"{lease.pool.value.capitalize()} capacity is full. This claim is{already} "
@@ -889,17 +932,10 @@ def _wait_note(estimate: WaitEstimate) -> str:
         return " Nothing on record can predict the wait yet."
     if estimate.basis is DockerWaitBasis.TTL_BOUND:
         return (
-            f" No history yet, so at most {_humanise(estimate.seconds)} — the holder's "
+            f" No history yet, so {estimate.describe()} — the holder's "
             "remaining TTL, which it will probably beat."
         )
-    return f" Expected to start in about {_humanise(estimate.seconds)}."
-
-
-def _humanise(seconds: int) -> str:
-    if seconds < 90:
-        return f"{seconds}s"
-    minutes = seconds / 60
-    return f"{minutes:.0f} minutes" if minutes < 90 else f"{minutes / 60:.1f} hours"
+    return f" Expected to start in {estimate.describe()}."
 
 
 def _clamp_ttl(ttl_seconds: int | None) -> int:

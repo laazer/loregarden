@@ -79,9 +79,12 @@ from loregarden.services.operation_criteria import (
     operation_criteria_message,
     pending_operation_criteria,
 )
+from loregarden.services.operator_questions import apply_queued_overrides
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
+from loregarden.services.orchestration_resume import resume_orchestration
 from loregarden.services.read_evidence import record_read_evidence
 from loregarden.services.recheck_round import prior_findings
+from loregarden.services.rework_brief import rework_context
 from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
     rework_reroute_count,
@@ -161,25 +164,6 @@ def _rework_target(stages, from_key: str, reroute_to_stage: str, reroute_to_agen
     return reject_fallback_key(stages, from_key, reroute_to_agent) or ""
 
 
-def _rework_context(report: StageReport, stderr: str) -> str:
-    """What the rerouted agent is told, reason and grounds together.
-
-    The contract asks a rejecting stage to name the acceptance criteria its
-    finding makes false, and nothing read them — the complaint reached the
-    target stage without the evidence behind it, which is the half of
-    lg-workflow-integrity-205 that was never delivered.
-
-    Appended rather than replacing the prose: `reroute_context` is written for
-    the agent that has to act, and the criteria say what "done" would mean.
-    """
-    context = report.reroute_context or stderr[:2000] or "Agent run failed"
-    criteria = report.unmet_criteria
-    if not criteria:
-        return context
-    listed = "\n".join(f"- {item}" for item in criteria)
-    return f"{context}\n\nAcceptance criteria reported unmet:\n{listed}"
-
-
 def _reroute_or_block_for_rework(
     orch: OrchestrationService,
     ticket: Ticket,
@@ -194,7 +178,7 @@ def _reroute_or_block_for_rework(
     either reroute upstream or — if this target has already been rerouted to the
     loop cap — block for a human instead of bouncing the work yet again.
     """
-    full_context = _rework_context(report, stderr)
+    full_context = rework_context([("", report)], stderr[:2000])
     target_stage = _rework_target(
         stages, run.stage_key, report.reroute_to_stage or "", report.reroute_to_agent or ""
     )
@@ -461,6 +445,9 @@ def complete_run_tail(
         parse_stage_report(stdout),
         priors=prior_findings(orch.session, ticket, run),
     )
+    if report is not None and report.notes_for_next_stage:
+        run.next_stage_notes = report.notes_for_next_stage
+        orch.session.add(run)
     if report is not None and run.verdict_channel is StageVerdictChannel.UNKNOWN:
         # Only when the tool did not already claim it: an agent that called
         # `complete_stage` and also printed the sentinel used the typed channel,
@@ -493,6 +480,7 @@ def complete_run_tail(
         payload={"status": status.value},
     )
     if advance_workflow:
+        _apply_overrides_queued_behind(orch, ticket)
         workspace = workspace_for_ticket(orch.session, ticket)
         if workspace:
             refresh_execution_artifacts(
@@ -503,6 +491,12 @@ def complete_run_tail(
             )
     finalize_run_log_artifact(run, status=status, stderr=stderr)
     return run
+
+
+def _apply_overrides_queued_behind(orch: OrchestrationService, ticket: Ticket) -> None:
+    """The operator answered while this run held the ticket; their override waited for now."""
+    if apply_queued_overrides(orch.session, orch, ticket):
+        resume_orchestration(orch.session, ticket)
 
 
 def release_execution_slot(orch: OrchestrationService, run: AgentRun) -> None:
@@ -711,9 +705,8 @@ def _advance_clean_exit(
     gate_approval: Approval | None = None
     stage_status = StageStatus.DONE
     stage_def = next((s for s in stages if s.key == run.stage_key), None)
-    if report is not None:
-        attest_assigned_actions(run, report_status=report.status)
-        orch.session.add(run)
+    attest_assigned_actions(run, report_status=report.status)
+    orch.session.add(run)
     if stage_def and is_terminal_stage(stage_def):
         # A terminal stage's DONE is `_finish_workflow`'s to write, and only
         # after the landing: `set_stage_status` on the terminal stage derives

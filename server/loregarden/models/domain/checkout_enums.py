@@ -19,8 +19,6 @@ class PrimaryCheckoutUse(StrEnum):
     CHAT_FALLBACK = "chat_fallback"
     #: `checkout -B` of a ticket branch in the shared checkout.
     TICKET_BRANCH_CHECKOUT = "ticket_branch_checkout"
-    #: Merging a worktree, which checks the target branch out in the primary first.
-    MERGE_WORKTREE = "merge_worktree"
     #: Writing another workspace's hook block into its lefthook config.
     HOOK_INSTALL = "hook_install"
     #: Switching the ticket's own worktree, not the shared checkout, to its branch.
@@ -51,4 +49,31 @@ class DirtyCheckoutCause(StrEnum):
     UNREADABLE = "unreadable"
 
 
-__all__ = ["BranchHolder", "DirtyCheckoutCause", "PrimaryCheckoutUse"]
+class FollowMainState(StrEnum):
+    """What the dev server did about main moving past the build it serves.
+
+    See `services.follow_main`. The first five are the server keeping up; the
+    rest are why it is not, each one shown by `loregarden_doctor`.
+    """
+
+    #: The checkout is main's tip and the server runs it.
+    CURRENT = "current"
+    #: Fast-forwarded onto main; nothing under `server/` changed, so no reload.
+    PULLED = "pulled"
+    #: Asked the supervisor to reload onto the checkout's new head.
+    RELOADING = "reloading"
+    #: Main moved, but an agent run or stage is in flight; retried next tick.
+    WAITING_FOR_IDLE = "waiting_for_idle"
+    #: As above, and no lane starts new work until it finishes (`reload_hold`).
+    HOLDING = "holding"
+    #: The checkout is on another branch, so main is not its to follow.
+    OFF_BASE = "off_base"
+    #: The checkout has commits main does not; only a person can reconcile them.
+    DIVERGED = "diverged"
+    #: `git merge --ff-only` refused (uncommitted changes to files main changed).
+    REFUSED = "refused"
+    #: Main's tip could not be fetched or the checkout could not be read.
+    GIT_FAILED = "git_failed"
+
+
+__all__ = ["BranchHolder", "DirtyCheckoutCause", "FollowMainState", "PrimaryCheckoutUse"]
