@@ -15,6 +15,7 @@ export type PrimitiveKind =
   | "agent"
   | "workflow"
   | "gate"
+  | "operator_question"
   | "terminal"
   | "edit"
   | "calendar"
@@ -134,6 +135,15 @@ export interface GatePart {
   title?: string | null;
 }
 
+/** An agent's question, with the answer the operator gave in chat staged for their press. */
+export interface OperatorQuestionPart {
+  primitive: "operator_question";
+  approval_id: string;
+  ticket_id: string;
+  answer?: string | null;
+  title?: string | null;
+}
+
 export interface TerminalLine {
   kind?: "command" | "stdout" | "stderr" | "status";
   text: string;
@@ -225,6 +235,18 @@ export interface QAItem {
   id: string;
   question: string;
   answer?: string;
+}
+
+/**
+ * The first user message after a card's own message, as the thread sees it.
+ *
+ * Presence — not the text — is what settles a `qa` card: `living_map/records.py`
+ * settles the Living Map on `any(later.role == USER …)`, so a reply that carried
+ * no text is still a reply, and treating it as none would put the card back in
+ * disagreement with the Map, which is the defect.
+ */
+export interface LaterUserReply {
+  text: string;
 }
 
 export interface QAPart {
@@ -325,6 +347,7 @@ export type ChatPart =
   | AgentPart
   | WorkflowPart
   | GatePart
+  | OperatorQuestionPart
   | TerminalPart
   | EditPart
   | CalendarPart

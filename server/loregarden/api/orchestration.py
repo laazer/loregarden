@@ -1,15 +1,13 @@
 """REST API for orchestration callbacks — used by MCP server and external drivers."""
 
+from typing import Any
+
 from fastapi import APIRouter, Body, Depends, HTTPException
+from loregarden.api.operation_inputs import OperationBody
 from loregarden.api.operation_routes import run_rest_operation
 from loregarden.core.terminal_text import strip_ansi
 from loregarden.db.session import get_session
 from loregarden.models.domain import (
-    AttachArtifactRequest,
-    BlockOrigin,
-    BlockTicketRequest,
-    CompleteOrchestrationRequest,
-    CompleteStageRequest,
     FindingDecision,
     GateOutcome,
     GatesConfigUpdate,
@@ -17,19 +15,10 @@ from loregarden.models.domain import (
     GateTestReport,
     GateTestRequest,
     GitAutomationView,
-    OrchestrationDriver,
     OrchestrationProfileView,
-    OrchestrationRun,
-    OrchestrationRunStatus,
     OrchestrationRunView,
-    RequestApprovalRequest,
-    SkipStageRequest,
-    StartOrchestrationRequest,
-    StartStageRequest,
     Workspace,
 )
-from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
-from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.discovered_work import undecided
 from loregarden.services.gate_runner import (
     dry_run_gate_commands,
@@ -38,6 +27,7 @@ from loregarden.services.gate_runner import (
     sample_gate_context,
     transition_name,
 )
+from loregarden.services.git_automation_config import profile_git
 from loregarden.services.operations import OperationId
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import (
@@ -51,28 +41,11 @@ from loregarden.services.orchestration_profile import (
     update_gates_config,
     update_git_config,
 )
-from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.scope_round import decide_finding
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from pydantic import BaseModel
 from sqlmodel import Session, select
 
 router = APIRouter(prefix="/orchestration", tags=["orchestration"])
-
-
-def _run_view(run: OrchestrationRun) -> OrchestrationRunView:
-    return OrchestrationRunView(
-        id=run.id,
-        run_code=run.run_code,
-        ticket_id=run.ticket_id,
-        driver=run.driver,
-        profile_slug=run.profile_slug,
-        external_harness=run.external_harness,
-        status=run.status,
-        current_stage_key=run.current_stage_key,
-        error_message=run.error_message,
-        started_at=run.started_at,
-        finished_at=run.finished_at,
-    )
 
 
 def _profile_view(profile, workspace: Workspace) -> OrchestrationProfileView:
@@ -98,13 +71,6 @@ def _profile_view(profile, workspace: Workspace) -> OrchestrationProfileView:
         max_stages_per_run=profile.max_stages_per_run,
         source_path=profile.source_path,
     )
-
-
-def _get_run(session: Session, run_id: str) -> OrchestrationRun:
-    run = session.get(OrchestrationRun, run_id)
-    if not run:
-        raise HTTPException(404, "Orchestration run not found")
-    return run
 
 
 @router.get("/workspaces/{slug}/profile", response_model=OrchestrationProfileView)
@@ -206,10 +172,10 @@ def get_workspace_git_automation(
     if not ws:
         raise HTTPException(404, "Workspace not found")
     try:
-        profile = resolve_orchestration_profile(ws)
+        git = profile_git(ws)
     except ProfileUnreadableError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return GitAutomationView.model_validate(profile.git.model_dump(mode="json"))
+    return GitAutomationView.model_validate(git.model_dump(mode="json"))
 
 
 @router.put("/workspaces/{slug}/profile/git", response_model=GitAutomationView)
@@ -219,30 +185,71 @@ def update_workspace_git_automation(
     ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
     if not ws:
         raise HTTPException(404, "Workspace not found")
-    profile = update_git_config(
-        ws, GitAutomationConfig.model_validate(body.model_dump(mode="json"))
-    )
-    return GitAutomationView.model_validate(profile.git.model_dump(mode="json"))
+    update_git_config(ws, GitAutomationConfig.model_validate(body.model_dump(mode="json")))
+    return GitAutomationView.model_validate(profile_git(ws).model_dump(mode="json"))
+
+
+class StartStageRequest(OperationBody, operation=OperationId.STAGE_START, supplied={"run_id"}):
+    """A stage to start on the run the path names."""
+
+
+class CompleteStageRequest(
+    OperationBody, operation=OperationId.STAGE_COMPLETE, supplied={"run_id"}
+):
+    """A stage's result, on the run the path names."""
+
+
+class SkipStageRequest(OperationBody, operation=OperationId.STAGE_SKIP, supplied={"run_id"}):
+    """A stage to skip on the run the path names."""
+
+
+class BlockTicketRequest(OperationBody, operation=OperationId.TICKET_BLOCK, supplied={"run_id"}):
+    """Why the run the path names cannot go on."""
+
+
+class AttachArtifactRequest(
+    OperationBody,
+    operation=OperationId.ARTIFACT_ATTACH,
+    supplied={"run_id"},
+    # An object here; `content_json` is MCP's way to send it as text.
+    hidden={"content_json"},
+):
+    """An artifact for the run the path names."""
+
+
+class RequestApprovalRequest(
+    OperationBody, operation=OperationId.APPROVAL_REQUEST, supplied={"run_id"}
+):
+    """A question for a person, from the run the path names."""
+
+
+class CompleteOrchestrationRequest(
+    OperationBody, operation=OperationId.ORCHESTRATION_COMPLETE, supplied={"run_id"}
+):
+    """How the run the path names ended."""
+
+
+class OrchestrationStartRequest(
+    OperationBody, operation=OperationId.ORCHESTRATION_START, supplied={"ticket_id"}
+):
+    """An orchestration of the ticket the path names.
+
+    `/api/tickets/{id}/orchestrate` keeps its own model: it admits past
+    prerequisites, which an orchestration start never checks.
+    """
 
 
 @router.post("/tickets/{ticket_id}/start", response_model=OrchestrationRunView)
 def start_orchestration(
     ticket_id: str,
-    body: StartOrchestrationRequest = Body(default_factory=StartOrchestrationRequest),
+    body: OrchestrationStartRequest = Body(default_factory=OrchestrationStartRequest),
     session: Session = Depends(get_session),
 ) -> OrchestrationRunView:
-    svc = OrchestrationCallbackService(session)
-    ticket = svc.resolve_ticket(ticket_id=ticket_id)
-    ws = workspace_for_ticket(session, ticket)
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
-    profile = resolve_orchestration_profile(ws)
-    driver = body.driver or profile.driver
-    if driver not in (OrchestrationDriver.BUILTIN_AUTOPILOT, OrchestrationDriver.EXTERNAL_MCP):
-        raise HTTPException(400, "Use POST /api/tickets/{id}/start for manual_stage driver")
+    ticket = OrchestrationCallbackService(session).resolve_ticket(ticket_id=ticket_id)
     if undecided(session, ticket.id) is not None:
         # A run's finding is held out of the work until its scope is decided.
         # A person pressing Run on it has decided: it is work, its parent's.
+        # Only a person decides that, so it stays here, ahead of the operation.
         decide_finding(
             session,
             ticket,
@@ -250,79 +257,11 @@ def start_orchestration(
             reason="An operator started it.",
             decided_by="operator",
         )
-    active = svc.get_active_orchestration_run(ticket.id)
-    if active is not None:
-        # Before the reservation and the claim: `claim_orchestration_run` hands
-        # back a live run, and the failure path below must never abandon one.
-        raise HTTPException(400, f"Orchestration already running: {active.run_code}")
-
-    # Same pool as /orchestrate and MCP: this path used to start work with no
-    # slot, so the board showed idle lanes while agents ran.
-    reservation = QueueAdmissionService(session).reserve_orchestration(
-        ticket,
-        auto_approve=body.auto_approve,
-        approve_design_plans=body.approve_design_plans,
-        auto_repair=body.auto_repair,
-        stop_at_stage_key=body.stop_at_stage_key,
-        preferred_slot=body.slot_number,
-        driver=driver.value if driver else "",
-        max_stages=body.max_stages,
-        timeout_seconds=body.timeout_seconds,
+    return run_rest_operation(
+        session,
+        OperationId.ORCHESTRATION_START,
+        {**body.model_dump(), "ticket_id": ticket.id},
     )
-    if not reservation.admitted:
-        raise HTTPException(
-            409,
-            detail={"status": "queued", **reservation.as_dict()},
-        )
-
-    # Claimed and bound before the work starts. The builtin driver runs the
-    # whole pipeline inside `execute`, so binding on return bound to a finished
-    # run and the slot named nothing for as long as the ticket ran (775).
-    # `start_orchestration_run` adopts the claim on either driver.
-    claim = svc.claim_orchestration_run(
-        ticket,
-        driver=driver,
-        profile_slug=profile.slug,
-        auto_approve=body.auto_approve,
-        approve_design_plans=body.approve_design_plans,
-        auto_repair=body.auto_repair,
-        stop_at_stage_key=body.stop_at_stage_key or "",
-        timeout_override_seconds=body.timeout_seconds,
-    )
-    reservation.bind(orchestration_run_id=claim.id)
-    try:
-        if driver == OrchestrationDriver.BUILTIN_AUTOPILOT:
-            run = BuiltinOrchestrator(session).execute(
-                ticket,
-                profile,
-                max_stages=body.max_stages,
-                stop_at_stage_key=body.stop_at_stage_key,
-                auto_approve=body.auto_approve,
-                approve_design_plans=body.approve_design_plans,
-                auto_repair=body.auto_repair,
-                timeout_seconds=body.timeout_seconds,
-            )
-        else:
-            run = svc.start_orchestration_run(
-                ticket,
-                driver=driver,
-                profile_slug=profile.slug,
-                auto_approve=body.auto_approve,
-                approve_design_plans=body.approve_design_plans,
-                auto_repair=body.auto_repair,
-                stop_at_stage_key=body.stop_at_stage_key or "",
-                timeout_override_seconds=body.timeout_seconds,
-            )
-    except ValueError as exc:
-        session.rollback()
-        session.refresh(claim)
-        if claim.status == OrchestrationRunStatus.QUEUED:
-            # Never adopted, so nothing else will ever finish it.
-            svc.abandon_claim(claim, message=str(exc))
-        reservation.release()
-        raise HTTPException(400, str(exc)) from exc
-
-    return _run_view(run)
 
 
 @router.get("/tickets/{ticket_id}/state", response_model=dict)
@@ -346,142 +285,62 @@ def get_ticket_state_by_external(
     )
 
 
+def _naming_run(run_id: str, body: BaseModel) -> dict[str, Any]:
+    """A callback's arguments: its body, and the run its path names."""
+    return {**body.model_dump(), "run_id": run_id}
+
+
 @router.post("/runs/{run_id}/start_stage", response_model=dict)
 def callback_start_stage(
-    run_id: str,
-    body: StartStageRequest,
-    session: Session = Depends(get_session),
+    run_id: str, body: StartStageRequest, session: Session = Depends(get_session)
 ) -> dict:
-    svc = OrchestrationCallbackService(session)
-    run = _get_run(session, run_id)
-    ticket = svc.resolve_ticket(ticket_id=run.ticket_id)
-    try:
-        svc.start_stage(run, ticket, stage_key=body.stage_key, agent_id=body.agent_id)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    session.refresh(ticket)
-    return {"ok": True, "stage_key": body.stage_key, "ticket_state": ticket.state.value}
+    return run_rest_operation(session, OperationId.STAGE_START, _naming_run(run_id, body))
 
 
 @router.post("/runs/{run_id}/complete_stage", response_model=dict)
 def callback_complete_stage(
-    run_id: str,
-    body: CompleteStageRequest,
-    session: Session = Depends(get_session),
+    run_id: str, body: CompleteStageRequest, session: Session = Depends(get_session)
 ) -> dict:
-    svc = OrchestrationCallbackService(session)
-    run = _get_run(session, run_id)
-    ticket = svc.resolve_ticket(ticket_id=run.ticket_id)
-    try:
-        svc.complete_stage(
-            run,
-            ticket,
-            stage_key=body.stage_key,
-            next_agent=body.next_agent,
-            next_stage_key=body.next_stage_key,
-            outcome=body.outcome,
-            blocking_issues=body.blocking_issues,
-            advance=body.advance,
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    session.refresh(ticket)
-    return {
-        "ok": True,
-        "stage_key": body.stage_key,
-        "workflow_stage_key": ticket.workflow_stage_key,
-        "ticket_state": ticket.state.value,
-    }
+    return run_rest_operation(session, OperationId.STAGE_COMPLETE, _naming_run(run_id, body))
 
 
 @router.post("/runs/{run_id}/skip_stage", response_model=dict)
 def callback_skip_stage(
-    run_id: str,
-    body: SkipStageRequest,
-    session: Session = Depends(get_session),
+    run_id: str, body: SkipStageRequest, session: Session = Depends(get_session)
 ) -> dict:
-    svc = OrchestrationCallbackService(session)
-    run = _get_run(session, run_id)
-    ticket = svc.resolve_ticket(ticket_id=run.ticket_id)
-    try:
-        svc.skip_stage(run, ticket, stage_key=body.stage_key, reason=body.reason)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {"ok": True, "stage_key": body.stage_key}
+    return run_rest_operation(session, OperationId.STAGE_SKIP, _naming_run(run_id, body))
 
 
 @router.post("/runs/{run_id}/block", response_model=dict)
 def callback_block(
-    run_id: str,
-    body: BlockTicketRequest,
-    session: Session = Depends(get_session),
+    run_id: str, body: BlockTicketRequest, session: Session = Depends(get_session)
 ) -> dict:
-    svc = OrchestrationCallbackService(session)
-    run = _get_run(session, run_id)
-    ticket = svc.resolve_ticket(ticket_id=run.ticket_id)
-    # Relayed from an agent over the callback API, so it carries the agent's
-    # words and may describe work for a person.
-    svc.block_ticket(
-        run,
-        ticket,
-        origin=BlockOrigin.AGENT,
-        repair=AGENT_ASKED_FOR_A_PERSON,
-        stage_key=body.stage_key,
-        message=body.message,
-    )
-    return {"ok": True, "ticket_state": ticket.state.value}
+    return run_rest_operation(session, OperationId.TICKET_BLOCK, _naming_run(run_id, body))
 
 
 @router.post("/runs/{run_id}/attach_artifact", response_model=dict)
 def callback_attach_artifact(
-    run_id: str,
-    body: AttachArtifactRequest,
-    session: Session = Depends(get_session),
+    run_id: str, body: AttachArtifactRequest, session: Session = Depends(get_session)
 ) -> dict:
-    svc = OrchestrationCallbackService(session)
-    run = _get_run(session, run_id)
-    ticket = svc.resolve_ticket(ticket_id=run.ticket_id)
-    artifact = svc.attach_artifact(
-        ticket,
-        kind=body.kind,
-        title=body.title,
-        content=body.content,
-    )
-    return {"ok": True, "artifact_id": artifact.id}
+    # The writer-owned-kind refusal lives in the `artifact_attach` operation
+    # itself (lg-milestone-that-1423): this router has no auth dependency and
+    # `body.kind` reaches the row verbatim, and the operation is the one door
+    # every transport now shares. Its `ValueError` is a 400 here, as
+    # `run_rest_operation` maps every service refusal.
+    return run_rest_operation(session, OperationId.ARTIFACT_ATTACH, _naming_run(run_id, body))
 
 
 @router.post("/runs/{run_id}/request_approval", response_model=dict)
 def callback_request_approval(
-    run_id: str,
-    body: RequestApprovalRequest,
-    session: Session = Depends(get_session),
+    run_id: str, body: RequestApprovalRequest, session: Session = Depends(get_session)
 ) -> dict:
-    svc = OrchestrationCallbackService(session)
-    run = _get_run(session, run_id)
-    ticket = svc.resolve_ticket(ticket_id=run.ticket_id)
-    approval = svc.request_approval(
-        ticket,
-        stage_key=body.stage_key,
-        title=body.title,
-        impact=body.impact,
-        level=body.level,
-    )
-    return {"ok": True, "approval_id": approval.id}
+    return run_rest_operation(session, OperationId.APPROVAL_REQUEST, _naming_run(run_id, body))
 
 
 @router.post("/runs/{run_id}/complete", response_model=OrchestrationRunView)
 def callback_complete_orchestration(
-    run_id: str,
-    body: CompleteOrchestrationRequest,
-    session: Session = Depends(get_session),
+    run_id: str, body: CompleteOrchestrationRequest, session: Session = Depends(get_session)
 ) -> OrchestrationRunView:
-    svc = OrchestrationCallbackService(session)
-    run = _get_run(session, run_id)
-    ticket = svc.resolve_ticket(ticket_id=run.ticket_id)
-    run = svc.complete_orchestration(
-        run,
-        ticket,
-        status=body.status,
-        message=body.message,
+    return run_rest_operation(
+        session, OperationId.ORCHESTRATION_COMPLETE, _naming_run(run_id, body)
     )
-    return _run_view(run)

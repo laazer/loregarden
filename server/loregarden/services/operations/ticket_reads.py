@@ -11,7 +11,13 @@ from __future__ import annotations
 from typing import Any
 
 from loregarden.models.domain import Ticket, TicketDetail
-from loregarden.services.operations.spec import Effect, Operation, OperationId, Transport
+from loregarden.services.operations.spec import (
+    Caller,
+    Effect,
+    Operation,
+    OperationId,
+    Transport,
+)
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.ticket_detail_view import ticket_detail
 from loregarden.services.ticket_ids import TicketNotFound
@@ -26,11 +32,14 @@ class TicketRef(BaseModel):
 
     # MCP callers have always been able to send keys a tool does not read, and
     # the tool ignored them; refusing them now would break agents mid-run.
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", use_attribute_docstrings=True)
 
     ticket_id: str | None = None
+    """Loregarden ticket UUID or external id (e.g. lor-mcp-gateway-142)."""
     external_id: str | None = None
+    """Ticket external id, e.g. lor-mcp-gateway-142, when not using ticket_id."""
     workspace_slug: str | None = None
+    """Workspace slug, e.g. loregarden; required when resolving by external id."""
 
     @model_validator(mode="after")
     def _names_a_ticket(self) -> TicketRef:
@@ -58,15 +67,15 @@ class TicketKey(BaseModel):
         return ticket
 
 
-def _brief(session: Session, ref: TicketRef) -> dict[str, Any]:
+def _brief(session: Session, ref: TicketRef, _caller: Caller) -> dict[str, Any]:
     return ticket_brief(session, ref.resolve(session))
 
 
-def _state(session: Session, ref: TicketRef) -> dict[str, Any]:
+def _state(session: Session, ref: TicketRef, _caller: Caller) -> dict[str, Any]:
     return ticket_state_for_read(session, ref.resolve(session))
 
 
-def _detail(session: Session, key: TicketKey) -> TicketDetail:
+def _detail(session: Session, key: TicketKey, _caller: Caller) -> TicketDetail:
     return ticket_detail(session, key.resolve(session))
 
 
@@ -93,9 +102,7 @@ TICKET_READS = (
     ),
     Operation(
         id=OperationId.TICKET_DETAIL,
-        # It reconciles the ticket and backfills missing diff and test
-        # artifacts on the way (`ticket_detail_view.ticket_detail`).
-        effect=Effect.WRITE,
+        effect=Effect.READ,
         args=TicketKey,
         handler=_detail,
         unavailable_on={

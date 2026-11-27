@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -30,7 +30,7 @@ jest.mock("../TerminalWorkspace", () => ({
 }));
 jest.mock("../../api/client", () => {
   const actual = jest.requireActual("../../api/client");
-  return { ...actual, api: { ...actual.api, baxterChatSessions: jest.fn() } };
+  return { ...actual, api: { ...actual.api, baxterChatSessions: jest.fn(), handoffs: jest.fn(), workspaces: jest.fn().mockResolvedValue([]) } };
 });
 jest.mock("../../hooks/useApprovalResolution", () => ({
   useApprovalResolution: () => ({
@@ -860,6 +860,8 @@ describe("a chat wait", () => {
     log_path: "/tmp/lg-wait/push.log",
     registered_at: "2026-10-27T21:00:00Z",
     deadline: "2026-10-27T23:00:00Z",
+    log_line: "",
+    landing: null,
   };
 
   beforeEach(() => {
@@ -934,6 +936,58 @@ describe("a chat wait", () => {
     );
   });
 
+  it("shows the ticket's landing with a bar and the log's last line", () => {
+    mockResolver.mockReturnValue(
+      bind({
+        session: session({
+          kind: "ticket-triage",
+          isBusy: true,
+          activeTurnId: null,
+          runStatus: "waiting",
+          wait: {
+            ...wait,
+            log_line: "capacity: waiting for host capacity — 1 ahead",
+            landing: {
+              summary: "Landing on integration/lg-x-1: verifying · pytest (5/5)",
+              done: 2220,
+              total: 13321,
+            },
+          },
+        }),
+        label: "Ticket triage",
+      }),
+    );
+
+    renderDock();
+
+    const status = screen.getByRole("status");
+    expect(within(status).getByRole("article")).toBeInTheDocument();
+    expect(status).toHaveTextContent("Landing on integration/lg-x-1: verifying · pytest (5/5)");
+    const bar = within(status).getByRole("progressbar", { name: "2220 of 13321 tests run" });
+    expect(bar).toHaveAttribute("value", "2220");
+    expect(bar).toHaveAttribute("max", "13321");
+    expect(status).toHaveTextContent("capacity: waiting for host capacity — 1 ahead");
+  });
+
+  it("says a child that has written nothing has written nothing", () => {
+    mockResolver.mockReturnValue(
+      bind({
+        session: session({
+          kind: "ticket-triage",
+          isBusy: true,
+          activeTurnId: null,
+          runStatus: "waiting",
+          wait,
+        }),
+        label: "Ticket triage",
+      }),
+    );
+
+    renderDock();
+
+    expect(screen.getByRole("status")).toHaveTextContent("Nothing written yet");
+  });
+
   it("keeps a multiline command to one line and puts the full command in title", () => {
     const command = "git push origin HEAD &&\npytest -q &&\necho done";
     mockResolver.mockReturnValue(
@@ -960,7 +1014,7 @@ describe("a chat wait", () => {
   });
 });
 
-describe("the Chat and Artifacts tabs", () => {
+describe("the Chat, Artifacts and Handoffs tabs", () => {
   const withCards = [
     { id: "u1", role: "user", content: "Plan it" },
     {
@@ -1012,6 +1066,39 @@ describe("the Chat and Artifacts tabs", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Artifacts" }));
 
     expect(screen.getByText(/Nothing made yet/)).toBeInTheDocument();
+  });
+
+  it("shows the handoffs behind the bound ticket under Handoffs, and the workspace's off a ticket", async () => {
+    mockedApi.handoffs.mockResolvedValue({ items: [], total: 0 });
+    mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
+    useUiStore.setState({ copilotOpen: true });
+
+    const { unmount } = renderDock();
+    fireEvent.click(screen.getByRole("tab", { name: "Handoffs" }));
+    expect(await screen.findByText(/No handoffs on this ticket yet/)).toBeInTheDocument();
+    expect(mockedApi.handoffs).toHaveBeenCalledWith({ ticketId: "t1", q: "" });
+    unmount();
+
+    // The thread's own workspace, even with the page filtered to every workspace.
+    mockTerminal.mockReturnValue({ workspaceSlug: "", agent: "" });
+    useUiStore.setState({ chatScope: "loregarden", workspace: "all" });
+    mockResolver.mockReturnValue(bind({ session: session(), ticketId: null, label: "loregarden" }));
+    renderDock();
+    fireEvent.click(screen.getByRole("tab", { name: "Handoffs" }));
+    expect(await screen.findByText(/No handoffs here yet/)).toBeInTheDocument();
+    expect(mockedApi.handoffs).toHaveBeenLastCalledWith({ workspace: "loregarden", q: "" });
+  });
+
+  it("moves back with the left arrow, wrapping to the last tab", () => {
+    mockedApi.handoffs.mockResolvedValue({ items: [], total: 0 });
+    mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
+    useUiStore.setState({ copilotOpen: true });
+
+    renderDock();
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Chat" }), { key: "ArrowLeft" });
+
+    expect(screen.getByRole("tab", { name: "Handoffs" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Handoffs" })).toHaveFocus();
   });
 
   it("moves between the tabs with the arrow keys", () => {

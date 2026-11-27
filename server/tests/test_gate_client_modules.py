@@ -21,13 +21,20 @@ from pathlib import Path
 
 import pytest
 from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE
+from tests.repo_paths import REPO_ROOT
+from tests.toolchain import require_client_modules, require_commands
 
-_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = REPO_ROOT
 _SCRIPTS = _ROOT / ".lefthook" / "scripts"
 _NODE_MODULES = _ROOT / "client" / "node_modules"
 _GATES = sorted(p.name for p in _SCRIPTS.glob("ts_*_check.cjs"))
+#: Every client package a gate loads.
+_LOADED = ("@typescript-eslint/typescript-estree", "postcss", "typescript")
 
-pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+
+@pytest.fixture(autouse=True)
+def _node_on_path() -> None:
+    require_commands("node")
 
 
 def _env() -> dict[str, str]:
@@ -119,7 +126,7 @@ def _semver_dir() -> Path:
 def scripts_with_unsupported_node(scripts_without_client: Path) -> Path:
     """Every client package the gates load declares an engines range no Node meets."""
     checkout = scripts_without_client.parents[1]
-    for name in ("@typescript-eslint/typescript-estree", "postcss"):
+    for name in _LOADED:
         _stub_package(checkout, name, engines=">=999", index="module.exports = {};\n")
     (checkout / "client" / "node_modules" / "semver").symlink_to(_semver_dir())
     return scripts_without_client
@@ -149,21 +156,21 @@ def test_nothing_to_parse_needs_no_toolchain(gate, scripts_without_client, works
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.skipif(not _NODE_MODULES.is_dir(), reason="needs client/node_modules")
 @pytest.mark.parametrize("gate", _GATES)
 def test_installed_toolchain_examines_the_change(gate, scripts_without_client, workspace):
     """Control: the same tree with node_modules present does not report 69, so
     the cases above reach the parser rather than failing for some other reason."""
+    require_client_modules()
     (scripts_without_client.parents[1] / "client" / "node_modules").symlink_to(_NODE_MODULES)
     result = _run(scripts_without_client, gate, _with_client_change(workspace))
     assert result.returncode in (0, 1), result.stdout + result.stderr
 
 
-@pytest.mark.skipif(not _NODE_MODULES.is_dir(), reason="needs client/node_modules")
 @pytest.mark.parametrize("gate", _GATES)
 def test_node_outside_engines_is_unavailable(gate, scripts_with_unsupported_node, workspace):
     """Under Node 14 typescript-estree does not load, `parseFile` swallowed the
     throw, and every gate reported "passed" over files it never parsed."""
+    require_client_modules()
     result = _run(scripts_with_unsupported_node, gate, _with_client_change(workspace))
     assert result.returncode == GATE_EX_UNAVAILABLE, result.stdout + result.stderr
     node_version = subprocess.run(
@@ -177,7 +184,7 @@ def test_node_outside_engines_is_unavailable(gate, scripts_with_unsupported_node
 def test_package_that_fails_to_load_is_unavailable(gate, scripts_without_client, workspace):
     """Any load error, not only a missing package: a throw would reach `parseFile`."""
     checkout = scripts_without_client.parents[1]
-    for name in ("@typescript-eslint/typescript-estree", "postcss"):
+    for name in _LOADED:
         _stub_package(checkout, name, engines=None, index="module.exports = ;\n")
     result = _run(scripts_without_client, gate, _with_client_change(workspace))
     assert result.returncode == GATE_EX_UNAVAILABLE, result.stdout + result.stderr
@@ -187,14 +194,14 @@ def test_package_that_fails_to_load_is_unavailable(gate, scripts_without_client,
 _OLD_NODES = sorted(Path.home().glob(".nvm/versions/node/v1[0-7].*/bin/node"))
 
 
-@pytest.mark.skipif(
-    not (_OLD_NODES and _NODE_MODULES.is_dir()), reason="needs an nvm Node <18 and node_modules"
-)
+# An nvm Node below 18 is optional on a host; client/node_modules is not.
+@pytest.mark.skipif(not _OLD_NODES, reason="needs an nvm Node <18 installed")
 @pytest.mark.parametrize("gate", _GATES)
 def test_a_real_old_node_never_changes_the_verdict(gate, workspace):
     """The installed toolchain under a real too-old Node, as it happened: each
     gate either reports itself unavailable or reaches the verdict current Node
     does (the motion gate's postcss supports Node 14; the parser does not)."""
+    require_client_modules()
     _with_client_change(workspace)
 
     def run(node: str) -> subprocess.CompletedProcess[str]:
@@ -224,3 +231,87 @@ def test_exit_code_agrees_with_the_gate_runner():
     match = re.search(r"const EX_UNAVAILABLE = (\d+);", source)
     assert match is not None
     assert int(match.group(1)) == GATE_EX_UNAVAILABLE
+
+
+# --------------------------------------------------------------------------- #
+# The organization gate loads the parser while its scope resolver runs
+# --------------------------------------------------------------------------- #
+
+_ORG_GATE = "ts_organization_check.cjs"
+_PARSER = "@typescript-eslint/typescript-estree"
+
+
+@pytest.fixture
+def preloading_workspace(workspace: Path) -> Path:
+    """A workspace whose source root sits beside a `tsconfig.json`, which is what
+    makes the organization gate load the parser before its resolver answers."""
+    (workspace / "client" / "tsconfig.json").write_text("{}\n")
+    _git(workspace, "add", "-A")
+    _git(workspace, "commit", "-qm", "tsconfig")
+    return workspace
+
+
+def _stub_parser_that_records_its_load(checkout: Path, marker: Path, *, then: str) -> None:
+    """A parser whose load leaves `marker` behind, so a test can tell the
+    preload ran rather than pass because the gate never tried it."""
+    _stub_package(
+        checkout,
+        _PARSER,
+        engines=None,
+        index=f"require('fs').appendFileSync({json.dumps(str(marker))}, 'loaded\\n');\n{then}\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("then", "with_change", "expected"),
+    [
+        # A preload that fails says nothing; only a run that parses reports it.
+        pytest.param("throw new Error('boom');", False, 0, id="failing-load-nothing-to-parse"),
+        pytest.param(
+            "throw new Error('boom');",
+            True,
+            GATE_EX_UNAVAILABLE,
+            id="failing-load-with-a-change",
+        ),
+        # A preload that succeeds is the parser the run then uses.
+        pytest.param(
+            "module.exports = { parse: () => ({ type: 'Program', body: [] }) };",
+            True,
+            0,
+            id="loaded-parser-is-used",
+        ),
+    ],
+)
+def test_the_parser_preload_never_changes_the_verdict(
+    scripts_without_client, preloading_workspace, tmp_path, then, with_change, expected
+):
+    checkout = scripts_without_client.parents[1]
+    marker = tmp_path / "parser-loads"
+    _stub_parser_that_records_its_load(checkout, marker, then=then)
+    if with_change:
+        (preloading_workspace / "client" / "src" / "A.ts").write_text("export const a = 1;\n")
+
+    result = _run(scripts_without_client, _ORG_GATE, preloading_workspace)
+
+    assert result.returncode == expected, result.stdout + result.stderr
+    loads = marker.read_text().splitlines() if marker.exists() else []
+    # The preload ran (once), and a failed one was retried by the parse that needed it.
+    assert loads == ["loaded"] * (2 if expected == GATE_EX_UNAVAILABLE else 1), loads
+
+
+def test_the_parser_preload_respects_the_engines_range(
+    scripts_with_unsupported_node, preloading_workspace, tmp_path
+):
+    """A Node outside the range never loads the parser, not even speculatively
+    (under Node 14 a load is what read every file as clean): with nothing to
+    parse the run passes, as it does without a preload."""
+    marker = tmp_path / "parser-loads"
+    (
+        scripts_with_unsupported_node.parents[1] / "client" / "node_modules" / _PARSER / "index.js"
+    ).write_text(
+        f"require('fs').appendFileSync({json.dumps(str(marker))}, 'loaded\\n');\nmodule.exports = {{}};\n"
+    )
+    result = _run(scripts_with_unsupported_node, _ORG_GATE, preloading_workspace)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "needs Node" not in result.stderr
+    assert not marker.exists(), marker.read_text()

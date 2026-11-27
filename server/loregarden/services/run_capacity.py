@@ -29,6 +29,11 @@ stall window: lg-milestone-that-1425's spec twice and lg-milestone-that-1431's
 test-break on 2026-11-13. So the run is a child of that lease when one is held.
 A child never waits; one the parent cannot cover is refused at once, and the run
 then takes its ordinary place in line, exactly as it did before.
+
+**Nor behind a suite it fits beside.** Before the first gate there is no such
+lease, so a run queues top-level. A small claim may then pass a head it cannot
+delay (`capacity_passing`), and while it does wait its own log says so
+(`run_wait_log`).
 """
 
 from __future__ import annotations
@@ -66,6 +71,8 @@ from loregarden.services.docker_leases import (
     reserve,
 )
 from loregarden.services.orchestration_capacity import parent_lease_for
+from loregarden.services.run_cancellation import cancel_requested
+from loregarden.services.run_wait_log import RunWaitLog
 from loregarden.services.stage_docker_capacity import stage_docker_capacity
 from sqlmodel import Session
 
@@ -93,8 +100,9 @@ RUNTIME_WEIGHTS: dict[CliAdapter, tuple[float, int] | None] = {
 
 class HostCapacityUnavailable(CapacityUnavailable):
     """A run could not get its host lease because the line stopped moving: nothing
-    ahead of it finished for `agent_run_capacity_wait_seconds`. Raised so the run
-    fails, naming who holds the line. A long wait in a moving line is not this."""
+    ahead of it finished, or was seen working, for `agent_run_capacity_wait_seconds`.
+    Raised so the run fails, naming who holds the line. A long wait in a moving
+    line is not this."""
 
 
 def runtime_for_run(session: Session, run: AgentRun) -> CliAdapter:
@@ -187,22 +195,33 @@ def _wait_in_line(
     stall = settings.agent_run_capacity_wait_seconds if wait_seconds is None else wait_seconds
     logger.warning(
         "Run %s is waiting in line for host capacity (giving up only if nothing "
-        "ahead finishes for %.0fs): %s",
+        "ahead finishes or is seen working for %.0fs): %s",
         run.id,
         stall,
         reservation.message,
     )
     orchestration_run_id = run.orchestration_run_id
-    return wait_while_line_moves(
+    run_id = run.id
+    lease_id = reservation.lease_id
+    log = RunWaitLog(run)
+
+    def on_poll() -> None:
+        # The log first: it writes on its own connection, which the renewal's
+        # uncommitted write would lock out.
+        log.waiting(session, lease_id)
+        if orchestration_run_id:
+            renew_orchestration_lease(session, orchestration_run_id)
+
+    reservation = wait_while_line_moves(
         session,
         reservation,
         stall_seconds=stall,
-        on_poll=(
-            (lambda: renew_orchestration_lease(session, orchestration_run_id))
-            if orchestration_run_id
-            else None
-        ),
+        on_poll=on_poll,
+        stop_requested=lambda: cancel_requested(run_id),
     )
+    if reservation.granted:
+        log.granted()
+    return reservation
 
 
 def _acquire(

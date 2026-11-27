@@ -26,7 +26,6 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-import yaml
 from loregarden.cli import capacity as capacity_cli
 from loregarden.cli.errors import UsageError
 from loregarden.config import settings
@@ -39,7 +38,7 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services import docker_leases, host_capacity
+from loregarden.services import capacity_run, docker_leases, host_capacity
 from loregarden.services.capacity_run import (
     CALLER_REPO_ROOT_ENV,
     REPO_ROOT_ENV,
@@ -52,8 +51,10 @@ from loregarden.services.capacity_run import (
     run_holding,
 )
 from loregarden.services.docker_ledger import load_pool
+from loregarden.testing.lefthook_config import hook_jobs
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
+from tests.repo_paths import REPO_ROOT
 
 SERVER_ROOT = Path(__file__).resolve().parents[1]
 
@@ -144,7 +145,10 @@ def test_the_cli_runs_the_command_in_the_callers_directory(tmp_path) -> None:
         ttl=None,
         workspace=None,
         parent_lease="",
+        priority=None,
         started_file="started",
+        capacity_class="ordinary",
+        repo=None,
     )
 
     with (
@@ -157,6 +161,38 @@ def test_the_cli_runs_the_command_in_the_callers_directory(tmp_path) -> None:
 
     assert held.call_args.kwargs["cwd"] == caller
     assert held.call_args.kwargs["started_file"] == caller / "started"
+
+
+def _parse_capacity_run(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    capacity_cli.register(parser.add_subparsers())
+    return parser.parse_args(["run", *argv])
+
+
+def test_the_cli_passes_a_priority_reason_to_the_request(tmp_path) -> None:
+    args = _parse_capacity_run(
+        ["--label", "fix", "--footprint", "heavy", "--priority", "unblocks the queue", "--", "true"]
+    )
+
+    with (
+        mock.patch.dict(os.environ, {capacity_cli.CALLER_CWD_ENV: str(tmp_path)}),
+        mock.patch.object(capacity_cli.db_session, "init_db"),
+        mock.patch.object(capacity_cli, "run_holding", return_value=0) as held,
+        pytest.raises(SystemExit),
+    ):
+        capacity_cli._run(args)
+
+    assert held.call_args.args[1].priority_reason == "unblocks the queue"
+
+
+def test_the_cli_refuses_a_blank_priority_reason(tmp_path) -> None:
+    args = _parse_capacity_run(
+        ["--label", "fix", "--footprint", "heavy", "--priority", "  ", "--", "true"]
+    )
+
+    with mock.patch.object(capacity_cli, "run_holding") as held, pytest.raises(UsageError):
+        capacity_cli._run(args)
+    held.assert_not_called()
 
 
 def test_the_cli_refuses_a_caller_directory_that_is_gone(tmp_path) -> None:
@@ -224,13 +260,14 @@ _SLOWEST_SUITE_SECONDS = 2765
 
 @pytest.fixture(name="busy_host")
 def busy_host_fixture(session, monkeypatch) -> list[str]:
-    """The 2026-10-03 load. Returns the heavy suites' lease ids, oldest first."""
+    """The 2026-10-03 load, one heavy at a time. Its suites' lease ids, oldest first."""
+    # Room for one heavy and the gateway, as 7 cpus were when `heavy` was 4.
     # Pinned in settings too: the waiter's own reap pass re-derives the ceiling.
-    monkeypatch.setattr(settings, "host_capacity_cpus", 7.0)
+    monkeypatch.setattr(settings, "host_capacity_cpus", 5.0)
     monkeypatch.setattr(settings, "host_capacity_memory_mb", 48332)
     monkeypatch.setattr(settings, "host_capacity_max_leases", 16)
     row = load_pool(session, CapacityPool.HOST)
-    row.ceiling_cpus = 7.0
+    row.ceiling_cpus = 5.0
     row.ceiling_memory_mb = 48332
     row.ceiling_leases = 16
     row.ceiling_source = DockerCeilingSource.CONFIG_OVERRIDE
@@ -355,8 +392,7 @@ def test_the_stall_clock_restarts_whenever_something_ahead_finishes(session, bus
 
 def _prepush_footprint(command: str) -> DockerFootprint:
     """The `--footprint` lefthook.yml books for one pre-push command."""
-    config = yaml.safe_load((SERVER_ROOT.parent / "lefthook.yml").read_text())
-    words = config["pre-push"]["commands"][command]["run"].split()
+    words = hook_jobs(REPO_ROOT / "lefthook.yml", "pre-push")[command]["run"].split()
     return DockerFootprint(words[words.index("--footprint") + 1])
 
 
@@ -386,6 +422,34 @@ def test_prepush_footprints_share_the_host(session, monkeypatch) -> None:
     assert client.granted
 
 
+def test_two_heavy_suites_share_the_host_with_the_agents(session, monkeypatch) -> None:
+    """On this machine's pool, beside a cpu of standing agent leases. A third waits."""
+    monkeypatch.setattr(settings, "host_capacity_cpus", 7.0)
+    monkeypatch.setattr(settings, "host_capacity_memory_mb", 48332)
+    monkeypatch.setattr(settings, "host_capacity_max_leases", 6)
+    agents = docker_leases.reserve(
+        session,
+        holder_label="two orchestrations",
+        footprint=DockerFootprint.CUSTOM,
+        cpus=1.0,
+        memory_mb=1024,
+        pool=CapacityPool.HOST,
+    )
+    assert agents.granted
+
+    granted = [
+        docker_leases.reserve(
+            session,
+            holder_label=f"suite {number}",
+            footprint=DockerFootprint.HEAVY,
+            pool=CapacityPool.HOST,
+        ).granted
+        for number in range(3)
+    ]
+
+    assert granted == [True, True, False]
+
+
 def test_the_cli_exits_75_when_the_line_stopped_moving(tmp_path) -> None:
     """capacity-run.sh tells "still queued" from "the ledger failed" by this code."""
     args = argparse.Namespace(
@@ -399,7 +463,10 @@ def test_the_cli_exits_75_when_the_line_stopped_moving(tmp_path) -> None:
         ttl=None,
         workspace=None,
         parent_lease="",
+        priority=None,
         started_file=None,
+        capacity_class="ordinary",
+        repo=None,
     )
     stalled = CapacityQueueStalled("still queued — 3 ahead")
 
@@ -479,9 +546,9 @@ def test_a_footprint_bigger_than_the_machine_claims_the_whole_pool(session, host
         report=lines.append,
     )
 
-    # heavy is 4 cpus / 8192 MB; this host books 4 cpus / 8192 MB in all.
+    # heavy is 3 cpus / 8192 MB; this host books 4 cpus / 8192 MB in all.
     assert reservation.granted
-    assert (reservation.cpus, reservation.memory_mb) == (4.0, 8192)
+    assert (reservation.cpus, reservation.memory_mb) == (3.0, 8192)
 
     row = load_pool(session, CapacityPool.HOST)
     row.ceiling_cpus = 2.0
@@ -497,6 +564,34 @@ def test_a_footprint_bigger_than_the_machine_claims_the_whole_pool(session, host
     assert smaller.granted
     assert smaller.cpus == 2.0
     assert any("more than this machine's whole host pool" in line for line in lines)
+
+
+def _exit_line(isolated_db, command: list[str]) -> str:
+    lines: list[str] = []
+    run_holding(lambda: Session(isolated_db), _request(), command, report=lines.append)
+    return lines[-1]
+
+
+def test_a_run_says_how_little_of_its_grant_it_used(isolated_db, host) -> None:
+    line = _exit_line(isolated_db, ["sleep", "1.2"])
+    assert line.endswith(", on 0.0 of 2 cpus (ask for fewer next time: --cpus)")
+
+
+def test_a_run_that_used_its_grant_is_not_told_to_ask_for_less(isolated_db, host) -> None:
+    spin = "import time\nend = time.time() + 1.5\nwhile time.time() < end: pass"
+    line = _exit_line(isolated_db, [sys.executable, "-c", spin])
+    assert " of 2 cpus" in line
+    with mock.patch.object(capacity_run, "_child_cpu_seconds", side_effect=[0.0, 1e6]):
+        assert "ask for fewer" not in _exit_line(isolated_db, ["sleep", "1.1"])
+
+
+def test_what_an_earlier_child_used_is_not_this_runs(isolated_db, host) -> None:
+    with mock.patch.object(capacity_run, "_child_cpu_seconds", side_effect=[1e6, 1e6]):
+        assert "on 0.0 of 2 cpus" in _exit_line(isolated_db, ["sleep", "1.1"])
+
+
+def test_a_run_too_short_to_measure_says_nothing(isolated_db, host) -> None:
+    assert " cpus" not in _exit_line(isolated_db, ["true"])
 
 
 def test_the_lease_is_renewed_while_the_command_runs(isolated_db, session, host) -> None:
@@ -658,7 +753,7 @@ def test_the_real_cli_script_runs_the_command_where_it_was_called(tmp_path) -> N
     checkout gained `capacity run`."""
     caller = tmp_path / "caller"
     caller.mkdir()
-    script = SERVER_ROOT.parent / "scripts" / "loregarden-cli.sh"
+    script = REPO_ROOT / "scripts" / "loregarden-cli.sh"
 
     result = subprocess.run(
         [
@@ -755,7 +850,7 @@ def test_the_cli_script_records_the_callers_repo_root_before_defaulting_it(
     if caller_root is not None:
         env[REPO_ROOT_ENV] = caller_root
     subprocess.run(
-        ["bash", str(SERVER_ROOT.parent / "scripts" / "loregarden-cli.sh"), "capacity"],
+        ["bash", str(REPO_ROOT / "scripts" / "loregarden-cli.sh"), "capacity"],
         env=env,
         check=True,
         timeout=60,
@@ -763,5 +858,7 @@ def test_the_cli_script_records_the_callers_repo_root_before_defaulting_it(
     recorded, resolved = out.read_text().splitlines()
     assert recorded == (caller_root or "")
     # The CLI itself still resolves a root for its own database.
-    assert resolved != "unset"
-    assert resolved == (caller_root or resolved)
+    if caller_root is None:
+        assert (Path(resolved) / "scripts" / "loregarden-cli.sh").is_file()
+    else:
+        assert resolved == caller_root

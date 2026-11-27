@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from functools import partial
 from typing import Any
 
 from sqlmodel import Session
@@ -12,13 +11,8 @@ from loregarden.agents.executors.tool_auto_approve import (
     reject_orchestrated_argument_denial,
     reject_orchestrated_tool_denial,
 )
-from loregarden.mcp.admission import (
-    queued_response,
-    run_admitted,
-    start_orchestration_admitted,
-)
-from loregarden.mcp.artifact_tools import attach_artifact, attach_evidence
-from loregarden.mcp.block_ticket_args import normalize_block_ticket, prepared_action_from
+from loregarden.mcp.artifact_tools import attach_evidence
+from loregarden.mcp.block_ticket_args import normalize_block_ticket
 from loregarden.mcp.branch_moves_tool import TOOL_DEFINITION as BRANCH_MOVES_TOOL_DEFINITION
 from loregarden.mcp.criterion_tools import CRITERION_TOOL_DEFINITIONS, settle_criterion_tool
 from loregarden.mcp.deferral_tool import TOOL_DEFINITION as DEFER_TICKET_TOOL_DEFINITION
@@ -47,29 +41,26 @@ from loregarden.mcp.local_instance_tools import TOOL_DEFINITIONS as LOCAL_INSTAN
 from loregarden.mcp.memory_tool_args import normalize_memory_tool_args
 from loregarden.mcp.memory_tools import execute_memory_tool
 from loregarden.mcp.merge_queue_tools import TOOL_DEFINITIONS as MERGE_QUEUE_TOOL_DEFINITIONS
-from loregarden.mcp.operation_tools import execute_operation_tool
+from loregarden.mcp.operation_tools import (
+    OPERATION_TOOLS,
+    execute_operation_tool,
+    operation_tool_schema,
+)
+from loregarden.mcp.operator_question_tools import OPERATOR_QUESTION_TOOL_DEFINITIONS
 from loregarden.mcp.organization_tool import TOOL_DEFINITION as ORGANIZATION_TOOL_DEFINITION
 from loregarden.mcp.own_spec_edits import keeps_own_spec_edits
 from loregarden.mcp.reference_tool import TOOL_DEFINITION as REFERENCE_TOOL_DEFINITION
 from loregarden.mcp.research_tools import RESEARCH_TOOL_DEFINITIONS
-from loregarden.mcp.run_resolution import (
-    ORCHESTRATION_RUN_ID_DESCRIPTION,
-    TICKET_RUN_ID_DESCRIPTION,
-    attributed_agent_run_id,
-    resolve_run_ref,
-)
+from loregarden.mcp.stage_ask_tool import STAGE_ASK_TOOL_DEFINITIONS
 from loregarden.mcp.survey_tools import TOOL_DEFINITIONS as SURVEY_TOOL_DEFINITIONS
-from loregarden.mcp.ticket_edit_tools import (
-    execute_ticket_edit_tool,
-    normalize_update_ticket_args,
-)
+from loregarden.mcp.ticket_edit_tools import normalize_update_ticket_args
 from loregarden.mcp.ticket_ops_tools import (
     TICKET_OPS_TOOL_DEFINITIONS,
     execute_ticket_ops_tool,
     normalize_ticket_ops_args,
 )
-from loregarden.mcp.tool_args import FINDING_SCHEMA, coerce_findings
 from loregarden.mcp.tool_args import TABLE_NORMALIZERS as _TABLE_NORMALIZERS
+from loregarden.mcp.tool_args import coerce_findings
 from loregarden.mcp.tool_args import coerce_mapping as _coerce_mapping
 from loregarden.mcp.tool_args import coerce_optional_bool as _coerce_optional_bool
 from loregarden.mcp.tool_args import coerce_optional_int as _coerce_optional_int
@@ -86,35 +77,14 @@ from loregarden.mcp.tool_schemas import string_prop as _string_prop
 from loregarden.mcp.tool_schemas import tool_schema as _tool_schema
 from loregarden.mcp.ui_action_tools import TOOL_DEFINITIONS as UI_ACTION_TOOL_DEFINITIONS
 from loregarden.mcp.ux_answers_tools import UX_ANSWERS_TOOL_DEFINITIONS
-from loregarden.models.domain import (
-    BlockOrigin,
-    ExternalHarness,
-    HumanActionTier,
-    MemoryRelationType,
-    OrchestrationRunStatus,
-    WorkItemType,
-)
-from loregarden.services.acceptance_criteria import (
-    CRITERIA_MODES,
-)
-from loregarden.services.agent_ticket_filing import (
-    check_filing_budget,
-    filing_run,
-    place_finding,
-    record_filing,
-)
-from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
-from loregarden.services.dependency_hold import admit_named_start
-from loregarden.services.discovered_work import record_discovery
 from loregarden.services.evidence import EVIDENCE_KINDS
-from loregarden.services.external_harness import start_external_orchestration
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.prepared_action import assess_handover
-from loregarden.services.stage_report import findings_from
-from loregarden.services.stage_shape import current_stage_shape
-from loregarden.services.ticket_dependencies import resolve_prerequisites
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.run_resolution import (
+    TICKET_RUN_ID_DESCRIPTION,
+    attributed_agent_run_id,
+    resolve_run_ref,
+)
 
 _ALIAS_MAP: dict[str, tuple[str, ...]] = {
     "ticket_id": ("ticketId", "id"),
@@ -392,22 +362,6 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
     return normalize_memory_tool_args(name, args) or _normalize_ticket_ops_args(name, args) or args
 
 
-def _run_view(run) -> dict[str, Any]:
-    return {
-        "id": run.id,
-        "run_code": run.run_code,
-        "ticket_id": run.ticket_id,
-        "driver": run.driver.value,
-        "profile_slug": run.profile_slug,
-        "status": run.status.value,
-        "external_harness": run.external_harness.value if run.external_harness else "",
-        "current_stage_key": run.current_stage_key,
-        "error_message": run.error_message,
-        "started_at": run.started_at.isoformat() if run.started_at else None,
-        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
-    }
-
-
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.GET_TICKET,
@@ -416,48 +370,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "along with its workflow state, stage map, hierarchy neighbors, and active "
             "orchestration run. Read this before inferring a requirement from the code."
         ),
-        "inputSchema": _tool_schema(
-            properties={
-                "ticket_id": _string_prop(
-                    "Loregarden ticket UUID or external id (e.g. lor-mcp-gateway-142)."
-                ),
-                "external_id": _string_prop("Explicit external_id when not using ticket_id."),
-                "workspace_slug": _string_prop(
-                    "Workspace slug — required when resolving by external id via ticket_id."
-                ),
-            },
-            required=[],
-        ),
     },
     {
         "name": McpTool.LIST_TICKETS,
         "description": (
             "Search and list tickets in a workspace (flat results for discovery). "
             "With work_item_type=initiative, lists initiatives across all workspaces."
-        ),
-        "inputSchema": _tool_schema(
-            properties={
-                "workspace_slug": _string_prop(
-                    "Workspace slug, e.g. loregarden. Required unless listing initiatives."
-                ),
-                "search": _string_prop("Optional title or external_id substring search."),
-                "state": _enum_string_prop(
-                    "Optional ticket state filter.",
-                    ["backlog", "in_progress", "blocked", "done"],
-                ),
-                "work_item_type": _enum_string_prop(
-                    "Optional work item type filter.",
-                    ["initiative", "milestone", "feature", "capability", "task", "bug"],
-                ),
-                "parent_ticket_id": _string_prop("Optional parent ticket UUID."),
-                "parent_external_id": _string_prop("Optional parent external id."),
-                "roots_only": {
-                    "type": "boolean",
-                    "description": "Only top-level tickets (no parent).",
-                },
-                "limit": _integer_prop("Max results (default 50, max 100)."),
-            },
-            required=[],
         ),
     },
     {
@@ -466,90 +384,20 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "Read a ticket's requirement and workflow state by workspace slug and "
             "external_id. Same payload as loregarden_get_ticket."
         ),
-        "inputSchema": _tool_schema(
-            properties={
-                "workspace_slug": _string_prop("Workspace slug, e.g. loregarden."),
-                "external_id": _string_prop("Ticket external id, e.g. lor-mcp-gateway-142."),
-            },
-            required=["workspace_slug", "external_id"],
-        ),
     },
     {
         "name": McpTool.START_ORCHESTRATION,
         "description": "Start a top-level orchestration run for a ticket.",
-        "inputSchema": _tool_schema(
-            properties={
-                "ticket_id": _string_prop("Loregarden ticket UUID."),
-                "driver": _enum_string_prop(
-                    "Orchestration driver.",
-                    ["builtin_autopilot", "external_mcp"],
-                ),
-                "external_harness": _enum_string_prop(
-                    "Set when a coding harness outside this control plane is driving the "
-                    "ticket. Stamps the run and every stage under it with that harness so "
-                    "its results are comparable, and takes the run out of the queue — it "
-                    "spawns nothing here, so it waits for no lane.",
-                    [h.value for h in ExternalHarness],
-                ),
-                "max_stages": _integer_prop("Optional cap on stages for builtin autopilot."),
-                "idempotency_key": _string_prop(
-                    "Optional caller-chosen key. If a start with this key already "
-                    "created a run for this ticket, that run is returned instead of a "
-                    "second one — so a call that failed ambiguously (socket closed, "
-                    "timed out) can be retried without re-reading the ticket first. "
-                    "Choose a new key for a genuinely new start; reusing one replays."
-                ),
-            },
-            required=["ticket_id"],
-        ),
     },
     {
         "name": McpTool.START_STAGE,
         "description": "Mark a workflow stage as running before invoking a sub-agent.",
-        "inputSchema": _tool_schema(
-            properties={
-                "run_id": _string_prop(ORCHESTRATION_RUN_ID_DESCRIPTION),
-                "stage_key": _string_prop("Workflow stage key."),
-                "agent_id": _string_prop("Optional agent id override."),
-                "force": _boolean_prop(
-                    "Dispatch the stage even though it has reached its retry budget. "
-                    "The override is recorded."
-                ),
-                "ignore_prerequisites": _boolean_prop(
-                    "Start the stage although the ticket waits on prerequisites that are "
-                    "not done and landed. The override is recorded."
-                ),
-            },
-            required=["run_id", "stage_key"],
-        ),
     },
     {
         "name": McpTool.COMPLETE_STAGE,
         "description": (
             "Mark a stage complete and advance the workflow cursor. "
             "Use outcome=reject with next_stage_key to route back to an upstream agent."
-        ),
-        "inputSchema": _tool_schema(
-            properties={
-                "run_id": _string_prop(ORCHESTRATION_RUN_ID_DESCRIPTION),
-                "stage_key": _string_prop("Workflow stage key."),
-                "next_agent": _string_prop("Optional next agent hint."),
-                "next_stage_key": _string_prop(
-                    "Optional explicit target stage (for upstream rework)."
-                ),
-                "outcome": _enum_string_prop("Stage outcome.", ["pass", "reject"]),
-                "blocking_issues": _string_prop("Optional rework notes when routing upstream."),
-                "findings": {
-                    "type": "array",
-                    "description": (
-                        "What a review, verify or gate stage found. A reject from one of those "
-                        "stands only on a finding with blocking=true and a non-empty trigger, "
-                        "path and impact; any other finding names its disposition."
-                    ),
-                    "items": FINDING_SCHEMA,
-                },
-            },
-            required=["run_id", "stage_key"],
         ),
     },
     {
@@ -558,17 +406,6 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "Mark a stage this ticket does not need as won't do, so the workflow never runs "
             "it. Only stages the workflow template marks optional can be skipped, and only "
             "before they run — the error names the ones this workflow offers."
-        ),
-        "inputSchema": _tool_schema(
-            properties={
-                "run_id": _string_prop(ORCHESTRATION_RUN_ID_DESCRIPTION),
-                "stage_key": _string_prop("Workflow stage key to skip."),
-                "reason": _string_prop(
-                    "Why this ticket does not need the stage. Recorded on the stage and shown "
-                    "in the workflow pane; a skip with no reason reads as an unexplained gap."
-                ),
-            },
-            required=["run_id", "stage_key"],
         ),
     },
     {
@@ -580,43 +417,6 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "commit a script that can and name it (one_click); only claim `manual` for the "
             "part that genuinely needs a person present. A block that hands over a "
             "multi-step procedure with nothing prepared is reported back to you as such."
-        ),
-        "inputSchema": _tool_schema(
-            properties={
-                "run_id": _string_prop(ORCHESTRATION_RUN_ID_DESCRIPTION),
-                "message": _string_prop("Blocking message for operators."),
-                "stage_key": _string_prop("Optional stage key context."),
-                "tier": _enum_string_prop(
-                    "How much of the human step you removed. 'agent_attempted': you ran "
-                    "it and the result does not answer the question. 'one_click': you "
-                    "committed a script the control plane can run on a person's say-so. "
-                    "'manual': a person must be present (device, editor, judgement).",
-                    [t.value for t in HumanActionTier],
-                ),
-                "attempted": _string_prop(
-                    "What you already ran, and why its result does not answer the "
-                    "question. 'I could not do this' is only complete paired with this."
-                ),
-                "prepared": _string_prop(
-                    "What you built to reduce the remaining work — harness, fixture, "
-                    "scene, scripted capture."
-                ),
-                "command": _string_prop(
-                    "The invocation to show the person. Shown for every tier; what "
-                    "actually runs is script_path."
-                ),
-                "script_path": _string_prop(
-                    "Repository-relative path of the committed script `command` invokes. "
-                    "Required for tier 'one_click' — the control plane runs this file, "
-                    "never the command string."
-                ),
-                "captures": {
-                    "type": "array",
-                    "description": "What running it produces, one per entry.",
-                    "items": {"type": "string"},
-                },
-            },
-            required=["run_id", "message"],
         ),
     },
     {
@@ -636,7 +436,19 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     list(EVIDENCE_KINDS),
                 ),
                 "title": _string_prop("Short description of what was captured."),
-                "content_json": _string_prop("Captured output as a JSON string."),
+                "content_json": _string_prop(
+                    "Captured output as a JSON string. To hand a human reviewer what to "
+                    "look at, add a `review` object: `steps` [{action, expect, wrong_if, judges, "
+                    "why_person}] (only judgments no test or capture can make; a step that "
+                    "states a fact is refused) or `nothing_to_judge` (what proved it "
+                    "instead), `scene` (the scene file to run), "
+                    "`screenshots` [{path, caption, scene}] "
+                    "(PNG/JPEG/GIF/WebP files on this machine, copied in at attach "
+                    "time), `links` [{path or url, label}] to open, `requests` "
+                    "[{name, method, path, body, expect_status}] the reviewer can send "
+                    "from the review page against a local instance, and "
+                    "`replaces_earlier` to hide older kits. Use real_surface."
+                ),
             },
             required=["run_id", "evidence_kind", "title"],
         ),
@@ -644,14 +456,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.ATTACH_ARTIFACT,
         "description": "Attach an artifact (log, diff, test output) to a ticket.",
-        "inputSchema": _tool_schema(
-            properties={
-                "run_id": _string_prop(TICKET_RUN_ID_DESCRIPTION),
-                "kind": _string_prop("Artifact kind, e.g. log, diff, test."),
-                "title": _string_prop("Short artifact title."),
-                "content_json": _string_prop("Optional JSON string payload."),
-            },
-            required=["run_id", "kind", "title"],
+    },
+    {
+        "name": McpTool.CLAIM_PATHS,
+        "description": (
+            "Declare files you are about to change, before you change them, when the plan "
+            "did not name them: a signature change, a moved module, a new shared helper. "
+            "Open tickets in the same landing tree see the claim in their next stage prompt, "
+            "so they can keep clear. The reply names any sibling already claiming those "
+            "files. Your own ticket only; at most 25 paths (claim a directory with a "
+            "trailing /)."
         ),
     },
     {
@@ -665,30 +479,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "for a person's go-ahead on a force-push, a publish or a pull request, block "
             "with blocked_kind 'decision' and the exact command as an option."
         ),
-        "inputSchema": _tool_schema(
-            properties={
-                "run_id": _string_prop(TICKET_RUN_ID_DESCRIPTION),
-                "stage_key": _string_prop("Workflow stage key."),
-                "title": _string_prop("Approval title."),
-                "impact": _string_prop("Impact / description for the operator."),
-            },
-            required=["run_id", "stage_key"],
-        ),
     },
     {
         "name": McpTool.COMPLETE_ORCHESTRATION,
         "description": "Finish the top-level orchestration run.",
-        "inputSchema": _tool_schema(
-            properties={
-                "run_id": _string_prop(ORCHESTRATION_RUN_ID_DESCRIPTION),
-                "status": _enum_string_prop(
-                    "Final orchestration status.",
-                    ["succeeded", "failed", "blocked", "cancelled"],
-                ),
-                "message": _string_prop("Optional completion message."),
-            },
-            required=["run_id"],
-        ),
     },
     {
         "name": McpTool.UPDATE_TICKET,
@@ -697,82 +491,6 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "acceptance criteria, tags, parent). Supply at least one field besides ticket_id. "
             "Acceptance criteria belong here — never append them to the description. "
             "Naming a state pins it; pass auto_state to hand it back to the workflow."
-        ),
-        "inputSchema": _tool_schema(
-            properties={
-                "ticket_id": _string_prop("Loregarden ticket UUID or external id."),
-                "state": _enum_string_prop(
-                    "New ticket state. 'parked' means a person owes this work and the "
-                    "rest of the subtree should carry on without it; 'blocked' means the "
-                    "run stopped and someone should look, and holds the parent up.",
-                    ["backlog", "in_progress", "blocked", "parked", "done", "wont_do"],
-                ),
-                "auto_state": {
-                    "type": "boolean",
-                    "description": (
-                        "Whether the workflow may recompute this ticket's state. Naming a "
-                        "'state' pins it, and nothing unpins it on its own — a pinned ticket "
-                        "is skipped by the workflow's own derivation, by the parent rollup, "
-                        "and by queue repair, so it can resolve every stage and never "
-                        "settle. Send true to release the pin (on its own, or beside a "
-                        "state that is where the ticket waits rather than where it ends up); "
-                        "false pins it without naming a new state."
-                    ),
-                },
-                "title": _string_prop("New ticket title."),
-                "parent": _string_prop(
-                    "Move this work item under a different parent, by UUID or external id. "
-                    "Use it to lift a human-gated ticket off a critical path."
-                ),
-                "description": _string_prop("New ticket description (replaces the existing one)."),
-                "priority": {
-                    "type": "integer",
-                    "description": "New priority, 1-3 (1 is highest).",
-                },
-                "expected_revision": {
-                    "type": "integer",
-                    "description": (
-                        "The ticket's 'revision' as you last read it, to have this edit "
-                        "refused if somebody else wrote the ticket in the meantime. The "
-                        "refusal is a revision_conflict carrying the current revision, and "
-                        "nothing is written. Omit it for today's behaviour, which is "
-                        "last-write-wins: a successful update returns the new revision, so "
-                        "a run of consecutive edits can carry the previous reply forward."
-                    ),
-                },
-                "acceptance_criteria": {
-                    "type": "array",
-                    "description": (
-                        "Acceptance criteria, one per entry. Combined with the stored list "
-                        "per 'mode'. Send [] with mode 'replace' to clear them."
-                    ),
-                    "items": {"type": "string"},
-                },
-                "mode": _enum_string_prop(
-                    "How acceptance_criteria combines with the stored list. 'replace' "
-                    "(default) overwrites it; 'append' adds entries not already present. "
-                    "Read the ticket first if you mean to replace.",
-                    list(CRITERIA_MODES),
-                ),
-                "out_of_scope": {
-                    "type": "array",
-                    "description": (
-                        "What the spec rules out of this ticket's scope, one entry each, "
-                        "written as '<what> — <why>'. Replaces the stored list; read the "
-                        "ticket first. Reviewers check findings against it."
-                    ),
-                    "items": {"type": "string"},
-                },
-                "tags": {
-                    "type": "array",
-                    "description": (
-                        "Free-form labels. Replaces the stored tags outright — read the "
-                        "ticket first and resend the ones to keep. Send [] to clear them."
-                    ),
-                    "items": {"type": "string"},
-                },
-            },
-            required=["ticket_id"],
         ),
     },
     {
@@ -784,28 +502,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "links (a parent is done only when its children are), and cycles. "
             "Both ids accept a UUID or external id."
         ),
-        "inputSchema": _tool_schema(
-            properties={
-                "ticket_id": _string_prop("The dependent ticket (UUID or external_id)."),
-                "depends_on": _string_prop(
-                    "The prerequisite ticket it should wait for (UUID or external_id)."
-                ),
-            },
-            required=["ticket_id", "depends_on"],
-        ),
     },
     {
         "name": McpTool.UNLINK_DEPENDENCY,
         "description": (
             "Remove a dependency edge: ticket_id no longer waits for depends_on. "
             "No-op if the edge does not exist. Both ids accept a UUID or external_id."
-        ),
-        "inputSchema": _tool_schema(
-            properties={
-                "ticket_id": _string_prop("The dependent ticket (UUID or external_id)."),
-                "depends_on": _string_prop("The prerequisite ticket to unlink."),
-            },
-            required=["ticket_id", "depends_on"],
         ),
     },
     {
@@ -816,26 +518,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "instead when one must run after the other. Idempotent in both directions; "
             "rejects self-links. Both ids accept a UUID or external id."
         ),
-        "inputSchema": _tool_schema(
-            properties={
-                "ticket_id": _string_prop("One ticket (UUID or external_id)."),
-                "related_to": _string_prop("The ticket to relate it to (UUID or external_id)."),
-            },
-            required=["ticket_id", "related_to"],
-        ),
     },
     {
         "name": McpTool.UNLINK_RELATION,
         "description": (
             "Remove a relation between two tickets. No-op if they are not related. "
             "Both ids accept a UUID or external id."
-        ),
-        "inputSchema": _tool_schema(
-            properties={
-                "ticket_id": _string_prop("One ticket (UUID or external_id)."),
-                "related_to": _string_prop("The ticket to unrelate (UUID or external_id)."),
-            },
-            required=["ticket_id", "related_to"],
         ),
     },
     {
@@ -847,57 +535,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "created ticket's id, external_id, and title. A pipeline agent may file "
             "up to three per run; each is related to the ticket the run is working on."
         ),
-        "inputSchema": _tool_schema(
-            properties={
-                "workspace_slug": _string_prop(
-                    "Workspace slug, e.g. loregarden. Omit for an initiative, which "
-                    "spans workspaces; required for every other type."
-                ),
-                "title": _string_prop("Ticket title."),
-                "work_item_type": _enum_string_prop(
-                    "Work item type (default task).",
-                    ["initiative", "milestone", "feature", "capability", "task", "bug"],
-                ),
-                "description": _string_prop("Ticket description (default empty)."),
-                "acceptance_criteria": {
-                    "type": "array",
-                    "description": "Acceptance criteria, one per entry (default empty).",
-                    "items": {"type": "string"},
-                },
-                "priority": _integer_prop("Priority 1-3 (default 3)."),
-                "external_id": _string_prop(
-                    "Explicit external id; spelled from workspace, milestone and number when empty."
-                ),
-                "parent": _string_prop(
-                    "Parent ticket, as a UUID or external id — resolved the same "
-                    "way loregarden_get_ticket resolves ticket_id."
-                ),
-                "depends_on": {
-                    "type": "array",
-                    "description": (
-                        "Tickets this one waits for, as UUIDs or external ids. Name them "
-                        "here, not only in the description: nothing dispatches a ticket "
-                        "until these are done and landed. Cannot be this ticket's parent "
-                        "or any ancestor — a parent is done only when its children are."
-                    ),
-                    "items": {"type": "string"},
-                },
-            },
-            required=["title"],
-        ),
     },
     {
         "name": McpTool.MEMORY_STATUS,
         "description": (
             "Report configured Obsidian/iCloud memory backends and workspace-scoped resolved paths."
-        ),
-        "inputSchema": _tool_schema(
-            properties={
-                "workspace_slug": _string_prop(
-                    "Workspace slug — returns per-workspace memory, learnings, blog post dirs, and SQLite path."
-                ),
-            },
-            required=[],
         ),
     },
     {
@@ -934,8 +576,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "Workspace slug (required — scopes note and graph DB)."
                 ),
                 "discredited": _boolean_prop(
-                    "If true, keep the node but drop it from every memory read path. "
-                    "Set false to restore it. Omit to leave the existing flag unchanged."
+                    "Omit it. A change to the flag needs a reason recorded in the node's "
+                    "history, which this tool does not carry, so a value that would change "
+                    "it is refused, naming where an operator makes the change."
                 ),
             },
             required=["title", "workspace_slug"],
@@ -961,9 +604,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.APPEND_CHECKPOINT,
         "description": (
-            "Append a checkpoint entry (assumption/ambiguity log) for a ticket+run to the "
-            "workspace-scoped Checkpoints Obsidian dir — same vault as memory/learnings, "
-            "not the workspace repo. Multiple entries accumulate in one ticket+run file."
+            "Append a checkpoint entry for a ticket+run to the workspace-scoped Checkpoints "
+            "Obsidian dir — same vault as memory/learnings, not the workspace repo. Only for "
+            "an assumption that needs nobody's answer: a question you would have asked the "
+            "operator goes to loregarden_ask_operator, which the inbox and the gate read. "
+            "Multiple entries accumulate in one ticket+run file."
         ),
         "inputSchema": _tool_schema(
             properties={
@@ -974,7 +619,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "run_id": _string_prop("Run id for this ticket+run's checkpoint log."),
                 "entry": _string_prop(
                     "Checkpoint entry markdown block "
-                    "(### [TICKET_ID] Stage — label / Would have asked / Assumption made / Confidence)."
+                    "(### [TICKET_ID] Stage — label / Assumption made / Confidence)."
                 ),
                 "blocker": {
                     "type": "boolean",
@@ -1096,19 +741,6 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.CREATE_MEMORY_RELATION,
         "description": "Link two memory graph nodes in the workspace-scoped SQLite memory store.",
-        "inputSchema": _tool_schema(
-            properties={
-                "source_id": _string_prop("Source memory node id."),
-                "target_id": _string_prop("Target memory node id."),
-                "relation_type": _enum_string_prop(
-                    "What the edge asserts (default related, a plain mention). Type it only "
-                    "when the relationship is stated, never inferred.",
-                    [kind.value for kind in MemoryRelationType],
-                ),
-                "workspace_slug": _string_prop("Workspace slug for the memory graph DB."),
-            },
-            required=["source_id", "target_id", "workspace_slug"],
-        ),
     },
 ]
 
@@ -1125,6 +757,8 @@ TOOL_DEFINITIONS.extend(TICKET_OPS_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(UX_ANSWERS_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(RESEARCH_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FIX_COVERAGE_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(OPERATOR_QUESTION_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(STAGE_ASK_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(DISCOVERY_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(CRITERION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(MERGE_QUEUE_TOOL_DEFINITIONS)
@@ -1138,95 +772,14 @@ TOOL_DEFINITIONS.extend(FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIO
 TOOL_DEFINITIONS.extend(DOCUMENT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(SURVEY_TOOL_DEFINITIONS)
 
-
-def _create_ticket(
-    session: Session,
-    svc: OrchestrationCallbackService,
-    arguments: dict[str, Any],
-    *,
-    orchestrated: bool,
-    run_id: str,
-) -> str:
-    """`parent` is resolved via `svc.resolve_ticket` — the same UUID/external_id
-    resolution `loregarden_get_ticket` uses — rather than a second lookup, so the two
-    never disagree. Deliberately not workspace-scoped here: TicketService.create_ticket
-    already rejects a parent from another workspace ("Parent work item not found in
-    workspace"), so scoping twice would only risk the two checks disagreeing."""
-    work_item_type_raw = arguments.get("work_item_type") or "task"
-    try:
-        work_item_type = WorkItemType(work_item_type_raw)
-    except ValueError as exc:
-        raise ValueError(f"Unknown work_item_type: {work_item_type_raw}") from exc
-
-    parent = (arguments.get("parent") or "").strip()
-    parent_ticket_id = None
-    if parent:
-        try:
-            parent_ticket_id = svc.resolve_ticket(ticket_id=parent).id
-        except ValueError as exc:
-            raise ValueError(f"Parent ticket not found: {parent}") from exc
-    prerequisites = resolve_prerequisites(session, arguments.get("depends_on") or [])
-
-    run = filing_run(session, run_id) if orchestrated else None
-    placed = ""
-    on_insert = None
-    if run is not None:
-        check_filing_budget(session, run)
-        on_insert = partial(record_discovery, session, run)
-        placement = place_finding(session, run, parent_ticket_id, work_item_type)
-        parent_ticket_id, work_item_type, placed = (
-            placement.parent_ticket_id,
-            placement.work_item_type,
-            placement.moved,
-        )
-
-    ticket = TicketService(session).create_ticket(
-        workspace_slug=arguments.get("workspace_slug"),
-        title=arguments["title"],
-        work_item_type=work_item_type,
-        parent_ticket_id=parent_ticket_id,
-        description=arguments.get("description", ""),
-        acceptance_criteria=arguments.get("acceptance_criteria") or [],
-        priority=arguments.get("priority", 3),
-        external_id=arguments.get("external_id", ""),
-        depends_on=prerequisites,
-        created_by="agent" if run is not None else "user",
-        on_insert=on_insert,
-    )
-    if run is not None:
-        record_filing(session, run, ticket)
-    return json.dumps(
-        {
-            "id": ticket.id,
-            "external_id": ticket.external_id,
-            # Echoed back so a caller that supplied an id of its own can see where
-            # it landed, rather than reading `external_id` and finding a different
-            # string than the one it sent.
-            "legacy_external_id": ticket.legacy_external_id,
-            "title": ticket.title,
-            **({"placed": placed} if placed else {}),
-        },
-        indent=2,
-    )
-
-
-def _start_orchestration(session: Session, svc, arguments: dict[str, Any]) -> str:
-    """Start a run on whichever driver the workspace profile selects.
-
-    An external harness skips admission entirely: the lane pool bounds agents
-    this machine spawns, and this one spawns none here. Reserving for it would
-    idle a slot and make the operator queue behind capacity they never use.
-    """
-    harness = arguments.get("external_harness")
-    if harness:
-        ticket = svc.resolve_ticket(ticket_id=arguments["ticket_id"])
-        run = start_external_orchestration(session, ticket, harness=ExternalHarness(harness))
-        return json.dumps(_run_view(run), indent=2)
-
-    reservation, run = start_orchestration_admitted(session, svc, arguments)
-    if not reservation.admitted:
-        return queued_response(reservation, ticket_id=arguments["ticket_id"])
-    return json.dumps(_run_view(run), indent=2)
+# An operation's tool declares no schema of its own: it is generated from the
+# operation's args model, which validates the call (`mcp/operation_schemas.py`).
+for _tool in TOOL_DEFINITIONS:
+    if _tool["name"] in OPERATION_TOOLS:
+        if "inputSchema" in _tool:
+            # Written beside the model, it would be overwritten unread and drift unseen.
+            raise RuntimeError(f"{_tool['name']} is an operation's tool; drop its inputSchema")
+        _tool["inputSchema"] = operation_tool_schema(_tool["name"])
 
 
 def _decide_finding(
@@ -1241,10 +794,9 @@ def _settle_criterion(
     return settle_criterion_tool(session, arguments, orchestrated=orchestrated, run_id=run_id)
 
 
-#: Tools whose answer depends on which run is calling: who filed a ticket, and
-#: whether the caller is the stage that may decide a finding or settle a criterion.
+#: Tools whose answer depends on which run is calling: whether the caller is the
+#: stage that may decide a finding or settle a criterion.
 _RUN_AWARE_HANDLERS = {
-    "loregarden_create_ticket": _create_ticket,
     McpTool.DECIDE_FINDING.value: _decide_finding,
     McpTool.SETTLE_CRITERION.value: _settle_criterion,
 }
@@ -1292,17 +844,8 @@ def execute_tool(
     if operation_reply is not None:
         return operation_reply
 
-    if name == "loregarden_start_orchestration":
-        return _start_orchestration(session, svc, arguments)
-
-    # The modules that own their own ticket tools, tried in one branch rather
-    # than one branch each: this chain is already well past the complexity cap,
-    # so a per-module `if` would tax the next tool anyone adds. Each returns None
-    # for a name it does not own, and a handler that runs always returns a
-    # non-empty JSON document, so `or` reads the same as an `is not None` chain.
-    delegated = execute_ticket_edit_tool(name, session, svc, arguments) or (
-        execute_ticket_ops_tool(name, session, svc, arguments)
-    )
+    # The module that owns its own ticket tools: None for a name it does not own.
+    delegated = execute_ticket_ops_tool(name, session, svc, arguments)
     if delegated is not None:
         return delegated
 
@@ -1337,125 +880,9 @@ def execute_tool(
     ticket = svc.resolve_ticket(ticket_id=run_ref.ticket_id)
     source_run_id = attributed_agent_run_id(session, run_ref, transport_run_id=run_id)
 
-    # Ticket-scoped: a standalone stage run, with no orchestration, may use these.
-    if name == McpTool.ATTACH_ARTIFACT:
-        return attach_artifact(svc, ticket, arguments, run_id=source_run_id)
-
+    # Ticket-scoped: a standalone stage run, with no orchestration, may use it.
     if name == McpTool.ATTACH_EVIDENCE:
         return attach_evidence(session, svc, ticket, arguments, run_id=source_run_id)
-
-    if name == McpTool.REQUEST_APPROVAL:
-        approval = svc.request_approval(
-            ticket,
-            stage_key=arguments["stage_key"],
-            title=arguments.get("title", ""),
-            impact=arguments.get("impact", ""),
-        )
-        return json.dumps({"ok": True, "approval_id": approval.id}, indent=2)
-
-    run = run_ref.require_orchestration(name)
-
-    if name == "loregarden_start_stage":
-        admit_named_start(
-            session,
-            ticket,
-            stage_key=arguments["stage_key"],
-            ignore_prerequisites=bool(arguments.get("ignore_prerequisites")),
-            actor="mcp",
-        )
-        reservation, _ = run_admitted(
-            session,
-            ticket,
-            stage_key=arguments["stage_key"],
-            force=bool(arguments.get("force")),
-            orchestration_run_id=run.id,
-            start=lambda: svc.start_stage(
-                run,
-                ticket,
-                stage_key=arguments["stage_key"],
-                agent_id=arguments.get("agent_id", ""),
-                force=bool(arguments.get("force")),
-            ),
-        )
-        if not reservation.admitted:
-            return queued_response(reservation, stage_key=arguments["stage_key"])
-        # `_get_run` resolves an OrchestrationRun, so it binds to the slot's
-        # orchestration column. `run_id` is the agent-run column, and writing
-        # this id there names a row that does not exist in the table it
-        # references (`run_admitted` leaves the choice to the caller precisely
-        # because only the caller knows which kind of run it produced).
-        reservation.bind(orchestration_run_id=run.id)
-        return json.dumps({"ok": True, "stage_key": arguments["stage_key"]}, indent=2)
-
-    if name == "loregarden_complete_stage":
-        svc.complete_stage(
-            run,
-            ticket,
-            stage_key=arguments["stage_key"],
-            next_agent=arguments.get("next_agent", ""),
-            next_stage_key=arguments.get("next_stage_key", ""),
-            outcome=arguments.get("outcome", "pass"),
-            blocking_issues=arguments.get("blocking_issues", ""),
-            findings=findings_from(arguments.get("findings") or []),
-        )
-        session.refresh(ticket)
-        return json.dumps(
-            {
-                "ok": True,
-                "workflow_stage_key": ticket.workflow_stage_key,
-                "ticket_state": ticket.state.value,
-                # What the cursor now sits on, in words — a parallel stage and a
-                # human gate look identical by agent_id alone (745).
-                "next_stage_shape": current_stage_shape(session, ticket),
-            },
-            indent=2,
-        )
-
-    if name == "loregarden_skip_stage":
-        svc.skip_stage(
-            run,
-            ticket,
-            stage_key=arguments["stage_key"],
-            reason=arguments.get("reason", ""),
-        )
-        return json.dumps({"ok": True, "stage_key": arguments["stage_key"]}, indent=2)
-
-    if name == "loregarden_block_ticket":
-        action = prepared_action_from(arguments)
-        svc.block_ticket(
-            run,
-            ticket,
-            # The agent's own words, via `loregarden_block_ticket` — the one
-            # path where a block may legitimately be a handover of human work.
-            origin=BlockOrigin.AGENT,
-            repair=AGENT_ASKED_FOR_A_PERSON,
-            stage_key=arguments.get("stage_key", ""),
-            message=arguments["message"],
-            prepared_action=action,
-        )
-        # The findings come back in the response rather than only onto the
-        # approval, so an agent that handed over a chore is told so while it can
-        # still do something about it.
-        assessment = assess_handover(message=arguments["message"], action=action)
-        return json.dumps(
-            {
-                "ok": True,
-                "ticket_state": ticket.state.value,
-                "handover_ok": assessment.ok,
-                "handover_findings": assessment.findings,
-            },
-            indent=2,
-        )
-
-    if name == "loregarden_complete_orchestration":
-        status = OrchestrationRunStatus(arguments.get("status", "succeeded"))
-        run = svc.complete_orchestration(
-            run,
-            ticket,
-            status=status,
-            message=arguments.get("message", ""),
-        )
-        return json.dumps(_run_view(run), indent=2)
 
     raise ValueError(f"Unknown tool: {name}")
 

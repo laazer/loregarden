@@ -33,55 +33,78 @@ from loregarden.services.capacity_blocks import (
     refile_capacity_violations,
 )
 from loregarden.services.closed_sources import parents_closed_without_their_work
+from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
+from loregarden.services.diff_artifact_repair import DIFFS_SHOW_NO_DELETED_FILE_HEADER
 from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
+from loregarden.services.external_run_boundary import EXTERNAL_RUNS_RECORD_THEIR_START
 from loregarden.services.finding_placement_checks import (
     follow_ups_under_their_source,
     unrecorded_children_of_a_run,
 )
 from loregarden.services.gate_parked_sweep import block_parked, parked_by_gate
 from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services.idle_run_invariant import IDLE_TICKETS_ARE_HELD
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.land_verification_coverage import covered_landings
+from loregarden.services.land_verification_receipt_writer import (
+    LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN,
+)
 from loregarden.services.landing_carried_work import done_tickets_that_landed_nothing
 from loregarden.services.landing_refused import landings_retried_on_refused_tips
 from loregarden.services.landing_survival_checks import landings_lost_from_their_branch
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
-from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_live_run_refusal
-from loregarden.services.orchestration_capacity import (
-    release_terminal_run_parent,
-    terminal_run_parents,
+from loregarden.services.learning_ledger_invariants import (
+    BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
+    CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
 )
+from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_live_run_refusal
+from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD
+from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.parallel_queue import (
     last_lane_entry,
     record_ghost_reclaim,
     release_slot,
 )
-from loregarden.services.queue_repair import held_but_blocked, rearm_held
-from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_with_nothing
-from loregarden.services.reference_survey.invariant_checks import (
-    cleared_card_violations,
-    close_cleared_card_violations,
-    finish_carrier_violations,
-    open_carrier_violations,
-    remap_unsplit_violations,
-    unsplit_map_violations,
+from loregarden.services.proven_evidence_ledger import PROVEN_EVIDENCE_IS_NOT_HELD_OPEN
+from loregarden.services.queue_invariants import (
+    HELD_REPAIRS_READ_IN_PROGRESS,
+    SETTLED_HOLDS_READ_BLOCKED,
+    WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
 )
-from loregarden.services.run_finality import completions, note_overwritten_runs, overwritten_runs
+from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_with_nothing
+from loregarden.services.queued_override_invariant import QUEUED_OVERRIDES_APPLY
+from loregarden.services.reference_survey.invariants import (
+    FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    SURVEY_CARDS_CLOSE,
+    SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
+)
+from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
+from loregarden.services.run_ending_invariants import (
+    RUN_PARENTS_END_WITH_THEIR_RUN,
+    RUNS_COMPLETE_ONCE,
+)
+from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
 from loregarden.services.scope_invariants import (
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
 )
-from loregarden.services.settled_hold_checks import (
-    reblock_settled_violations,
-    settled_hold_violations,
-)
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
+from loregarden.services.stale_park_invariant import STALE_PARKS_ARE_CLOSED
+from loregarden.services.start_key_invariants import (
+    PARKED_STARTS_KEEP_THEIR_KEY,
+    UNSTARTED_RUNS_HOLD_NO_START_KEY,
+)
+from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
+from loregarden.services.symbol_map.partitions import (
+    orphaned_partitions,
+    retire_orphaned_partitions,
+)
 from loregarden.services.temp_workspaces import archive_workspaces, temp_workspaces
 from loregarden.services.terminal_stage_sweep import (
     finish_cleared_landings,
@@ -102,6 +125,8 @@ from loregarden.services.unavailable_gate_blocks import (
     refile_as_harness,
     work_blocks_from_unavailable_gates,
 )
+from loregarden.services.ungated_stage_invariant import NO_STAGE_RUNS_PAST_AN_UNRUN_GATE
+from loregarden.services.unjudged_gate_invariant import UNJUDGED_GATES_CLOSE
 from loregarden.services.unpublished_trees import publish_trees as _publish_unpublished_trees
 from loregarden.services.unpublished_trees import violations as _unpublished_tree_violations
 from loregarden.services.unresolved_ledger import (
@@ -329,8 +354,11 @@ def _landed_with_uncommitted_work(session: Session) -> list[Violation]:
                     subject_id=worktree.id,
                     ticket_id=ticket.id,
                     entered_at=ticket.resolved_at,
-                    detail=f"{ticket.external_id}: {len(paths)} file(s) uncommitted in "
-                    f"{worktree.worktree_path}: {', '.join(paths)}",
+                    # Files before the tree: the finding keeps only the first
+                    # _DETAIL_LIMIT characters, and a long worktree path in front
+                    # once pushed the file names (what a person acts on) out of it.
+                    detail=f"{ticket.external_id}: {len(paths)} file(s) uncommitted "
+                    f"({', '.join(paths)}) in {worktree.worktree_path}",
                 )
             )
     return found
@@ -558,10 +586,15 @@ REFUSED_LANDINGS_WAIT_FOR_A_CHANGE = Invariant(
     # branch or the target (or a person) gives the landing another answer.
     repair=None,
     reentry=InvariantReentry.DEFECT,
-    since=date(2026, 11, 7),
+    # The guard that covers every writer: `land_ticket` itself refuses standing
+    # tips (#904, merged 2026-11-18 20:39 UTC). The 2026-11-07 guard sat only in
+    # the terminal sweep, so the orchestrator's finish and the MCP tool kept
+    # retrying (lg-protocol-executors-1612 on 11-13, lg-run-economics-2636 on
+    # 11-16); dating re-entry from it blamed this test for writers it never had.
+    since=date(2026, 11, 19),
     prevented_by=(
         "server/tests/test_terminal_stage_sweep.py"
-        "::test_a_landing_its_tests_refused_is_not_retried_on_the_same_tips"
+        "::test_land_ticket_itself_does_not_run_the_suite_again_on_refused_tips"
     ),
     unrepaired_action=(
         "Read the refusal on the ticket's Outputs tab, fix the branch (or wait out a "
@@ -591,24 +624,6 @@ EVERY_BUSY_LANE_HAS_AN_OCCUPANT = Invariant(
     prevented_by=(
         "server/tests/test_queue_lanes.py"
         "::test_completion_releases_the_slot_the_entry_names_even_with_its_ids_cleared"
-    ),
-)
-
-
-SURVEY_CARDS_CLOSE = Invariant(
-    name="survey_cards_close_with_their_cause",
-    ticket="lg-reference-sources-1613",
-    statement=(
-        "no reference-survey exception card stays pending once a later clone or dispatch "
-        "on its source cleared what it reported"
-    ),
-    detect=cleared_card_violations,
-    repair=close_cleared_card_violations,
-    reentry=InvariantReentry.DEFECT,
-    since=date(2026, 10, 27),
-    prevented_by=(
-        "server/tests/test_survey_card_clearing.py"
-        "::test_every_success_path_closes_the_cards_it_clears"
     ),
 )
 
@@ -1071,54 +1086,6 @@ LAND_VERIFICATION_RAN = Invariant(
 )
 
 
-def _held_but_blocked(session: Session) -> list[Violation]:
-    return [
-        Violation(
-            subject_id=ticket.id,
-            ticket_id=ticket.id,
-            entered_at=entry.repairing_since,
-            detail=f"{ticket.external_id} reads blocked on '{ticket.workflow_stage_key}' while "
-            f"lane {entry.slot_number} is held for its {entry.repair_route} repair",
-        )
-        for entry, ticket in held_but_blocked(session)
-    ]
-
-
-def _rearm_held(session: Session, violations: Sequence[Violation]) -> int:
-    return rearm_held(session, _tickets(session, violations))
-
-
-HELD_REPAIRS_READ_IN_PROGRESS = Invariant(
-    name="held_repairs_read_in_progress",
-    ticket="lg-queue-execution-1656",
-    statement=(
-        "no ticket whose lane is held for a repair (other than an interruption) reads blocked"
-    ),
-    detect=_held_but_blocked,
-    repair=_rearm_held,
-    reentry=InvariantReentry.DEFECT,
-    since=date(2026, 10, 29),
-    prevented_by="server/tests/test_lane_repair_hold.py::test_every_lane_hold_re_arms_its_stage",
-)
-
-
-SETTLED_HOLDS_READ_BLOCKED = Invariant(
-    name="settled_holds_read_blocked",
-    ticket="lg-milestone-that-1420",
-    statement=(
-        "no ticket whose lane hold ended without its repair reads in progress with nothing "
-        "running it"
-    ),
-    detect=settled_hold_violations,
-    repair=reblock_settled_violations,
-    reentry=InvariantReentry.DEFECT,
-    since=date(2026, 11, 14),
-    prevented_by=(
-        "server/tests/test_held_repairs_settle_blocked.py::"
-        "test_every_way_a_hold_settles_leaves_the_ticket_blocked"
-    ),
-)
-
 DONE_TICKET_SHIP_IS_OBSERVABLE = Invariant(
     # Spelled out, not imported: `pr_fix_coverage_check` reads names off this
     # file without importing it. test_done_ticket_ship finds it by
@@ -1147,56 +1114,6 @@ DONE_TICKET_SHIP_IS_OBSERVABLE = Invariant(
 )
 
 
-def _stranded_run_parents(session: Session) -> list[Violation]:
-    """Standing host leases whose orchestration is over.
-
-    A run-scoped parent lease is the longest-lived claim on this machine — a run
-    averages 17 minutes and the tail is 116 — so "held by a run that has
-    finished" has a real window to enter. `entered_at` is the lease's grant
-    time, which is the earliest this could have become true for that row.
-    """
-    return [
-        Violation(
-            subject_id=lease.id,
-            ticket_id=lease.ticket_id,
-            entered_at=lease.granted_at,
-            detail=(
-                f"{lease.holder_label} still holds {lease.cpus:g} cpus / "
-                f"{lease.memory_mb} MB for an orchestration that has ended"
-            ),
-        )
-        for lease in terminal_run_parents(session)
-    ]
-
-
-def _release_stranded_run_parents(session: Session, violations: Sequence[Violation]) -> int:
-    return sum(
-        1 for violation in violations if release_terminal_run_parent(session, violation.subject_id)
-    )
-
-
-RUN_PARENTS_END_WITH_THEIR_RUN = Invariant(
-    name="run_parents_end_with_their_run",
-    ticket="lg-machine-resource-1923",
-    statement="no host capacity lease is held for an orchestration run that has ended",
-    detect=_stranded_run_parents,
-    repair=_release_stranded_run_parents,
-    reentry=InvariantReentry.EXPECTED,
-    since=date(2026, 11, 2),
-    expected_because=(
-        "`BuiltinOrchestrator.execute()`'s one `finally` makes this unreachable through the "
-        "driver, but a SIGKILL of the server skips every `finally` there is — the world "
-        "entering the state legitimately rather than a writer failing to guard it"
-    ),
-    # Set even though EXPECTED does not require it: the guard is real and this is
-    # the test that proves it, across every exit from execute().
-    prevented_by=(
-        "server/tests/test_orchestration_capacity.py"
-        "::test_no_park_leaves_a_held_parent_after_execute_returns"
-    ),
-)
-
-
 LANDED_WORK_REACHES_THE_BASE = Invariant(
     name="landed_work_reaches_the_base",
     ticket="lg-milestone-that-1995",
@@ -1211,42 +1128,6 @@ LANDED_WORK_REACHES_THE_BASE = Invariant(
     prevented_by=(
         "server/tests/test_unpublished_trees.py"
         "::test_every_way_a_landing_ends_leaves_its_tree_delivered_or_carded"
-    ),
-)
-
-
-def _overwritten_runs(session: Session) -> list[Violation]:
-    """`entered_at` is the second completion: the moment the first verdict was lost."""
-    violations = []
-    for run in overwritten_runs(session):
-        events = completions(session, run.id)
-        violations.append(
-            Violation(
-                subject_id=run.id,
-                ticket_id=run.ticket_id,
-                entered_at=events[1].created_at if len(events) > 1 else None,
-                detail=f"{run.run_code} completed {len(events)} times; the row shows the last "
-                f"({run.status.value})",
-            )
-        )
-    return violations
-
-
-def _note_overwritten_runs(session: Session, violations: Sequence[Violation]) -> int:
-    return note_overwritten_runs(session, [violation.subject_id for violation in violations])
-
-
-RUNS_COMPLETE_ONCE = Invariant(
-    name="runs_complete_once",
-    ticket="lg-run-durability-2093",
-    statement="no agent run is completed after it already has a final status",
-    detect=_overwritten_runs,
-    repair=_note_overwritten_runs,
-    reentry=InvariantReentry.DEFECT,
-    since=date(2026, 11, 4),
-    prevented_by=(
-        "server/tests/test_run_finality.py"
-        "::test_a_late_completion_leaves_the_verdict_and_publishes_nothing"
     ),
 )
 
@@ -1344,42 +1225,6 @@ CAPACITY_BLOCKS_RESUME = Invariant(
 )
 
 
-FINISHED_PASSES_CLOSE_THEIR_CARRIER = Invariant(
-    name="finished_survey_passes_close_their_carrier",
-    ticket="lg-reference-sources-2018",
-    statement=(
-        "no survey carrier stays open, with nothing live behind it, once its pass is "
-        "finished: the pass is the carrier's only deliverable"
-    ),
-    detect=open_carrier_violations,
-    repair=finish_carrier_violations,
-    reentry=InvariantReentry.EXPECTED,
-    since=date(2026, 11, 4),
-    expected_because=(
-        "a carrier's run can die after its agent finished the pass (a lease sweep, a server "
-        "restart, a transition gate that could not run), and only a clean run completion "
-        "finishes the carrier; this repair is that finish"
-    ),
-)
-
-
-SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD = Invariant(
-    name="survey_maps_split_what_no_pass_can_hold",
-    ticket="lg-reference-sources-2283",
-    statement=(
-        "no admitted survey source's map keeps a directory larger than the pass budget as "
-        "one leaf: no slice can take it, so no pass ever reads it"
-    ),
-    detect=unsplit_map_violations,
-    repair=remap_unsplit_violations,
-    reentry=InvariantReentry.DEFECT,
-    since=date(2026, 11, 6),
-    prevented_by=(
-        "server/tests/test_reference_survey_slicing.py"
-        "::test_every_map_the_feeder_stores_splits_what_no_pass_can_hold"
-    ),
-)
-
 TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS = Invariant(
     name="tickets_are_created_under_the_size_caps",
     ticket="lg-milestone-that-2250",
@@ -1403,9 +1248,30 @@ TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS = Invariant(
 )
 
 
+ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
+    name="orphaned_symbol_map_partition",
+    ticket="lg-code-knowledge-281",
+    statement="no symbol map partition records a checkout that is not on disk",
+    detect=orphaned_partitions,
+    repair=retire_orphaned_partitions,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 11, 17),
+    expected_because=(
+        "a partition is keyed to one checkout and this machine retires checkouts "
+        "constantly — a ticket worktree is removed when its work lands, outside the "
+        "control plane, and no writer can guard against the directory going away"
+    ),
+)
+
+
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
+    CLOSED_TICKETS_TAKE_NO_ANSWERS,
+    DIFFS_SHOW_NO_DELETED_FILE_HEADER,
+    EXTERNAL_RUNS_RECORD_THEIR_START,
+    QUEUED_OVERRIDES_APPLY,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
+    WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     HELD_REPAIRS_READ_IN_PROGRESS,
     SETTLED_HOLDS_READ_BLOCKED,
     EXHAUSTED_GATES_BLOCK,
@@ -1437,14 +1303,30 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDED_WORK_IS_COMMITTED,
     LANDINGS_CARRY_THE_WORK,
     LAND_VERIFICATION_RAN,
+    LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN,
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
+    PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
+    REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     RUN_PARENTS_END_WITH_THEIR_RUN,
     LANDED_WORK_REACHES_THE_BASE,
     RUNS_COMPLETE_ONCE,
+    FAILED_RUNS_HAVE_A_FAILURE_KIND,
+    STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    IDLE_TICKETS_ARE_HELD,
+    STALE_PARKS_ARE_CLOSED,
+    UNJUDGED_GATES_CLOSE,
+    NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
+    STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
+    QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
+    ORPHANED_SYMBOL_MAP_PARTITION,
+    CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
+    BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
+    UNSTARTED_RUNS_HOLD_NO_START_KEY,
+    PARKED_STARTS_KEEP_THEIR_KEY,
 )

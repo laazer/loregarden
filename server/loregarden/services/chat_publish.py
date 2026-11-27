@@ -44,6 +44,7 @@ from loregarden.services.git_automation import (
 )
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.run_worktree_commit import (
     RunWorktreeCommit,
     WorktreeCommitSkip,
@@ -151,7 +152,7 @@ def _is_dirty(repo_root: Path) -> bool | None:
     is.
     """
     status = run_git(
-        ["status", "--porcelain"],
+        ["status", "--porcelain", *excluding_own_files(repo_root)],
         cwd=repo_root,
         check=False,
         capture_output=True,

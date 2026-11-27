@@ -6,38 +6,75 @@ import logging
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
 from typing import Any
 
+from loregarden.services.operations.disk_operations import DISK_OPERATIONS
+from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
+from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
+from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
+from loregarden.services.operations.initiatives import INITIATIVES
+from loregarden.services.operations.memory_discredit import MEMORY_DISCREDIT
+from loregarden.services.operations.memory_operations import MEMORY_OPERATIONS
+from loregarden.services.operations.merge_queue_ops import MERGE_QUEUE_OPS
+from loregarden.services.operations.operator_questions import OPERATOR_QUESTIONS
+from loregarden.services.operations.organization_operations import ORGANIZATION_OPERATIONS
+from loregarden.services.operations.path_claim_operations import PATH_CLAIM_OPERATIONS
+from loregarden.services.operations.pull_request_merges import PULL_REQUEST_MERGES
+from loregarden.services.operations.research_record import RESEARCH_RECORD
+from loregarden.services.operations.review_operations import REVIEW_OPERATIONS
+from loregarden.services.operations.run_callbacks import RUN_CALLBACKS
 from loregarden.services.operations.spec import (
+    Caller,
     Effect,
     Operation,
     OperationId,
     OperationUnavailable,
     ReadOperationWrote,
-    Transport,
 )
+from loregarden.services.operations.stage_asks import STAGE_ASKS
+from loregarden.services.operations.survey_queue import SURVEY_QUEUE
+from loregarden.services.operations.ticket_links import TICKET_LINKS
 from loregarden.services.operations.ticket_lists import TICKET_LISTS
 from loregarden.services.operations.ticket_reads import TICKET_READS
+from loregarden.services.operations.ticket_requeue import TICKET_REQUEUE
+from loregarden.services.operations.ticket_writes import TICKET_WRITES
 from pydantic import BaseModel
 from sqlalchemy import event
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
-OPERATIONS: Mapping[OperationId, Operation] = {op.id: op for op in (*TICKET_READS, *TICKET_LISTS)}
+OPERATIONS: Mapping[OperationId, Operation] = {
+    op.id: op
+    for op in (
+        *TICKET_READS,
+        *TICKET_LISTS,
+        *TICKET_LINKS,
+        *RUN_CALLBACKS,
+        *MERGE_QUEUE_OPS,
+        *INITIATIVES,
+        *TICKET_REQUEUE,
+        *MEMORY_DISCREDIT,
+        *SURVEY_QUEUE,
+        *RESEARCH_RECORD,
+        *MEMORY_OPERATIONS,
+        *DOCKER_CAPACITY_OPERATIONS,
+        *DISK_OPERATIONS,
+        *REVIEW_OPERATIONS,
+        *GITHUB_ISSUE_OPERATIONS,
+        *ORGANIZATION_OPERATIONS,
+        *TICKET_WRITES,
+        *PULL_REQUEST_MERGES,
+        *OPERATOR_QUESTIONS,
+        *PATH_CLAIM_OPERATIONS,
+        *HANDOFF_OPERATIONS,
+        *STAGE_ASKS,
+    )
+}
 
 #: Set to "1" (the test suite does) to make a read operation that writes raise
 #: instead of logging a warning.
 STRICT_READS_ENV = "LOREGARDEN_STRICT_READ_OPERATIONS"
-
-
-@dataclass(frozen=True)
-class Caller:
-    transport: Transport
-    #: A run Loregarden itself supervises (MCP's `X-Loregarden-Orchestrated`).
-    orchestrated: bool = False
-    run_id: str = ""
 
 
 @contextmanager
@@ -66,10 +103,13 @@ def run_operation(
     arguments: Mapping[str, Any],
     caller: Caller,
 ) -> Any:
-    """Validate `arguments` against the operation's model and run it."""
+    """Validate `arguments` against the operation's model, run it, and word the
+    result for the caller's transport (`Operation.replies`)."""
     with operation_call(session, operation_id, caller) as operation:
         args: BaseModel = operation.args.model_validate(arguments)
-        return operation.handler(session, args)
+        result = operation.handler(session, args, caller)
+        reply = operation.replies.get(caller.transport)
+        return result if reply is None else reply(session, result)
 
 
 @contextmanager

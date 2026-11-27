@@ -12,6 +12,8 @@ from loregarden.models.domain.chat_tables import *  # noqa: F401,F403
 from loregarden.models.domain.chat_wait_enums import *  # noqa: F401,F403
 from loregarden.models.domain.chat_wait_tables import *  # noqa: F401,F403
 from loregarden.models.domain.checkout_enums import *  # noqa: F401,F403
+from loregarden.models.domain.code_signal_enums import *  # noqa: F401,F403
+from loregarden.models.domain.code_signal_tables import *  # noqa: F401,F403
 from loregarden.models.domain.criterion_tables import *  # noqa: F401,F403
 from loregarden.models.domain.discovery_tables import *  # noqa: F401,F403
 from loregarden.models.domain.disk_tables import *  # noqa: F401,F403
@@ -34,7 +36,9 @@ from loregarden.models.domain.memory_enums import *  # noqa: F401,F403
 from loregarden.models.domain.memory_tables import *  # noqa: F401,F403
 from loregarden.models.domain.merge_queue_enums import *  # noqa: F401,F403
 from loregarden.models.domain.merge_queue_tables import *  # noqa: F401,F403
+from loregarden.models.domain.operator_question_enums import *  # noqa: F401,F403
 from loregarden.models.domain.orchestrator_decisions import *  # noqa: F401,F403
+from loregarden.models.domain.path_claim_tables import *  # noqa: F401,F403
 from loregarden.models.domain.plan_enums import *  # noqa: F401,F403
 from loregarden.models.domain.process_enums import *  # noqa: F401,F403
 from loregarden.models.domain.pull_request_enums import *  # noqa: F401,F403
@@ -44,12 +48,17 @@ from loregarden.models.domain.schemas import *  # noqa: F401,F403
 from loregarden.models.domain.schemas_exit_actions import *  # noqa: F401,F403
 from loregarden.models.domain.ship_tables import *  # noqa: F401,F403
 from loregarden.models.domain.stage_input_enums import *  # noqa: F401,F403
+from loregarden.models.domain.stage_report_enums import *  # noqa: F401,F403
 from loregarden.models.domain.stage_types import *  # noqa: F401,F403
 from loregarden.models.domain.survey_area_tables import *  # noqa: F401,F403
 from loregarden.models.domain.survey_enums import *  # noqa: F401,F403
 from loregarden.models.domain.survey_research_tables import *  # noqa: F401,F403
 from loregarden.models.domain.survey_tables import *  # noqa: F401,F403
+from loregarden.models.domain.symbol_map_enums import *  # noqa: F401,F403
+from loregarden.models.domain.symbol_map_tables import *  # noqa: F401,F403
 from loregarden.models.domain.tables import *  # noqa: F401,F403
 from loregarden.models.domain.ticket_import_schemas import *  # noqa: F401,F403
+from loregarden.models.domain.toolchain_enums import *  # noqa: F401,F403
+from loregarden.models.domain.view_save_enums import *  # noqa: F401,F403
 from loregarden.models.domain.work_item_types import *  # noqa: F401,F403
 from loregarden.models.domain.workspace_dashboard_enums import *  # noqa: F401,F403

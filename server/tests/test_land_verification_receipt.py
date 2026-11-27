@@ -44,12 +44,14 @@ than by review.
 from __future__ import annotations
 
 import ast
+import os
 import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from unittest import mock
 
@@ -83,9 +85,9 @@ from loregarden.services.worktree_service import link_ignored_toolchains
 from sqlmodel import Session, col, select
 from tests import land_receipt_helpers as helpers
 from tests.land_receipt_helpers import FAILING_SUITE, PASSING_SUITE
+from tests.repo_paths import REPO_ROOT
+from tests.toolchain import require_client_modules, require_commands
 from tests.worktree_helpers import commit_on, git
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: `sysexits.h` EX_UNAVAILABLE: the gate convention for "this never ran".
 NEVER_RAN = "python3 -c 'import sys; sys.exit(69)'"
@@ -665,7 +667,16 @@ def test_the_armed_commands_are_in_the_only_form_that_can_execute():
     assert script[0] == "bash" and (REPO_ROOT / script[1]).is_file(), script
     assert shlex.split(JEST_COMMAND)[:3] == ["npm", "--prefix", "client"]
     # The base `_verify_candidate` exports is the one the script narrows by.
-    assert f'"${{{LAND_BASE_ENV}:-}}"' in (REPO_ROOT / script[1]).read_text(encoding="utf-8")
+    assert 'BASE="$(select_base "$ROOT")"' in (REPO_ROOT / script[1]).read_text(encoding="utf-8")
+    push_base = REPO_ROOT / ".lefthook" / "scripts" / "push-base.sh"
+    resolved = subprocess.run(
+        ["bash", "-c", 'source "$1" && select_base "$2"', "_", str(push_base), str(REPO_ROOT)],
+        env={**os.environ, LAND_BASE_ENV: "the-exported-base"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert resolved.stdout == "the-exported-base"
     assert LAND_VERIFY_TIMEOUT_SECONDS > 901, (
         f"the measured suite is 901s and the timeout is {LAND_VERIFY_TIMEOUT_SECONDS}s; "
         "a timeout REFUSES the land"
@@ -728,7 +739,6 @@ def test_the_armed_command_parses_and_launches_where_it_will_actually_run(detach
     )
 
 
-@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not on PATH on this machine")
 def test_the_server_command_runs_what_the_landing_reaches_from_the_detached_root(detached):
     """The armed server command, run for real where it will run: a fresh
     `worktree add --detach` tree with no `server/.venv`, cwd at the repository
@@ -736,6 +746,7 @@ def test_the_server_command_runs_what_the_landing_reaches_from_the_detached_root
     small test file, so the script must narrow to it rather than run the full
     suite that timed out lg-milestone-that-2250's landing seven times.
     """
+    require_commands("uv")
     touched = detached / "server" / "tests" / "test_pytest_target_selection.py"
     touched.write_text(
         touched.read_text(encoding="utf-8") + "\n\n# the landing\n", encoding="utf-8"
@@ -764,16 +775,13 @@ def test_the_server_command_runs_what_the_landing_reaches_from_the_detached_root
     assert "1 test file(s) reach the pushed changes" in outcome.output, outcome.output[-3000:]
 
 
-@pytest.mark.skipif(shutil.which("npm") is None, reason="npm is not on PATH on this machine")
-@pytest.mark.skipif(
-    not (REPO_ROOT / "client" / "node_modules").is_dir(),
-    reason="this checkout has no client/node_modules to link into the tree",
-)
 def test_jest_finds_the_client_suite_from_the_detached_worktrees_root(detached):
     """The jest command, exercised where it will run: a fresh detached tree at
     the repository root, given the parent checkout's `client/node_modules` the
     way `_verify_candidate` gives it. `--listTests` proves npm resolves the
     package script and jest finds the suite without paying for the run."""
+    require_client_modules()
+    require_commands("npm")
     link_ignored_toolchains(REPO_ROOT, detached)
     probe = shlex.join([*shlex.split(JEST_COMMAND), "--listTests"])
 
@@ -950,11 +958,19 @@ LANDED_SHA_WRITERS = frozenset(
 
 
 def _landed_sha_writers() -> set[tuple[str, str]]:
-    """Every `<expr>.landed_sha = …` under `loregarden/`, by file and function."""
+    """Every `<expr>.landed_sha = …` under `loregarden/`, by file and function.
+
+    Only files that spell the attribute are parsed: an assignment target names
+    it verbatim (after NFKC, as Python normalizes identifiers), and parsing the
+    whole package is most of this test's cost.
+    """
     package = REPO_ROOT / "server" / "loregarden"
     found: set[tuple[str, str]] = set()
     for source in sorted(package.rglob("*.py")):
-        tree = ast.parse(source.read_text(encoding="utf-8"))
+        text = source.read_text(encoding="utf-8")
+        if "landed_sha" not in unicodedata.normalize("NFKC", text):
+            continue
+        tree = ast.parse(text)
         for node in ast.walk(tree):
             if not isinstance(
                 node, ast.FunctionDef | ast.AsyncFunctionDef

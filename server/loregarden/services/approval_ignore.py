@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from loregarden.core.event_bus import event_bus
 from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
+    ADVISORY_APPROVAL_KINDS,
     AgentRun,
     Approval,
     ApprovalKind,
@@ -31,6 +32,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES
+from loregarden.services.stale_stage_parks import is_stale_park
 from sqlmodel import Session
 
 #: Kinds a live agent process polls for an answer (`permission_bridge`).
@@ -57,6 +59,9 @@ def ignore_effect(session: Session, approval: Approval) -> IgnoreEffect:
         run = session.get(AgentRun, approval.run_id) if approval.run_id else None
         if run is not None and run.status in IN_FLIGHT_STATUSES:
             return IgnoreEffect.DENIES_AGENT
+        return IgnoreEffect.NONE
+    if is_stale_park(session, approval):
+        # Its stage has moved on; declining it would block a stage it no longer describes.
         return IgnoreEffect.NONE
     if approval.kind in _STAGE_WAITER_KINDS and approval.ticket_id:
         ticket = session.get(Ticket, approval.ticket_id)
@@ -104,8 +109,10 @@ def ignore_approval(
     session.add(approval)
     session.commit()
 
-    if effect is IgnoreEffect.DECLINES_STAGE:
-        ticket = session.get(Ticket, approval.ticket_id)
+    # An advisory question parks no stage, but the gate may be holding for it,
+    # and its ticket resolution is what releases that hold.
+    if effect is IgnoreEffect.DECLINES_STAGE or approval.kind in ADVISORY_APPROVAL_KINDS:
+        ticket = session.get(Ticket, approval.ticket_id) if approval.ticket_id else None
         if ticket:
             decline_stage(ticket, approval, f"Ignored in the inbox: {cleaned}")
     logger.info("Approval %s ignored (%s): %s", approval.id, effect.value, cleaned)

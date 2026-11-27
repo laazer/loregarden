@@ -497,9 +497,11 @@ class AgentRun(SQLModel, table=True):
     )
     #: Why a failed run failed, in the block vocabulary: `HARNESS` when it never
     #: got to do the work (a CLI usage limit, auth, a spawn failure, loregarden's
-    #: own crash), `WORK` when it did and the result was refused. Written by the
-    #: integration merge turn, whose attempt budget counts only `WORK`
-    #: (lg-milestone-that-959). Null on success and on runs that do not record it.
+    #: own crash), `WORK` when it did and the result was refused, `CONFLICT` when
+    #: its checkout could not take its target. Written with the status by
+    #: `services.run_failure.set_run_status`, the only writer of FAILED; the
+    #: integration merge turn's attempt budget counts only `WORK`
+    #: (lg-milestone-that-959). Null on any other status.
     failure_kind: BlockKind | None = Field(
         default=None,
         sa_column=str_enum_column(BlockKind, nullable=True),
@@ -509,7 +511,8 @@ class AgentRun(SQLModel, table=True):
     cli_session_id: str = ""
     #: Set on a rework round (`services/rework_resume`): the rework finding it
     #: answers, and either the run whose session it resumed or why it ran fresh.
-    #: All three "" means the run was not a rework round.
+    #: All three "" means the run was not a rework round. An ask (`asked_by_run_id`)
+    #: also sets `resumed_from_run_id`, to the earlier run it asked.
     rework_feedback_id: str = ""
     resumed_from_run_id: str = ""
     resume_skip_reason: str = ""
@@ -517,6 +520,12 @@ class AgentRun(SQLModel, table=True):
     agent_group_key: str = ""
     #: JSON list of the step keys this run was given, in order; "[]" when ungrouped.
     covered_stage_keys_json: str = "[]"
+    #: What this run told the stages after it (its report's `notes_for_next_stage`):
+    #: files, symbols and gotchas they would otherwise rediscover (`stage_digest`).
+    next_stage_notes: str = ""
+    #: Set on an ask (`services/stage_ask`): the stage run that asked the earlier
+    #: stage whose session this run resumed (`resumed_from_run_id`). "" otherwise.
+    asked_by_run_id: str = ""
     #: Lane and attempt this dispatch was keyed by, and when it was first executed (`dispatch_key`).
     dispatch_key: str = ""
     execution_claimed_at: datetime | None = None

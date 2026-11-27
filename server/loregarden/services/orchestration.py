@@ -16,7 +16,6 @@ from loregarden.models.domain import (
     DispatchSurface,
     EventType,
     OrchestrationDriver,
-    OrchestrationRun,
     OrchestrationRunStatus,
     RunStatus,
     StageStatus,
@@ -37,6 +36,7 @@ from loregarden.services.approval_ignore import ignore_approval
 from loregarden.services.approval_resolution import (
     apply_gate_resolution,
     apply_park_resolution,
+    refuse_rerunning_a_closed_ticket,
 )
 from loregarden.services.artifact_service import record_blocking_issue
 from loregarden.services.block_classification import resolve_block_decision
@@ -48,6 +48,11 @@ from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.gate_approvals import create_workflow_gate_approval, gate_would_skip_work
 from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.landing import land_before_done
+from loregarden.services.operator_questions import (
+    refuse_unappliable_answer,
+    resolve_operator_question,
+)
+from loregarden.services.orchestration_resume import resume_orchestration
 from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
 from loregarden.services.run_completion import (
@@ -55,11 +60,10 @@ from loregarden.services.run_completion import (
     release_execution_slot,
     settle_stage_after_failed_completion,
 )
-from loregarden.services.run_concurrency import find_active_orchestration_run
 from loregarden.services.run_errors import failure_reason
+from loregarden.services.run_failure import set_run_status
 from loregarden.services.run_finality import claim_completion, refuse_late_completion
 from loregarden.services.run_log_stream import bootstrap_run_log
-from loregarden.services.scheduling import schedule_orchestration
 from loregarden.services.stage_dispatch_prep import (
     consume_dispatch_waiver,
     consume_next_agent_pin,
@@ -76,6 +80,10 @@ from loregarden.services.stage_retry_budget import (
     evaluate_standalone_stage_dispatch,
 )
 from loregarden.services.stage_transient_retry import clear_transient_retries
+from loregarden.services.stale_stage_parks import (
+    close_stale_parks,
+    refuse_answering_a_stale_park,
+)
 from loregarden.services.studio_routing import (
     find_terminal_stage,
     is_agentless_stage,
@@ -90,6 +98,7 @@ from loregarden.services.tree_publish_scheduler import refuse_closing_unpublishe
 from loregarden.services.unresolved_ledger import visible_unresolved
 from loregarden.services.workflow_service import (
     resolve_ticket_stages,
+    resolve_ticket_transitions,
     resolve_workspace_stages,
     workflow_instance_for,
 )
@@ -191,10 +200,7 @@ class OrchestrationService:
         return parse_stage_map(instance, stages).get(stage_key)
 
     def _resolve_transitions(self, ticket: Ticket) -> list[dict[str, str]]:
-        template = self.get_template_for_ticket(ticket)
-        if not template:
-            return []
-        return StateMachine.parse_transitions(template.transitions_json)
+        return resolve_ticket_transitions(self.session, ticket)
 
     def ensure_workflow_instance(
         self, ticket: Ticket, *, commit: bool = True
@@ -985,6 +991,9 @@ class OrchestrationService:
         self.session.add(ticket)
         self.session.add(instance)
         self.session.commit()
+        close_stale_parks(
+            self.session, ticket, target_key, why="Closed when the stage was dispatched again"
+        )
 
         # Pin the agent-definition version this run executes under, for
         # reproducibility (which definition produced this run's behavior).
@@ -1050,7 +1059,6 @@ class OrchestrationService:
         run = stored
         if not claim_completion(self.session, run.id, status):
             return refuse_late_completion(self.session, run, status=status)
-        run.status = status
         run.stdout = stdout
         # A failure with nothing written against it is indistinguishable from a
         # failure nobody looked at. `failure_reason` never returns "", so the
@@ -1066,6 +1074,7 @@ class OrchestrationService:
             run.stderr = recovered
         else:
             run.stderr = stderr
+        set_run_status(run, status, failure_text=run.stderr)
         run.finished_at = datetime.now(timezone.utc)
         self.session.add(run)
         self.session.commit()
@@ -1165,6 +1174,8 @@ class ApprovalService(ExitActionApprovalMixin):
             raise ValueError("Approval not found")
         if approval.status != ApprovalStatus.PENDING:
             raise ValueError("Approval already resolved")
+        refuse_rerunning_a_closed_ticket(self.session, approval)
+        refuse_answering_a_stale_park(self.session, approval)
         # Approve and reject both close it; neither may lose unpublished work.
         refuse_closing_unpublished(self.session, approval)
 
@@ -1173,6 +1184,9 @@ class ApprovalService(ExitActionApprovalMixin):
             # actions permit (an empty or unreadable gate permits nothing).
             self._refuse_gate_that_skips_work(approval, approved=approved)
             self._reject_unsupported_approve(approval)
+        refuse_unappliable_answer(
+            self.session, approval, approved=approved, answers=answers, response_text=response_text
+        )
 
         rework_route_key = route_to_stage_key.strip()
         if rework_route_key:
@@ -1336,6 +1350,15 @@ class ApprovalService(ExitActionApprovalMixin):
             self._apply_block_decision(
                 ticket, approval, approved=approved, response_text=response_text
             )
+        elif approval.kind == ApprovalKind.OPERATOR_QUESTION and resolve_operator_question(
+            self.session,
+            self.orchestration,
+            ticket,
+            approval,
+            approved=approved,
+            response_text=response_text,
+        ):
+            self._resume_orchestration(ticket)
 
     def _apply_block_decision(
         self, ticket: Ticket, approval: Approval, *, approved: bool, response_text: str
@@ -1403,39 +1426,10 @@ class ApprovalService(ExitActionApprovalMixin):
 
         A rejection deliberately does not. It means more work is needed, and the
         operator may want to add guidance — or steer the stage once it starts —
-        before anything spends tokens on the rework.
-
-        `auto_approve` is carried over from the run that reached the gate.
-        Resuming without it would silently downgrade an unattended run into one
-        that stops at the next tool prompt.
-
-        ``carry_driver`` keeps the harness too, for an exit-action continuation:
-        it continues the stage the previous run was driving, and handing it to
-        the workspace's default driver instead could give it to a harness that
-        is not there. A manual run has no orchestration to carry.
+        before anything spends tokens on the rework. See `resume_orchestration`
+        for what is carried over.
         """
-        if find_active_orchestration_run(self.session, ticket.id):
-            return
-
-        previous = self.session.exec(
-            select(OrchestrationRun)
-            .where(OrchestrationRun.ticket_id == ticket.id)
-            .order_by(OrchestrationRun.created_at.desc())
-        ).first()
-        driver = (
-            previous.driver
-            if carry_driver
-            and previous is not None
-            and previous.driver != OrchestrationDriver.MANUAL_STAGE
-            else None
-        )
-        schedule_orchestration(
-            ticket.id,
-            driver=driver,
-            auto_approve=bool(previous and previous.auto_approve),
-            approve_design_plans=previous.approve_design_plans if previous else True,
-            auto_repair=previous.auto_repair if previous else True,
-        )
+        resume_orchestration(self.session, ticket, carry_driver=carry_driver)
 
     def list_pending(self) -> list[Approval]:
         return list(

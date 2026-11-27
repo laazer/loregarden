@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from loregarden.agents.cli_tool_ids import STAGE_ASK_CLI_TOOLS
 from loregarden.agents.mcp_context import (
     append_mcp_cli_args,
     mcp_cli_env,
@@ -20,6 +21,7 @@ from loregarden.agents.tool_grants import claude_tool_flags
 from loregarden.config import settings
 from loregarden.mcp.caller import ORCHESTRATED_ENV, RUN_ID_ENV
 from loregarden.models.domain import ChatSurface, CliAdapter
+from loregarden.models.domain.enums import CliTool
 from loregarden.models.domain.schemas import StudioAgentToolGrants
 from loregarden.services.cli_settings import (
     adapter_model_pins_apply,
@@ -37,6 +39,7 @@ from loregarden.services.git_subprocess import (
     GhAccountUnavailable,
     configured_gh_token,
 )
+from loregarden.services.path_resolve import resolve_sqlite_path
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +164,13 @@ def _claude_permission_mode() -> str:
     return os.environ.get("LOREGARDEN_CLAUDE_PERMISSION_MODE", settings.claude_permission_mode)
 
 
+#: Long enough for the reject check to run the reviewer's tests from a cold
+#: `uv run` (`stage_report_reject`). Claude Code's default is 60s, and a hook
+#: past its timeout lets the stop through, so a slow test is checked at
+#: completion instead, never trapping the turn.
+STAGE_REPORT_HOOK_TIMEOUT_SECONDS = 600
+
+
 def stage_report_hook_settings() -> str:
     """``--settings`` JSON installing the stage-report ``Stop`` hook.
 
@@ -172,8 +182,22 @@ def stage_report_hook_settings() -> str:
 
 
 def _stage_report_stop_hook() -> dict[str, object]:
-    command = f"{shlex.quote(sys.executable)} -m loregarden.agents.stage_report_stop_hook"
-    return {"hooks": [{"type": "command", "command": command}]}
+    """The ``Stop`` hook, naming this server's own database for its criteria check.
+
+    Named here rather than inherited: the agent's environment carries no database
+    binding (``STATE_BINDING_ENV_VARS``), and a sandbox server must name its own
+    copy. The hook opens it read-only (``agents/stage_report_criteria``).
+    """
+    db_path = resolve_sqlite_path(settings.database_url, settings.repo_root)
+    command = (
+        f"{shlex.quote(sys.executable)} -m loregarden.agents.stage_report_stop_hook "
+        f"--db {shlex.quote(str(db_path))}"
+    )
+    return {
+        "hooks": [
+            {"type": "command", "command": command, "timeout": STAGE_REPORT_HOOK_TIMEOUT_SECONDS}
+        ]
+    }
 
 
 def _control_plane_http_hook() -> dict[str, object]:
@@ -184,14 +208,65 @@ def _control_plane_http_hook() -> dict[str, object]:
     return {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
 
 
+_STASH_GUARD = Path(__file__).with_name("shared_stash_guard.py")
+_SUITE_GUARD = Path(__file__).with_name("unleased_suite_guard.py")
+
+#: The cursor plugin whose ``beforeShellExecution`` hooks run both guards.
+#: cursor-agent takes no settings flag; ``--plugin-dir`` is the one way to hand
+#: it a hook per run, without writing into the workspace or the home directory.
+#: A `git` shim on PATH does not reach it: cursor runs commands in `zsh -ilc`,
+#: and macOS's /etc/zprofile puts the real git back in front.
+_CURSOR_GUARD_PLUGIN = Path(__file__).with_name("cursor_plugin")
+
+#: Why no hook keeps each adapter's shell off the shared stash stack, or "" when
+#: one does or the adapter has no shell. `test_shared_stash_guard` fails when a
+#: new adapter declares neither.
+STASH_GUARD_UNSUPPORTED: dict[CliAdapter, str] = {
+    CliAdapter.CLAUDE: "",
+    CliAdapter.CURSOR: "",
+    CliAdapter.LMSTUDIO: "",  # its tools are this server's MCP tools; it has no shell
+    CliAdapter.LOCAL: "",  # runs no model and no commands
+    CliAdapter.CODEX: "codex exec is given no pre-command hook",
+    CliAdapter.OPENCODE: "opencode run is given no pre-command hook",
+}
+
+
+def _warn_if_stash_unguarded(adapter: str) -> None:
+    reason = STASH_GUARD_UNSUPPORTED[CliAdapter(adapter)]
+    if reason:
+        logger.warning(
+            "%s; `git stash` is forbidden to this %s agent by its prompt only", reason, adapter
+        )
+
+
+def _shell_guard_hooks() -> list[dict[str, object]]:
+    commands = [
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(_STASH_GUARD))} --agent-run",
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(_SUITE_GUARD))}",
+    ]
+    return [
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": command, "timeout": 10}]}
+        for command in commands
+    ]
+
+
+def chat_hook_settings() -> str:
+    """``--settings`` JSON for a chat turn: the two shell guards and nothing else."""
+    return json.dumps({"hooks": {"PreToolUse": _shell_guard_hooks()}})
+
+
 def stage_run_hook_settings(*, stage_report: bool) -> str:
     """``--settings`` JSON for a run this control plane supervises.
 
-    Every supervised run gets the ``PreToolUse`` hook that keeps its Bash off
-    this control plane's HTTP API (``agents/control_plane_http_hook``); a stage
-    run also gets the stage-report ``Stop`` hook.
+    Every supervised run gets the ``PreToolUse`` hooks that keep its Bash off
+    this control plane's HTTP API (``agents/control_plane_http_hook``), off the
+    shared stash stack (``agents/shared_stash_guard``), and from running a
+    parallel suite without a lease (``agents/unleased_suite_guard``); a stage run
+    also gets the stage-report ``Stop`` hook.
     """
-    hooks: dict[str, list[dict[str, object]]] = {"PreToolUse": [_control_plane_http_hook()]}
+    hooks: dict[str, list[dict[str, object]]] = {
+        "PreToolUse": [_control_plane_http_hook(), *_shell_guard_hooks()]
+    }
     if stage_report:
         hooks["Stop"] = [_stage_report_stop_hook()]
     return json.dumps({"hooks": hooks})
@@ -306,7 +381,8 @@ def build_interactive_invocation(
     files a chat turn attached, for instance.
 
     ``require_stage_report`` installs the stage-report ``Stop`` hook; stage runs
-    pass it, chat turns (which report nothing) do not.
+    pass it, chat turns (which report nothing) do not. Every turn gets the
+    shared-stash guard.
     """
     cwd = str(workspace_root)
 
@@ -335,8 +411,12 @@ def build_interactive_invocation(
             argv.extend(["--add-dir", str(extra)])
         if resume_session_id:
             argv.extend(["--resume", resume_session_id])
-        if orchestrated or require_stage_report:
-            argv.extend(["--settings", stage_run_hook_settings(stage_report=require_stage_report)])
+        hook_settings = (
+            stage_run_hook_settings(stage_report=require_stage_report)
+            if orchestrated or require_stage_report
+            else chat_hook_settings()
+        )
+        argv.extend(["--settings", hook_settings])
         argv.extend(
             claude_tool_flags(
                 tool_grants,
@@ -618,6 +698,8 @@ def _cursor_print_invocation(
         output_format,
         "--workspace",
         str(workspace_root),
+        "--plugin-dir",
+        str(_CURSOR_GUARD_PLUGIN),
     ]
     # Partial deltas only apply with print + stream-json; skip when the operator
     # forces text (or another format) via LOREGARDEN_CURSOR_OUTPUT_FORMAT.
@@ -673,17 +755,26 @@ def cursor_resume_invocation(
 
 
 def claude_resume_invocation(
-    invocation: CliInvocation, *, session_id: str, prompt: str
+    invocation: CliInvocation,
+    *,
+    session_id: str,
+    prompt: str,
+    system_prompt_file: Path | None = None,
 ) -> CliInvocation:
     """`invocation` again, continuing claude session `session_id` with `prompt`.
 
     Every flag is kept, the stage prompt in ``--append-system-prompt-file``
     included: a system prompt is not part of a session's history, so a resumed
-    turn without it would lose the stage contract. Print mode replaces the fixed
-    user prompt with ``prompt``; interactive mode leaves argv's prompt alone,
-    since the permission bridge sends ``prompt`` as the session's next message.
+    turn without it would lose the stage contract. ``system_prompt_file``, when
+    given, replaces that file: it is the prompt the session started under
+    (`session_prompt`), and passing it back unchanged keeps the session's cached
+    history valid. Print mode replaces the fixed user prompt with ``prompt``;
+    interactive mode leaves argv's prompt alone, since the permission bridge
+    sends ``prompt`` as the session's next message.
     """
     argv = list(invocation.argv)
+    if system_prompt_file is not None:
+        argv[argv.index("--append-system-prompt-file") + 1] = str(system_prompt_file)
     if not invocation.interactive:
         user_prompt = argv.index("--append-system-prompt-file") + 2
         argv[user_prompt] = prompt
@@ -715,14 +806,97 @@ def session_resume_unsupported(adapter: str) -> str:
 
 
 def session_resume_invocation(
-    invocation: CliInvocation, *, session_id: str, prompt: str
+    invocation: CliInvocation,
+    *,
+    session_id: str,
+    prompt: str,
+    system_prompt_file: Path | None = None,
 ) -> CliInvocation:
-    """`invocation` continuing session `session_id` with `prompt` as the next turn."""
+    """`invocation` continuing session `session_id` with `prompt` as the next turn.
+
+    ``system_prompt_file`` applies to claude only: cursor takes the stage prompt
+    as the session's first message, which is already part of its history.
+    """
     if invocation.adapter == CliAdapter.CLAUDE:
-        return claude_resume_invocation(invocation, session_id=session_id, prompt=prompt)
+        return claude_resume_invocation(
+            invocation,
+            session_id=session_id,
+            prompt=prompt,
+            system_prompt_file=system_prompt_file,
+        )
     if invocation.adapter == CliAdapter.CURSOR:
         return cursor_resume_invocation(invocation, session_id=session_id, prompt=prompt)
     raise ValueError(session_resume_unsupported(invocation.adapter))
+
+
+def claude_stage_ask_invocation(
+    *,
+    session_id: str,
+    prompt: str,
+    cwd: Path,
+    system_prompt_file: Path | None,
+    model: str,
+    max_budget_usd: str,
+) -> CliInvocation:
+    """A one-turn question to claude session `session_id`, in a fork, read-only.
+
+    For `services.stage_ask`. ``--fork-session`` gives the turn a new session id,
+    so the asked run's own transcript is never appended to. ``system_prompt_file``
+    is the prompt that session started under (`session_prompt`) and ``model`` the
+    one it ran on: both are part of the cache prefix. The turn keeps
+    ``STAGE_ASK_CLI_TOOLS`` and nothing else: every other CLI tool is removed
+    (``--disallowedTools``), no MCP server is loaded (``--strict-mcp-config``
+    with no config), and ``dontAsk`` refuses anything not on the allowlist. The
+    prompt goes before the variadic tool flags, which would swallow it after.
+    """
+    argv = [
+        _bin("claude", "LOREGARDEN_CLAUDE_BIN"),
+        "-p",
+        "--verbose",
+        "--output-format",
+        "stream-json",
+        "--resume",
+        session_id,
+        "--fork-session",
+    ]
+    if system_prompt_file is not None:
+        argv.extend(["--append-system-prompt-file", str(system_prompt_file)])
+    argv.extend(
+        [
+            prompt,
+            "--permission-mode",
+            "dontAsk",
+            "--strict-mcp-config",
+            "--max-budget-usd",
+            max_budget_usd,
+        ]
+    )
+    _append_model_flag(argv, model)
+    argv.extend(
+        [
+            "--allowedTools",
+            ",".join(sorted(tool.value for tool in STAGE_ASK_CLI_TOOLS)),
+            "--disallowedTools",
+            ",".join(sorted(tool.value for tool in CliTool if tool not in STAGE_ASK_CLI_TOOLS)),
+        ]
+    )
+    return CliInvocation(
+        argv=argv,
+        adapter=CliAdapter.CLAUDE.value,
+        cwd=str(cwd),
+        resume_session_id=session_id,
+        model=model,
+    )
+
+
+def ran_on_claude(command: str) -> bool:
+    """Whether a run's recorded command (`AgentRun.command`) invoked the claude CLI.
+
+    The command is the run's argv joined by spaces, so its first word is the
+    binary. A terminal handoff's ``[terminal-handoff]`` prefix is not one.
+    """
+    binary = command.split(" ", 1)[0]
+    return bool(binary) and Path(binary).name == Path(_bin("claude", "LOREGARDEN_CLAUDE_BIN")).name
 
 
 DEFAULT_OPENCODE_USER_PROMPT = (
@@ -923,6 +1097,7 @@ def resolve_cli_invocation(
     selected = resolve_effective_adapter(
         agent_adapter=adapter, workspace=workspace, ticket_adapter=ticket_adapter
     )
+    _warn_if_stash_unguarded(selected)
     pins_apply = adapter_model_pins_apply(agent_adapter=adapter, selected_adapter=selected)
     model = resolve_model_for_adapter(
         selected,
@@ -1086,6 +1261,7 @@ def _claude_triage_invocation(
         argv.extend(["--add-dir", str(extra)])
     _append_model_flag(argv, triage_model)
     _append_claude_effort_flag(argv, effort)
+    argv.extend(["--settings", chat_hook_settings()])
     argv.extend(tool_flags)
     # Chat/studio oneshot — not a pipeline stage. Keep create_ticket open.
     append_mcp_cli_args(
@@ -1157,6 +1333,7 @@ def build_triage_invocation(
         return override
 
     selected = resolve_effective_adapter(agent_adapter=adapter, workspace=workspace)
+    _warn_if_stash_unguarded(selected)
     # Workspace already carries any triage/studio runtime overrides. Stage/agent
     # pins are not a one-shot concern — same resolver, empty pin tiers.
     model = resolve_model_for_adapter(selected, workspace)
@@ -1215,6 +1392,8 @@ def build_triage_invocation(
             [
                 "--workspace",
                 str(workspace_root),
+                "--plugin-dir",
+                str(_CURSOR_GUARD_PLUGIN),
                 f"{triage_user_prompt}\n\n{prompt}",
             ]
         )

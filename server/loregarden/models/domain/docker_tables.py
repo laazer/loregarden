@@ -42,6 +42,7 @@ from uuid import uuid4
 
 from loregarden.models.domain.enums import str_enum_column, utcnow
 from loregarden.models.domain.enums_capacity import (
+    CapacityClass,
     CapacityPool,
     DockerCeilingSource,
     DockerFootprint,
@@ -165,6 +166,16 @@ class DockerLease(SQLModel, table=True):
         default=DockerFootprint.CUSTOM,
         sa_column=str_enum_column(DockerFootprint, DockerFootprint.CUSTOM),
     )
+    #: A sweep holds the one sweep slot of `repo_key`'s repository; see
+    #: `services/sweep_limit.py`. The column's DEFAULT reads a lease written by a
+    #: build that predates it back as ordinary work.
+    capacity_class: CapacityClass = Field(
+        default=CapacityClass.ORDINARY,
+        sa_column=str_enum_column(CapacityClass, CapacityClass.ORDINARY),
+    )
+    #: The repository the work runs in, as its git common directory, so every
+    #: worktree of one repository shares one key. Empty when the caller named none.
+    repo_key: str = ""
     #: The RESOLVED price, not re-derived from `footprint` later. Retuning the
     #: weights table must not retroactively change what a live lease is
     #: accounted at.
@@ -177,9 +188,17 @@ class DockerLease(SQLModel, table=True):
     compose_project: str = ""
     container_names_json: str = "[]"
 
-    #: FIFO order among waiters. Strictly head-of-line: a large claim at the head
-    #: is not skipped by a small one behind it.
+    #: FIFO order among waiters. Head-of-line: a large claim at the head is not
+    #: skipped, except by a small standing claim that cannot delay it
+    #: (`services/capacity_passing.py`). A prioritized waiter's position sits in
+    #: a band below every normal one (`docker_ledger.priority_position`), so the
+    #: one ordering key every reader already sorts by puts it first.
     position: int = 0
+    #: Why this lease was put ahead of the line; empty when it never was.
+    #: Required to prioritize, and shown on the board, so a jump is always
+    #: attributable.
+    priority_reason: str = ""
+    prioritized_at: datetime | None = None
     ttl_seconds: int = 900
 
     requested_at: datetime = Field(default_factory=utcnow)
@@ -217,6 +236,12 @@ class DockerLease(SQLModel, table=True):
     progress_done: int | None = None
     progress_total: int | None = None
     progress_at: datetime | None = None
+
+    #: When the held command's process tree was last sampled, and when a sample
+    #: last found it using CPU (`services/capacity_activity.py`). Null on a lease
+    #: nothing samples, which says nothing about whether it is working.
+    cpu_sampled_at: datetime | None = None
+    cpu_active_at: datetime | None = None
 
     note: str = ""
     created_at: datetime = Field(default_factory=utcnow)

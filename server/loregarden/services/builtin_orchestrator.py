@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from loregarden.agents.executors.cli import CliAgentExecutor
@@ -23,7 +24,7 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowStageDef,
 )
-from loregarden.services import orchestration_capacity
+from loregarden.services import orchestration_capacity, reload_hold
 from loregarden.services.agent_group_dispatch import (
     GroupSettlement,
     dispatch_timeout_seconds,
@@ -42,12 +43,14 @@ from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.exit_actions import resolve_exit_actions
+from loregarden.services.gate_observability import record_gate_evaluation
 from loregarden.services.gate_recovery import GateDecision, GateRecovery
 from loregarden.services.hold_line import render_hold_line
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.oversized_ticket_split import split_oversized_ticket
+from loregarden.services.owed_gate import owed_gate, unrunnable_owed_gate
 from loregarden.services.parallel_stage import (
     ParallelMemberResult,
     latest_member_run,
@@ -57,13 +60,22 @@ from loregarden.services.parallel_stage import (
     reconcile_parallel_stage,
 )
 from loregarden.services.preflight_ledger import PreflightLedger
+from loregarden.services.reload_yield import (
+    RELOAD_YIELD_MESSAGE,
+    Continuation,
+    queue_continuation,
+    yielded_to_reload,
+)
 from loregarden.services.review_relens import decide_lenses, record_relens_decisions
 from loregarden.services.run_boundary import boundary_block
-from loregarden.services.run_cancellation import orchestration_cancel_requested
+from loregarden.services.run_cancellation import (
+    orchestration_cancel_requested,
+    settle_stopped_before_start,
+)
 from loregarden.services.run_capacity import host_capacity_for_run, run_capacity
 from loregarden.services.run_concurrency import OrchestrationAlreadyRunning
 from loregarden.services.run_interruption import blocked_by_interruption, interrupted_stage_key
-from loregarden.services.run_lease import supervised
+from loregarden.services.run_lease import RunStoppedBeforeStart, supervised
 from loregarden.services.stage_retry_budget import (
     enforce_stage_retry_budget,
 )
@@ -95,6 +107,8 @@ from loregarden.services.workflow_state import (
     set_stage_status,
 )
 from sqlmodel import Session, select
+
+logger = logging.getLogger(__name__)
 
 
 def _pending_gate_approval(session: Session, ticket: Ticket) -> Approval | None:
@@ -156,6 +170,11 @@ class BuiltinOrchestrator:
                 self._renew_lease(orch_run)
                 if self._should_stop_orchestration(ticket, orch_run):
                     break
+                continuation = Continuation.of(
+                    nested=_subtree_budget is not None,
+                    max_stages=max_stages,
+                    stages_run=stages_run,
+                )
 
                 settled = self._settle_subtree_before_stages(
                     ticket,
@@ -164,6 +183,7 @@ class BuiltinOrchestrator:
                     auto_approve=auto_approve,
                     agent_timeout=agent_timeout,
                     budget=budget,
+                    continuation=continuation,
                 )
                 if settled is not None:
                     return settled
@@ -177,27 +197,19 @@ class BuiltinOrchestrator:
                 if not target_key:
                     return self._pause_orchestration(orch_run, ticket)
 
-                if limit > 0 and stages_run >= limit:
-                    return self._pause_orchestration(
-                        orch_run, ticket, message=f"Paused after {stages_run} stage(s)"
-                    )
-
                 stage_def = next(s for s in stages if s.key == target_key)
                 target_is_terminal = is_terminal_stage(stage_def)
-                bound_pause = budget.pause_message(terminal=target_is_terminal)
-                if bound_pause:
-                    return self._pause_orchestration(orch_run, ticket, message=bound_pause)
-
-                budget_block = enforce_stage_retry_budget(
-                    self.session,
-                    self.callbacks,
-                    orch_run,
+                out_of_budget = self._stop_out_of_budget(
                     ticket,
-                    target_key,
-                    profile.retry_budget,
+                    profile,
+                    orch_run,
+                    stage_def,
+                    budget,
+                    reached_limit=limit > 0 and stages_run >= limit,
+                    stages_run=stages_run,
                 )
-                if budget_block is not None:
-                    return budget_block
+                if out_of_budget is not None:
+                    return out_of_budget
 
                 stage_status = stage_map.get(target_key, ticket.workflow_stage_status)
 
@@ -209,6 +221,13 @@ class BuiltinOrchestrator:
                     return self._pause_orchestration(
                         orch_run, ticket, message="Awaiting human approval", awaiting=True
                     )
+
+                # Not a stage recovered from an interruption on this pass: what
+                # makes the next pass a resume is the block this one cleared.
+                if not recovered_stage_key:
+                    yielded = self._yield_to_reload(orch_run, ticket, continuation)
+                    if yielded is not None:
+                        return yielded
 
                 # A pin outranks the stage's own emptiness. The terminal stage
                 # names no agent, so it reads agentless and finalizes — which is
@@ -322,6 +341,7 @@ class BuiltinOrchestrator:
         auto_approve: bool,
         agent_timeout: int | None,
         budget: SubtreeBudget,
+        continuation: Continuation,
     ) -> OrchestrationRun | None:
         """Everything owed before this ticket may run a stage of its own.
 
@@ -346,6 +366,8 @@ class BuiltinOrchestrator:
                 subtree_budget=budget,
             )
         )
+        if child_pause == RELOAD_YIELD_MESSAGE:
+            return self._yield_to_reload(orch_run, ticket, continuation, required=True)
         if child_pause:
             return self._pause_orchestration(orch_run, ticket, message=child_pause)
 
@@ -359,6 +381,11 @@ class BuiltinOrchestrator:
         # (the pause above returns otherwise), so finalize the parent and stop.
         if self._has_child_tickets(ticket):
             return self._finalize_aggregator_parent(orch_run, ticket)
+        # A stage that finished with no driver left to gate it is gated now, before
+        # anything below sends the ticket elsewhere or the loop picks the next one.
+        gated = self._run_owed_gate(ticket, profile, orch_run)
+        if gated is not None:
+            return gated
         # Findings filed against it are decided by its spec before it reaches a
         # gate or finishes; a round reopens the spec stage, which the loop then
         # picks like any pending stage (`scope_round`).
@@ -366,6 +393,44 @@ class BuiltinOrchestrator:
             self.session.refresh(orch_run)
             return orch_run
         return None
+
+    def _stop_out_of_budget(
+        self,
+        ticket: Ticket,
+        profile: OrchestrationProfile,
+        orch_run: OrchestrationRun,
+        stage_def: WorkflowStageDef,
+        budget: SubtreeBudget,
+        *,
+        reached_limit: bool,
+        stages_run: int,
+    ) -> OrchestrationRun | None:
+        """The run to hand back when a limit forbids this stage, or None to run it."""
+        if reached_limit:
+            return self._pause_orchestration(
+                orch_run, ticket, message=f"Paused after {stages_run} stage(s)"
+            )
+        bound_pause = budget.pause_message(terminal=is_terminal_stage(stage_def))
+        if bound_pause:
+            return self._pause_orchestration(orch_run, ticket, message=bound_pause)
+        return enforce_stage_retry_budget(
+            self.session, self.callbacks, orch_run, ticket, stage_def.key, profile.retry_budget
+        )
+
+    def _yield_to_reload(
+        self,
+        orch_run: OrchestrationRun,
+        ticket: Ticket,
+        continuation: Continuation,
+        *,
+        required: bool = False,
+    ) -> OrchestrationRun | None:
+        """Stop before this stage if the server waits to reload (`reload_hold`)."""
+        with reload_hold.yielding(required=required) as stops:
+            if not stops:
+                return None
+            queue_continuation(self.session, orch_run, ticket, continuation)
+            return self._pause_orchestration(orch_run, ticket, message=RELOAD_YIELD_MESSAGE)
 
     def _settle_finished_stage(
         self,
@@ -440,50 +505,9 @@ class BuiltinOrchestrator:
         # of a terminal stage, and the run closes SUCCEEDED over unlanded work —
         # exactly what a landing-conflict resolver's resolution hit
         # (lg-milestone-that-929).
-        if self._terminal_stage_owes_a_landing(ticket, target_key):
+        if _terminal_stage_owes_a_landing(self.session, self.orch, ticket, target_key):
             return True
         return stage_rearmed_for_latest_run(self.session, ticket, target_key)
-
-    def _terminal_stage_owes_a_landing(self, ticket: Ticket, target_key: str) -> bool:
-        """Whether a *passing* run left the terminal stage PENDING for the landing.
-
-        Narrow on purpose, because the re-attempt this authorises is what turns a
-        finished run into another pass of the loop. All of these must hold, and
-        each excludes a state that must NOT re-dispatch:
-
-        * it is this ticket's current stage and PENDING — a stage elsewhere in
-          the map is not this question;
-        * the stage is TERMINAL — an ordinary stage left PENDING is the loop's
-          own business and re-dispatching it would spin;
-        * the stage is AGENTLESS — the landing is owed by a terminal *marker*,
-          whose next pass finalizes through `_finish_workflow` and lands. A
-          terminal stage that names an agent of its own is PENDING after every
-          pass it makes, so without this the loop would re-dispatch that agent
-          until `max_stages` with nothing landed. No live template has one, but
-          `studio_workflow_validation` does not forbid authoring one;
-        * its most recent run SUCCEEDED — a cancelled run leaves the terminal
-          stage PENDING too, and re-dispatching there restarts work a human
-          stopped;
-        * that run reported no verdict worse than `pass` — a report of
-          `blocked`/`fail` sets the stage BLOCKED rather than PENDING, so an
-          agent that resolved the conflict and then reported `blocked` still
-          blocks instead of having its work landed over its own word.
-
-        The last is carried by the one before it: the only path that leaves a
-        terminal stage PENDING on a SUCCEEDED run is the pass branch in
-        `run_completion._advance_clean_exit`. The repair pin is consumed at
-        dispatch and asked before this predicate, so a resolver's own turn is
-        not the dispatch this clause authorises.
-        """
-        latest = latest_run_for_stage(self.session, ticket, target_key)
-        if latest is None or latest.status is not RunStatus.SUCCEEDED:
-            return False
-        # Resolved here rather than taken from the caller so the predicate
-        # cannot be told the wrong answer by a second call site.
-        stage_def = self.orch.stage_definition(ticket, target_key)
-        if stage_def is None or not is_terminal_stage(stage_def):
-            return False
-        return is_agentless_stage(stage_def)
 
     def _complete_run(self, orch_run: OrchestrationRun, ticket: Ticket) -> OrchestrationRun:
         """Close an orchestration run, deriving its status from the ticket's own
@@ -629,6 +653,44 @@ class BuiltinOrchestrator:
             return orch_run
         if settlement is GroupSettlement.NO_ROUTE:
             return self._pause_orchestration(orch_run, ticket)
+        return None
+
+    def _run_owed_gate(
+        self, ticket: Ticket, profile: OrchestrationProfile, orch_run: OrchestrationRun
+    ) -> OrchestrationRun | None:
+        """Gate the last finished stage if no pass has (`services.owed_gate`).
+
+        Returns the run to hand back when the gate blocked the ticket, or None
+        to go on: it passed, or it sent the stage back and the loop re-runs it.
+        """
+        instance, stages = self.orch._resolve_stages(ticket)
+        if not instance or not stages:
+            return None
+        owed = owed_gate(self.session, ticket, stages, parse_stage_map(instance, stages))
+        if owed is None:
+            return None
+        skip = unrunnable_owed_gate(self.session, ticket, owed)
+        logger.warning(
+            "%s: '%s' finished (%s) without its gate; %s",
+            ticket.external_id,
+            owed.stage.key,
+            owed.run.run_code,
+            skip.message if skip else "running it now",
+        )
+        if skip is None:
+            return self._advance_after_stage(ticket, profile, owed.stage, orch_run, owed.stage.key)
+        route = StateMachine.resolve_next_stage_key(
+            stages, self.orch._resolve_transitions(ticket), owed.stage.key, outcome="pass"
+        )
+        record_gate_evaluation(
+            self.session,
+            self.callbacks,
+            ticket,
+            orch_run,
+            skip,
+            from_stage=owed.stage.key,
+            to_stage=route.to_key if route else "",
+        )
         return None
 
     def _has_child_tickets(self, ticket: Ticket) -> bool:
@@ -859,11 +921,27 @@ class BuiltinOrchestrator:
             timeout_override_seconds=timeout_seconds,
             group_stage_keys=covered,
         )
-        with supervised(agent_run.id, run_capacity(self.session, agent_run)):
-            completed = self.executor.execute(agent_run, ticket)
+        try:
+            with supervised(agent_run.id, run_capacity(self.session, agent_run)):
+                completed = self.executor.execute(agent_run, ticket)
+        except RunStoppedBeforeStart:
+            completed = settle_stopped_before_start(self.session, agent_run)
         self.session.refresh(ticket)
         # A group run's step moved with the agent: settle the one it ended on.
         ended_on = completed.stage_key
+
+        if completed.status == RunStatus.CANCELLED:
+            # A stop is not a failure: completion left the stage PENDING with no
+            # block. Falling through to the failure branch below blocked the
+            # ticket "Cancelled by operator" on every Pause (orch_c45108,
+            # orch_3cccb4, orch_1633cb all ended BLOCKED).
+            if orchestration_cancel_requested(orch_run.id):
+                self._complete_run(orch_run, ticket)
+            else:
+                self._pause_orchestration(
+                    orch_run, ticket, message=f"Paused: the run on '{target_key}' was stopped"
+                )
+            return True
 
         if stop_at_stage_key and stop_at_stage_key in {target_key, *covered}:
             self.callbacks.complete_orchestration(
@@ -1043,6 +1121,50 @@ class BuiltinOrchestrator:
         return stage_key
 
 
+def _terminal_stage_owes_a_landing(
+    session: Session, orch: OrchestrationService, ticket: Ticket, target_key: str
+) -> bool:
+    """Whether a *passing* run left the terminal stage PENDING for the landing.
+
+    Narrow on purpose, because the re-attempt this authorises is what turns a
+    finished run into another pass of the loop. All of these must hold, and
+    each excludes a state that must NOT re-dispatch:
+
+    * it is this ticket's current stage and PENDING — a stage elsewhere in
+      the map is not this question;
+    * the stage is TERMINAL — an ordinary stage left PENDING is the loop's
+      own business and re-dispatching it would spin;
+    * the stage is AGENTLESS — the landing is owed by a terminal *marker*,
+      whose next pass finalizes through `_finish_workflow` and lands. A
+      terminal stage that names an agent of its own is PENDING after every
+      pass it makes, so without this the loop would re-dispatch that agent
+      until `max_stages` with nothing landed. No live template has one, but
+      `studio_workflow_validation` does not forbid authoring one;
+    * its most recent run SUCCEEDED — a cancelled run leaves the terminal
+      stage PENDING too, and re-dispatching there restarts work a human
+      stopped;
+    * that run reported no verdict worse than `pass` — a report of
+      `blocked`/`fail` sets the stage BLOCKED rather than PENDING, so an
+      agent that resolved the conflict and then reported `blocked` still
+      blocks instead of having its work landed over its own word.
+
+    The last is carried by the one before it: the only path that leaves a
+    terminal stage PENDING on a SUCCEEDED run is the pass branch in
+    `run_completion._advance_clean_exit`. The repair pin is consumed at
+    dispatch and asked before this predicate, so a resolver's own turn is
+    not the dispatch this clause authorises.
+    """
+    latest = latest_run_for_stage(session, ticket, target_key)
+    if latest is None or latest.status is not RunStatus.SUCCEEDED:
+        return False
+    # Resolved here rather than taken from the caller so the predicate
+    # cannot be told the wrong answer by a second call site.
+    stage_def = orch.stage_definition(ticket, target_key)
+    if stage_def is None or not is_terminal_stage(stage_def):
+        return False
+    return is_agentless_stage(stage_def)
+
+
 def _orchestrate_incomplete_children(
     builtin: BuiltinOrchestrator,
     ticket: Ticket,
@@ -1087,18 +1209,9 @@ def _orchestrate_incomplete_children(
             child_run = settled
         builtin.session.refresh(ticket)
         builtin.session.refresh(child)
-        if child.state == TicketState.BLOCKED:
-            return f"Child ticket blocked: {child.title}"
-        if child_run.status == OrchestrationRunStatus.BLOCKED:
-            return f"Child workflow blocked: {child.title}"
-        if not ticket_workflow_complete(builtin.orch, child):
-            # Chain the child's own pause reason so a block deeper in the
-            # subtree stays visible at every level above it — otherwise a
-            # grandparent's run reports only "Child workflow paused" and the
-            # blocked grandchild two levels down is invisible from the top.
-            reason = (child_run.error_message or "").strip()
-            suffix = f" — {reason}" if reason else ""
-            return f"Child workflow paused: {child.title}{suffix}"
+        stopped = _child_stop_reason(builtin, child, child_run)
+        if stopped is not None:
+            return stopped
     if waiting:
         # Reported after the loop for the same reason parking is: the rest of the
         # subtree keeps moving, and the parent stays incomplete because the work
@@ -1114,6 +1227,27 @@ def _orchestrate_incomplete_children(
         # point of parking is that the rest of the subtree keeps moving. The
         # parent stays incomplete because the work is still owed.
         return f"Child ticket parked, awaiting a person: {', '.join(parked)}"
+    return None
+
+
+def _child_stop_reason(
+    builtin: BuiltinOrchestrator, child: Ticket, child_run: OrchestrationRun
+) -> str | None:
+    """What its parent reports when ``child`` ended unfinished, or None when it finished."""
+    if child.state == TicketState.BLOCKED:
+        return f"Child ticket blocked: {child.title}"
+    if child_run.status == OrchestrationRunStatus.BLOCKED:
+        return f"Child workflow blocked: {child.title}"
+    if yielded_to_reload(child_run):
+        return RELOAD_YIELD_MESSAGE
+    if not ticket_workflow_complete(builtin.orch, child):
+        # Chain the child's own pause reason so a block deeper in the
+        # subtree stays visible at every level above it — otherwise a
+        # grandparent's run reports only "Child workflow paused" and the
+        # blocked grandchild two levels down is invisible from the top.
+        reason = (child_run.error_message or "").strip()
+        suffix = f" — {reason}" if reason else ""
+        return f"Child workflow paused: {child.title}{suffix}"
     return None
 
 

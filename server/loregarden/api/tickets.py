@@ -1,7 +1,9 @@
 import logging
+from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
+from loregarden.api.operation_inputs import OperationBody, OperationQuery
 from loregarden.api.operation_routes import run_rest_operation
 from loregarden.core.workflow_loader import stage_display_name
 from loregarden.db.session import get_session
@@ -18,15 +20,11 @@ from loregarden.models.domain import (
     StartOrchestrationRequest,
     StartRunRequest,
     Ticket,
-    TicketCreate,
-    TicketDependencyRequest,
     TicketDetail,
     TicketImportPreviewPathsRequest,
     TicketImportPreviewRequest,
     TicketImportRequest,
     TicketImportResult,
-    TicketPatchRequest,
-    TicketRelationRequest,
     TicketState,
     TicketStatusSummary,
     TicketSummary,
@@ -58,23 +56,11 @@ from loregarden.services.stage_retry_budget import (
 from loregarden.services.ticket_activity import (
     summarize_ticket_status,
 )
-from loregarden.services.ticket_dependencies import (
-    DependencyCycleError,
-    TicketDependencyService,
-    resolve_prerequisites,
-)
 from loregarden.services.ticket_detail_view import (
     ticket_detail,
 )
-from loregarden.services.ticket_growth_guard import SizeCapError
-from loregarden.services.ticket_ids import TicketNotFound
 from loregarden.services.ticket_ids import resolve as resolve_external_id
 from loregarden.services.ticket_import_service import TicketImportService
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_revision_guard import (
-    TicketRevisionConflict,
-    guard_ticket_revision,
-)
 from loregarden.services.ticket_service import TicketService
 from loregarden.services.ticket_summaries import apply_ticket_query_filters, workspace_scope
 from loregarden.services.workflow_reassignment import describe_reassignment
@@ -197,40 +183,21 @@ def ticket_tree(
     )
 
 
+class TicketListQuery(
+    OperationQuery,
+    operation=OperationId.TICKET_SUMMARIES,
+    # The page repeats `?state=` and `?work_item_type=`, one value each.
+    renamed={"states": "state", "work_item_types": "work_item_type"},
+):
+    """Which tickets the board lists."""
+
+
 @router.get("", response_model=list[TicketSummary])
 def list_tickets(
-    *,
-    workspace: str | None = None,
-    state: list[TicketState] | None = Query(default=None),
-    work_item_type: list[WorkItemType] | None = Query(default=None),
-    parent_ticket_id: str | None = None,
-    ancestor_ticket_id: str | None = None,
-    roots_only: bool = False,
-    blocked_on: list[BlockedOn] | None = Query(default=None),
-    milestone: str | None = None,
-    search: str | None = None,
-    limit: int | None = Query(default=None, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-    session: Session = Depends(get_session),
+    query: Annotated[TicketListQuery, Query()], session: Session = Depends(get_session)
 ) -> list[TicketSummary]:
     """The board's ticket list; see `services.ticket_summaries`."""
-    return run_rest_operation(
-        session,
-        OperationId.TICKET_SUMMARIES,
-        {
-            "workspace": workspace,
-            "states": state,
-            "work_item_types": work_item_type,
-            "parent_ticket_id": parent_ticket_id,
-            "ancestor_ticket_id": ancestor_ticket_id,
-            "roots_only": roots_only,
-            "blocked_on": blocked_on,
-            "milestone": milestone,
-            "search": search,
-            "limit": limit,
-            "offset": offset,
-        },
-    )
+    return run_rest_operation(session, OperationId.TICKET_SUMMARIES, query.model_dump())
 
 
 @router.get("/status-summary", response_model=TicketStatusSummary)
@@ -251,36 +218,49 @@ def ticket_status_summary(
     return summarize_ticket_status(session, workspace_id=workspace_id)
 
 
+class TicketCreate(
+    OperationBody,
+    operation=OperationId.TICKET_CREATE,
+    required={"title"},
+    # The page names the parent `parent_ticket_id`, and sends null for none.
+    renamed={"parent": "parent_ticket_id"},
+    nullable={"parent"},
+    typed={"work_item_type": WorkItemType},
+):
+    """A new ticket."""
+
+
+class TicketDependencyRequest(
+    OperationBody, operation=OperationId.TICKET_DEPENDENCY_ADD, supplied={"ticket_id"}
+):
+    """Add a "this ticket waits for depends_on" edge; accepts a UUID or external_id."""
+
+
+class TicketRelationRequest(
+    OperationBody, operation=OperationId.TICKET_RELATION_ADD, supplied={"ticket_id"}
+):
+    """Relate this ticket to another (symmetric, non-blocking); accepts a UUID or
+    external_id."""
+
+
+class TicketPatchRequest(
+    OperationBody,
+    operation=OperationId.TICKET_UPDATE,
+    supplied={"ticket_id"},
+    # How MCP's criteria combine with the stored list; the page sends the whole list.
+    hidden={"mode"},
+    renamed={"parent": "parent_ticket_id"},
+    typed={"state": TicketState},
+    # A PATCH answering 200 to a write it silently discarded is what this refuses.
+    extra="forbid",
+):
+    """An edit to one ticket. `None` is "not supplied" throughout; `""` detaches a
+    parent or clears an override."""
+
+
 @router.post("", response_model=TicketDetail, status_code=201)
 def create_ticket(body: TicketCreate, session: Session = Depends(get_session)) -> TicketDetail:
-    svc = TicketService(session)
-    try:
-        prerequisites = resolve_prerequisites(session, body.depends_on)
-    except TicketNotFound as exc:
-        raise HTTPException(404, f"Prerequisite: {exc}") from exc
-    except ValueError as exc:
-        raise HTTPException(400, f"Prerequisite: {exc}") from exc
-    try:
-        ticket = svc.create_ticket(
-            workspace_slug=body.workspace_slug,
-            title=body.title,
-            work_item_type=body.work_item_type,
-            parent_ticket_id=body.parent_ticket_id,
-            description=body.description,
-            acceptance_criteria=body.acceptance_criteria,
-            priority=body.priority,
-            milestone=body.milestone,
-            external_id=body.external_id,
-            depends_on=prerequisites,
-        )
-    except SizeCapError as exc:
-        # Before the generic arm below, which both cap errors would otherwise
-        # reach: they are `ValueError` subclasses, so arm order is what decides
-        # whether the operator gets the structured detail or agent prose.
-        raise HTTPException(400, detail=exc.payload) from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return _detail_reply(session, ticket.id)
+    return run_rest_operation(session, OperationId.TICKET_CREATE, body.model_dump())
 
 
 @router.post("/import/preview")
@@ -354,25 +334,12 @@ def add_ticket_dependency(
     body: TicketDependencyRequest,
     session: Session = Depends(get_session),
 ) -> TicketDetail:
-    """Link this ticket to wait for another (``depends_on`` is a UUID or external_id)."""
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    try:
-        prerequisite = OrchestrationCallbackService(session).resolve_ticket(
-            ticket_id=body.depends_on
-        )
-    except ValueError as exc:
-        raise HTTPException(404, f"Prerequisite ticket not found: {body.depends_on}") from exc
-    try:
-        TicketDependencyService(session).add_dependency(
-            ticket.id, prerequisite.id, created_by="user"
-        )
-    except DependencyCycleError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return _detail_reply(session, ticket_id)
+    """Link this ticket to wait for another; both a UUID or an external id."""
+    return run_rest_operation(
+        session,
+        OperationId.TICKET_DEPENDENCY_ADD,
+        {**body.model_dump(), "ticket_id": ticket_id},
+    )
 
 
 @router.delete("/{ticket_id}/dependencies/{depends_on_id}", response_model=TicketDetail)
@@ -381,11 +348,11 @@ def remove_ticket_dependency(
     depends_on_id: str,
     session: Session = Depends(get_session),
 ) -> TicketDetail:
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    TicketDependencyService(session).remove_dependency(ticket.id, depends_on_id)
-    return _detail_reply(session, ticket_id)
+    return run_rest_operation(
+        session,
+        OperationId.TICKET_DEPENDENCY_REMOVE,
+        {"ticket_id": ticket_id, "depends_on": depends_on_id},
+    )
 
 
 @router.post("/{ticket_id}/relations", response_model=TicketDetail)
@@ -394,22 +361,15 @@ def add_ticket_relation(
     body: TicketRelationRequest,
     session: Session = Depends(get_session),
 ) -> TicketDetail:
-    """Relate this ticket to another (``related_to`` is a UUID or external_id).
+    """Relate this ticket to another; both a UUID or an external id.
 
     Symmetric and non-blocking: both tickets list the other, and neither waits.
     """
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    try:
-        other = OrchestrationCallbackService(session).resolve_ticket(ticket_id=body.related_to)
-    except ValueError as exc:
-        raise HTTPException(404, f"Related ticket not found: {body.related_to}") from exc
-    try:
-        TicketRelationService(session).add_relation(ticket.id, other.id, created_by="user")
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return _detail_reply(session, ticket_id)
+    return run_rest_operation(
+        session,
+        OperationId.TICKET_RELATION_ADD,
+        {**body.model_dump(), "ticket_id": ticket_id},
+    )
 
 
 @router.delete("/{ticket_id}/relations/{related_id}", response_model=TicketDetail)
@@ -418,11 +378,11 @@ def remove_ticket_relation(
     related_id: str,
     session: Session = Depends(get_session),
 ) -> TicketDetail:
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    TicketRelationService(session).remove_relation(ticket.id, related_id)
-    return _detail_reply(session, ticket_id)
+    return run_rest_operation(
+        session,
+        OperationId.TICKET_RELATION_REMOVE,
+        {"ticket_id": ticket_id, "related_to": related_id},
+    )
 
 
 @router.get("/{ticket_id}/workflow-reassignment", response_model=dict)
@@ -464,10 +424,16 @@ def get_ticket_ledger(
     return ledger_payload(runs, failed_run_error_tails(session, runs), capacity_wait=waits)
 
 
+class ArtifactFeedQuery(
+    OperationQuery, operation=OperationId.ARTIFACT_FEED, supplied={"ticket_id"}
+):
+    """How much of the ticket's artifact feed to read."""
+
+
 @router.get("/{ticket_id}/artifacts", response_model=dict)
 def get_ticket_artifacts(
     ticket_id: str,
-    limit: int = 200,
+    query: Annotated[ArtifactFeedQuery, Query()],
     session: Session = Depends(get_session),
 ) -> dict:
     """Raw artifact feed for this ticket (newest first).
@@ -476,7 +442,34 @@ def get_ticket_artifacts(
     attach — including ad-hoc kinds that never map to Diff/Logs/Context tabs.
     """
     return run_rest_operation(
-        session, OperationId.ARTIFACT_FEED, {"ticket_id": ticket_id, "limit": limit}
+        session, OperationId.ARTIFACT_FEED, {**query.model_dump(), "ticket_id": ticket_id}
+    )
+
+
+class OperatorQuestionsQuery(
+    OperationQuery,
+    operation=OperationId.OPERATOR_QUESTION_LIST,
+    supplied={"ticket_id"},
+    # One ticket's questions; the workspace-wide list is an agent's.
+    hidden={"workspace_slug"},
+    # The ticket panel shows the answered questions too, as the history of
+    # what the operator decided; an agent asks for them by name.
+    defaults={"include_settled": True},
+):
+    """Which of the ticket's operator questions to list."""
+
+
+@router.get("/{ticket_id}/operator-questions", response_model=dict)
+def get_ticket_operator_questions(
+    ticket_id: str,
+    query: Annotated[OperatorQuestionsQuery, Query()],
+    session: Session = Depends(get_session),
+) -> dict:
+    """The questions agents asked the operator on this ticket, open ones first."""
+    return run_rest_operation(
+        session,
+        OperationId.OPERATOR_QUESTION_LIST,
+        {**query.model_dump(), "ticket_id": ticket_id},
     )
 
 
@@ -486,41 +479,13 @@ def update_ticket(
     body: TicketPatchRequest,
     session: Session = Depends(get_session),
 ) -> TicketDetail:
-    ticket = session.get(Ticket, ticket_id)
-    if not ticket:
-        raise HTTPException(404, "Ticket not found")
-    if body.expected_revision is not None:
-        # The guard lives here, at the caller-driven edge, and not inside
-        # `update_ticket_manual`: that applier has ten non-test callers, two
-        # caller-driven (this one and the MCP update_ticket handler) and eight
-        # system writers. Inside it, the orchestrator's exemption would be "the
-        # optional field was None" on eight call sites that reach it by
-        # accident; out here those writes never reach the guard at all. It runs
-        # before the try block because a conflict is not a `ValueError` and must
-        # not be reachable by the 400 arm below. It runs after the 404 lookup
-        # because a conflict about a ticket that does not exist would send a
-        # caller hunting a concurrent writer instead of a typo.
-        try:
-            guard_ticket_revision(
-                session, ticket_id=ticket.id, expected_revision=body.expected_revision
-            )
-        except TicketRevisionConflict as exc:
-            # A dict detail, so `current_revision` reaches the client as a
-            # number rather than as prose a caller has to regex back out.
-            raise HTTPException(409, detail=exc.payload) from exc
-    orch = OrchestrationService(session)
-    try:
-        # The body is passed through unchanged: the token is an edge concern and
-        # the applier reads nothing new.
-        orch.update_ticket_manual(ticket, body)
-    except SizeCapError as exc:
-        # Same arm order as `create_ticket`, for the same reason, and the same
-        # structured-detail shape this route already answers its 409 with.
-        raise HTTPException(400, detail=exc.payload) from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    session.refresh(ticket)
-    return _detail_reply(session, ticket_id)
+    # `None` is "not supplied" throughout the model, so it is left out; ""
+    # stays, since it detaches a parent or clears an override.
+    return run_rest_operation(
+        session,
+        OperationId.TICKET_UPDATE,
+        {**body.model_dump(exclude_none=True), "ticket_id": ticket_id},
+    )
 
 
 @router.delete("/{ticket_id}")

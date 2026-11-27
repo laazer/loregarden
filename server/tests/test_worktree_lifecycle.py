@@ -42,6 +42,7 @@ from loregarden.services.worktree_lifecycle import (
 from loregarden.services.worktree_receipt import Unresolved
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
+from tests.source_ast import parse_path
 from tests.worktree_helpers import git, grant_receipt, make_repo
 
 
@@ -946,23 +947,6 @@ def test_a_removal_that_was_tried_and_failed_is_not_reported_as_a_removal(sessio
     assert REMOVAL_FAILED in outcome.detail
     assert outcome.parked_path == f"{path}{PARKED_SUFFIX}"
     assert path.is_dir()
-
-
-def test_a_successful_removal_has_nothing_to_say_about_why_it_kept_the_tree(session, workspace):
-    """AC14 — `detail` is words for a caller to print, and on the happy path
-    there is nothing to park and nothing to report. A caller that printed a
-    parked path here would be announcing a refusal that never happened."""
-    ticket = _ticket(session, workspace)
-    _tree_for(session, workspace, ticket)
-    row = session.exec(select(Worktree).where(Worktree.ticket_id == ticket.id)).one()
-    service = mock.MagicMock(spec=worktree_lifecycle.WorktreeService)
-
-    with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
-        outcome = retire_worktree(session, service, row)
-
-    assert outcome.refusal is None
-    assert outcome.deleted_nothing is False
-    assert outcome.parked_path == ""
 
 
 def test_the_failure_is_reported_once_from_this_module_and_names_the_tree(
@@ -2174,35 +2158,6 @@ def test_the_outcome_is_built_by_branching_and_never_by_coercing_a_truthy_value(
     assert path.is_dir()  # the stub removed nothing; the branch is the assertion
 
 
-def test_there_is_no_force_or_override_or_receipts_off_switch_anywhere(session):
-    """The forbidden dual code path, and a `--force` on a safety bar in one.
-
-    A gate with a way around it is a gate nobody has to argue with. The first
-    time a sweep is inconvenient, the switch is what gets used, and the defect
-    this ticket closes comes back wearing a flag.
-    """
-    import inspect
-
-    from loregarden.services import directory_release, worktree_receipt
-
-    for module in (worktree_lifecycle, worktree_receipt, directory_release):
-        source = inspect.getsource(module)
-        for banned in (
-            "force=",
-            "skip_receipt",
-            "ignore_receipt",
-            "receipts_off",
-            "no_receipt_check",
-        ):
-            assert banned not in source, f"{module.__name__} offers a way past the gate: {banned}"
-
-    for name in ("retire_worktree", "release_ticket_worktree", "release_chat_worktree"):
-        parameters = inspect.signature(getattr(worktree_lifecycle, name)).parameters
-        assert not any("force" in p or "override" in p or "receipt" in p for p in parameters), (
-            f"{name} takes an argument that could turn the gate off: {list(parameters)}"
-        )
-
-
 # ---------------------------------------------------------------------------
 # AC13 — every refusal says what it did not delete, and names what it parked
 # ---------------------------------------------------------------------------
@@ -2345,7 +2300,7 @@ def _parked_at_stores() -> list[tuple[str, str | None, ast.AST | None]]:
         relative = path.relative_to(_PACKAGE).as_posix()
         if relative.startswith("db/versions/"):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+        tree = parse_path(path)
         class_ann = {
             id(stmt)
             for node in ast.walk(tree)

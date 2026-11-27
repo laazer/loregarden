@@ -20,7 +20,7 @@ from unittest import mock
 
 import pytest
 from loregarden.mcp.operation_tools import OPERATION_TOOLS
-from loregarden.mcp.tool_ids import McpTool
+from loregarden.mcp.tool_ids import LOCAL_INSTANCE_MCP_TOOLS, McpTool
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Artifact, Ticket
 from loregarden.services.operations import (
@@ -37,6 +37,9 @@ from loregarden.services.operations import (
 )
 from loregarden.services.operations.ticket_reads import TicketRef
 from tests.factories import make_workspace_ticket
+
+# A registry check: runs on pre-commit (.lefthook/scripts/registry-checks.sh).
+pytestmark = pytest.mark.registry
 
 API = Path(__file__).resolve().parents[1] / "loregarden" / "api"
 LEDGER = Path(__file__).resolve().parent / "operation_ledger"
@@ -99,6 +102,14 @@ def test_each_transport_is_bound_or_says_why_not(operation: Operation):
         )
 
 
+#: Tools defined once in lore-eden (`lore_eden.instances.tools`), over the same
+#: manager its HTTP router serves the Instances panel from. That single
+#: definition is what an operation buys, so they are neither operations here
+#: nor debt in the ledger; `mcp/local_instance_tools.py` refuses to import if
+#: lore-eden's names and `LOCAL_INSTANCE_MCP_TOOLS` disagree.
+_DELEGATED_TO_LORE_EDEN = frozenset(tool.value for tool in LOCAL_INSTANCE_MCP_TOOLS)
+
+
 def test_every_mcp_tool_is_an_operation_or_in_the_ledger():
     tools = {tool.value for tool in McpTool}
     ledger = _ledger("mcp_tools.txt")
@@ -107,8 +118,11 @@ def test_every_mcp_tool_is_an_operation_or_in_the_ledger():
     assert not operations & ledger, (
         f"moved onto operations; remove from the ledger: {operations & ledger}"
     )
-    assert not tools - operations - ledger, (
-        f"new MCP tools must be operations (mcp/operation_tools.py): {tools - operations - ledger}"
+    assert not _DELEGATED_TO_LORE_EDEN & (ledger | operations), (
+        f"lore-eden defines these; remove them: {_DELEGATED_TO_LORE_EDEN & (ledger | operations)}"
+    )
+    assert not tools - operations - ledger - _DELEGATED_TO_LORE_EDEN, (
+        f"new MCP tools must be operations (mcp/operation_tools.py): {tools - operations - ledger - _DELEGATED_TO_LORE_EDEN}"
     )
     assert not ledger - tools, f"no such tool; remove from the ledger: {ledger - tools}"
 
@@ -127,6 +141,15 @@ def test_every_rest_route_runs_an_operation_or_is_in_the_ledger():
     )
     assert not ledger - set(routes), (
         f"no such route; remove from the ledger: {ledger - set(routes)}"
+    )
+
+
+@pytest.mark.parametrize("operation", OPERATIONS.values(), ids=lambda op: op.id.value)
+def test_a_reply_is_worded_only_for_a_transport_the_operation_is_offered_on(
+    operation: Operation,
+):
+    assert not set(operation.replies) & set(operation.unavailable_on), (
+        f"{operation.id} words a reply for a transport it refuses"
     )
 
 
@@ -161,7 +184,7 @@ def test_the_cli_is_held_to_its_own_opt_out(db_session):
     assert over_mcp["ticket_id"] == ticket.id
 
 
-def _renaming_read(session, ref: TicketRef) -> dict:
+def _renaming_read(session, ref: TicketRef, _caller: Caller) -> dict:
     ticket = ref.resolve(session)
     ticket.title = "renamed by a read"
     session.add(ticket)
