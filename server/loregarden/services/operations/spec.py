@@ -95,7 +95,10 @@ class OperationId(StrEnum):
     MEMORY_STATUS = "memory_status"
     MEMORY_RELATION_CREATE = "memory_relation_create"
     DOCKER_CAPACITY_STATUS = "docker_capacity_status"
+    #: The board as the page reads it: no poll, no measuring; a read.
+    DOCKER_CAPACITY_BOARD = "docker_capacity_board"
     DOCKER_LEASE_FORCE_RELEASE = "docker_lease_force_release"
+    DOCKER_LEASE_PRIORITIZE = "docker_lease_prioritize"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
@@ -130,6 +133,9 @@ class OperationId(StrEnum):
     REVIEW_LAUNCH = "review_launch"
     REVIEW_LAUNCH_STOP = "review_launch_stop"
     REVIEW_TRY = "review_try"
+    REVIEW_PREVIEW_STATUS = "review_preview_status"
+    REVIEW_PREVIEW_START = "review_preview_start"
+    REVIEW_CAPTURE_PAGES = "review_capture_pages"
 
 
 @dataclass(frozen=True)

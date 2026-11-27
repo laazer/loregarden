@@ -78,6 +78,10 @@ from loregarden.services.stage_retry_budget import (
     evaluate_standalone_stage_dispatch,
 )
 from loregarden.services.stage_transient_retry import clear_transient_retries
+from loregarden.services.stale_stage_parks import (
+    close_stale_parks,
+    refuse_answering_a_stale_park,
+)
 from loregarden.services.studio_routing import (
     find_terminal_stage,
     is_agentless_stage,
@@ -92,6 +96,7 @@ from loregarden.services.tree_publish_scheduler import refuse_closing_unpublishe
 from loregarden.services.unresolved_ledger import visible_unresolved
 from loregarden.services.workflow_service import (
     resolve_ticket_stages,
+    resolve_ticket_transitions,
     resolve_workspace_stages,
     workflow_instance_for,
 )
@@ -193,10 +198,7 @@ class OrchestrationService:
         return parse_stage_map(instance, stages).get(stage_key)
 
     def _resolve_transitions(self, ticket: Ticket) -> list[dict[str, str]]:
-        template = self.get_template_for_ticket(ticket)
-        if not template:
-            return []
-        return StateMachine.parse_transitions(template.transitions_json)
+        return resolve_ticket_transitions(self.session, ticket)
 
     def ensure_workflow_instance(
         self, ticket: Ticket, *, commit: bool = True
@@ -984,6 +986,9 @@ class OrchestrationService:
         self.session.add(ticket)
         self.session.add(instance)
         self.session.commit()
+        close_stale_parks(
+            self.session, ticket, target_key, why="Closed when the stage was dispatched again"
+        )
 
         # Pin the agent-definition version this run executes under, for
         # reproducibility (which definition produced this run's behavior).
@@ -1157,6 +1162,7 @@ class ApprovalService(ExitActionApprovalMixin):
         if approval.status != ApprovalStatus.PENDING:
             raise ValueError("Approval already resolved")
         refuse_rerunning_a_closed_ticket(self.session, approval)
+        refuse_answering_a_stale_park(self.session, approval)
         # Approve and reject both close it; neither may lose unpublished work.
         refuse_closing_unpublished(self.session, approval)
 

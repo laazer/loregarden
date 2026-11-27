@@ -686,8 +686,9 @@ def test_the_reducer_output_is_json_serialisable(server_document, client_documen
 
 def _mutmut_block():
     text = _SERVER_PYPROJECT.read_text()
-    start = text.index("[tool.mutmut]")
-    rest = text[start + len("[tool.mutmut]") :]
+    marker = "\n[tool.mutmut]\n"
+    start = text.index(marker)
+    rest = text[start + len(marker) :]
     end = rest.find("\n[")
     return rest if end == -1 else rest[:end]
 

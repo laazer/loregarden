@@ -48,6 +48,7 @@ import { describeError } from "../../state/toastStore";
 import { formatApprovalResolveError } from "../../utils/approvalErrors";
 import { ApprovalCard, type ApprovalResolvePayload } from "../ApprovalCard";
 import { ApprovalDetailModal } from "../ApprovalDetailModal";
+import { InboxSection } from "./InboxSection";
 
 export interface ApprovalsListProps {
   /**
@@ -67,6 +68,16 @@ export interface ApprovalsListProps {
    * open it into, which removes the button rather than leaving it inert.
    */
   onInspect?: (approval: Approval) => void;
+  /** Open a stage gate on the review page. Omitted, as above, where there is no route. */
+  onOpenReview?: (approval: Approval) => void;
+  /**
+   * The workspace groups folded away, and how to fold one. Omitted where nothing
+   * keeps the choice, which leaves the headings plain.
+   */
+  groupFolding?: {
+    isCollapsed: (workspaceSlug: string) => boolean;
+    onToggle: (workspaceSlug: string) => void;
+  };
 }
 
 /**
@@ -92,7 +103,13 @@ function isColdFailure(query: { data: unknown; errorUpdateCount: number }): bool
   return query.data === undefined && query.errorUpdateCount > 0;
 }
 
-export function ApprovalsList({ workspaceSlug, isActive, onInspect }: ApprovalsListProps) {
+export function ApprovalsList({
+  workspaceSlug,
+  isActive,
+  onInspect,
+  onOpenReview,
+  groupFolding,
+}: ApprovalsListProps) {
   const qc = useQueryClient();
   const [expandedApproval, setExpandedApproval] = useState<Approval | null>(null);
 
@@ -171,6 +188,12 @@ export function ApprovalsList({ workspaceSlug, isActive, onInspect }: ApprovalsL
     onInspect(approval);
   };
 
+  const openReview = (approval: Approval) => {
+    if (onOpenReview === undefined) return;
+    setExpandedApproval(null);
+    onOpenReview(approval);
+  };
+
   // One card, wherever it is rendered. Keyed by the approval's id and matched
   // to the in-flight mutation by the same id — never by position, which
   // grouping no longer agrees with.
@@ -182,6 +205,7 @@ export function ApprovalsList({ workspaceSlug, isActive, onInspect }: ApprovalsL
       onRecheck={(payload) => resolveApproval.mutate({ id: a.id, action: "recheck", ...payload })}
       onReject={(payload) => resolveApproval.mutate({ id: a.id, action: "reject", ...payload })}
       onInspect={onInspect !== undefined && a.ticket_id ? () => inspect(a) : undefined}
+      onOpenReview={onOpenReview !== undefined ? () => openReview(a) : undefined}
       onIgnore={(reason) => resolveApproval.mutate({ id: a.id, action: "ignore", response: reason })}
       hasDuplicate={duplicates.has(a.id)}
       collapsible
@@ -209,21 +233,21 @@ export function ApprovalsList({ workspaceSlug, isActive, onInspect }: ApprovalsL
       )}
       {grouped
         ? groups.map((group) => (
-            <section
+            <InboxSection
               // Keyed by the slug, not the index, so a group that changes
               // position re-parents none of its cards.
               key={group.workspaceSlug}
-              className="inbox-section"
-              aria-label={`${group.workspaceSlug} — ${group.approvals.length} pending approval${
+              heading="h3"
+              title={group.workspaceSlug}
+              label={`${group.workspaceSlug} — ${group.approvals.length} pending approval${
                 group.approvals.length === 1 ? "" : "s"
               }`}
+              count={group.approvals.length}
+              collapsed={groupFolding?.isCollapsed(group.workspaceSlug)}
+              onToggle={groupFolding ? () => groupFolding.onToggle(group.workspaceSlug) : undefined}
             >
-              <div className="inbox-section-header">
-                <h3 className="inbox-section-title">{group.workspaceSlug}</h3>
-                <span className="count-pill">{group.approvals.length}</span>
-              </div>
               {group.approvals.map(renderCard)}
-            </section>
+            </InboxSection>
           ))
         : groups.flatMap((group) => group.approvals.map(renderCard))}
       {showEmptyHint ? (

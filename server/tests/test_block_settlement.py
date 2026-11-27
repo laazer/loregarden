@@ -40,6 +40,7 @@ from loregarden.services.repair_brief import repair_brief_for
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds
+from tests.source_ast import parse_source
 
 PARALLEL_STAGE = "script_review"
 
@@ -339,6 +340,7 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/run_completion.py:advance_stage_after_run": "settles",
     "services/run_completion.py:_block_on_report": "settles",
     "services/run_service.py:settle_stranded_stages": "settles",
+    "services/run_service.py:_hold_idle_ticket": "delegates: orchestration_callbacks.block_ticket",
     "services/queue_repair_settle.py:reblock_settled": (
         "exempt: it restores a block that was already settled when it first blocked, with the "
         "kind recorded then; the lane hold that re-armed it was that settlement's repair, and "
@@ -421,7 +423,7 @@ def _sources() -> dict[str, str]:
 
 @functools.cache
 def _tree(relative: str) -> ast.Module:
-    return ast.parse(_sources()[relative], filename=relative)
+    return parse_source(_sources()[relative], relative)
 
 
 def _trees_mentioning(*needles: str) -> list[tuple[str, ast.Module]]:

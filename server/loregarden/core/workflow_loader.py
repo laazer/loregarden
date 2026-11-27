@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import yaml
 from loregarden.config import settings
+from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     Ticket,
     WorkflowStageDef,
@@ -72,6 +73,23 @@ UNRESOLVED_SCENES_ITEM = (
     "the branch diff could not be read, so identify them from the ticket's changes"
 )
 
+#: A description can run to 40 KB of spec. The gate quotes what the change is for.
+MAX_INTENT_CHARS = 400
+
+
+def _lead(text: str) -> str:
+    """The first paragraph of prose in ``text``, cut at a word past the limit.
+
+    Skips headings and ``**Label:** value`` lines, which is how an imported
+    description opens; a description made only of those is quoted from its start.
+    """
+    paragraphs = [" ".join(p.split()) for p in text.split("\n\n")]
+    prose = [p for p in paragraphs if p and not p.startswith(("#", "**"))]
+    lead = prose[0] if prose else " ".join(text.split())
+    if len(lead) <= MAX_INTENT_CHARS:
+        return lead
+    return lead[:MAX_INTENT_CHARS].rsplit(" ", 1)[0].rstrip() + " …"
+
 
 def expand_gate_checklist(
     ticket: Ticket, checklist: list[str], *, scenes: list[str] | None = None
@@ -121,7 +139,7 @@ def expand_gate_checklist(
         elif token == TICKET_INTENT_PLACEHOLDER:
             intent = (ticket.description or "").strip()
             expanded.append(
-                f"Play it and judge whether it delivers what the ticket asked for — {intent}"
+                f"Play it and judge whether it delivers what the ticket asked for — {_lead(intent)}"
                 if intent
                 else GENERIC_INTENT_ITEM
             )
@@ -129,11 +147,7 @@ def expand_gate_checklist(
             if scenes is None:
                 expanded.append(UNRESOLVED_SCENES_ITEM)
             else:
-                expanded.extend(
-                    f"Open `{scene}` in the editor, run it, and play through this change — "
-                    "it must reach a playable state with no errors"
-                    for scene in scenes
-                )
+                expanded.extend(f"Open `{scene}` and play through this change" for scene in scenes)
         else:
             expanded.append(item)
     return expanded
@@ -207,19 +221,40 @@ def get_template_stages_at_version(
     in-flight ticket runs against the definition it started under even if the
     template is later edited. Falls back to the live template when unpinned
     (pre-versioning rows) or when the snapshot is missing."""
-    if version is None or version == template.version:
+    snap = _pinned_snapshot(session, template, version)
+    if snap is None:
         return get_template_stages(template)
+    raw = json.loads(snap.get("stages_json") or "[]")
+    return [WorkflowStageDef.model_validate(item) for item in raw]
+
+
+def get_template_transitions_at_version(
+    session: Session, template: WorkflowTemplate, version: int | None
+) -> list[dict[str, str]]:
+    """The transitions that go with `get_template_stages_at_version`'s stages.
+
+    The two must come from the same version. Transitions used to be read from the
+    live template whatever the pin, so an edit that added a stage (`implement` →
+    `verify`) sent every ticket pinned before it to a stage it does not have.
+    """
+    snap = _pinned_snapshot(session, template, version)
+    raw = template.transitions_json if snap is None else snap.get("transitions_json") or "[]"
+    return StateMachine.parse_transitions(raw)
+
+
+def _pinned_snapshot(
+    session: Session, template: WorkflowTemplate, version: int | None
+) -> dict | None:
+    """The snapshot a pin resolves to, or None where the live template answers."""
+    if version is None or version == template.version:
+        return None
     row = session.exec(
         select(WorkflowTemplateVersion).where(
             WorkflowTemplateVersion.template_id == template.id,
             WorkflowTemplateVersion.version == version,
         )
     ).first()
-    if not row:
-        return get_template_stages(template)
-    snap = json.loads(row.snapshot_json or "{}")
-    raw = json.loads(snap.get("stages_json") or "[]")
-    return [WorkflowStageDef.model_validate(item) for item in raw]
+    return json.loads(row.snapshot_json or "{}") if row else None
 
 
 def stage_display_name(template: WorkflowTemplate, stage_key: str) -> str:

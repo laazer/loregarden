@@ -1,20 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
-import { reviewApi, type ReviewBuild } from "../api/reviewApi";
+import type { ReviewBuild } from "../api/reviewApi";
 import { ReviewItemPanel } from "../components/review/ReviewItemPanel";
 import { ReviewLaunchPanel } from "../components/review/ReviewLaunchPanel";
 import { PageTopbar } from "../components/TopbarPageSlot";
 import { Button } from "../components/ui/Button";
 import { PaneSkeleton } from "../components/ui/PaneSkeleton";
-import { REVIEW_QUEUE_KEY } from "../hooks/useReviewLaunch";
+import { useReviewQueue } from "../hooks/useScreenTicket";
 import { pathForPage } from "../lib/appNavigation";
+import { reviewBuildKey, selectReview } from "../lib/reviewSelection";
 import "./ReviewPage.css";
-
-function buildKey(build: ReviewBuild): string {
-  return `${build.workspace_slug}:${build.ref}`;
-}
 
 /**
  * "What is waiting for me to look at it, and what do I run to look?"
@@ -22,40 +18,27 @@ function buildKey(build: ReviewBuild): string {
  * Every human gate, grouped by the build that holds it — for a milestone,
  * the integration branch its tickets landed on, so one launch covers them
  * all. The reviewer walks the group ticket by ticket: open the scene or page,
- * tick the criteria, read what the agent captured, decide. Deciding moves on
+ * do the steps, read what the agent captured, decide. Deciding moves on
  * to the next one.
  *
  * `?workspace=` narrows to one workspace; `?build=` and `?item=` hold the
- * place so a link (or a reload) lands on the same ticket.
+ * place so a link (or a reload) lands on the same ticket; `?approval=` names
+ * the gate itself, for links from the inbox.
  */
 export function ReviewPage() {
   const [params, setParams] = useSearchParams();
   const workspace = params.get("workspace") ?? "";
-  const queue = useQuery({
-    queryKey: [...REVIEW_QUEUE_KEY, workspace],
-    queryFn: () => reviewApi.queue(workspace || undefined),
-    meta: { suppressErrorToast: true },
-  });
+  const queue = useReviewQueue(workspace);
 
   const builds = useMemo(() => queue.data?.builds ?? [], [queue.data]);
-  const selected =
-    builds.find((b) => buildKey(b) === params.get("build")) ??
-    builds[0] ??
-    null;
+  const { build: selected, index, item } = selectReview(builds, params);
   const itemCount = selected?.items.length ?? 0;
-  const requested = Number(params.get("item") ?? 0);
-  const index =
-    itemCount === 0
-      ? 0
-      : Math.min(
-          Math.max(0, Number.isFinite(requested) ? requested : 0),
-          itemCount - 1,
-        );
-  const item = selected?.items[index] ?? null;
 
   const go = (next: { build?: ReviewBuild; item?: number }) => {
     const p = new URLSearchParams(params);
-    if (next.build) p.set("build", buildKey(next.build));
+    p.delete("approval");
+    if (!next.build && selected) p.set("build", reviewBuildKey(selected));
+    if (next.build) p.set("build", reviewBuildKey(next.build));
     p.set("item", String(next.item ?? 0));
     setParams(p, { replace: true });
   };
@@ -110,9 +93,9 @@ export function ReviewPage() {
         </h2>
         <ul aria-label="Builds to review">
           {builds.map((build) => {
-            const current = buildKey(build) === buildKey(selected);
+            const current = reviewBuildKey(build) === reviewBuildKey(selected);
             return (
-              <li key={buildKey(build)}>
+              <li key={reviewBuildKey(build)}>
                 <Button
                   variant="plain"
                   className="review-build-button"
@@ -158,7 +141,7 @@ export function ReviewPage() {
               ? `${selected.items.length} tickets in one build`
               : `${selected.items[0]?.ticket.external_id ?? "Ticket"} on its own branch`}
           </h2>
-          <ReviewLaunchPanel build={selected} />
+          {item ? <ReviewLaunchPanel build={selected} item={item} /> : null}
         </section>
 
         <div className="review-walk-body">

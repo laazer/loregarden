@@ -32,11 +32,13 @@ from loregarden.services import merge_queue_github, merge_queue_loop
 from loregarden.services.git_merge_noco import MergeOutcome
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_queue import Candidate, enqueue, transition, withdraw
+from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun
 from loregarden.services.merge_queue_github import RequiredChecksUnavailable, StagedPullRequest
 from loregarden.services.merge_queue_loop import MergeQueueLoop, MergeVerdict, merge_verdict
 from loregarden.services.pull_request_merge import MergeFailed
 from loregarden.services.ticket_pull_request import GhCheck
 from sqlmodel import Session
+from tests.repo_templates import from_template
 
 REQUIRED = ["Server (Python)", "Client (TypeScript)", "PR UX section", "PR fix coverage"]
 
@@ -58,19 +60,31 @@ def commit_file(repo: Path, branch: str, name: str, content: str) -> str:
 
 
 @pytest.fixture(name="origin")
-def origin_fixture(tmp_path):
-    origin = tmp_path / "origin.git"
-    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+def origin_fixture(tmp_path, request):
+    """A bare origin holding the clone's seed commit; the clone is beside it as `repo`.
+
+    Built once per process (`tests/repo_templates.py`): the pair took nine git
+    launches per test. A test that takes `entry` gets the pair with that entry's
+    branch already committed and published, which took nine more.
+    """
+    if "entry" in request.fixturenames:
+        pair = from_template(
+            tmp_path / "mq", "merge_queue_pair_entry", _build_pair_with_entry, repos=("repo",)
+        )
+    else:
+        pair = from_template(tmp_path / "mq", "merge_queue_pair", _build_pair, repos=("repo",))
+    return pair / "origin.git"
+
+
+def _build_pair(root: Path) -> None:
+    root.mkdir()
+    origin = root / "origin.git"
+    git(root, "init", "-q", "--bare", "-b", "main", str(origin))
     # The fake GitHub commits its squash here; a CI runner has no ambient identity.
     git(origin, "config", "user.email", "github@example.com")
     git(origin, "config", "user.name", "GitHub")
-    return origin
-
-
-@pytest.fixture(name="repo")
-def repo_fixture(tmp_path, origin):
-    repo = tmp_path / "repo"
-    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    repo = root / "repo"
+    git(root, "init", "-q", "-b", "main", str(repo))
     git(repo, "config", "user.email", "t@example.com")
     git(repo, "config", "user.name", "Test")
     git(repo, "config", "commit.gpgsign", "false")
@@ -79,6 +93,24 @@ def repo_fixture(tmp_path, origin):
     git(repo, "commit", "-q", "-m", "seed")
     git(repo, "remote", "add", "origin", str(origin))
     git(repo, "push", "-q", "origin", "main")
+
+
+#: The PR and branch the `entry` fixture admits.
+ENTRY_PR = 7
+ENTRY_BRANCH = "integration/lg-1"
+ENTRY_FILE = "feature.txt"
+
+
+def _build_pair_with_entry(root: Path) -> None:
+    _build_pair(root)
+    _publish(root / "repo", ENTRY_BRANCH, ENTRY_FILE)
+
+
+@pytest.fixture(name="repo")
+def repo_fixture(origin):
+    repo = origin.parent / "repo"
+    # The template's clone names the template's origin; point it at this copy.
+    git(repo, "remote", "set-url", "origin", str(origin))
     return repo
 
 
@@ -144,9 +176,19 @@ class FakeGitHub:
         self.unreachable = False
         #: GitHub refuses the rules read, as for a private repo on the free plan.
         self.no_rulesets = False
+        self.required = list(REQUIRED)
         self.head_tree_override = ""
         self.merges: list[tuple[int, str]] = []
         self.on_read = None
+        self.log = "E   AssertionError: the tail of the log"
+        #: Actions jobs by check URL; a check with none is not an Actions job.
+        self.jobs: dict[str, ActionsJob] = {}
+        self.jobs_unreachable = False
+        self.attempts: dict[int, int] = {}
+        #: Actions runs that have not ended.
+        self.running: set[int] = set()
+        self.reruns: list[int] = []
+        self.rerun_refused = ""
 
     def open(self, number: int, head_branch: str) -> None:
         self.prs[number] = head_branch
@@ -157,7 +199,7 @@ class FakeGitHub:
             raise GitHubReadError("GitHub did not answer within 30s")
         if self.no_rulesets:
             raise RequiredChecksUnavailable("GitHub will not show main's rules on this plan")
-        return list(REQUIRED)
+        return list(self.required)
 
     def commit_checks(self, sha: str) -> list[GhCheck]:
         return list(self.checks.get(sha, []))
@@ -187,7 +229,22 @@ class FakeGitHub:
         )
 
     def failure_log(self, checks: list[GhCheck]) -> str:
-        return "E   AssertionError: the tail of the log"
+        return self.log
+
+    def failed_job(self, url: str) -> ActionsJob | None:
+        if self.jobs_unreachable:
+            raise GitHubReadError("GitHub did not answer within 30s")
+        return self.jobs.get(url)
+
+    def actions_run(self, run_id: int) -> ActionsRun:
+        status = "in_progress" if run_id in self.running else "completed"
+        return ActionsRun(run_attempt=self.attempts[run_id], status=status)
+
+    def rerun_failed_jobs(self, run_id: int) -> str:
+        self.reruns.append(run_id)
+        if not self.rerun_refused:
+            self.attempts[run_id] += 1
+        return self.rerun_refused
 
     def merge(self, number: int, head_sha: str) -> str:
         """GitHub's squash: the head's tree merged onto the base, as one new commit."""
@@ -211,13 +268,26 @@ def github_fixture(origin):
         yield fake
 
 
+def _publish(repo: Path, branch: str, name: str) -> str:
+    """Commit ``name`` on a new ``branch`` off main and push it as the PR head."""
+    git(repo, "branch", branch, "main")
+    head = commit_file(repo, branch, name, f"{name} work\n")
+    git(repo, "push", "-q", "origin", f"{head}:refs/heads/publish/{branch}")
+    return head
+
+
 def _admit(
     session, workspace, repo, github, ticket, *, pr: int, branch: str, name: str
 ) -> MergeQueueEntry:
-    git(repo, "branch", branch, "main")
-    head = commit_file(repo, branch, name, f"{name} work\n")
+    return _enqueue(
+        session, workspace, github, ticket, pr=pr, branch=branch, head=_publish(repo, branch, name)
+    )
+
+
+def _enqueue(
+    session, workspace, github, ticket, *, pr: int, branch: str, head: str
+) -> MergeQueueEntry:
     publish = f"publish/{branch}"
-    git(repo, "push", "-q", "origin", f"{head}:refs/heads/{publish}")
     github.open(pr, publish)
     admission = enqueue(
         session,
@@ -248,17 +318,10 @@ def _move_main(repo: Path, name: str) -> str:
 
 @pytest.fixture(name="entry")
 def entry_fixture(session, workspace, repo, github):
+    # The origin fixture copied a pair whose clone already published the branch.
     ticket = _ticket(session, workspace, "lg-1")
-    return _admit(
-        session,
-        workspace,
-        repo,
-        github,
-        ticket,
-        pr=7,
-        branch="integration/lg-1",
-        name="feature.txt",
-    )
+    head = git(repo, "rev-parse", f"refs/heads/{ENTRY_BRANCH}")
+    return _enqueue(session, workspace, github, ticket, pr=ENTRY_PR, branch=ENTRY_BRANCH, head=head)
 
 
 def test_a_staged_commit_whose_checks_pass_lands_its_own_tree(
@@ -431,6 +494,23 @@ def test_a_repo_that_cannot_require_checks_and_ran_none_never_lands_unverified(
 
     assert entry.state is MergeQueueState.FAILED
     assert "nothing to verify" in entry.detail
+    assert "this plan" in entry.detail
+    assert github.merges == []
+
+
+def test_a_base_that_requires_nothing_never_lands_unverified_and_says_why(
+    session, workspace, github, entry
+):
+    """GitHub answered "none", so there is no stand-in reason to borrow; the refusal has its own."""
+    github.required = []
+    github.pass_everything = True
+    _cycle(session, workspace, github)
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.FAILED
+    assert "requires no status checks on main" in entry.detail
+    assert "this plan" not in entry.detail
     assert github.merges == []
 
 
@@ -481,6 +561,44 @@ def test_a_failing_required_check_fails_the_entry_with_its_log(session, workspac
     assert entry.state is MergeQueueState.FAILED
     assert "Server (Python)" in entry.detail
     assert "the tail of the log" in entry.log_tail
+
+
+def test_a_failing_check_the_base_does_not_require_fails_the_entry(
+    session, workspace, github, entry
+):
+    """#952: Visual QA failed on the staged commit and the queue landed it."""
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+    github.checks[entry.staged_sha] = [
+        _check("Visual QA (seeded sandbox)", "FAILURE"),
+        *[_check(name, "SUCCESS") for name in REQUIRED],
+    ]
+
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.FAILED
+    assert "Visual QA (seeded sandbox)" in entry.detail
+    assert github.merges == []
+
+
+def test_a_check_the_base_does_not_require_is_waited_for_then_lands_once_it_passes(
+    session, workspace, github, entry
+):
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+    required = [_check(name, "SUCCESS") for name in REQUIRED]
+    github.checks[entry.staged_sha] = [*required, GhCheck(name="Visual QA", status="IN_PROGRESS")]
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.TESTING
+    assert entry.wait is MergeQueueWait.CHECKS_RUNNING
+    assert "Visual QA" in entry.detail
+
+    github.checks[entry.staged_sha] = [*required, _check("Visual QA", "SKIPPED")]
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.MERGED
 
 
 def test_a_merge_check_that_cannot_answer_is_undetermined_never_clean():

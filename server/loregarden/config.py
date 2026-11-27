@@ -28,20 +28,23 @@ class Settings(BaseSettings):
 
     repo_root: Path = _find_repo_root()
     database_url: str = "sqlite:///data/loregarden.db"
-    #: Connections held open for the database pool, and the burst headroom above
-    #: it. Together they must cover everything that can want a connection at
-    #: once: one per in-flight sync request (FastAPI runs those in AnyIO's worker
-    #: threadpool, forty threads by default), plus every ``/ws/queue`` snapshot,
-    #: the reconciliation timer and run streaming.
+    #: Idle connections the database pool keeps, and how many more it may open
+    #: (-1: no limit). A limit deadlocks. FastAPI runs a sync endpoint in AnyIO's
+    #: forty threads, and one with a response model then queues for a *second*
+    #: turn on those threads to validate its response, with its session still
+    #: holding a connection. So connections held are bounded by requests in
+    #: flight, not by threads: at 20 + 40, past about a hundred requests, sixty
+    #: finished endpoints wait for a thread while forty threads wait for a
+    #: connection, and only the thirty-second pool timeout breaks it. On
+    #: 2026-11-25 that stopped the server until it was restarted.
     #:
-    #: Sizing them below that does not shed load, it relocates the queue — from
-    #: the threadpool, where waiting costs latency, to the connection pool, where
-    #: it costs a thirty-second timeout and a failed request. The values these
-    #: replace were SQLAlchemy's defaults, five and ten, which are meant for
-    #: databases where a connection is a server-side process. A SQLite
-    #: connection is a file handle; there is nothing to conserve by rationing it.
+    #: A SQLite connection is two descriptors (database and WAL), and the server
+    #: raises its limit to 65536 (``core.open_file_limit``), so descriptors run
+    #: out past twenty thousand requests in flight. SQLite keeps a closed
+    #: connection's database descriptor for reuse while any other is open, so the
+    #: count after a burst stays at that burst's peak and does not grow.
     db_pool_size: int = 20
-    db_max_overflow: int = 40
+    db_max_overflow: int = -1
     #: Seconds between reconciliation passes. Short enough that a wedged lane or
     #: a stranded stage clears itself well inside the time it takes an operator
     #: to notice; 0 or less turns the timer off and leaves repair to startup,
@@ -75,6 +78,13 @@ class Settings(BaseSettings):
     #: shutdown is worse than the interruption it is trying to avoid. 0 disables
     #: the wait, restoring the pre-drain behaviour of exiting immediately.
     drain_timeout_seconds: float = 20.0
+    #: Reloading onto a landed change while tickets are running (`reload_hold`):
+    #: how long the change waits for the machine to fall idle on its own, how long
+    #: new work is then held back (0 never holds), and how long after a hold that
+    #: did not work before the next.
+    follow_main_hold_after_seconds: float = 600.0
+    follow_main_hold_seconds: float = 2700.0
+    follow_main_hold_cooldown_seconds: float = 7200.0
     #: Files attached to Home chat turns, one directory per conversation.
     #: Relative paths resolve against ``repo_root``, beside the database.
     chat_attachments_dir: Path = Path("data/chat-attachments")
@@ -97,6 +107,11 @@ class Settings(BaseSettings):
     #: operator's `kill-server` or `~/.tmux.conf` cannot reach the agents on it.
     agent_tmux_socket: str = "loregarden"
     agent_context_dir: Path = Path("agent_context")
+    #: The agent_context/ of the checkout this code runs from, which `repo_root`
+    #: may not be: the CLI points `repo_root` at the primary checkout to reach the
+    #: shared database. A migration copies seed files that ship in its own commit,
+    #: so it reads them here; set below, never from the environment.
+    seed_context_dir: Path = Path("agent_context")
     workflow_templates_dir: Path = Path("agent_context/workflows")
     cli_adapter: str = "local"
     claude_model: str = ""
@@ -186,6 +201,10 @@ class Settings(BaseSettings):
     merge_queue_check_timeout_seconds: float = 5400.0
     # Restages one entry may take (base moved, push refused) before it fails.
     merge_queue_max_attempts: int = 6
+    # While a queue's head is testing or merging, its cycle also runs this often
+    # (`ci_poll_scheduler.run_merge_queue_fast_tick`): the head's own PR is read,
+    # never `gh pr list`, so it lands seconds after its last check. 0 disables.
+    merge_queue_fast_poll_seconds: float = 15.0
     # The dev server fast-forwards its own checkout onto landed main and reloads
     # (`services.follow_main`). Off by default so no test, sandbox or ad-hoc
     # server moves a checkout; `scripts/dev-server.sh` turns it on.
@@ -219,9 +238,10 @@ class Settings(BaseSettings):
     # poll. Capped hard: the call runs inside an agent's turn and spends the
     # run's wall-clock budget.
     docker_lease_inline_wait_max_seconds: float = 10.0
-    # A stage that declared a footprint waits this long for capacity before its
-    # run fails. The orchestrator is a background thread, so it may block where
-    # an MCP handler may not.
+    # A stage that declared a footprint waits in line while it moves; when nothing
+    # ahead has finished or been seen working for this long its run fails
+    # (services/capacity_line.py). The orchestrator is a background thread, so it
+    # may block where an MCP handler may not.
     docker_stage_wait_seconds: float = 300.0
     # Wait estimation and poll back-pressure. The estimate is what makes the
     # poll interval honest — a fixed interval wastes calls on a long wait and
@@ -258,14 +278,16 @@ class Settings(BaseSettings):
     host_load_max_age_seconds: float = 15.0
     # Every agent run holds a small host lease for its lifetime (see
     # services/run_capacity.py). A run waits in line while it moves; when nothing
-    # ahead has finished for this long it fails naming who holds the line
-    # (services/capacity_line.py). It once failed after this long however fast the
-    # line moved, which blocked a survey pass behind an orderly queue of suites.
+    # ahead has finished or been seen working for this long it fails naming who
+    # holds the line (services/capacity_line.py). It once failed after this long
+    # however fast the line moved, which blocked a survey pass behind an orderly
+    # queue of suites.
     agent_run_capacity_enabled: bool = True
     agent_run_capacity_wait_seconds: float = 1800.0
     # A transition's gate commands keep their place in line while it moves; when
-    # nothing ahead has finished for this long the gate reports UNAVAILABLE naming
-    # who holds the line — never passes unexamined (services/capacity_line.py).
+    # nothing ahead has finished or been seen working for this long the gate
+    # reports UNAVAILABLE naming who holds the line — never passes unexamined
+    # (services/capacity_line.py).
     gate_capacity_wait_seconds: float = 1800.0
 
     @field_validator("repo_root")
@@ -287,6 +309,7 @@ class Settings(BaseSettings):
 settings = Settings()
 settings.run_log_dir = settings.repo_root / settings.run_log_dir
 settings.agent_context_dir = settings.repo_root / settings.agent_context_dir
+settings.seed_context_dir = _find_repo_root() / "agent_context"
 settings.workflow_templates_dir = settings.repo_root / settings.workflow_templates_dir
 
 
@@ -309,6 +332,7 @@ _prime_cursor_api_key_env()
 prime_gh_user_env(repo_root=settings.repo_root)
 
 from loregarden.services.memory_config import load_local_memory_config_into_settings  # noqa: E402
+from loregarden.services.memory_scope import graph_path_for_workspace  # noqa: E402
 
 # A sandbox's database and memory come from its launcher's environment. The
 # local file could point either back at main's — it is in the checkout, and
@@ -347,13 +371,18 @@ def _memory_sqlite_base_path() -> Path | None:
 
 
 def resolved_memory_sqlite_path(workspace_slug: str = "") -> Path | None:
-    base = _memory_sqlite_base_path()
-    if not base:
-        return None
-    slug = workspace_slug.strip()
-    if not slug:
-        return base
-    return base.parent / slug / base.name
+    """The workspace's graph file, under the one slug rule.
+
+    This was a verbatim second copy of that rule, unguarded: it stripped the
+    slug and joined it raw, so `'/etc'` discarded the vault root entirely,
+    `'   '` collapsed onto the shared multi-tenant base file, and
+    `'./loregarden'` was silently rewritten onto a live workspace's own
+    stores. `AgentMemoryService.status()` reaches it, so one MCP argument
+    handed an agent a path every read and write path refuses. There is one
+    copy now, in `memory_scope`; see `graph_path_for_workspace` for why a
+    refusal beats a rewrite.
+    """
+    return graph_path_for_workspace(_memory_sqlite_base_path(), workspace_slug)
 
 
 def memory_backends_enabled() -> bool:

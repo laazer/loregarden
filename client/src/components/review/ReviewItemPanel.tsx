@@ -5,12 +5,17 @@ import { api } from "../../api/client";
 import { captureUrl, type ReviewBuild, type ReviewItem } from "../../api/reviewApi";
 import { approvalVariables, useApprovalResolution } from "../../hooks/useApprovalResolution";
 import { REVIEW_QUEUE_KEY, useLaunchBuild } from "../../hooks/useReviewLaunch";
+import { useReviewPreview } from "../../hooks/useReviewPreview";
 import { ticketPath } from "../../lib/appNavigation";
+import { checkedScene } from "../../lib/reviewScene";
 import { impactWithoutCriteria } from "../../utils/approvalCriteria";
 import { ApprovalCard } from "../ApprovalCard";
 import { Button } from "../ui/Button";
-import { Input } from "../ui/Input";
+import { ReviewCriteria } from "./ReviewCriteria";
+import { ReviewGuide } from "./ReviewGuide";
+import { ReviewPages } from "./ReviewPages";
 import { ReviewRequests } from "./ReviewRequests";
+import { ReviewShot } from "./ReviewShot";
 
 /**
  * One ticket's review: what to open, what to check, what the agent captured,
@@ -28,8 +33,16 @@ export function ReviewItemPanel({
   onResolved: () => void;
 }) {
   const qc = useQueryClient();
-  const { ticket, kit, scenes, approval } = item;
-  const openScene = useLaunchBuild(build, "Open scene");
+  const { ticket, kit, approval } = item;
+  const play = useLaunchBuild(build, "Play");
+  const scene = checkedScene(item);
+  const otherScenes = (item.scenes ?? []).filter((other) => other !== scene);
+  const guided = kit.steps.length > 0 || kit.nothing_to_judge !== "";
+  const { status: preview, start: startPreview } = useReviewPreview(
+    build.workspace_slug,
+    build.ref,
+    kit.links.some((link) => link.path) || kit.requests.length > 0,
+  );
   const resolve = useApprovalResolution(ticket.id, () => {
     void qc.invalidateQueries({ queryKey: REVIEW_QUEUE_KEY });
     onResolved();
@@ -43,9 +56,8 @@ export function ReviewItemPanel({
       }),
     onSettled: () => qc.invalidateQueries({ queryKey: REVIEW_QUEUE_KEY }),
   });
-  const checked = new Set(ticket.checked_criteria);
   const toggle = (criterion: string) => {
-    const next = new Set(checked);
+    const next = new Set(ticket.checked_criteria);
     if (next.has(criterion)) next.delete(criterion);
     else next.add(criterion);
     check.mutate(ticket.acceptance_criteria.filter((c) => next.has(c)));
@@ -62,20 +74,50 @@ export function ReviewItemPanel({
         </span>
       </header>
 
-      {scenes === null ? (
-        <p className="review-muted">Could not read which scenes this ticket changes; launch the build and look around.</p>
-      ) : scenes.length > 0 ? (
+      <ReviewGuide build={build} item={item} play={play} />
+
+      {kit.screenshots.length > 0 ? (
+        <section className="review-section" aria-label="Screenshots">
+          <h3 className="review-section-title">Screenshots ({kit.screenshots.length})</h3>
+          <ul className="review-shots">
+            {kit.screenshots.map((shot) => {
+              const src = captureUrl(ticket.id, shot.capture_id);
+              return <ReviewShot key={src} src={src} caption={shot.caption} scene={shot.scene} />;
+            })}
+          </ul>
+        </section>
+      ) : null}
+
+      <ReviewPages
+        links={kit.links}
+        workspaceSlug={build.workspace_slug}
+        buildRef={build.ref}
+        ticketId={ticket.id}
+        preview={preview}
+        start={startPreview}
+      />
+
+      <ReviewRequests
+        requests={kit.requests}
+        workspaceSlug={build.workspace_slug}
+        buildServerUrl={preview.data?.server?.state === "ready" ? preview.data.server.url : undefined}
+      />
+
+      {otherScenes.length > 0 ? (
         <section className="review-section" aria-label="Scenes to open">
-          <h3 className="review-section-title">Scenes this ticket changes</h3>
+          <h3 className="review-section-title">
+            {scene ? "Other scenes this ticket changes" : "Scenes this ticket changes"}
+          </h3>
           <ul className="review-scenes">
-            {scenes.map((scene) => (
-              <li key={scene}>
-                <code className="review-mono">{scene}</code>
+            {otherScenes.map((other) => (
+              <li key={other}>
+                <code className="review-mono">{other}</code>
                 <Button
                   variant="secondary"
                   compact
-                  disabled={openScene.isPending}
-                  onClick={() => openScene.mutate(scene)}
+                  disabled={play.isPending}
+                  aria-label={`Open scene ${other}`}
+                  onClick={() => play.mutate({ scene: other })}
                 >
                   Open scene
                 </Button>
@@ -85,72 +127,7 @@ export function ReviewItemPanel({
         </section>
       ) : null}
 
-      {ticket.acceptance_criteria.length > 0 ? (
-        <section className="review-section" aria-label="Acceptance criteria">
-          <h3 className="review-section-title">
-            Check each criterion ({checked.size}/{ticket.acceptance_criteria.length})
-          </h3>
-          <ul className="review-criteria">
-            {ticket.acceptance_criteria.map((criterion, index) => {
-              const id = `review-ac-${ticket.id}-${index}`;
-              return (
-                <li key={criterion}>
-                  <Input
-                    id={id}
-                    type="checkbox"
-                    checked={checked.has(criterion)}
-                    disabled={check.isPending}
-                    onChange={() => toggle(criterion)}
-                  />
-                  <label htmlFor={id}>{criterion}</label>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ) : null}
-
-      {kit.screenshots.length > 0 ? (
-        <section className="review-section" aria-label="Screenshots">
-          <h3 className="review-section-title">Captured by the agent ({kit.screenshots.length})</h3>
-          <ul className="review-shots">
-            {kit.screenshots.map((shot) => {
-              const src = captureUrl(ticket.id, shot.capture_id);
-              return (
-                <li key={shot.capture_id}>
-                  <a
-                    href={src}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-label={`Open full size: ${shot.caption || "screenshot"}`}
-                  >
-                    <img src={src} alt={shot.caption || "Screenshot the agent captured"} loading="lazy" />
-                  </a>
-                  {shot.caption ? <span className="review-muted">{shot.caption}</span> : null}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ) : null}
-
-      {kit.links.length > 0 ? (
-        <section className="review-section" aria-label="Pages to open">
-          <h3 className="review-section-title">Open on a running server</h3>
-          <ul className="review-links">
-            {kit.links.map((link) => (
-              <li key={link.url}>
-                <a href={link.url} target="_blank" rel="noreferrer">
-                  {link.label || link.url}
-                </a>
-                {link.label ? <span className="review-mono review-muted"> {link.url}</span> : null}
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-
-      <ReviewRequests requests={kit.requests} workspaceSlug={build.workspace_slug} />
+      <ReviewCriteria ticket={ticket} saving={check.isPending} onToggle={toggle} />
 
       {kit.unreadable.length > 0 ? (
         <p className="review-error" role="alert">
@@ -159,7 +136,8 @@ export function ReviewItemPanel({
       ) : null}
 
       <ApprovalCard
-        approval={approval}
+        // The generated checklist says "open the scene and play it"; the guide above says what to judge.
+        approval={guided ? { ...approval, checklist: [] } : approval}
         impactText={ticket.acceptance_criteria.length > 0 ? impactWithoutCriteria(approval.impact) : undefined}
         clampBrief
         showWorkspace={false}

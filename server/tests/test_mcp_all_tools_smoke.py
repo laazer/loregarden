@@ -31,6 +31,9 @@ from sqlmodel import Session
 
 #: A docker lease the smoke test seeds already released.
 SETTLED_LEASE_ID = "smoke-settled-lease"
+#: A docker lease the smoke test seeds still in line, for the one tool that
+#: refuses anything else (prioritizing changes only the line).
+WAITING_LEASE_ID = "smoke-waiting-lease"
 
 MCP_DIR = Path(__file__).resolve().parents[1] / "loregarden" / "mcp"
 #: Every module that owns dispatch for some slice of the tool surface. tools.py
@@ -354,6 +357,10 @@ def _args_for(
             "lease_id": SETTLED_LEASE_ID,
             "reason": "smoke",
         },
+        "loregarden_prioritize_capacity_lease": {
+            "lease_id": WAITING_LEASE_ID,
+            "reason": "smoke",
+        },
         # hooks_status only reads: the smoke test must not rewrite a real repo's
         # lefthook.yml, and `check` would shell out to both checkers over the
         # whole workspace.
@@ -502,6 +509,16 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
                 DockerLease(
                     id=SETTLED_LEASE_ID, holder_label="smoke", status=DockerLeaseStatus.RELEASED
                 ),
+                # Bigger than any machine, so no drain a tool sets off grants it:
+                # the startup sweep measures the ceiling, so a claim of nothing fits.
+                DockerLease(
+                    id=WAITING_LEASE_ID,
+                    holder_label="smoke waiting",
+                    status=DockerLeaseStatus.WAITING,
+                    position=1,
+                    cpus=1_000_000.0,
+                    memory_mb=1_000_000_000,
+                ),
             ]
         )
         session.commit()
@@ -528,7 +545,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     initiative = client.post(
         "/api/tickets", json={"title": "Smoke initiative", "work_item_type": "initiative"}
     )
-    assert initiative.status_code in (200, 201), initiative.text
+    assert initiative.status_code == 201, initiative.text
     initiative_id = initiative.json()["id"]
 
     chat_session_id = _feature_loop_chat(client)
@@ -596,6 +613,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_release_docker_capacity",
         "loregarden_docker_capacity_status",
         "loregarden_force_release_docker_lease",
+        "loregarden_prioritize_capacity_lease",
         "loregarden_list_instances",
         "loregarden_launch_instance",
         "loregarden_instance_status",
@@ -658,8 +676,21 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
 
 @pytest.mark.parametrize("tool", ["loregarden_get_ticket", "loregarden_complete_stage"])
 def test_unknown_ticket_is_a_clean_error_not_a_crash(client: TestClient, tool: str):
-    """Agents pass bad ids. That must surface as an error, not a 500."""
+    """Agents pass bad ids. That must surface, not be silently accepted or 500.
+
+    `lg-code-knowledge-1113` changed the shape this surfaces in, not whether
+    it surfaces: an unknown ticket id is one of the recoverable conditions,
+    so it now comes back as ordinary content carrying error/remedy/guidance
+    rather than as `isError` with nothing to act on. The property this test
+    exists for is unchanged and is asserted below — the call must never read
+    as a ticket that was found.
+    """
     body = _call(client, tool, {"ticket_id": "does-not-exist", "outcome": "proceed"})
-    assert "error" in body or body["result"].get("isError"), (
+    if "error" in body or body["result"].get("isError"):
+        return
+    payload = json.loads(body["result"]["content"][0]["text"])
+    assert "does-not-exist" in payload.get("error", ""), (
         f"{tool} silently accepted an unknown ticket_id"
     )
+    assert payload["remedy"].strip()
+    assert payload["guidance"].strip()

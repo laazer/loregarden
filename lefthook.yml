@@ -19,6 +19,8 @@
 # by it only when a hook is not parallel.)
 #
 # pre-push — the CI jobs, with the test runners narrowed, one after the other:
+#   - signed-commits, then server-/client-prerequisites: seconds, no capacity
+#     lease. The first job to fail ends the push (`piped`).
 #   - server-tests: ruff check, ruff format --check (full), then pytest on the
 #     test files that reach the pushed changes through the import graph
 #   - client-tests: oxlint, tsc -b (full), then jest --changedSince
@@ -26,9 +28,16 @@
 #     first failure is the one worth reading — a cascade dominates the output and
 #     picks the wrong suspect — and it bounds what a broken push costs on a
 #     loaded box. CI runs to completion, so the full count is never lost.
-#   - Both fall back to the full suite for any change they cannot map, and CI
-#     still runs everything on every PR — a green push predicts CI, it no longer
-#     proves it. LOREGARDEN_FULL_TESTS=1 runs the full suites here.
+#   - pytest never runs the full suite on a push: at most
+#     LOREGARDEN_PUSH_TEST_FILES (default 40) files nearest the change, or an
+#     even sample when it cannot map the change (push-base.sh). jest falls back
+#     to its full suite for a change it cannot map. CI and the merge queue run
+#     everything before anything lands — a green push predicts CI, it does not
+#     prove it. LOREGARDEN_FULL_TESTS=1 runs the full suites here. server-tests
+#     prints its time against LOREGARDEN_PUSH_BUDGET_SECONDS and logs every run,
+#     full-suite reason included (push_run_log.py report). A hard ceiling,
+#     LOREGARDEN_TEST_WALL_LIMIT_SECONDS (default 1800), stops and fails any hook
+#     pytest run, push or landing, naming the slowest files (wall_limit.py).
 #   - They run one after the other, NOT in parallel. server-tests is an xdist
 #     run that takes every core it can get; jest sharing those cores with it
 #     lost roughly 2x on wall-clock, and the stress tests that inherit jest's
@@ -164,6 +173,10 @@ pre-commit:
             # Motion check (layout-property animation, hardcoded durations, reduced-motion policy)
             glob: "client/**/*.css"
             run: bash .lefthook/scripts/ts-motion.sh {staged_files}
+          - name: ts-unreachable
+            # Every client module is imported, or names the open ticket it waits for (kept-for:)
+            glob: "client/**/*.{ts,tsx}"
+            run: bash .lefthook/scripts/ts-unreachable.sh
 
 # commit-msg — the one hook that sees both a merge's result and its message:
 #   - merge-drops: a merge concluded by hand may not delete a file only its own
@@ -179,6 +192,10 @@ pre-push:
   # Deliberately sequential — see the note above. Do not restore `parallel: true`
   # without capping both runners' worker counts so they fit on the box together.
   parallel: false
+  # Stop at the first failed job. Without it lefthook runs every later job too:
+  # a push already refused by server-tests queued 40 minutes for client-tests,
+  # and an unsigned commit paid for both suites.
+  piped: true
   # Stream output as it happens: a push queued for capacity prints its place in
   # line, and buffered until exit that reads exactly like a hang.
   follow: true
@@ -193,6 +210,21 @@ pre-push:
       # Every pushed commit is signed
       use_stdin: true
       run: bash .lefthook/scripts/signed-commits.sh
+    # Then whether each suite can start at all, before anything queues. Same
+    # glob and skip as the suite it asks for, so a suite that will not run asks
+    # for nothing.
+    - name: server-prerequisites
+      # Server tests: the venv, and client/node_modules if they need it
+      glob: &server_tests_glob "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
+      skip:
+        - run: bash .lefthook/scripts/staged-push.sh server-prerequisites
+      run: bash .lefthook/scripts/push-prerequisites.sh server-tests
+    - name: client-prerequisites
+      # Client tests: node and client/node_modules
+      glob: &client_tests_glob "client/**/*.{ts,tsx,js,jsx,json}"
+      skip:
+        - run: bash .lefthook/scripts/staged-push.sh client-prerequisites
+      run: bash .lefthook/scripts/push-prerequisites.sh client-tests
     # Each runs under a host-capacity lease (capacity-run.sh), so pushes from
     # every repo on this machine queue instead of piling on; the grant sets the
     # worker count. `interactive` hands the terminal to the wrapper's
@@ -201,17 +233,18 @@ pre-push:
       # Server tests (ruff full + pytest on reached tests)
       # The script directories too: their ruff runs here, and their tests live
       # in server/tests (select_pytest_targets.py selects the tests naming them).
-      glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
+      # push-server-tests.sh queues nothing for tests that passed on this tree.
+      glob: *server_tests_glob
       skip:
         - run: bash .lefthook/scripts/staged-push.sh server-tests
       interactive: true
       run: >-
+        bash .lefthook/scripts/push-server-tests.sh
         bash .lefthook/scripts/capacity-run.sh "pre-push server-tests"
         --footprint heavy --workspace loregarden
         -- bash .lefthook/scripts/server-tests.sh
-    # `stack` (2 cpus / 4 GB), not `heavy`: on a 7-cpu host pool a heavy client
-    # run can never sit beside another push's heavy server suite, so a ~30s
-    # jest run waited out a 15-45 minute one. Measured 2026-10-03, full run:
+    # `stack` (2 cpus / 4 GB), not `heavy`: it fits beside a heavy server suite
+    # more often, and a ~30s jest run once waited out a 15-45 minute one. Measured 2026-10-03, full run:
     # 83s at 4 workers, 132s at 2, peak 2.6-2.9 GB; at 2 workers beside a full
     # 4-worker server suite, 294s and green, no timeouts. The queue is strictly
     # first-come, first-served, so this pays off when a client run reaches the
@@ -219,7 +252,7 @@ pre-push:
     # checks the fit.
     - name: client-tests
       # Client tests (oxlint + tsc full + jest --changedSince)
-      glob: "client/**/*.{ts,tsx,js,jsx,json}"
+      glob: *client_tests_glob
       skip:
         - run: bash .lefthook/scripts/staged-push.sh client-tests
       interactive: true

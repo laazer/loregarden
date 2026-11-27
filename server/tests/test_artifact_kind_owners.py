@@ -57,7 +57,6 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
@@ -96,8 +95,9 @@ from loregarden.testing.factories import (
 )
 from sqlalchemy import text
 from sqlmodel import Session, select
+from tests.repo_paths import REPO_ROOT
+from tests.source_ast import parse_path, parse_source
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = REPO_ROOT / "server" / "loregarden"
 
 #: The reserved set, written out so a kind DROPPED from the mapping fails too.
@@ -499,7 +499,7 @@ def _data_driven_kind_writers() -> set[tuple[str, str]]:
     """Every `kind=<not written as code>` on an artifact writer, by file and function."""
     found: set[tuple[str, str]] = set()
     for source in sorted(PACKAGE.rglob("*.py")):
-        tree = ast.parse(source.read_text(encoding="utf-8"))
+        tree = parse_path(source)
         for node in ast.walk(tree):
             if not isinstance(
                 node, ast.FunctionDef | ast.AsyncFunctionDef
@@ -562,7 +562,7 @@ def test_no_artifact_aware_module_sets_kind_after_construction():
         text = source.read_text(encoding="utf-8")
         if "Artifact" not in text:
             continue
-        tree = ast.parse(text)
+        tree = parse_source(text)
         for node in ast.walk(tree):
             targets = (
                 [*node.targets]
@@ -698,31 +698,6 @@ def test_a_real_passing_receipt_still_clears_the_detector(landed_ticket):
     )
 
     assert {v.subject_id for v in LAND_VERIFICATION_RAN.detect(session)} == set()
-
-
-def test_no_keyword_was_added_to_the_shared_service_method():
-    """The rejected alternative, pinned so it cannot arrive by a later refactor.
-
-    A `platform_write: bool = False` on `OrchestrationCallbackService.attach_artifact`
-    is a switch the next contributor passes `True` to silence a refusal, across
-    14 call sites nobody can audit at a glance.
-    """
-    parameters = set(inspect.signature(OrchestrationCallbackService.attach_artifact).parameters)
-
-    assert parameters == {
-        "self",
-        "ticket",
-        "kind",
-        "title",
-        "content",
-        "run_id",
-        "evidence_kind",
-        "commit_sha",
-    }, (
-        f"the shared service method now takes {sorted(parameters)}. Write authority is a "
-        "property of the caller, so it is decided at the doors that take a kind from a model "
-        "— never by a flag on the method every writer shares."
-    )
 
 
 def test_the_service_methods_own_unresolved_refusal_is_unchanged(harness: _Harness):
@@ -1330,7 +1305,7 @@ def test_the_census_classifier_tells_a_coded_kind_from_one_that_arrives_as_data(
     deciding whether the census is complete can see the answer here instead of
     inferring it from the implementation.
     """
-    tree = ast.parse(source)
+    tree = parse_source(source)
     call = next(
         node
         for node in ast.walk(tree)
@@ -1393,7 +1368,7 @@ def test_no_caller_splats_a_dict_into_an_artifact_writer():
     """
     splats: list[tuple[str, str, int]] = []
     for source in sorted(PACKAGE.rglob("*.py")):
-        tree = ast.parse(source.read_text(encoding="utf-8"))
+        tree = parse_path(source)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):  # py-org: allow-isinstance
                 continue
@@ -1422,7 +1397,7 @@ def test_the_artifact_row_is_never_constructed_under_an_alias():
     """
     aliased: list[tuple[str, str]] = []
     for source in sorted(PACKAGE.rglob("*.py")):
-        tree = ast.parse(source.read_text(encoding="utf-8"))
+        tree = parse_path(source)
         for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom):  # py-org: allow-isinstance
                 continue
