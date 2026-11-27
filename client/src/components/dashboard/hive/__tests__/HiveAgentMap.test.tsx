@@ -10,7 +10,8 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 
 import { api } from "../../../../api/client";
 import type { RunLog, TicketDetail, TicketLedger } from "../../../../api/types";
-import { BUSIEST, BUSY, FAILED_CALL, FAILING, NO_CALLS, asRunLog } from "../../../../test/hiveRunFixtures";
+import { buildToolActs } from "../../../../lib/hive/toolActs";
+import { BUSIEST, BUSY, FAILED_CALL, FAILING, NO_CALLS, asActRun, asRunLog } from "../../../../test/hiveRunFixtures";
 import type { HiveRunFixture } from "../../../../test/hiveRunFixtures";
 import { HiveAgentMap } from "../HiveAgentMap";
 
@@ -457,4 +458,54 @@ it("shows at most six agent rows, the measured overlap on one ticket", async () 
   await waitFor(() => expect(feedRows().length).toBeGreaterThan(0));
   expect(agentRows()).toHaveLength(6);
   expect(feedRows().length).toBeLessThanOrEqual(16);
+});
+
+// ---- S9 and S10, on the rendered surface ---------------------------------------------------------
+
+it("renders every `+N` from the act model's own callsInLog, with no second rule of its own", async () => {
+  // S10. The pane's `+N` and `buildToolActs`'s `callsInLog` must be the same number, because
+  // there is now only one rule that collapses anything. The old `foldFeed` in agentMap.ts was the
+  // second, and it folded only `done` pairs, so the two disagreed on an `unknown`-state run.
+  oneFixtureRun(BUSY);
+  renderMap();
+  await screen.findByText("Latest calls");
+
+  const acts = buildToolActs(asActRun(BUSY) as never, Date.parse(BUSY.started_at), null).acts;
+  const newestFirst = [...acts].sort((a, b) => a.lastAtMs - b.lastAtMs).reverse();
+  const expected = newestFirst
+    .slice(0, 16)
+    .map((act) => act.callsInLog - 1)
+    .filter((more) => more > 0);
+
+  const rendered = await waitFor(() => {
+    const found = [...feedSection().querySelectorAll("[title*='more calls at']")];
+    expect(found.length).toBeGreaterThan(0);
+    return found.map((n) => Number((n.textContent ?? "").replace("+", "")));
+  });
+  expect(rendered.sort((a, b) => a - b)).toEqual(expected.sort((a, b) => a - b));
+});
+
+it("shows a TodoWrite-only run as a Model act, never as `no calls yet`", async () => {
+  // S9 where the operator meets it: `call · TodoWrite · …` is a real call line, so S7's "any
+  // `call ·` line at all ⇒ calls" has to hold for it. Filtering the THINK/OUT pseudo-call by its
+  // *place* also swallows this, and the pane then reports a working run as having done nothing.
+  oneFixtureRun(
+    {
+      ...BUSY,
+      lines: [
+        { tag: "TOOL", text: "call · TodoWrite · 3 items", time: "10:00:01" },
+        { tag: "TOOL", text: "result\nok", time: "10:00:02" },
+      ],
+    },
+    { status: "running" },
+  );
+  renderMap();
+  await screen.findByText("Latest calls");
+
+  expect(await screen.findByText("✓ Model — TodoWrite")).toBeTruthy();
+  expect(screen.queryByText("no calls yet")).toBeNull();
+  expect(screen.queryByText(/activity unknown/)).toBeNull();
+  expect(agentRow().textContent).toContain("1 calls");
+  const row = feedRows()[0];
+  expect(row.getAttribute("aria-label")).toContain("Model, TodoWrite, done");
 });

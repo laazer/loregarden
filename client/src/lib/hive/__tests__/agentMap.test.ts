@@ -8,10 +8,21 @@
  *   - "marks the last call failed on an error line" is gone: `ERR`/`FAIL` are about the run, not
  *     about a call, and the inference blamed whatever tool the run touched last (S4).
  *   - a call is no longer `done` because the next call arrived; it is `unknown` (S5).
+ *   - `AgentMapModel.feed`/`.calls`, `MapCall.folded`/`.lineIndex`/`.agentName` and `foldFeed` are
+ *     gone (S10). No component ever read them, and `foldFeed` was a second collapse rule that
+ *     disagreed with `buildToolActs` on an `unknown`-state run. Every assertion they carried is
+ *     kept: the place ones here, over `model.places`; the collapsing and `+N` ones in
+ *     `toolActs.test.ts`. A call's own fields are asserted through `runCalls`, which stays
+ *     exported because `buildToolActs` is its one caller.
  */
 
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
 import type { LogLine } from "../../../api/runLogTypes";
+import { ACTIVE_LEDGER_STATUSES } from "../../ledgerStatus";
 import { BUSIEST, BUSY, FAILED_CALL, FAILING } from "../../../test/hiveRunFixtures";
+import * as mapModule from "../agentMap";
 import {
   FEED_ROWS,
   MAP_PLACES,
@@ -21,6 +32,7 @@ import {
   buildAgentMap,
   classifyLine,
   classifyTool,
+  runCalls,
   selectMapAttempts,
   stationPoint,
   type MapRunInput,
@@ -46,6 +58,12 @@ function run(lines: LogLine[], overrides: Partial<MapRunInput> = {}): MapRunInpu
 
 const place = (model: ReturnType<typeof buildAgentMap>, id: string) =>
   model.places.find((p) => p.place.id === id);
+
+/** One run's calls, read through the reducer `buildToolActs` itself consumes. */
+const callsOf = (lines: LogLine[], overrides: Partial<MapRunInput> = {}) => {
+  const input = run(lines, overrides);
+  return runCalls(input, ACTIVE_LEDGER_STATUSES.has(input.status.toLowerCase()));
+};
 
 // ---- S2: one table decides the place -------------------------------------------------------------
 
@@ -242,7 +260,7 @@ describe("classifyLine", () => {
 
 describe("call states", () => {
   const stateOf = (lines: LogLine[], overrides: Partial<MapRunInput> = {}) =>
-    buildAgentMap([run(lines, overrides)]).calls.map((c) => c.state);
+    callsOf(lines, overrides).map((c) => c.state);
 
   it("is done only after a clean result line", () => {
     expect(stateOf([tool("call · Read · a.ts"), result()])).toEqual(["done"]);
@@ -290,14 +308,14 @@ describe("call states", () => {
   it("produces no done state anywhere in a real log without a clean result line before it", () => {
     // S5-AC2, over every recorded fixture rather than a constructed case.
     for (const fixture of [BUSY, BUSIEST, FAILING, FAILED_CALL]) {
-      const model = buildAgentMap([run([...fixture.lines], { status: fixture.status })]);
+      const calls = callsOf([...fixture.lines], { status: fixture.status });
       let cleanResults = 0;
       let done = 0;
       for (const l of fixture.lines) {
         const head = l.text.split("\n", 1)[0];
         if (head === "result") cleanResults += 1;
       }
-      for (const call of model.calls) if (call.state === "done") done += 1;
+      for (const call of calls) if (call.state === "done") done += 1;
       expect(done).toBeLessThanOrEqual(cleanResults);
       expect(done).toBeGreaterThan(0);
     }
@@ -321,18 +339,28 @@ describe("buildAgentMap", () => {
       const model = buildAgentMap([run([tool(`call · ${name} · x`), result()])]);
       expect(place(model, "desk")).toMatchObject({ uses: 1 });
       expect(place(model, "shell")?.uses).toBe(0);
-      expect(model.calls.map((c) => [c.place, c.label, c.tool])).toEqual([["desk", name, name]]);
-      expect(model.feed.map((c) => c.place)).toEqual(["desk"]);
+      // Through the model a component actually reads: the desk is the only place with a use, and
+      // every other place — Shell included — has none, so the call cannot have landed twice.
+      expect(model.places.filter((p) => p.uses > 0).map((p) => p.place.id)).toEqual(["desk"]);
+      expect(place(model, "desk")?.usesByRun).toEqual({ r1: 1 });
       expect(model.agents[0].calls).toBe(1);
+      expect(callsOf([tool(`call · ${name} · x`), result()]).map((c) => [c.place, c.label, c.tool])).toEqual([
+        ["desk", name, name],
+      ]);
     }
   });
 
-  it("counts a stretch of streamed THINK/OUT lines as one model step, kept out of the feed", () => {
-    const model = buildAgentMap([
-      run([line("THINK", "a"), line("THINK", "b"), line("OUT", "c"), tool("call · Read · a.ts")]),
+  it("counts a stretch of streamed THINK/OUT lines as one model step", () => {
+    const lines = [line("THINK", "a"), line("THINK", "b"), line("OUT", "c"), tool("call · Read · a.ts")];
+    expect(place(buildAgentMap([run(lines)]), "model")?.uses).toBe(1);
+    // S9's anchor: this synthesised step is the *only* producer of `tool: "model"`, which is the
+    // id `buildToolActs` filters on. Keyed on the place instead, it would also swallow a real
+    // TodoWrite/ExitPlanMode/EnterPlanMode call, which classifies to the same place.
+    const modelCalls = callsOf(lines).filter((c) => c.place === "model");
+    expect(modelCalls.map((c) => [c.tool, c.label])).toEqual([["model", "thinking"]]);
+    expect(callsOf([tool("call · TodoWrite · 3 items"), result()]).map((c) => [c.place, c.tool])).toEqual([
+      ["model", "TodoWrite"],
     ]);
-    expect(place(model, "model")?.uses).toBe(1);
-    expect(model.feed.map((c) => c.place)).toEqual(["files"]);
   });
 
   it("leaves nothing running on a finished run", () => {
@@ -341,41 +369,10 @@ describe("buildAgentMap", () => {
     expect(model.anyActive).toBe(false);
   });
 
-  it("folds back-to-back finished calls at one place and caps the feed", () => {
-    const lines: LogLine[] = [];
-    for (let i = 0; i < 40; i += 1) {
-      lines.push(tool(`call · Read · f${i}.ts`, `10:00:${String(i).padStart(2, "0")}`), result(`10:00:${String(i).padStart(2, "0")}`));
-    }
-    const folded = buildAgentMap([run(lines)]);
-    expect(folded.feed).toHaveLength(1);
-    expect(folded.feed[0]).toMatchObject({ label: "f39.ts", folded: 39 });
-
-    const varied = lines.map((l, i) => (i % 4 === 0 ? tool("call · Bash · pytest", l.time) : l));
-    expect(buildAgentMap([run(varied)]).feed.length).toBeLessThanOrEqual(FEED_ROWS);
-  });
-
-  it("never folds a failed call into a +N", () => {
-    // S4's structural rule, at the feed level: a failure inside a `+N` is a failure the operator
-    // cannot see. 2 of these 4 calls fail.
-    const lines = [
-      tool("call · Read · a.ts", "10:00:01"),
-      result("10:00:01"),
-      tool("call · Read · b.ts", "10:00:02"),
-      failed("10:00:02"),
-      tool("call · Read · c.ts", "10:00:03"),
-      result("10:00:03"),
-      tool("call · Read · d.ts", "10:00:04"),
-      failed("10:00:04"),
-    ];
-    const feed = buildAgentMap([run(lines)]).feed;
-    expect(feed.filter((c) => c.state === "failed").map((c) => c.folded)).toEqual([0, 0]);
-    expect(feed.filter((c) => c.state === "failed")).toHaveLength(2);
-  });
-
   it("gives every call a stable id across polls", () => {
     const lines = [tool("call · Read · a.ts", "10:00:01"), tool("call · Read · a.ts", "10:00:01")];
-    const first = buildAgentMap([run(lines)]).calls.map((c) => c.id);
-    const again = buildAgentMap([run([...lines, result("10:00:01")])]).calls.map((c) => c.id);
+    const first = callsOf(lines).map((c) => c.id);
+    const again = callsOf([...lines, result("10:00:01")]).map((c) => c.id);
     expect(new Set(first).size).toBe(2);
     expect(again).toEqual(first);
   });
@@ -392,18 +389,16 @@ describe("buildAgentMap", () => {
   it("orders a run's calls by line order, never by their clock string", () => {
     // Log times are HH:MM:SS with no date, and run `c2113a06` spans 00:00:00-23:59:44, so a
     // `time.localeCompare` sort puts the end of a midnight-spanning run before its start.
-    const model = buildAgentMap([
-      run([
-        tool("call · Read · before.ts", "23:59:58"),
-        result("23:59:59"),
-        tool("call · Bash · pytest: after midnight", "00:00:01"),
-        result("00:00:02"),
-      ]),
-    ]);
-    expect(model.calls.map((c) => c.label)).toEqual(["before.ts", "after midnight"]);
-    // Newest first, and the newest is the one that arrived later in the log, not the later clock
-    // string: a `localeCompare` sort would put "00:00:01" first and read it as the older call.
-    expect(model.feed.map((c) => c.label)).toEqual(["after midnight", "before.ts"]);
+    const lines = [
+      tool("call · Read · before.ts", "23:59:58"),
+      result("23:59:59"),
+      tool("call · Bash · pytest: after midnight", "00:00:01"),
+      result("00:00:02"),
+    ];
+    expect(callsOf(lines).map((c) => c.label)).toEqual(["before.ts", "after midnight"]);
+    // The run's last call is the one that arrived later in the log, not the one with the later
+    // clock string: a `localeCompare` sort would read "00:00:01" as the older of the two.
+    expect(buildAgentMap([run(lines)]).agents[0].current?.label).toBe("after midnight");
   });
 });
 
@@ -448,5 +443,61 @@ describe("selectMapAttempts", () => {
       expect.objectContaining({ runId: "new", stageKey: "test" }),
     ]);
     expect(selectMapAttempts({ visits: [] }, now)).toEqual([]);
+  });
+});
+
+// ---- S10: one model shape, and exactly one collapse rule -----------------------------------------
+
+describe("the model a component actually reads", () => {
+  const source = (name: string) =>
+    readFileSync(join(__dirname, "..", name), "utf8");
+
+  it("exposes only agents, places and anyActive", () => {
+    // `feed` and `calls` had no reader: `buildAgentMap` has one caller (`HiveAgentMap.tsx:114`),
+    // and between it and `HiveMapPicture.tsx` the model is read through these three fields alone.
+    // A field only its own tests read is a second contract that drifts from the rendered one.
+    expect(Object.keys(buildAgentMap([run([tool("call · Read · a.ts"), result()])])).sort()).toEqual([
+      "agents",
+      "anyActive",
+      "places",
+    ]);
+  });
+
+  it("gives a call no feed-row fields of its own", () => {
+    // `folded` was the old fold rule's counter, `lineIndex`/`agentName` the feed row's columns.
+    // Collapsing now happens once, in `buildToolActs`, which counts into `callsInLog`.
+    const call = callsOf([tool("call · Read · a.ts"), result()])[0];
+    expect(Object.keys(call).sort()).toEqual(["id", "label", "place", "runId", "state", "time", "tool"]);
+  });
+
+  it("keeps no second collapse rule anywhere in the map or the pane", () => {
+    // S10's own grep, as a test, because a rule that is merely unexported still drifts: `foldFeed`
+    // folded only `done` pairs, so an `unknown`-state run read as N rows here and one act there.
+    const forbidden = /foldFeed|\.folded|lineIndex|agentName/;
+    const roots = [join(__dirname, ".."), join(__dirname, "..", "..", "..", "components", "dashboard", "hive")];
+    const offenders: string[] = [];
+    for (const root of roots) {
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isFile() || !/\.(ts|tsx|css)$/.test(entry.name)) continue;
+        const text = readFileSync(join(root, entry.name), "utf8");
+        if (forbidden.test(text)) offenders.push(entry.name);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("exports no fold or collapse function to replace the one that went", () => {
+    // Kills the re-export: the only collapse rule is `buildToolActs`'s, and it lives elsewhere.
+    expect(Object.keys(mapModule).filter((n) => /fold|collapse|feedRows/i.test(n))).toEqual([]);
+    expect(source("agentMap.ts")).not.toMatch(/\bfunction\s+(fold|collapse)/i);
+  });
+
+  it("keeps FEED_ROWS, because the pane still caps its feed with it", () => {
+    expect(FEED_ROWS).toBe(16);
+    const pane = readFileSync(
+      join(__dirname, "..", "..", "..", "components", "dashboard", "hive", "HiveAgentMap.tsx"),
+      "utf8",
+    );
+    expect(pane).toMatch(/FEED_ROWS/);
   });
 });

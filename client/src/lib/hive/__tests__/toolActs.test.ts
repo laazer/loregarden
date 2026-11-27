@@ -25,7 +25,7 @@
 
 import type { LogLine } from "../../../api/runLogTypes";
 import { BUSIEST, BUSY, FAILED_CALL, FAILING, NO_CALLS, asActRun } from "../../../test/hiveRunFixtures";
-import { MAP_PLACES } from "../agentMap";
+import { MAP_PLACES, runCalls } from "../agentMap";
 import {
   ACT_DWELL_MS,
   ACT_LAG_BUDGET_MS,
@@ -772,5 +772,199 @@ describe("act identity", () => {
     );
     expect(model.acts).toHaveLength(2);
     expect(model.acts[0].id).not.toBe(model.acts[1].id);
+  });
+});
+
+// ---- S9: the pseudo-call is filtered by its tool id, never by its place --------------------------
+
+describe("the THINK/OUT pseudo-call", () => {
+  // `runCalls` synthesises one call per stretch of THINK/OUT lines, keyed `tool: "model"`
+  // (`agentMap.ts:399`), and it is the only producer of that tool id. Three real tools —
+  // TodoWrite, ExitPlanMode, EnterPlanMode (`MODEL_TOOLS`) — classify to the same *place*, so a
+  // filter written on the place swallows them and S7 ("any `call ·` line at all ⇒ calls") becomes
+  // false for every tool on the Model place.
+
+  it("keeps one act for a run whose only call line is TodoWrite", () => {
+    const model = build(run([call("TodoWrite", "3 items", "10:00:01"), result("10:00:01")]));
+    expect(model.acts).toHaveLength(1);
+    expect(model.acts[0]).toMatchObject({ place: "model", tool: "TodoWrite", callsInLog: 1, state: "done" });
+    expect(model.activity).toBe("calls");
+    expect(model.shown?.tool).toBe("TodoWrite");
+  });
+
+  it("keeps an act for every real tool on the model place, not only TodoWrite", () => {
+    // MODEL_TOOLS, `agentMap.ts:163`. A filter narrowed to the one tool the criterion names by
+    // example would pass the test above and still swallow the other two.
+    for (const name of ["TodoWrite", "ExitPlanMode", "EnterPlanMode"]) {
+      const model = build(run([call(name, "x", "10:00:01"), result("10:00:01")]));
+      expect(model.acts.map((a) => [a.place, a.tool])).toEqual([["model", name]]);
+      expect(model.activity).toBe("calls");
+    }
+  });
+
+  it("yields two acts for a mixed TodoWrite-then-Read run", () => {
+    const model = build(
+      run([
+        call("TodoWrite", "3 items", "10:00:01"),
+        result("10:00:01"),
+        call("Read", "a.ts", "10:00:02"),
+        result("10:00:02"),
+      ]),
+    );
+    expect(model.acts.map((a) => [a.place, a.tool, a.callsInLog])).toEqual([
+      ["model", "TodoWrite", 1],
+      ["files", "Read", 1],
+    ]);
+  });
+
+  it("yields no act, and no activity, for a run of THINK/OUT lines alone", () => {
+    const model = build(
+      run([
+        { tag: "THINK", text: "weighing it up", time: "10:00:01" },
+        { tag: "THINK", text: "still weighing", time: "10:00:02" },
+        { tag: "OUT", text: "here is the plan", time: "10:00:03" },
+      ]),
+    );
+    expect(model.acts).toEqual([]);
+    expect(model.shown).toBeNull();
+    expect(model.activity).toBe("no-calls-yet");
+  });
+
+  it("drops the pseudo-call by its tool id, so a real call labelled `thinking` survives", () => {
+    // Kills a filter written on the pseudo-call's *label* ("thinking") rather than its tool id.
+    // A model-place tool's label is its own name (`classifyTool`'s `words(tool)`), so the case
+    // that separates the two filters is a real call whose subject happens to read "thinking".
+    const model = build(run([call("Read", "thinking", "10:00:01"), result("10:00:01")]));
+    expect(model.acts.map((a) => [a.place, a.tool, a.label])).toEqual([["files", "Read", "thinking"]]);
+    // And the model-place tool is labelled by its own name, never by its subject.
+    expect(build(run([call("TodoWrite", "3 items", "10:00:01")])).acts[0].label).toBe("TodoWrite");
+  });
+
+  it("keeps a model-place call that the next call supersedes with no result of its own", () => {
+    // Kills a filter written on the pseudo-call's *state*: the synthesised step is `unknown`, and
+    // so is any real call the next call supersedes. The states must not be the discriminator.
+    const model = build(
+      run([call("TodoWrite", "3 items", "10:00:01"), call("Read", "a.ts", "10:00:02"), result("10:00:02")]),
+    );
+    expect(model.acts.map((a) => [a.tool, a.state])).toEqual([
+      ["TodoWrite", "unknown"],
+      ["Read", "done"],
+    ]);
+  });
+
+  it("filters the pseudo-call before acts are built, so THINK lines do not split a stretch", () => {
+    // Kills two wrong shapes at once: no filter at all (3 acts, the middle one "thinking"), and a
+    // filter applied to the finished act list rather than to the calls (2 files acts, not 1).
+    const model = build(
+      run([
+        call("Read", "a.ts", "10:00:01"),
+        result("10:00:01"),
+        { tag: "THINK", text: "hmm", time: "10:00:02" },
+        { tag: "OUT", text: "so", time: "10:00:02" },
+        call("Read", "b.ts", "10:00:03"),
+        result("10:00:03"),
+      ]),
+    );
+    expect(model.acts.map((a) => [a.place, a.callsInLog])).toEqual([["files", 2]]);
+  });
+
+  it("splits the pseudo-call out before collapsing, so a THINK run does not inflate a TodoWrite act", () => {
+    // Kills the ordering mistake: filter the pseudo-call *after* folding and it joins the
+    // TodoWrite act at the same place, which then claims two calls where the log holds one.
+    const model = build(
+      run([
+        { tag: "THINK", text: "listing the work", time: "10:00:01" },
+        { tag: "OUT", text: "three things", time: "10:00:01" },
+        call("TodoWrite", "3 items", "10:00:02"),
+        result("10:00:02"),
+      ]),
+    );
+    expect(model.acts.map((a) => [a.tool, a.callsInLog])).toEqual([["TodoWrite", 1]]);
+  });
+
+  it("keeps a failed model-place call as its own failed act, so S4 holds there too", () => {
+    const model = build(
+      run([
+        call("TodoWrite", "a", "10:00:01"),
+        result("10:00:01"),
+        call("TodoWrite", "b", "10:00:02"),
+        failedResult("10:00:02"),
+        call("TodoWrite", "c", "10:00:03"),
+        result("10:00:03"),
+      ]),
+    );
+    expect(model.acts.map((a) => [a.state, a.callsInLog])).toEqual([
+      ["done", 1],
+      ["failed", 1],
+      ["done", 1],
+    ]);
+    expect(build(run([call("TodoWrite", "b", "10:00:02"), failedResult("10:00:02")])).failuresSkipped).toBe(0);
+  });
+
+  it("leaves every recorded fixture's act count exactly where it was", () => {
+    // S9's confinement claim, and the evidence for it: in each committed fixture every
+    // model-*place* call is the synthesised pseudo-call, so none of them exercises the change.
+    // Measured 2026-11-26 over these exact files.
+    const expected: Record<string, number> = { BUSY: 65, BUSIEST: 78, FAILING: 27, FAILED_CALL: 13, NO_CALLS: 0 };
+    for (const [name, fixture] of Object.entries({ BUSY, BUSIEST, FAILING, FAILED_CALL, NO_CALLS })) {
+      const model = build(fixtureRun(fixture));
+      expect(model.acts).toHaveLength(expected[name]);
+      const modelPlace = model.acts.filter((a) => a.place === "model");
+      expect(modelPlace).toEqual([]);
+      const synthesised = runCalls(
+        { runId: fixture.run_id, agentId: fixture.agent_id, lines: fixture.lines },
+        false,
+      ).filter((c) => c.place === "model");
+      expect(synthesised.every((c) => c.tool === "model")).toBe(true);
+    }
+  });
+});
+
+// ---- S10: collapsing exists in exactly one place -------------------------------------------------
+
+describe("collapsing, moved here from agentMap's feed", () => {
+  // These two assertions were `agentMap.test.ts`'s, over `AgentMapModel.feed` — a field no
+  // component ever read. `foldFeed` and `buildToolActs` disagreed on an `unknown`-state run
+  // (`foldFeed` folded only `done` pairs), so the rule the operator saw was not the rule the
+  // tests checked. S10 deletes that second rule; its assertions live on this one.
+
+  it("collapses forty back-to-back calls at one place into a single act", () => {
+    const lines: LogLine[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const t = `10:00:${String(i).padStart(2, "0")}`;
+      lines.push(call("Read", `f${i}.ts`, t), result(t));
+    }
+    const model = build(run(lines));
+    expect(model.acts).toHaveLength(1);
+    expect(model.acts[0]).toMatchObject({ label: "f39.ts", callsInLog: 40, place: "files" });
+  });
+
+  it("collapses a stretch of unknown-state calls too, which the old feed rule would not", () => {
+    // The disagreement itself: forty calls at one place and not one result line. `foldFeed` left
+    // forty rows (it folded only `done`); one act is the honest answer, and the only one now.
+    const lines: LogLine[] = [];
+    for (let i = 0; i < 40; i += 1) lines.push(call("Read", `f${i}.ts`, `10:00:${String(i).padStart(2, "0")}`));
+    const model = build(run(lines));
+    expect(model.acts).toHaveLength(1);
+    expect(model.acts[0]).toMatchObject({ callsInLog: 40, state: "running" });
+  });
+
+  it("never collapses either failed call of a four-call stretch", () => {
+    const model = build(
+      run([
+        call("Read", "a.ts", "10:00:01"),
+        result("10:00:01"),
+        call("Read", "b.ts", "10:00:02"),
+        failedResult("10:00:02"),
+        call("Read", "c.ts", "10:00:03"),
+        result("10:00:03"),
+        call("Read", "d.ts", "10:00:04"),
+        failedResult("10:00:04"),
+      ]),
+    );
+    const failures = model.acts.filter((a) => a.state === "failed");
+    expect(failures.map((a) => a.callsInLog)).toEqual([1, 1]);
+    expect(failures.map((a) => a.label)).toEqual(["b.ts", "d.ts"]);
+    expect(model.acts).toHaveLength(4);
   });
 });
