@@ -311,3 +311,57 @@ def test_the_machine_authors_are_the_ones_this_tree_writes():
     assert AUTOMATED_EDITORS <= set(MACHINE_AUTHORS), sorted(
         AUTOMATED_EDITORS - set(MACHINE_AUTHORS)
     )
+
+
+# --------------------------------------------------------------------------
+# AC1 — the migration carries EVERY file edit into the row, not only the
+# placeholder substitutions
+# --------------------------------------------------------------------------
+
+
+def test_the_migration_carries_every_file_edit_into_the_row():
+    """AC1: "the file edits are carried into the rows an agent actually reads".
+
+    A row in a database that predates this change holds the source file as it
+    stands on `main`. `seed_builtin_skills` skips an existing slug, so the
+    migration is the only thing that moves a file edit into that row — and it
+    moves exactly the substitutions it declares. A prose correction made to the
+    file and not declared as an edit therefore never reaches the row an agent
+    reads, and the `threshold_audit` finding FAILs on it forever.
+
+    So: reconstruct each row as it stands today (the file on `main`), apply the
+    migration, and require the result to carry no Tier-1 failure. This covers
+    every row the migration rewrites, so dating one sentence and missing another
+    still fails here.
+    """
+    from loregarden.models.domain.threshold_enums import ResolutionOutcome
+    from loregarden.services.git_subprocess import run_git
+    from loregarden.services.thresholds.documents import SOURCE_DOCS
+    from loregarden.services.thresholds.registry import THRESHOLDS
+    from loregarden.services.thresholds.scan import QuoteTier, scan_corpus
+
+    tables = {id(edit): "skills.body" for edit in SKILL_BODY_EDITS}
+    bodies: dict[str, str] = {}
+    for edit in ALL_EDITS:
+        table = tables.get(id(edit), "studio_agents.role_body")
+        key = f"{table}:{edit.slug}"
+        if key not in bodies:
+            shown = run_git(
+                ["show", f"main:{edit.source_path}"],
+                cwd=REPO,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            bodies[key] = shown.stdout
+        assert edit.before in bodies[key], (key, edit.before)
+        bodies[key] = bodies[key].replace(edit.before, edit.after)
+
+    result = scan_corpus(REPO, docs=SOURCE_DOCS, thresholds=THRESHOLDS, db_bodies=bodies)
+    failures = [
+        f"{q.path}:{q.line} {q.numeral} — {q.outcome.value}"
+        for q in result.quotes
+        if q.tier is QuoteTier.TIER_1
+        and q.outcome in {ResolutionOutcome.MISMATCHED, ResolutionOutcome.NO_CONSTANT}
+    ]
+    assert failures == [], failures
