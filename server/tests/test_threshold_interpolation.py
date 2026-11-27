@@ -18,7 +18,7 @@ from unittest import mock
 
 import pytest
 from loregarden.agents.executors.cli import CliAgentExecutor
-from loregarden.agents.prompt_blocks import raw_block, titled_block
+from loregarden.agents.prompt_blocks import ROLE_BODY_CAP, raw_block, titled_block
 from loregarden.models.domain import (
     AgentRun,
     ExternalHarness,
@@ -311,3 +311,55 @@ def test_the_externally_driven_harness_is_not_a_second_render_path(session):
             assembly_source=MemoryBriefingAssembly.DISPATCH,
         )
     assert "{{lg:" not in prompt
+
+
+def _prompt_with(session: Session, *, agent: dict, skill_name: str = "") -> str:
+    ticket = session.exec(
+        select(Ticket).where(Ticket.legacy_external_id == "03-wire-cli-agent-runner")
+    ).first()
+    assert ticket
+    workspace = session.get(Workspace, ticket.workspace_id)
+    run = AgentRun(
+        run_code="run_thresholds_cap",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id="backend_implementer",
+        skill_name=skill_name,
+        stage_key="implement",
+        external_harness=ExternalHarness.CLAUDE_CODE,
+    )
+    executor = CliAgentExecutor(session)
+    with mock.patch.dict(os.environ, {"LOREGARDEN_CLI_ADAPTER": "claude"}):
+        return executor._build_prompt(
+            ticket,
+            run,
+            agent,
+            resolve_agent_context_dir(workspace),
+            workspace,
+            executor._resolve_stage_def(ticket, run),
+            assembly_source=MemoryBriefingAssembly.DISPATCH,
+        )
+
+
+@pytest.mark.parametrize("block", ["role_body", "skill"])
+def test_no_prompt_cap_cuts_a_placeholder_in_half(session, block: str):
+    """AC1: resolution happens BEFORE the prompt cap, never after — at EVERY cap
+    the executor applies, not just the skill one.
+
+    Tested as a pattern because the defect is per-cap: `cli.py:976` slices the
+    role body at `ROLE_BODY_CAP` before `titled_block` ever sees it, so a body
+    an operator grew past the cap reaches the agent carrying raw
+    `{{lg:threshold:` braces, with nothing on the ticket saying so (AC12 clause
+    i). Every other capped block in `_build_prompt` passes its cap to
+    `titled_block`, which resolves first.
+    """
+    cap = ROLE_BODY_CAP if block == "role_body" else SKILL_PROMPT_CAP
+    body = "Q" * (cap - len(CAP_PLACEHOLDER) + 5) + CAP_PLACEHOLDER + "\ntail\n"
+    if block == "role_body":
+        prompt = _prompt_with(session, agent={"adapter": "claude", "role_body": body})
+    else:
+        with mock.patch("loregarden.agents.executors.cli.get_skill", return_value=body):
+            prompt = _prompt_with(session, agent={"adapter": "claude"}, skill_name="absorb-adapt")
+
+    assert PLACEHOLDER_PREFIX not in prompt, f"{block}: a cap cut a placeholder in half"
+    assert str(SKILL_PROMPT_CAP) in prompt, f"{block}: the live value never reached the prompt"

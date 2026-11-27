@@ -973,7 +973,11 @@ class CliAgentExecutor:
         # Role body comes from the agent config (DB-backed studio agent, or the
         # registry fallback which loads it in get_agent). The executor no longer
         # reads role_file from the workspace filesystem — the DB is authoritative.
-        role_body = (agent.get("role_body") or "")[:ROLE_BODY_CAP]
+        # Uncapped here on purpose: `ROLE_BODY_CAP` is applied by `titled_block`
+        # below, which resolves threshold placeholders before it measures. A
+        # slice here cut a `{{lg:threshold:...}}` in half in exactly the long
+        # bodies the cap exists for, and reported no truncation either.
+        role_body = agent.get("role_body") or ""
 
         stage_skill = (run.skill_name or "").strip()
         default_skill = (agent.get("default_skill") or "").strip()
@@ -1118,7 +1122,13 @@ class CliAgentExecutor:
             # Code does.
             titled_block("## Repository map", code_map_reference(repo_root)),
             skill_prompt_block(skill_name, skill_body, unresolved=unresolved),
-            titled_block(AGENT_ROLE_HEADING, role_body, unresolved=unresolved),
+            titled_block(
+                AGENT_ROLE_HEADING,
+                role_body,
+                cap=ROLE_BODY_CAP,
+                truncations=truncations,
+                unresolved=unresolved,
+            ),
             raw_block(
                 build_studio_prompt_sections(agent, transport=transport, stage_run=True),
                 unresolved=unresolved,
