@@ -34,13 +34,15 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from loregarden.config import resolved_database_path
 from loregarden.services.run_log_stream import format_stream_payload
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT, REPO_ROOT
 
 #: Mirror of `tool_call_line.CALL_LINE_ADAPTERS`, as adapter ids. A literal rather than an import
 #: so the unconditional shape checks below keep working before S1b lands and in any checkout with
@@ -48,7 +50,9 @@ from tests.repo_paths import REPO_ROOT
 #: The real constant is pinned in `test_adapter_for_command.py`.
 CALL_LINE_ADAPTER_IDS = frozenset({"claude"})
 
-FIXTURES = REPO_ROOT / "client" / "src" / "test" / "fixtures" / "hive-runs"
+# The fixtures are committed in *this* tree, so they are located from this file rather than
+# through `REPO_ROOT`, which an inherited `LOREGARDEN_REPO_ROOT` can point at another checkout.
+FIXTURES = OWN_CHECKOUT_ROOT / "client" / "src" / "test" / "fixtures" / "hive-runs"
 PAYLOAD = Path(__file__).parent / "fixtures" / "run_75d1f3_tool_calls.jsonl"
 RECORD = os.environ.get("LOREGARDEN_RECORD_FIXTURES") == "1"
 
@@ -270,3 +274,57 @@ def test_the_committed_payload_still_holds_the_run_whose_failures_it_was_trimmed
         if block.get("type") == "tool_result" and block.get("is_error") is True
     )
     assert errors == 2
+
+
+def test_the_fixture_tests_read_their_own_checkout_under_a_repo_root_override(tmp_path):
+    """S3(b)'s fixtures must be found in the tree this test file lives in, not in another checkout.
+
+    `FIXTURES` is built from `tests.repo_paths.REPO_ROOT`, which honours a `LOREGARDEN_REPO_ROOT`
+    override. The criteria check before the gate runs these tests from the server process, whose
+    environment carries that variable naming the *primary* checkout (`cli_adapters`'
+    `STATE_BINDING_ENV_VARS`, `mcp_context`), while `cwd` is the ticket's worktree — and nothing in
+    `run_verify_command`'s `scrubbed_git_env()` removes it. So the fixtures this branch committed
+    are looked for in a tree that does not have them, and the two tests below fail with
+    "<other>/client/src/test/fixtures/hive-runs/busy.json is missing", which reads as a missing
+    fixture rather than as a test reading the wrong tree. That is how S3 came back unanswered.
+
+    The override here names a *real* loregarden checkout, because that is the live case: a decoy
+    with no `.lefthook/scripts/pass_receipt.py` dies in `conftest.py` instead, which would be a
+    different failure. Run in a subprocess because `FIXTURES` is resolved at import, so no
+    in-process monkeypatch can move it.
+
+    `PAYLOAD` is already located as `Path(__file__).parent / "fixtures" / ...`. The committed
+    client fixtures must be located the same way.
+    """
+    other = tmp_path / "other-checkout"
+    other.mkdir()
+    (other / "lefthook.yml").write_text("# a real loregarden checkout, just not this one\n")
+    # Everything `conftest.py` reads out of the root, so collection succeeds there as it does in
+    # the primary checkout; the only thing missing is this branch's own client fixtures.
+    (other / ".lefthook").symlink_to(REPO_ROOT / ".lefthook")
+    here = Path(__file__)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            f"{here.parent.name}/{here.name}::test_the_fixtures_cover_every_activity_reading_and_every_run_phase",
+            f"{here.parent.name}/{here.name}::test_the_failed_call_fixture_is_what_the_real_formatter_writes",
+        ],
+        # `server/`, the directory the criteria check runs pytest in (`uv run --directory server`).
+        # From `tests/` the venv's editable install of `loregarden` would shadow this worktree's
+        # own package with the primary checkout's, and the formatter under test would be the wrong
+        # one — a trap that has nothing to do with what this test is about.
+        cwd=here.parents[1],
+        env={**os.environ, "LOREGARDEN_REPO_ROOT": str(other)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        "the recorded-fixture tests read another checkout when LOREGARDEN_REPO_ROOT names one, "
+        "which is how the criteria check before the gate runs them:\n" + proc.stdout[-3000:]
+    )
