@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from loregarden.models.domain.threshold_enums import ResolutionOutcome
+from loregarden.models.domain.threshold_enums import ProvenanceKind, ResolutionOutcome
 from loregarden.services.thresholds.documents import SOURCE_DOCS, ResolutionMode
 from loregarden.services.thresholds.registry import NOT_EVALUATED_WORDS, THRESHOLDS
 from loregarden.services.thresholds.resolve import resolve_row
@@ -84,7 +84,14 @@ def render_threshold_block(rows=THRESHOLDS, *, repo_root: Path | None = None) ->
             resolving += 1
         elif outcome is ResolutionOutcome.UNENFORCED:
             unenforced += 1
-    not_evaluated = sum(1 for spec in ordered if spec.cannot_see.strip() == NOT_EVALUATED_WORDS)
+    # The provenance DISPOSITION, not the `cannot_see` cell that usually accompanies
+    # it: AC6 is what makes NOT_EVALUATED a provenance value, so a row nobody
+    # justified whose blind spot IS known must still count here. The two expressions
+    # name the same rows in this tree today, which is exactly why the proxy was
+    # invisible — and why counting the cell lets the honest third value hide a row.
+    not_evaluated = sum(
+        1 for spec in ordered if spec.provenance_kind is ProvenanceKind.NOT_EVALUATED
+    )
     header = (
         f"{len(ordered)} registered rows: {resolving} read their live value out of the code, "
         f"{unenforced} are enforced by no constant, {not_evaluated} are not evaluated. "
