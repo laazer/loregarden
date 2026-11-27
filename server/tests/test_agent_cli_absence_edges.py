@@ -308,7 +308,6 @@ def test_r8_runtime_model_select_hardcodes_claude_not_a_role_cli():
         REPO / "client" / "src" / "pages" / "StudioPage.tsx",
         REPO / "client" / "src" / "components" / "studio" / "AgentEditorTabs.tsx",
         REPO / "client" / "src" / "components" / "studio" / "agentDraft.ts",
-        REPO / "client" / "src" / "components" / "studio" / "studioAgentMeta.ts",
         REPO / "client" / "src" / "components" / "studio" / "studioWorkflowHelpers.ts",
     )
     src = "\n".join(path.read_text(encoding="utf-8") for path in paths)
