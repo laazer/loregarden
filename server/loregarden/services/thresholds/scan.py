@@ -96,6 +96,22 @@ class Tier2Class(StrEnum):
     CODE_SAMPLE = "code-sample"
 
 
+class Tier2Hole(StrEnum):
+    """A stated hole the audit publishes a count for, as a typed member.
+
+    The count used to be derived by prefix-matching this module's `detail`
+    prose, so rewording a sentence took the published number to 0 with every
+    test still green — "nothing checked this" reading as "checked and fine",
+    which is the failure AC12 clause (c) is written against.
+    """
+
+    #: A single digit in a cue sentence that is in no registry row: examined,
+    #: deliberately not failed, and counted so the exemption is visible.
+    SINGLE_DIGIT = "single-digit"
+    #: A numeral inside a fenced block: a code sample, not a quote.
+    FENCED_BLOCK = "fenced-block"
+
+
 @dataclass(frozen=True)
 class Quote:
     """One numeral occurrence, and what checking it concluded."""
@@ -112,6 +128,8 @@ class Quote:
     #: What the code says, as text, when that could be read. "" when it could not.
     constant: str = ""
     tier2_class: Tier2Class | None = None
+    #: The stated hole this quote falls in, when it falls in one.
+    hole: Tier2Hole | None = None
 
 
 @dataclass(frozen=True)
@@ -427,6 +445,7 @@ def scan_text(text: str, *, path: str, repo_root: Path, thresholds=()) -> list[Q
                         path=path,
                         line=index + 1,
                         tier2_class=Tier2Class.CODE_SAMPLE,
+                        hole=Tier2Hole.FENCED_BLOCK,
                         detail="inside a fenced block; nothing checked it",
                     )
                 )
@@ -551,6 +570,7 @@ def _classify(
             outcome=ResolutionOutcome.NOT_EVALUATED,
             path=path,
             line=line_no,
+            hole=Tier2Hole.SINGLE_DIGIT,
             detail="a single digit in a threshold-shaped sentence, in no registry row",
         )
     if member is None and value is not None and _DATE_RE.search(paragraph):
@@ -597,6 +617,7 @@ __all__ = [
     "QuoteTier",
     "ScanResult",
     "Tier2Class",
+    "Tier2Hole",
     "scan_corpus",
     "scan_text",
 ]

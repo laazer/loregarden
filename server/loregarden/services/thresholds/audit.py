@@ -32,7 +32,7 @@ from loregarden.models.domain.threshold_enums import ResolutionOutcome
 from loregarden.services.thresholds.documents import SOURCE_DOCS, ResolutionMode
 from loregarden.services.thresholds.registry import THRESHOLDS
 from loregarden.services.thresholds.render import GENERATOR_COMMAND, STALE_TEST_ID
-from loregarden.services.thresholds.scan import QuoteTier, Tier2Class, scan_corpus
+from loregarden.services.thresholds.scan import QuoteTier, Tier2Class, Tier2Hole, scan_corpus
 
 #: At most ten per-document lines. At nineteen quoting documents an exhaustive
 #: list is nineteen lines of noise on a clean tree.
@@ -77,7 +77,9 @@ class ThresholdAudit:
     mode_counts: dict[ResolutionMode, int] = field(default_factory=dict)
     #: Documents nothing checked, by decision — an operator owns the text.
     not_evaluated_documents: tuple[str, ...] = ()
-    #: The two stated holes, each with a number beside it.
+    #: The two stated holes, each with a number beside it. Counted off
+    #: `Quote.hole`, a typed member, never off the scanner's prose: a reworded
+    #: detail string once took `single_digit_hole` to 0 with every test green.
     single_digit_hole: int = 0
     fenced_block_hole: int = 0
     #: Documents the scan could not read. Non-empty makes the finding WARN.
@@ -127,8 +129,8 @@ def run_audit(
         tier2_class_counts=class_counts,
         mode_counts=mode_counts,
         not_evaluated_documents=tuple(name for name, body in bodies.items() if body is None),
-        single_digit_hole=sum(1 for q in tier2 if q.detail.startswith("a single digit")),
-        fenced_block_hole=class_counts[Tier2Class.CODE_SAMPLE],
+        single_digit_hole=sum(1 for q in tier2 if q.hole is Tier2Hole.SINGLE_DIGIT),
+        fenced_block_hole=sum(1 for q in tier2 if q.hole is Tier2Hole.FENCED_BLOCK),
         unreadable=result.unreadable,
     )
 

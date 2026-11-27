@@ -178,6 +178,21 @@ ROUTING_BODY_EDITS: tuple[BodyEdit, ...] = (
     ),
 )
 
+#: Every edit the migration applies to a role body, as ONE list.
+#:
+#: The set was enumerated in three places (the apply loop and two test sites),
+#: and `test_the_migration_carries_every_file_edit_into_the_row` was red because
+#: one of those enumerations held two of the four lists: the prose correction
+#: that dates the sentence quoting 33 never reached the row it reconstructed.
+#: A fifth list is a visible omission here rather than a silent one, and
+#: `test_no_role_body_edit_escapes_the_applied_list` asserts nothing stays out.
+ROLE_BODY_ALL_EDITS: tuple[BodyEdit, ...] = (
+    *ROLE_BODY_EDITS,
+    *PROSE_BODY_EDITS,
+    *ROUTING_BODY_EDITS,
+)
+
+
 _SKILL_SNAPSHOT_FIELDS = (
     "slug",
     "name",
@@ -210,7 +225,7 @@ def m_thresholds_in_skill_bodies(conn: Connection) -> None:
             "no studio_agents tables; threshold placeholders were not carried into role bodies"
         )
         return
-    for edit in (*ROLE_BODY_EDITS, *PROSE_BODY_EDITS, *ROUTING_BODY_EDITS):
+    for edit in ROLE_BODY_ALL_EDITS:
         _edit_role(conn, edit)
 
 

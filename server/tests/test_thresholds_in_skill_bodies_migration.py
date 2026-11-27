@@ -17,11 +17,12 @@ from uuid import uuid4
 
 import pytest
 from loregarden.db.migrations_block_kind_prompts import AUTOMATED_EDITORS
+from loregarden.db.versions import thresholds_in_skill_bodies as migration_module
 from loregarden.db.versions.thresholds_in_skill_bodies import (
-    PROSE_BODY_EDITS,
+    ROLE_BODY_ALL_EDITS,
     ROLE_BODY_EDITS,
-    ROUTING_BODY_EDITS,
     SKILL_BODY_EDITS,
+    BodyEdit,
     m_thresholds_in_skill_bodies,
 )
 from loregarden.models.domain import Skill, StudioAgent
@@ -34,7 +35,14 @@ from sqlmodel import Session, select
 from tests.repo_paths import REPO_ROOT
 
 REPO = Path(REPO_ROOT)
-ALL_EDITS = (*SKILL_BODY_EDITS, *ROLE_BODY_EDITS)
+#: Every edit the migration applies, in the same enumeration the migration
+#: itself uses. Reading two of the four role-body lists here is what made
+#: `test_the_migration_carries_every_file_edit_into_the_row` red: it
+#: reconstructed a body the migration never produces.
+ALL_EDITS = (*SKILL_BODY_EDITS, *ROLE_BODY_ALL_EDITS)
+#: The subset that installs a `{{lg:threshold:KEY}}` placeholder. A prose
+#: correction and a routing instruction legitimately install none.
+SUBSTITUTION_EDITS = (*SKILL_BODY_EDITS, *ROLE_BODY_EDITS)
 
 
 @pytest.fixture
@@ -80,13 +88,42 @@ def test_migration_text_matches_the_skill_files():
         assert source.exists(), edit.source_path
         body = source.read_text(encoding="utf-8")
         assert edit.after in body, (edit.source_path, edit.after)
-        assert edit.before not in body, (edit.source_path, edit.before)
+        if edit.before not in edit.after:
+            # A routing edit APPENDS a read instruction after the line it keeps,
+            # so its `before` is a prefix of its `after` and is still in the
+            # file. The invariant that matters for every edit is the one above:
+            # the file holds the post-edit text.
+            assert edit.before not in body, (edit.source_path, edit.before)
 
 
 def test_every_substitution_installs_a_placeholder():
-    for edit in ALL_EDITS:
+    """Only of the substitution lists: a prose correction that dates a
+    measurement, and a read instruction that routes a document, carry no
+    placeholder and are still edits the migration must apply."""
+    for edit in SUBSTITUTION_EDITS:
         assert PLACEHOLDER_PREFIX in edit.after, edit.source_path
         assert PLACEHOLDER_PREFIX not in edit.before, edit.source_path
+
+
+def test_no_role_body_edit_escapes_the_applied_list():
+    """The migration applies `ROLE_BODY_ALL_EDITS` and nothing else.
+
+    The set used to be enumerated three times, and one enumeration held two of
+    the four lists — which is how a declared prose correction could sit in the
+    module and never reach the row. A fifth list added next month lands in this
+    assertion rather than in a `threshold_audit` FAIL nobody can clear.
+    """
+    declared = [
+        (name, value)
+        for name, value in vars(migration_module).items()
+        if name.endswith("_EDITS") and all(type(item) is BodyEdit for item in value)
+    ]
+    assert len(declared) >= 4, sorted(name for name, _ in declared)
+    applied = {id(edit) for edit in ALL_EDITS}
+    unapplied = sorted(
+        name for name, value in declared if any(id(edit) not in applied for edit in value)
+    )
+    assert unapplied == [], f"declared but never applied: {unapplied}"
 
 
 def test_a_built_in_row_is_rewritten_and_versioned(seeded):
@@ -266,7 +303,7 @@ def test_a_role_body_an_operator_edited_is_left_alone(seeded):
     The assertion is over EVERY role-body edit list, so a fix cannot land on
     one slug and leave the rest.
     """
-    role_edits = (*ROLE_BODY_EDITS, *PROSE_BODY_EDITS, *ROUTING_BODY_EDITS)
+    role_edits = ROLE_BODY_ALL_EDITS
     slugs = sorted({edit.slug for edit in role_edits})
     with Session(seeded) as session:
         kept: dict[str, str] = {}
@@ -333,6 +370,12 @@ def test_the_migration_carries_every_file_edit_into_the_row():
     migration, and require the result to carry no Tier-1 failure. This covers
     every row the migration rewrites, so dating one sentence and missing another
     still fails here.
+
+    `main` is a moving ref ON PURPOSE, and this test failing after someone else
+    lands on it is a deliberate failure rather than a flake: an edit made to one
+    of these files without a matching `BodyEdit` is exactly the defect, and the
+    already-seeded row is what `main` holds. Declare the edit; do not pin the
+    ref.
     """
     from loregarden.models.domain.threshold_enums import ResolutionOutcome
     from loregarden.services.git_subprocess import run_git

@@ -465,3 +465,32 @@ def test_scanner_over_the_live_corpus_reports_zero_tier1_failures(isolated_db):
         if q.outcome in {ResolutionOutcome.MISMATCHED, ResolutionOutcome.NO_CONSTANT}
     ]
     assert failures == [], failures
+
+
+def test_the_stated_hole_counts_are_read_off_a_typed_member(tmp_path):
+    """The two stated holes AC12 clause (c) publishes are counted off
+    `Quote.hole`, not off this module's prose.
+
+    Weakness this covers: `run_audit` used to count the single-digit hole with
+    `q.detail.startswith("a single digit")`. Rewording that sentence took the
+    published count from 11 to 0 over the live tree with every scanner and
+    doctor test still green — an operator then reads "single-digit quotes 0",
+    which is 'nothing checked this' reading as 'checked and fine'.
+    """
+    from loregarden.services.thresholds.audit import run_audit
+    from loregarden.services.thresholds.scan import Tier2Hole
+
+    body = (
+        "Three consecutive framings is over 2 too many.\n"
+        "A fourth is over 3 too many.\n"
+        "```\nretries = 1499\nbudget = 2048\n```\n"
+    )
+    audit = run_audit(
+        tmp_path, docs=(), thresholds=THRESHOLDS, db_bodies={"skills.body:fixture": body}
+    )
+    assert audit.single_digit_hole == 2
+    assert audit.fenced_block_hole == 2
+
+    quotes = _scan(tmp_path, body)
+    assert {q.numeral for q in quotes if q.hole is Tier2Hole.SINGLE_DIGIT} == {"2", "3"}
+    assert {q.numeral for q in quotes if q.hole is Tier2Hole.FENCED_BLOCK} == {"1499", "2048"}
