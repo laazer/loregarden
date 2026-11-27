@@ -134,6 +134,23 @@ def _refuse_before_writes(
     refuse_unshown_reject(session, ticket, stage, run, outcome=outcome, findings=findings)
 
 
+def _reconcile_and_advance_group(
+    session: Session,
+    orch: OrchestrationService,
+    ticket: Ticket,
+    group_run: AgentRun | None,
+    *,
+    completed_key: str,
+    stage_map: dict[str, StageStatus],
+) -> Ticket:
+    orch.reconcile_ticket(ticket)
+    session.refresh(ticket)
+    advance_group_cursor(
+        session, ticket, group_run, completed_key=completed_key, stage_map=stage_map
+    )
+    return ticket
+
+
 class OrchestrationCallbackService:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -669,20 +686,17 @@ class OrchestrationCallbackService:
                     "workflow_stage_key": ticket.workflow_stage_key,
                 },
             )
-        self.orch.reconcile_ticket(ticket)
-        self.session.refresh(ticket)
         # A passed step moves a group run on to its next step (a vetoed pass,
         # a reject, a block or an opened gate leave it where it is).
-        advance_group_cursor(
+        passed = advance and gate is None and verdict.status is StageReportStatus.PASS
+        return _reconcile_and_advance_group(
             self.session,
+            self.orch,
             ticket,
-            group_run
-            if advance and gate is None and verdict.status is StageReportStatus.PASS
-            else None,
+            group_run if passed else None,
             completed_key=stage_key,
             stage_map=parse_stage_map(instance, stages),
         )
-        return ticket
 
     def _stage_runs(
         self, ticket_id: str, stage_key: str
