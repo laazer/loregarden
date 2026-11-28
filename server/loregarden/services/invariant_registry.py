@@ -64,6 +64,7 @@ from loregarden.services.learning_ledger_invariants import (
 from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_live_run_refusal
 from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
+from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.parallel_queue import (
     last_lane_entry,
@@ -101,6 +102,7 @@ from loregarden.services.start_key_invariants import (
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
 )
 from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
+from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
     retire_orphaned_partitions,
@@ -1284,6 +1286,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     RUN_FILINGS_ARE_FINDINGS,
     LANDINGS_SURVIVE_THEIR_BRANCH,
+    LANDING_RESOLVERS_HAVE_A_LOOP,
     LANDING_BLOCKS_CLEAR,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
     PUBLISH_CARDS_CLOSE,
@@ -1323,6 +1326,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
+    STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
     ORPHANED_SYMBOL_MAP_PARTITION,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
