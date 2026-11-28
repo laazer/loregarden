@@ -60,8 +60,9 @@ from mutmut.mutation import file_mutation
 from mutmut.mutation.data import MutantLineSpans, SourceFileMutationData
 from mutmut.mutation.file_mutation import create_mutations, mutate_file_contents
 from mutmut.utils.format_utils import get_mutant_name
+from tests.repo_paths import REPO_ROOT
 
-_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = REPO_ROOT
 _COLLECTOR = _ROOT / "scripts" / "mutation" / "collect_server_run.py"
 _REDUCER = _ROOT / "scripts" / "mutation" / "kill_matrix.py"
 

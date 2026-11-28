@@ -75,8 +75,9 @@ from pathlib import Path
 
 import pytest
 import tomllib
+from tests.repo_paths import REPO_ROOT
 
-_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = REPO_ROOT
 _REDUCER = _ROOT / "scripts" / "mutation" / "kill_matrix.py"
 _PLUGIN = _ROOT / "scripts" / "mutation" / "mutmut_killers.py"
 _FIXTURES = _ROOT / "scripts" / "mutation" / "fixtures"
@@ -845,7 +846,7 @@ def test_no_selected_test_file_resolves_paths_from_its_own_location(selected):
     is the real check because it runs the files from the sandbox. It exists
     because the real check costs a sandbox generation and this one costs a
     read: tests/test_queue_slot_claims.py was in this list with
-    `REPO_ROOT = Path(__file__).resolve().parents[2]` at line 32, and nothing
+    a REPO_ROOT computed two levels up from its own file at line 32, and nothing
     in a suite of 91 passing config tests could see it.
     """
     source = (_ROOT / "server" / selected).read_text()
