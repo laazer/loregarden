@@ -82,6 +82,7 @@ from loregarden.services.invariant_registry import (
     LANDED_WORK_IS_COMMITTED,
     LANDED_WORK_REACHES_THE_BASE,
     LANDING_BLOCKS_CLEAR,
+    LANDING_RESOLVERS_HAVE_A_LOOP,
     LANDINGS_CARRY_THE_WORK,
     LANDINGS_SURVIVE_THEIR_BRANCH,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
@@ -103,6 +104,7 @@ from loregarden.services.invariant_registry import (
     RUNS_COMPLETE_ONCE,
     SETTLED_HOLDS_READ_BLOCKED,
     STALE_PARKS_ARE_CLOSED,
+    STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     SURVEY_CARDS_CLOSE,
@@ -239,6 +241,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # parked tickets kept a restarted server dark for over half an hour; the
     # timer lands them a tick later, on a worker thread.
     SweepStep("finish_parked_terminal_tickets", finish_parked_terminal_tickets, at_startup=False),
+    # After the sweep, which gets the first go at a resolver pin no orchestration
+    # holds (it re-lands, and blocks if the conflict is still there): what it
+    # skipped (a parent) or what armed since is blocked here.
+    _invariant(LANDING_RESOLVERS_HAVE_A_LOOP, at_startup=False),
     # Same selection rule (nothing live behind the ticket), for the BLOCKED
     # terminal stage the step above leaves alone. It acts only when a read-only
     # merge preview says the landing would now succeed, so a conflict that is
@@ -456,6 +462,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # queue after its entry stopped leaves nothing for anyone to do
     # (lg-milestone-that-2641).
     _invariant(STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR, at_startup=False),
+    # A stopped card whose PR was queued again (lg-milestone-that-2821). DB only.
+    _invariant(STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN),
     # A queued entry still naming a head that left the line (lg-milestone-that-2808).
     # DB only; at startup too, so labels a dead process left behind are right at boot.
     _invariant(QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD),
