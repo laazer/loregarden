@@ -34,8 +34,9 @@ from loregarden.services.cli_settings import adapter_model_pins_apply, adapter_o
 from loregarden.services.studio_service import StudioService, seed_builtin_agents
 from pydantic import ValidationError
 from sqlmodel import select
+from tests.repo_paths import REPO_ROOT
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = REPO_ROOT
 
 
 @pytest.fixture(autouse=True)
