@@ -276,6 +276,10 @@ def test_the_committed_payload_still_holds_the_run_whose_failures_it_was_trimmed
     assert errors == 2
 
 
+@pytest.mark.slow(
+    reason="runs a second pytest process, whose conftest import is ~4s of the ~5s; FIXTURES "
+    "is resolved at import, so no in-process override can move it"
+)
 def test_the_fixture_tests_read_their_own_checkout_under_a_repo_root_override(tmp_path):
     """S3(b)'s fixtures must be found in the tree this test file lives in, not in another checkout.
 
