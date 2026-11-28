@@ -112,8 +112,13 @@ MIN_FILES_SCANNED = 500
 #: (`workspace_id: str`, `models/domain/merge_queue_tables.py:50`, not nullable).
 #: 33 of 33 resolved, 0 nullable-keyed, and the other 32 sites unchanged, so this is
 #: package growth, not reach.
+#:
+#: 35 after merging `lg-protocol-executors-1612`: two sites added, both on
+#: `AgentRun` (`workspace_id: str`, not nullable): `run_steering._selected_adapter`
+#: and `run_resupervise` resolve a run's harness from the run's own workspace
+#: instead of the agent's registry entry. Package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 33
+NON_NULLABLE_RECEIVER_LOOKUPS = 35
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

@@ -1042,7 +1042,7 @@ describe("bounded scrolling regions, measured on both axes", () => {
     { frozen: "components/UsageModal.tsx:160", now: "components/UsageModal.tsx:172" },
     { frozen: "components/chat/ComposerNotes.tsx:34", now: "components/chat/ComposerNotes.tsx:34" },
     { frozen: "components/chat/LiveThinkingStream.tsx:75", now: "components/chat/LiveThinkingStream.tsx:77" },
-    { frozen: "components/chat/primitives/AgentPrimitive.tsx:86", now: "components/chat/primitives/AgentPrimitive.tsx:86" },
+    { frozen: "components/chat/primitives/AgentPrimitive.tsx:86", now: "components/chat/primitives/AgentPrimitive.tsx:80" },
     { frozen: "components/chat/primitives/TerminalPrimitive.tsx:36", now: "components/chat/primitives/TerminalPrimitive.tsx:40" },
     { frozen: "components/dashboard/TicketTimeline.tsx:454", now: "components/dashboard/TicketTimeline.tsx:455" },
     { frozen: "components/dashboard/TicketTimeline.tsx:503", now: "components/dashboard/TicketTimeline.tsx:513" },
