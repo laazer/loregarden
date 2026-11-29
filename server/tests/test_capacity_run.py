@@ -52,6 +52,8 @@ from loregarden.services.capacity_run import (
 )
 from loregarden.services.docker_ledger import load_pool
 from loregarden.services.host_pressure import HostReading
+from loregarden.services.push_footprint import FootprintSpec, set_push_footprint
+from loregarden.testing.factories import make_workspace
 from loregarden.testing.lefthook_config import hook_jobs
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
@@ -883,3 +885,50 @@ def test_the_cli_script_records_the_callers_repo_root_before_defaulting_it(
         assert (Path(resolved) / "scripts" / "loregarden-cli.sh").is_file()
     else:
         assert resolved == caller_root
+
+
+def test_a_push_command_hands_its_recorded_instrument_and_selection_to_the_command(
+    session, host, tmp_path
+) -> None:
+    """The real path: the row, the CLI, the lease, and the held command's environment."""
+    del host
+    make_workspace(session, slug="blobert")
+    set_push_footprint(
+        session,
+        "blobert",
+        FootprintSpec(
+            "py-tests",
+            DockerFootprint.LIGHT,
+            instrument="--cov",
+            instrument_for="changed lines under diff-cover",
+            instrument_select="tests/api tests/core",
+        ),
+    )
+    seen = tmp_path / "seen"
+    # Not nested under whatever lease runs this suite (a pre-push holds one): the
+    # parent defaults from the environment when the arguments are parsed.
+    with mock.patch.dict(os.environ):
+        os.environ.pop(capacity_cli.LEASE_ENV, None)
+        args = _parse_capacity_run(
+            [
+                "--label",
+                "push",
+                "--workspace",
+                "blobert",
+                "--push-command",
+                "py-tests",
+                "--",
+                "sh",
+                "-c",
+                f'printf "%s|%s" "$LOREGARDEN_INSTRUMENT" "$LOREGARDEN_INSTRUMENT_SELECT" > {seen}',
+            ]
+        )
+        with (
+            mock.patch.dict(os.environ, {capacity_cli.CALLER_CWD_ENV: str(tmp_path)}),
+            mock.patch.object(capacity_cli.db_session, "init_db"),
+            pytest.raises(SystemExit) as exited,
+        ):
+            capacity_cli._run(args)
+
+        assert exited.value.code == 0
+        assert seen.read_text() == "--cov|tests/api tests/core"

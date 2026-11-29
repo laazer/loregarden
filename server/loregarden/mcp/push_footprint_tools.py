@@ -28,8 +28,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             f"by its lefthook command name (or {DEFAULT_PUSH_COMMAND!r} for the workspace "
             "default). Takes effect on the next push; no reinstall. A command that "
             "applies an expensive instrument (coverage, a race detector, leak detection) "
-            "names it in `instrument` and says in `instrument_for` which tests it is for "
-            "and what it catches there. `clear: true` removes the row instead."
+            "names it in `instrument`, lists the tests it runs over in `instrument_select` "
+            "(test paths; the command runs the rest without it), and says in "
+            "`instrument_for` what it catches there. `clear: true` removes the row instead."
         ),
     },
 ]

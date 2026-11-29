@@ -19,6 +19,7 @@ two others on a machine already in swap costs the run.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from loregarden.models.domain import (
@@ -35,6 +36,31 @@ from sqlmodel import Session, col, select
 #: reserves. See the module docstring for why it is the large one.
 FALLBACK_FOOTPRINT = DockerFootprint.HEAVY
 
+#: One test path in an instrument's selection: relative, inside the runner's
+#: test root, and safe as one argv word, since the runner splits the selection on
+#: whitespace and passes each path to its test command. A leading `!` excludes
+#: the path from the paths before it (`tests !tests/slow`), so a selection can
+#: be "everything but the files where the instrument costs and buys nothing"
+#: without listing every directory, and a new directory is instrumented by
+#: default rather than dropped silently.
+_SELECT_PATH = re.compile(r"^!?[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+
+
+def selection_paths(select: str) -> list[str]:
+    """The test paths of an instrument selection, refused if any is not one."""
+    paths = select.split()
+    for path in paths:
+        if not _SELECT_PATH.match(path) or ".." in path.lstrip("!").split("/"):
+            raise PushFootprintError(
+                f"instrument_select path {path!r} must be relative to the runner's test root, "
+                "with no '..', spaces or shell characters ('!' first excludes it)"
+            )
+    if paths and all(path.startswith("!") for path in paths):
+        raise PushFootprintError(
+            "instrument_select excludes paths but includes none; start with what it runs over"
+        )
+    return paths
+
 
 class PushFootprintError(ValueError):
     """A footprint that cannot be recorded or resolved, with the reason."""
@@ -50,6 +76,9 @@ class ResolvedFootprint:
     source: str
     instrument: str = ""
     instrument_for: str = ""
+    #: The tests the instrument runs over (space-separated paths); "" when the row
+    #: predates selections, which the wrapper reports.
+    instrument_select: str = ""
 
 
 @dataclass(frozen=True)
@@ -62,6 +91,7 @@ class FootprintSpec:
     memory_mb: int = 0
     instrument: str = ""
     instrument_for: str = ""
+    instrument_select: str = ""
 
     def validate(self) -> None:
         if not self.command.strip():
@@ -80,11 +110,19 @@ class FootprintSpec:
             raise PushFootprintError(
                 f"cpus and memory_mb are for a custom footprint; {self.footprint.value} has its own"
             )
-        if bool(self.instrument.strip()) != bool(self.instrument_for.strip()):
+        given = {
+            "instrument": self.instrument.strip(),
+            "instrument_for": self.instrument_for.strip(),
+            "instrument_select": self.instrument_select.strip(),
+        }
+        if any(given.values()) and not all(given.values()):
+            missing = ", ".join(name for name, value in given.items() if not value)
             raise PushFootprintError(
-                "an instrument needs instrument_for (the tests it is applied to and what it "
-                "catches there), and instrument_for needs the instrument it describes"
+                f"an instrument is recorded with all three of instrument (the flag), "
+                f"instrument_select (the test paths it runs over) and instrument_for (what it "
+                f"catches there); missing {missing}"
             )
+        selection_paths(self.instrument_select)
 
 
 def _workspace(session: Session, slug: str) -> Workspace:
@@ -116,6 +154,7 @@ def resolve_push_footprint(session: Session, slug: str, command: str) -> Resolve
                 source=source,
                 instrument=row.instrument,
                 instrument_for=row.instrument_for,
+                instrument_select=row.instrument_select,
             )
     return ResolvedFootprint(
         footprint=FALLBACK_FOOTPRINT,
@@ -140,6 +179,7 @@ def set_push_footprint(session: Session, slug: str, spec: FootprintSpec) -> Work
     row.memory_mb = spec.memory_mb
     row.instrument = spec.instrument.strip()
     row.instrument_for = spec.instrument_for.strip()
+    row.instrument_select = " ".join(selection_paths(spec.instrument_select))
     row.updated_at = utcnow()
     session.add(row)
     session.commit()
