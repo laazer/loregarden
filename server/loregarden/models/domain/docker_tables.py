@@ -289,8 +289,12 @@ class WorkspacePushFootprint(SQLModel, table=True):
     memory_mb: int = 0
     #: An expensive instrument the command applies (`--cov`, `-race`,
     #: `--detectLeaks`), and the tests it is for and what it would catch there.
-    #: Both or neither: an instrument applied over a whole tier is a footprint
-    #: decision, and the row has to say what it buys.
+    #: All three or none: an instrument applied over a whole tier is a footprint
+    #: decision, and the row has to say what it buys. `instrument_select` is the
+    #: tests it runs over, as test paths relative to the runner's test root,
+    #: space-separated; the wrapper hands it to the command, which runs those
+    #: under the instrument and the rest without it.
     instrument: str = ""
     instrument_for: str = ""
+    instrument_select: str = ""
     updated_at: datetime = Field(default_factory=utcnow)

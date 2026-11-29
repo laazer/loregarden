@@ -23,7 +23,12 @@ from pathlib import Path
 from loregarden.cli.errors import UsageError
 from loregarden.db import session as db_session
 from loregarden.models.domain import CapacityClass, CapacityPool, DockerFootprint, Workspace
-from loregarden.services.capacity_environment import CALLER_CWD_ENV, LEASE_ENV
+from loregarden.services.capacity_environment import (
+    CALLER_CWD_ENV,
+    INSTRUMENT_SELECT_ENV,
+    LEASE_ENV,
+    instrument_environment,
+)
 from loregarden.services.capacity_run import (
     DEFAULT_STALL_SECONDS,
     CapacityQueueStalled,
@@ -64,11 +69,14 @@ def _caller_cwd() -> Path:
     return caller
 
 
-def _size(args: argparse.Namespace) -> tuple[DockerFootprint, float, int]:
-    """The claim's size: the flags, or the workspace's recorded push footprint."""
+def _size(args: argparse.Namespace) -> tuple[DockerFootprint, float, int, dict[str, str]]:
+    """The claim's size: the flags, or the workspace's recorded push footprint.
+
+    The last item is what the held command is told about its recorded instrument.
+    """
     if not args.push_command:
         footprint = DockerFootprint(args.footprint) if args.footprint else DockerFootprint.CUSTOM
-        return footprint, args.cpus, args.memory_mb
+        return footprint, args.cpus, args.memory_mb, {}
     with Session(db_session.engine) as session:
         try:
             resolved = resolve_push_footprint(session, args.workspace, args.push_command)
@@ -77,7 +85,18 @@ def _size(args: argparse.Namespace) -> tuple[DockerFootprint, float, int]:
     _report(f"capacity: footprint {resolved.footprint.value} from {resolved.source}")
     if resolved.instrument:
         _report(f"capacity:   instrument {resolved.instrument}, for {resolved.instrument_for}")
-    return resolved.footprint, resolved.cpus, resolved.memory_mb
+        if resolved.instrument_select:
+            _report(
+                f"capacity:   over {resolved.instrument_select} "
+                f"(${INSTRUMENT_SELECT_ENV}; the rest runs without it)"
+            )
+        else:
+            _report(
+                "capacity:   no instrument_select recorded, so the command applies it where its "
+                "script does; record one with loregarden_set_push_footprint"
+            )
+    environment = instrument_environment(resolved.instrument, resolved.instrument_select)
+    return resolved.footprint, resolved.cpus, resolved.memory_mb, environment
 
 
 def _run(args: argparse.Namespace) -> str:
@@ -106,7 +125,7 @@ def _run(args: argparse.Namespace) -> str:
 
     cwd = _caller_cwd()
     db_session.open_db(_report)
-    footprint, cpus, memory_mb = _size(args)
+    footprint, cpus, memory_mb, instrument_env = _size(args)
     request = CapacityRequest(
         label=args.label,
         pool=CapacityPool(args.pool),
@@ -130,6 +149,7 @@ def _run(args: argparse.Namespace) -> str:
             started_file=cwd / args.started_file if args.started_file else None,
             cwd=cwd,
             run_timeout=args.run_timeout,
+            environ={**os.environ, **instrument_env},
         )
     except CapacityQueueStalled as stalled:
         _report(f"capacity: {stalled}")

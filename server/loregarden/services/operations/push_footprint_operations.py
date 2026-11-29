@@ -56,7 +56,12 @@ class FootprintChange(BaseModel):
     instrument: str = ""
     """An expensive instrument the command applies, e.g. '--cov' or '-race'."""
     instrument_for: str = ""
-    """Which tests the instrument is applied to, and what it catches there."""
+    """Why: which tests the instrument is for, and what it catches there."""
+    instrument_select: str = ""
+    """The tests it runs over: space-separated test paths relative to the runner's
+    test root (e.g. 'tests/api tests/core'), where a leading '!' excludes a path
+    from those before it ('tests !tests/slow/test_x.py'). The command runs the
+    selection under the instrument and the rest without it."""
     clear: bool = False
     """Remove this command's row instead; it then reserves the workspace default."""
 
@@ -69,6 +74,7 @@ def _row(row: WorkspacePushFootprint) -> dict[str, Any]:
         "memory_mb": row.memory_mb,
         "instrument": row.instrument,
         "instrument_for": row.instrument_for,
+        "instrument_select": row.instrument_select,
         "updated_at": row.updated_at.isoformat(),
     }
 
@@ -98,6 +104,7 @@ def _set(session: Session, change: FootprintChange, _caller: Caller) -> dict[str
             memory_mb=change.memory_mb,
             instrument=change.instrument,
             instrument_for=change.instrument_for,
+            instrument_select=change.instrument_select,
         ),
     )
     return {"footprint": _row(row)}
