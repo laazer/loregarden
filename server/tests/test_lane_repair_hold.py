@@ -489,6 +489,7 @@ def test_a_held_stage_retry_reads_in_progress_while_its_lane_waits(db_session, t
     assert ticket.workflow_stage_status is StageStatus.PENDING
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_lane_hold_re_arms_its_stage():
     """The writers of a hold, enumerated: `begin_repair` (the entry write) is
     called only by `hold_for_repair`, which re-arms the stage first. A new hold

@@ -455,6 +455,7 @@ def _discovered_block_writers() -> dict[str, bool]:
     return found
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_block_writer_is_enumerated_and_answers_for_its_block():
     """AC6. A new path that leaves a ticket blocked must say which it is."""
     discovered = _discovered_block_writers()

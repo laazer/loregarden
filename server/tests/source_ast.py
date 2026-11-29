@@ -8,6 +8,14 @@ under a loaded pre-push), and each of those tests paid it again.
 A worker parses each module once and every census after the first reads the
 cached tree.
 
+A cache filled on first use bills the whole parse to whichever census runs
+first in a worker, inside its call, which the per-test ceiling times
+(`slow_test_ceiling.py`): `test_every_lane_hold_re_arms_its_stage` read 3.4-5.2s
+on main's CI runs against a 5s ceiling, depending on whether it went first. So
+a census of the package asks for the `package_trees` fixture, and the parse is
+paid once per worker in session setup, which the ceiling does not time because
+it belongs to no one test. The census's own time is then its analysis.
+
 The cache is keyed on the source text, not the path, so a file edited between
 two reads is parsed afresh, and a temporary module a test writes never aliases
 the real one. The trees are shared: a caller must not mutate one (no
@@ -21,6 +29,12 @@ import ast
 import functools
 import gc
 from pathlib import Path
+
+import loregarden
+import pytest
+
+#: The package every census of `package_trees` reads.
+PACKAGE = Path(loregarden.__file__).resolve().parent
 
 
 @functools.cache
@@ -52,3 +66,9 @@ def parse_source(source: str, filename: str = "<unknown>") -> ast.Module:
 def parse_path(path: Path) -> ast.Module:
     """The (shared, read-only) tree of the module at ``path``."""
     return parse_source(path.read_text(encoding="utf-8"), str(path))
+
+
+@pytest.fixture(name="package_trees", scope="session")
+def _package_trees() -> dict[Path, ast.Module]:
+    """Every module of the package, parsed into the shared cache before any census runs."""
+    return {path: parse_path(path) for path in sorted(PACKAGE.rglob("*.py"))}

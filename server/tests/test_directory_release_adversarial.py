@@ -275,6 +275,7 @@ def _production_construction_sites() -> list[tuple[str, int, set[str]]]:
     return found
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_production_construction_site_names_a_disposition():
     """AC-M, pinned mechanically instead of by a grep somebody remembers to run.
 

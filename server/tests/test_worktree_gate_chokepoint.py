@@ -124,6 +124,7 @@ def _calls_named(path: Path, name: str) -> bool:
     return False
 
 
+@pytest.mark.usefixtures("package_trees")
 @pytest.mark.parametrize("name", ["remove_checkout", "release_directory"])
 def test_only_worktree_lifecycle_calls_the_destructive_half(name: str):
     """The chokepoint in one sentence: there is one caller, and it is the gate.

@@ -335,6 +335,7 @@ def test_the_detector_sees_the_evasions_a_name_match_misses():
     assert _destructive_calls("release_elsewhere(p)\nrow.remove_branch()\n", names) == set()
 
 
+@pytest.mark.usefixtures("package_trees")
 @pytest.mark.parametrize("name", ["remove_checkout", "release_directory"])
 def test_no_module_reaches_the_destructive_half_under_another_name(name: str):
     """AC15, with the aliases closed.

@@ -337,6 +337,7 @@ def _discovered_awaiting_writers() -> frozenset[str]:
     return frozenset(found)
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_writer_of_awaiting_is_enumerated():
     discovered = _discovered_awaiting_writers()
 

@@ -237,6 +237,7 @@ def _store_map_calls() -> list[ast.Call]:
     return calls
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_map_the_feeder_stores_splits_what_no_pass_can_hold(ctx) -> None:
     """The guard for `survey_maps_split_what_no_pass_can_hold`, at every writer.
 

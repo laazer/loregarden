@@ -358,6 +358,7 @@ def _unguarded_sweeps(source: str) -> list[int]:
     return found
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_reader_of_a_ticket_tree_passes_over_loregardens_own_files():
     package = REPO_ROOT / "server" / "loregarden"
     unguarded = {}
