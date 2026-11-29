@@ -51,12 +51,29 @@ from loregarden.services.capacity_run import (
     run_holding,
 )
 from loregarden.services.docker_ledger import load_pool
+from loregarden.services.host_pressure import HostReading
 from loregarden.testing.lefthook_config import hook_jobs
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
 from tests.repo_paths import REPO_ROOT
 
 SERVER_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def calm_host():
+    """A host with room, so a red here is RELEASED on any machine running the suite.
+
+    `run_holding` samples the real host as a command ends, and a CI runner past
+    two loads per cpu would otherwise turn every `exit 7` in this module into a
+    CAPACITY_KILLED end. `test_capacity_killed.py` covers the other readings.
+    """
+    with mock.patch.object(
+        capacity_run,
+        "sample_host",
+        return_value=HostReading(memory_available_pct=60.0, load_per_cpu=0.5),
+    ):
+        yield
 
 
 @pytest.fixture(name="session")
@@ -149,6 +166,8 @@ def test_the_cli_runs_the_command_in_the_callers_directory(tmp_path) -> None:
         started_file="started",
         capacity_class="ordinary",
         repo=None,
+        push_command=None,
+        run_timeout=None,
     )
 
     with (
@@ -467,6 +486,8 @@ def test_the_cli_exits_75_when_the_line_stopped_moving(tmp_path) -> None:
         started_file=None,
         capacity_class="ordinary",
         repo=None,
+        push_command=None,
+        run_timeout=None,
     )
     stalled = CapacityQueueStalled("still queued — 3 ahead")
 

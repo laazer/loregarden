@@ -36,6 +36,10 @@ count_file="$FAKE_STATE/calls"
 calls=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
 echo "$calls" > "$count_file"
 echo "$*" >> "$FAKE_STATE/args"
+if [ -n "${FAKE_USAGE:-}" ]; then
+  echo "no workspace with slug 'nope'" >&2
+  exit 2
+fi
 if [ "$calls" -le "${FAKE_STALLS:-0}" ]; then
   echo "capacity: still queued for host capacity — 3 ahead, about 1800s" >&2
   exit 75
@@ -417,6 +421,84 @@ def test_a_priority_with_no_reason_stops_before_the_ledger(tmp_path, fake_cli, p
     assert result.returncode == 2
     assert "--priority needs a reason" in result.stderr
     assert _calls(tmp_path) == 0
+
+
+def test_arguments_the_cli_refuses_are_not_retried_as_a_broken_ledger(tmp_path, fake_cli) -> None:
+    """An unknown workspace cannot be fixed by waiting; an hour of retries would hide it."""
+    result = subprocess.run(
+        _wrap("true"),
+        env=_env(tmp_path, fake_cli, FAKE_USAGE="1"),
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 2
+    assert _calls(tmp_path) == 1
+    assert "refused its arguments" in result.stderr
+
+
+def _old_primary(tmp_path: Path, fake_cli: Path, cli_source: str) -> Path:
+    """A primary checkout whose capacity CLI has only `cli_source`; its wrapper's path."""
+    tree = tmp_path / "old-checkout"
+    scripts = tree / ".lefthook" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("capacity-run.sh", "hook-noninteractive.sh"):
+        (scripts / name).write_text((WRAPPER.parent / name).read_text())
+    lib = tree / "scripts" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "primary-checkout.sh").write_text(
+        (REPO_ROOT / "scripts" / "lib" / "primary-checkout.sh").read_text()
+    )
+    (tree / "scripts" / "loregarden-cli.sh").write_text(fake_cli.read_text())
+    (tree / "scripts" / "loregarden-cli.sh").chmod(0o755)
+    cli_module = tree / "server" / "loregarden" / "cli" / "capacity.py"
+    cli_module.parent.mkdir(parents=True)
+    cli_module.write_text(cli_source)
+    return scripts / "capacity-run.sh"
+
+
+def test_an_old_primary_reserves_heavy_for_a_push_command_and_runs_without_a_timeout(
+    tmp_path, fake_cli
+) -> None:
+    """A workspace hook installed from a newer checkout, run against an older primary:
+    the push still queues (at the fallback size) instead of failing on a flag."""
+    wrapper = _old_primary(
+        tmp_path, fake_cli, 'run.add_argument("--stall-timeout")\nrun.add_argument("--priority")\n'
+    )
+    env = _env(tmp_path, fake_cli)
+    del env["LOREGARDEN_CAPACITY_CLI"]
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(wrapper),
+            "pre-push py-tests",
+            "--workspace",
+            "blobert",
+            "--push-command",
+            "py-tests",
+            "--run-timeout",
+            "600",
+            "--",
+            "true",
+        ],
+        env=env,
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "predates --push-command" in result.stderr
+    assert "predates --run-timeout" in result.stderr
+    args = (tmp_path / "args").read_text()
+    assert "--push-command" not in args and "--run-timeout" not in args
+    assert "--workspace blobert" in args and "--footprint heavy" in args
 
 
 def test_an_old_primary_queues_normally_and_says_the_priority_was_dropped(

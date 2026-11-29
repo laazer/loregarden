@@ -31,6 +31,7 @@ from loregarden.services.capacity_run import (
     run_holding,
 )
 from loregarden.services.docker_capacity import CLASS_WEIGHTS
+from loregarden.services.push_footprint import PushFootprintError, resolve_push_footprint
 from sqlmodel import Session, select
 
 #: Still queued when the line stopped moving — not a ledger failure. EX_TEMPFAIL
@@ -63,15 +64,41 @@ def _caller_cwd() -> Path:
     return caller
 
 
+def _size(args: argparse.Namespace) -> tuple[DockerFootprint, float, int]:
+    """The claim's size: the flags, or the workspace's recorded push footprint."""
+    if not args.push_command:
+        footprint = DockerFootprint(args.footprint) if args.footprint else DockerFootprint.CUSTOM
+        return footprint, args.cpus, args.memory_mb
+    with Session(db_session.engine) as session:
+        try:
+            resolved = resolve_push_footprint(session, args.workspace, args.push_command)
+        except PushFootprintError as exc:
+            raise UsageError(str(exc)) from exc
+    _report(f"capacity: footprint {resolved.footprint.value} from {resolved.source}")
+    if resolved.instrument:
+        _report(f"capacity:   instrument {resolved.instrument}, for {resolved.instrument_for}")
+    return resolved.footprint, resolved.cpus, resolved.memory_mb
+
+
 def _run(args: argparse.Namespace) -> str:
     command = args.held_command[1:] if args.held_command[:1] == ["--"] else args.held_command
     if not command:
         raise UsageError("give the command to run after `--`")
-    if not args.footprint and not (args.cpus and args.memory_mb):
+    if args.push_command:
+        if not args.workspace:
+            raise UsageError("--push-command needs --workspace: footprints are per workspace")
+        if args.footprint or args.cpus or args.memory_mb:
+            raise UsageError(
+                "--push-command reads the footprint from the database; drop --footprint/--cpus/"
+                "--memory-mb, or drop --push-command"
+            )
+    elif not args.footprint and not (args.cpus and args.memory_mb):
         raise UsageError("pass --footprint, or both --cpus and --memory-mb")
     capacity_class = CapacityClass(args.capacity_class)
     if capacity_class is CapacityClass.SWEEP and not args.repo:
         raise UsageError("--class sweep needs --repo: the limit is one sweep per repository")
+    if args.run_timeout is not None and args.run_timeout <= 0:
+        raise UsageError("--run-timeout must be above 0 seconds")
     if args.priority is not None and not args.priority.strip():
         raise UsageError(
             "--priority needs a reason; it is kept on the lease and shown on the board"
@@ -79,12 +106,13 @@ def _run(args: argparse.Namespace) -> str:
 
     cwd = _caller_cwd()
     db_session.open_db(_report)
+    footprint, cpus, memory_mb = _size(args)
     request = CapacityRequest(
         label=args.label,
         pool=CapacityPool(args.pool),
-        footprint=DockerFootprint(args.footprint) if args.footprint else DockerFootprint.CUSTOM,
-        cpus=args.cpus,
-        memory_mb=args.memory_mb,
+        footprint=footprint,
+        cpus=cpus,
+        memory_mb=memory_mb,
         stall_seconds=args.stall_timeout,
         ttl_seconds=args.ttl,
         workspace_id=_workspace_id(args.workspace),
@@ -101,6 +129,7 @@ def _run(args: argparse.Namespace) -> str:
             report=_report,
             started_file=cwd / args.started_file if args.started_file else None,
             cwd=cwd,
+            run_timeout=args.run_timeout,
         )
     except CapacityQueueStalled as stalled:
         _report(f"capacity: {stalled}")
@@ -128,6 +157,13 @@ def register(sub: argparse._SubParsersAction) -> None:
         help="host (default) for processes; docker for containers, also charged to host.",
     )
     run.add_argument("--workspace", help="Workspace slug the work belongs to.")
+    run.add_argument(
+        "--push-command",
+        help=(
+            "A pre-push command of --workspace: reserve the footprint recorded for it "
+            "(services/push_footprint.py) instead of --footprint. Read at run time."
+        ),
+    )
     run.add_argument(
         "--class",
         dest="capacity_class",
@@ -173,6 +209,15 @@ def register(sub: argparse._SubParsersAction) -> None:
         ),
     )
     run.add_argument("--ttl", type=int, help="Lease TTL in seconds; renewed every third of it.")
+    run.add_argument(
+        "--run-timeout",
+        type=float,
+        help=(
+            "Stop the command after it has run this many seconds (SIGTERM, then SIGKILL), "
+            "exiting 124. Counted from the grant: time in line never counts. A hook's own "
+            "timeout would count the wait, which is why the workspace installer moves it here."
+        ),
+    )
     run.add_argument("--started-file", help="Touched just before the command starts.")
     run.add_argument(
         "held_command",

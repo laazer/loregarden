@@ -101,6 +101,10 @@ class OperationId(StrEnum):
     DOCKER_CAPACITY_BOARD = "docker_capacity_board"
     DOCKER_LEASE_FORCE_RELEASE = "docker_lease_force_release"
     DOCKER_LEASE_PRIORITIZE = "docker_lease_prioritize"
+    #: What each pre-push command of a workspace reserves
+    #: (`push_footprint_operations.py`).
+    PUSH_FOOTPRINTS = "push_footprints"
+    PUSH_FOOTPRINT_SET = "push_footprint_set"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"

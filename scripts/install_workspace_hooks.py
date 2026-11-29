@@ -20,6 +20,7 @@ from pathlib import Path
 # script's directory is already on sys.path) or is loaded by path in a test.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from managed_block import RefusedError, read_lines, split_block, write_lines  # noqa: E402
+from workspace_prepush_wrap import wrap_prepush, wrapper_path  # noqa: E402
 
 BEGIN_MARKER = "# >>> loregarden organization guardrails (managed) >>>"
 END_MARKER = "# <<< loregarden organization guardrails (managed) <<<"
@@ -139,25 +140,46 @@ def main() -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--loregarden-root", required=True)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument(
+        "--slug",
+        default="",
+        help=(
+            "The workspace's slug in loregarden's database, which its pre-push commands "
+            "reserve capacity under. Empty: not a workspace; pre-push is left alone."
+        ),
+    )
     args = parser.parse_args()
     try:
-        return _install(Path(args.config), Path(args.loregarden_root), check=args.check)
+        return _install(
+            Path(args.config), Path(args.loregarden_root), check=args.check, slug=args.slug
+        )
     except RefusedError as exc:
         print(f"skip: {exc}", file=sys.stderr)
         return 1
 
 
-def _install(config: Path, loregarden_root: Path, *, check: bool) -> int:
+def _install(config: Path, loregarden_root: Path, *, check: bool, slug: str) -> int:
     original, newline = read_lines(config)
+    commit_lines, commit_status = _pre_commit(config, original, loregarden_root, check=check)
+    lines, push_status = _pre_push(config, commit_lines, loregarden_root, check=check, slug=slug)
+    if not check and lines != original:
+        write_lines(config, lines, newline)
+    return max(commit_status, push_status)
+
+
+def _pre_commit(
+    config: Path, original: list[str], loregarden_root: Path, *, check: bool
+) -> tuple[list[str], int]:
+    """The file with the pre-commit block current, and this half's status."""
     rest, existing = split_block(original, BEGIN_MARKER, END_MARKER, path=config)
 
     if any(line.strip() == LORE_EDEN_BEGIN_MARKER for line in rest):
-        return _defer_to_lore_eden(config, rest, existing, newline, check=check)
+        return _defer_to_lore_eden(config, original, rest, existing, check=check)
 
     located = find_commands_map(rest)
     if located is None:
         print(f"skip: {config} has no pre-commit commands map", file=sys.stderr)
-        return 1
+        return original, 1
     collisions = colliding_commands(rest)
     if collisions:
         print(
@@ -166,39 +188,66 @@ def _install(config: Path, loregarden_root: Path, *, check: bool) -> int:
             "under one key",
             file=sys.stderr,
         )
-        return 1
+        return original, 1
 
     commands_index, entry_indent = located
     block = render_block(loregarden_root, entry_indent)
 
     if existing == block:
         print(f"ok: {config.parent} already current")
-        return 0
+        return original, 0
     if check:
         state = "outdated" if existing else "missing"
         print(f"{state}: {config.parent} managed block")
-        return 1
+        return original, 1
 
     insert = end_of_commands_map(rest, commands_index, entry_indent)
-    write_lines(config, [*rest[:insert], *block, *rest[insert:]], newline)
     print(f"{'refreshed' if existing else 'installed'}: {config.parent}")
-    return 0
+    return [*rest[:insert], *block, *rest[insert:]], 0
+
+
+def _pre_push(
+    config: Path, lines: list[str], loregarden_root: Path, *, check: bool, slug: str
+) -> tuple[list[str], int]:
+    """The file with every pre-push command wrapped in the capacity queue."""
+    repo = config.parent
+    if not slug:
+        print(f"note: {repo} is not a workspace in loregarden's database; pre-push left alone")
+        return lines, 0
+    if not check and not wrapper_path(loregarden_root).is_file():
+        print(f"refusing: {wrapper_path(loregarden_root)} does not exist", file=sys.stderr)
+        return lines, 1
+    result = wrap_prepush(lines, loregarden_root=loregarden_root, slug=slug)
+    for reason in result.refused:
+        print(f"unwrappable: {repo} pre-push {reason}", file=sys.stderr)
+    if result.skipped:
+        print(f"ok: {repo} pre-push has nothing to wrap ({result.skipped})")
+        return lines, 0
+    if not result.changed:
+        if not result.refused:
+            print(f"ok: {repo} pre-push already current")
+        return lines, 1 if result.refused else 0
+    names = ", ".join(result.changed)
+    if check:
+        print(f"outdated: {repo} pre-push capacity wrapping ({names})")
+        return lines, 1
+    print(f"wrapped: {repo} pre-push {names}")
+    return result.lines, 1 if result.refused else 0
 
 
 def _defer_to_lore_eden(
-    config: Path, rest: list[str], existing: list[str], newline: str, *, check: bool
-) -> int:
+    config: Path, original: list[str], rest: list[str], existing: list[str], *, check: bool
+) -> tuple[list[str], int]:
     """lore-eden's gates are installed here, so ours are not — and are removed if
     an earlier install left them beside lore-eden's."""
     if not existing:
         print(f"ok: {config.parent} carries lore-eden's gates, which cover these")
-        return 0
+        return original, 0
     if check:
         print(f"duplicate: {config.parent} carries lore-eden's gates and this managed block")
-        return 1
-    write_lines(config, rest, newline)
+        return original, 1
     print(f"removed: {config.parent} managed block (lore-eden's gates cover it)")
-    return 0
+    return rest, 0
 
 
 if __name__ == "__main__":

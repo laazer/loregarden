@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install loregarden's organization guardrails into a workspace's pre-commit hooks.
+# Install loregarden's organization guardrails into a workspace's pre-commit hooks,
+# and queue its pre-push commands for host capacity (scripts/workspace_prepush_wrap.py).
 #
 # The orchestration gates already run these against every workspace during a run
 # (agent_context/orchestration/*.yaml). This covers the other half: commits a
@@ -53,9 +54,34 @@ for arg in "$@"; do
   esac
 done
 
+# Every workspace's slug, by root: a workspace's pre-push commands reserve
+# capacity under its slug. Read for path targets too, which may be a throwaway
+# worktree of a workspace (`task workspace:hooks:pr`), matched by its main root.
+listing_err="$(mktemp)"
+trap 'rm -f "$listing_err"' EXIT
+if ! listing="$("$PYTHON" "$ROOT/scripts/list_workspace_roots.py" --loregarden-root "$LOREGARDEN_ROOT" 2>"$listing_err")"; then
+  if [ "$all" -eq 1 ]; then
+    cat "$listing_err" >&2
+    exit 1
+  fi
+  # A path target still gets its pre-commit block; only the pre-push wrapping
+  # needs the slug. A note, so a caller reading stderr for why an install was
+  # refused (services/workspace_integration.py) passes over it.
+  echo "note: could not read the workspace list ($(head -n1 "$listing_err")); pre-push commands are left unwrapped" >&2
+  listing=""
+fi
+
+slug_for() {
+  local common main
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  main="$(cd "$(dirname "$common")" && pwd -P)"
+  while IFS=$'\t' read -r slug root; do
+    [ -n "$root" ] && [ "$(cd "$root" 2>/dev/null && pwd -P)" = "$main" ] && { echo "$slug"; return 0; }
+  done <<<"$listing"
+}
+
 if [ "$all" -eq 1 ]; then
   [ ${#targets[@]} -eq 0 ] || { echo "--all takes no paths" >&2; exit 2; }
-  listing="$("$PYTHON" "$ROOT/scripts/list_workspace_roots.py" --loregarden-root "$LOREGARDEN_ROOT")"
   while IFS=$'\t' read -r _slug root; do
     [ -n "$root" ] && targets+=("$root")
   done <<<"$listing"
@@ -91,6 +117,7 @@ for target in "${targets[@]}"; do
   if ! "$PYTHON" "$ROOT/scripts/install_workspace_hooks.py" \
     --config "$target/lefthook.yml" \
     --loregarden-root "$LOREGARDEN_ROOT" \
+    --slug "$(slug_for "$target")" \
     ${check_only:+$([ "$check_only" -eq 1 ] && echo --check)}; then
     status=1
   fi
