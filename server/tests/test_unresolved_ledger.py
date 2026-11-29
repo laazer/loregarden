@@ -476,6 +476,16 @@ def test_waive_refuses_empty_and_whitespace_reason(db_session, tmp_path, reason)
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
 
 
+def test_waive_by_an_agent_that_did_not_produce_the_item_is_refused(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    stranger = ledger.LedgerActor(agent_id="test_designer", stage_key="spec")
+
+    assert ledger.waive(db_session, ticket, DURABLE, WAIVE_REASON, stranger) is False
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
+
+
 def test_waive_writes_audit_then_drops(db_session, tmp_path):
     ticket, stage, _ = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())

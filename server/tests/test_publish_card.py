@@ -19,11 +19,12 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    EventType,
     MergeQueueAdmission,
     WorkItemType,
     Workspace,
 )
-from loregarden.services import git_automation, merge_queue
+from loregarden.services import git_automation, merge_queue, tree_publish_scheduler
 from loregarden.services.invariant_registry import PUBLISH_CARDS_CLOSE
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.orchestration import ApprovalService
@@ -149,6 +150,34 @@ def test_a_later_report_replaces_the_cards_action(session, workspace, tree):
     card = _refused_auto_merge(session, workspace, ms)
 
     assert card.tool_name == QUEUE_IT.format(ms.external_id)
+
+
+def test_a_later_report_refreshes_the_one_card_and_announces_only_the_first(
+    session, workspace, tree
+):
+    """The pending card is the same card, carrying the latest reason and its action;
+    only filing it is news to the inbox."""
+    ms, target = tree
+    with mock.patch.object(tree_publish_scheduler.event_bus, "publish") as publish:
+        first = report_publish_failure(
+            session, ms, PublishOutcome(ok=False, branch=target, detail="boom", failed_step="push")
+        )
+        first_command = first.tool_name
+        later = report_publish_failure(
+            session,
+            ms,
+            PublishOutcome(
+                ok=False, branch=target, detail="still down", failed_step="auto_merge", pr_url=PR
+            ),
+        )
+
+    assert later.id == first.id
+    [card] = _cards(session, ms)
+    assert "still down" in card.impact and "boom" not in card.impact
+    assert card.tool_name == QUEUE_IT.format(ms.external_id) != first_command
+    assert json.loads(card.tool_input_json)["command"] == card.tool_name
+    assert [call.args[1] for call in publish.call_args_list] == [EventType.APPROVAL_REQUESTED]
+    assert publish.call_args.kwargs["payload"]["approval_id"] == first.id
 
 
 def test_a_publish_from_any_path_closes_the_card(session, workspace, tree):

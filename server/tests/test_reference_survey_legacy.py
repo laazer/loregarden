@@ -10,6 +10,7 @@ notes recording licence, outcome and pass label.
 from __future__ import annotations
 
 import pytest
+from loregarden.models.domain import Workspace
 from loregarden.models.domain.survey_enums import (
     LicenceBasis,
     LicenceUse,
@@ -22,6 +23,7 @@ from loregarden.models.domain.survey_tables import (
     SurveyPass,
     SurveyPassTicket,
     SurveySource,
+    SurveySourceWorkspace,
 )
 from loregarden.services.reference_survey.legacy_import import import_legacy, split_sections
 from sqlmodel import Session, col, select
@@ -300,3 +302,49 @@ def test_nothing_is_written_as_a_placeholder_and_a_rerun_clears_old_ones(ctx):
     session.refresh(harness)
     session.refresh(first)
     assert (harness.question, first.question, first.outcome_note) == ("", "", "")
+
+
+def _link(session, source):
+    return session.exec(
+        select(SurveySourceWorkspace).where(SurveySourceWorkspace.source_id == source.id)
+    ).one()
+
+
+def test_the_report_counts_every_source_it_read_and_each_one_it_created(ctx):
+    session, directory = ctx
+    first = import_legacy(session, directory, workspace_slug="loregarden")
+    sources = session.exec(select(SurveySource)).all()
+
+    assert first.sources_created == len(sources)
+    assert first.sources_seen >= first.sources_created
+    again = import_legacy(session, directory, workspace_slug="loregarden")
+    assert (again.sources_seen, again.sources_created) == (first.sources_seen, 0)
+
+
+def test_every_imported_source_serves_the_importing_workspace(ctx):
+    session, directory = ctx
+    import_legacy(session, directory, workspace_slug="loregarden")
+    workspace = session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one()
+
+    for source in session.exec(select(SurveySource)):
+        link = _link(session, source)
+        assert (link.workspace_id, link.queued_reason) == (workspace.id, source.queued_reason)
+
+
+def test_a_rerun_clears_a_placeholder_question_on_the_workspace_link_and_keeps_real_ones(ctx):
+    session, directory = ctx
+    import_legacy(session, directory, workspace_slug="loregarden")
+    harness, written = _source(session, "openharness"), _source(session, "written")
+    placeholder_link, real_link = _link(session, harness), _link(session, written)
+    placeholder_link.question = "(not recorded in the legacy files)"
+    real_link.question = "Which reversal applies to our memory layer?"
+    written.question = "Why did v3 go ADD-only?"
+    session.add_all([placeholder_link, real_link, written])
+    session.commit()
+
+    import_legacy(session, directory, workspace_slug="loregarden")
+
+    session.expire_all()
+    assert _link(session, harness).question == ""
+    assert _link(session, written).question == "Which reversal applies to our memory layer?"
+    assert _source(session, "written").question == "Why did v3 go ADD-only?"

@@ -1,4 +1,6 @@
 import asyncio
+import itertools
+import logging
 import os
 from unittest import mock
 from unittest.mock import patch
@@ -95,23 +97,55 @@ def test_agents_are_refused_until_the_endpoint_is_proven(sandbox_settings):
         resolve_mcp_url()
 
 
-def test_another_server_on_the_url_is_refused(sandbox_settings):
-    assert not _verify("http://127.0.0.1:8123", _answering_as("someone-else"))
+def _sandbox_records(caplog, level: int) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == sandbox_endpoint.__name__ and r.levelno == level]
+
+
+def test_another_server_on_the_url_is_refused(sandbox_settings, caplog):
+    with caplog.at_level(logging.WARNING, logger=sandbox_endpoint.__name__):
+        assert _verify("http://127.0.0.1:8123", _answering_as("someone-else")) is False
     with pytest.raises(SandboxMcpUrlError, match="different server"):
         resolve_mcp_url()
+    assert len(_sandbox_records(caplog, logging.ERROR)) == 1, "a refused sandbox says so"
 
 
-def test_a_url_that_never_answers_is_refused(sandbox_settings):
+def test_a_url_that_never_answers_is_refused(sandbox_settings, caplog):
+    attempts = itertools.count()
+
     def refuse(request: httpx.Request) -> httpx.Response:
+        next(attempts)
         raise httpx.ConnectError("refused", request=request)
 
     with (
+        caplog.at_level(logging.WARNING, logger=sandbox_endpoint.__name__),
         patch.object(sandbox_endpoint, "VERIFY_TIMEOUT_SECONDS", 0.05),
         patch.object(sandbox_endpoint, "_RETRY_SECONDS", 0.01),
     ):
-        assert not _verify("http://127.0.0.1:8123", httpx.MockTransport(refuse))
+        assert _verify("http://127.0.0.1:8123", httpx.MockTransport(refuse)) is False
     with pytest.raises(SandboxMcpUrlError, match="did not answer"):
         resolve_mcp_url()
+    assert len(_sandbox_records(caplog, logging.ERROR)) == 1, "a refused sandbox says so"
+    # Each retry waits its interval: a 0.05s budget at 0.01s apart is a handful of
+    # tries, where a retry that did not wait would spin thousands.
+    assert next(attempts) <= 10
+
+
+def test_a_server_still_binding_is_retried_until_it_answers_as_itself(sandbox_settings, caplog):
+    answers = iter([None, None, INSTANCE_ID])
+
+    def binding_then_up(request: httpx.Request) -> httpx.Response:
+        answer = next(answers)
+        if answer is None:
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, json={"instance_id": answer})
+
+    with (
+        caplog.at_level(logging.WARNING, logger=sandbox_endpoint.__name__),
+        patch.object(sandbox_endpoint, "_RETRY_SECONDS", 0.01),
+    ):
+        assert _verify("http://127.0.0.1:8123", httpx.MockTransport(binding_then_up)) is True
+    assert resolve_mcp_url() == "http://127.0.0.1:8123/mcp"
+    assert len(_sandbox_records(caplog, logging.WARNING)) == 1, "the proven endpoint is logged"
 
 
 def test_an_inherited_url_must_be_the_verified_one(sandbox_settings, monkeypatch):
