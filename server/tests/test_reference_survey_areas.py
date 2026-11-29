@@ -28,6 +28,7 @@ from loregarden.services.reference_survey.areas import (
     AreaIn,
     AreaUpdate,
     create_area,
+    link_areas,
     list_areas,
     source_area_context,
     update_area,
@@ -184,6 +185,23 @@ def test_a_known_source_gains_areas_without_a_second_survey(ctx):
     assert again[0].outcome is BulkAddOutcome.ALREADY
     source = session.exec(select(SurveySource)).one()
     assert library_row(session, source).areas == ["loregarden/capacity-ops"]
+
+
+def test_relinking_adds_only_new_areas_and_fills_a_missing_reason_without_replacing_one(ctx):
+    session, world, _blobert, ops, gen = ctx
+    url = "https://github.com/a/relinked"
+    enqueue_many(session, BulkSourceIn(workspace_slugs=[world.workspace_slug], urls=[url]))
+    source = session.exec(select(SurveySource)).one()
+
+    assert link_areas(session, source.id, [(ops, "first"), (gen, "  ")]) == [ops.id, gen.id]
+    assert link_areas(session, source.id, [(ops, "second"), (gen, " export timing ")]) == []
+
+    session.expire_all()
+    links = session.exec(select(SurveySourceArea).where(SurveySourceArea.source_id == source.id))
+    assert {link.area_id: link.reason for link in links} == {
+        ops.id: "first",
+        gen.id: "export timing",
+    }
 
 
 def test_the_single_add_api_links_areas(client: TestClient):
