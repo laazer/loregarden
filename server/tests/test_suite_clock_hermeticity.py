@@ -178,15 +178,33 @@ def _bounds_in(source: str) -> list[str]:
     return found
 
 
-def test_no_unreviewed_absolute_bound_on_a_measured_duration():
-    """Every such bound is either gone or named in ALLOWED with its reason."""
-    unreviewed: list[str] = []
+def _flagged() -> list[tuple[str, str]]:
+    """(file name, expression) for every flagged bound in the suite but this file.
+
+    A flagged bound names its quantity, so its file's text holds a MEASURED
+    fragment; files without one are not parsed. Parsing every test module was
+    most of a 10s test on CI. `test_the_allowlist_has_no_stale_entries` reads
+    the same list, so a filter that dropped a real bound fails it.
+    """
+    found: list[tuple[str, str]] = []
     for path in sorted(TESTS_DIR.rglob("test_*.py")):
         if path.name == Path(__file__).name:
             continue
-        for expression in _bounds_in(path.read_text()):
-            if (path.name, expression) not in ALLOWED:
-                unreviewed.append(f"{path.name}: {expression}")
+        source = path.read_text()
+        lowered = source.lower()
+        if "assert" not in source or not any(f in lowered for f in MEASURED):
+            continue
+        found.extend((path.name, expression) for expression in _bounds_in(source))
+    return found
+
+
+def test_no_unreviewed_absolute_bound_on_a_measured_duration():
+    """Every such bound is either gone or named in ALLOWED with its reason."""
+    unreviewed = [
+        f"{name}: {expression}"
+        for name, expression in _flagged()
+        if (name, expression) not in ALLOWED
+    ]
 
     assert not unreviewed, (
         "These assertions bound a measured duration by an absolute literal, so they "
@@ -237,11 +255,7 @@ def test_the_allowlist_has_no_stale_entries():
     """An entry that no longer matches anything is fiction, and fiction in a
     waiver table is how the table stops being read. If a bound was fixed or
     rewritten, its reason goes with it."""
-    flagged = set()
-    for path in sorted(TESTS_DIR.rglob("test_*.py")):
-        if path.name == Path(__file__).name:
-            continue
-        flagged.update((path.name, expression) for expression in _bounds_in(path.read_text()))
+    flagged = set(_flagged())
 
     stale = sorted(set(ALLOWED) - flagged)
     assert not stale, (
