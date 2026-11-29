@@ -69,6 +69,7 @@ def test_an_unresolved_registration_site_is_recorded_as_absent_not_invented():
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_caller_types_a_registration_site_as_a_literal_keyword():
     """The rule, enforced across the tree rather than asserted in one place.
 
@@ -149,6 +150,7 @@ def _server_python_files() -> list[Path]:
     return [py for py in sorted(root.rglob("*.py")) if "__pycache__" not in py.parts]
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_caller_types_a_registration_site_as_a_literal_positional():
     """`Provenance("classify_path", "loregarden.x.y")` is the same forbidden
     claim written without the keyword, and the keyword check cannot see it.
@@ -167,6 +169,7 @@ def test_no_caller_types_a_registration_site_as_a_literal_positional():
     assert offenders == [], "registered_at must come from the registry, not a literal"
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_caller_reaches_the_field_through_a_copy_or_a_dict_update():
     """The third route: building the value honestly and then overwriting the
     site with a literal (`model_copy(update={"registered_at": "..."})`,

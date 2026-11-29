@@ -31,6 +31,8 @@ runs swung 329-560s on the client, so an unscaled total failed pull requests tha
 changed nothing it measures. On the client, that speed is also held to what a
 fixed benchmark run on the same runner allows (runner_calibration.py), so a
 change that slows every file alike is not read as a slow runner.
+It also names the server tests whose median on main nears the per-test
+ceiling (near_ceiling.py), as warnings, before one fails a pull request.
 
 `ceiling` is a hard limit rather than a trend: each server shard's pytest wall
 time, and all shards summed (about what one runner would take), must stay within
@@ -76,6 +78,8 @@ SUITES = ("server", "client")
 #: 30-minute `ceiling` holds the second, and on the client the runner benchmark
 #: does, once main's runs show it tracking the runner (runner_calibration.py).
 RUNNER_SPEED = (0.75, 1.5)
+#: The server suite's tests, whose ceiling and exemptions `near_ceiling` reads.
+SERVER_TESTS = Path(__file__).resolve().parents[2] / "server" / "tests"
 
 Reader = Callable[[str], Any]
 Fetcher = Callable[[str, int], bytes]
@@ -90,6 +94,7 @@ def _sibling(name: str) -> Any:
 
 tested_tree = _sibling("tested_tree")
 calibration = _sibling("runner_calibration")
+near_ceiling = _sibling("near_ceiling")
 CannotTell = tested_tree.CannotTell
 read_api = tested_tree.read_api
 
@@ -240,8 +245,36 @@ def _baseline(args: argparse.Namespace) -> int:
         argv += ["--run", str(run)]
     code = profile_delta.main(argv)
     if code == 0:
-        calibrate(args.out, {run.name: run for run in runs})
+        by_name = {run.name: run for run in runs}
+        calibrate(args.out, by_name)
+        record_near_ceiling(args.out, by_name)
     return code
+
+
+def record_near_ceiling(stored_at: Path, runs: dict[str, Path]) -> None:
+    """Add to the stored baseline the server tests whose median nears the per-test ceiling."""
+    stored = json.loads(stored_at.read_text(encoding="utf-8"))
+    server = stored["suites"].get(near_ceiling.SERVER)
+    if server is None:
+        return
+    times = near_ceiling.medians([profile_delta.load_run(runs[label]) for label in server["runs"]])
+    found = near_ceiling.near(times, near_ceiling.ceiling_seconds(SERVER_TESTS))
+    server["near_ceiling"] = found
+    print(f"server: {len(found)} tests at {near_ceiling.NEAR:.0%} of the per-test ceiling or more")
+    stored_at.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
+
+
+def near_ceiling_report(base: dict) -> tuple[list[str], str]:
+    """Annotations and a summary section for main's tests near the per-test ceiling."""
+    server = base["suites"].get(near_ceiling.SERVER)
+    if server is None:
+        return [], ""
+    if "near_ceiling" not in server:
+        return [], (
+            "### Near the per-test ceiling\n\nNot read: main's stored baseline predates it.\n"
+        )
+    ceiling = near_ceiling.ceiling_seconds(SERVER_TESTS)
+    return near_ceiling.report(near_ceiling.unexempt(server["near_ceiling"], SERVER_TESTS), ceiling)
 
 
 def calibrate(stored_at: Path, runs: dict[str, Path]) -> None:
@@ -357,8 +390,12 @@ def _check(args: argparse.Namespace) -> int:
     current = profile_delta.measure(profiles)
     scaled, notes = at_runner_speed(base, current, calibration.runners_of(profiles))
     verdicts = profile_delta.compare(scaled, current)
+    annotations, near_text = near_ceiling_report(base)
     text = profile_delta.report(verdicts) + "\n### Runner speed\n\n" + "\n".join(notes) + "\n"
+    text += f"\n{near_text}" if near_text else ""
     print(text)
+    for annotation in annotations:
+        print(annotation)
     if args.summary is not None:
         with args.summary.open("a", encoding="utf-8") as summary:
             summary.write(text)

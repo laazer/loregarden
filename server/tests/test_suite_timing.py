@@ -17,6 +17,7 @@ from unittest import mock
 import pytest
 import yaml
 from lore_eden.testing import profile_delta
+from tests import slow_test_ceiling
 from tests.repo_paths import REPO_ROOT
 
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
@@ -45,7 +46,11 @@ def _profile(files: dict[str, float], suite: str = "server", outcome: str = "pas
         "suite": suite,
         "scope": {"kind": "full", "requested": [], "collected": len(files), "measured": len(files)},
         "tests": [
-            {"nodeid": f"{path}::test_it", "outcome": outcome, "metrics": {"total_seconds": s}}
+            {
+                "nodeid": f"{path}::test_it",
+                "outcome": outcome,
+                "metrics": {"total_seconds": s, "setup_seconds": 0.0, "call_seconds": s},
+            }
             for path, s in files.items()
         ],
     }
@@ -526,6 +531,120 @@ def test_the_named_check_records_every_run_and_compares_only_pull_requests(jobs)
     ceiling = _step(job, "Server wall time (30-minute ceiling)")
     assert ceiling["if"] == "${{ !cancelled() }}"
     assert "suite_timing.py ceiling" in ceiling["run"]
+
+
+# -- tests near the per-test ceiling -------------------------------------------------
+
+
+def _timed(seconds: dict[str, float]) -> dict[str, dict]:
+    """A run whose server shard holds exactly these tests, each with these call seconds."""
+    run = _run()
+    run["server-1.json"]["tests"] = [
+        {
+            "nodeid": nodeid,
+            "outcome": "passed",
+            "metrics": {"total_seconds": s + 0.1, "setup_seconds": 0.1, "call_seconds": s},
+        }
+        for nodeid, s in seconds.items()
+    ]
+    run["server-1.json"]["scope"].update(collected=len(seconds), measured=len(seconds))
+    del run["server-2.json"]
+    return run
+
+
+@pytest.fixture(name="server_tests")
+def _server_tests(tmp_path):
+    """A server tests dir whose ceiling is 5s, with one ratchet entry and one marked test."""
+    tests = tmp_path / "server" / "tests"
+    tests.mkdir(parents=True)
+    (tests / "slow_test_ceiling.py").write_text("CEILING_SECONDS = 5.0\n")
+    (tests / "slow_test_ratchet.py").write_text(
+        'INHERITED = frozenset({"tests/test_old.py::test_listed"})\n'
+    )
+    (tests / "test_marked.py").write_text(
+        "import pytest\n\n\nclass TestIt:\n"
+        '    @pytest.mark.slow(reason="it builds a repository")\n'
+        "    def test_marked(self, n):\n        pass\n"
+    )
+    with mock.patch.object(timing, "SERVER_TESTS", tests):
+        yield tests
+
+
+CREEPING = {
+    "tests/test_scan.py::test_creeping": 3.6,
+    "tests/test_scan.py::test_comfortable": 3.4,
+    "tests/test_old.py::test_listed": 4.0,
+    "tests/test_marked.py::TestIt::test_marked[1]": 4.0,
+}
+
+
+def test_a_test_whose_median_on_main_nears_the_ceiling_is_named_on_every_pull_request(
+    tmp_path, capsys, server_tests
+):
+    """A 3.6s call is past 70% of 5s and a 3.4s one is not (setup is not read); the
+    ratchet's and the marked test cannot fail, so are not named."""
+    mains = [_timed(CREEPING) for _ in range(10)]
+    code, text, stored = _check_benched(tmp_path, mains, _timed(CREEPING))
+    assert code == 0, text
+    assert stored["suites"]["server"]["near_ceiling"] == [
+        {"nodeid": "tests/test_marked.py::TestIt::test_marked[1]", "seconds": 4.0},
+        {"nodeid": "tests/test_old.py::test_listed", "seconds": 4.0},
+        {"nodeid": "tests/test_scan.py::test_creeping", "seconds": 3.6},
+    ]
+    assert "- `tests/test_scan.py::test_creeping`: 3.60s" in text
+    named = text.split("### Near the per-test ceiling", 1)[1]
+    assert "test_listed" not in named
+    assert "test_marked" not in named
+    out = capsys.readouterr().out
+    assert (
+        "::warning title=Near the per-test ceiling::tests/test_scan.py::test_creeping takes "
+        "3.60s on main (median), 72% of the 5s ceiling" in out
+    )
+    assert out.count("::warning title=Near the per-test ceiling::") == 1
+
+
+def test_one_slow_run_of_a_test_does_not_name_it(tmp_path, capsys, server_tests):
+    """First-touch work makes a test 2.6-5.8x slower in a single run; the median ignores it."""
+    mains = [_timed({"tests/test_x.py::test_x": 1.0}) for _ in range(10)]
+    mains[3] = _timed({"tests/test_x.py::test_x": 5.8})
+    mains[7] = _timed({"tests/test_x.py::test_x": 4.4})
+    code, text, stored = _check_benched(tmp_path, mains, mains[0])
+    assert code == 0, text
+    assert stored["suites"]["server"]["near_ceiling"] == []
+    assert "Near the per-test ceiling" not in text
+    assert "Near the per-test ceiling" not in capsys.readouterr().out
+
+
+def test_only_the_call_is_read_not_a_shared_fixture_landing_in_setup():
+    """On main, a module's scenario put 0.01-11s in whichever test met it first."""
+    near_ceiling = timing.near_ceiling
+    landed = {"setup_seconds": 11.0, "call_seconds": 0.01}
+    errored = {"setup_seconds": 4.0}
+    profile = {
+        "suite": "server",
+        "tests": [
+            {"nodeid": "t::first", "outcome": "passed", "metrics": landed},
+            {"nodeid": "t::errored", "outcome": "error", "metrics": errored},
+        ],
+    }
+    assert near_ceiling.medians([[profile]]) == {"t::first": 0.01}
+
+
+def test_a_baseline_from_before_the_list_says_it_was_not_read(tmp_path, server_tests):
+    base = {"suites": {"server": {"runs": [], "files": {}, "total_seconds": 0}}}
+    annotations, text = timing.near_ceiling_report(base)
+    assert annotations == []
+    assert "Not read: main's stored baseline predates it." in text
+
+
+def test_the_ceiling_and_exemptions_are_the_server_suite_s_own():
+    near_ceiling = timing.near_ceiling
+    ceiling = REPO_ROOT / "server" / "tests" / "slow_test_ceiling.py"
+    assert timing.SERVER_TESTS == ceiling.parent
+    assert near_ceiling.ceiling_seconds(timing.SERVER_TESTS) == slow_test_ceiling.CEILING_SECONDS
+    inherited, marked = near_ceiling.exempt(timing.SERVER_TESTS)
+    assert len(inherited) > 0
+    assert any(name.startswith("tests/test_hive_run_fixtures.py::") for name in marked)
 
 
 # -- a fake GitHub ------------------------------------------------------------------

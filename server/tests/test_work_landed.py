@@ -224,6 +224,7 @@ _BUILDING_BLOCKS = frozenset({"superseding_commit", "adds_nothing"})
 _OWNERS = frozenset({"services/git_merge_noco.py", "services/work_landed.py"})
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_surface_asks_the_question_any_other_way():
     """Every surface goes through `landing_commit`, so none can learn squash on
     its own again. A new surface that reaches for a building block instead

@@ -600,6 +600,7 @@ def test_the_repair_turn_is_told_what_blocked(db_session, ticket, monkeypatch):
     assert "the block text" in rendered[REPAIR_AGENT_ID]
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_only_arm_repair_turn_pins_the_repair_agent():
     """A repair turn armed anywhere else would run without its brief (929).
 
