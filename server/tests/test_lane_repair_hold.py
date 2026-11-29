@@ -489,20 +489,39 @@ def test_a_held_stage_retry_reads_in_progress_while_its_lane_waits(db_session, t
     assert ticket.workflow_stage_status is StageStatus.PENDING
 
 
-@pytest.mark.usefixtures("package_trees")
+def _callers(tree: ast.Module, name: str) -> list[str]:
+    """The innermost def around each call to `name`, `<module>` at top level."""
+    found = []
+    stack: list[tuple[str, ast.AST]] = [("<module>", tree)]
+    while stack:
+        owner, node = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            if type(child) in (ast.FunctionDef, ast.AsyncFunctionDef):
+                stack.append((child.name, child))
+                continue
+            if (
+                type(child) is ast.Call
+                and getattr(child.func, "id", getattr(child.func, "attr", "")) == name
+            ):
+                found.append(owner)
+            stack.append((owner, child))
+    return found
+
+
 def test_every_lane_hold_re_arms_its_stage():
     """The writers of a hold, enumerated: `begin_repair` (the entry write) is
     called only by `hold_for_repair`, which re-arms the stage first. A new hold
-    site that called it directly would bring the blocked-while-held window back."""
+    site that called it directly would bring the blocked-while-held window back.
+
+    A call by that name has the name in its file's text, so only those files are
+    parsed: walking every function of every service module took 0.65s of a 5s
+    ceiling, and grew with the package."""
     services = Path(queue_repair.__file__).parent
     callers = sorted(
-        f"{path.relative_to(services)}::{func.name}"
+        f"{path.relative_to(services)}::{owner}"
         for path in services.rglob("*.py")
-        for func in ast.walk(parse_path(path))
-        if type(func) is ast.FunctionDef
-        for node in ast.walk(func)
-        if type(node) is ast.Call
-        and getattr(node.func, "id", getattr(node.func, "attr", "")) == "begin_repair"
+        if "begin_repair" in path.read_text(encoding="utf-8")
+        for owner in _callers(parse_path(path), "begin_repair")
     )
     assert callers == ["queue_repair.py::hold_for_repair"], callers
 
