@@ -53,6 +53,9 @@ TICKET_ID = re.compile(r"^[a-z]{2,4}-[a-z]+(?:-[a-z]+)*-\d+$")
 #: substrings, since a regex over every test module cost a quarter of a second.
 CAN_TAKE_PART = ("run_git", '"git"', "'git'", *ROOT_NAMES)
 SUBPROCESS_CALLS = frozenset({"run", "check_output", "check_call", "call", "Popen"})
+#: A root used whole (passed, or bound to a local), not `REPO_ROOT / "x"` or `.parent`.
+BARE_ROOT = re.compile(r"\b(?:REPO_ROOT|OWN_CHECKOUT_ROOT)\b(?![ \t]*[./\[(\w])")
+DEF_NAME = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(\w+)", re.M)
 
 
 @dataclass(frozen=True)
@@ -129,12 +132,45 @@ class Indexed:
     strings: list[str]
 
 
+def _bare_names(call: ast.Call) -> list[str]:
+    """The names `call` passes whole, positionally or by keyword (`cwd` included)."""
+    return [
+        arg.id for arg in (*call.args, *(k.value for k in call.keywords)) if type(arg) is ast.Name
+    ]
+
+
+def _definers(sources: dict[Path, str]) -> dict[str, set[Path]]:
+    """Each function name, and the modules with a `def` of it."""
+    defines: dict[str, set[Path]] = {}
+    for path, src in sources.items():
+        for name in DEF_NAME.findall(src):
+            defines.setdefault(name, set()).add(path)
+    return defines
+
+
+def _uses_a_root_whole(src: str) -> bool:
+    """Whether a root is passed or bound whole outside an import line."""
+    code = "\n".join(
+        line for line in src.splitlines() if not line.lstrip().startswith(("from ", "import "))
+    )
+    return BARE_ROOT.search(code) is not None
+
+
+def _callees(scope: Scope, names: set[str]) -> set[str]:
+    """The functions `scope` calls handing one of `names` whole."""
+    return {_name(call.func) for call in scope.calls if names.intersection(_bare_names(call))}
+
+
 def _index(tree: ast.Module) -> Indexed:
     """One walk of `tree`: each function's calls and assignments (nested ones included,
     as `ast.walk` of the function would give), the module's, and its string constants.
 
     Walking each tree once per question cost five walks of every module; the scan
     went from 2.7s to over CI's per-test ceiling as more tests named the checkout.
+
+    Only calls passing a bare name are kept, and only assignments from one: a
+    repository counts only as a bare name (a parameter, a root, or a local bound
+    to a root), so no other call or assignment can change the answer.
     """
     module = Scope(tree, [], [], [])
     functions: list[Scope] = []
@@ -144,10 +180,10 @@ def _index(tree: ast.Module) -> Indexed:
         node, open_scopes = stack.pop()
         for child in reversed(list(ast.iter_child_nodes(node))):
             kind = type(child)
-            if kind is ast.Call:
+            if kind is ast.Call and _bare_names(child):
                 for scope in open_scopes:
                     scope.calls.append(child)
-            elif kind is ast.Assign:
+            elif kind is ast.Assign and type(child.value) is ast.Name:
                 for scope in open_scopes:
                     scope.assigns.append(child)
             elif kind is ast.Constant and type(child.value) is str:
@@ -187,17 +223,51 @@ class Scan:
     """
 
     def __init__(self, sources: dict[Path, str]) -> None:
-        self.trees = {path: ast.parse(src) for path, src in sources.items()}
+        self.sources = sources
         self.lines = {path: src.splitlines() for path, src in sources.items()}
         self.names_root = {path: any(n in src for n in ROOT_NAMES) for path, src in sources.items()}
         self._branch_calls: dict[int, bool] = {}
-        self.indexed = {path: _index(tree) for path, tree in self.trees.items()}
+        self.indexed: dict[Path, Indexed] = {}
+        self._reach()
         self.functions = {path: index.functions for path, index in self.indexed.items()}
         self.runners: dict[str, tuple[list[str], set[int]]] = {}
         self.readers: dict[str, tuple[list[str], set[int]]] = {}
         self.reader_modules: dict[str, set[Path]] = {}
         self._fixpoint(self.runners, self._git_repos, None)
         self._fixpoint(self.readers, self._branch_repos, self.reader_modules)
+
+    def _parsed(self, path: Path) -> Indexed:
+        if path not in self.indexed:
+            self.indexed[path] = _index(ast.parse(self.sources[path]))
+        return self.indexed[path]
+
+    def _reach(self) -> None:
+        """Parse only the modules a read can reach: those using a root whole, and,
+        by name, every function a reached call passes a root or parameter to.
+
+        A read is a call handed a root (or a local bound to one), and a function
+        takes part only through a call handing it its own parameter, so nothing
+        else can change the answer. Both indexes are keyed by name, so every
+        module defining a reached name is parsed. Parsing all ~200 candidates was
+        most of the scan, which ran 4-5.5s on CI against a 5s ceiling; the reach
+        on 2026-11-29 parsed 62 of 207, in 0.6s locally against 1.6-1.8s.
+        """
+        defines = _definers(self.sources)
+        wanted: set[str] = set()
+        for path, src in self.sources.items():
+            if _uses_a_root_whole(src):
+                index = self._parsed(path)
+                for scope in [*index.functions, index.module]:
+                    wanted |= _callees(scope, self._real_roots(scope))
+        todo = list(wanted)
+        while todo:
+            name = todo.pop()
+            for path in defines.get(name, ()):
+                for scope in self._parsed(path).functions:
+                    if scope.node.name == name:
+                        new = _callees(scope, set(scope.params)) - wanted
+                        wanted |= new
+                        todo.extend(new)
 
     def _fixpoint(self, index, repos_of, modules) -> None:
         changed = True
@@ -413,3 +483,24 @@ def test_it():
     run_git(["merge-base", "HEAD", SHIPPED_REF], cwd=REPO_ROOT)
 '''
     assert problems(_scan(test_x=src)) == []
+
+
+def test_a_read_through_helpers_in_two_other_modules_is_seen():
+    """The scan parses only what a root reaches by name, so a helper chain that
+    crosses modules must still be followed to the git call at its end."""
+    runner = """
+def _git_out(root, *args):
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+"""
+    reader = """
+def changed_paths(root):
+    return _git_out(root, "diff", "--name-only", "origin/main...HEAD").stdout.split()
+"""
+    test = """
+def test_it():
+    assert changed_paths(REPO_ROOT)
+"""
+    found = problems(_scan(runner=runner, reader=reader, test_x=test))
+    assert [p.split(": ", 1)[1] for p in found] == [
+        "reads this branch against main with no `# branch-rule:` reason"
+    ]
