@@ -48,6 +48,7 @@ import logging
 import os
 import resource
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -122,6 +123,7 @@ from loregarden.services.docker_wait_estimate import (
     estimate_waits,
     poll_interval_for,
 )
+from loregarden.services.host_pressure import HostReading, sample_host
 from loregarden.services.signal_relay import SignalRelay, Terminated
 from loregarden.services.sweep_limit import sweep_holder
 from sqlalchemy.exc import SQLAlchemyError
@@ -501,6 +503,7 @@ def run_holding(
     environ: Mapping[str, str] | None = None,
     heartbeat_seconds: float | None = None,
     cwd: Path | None = None,
+    run_timeout: float | None = None,
 ) -> int:
     """Run `command` under a lease and return its exit status (128+N for signal N).
 
@@ -541,11 +544,12 @@ def run_holding(
             ):
                 if started_file is not None:
                     started_file.touch()
-                code = relay.run(command, env, cwd)
+                code = relay.run(command, env, cwd, timeout=run_timeout)
         except Terminated as stopped:
             code = 128 + stopped.signum
         finally:
-            _release(session_factory, lease_id, report, reason=_end_reason(code))
+            ending = classify_end(code, forwarded=relay.forwarded, reading=sample_host())
+            _release(session_factory, lease_id, report, ending=ending)
             # A temp dir left behind costs disk; a cleanup that raises would cost the run's status.
             shutil.rmtree(progress_dir, ignore_errors=True)
         report(
@@ -553,6 +557,20 @@ def run_holding(
             f" and running {format_seconds(time.monotonic() - ran_from)}"
             f"{_use_of_grant(used_before, ran_from, reservation.cpus)}"
         )
+        if relay.timed_out:
+            report(
+                f"capacity: '{request.label}' outlived its run timeout of "
+                f"{format_seconds(run_timeout or 0)} and was stopped (exit {code}); "
+                "time spent in line did not count against it"
+            )
+        if ending.reason is DockerLeaseEndReason.CAPACITY_KILLED:
+            report(
+                f"capacity: CAPACITY-KILLED — {ending.why} ({ending.reading.describe()}; lease "
+                f"{lease_id}). This red is the machine, not evidence about the code: rerun it "
+                "when the host has room."
+            )
+        elif ending.reading.error and code:
+            report(f"capacity: could not read the host as it ended ({ending.reading.error})")
     return code
 
 
@@ -581,18 +599,45 @@ def _use_of_grant(used_before: float, ran_from: float, granted_cpus: float) -> s
 _NOT_RUN_STATUSES = (126, 127)
 
 
-def _end_reason(code: int | None) -> DockerLeaseEndReason:
-    """How the lease ended, as far as the wait estimator should learn from it.
+#: Signals the host sends a process it is reclaiming room from: the memory
+#: killer's SIGKILL, and the SIGTERM a supervisor sends first. Counted only when
+#: this process did not relay them, so an operator's stop is not one.
+_HOST_KILL_SIGNALS = (signal.SIGKILL, signal.SIGTERM)
+
+
+@dataclass(frozen=True)
+class LeaseEnding:
+    reason: DockerLeaseEndReason
+    code: int | None
+    reading: HostReading
+    #: Why it is CAPACITY_KILLED, in words; empty otherwise.
+    why: str = ""
+
+
+def classify_end(code: int | None, *, forwarded: int | None, reading: HostReading) -> LeaseEnding:
+    """How the lease ended, for the board and for what the wait estimator learns.
 
     A command that never ran — the shell could not find it, or `Popen` raised
     before there was a status — releases within a second, and counting that as
     a clean hold teaches every waiter behind the next real run to expect it in
     seconds. A real run that happens to end 127 is lost as one sample, which is
     the cheap direction to be wrong in.
+
+    A command the host killed (a SIGKILL or SIGTERM nobody relayed), or one that
+    failed while the host was at its limit, is CAPACITY_KILLED: its status says
+    nothing about the code, and its hold time measures nothing. A failure with
+    the host readable and below its limit is an ordinary RELEASED red.
     """
     if code is None or code in _NOT_RUN_STATUSES:
-        return DockerLeaseEndReason.COMMAND_NOT_RUN
-    return DockerLeaseEndReason.RELEASED
+        return LeaseEnding(DockerLeaseEndReason.COMMAND_NOT_RUN, code, reading)
+    killed_by = code - 128 if code > 128 else None
+    if killed_by in _HOST_KILL_SIGNALS and forwarded is None:
+        why = f"the command died of {signal.Signals(killed_by).name}, which nothing here sent it"
+        return LeaseEnding(DockerLeaseEndReason.CAPACITY_KILLED, code, reading, why)
+    if code != 0 and forwarded is None and reading.at_limit:
+        why = f"the command failed (exit {code}) while the host was at its limit"
+        return LeaseEnding(DockerLeaseEndReason.CAPACITY_KILLED, code, reading, why)
+    return LeaseEnding(DockerLeaseEndReason.RELEASED, code, reading)
 
 
 def _release(
@@ -600,11 +645,18 @@ def _release(
     lease_id: str,
     report: Report,
     *,
-    reason: DockerLeaseEndReason,
+    ending: LeaseEnding,
 ) -> None:
     try:
         with session_factory() as session:
-            release_lease(session, lease_id, reason=reason)
+            lease = session.get(DockerLease, lease_id)
+            if lease is not None:
+                lease.exit_code = ending.code
+                lease.host_memory_available_pct = ending.reading.memory_available_pct
+                lease.host_load_per_cpu = ending.reading.load_per_cpu
+                session.add(lease)
+                session.commit()
+            release_lease(session, lease_id, reason=ending.reason)
     except SQLAlchemyError as exc:
         report(
             f"capacity: could not release lease {lease_id} ({exc}); it names pid {os.getpid()}, "

@@ -16,6 +16,12 @@
 # --priority "<reason>" joins ahead of every normal waiter, behind earlier
 # priority ones; it never preempts a holder, and the reason is on the board.
 #
+#   capacity-run.sh "pre-push py-tests" --workspace blobert --push-command py-tests -- task hooks:python
+#
+# --push-command reserves the footprint recorded for that workspace's pre-push
+# command (services/push_footprint.py), read at push time; it is what
+# install-workspace-hooks.sh wraps another workspace's pre-push commands in.
+#
 # Every repo loregarden tracks pushes from the same machine. Without this, three
 # pre-push suites start together, each sized to half the cores, and fail on time
 # rather than behaviour. With it they queue: the command starts when its
@@ -129,6 +135,44 @@ if [ -z "$cli" ]; then
     warn "loregarden_prioritize_capacity_lease once it is in line."
     cli_args=("${cli_args[@]:0:$priority_at}" "${cli_args[@]:$((priority_at + 2))}")
   fi
+  if ! grep -q -- '--push-command' "$primary/server/loregarden/cli/capacity.py"; then
+    # It would refuse the flag. Reserve the size a push with nothing recorded
+    # reserves anyway (push_footprint.FALLBACK_FOOTPRINT), and say so.
+    kept=()
+    skip=""
+    for arg in ${cli_args[@]+"${cli_args[@]}"}; do
+      if [ -n "$skip" ]; then skip=""; continue; fi
+      if [ "$arg" = "--push-command" ]; then
+        skip=1
+        dropped_push=1
+        continue
+      fi
+      kept+=("$arg")
+    done
+    if [ -n "${dropped_push:-}" ]; then
+      warn "WARNING: $primary predates --push-command; '$label' reserves heavy, not its"
+      warn "recorded footprint. Update that checkout to main."
+      cli_args=(${kept[@]+"${kept[@]}"} --footprint heavy)
+    fi
+  fi
+  if ! grep -q -- '--run-timeout' "$primary/server/loregarden/cli/capacity.py"; then
+    kept=()
+    skip=""
+    for arg in ${cli_args[@]+"${cli_args[@]}"}; do
+      if [ -n "$skip" ]; then skip=""; continue; fi
+      if [ "$arg" = "--run-timeout" ]; then
+        skip=1
+        dropped_timeout=1
+        continue
+      fi
+      kept+=("$arg")
+    done
+    if [ -n "${dropped_timeout:-}" ]; then
+      warn "WARNING: $primary predates --run-timeout; '$label' runs with no time limit."
+      warn "Update that checkout to main."
+      cli_args=(${kept[@]+"${kept[@]}"})
+    fi
+  fi
 fi
 stall_flag="${stall_flag:---stall-timeout}"
 
@@ -186,6 +230,9 @@ stall="${LOREGARDEN_CAPACITY_STALL_SECONDS:-3600}"
 quiet_retries="${LOREGARDEN_CAPACITY_RETRIES:-6}"
 # `loregarden capacity run`'s code for "still queued, but the line stopped moving".
 EXIT_QUEUE_STALLED=75
+# Its code for "you asked wrong" (cli/errors.py): an unknown workspace, a flag
+# it refuses. Retrying cannot fix the arguments, so it is not a ledger failure.
+EXIT_USAGE=2
 started_file="${TMPDIR:-/tmp}/lg-capacity-$$-started"
 trap 'rm -f "$started_file"' EXIT
 
@@ -228,6 +275,11 @@ while :; do
       warn "Push again to rejoin the line, or free the holder named above."
     fi
     exit "$EXIT_QUEUE_STALLED"
+  fi
+
+  if [ "$rc" -eq "$EXIT_USAGE" ]; then
+    warn "the capacity CLI refused its arguments for '$label' (the reason is above); not retrying."
+    exit "$EXIT_USAGE"
   fi
 
   failures=$((failures + 1))

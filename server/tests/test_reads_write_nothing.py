@@ -391,6 +391,7 @@ def _mcp_args(ids: dict[str, str]) -> dict[McpTool, dict[str, str]]:
     slug = ids["workspace_slug"]
     return {
         McpTool.BRANCH_MOVES: {"workspace_slug": slug},
+        McpTool.PUSH_FOOTPRINTS: {"workspace_slug": slug},
         McpTool.DISK_USAGE: {},
         McpTool.DOCKER_CAPACITY_STATUS: {},
         McpTool.DOCTOR: {"workspace_slug": slug},

@@ -50,6 +50,7 @@ from loregarden.models.domain.enums_capacity import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
+from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 #: The docker pool's row. Named rather than implied, so a query reading the
@@ -243,5 +244,53 @@ class DockerLease(SQLModel, table=True):
     cpu_sampled_at: datetime | None = None
     cpu_active_at: datetime | None = None
 
+    #: How the held command ended, for a lease `capacity run` held: its exit
+    #: status (128+N for signal N), and the host's free memory and load per cpu
+    #: sampled as it ended. They are what decided a CAPACITY_KILLED end, kept
+    #: so the board can say why a red was not counted. Null where no command ran
+    #: under the lease, or the host could not be read.
+    exit_code: int | None = None
+    host_memory_available_pct: float | None = None
+    host_load_per_cpu: float | None = None
+
     note: str = ""
     created_at: datetime = Field(default_factory=utcnow)
+
+
+#: The command name a workspace's default push footprint is stored under. Not a
+#: lefthook command name: lefthook keys are YAML map keys and `*` would have to
+#: be quoted to be one.
+DEFAULT_PUSH_COMMAND = "*"
+
+
+class WorkspacePushFootprint(SQLModel, table=True):
+    """What one pre-push command of one workspace reserves on the host ledger.
+
+    Per command, not per repo: one instrumented pass (coverage, a race
+    detector, leak detection) can multiply a suite's memory several times, and
+    one number for the repo either starves the machine or gets the run killed.
+    The row under `DEFAULT_PUSH_COMMAND` covers every command without its own.
+    Read at push time by `loregarden capacity run --push-command`, so resizing
+    needs no reinstall of the workspace's hooks.
+    """
+
+    __tablename__ = "workspace_push_footprints"
+    __table_args__ = (UniqueConstraint("workspace_id", "command"),)
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    workspace_id: str = Field(foreign_key="workspaces.id", index=True)
+    command: str = DEFAULT_PUSH_COMMAND
+    footprint: DockerFootprint = Field(
+        default=DockerFootprint.HEAVY,
+        sa_column=str_enum_column(DockerFootprint, DockerFootprint.HEAVY),
+    )
+    #: The price, for `DockerFootprint.CUSTOM`; zero otherwise.
+    cpus: float = 0.0
+    memory_mb: int = 0
+    #: An expensive instrument the command applies (`--cov`, `-race`,
+    #: `--detectLeaks`), and the tests it is for and what it would catch there.
+    #: Both or neither: an instrument applied over a whole tier is a footprint
+    #: decision, and the row has to say what it buys.
+    instrument: str = ""
+    instrument_for: str = ""
+    updated_at: datetime = Field(default_factory=utcnow)

@@ -21,7 +21,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
-from loregarden.services import orchestration_capacity
+from loregarden.services import orchestration_capacity, verbatim_files
 from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.git_subprocess import scrubbed_git_env
 from loregarden.services.handoff_store import HANDOFF_SCRATCH_SUBDIR, export_for_gate
@@ -31,6 +31,7 @@ from loregarden.services.orchestration_profile import (
     OrchestrationProfile,
 )
 from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.verbatim_files import VerbatimUnreadable
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
@@ -671,6 +672,17 @@ def run_gate_autofix(
         repo_root=repo_root,
     )
 
+    # Byte-exact files (`.gitattributes` -text) are put back after the fixers.
+    # Without knowing which they are, a fixer may not run at all.
+    try:
+        verbatim = verbatim_files.snapshot(repo_root)
+    except VerbatimUnreadable as exc:
+        return GateAutofixResult(
+            ran=False,
+            commands=[],
+            output=f"Fixers not run: cannot tell which files are byte-exact ({exc})",
+        )
+
     commands: list[str] = []
     chunks: list[str] = []
     for template in profile.gates.autofix_commands:
@@ -683,6 +695,13 @@ def run_gate_autofix(
         if body:
             chunks.append(f"$ {command}\n{strip_ansi(body)}")
 
+    restored = verbatim_files.restore(verbatim)
+    if restored:
+        logger.warning("Gate fixers rewrote byte-exact files in %s: %s", repo_root, restored)
+        chunks.append(
+            "Restored byte-exact files (.gitattributes -text) a fixer rewrote: "
+            + ", ".join(restored)
+        )
     return GateAutofixResult(ran=bool(commands), commands=commands, output="\n\n".join(chunks))
 
 

@@ -21,6 +21,7 @@ from loregarden.services.operations.operator_questions import OPERATOR_QUESTIONS
 from loregarden.services.operations.organization_operations import ORGANIZATION_OPERATIONS
 from loregarden.services.operations.path_claim_operations import PATH_CLAIM_OPERATIONS
 from loregarden.services.operations.pull_request_merges import PULL_REQUEST_MERGES
+from loregarden.services.operations.push_footprint_operations import PUSH_FOOTPRINT_OPERATIONS
 from loregarden.services.operations.research_record import RESEARCH_RECORD
 from loregarden.services.operations.review_operations import REVIEW_OPERATIONS
 from loregarden.services.operations.run_callbacks import RUN_CALLBACKS
@@ -60,6 +61,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *RESEARCH_RECORD,
         *MEMORY_OPERATIONS,
         *DOCKER_CAPACITY_OPERATIONS,
+        *PUSH_FOOTPRINT_OPERATIONS,
         *DISK_OPERATIONS,
         *REVIEW_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
