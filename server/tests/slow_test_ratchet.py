@@ -141,7 +141,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_landing_survival.py::test_every_module_that_moves_a_branch_ref_is_accounted_for",  # 8.15s
         "tests/test_memory_store.py::test_sqlite_db_in_icloud_dir",  # 3.97s
         "tests/test_migration_forks_commute.py::test_migration_forks_commute",  # 7.89s
-        "tests/test_no_toolchain_skips.py::test_no_test_skips_for_the_toolchain_this_repo_requires",  # 4.72s
         "tests/test_orchestrate_endpoint.py::test_without_an_effective_limit_it_runs_every_stage_up_to_the_human_gate[null]",  # 4.01s
         "tests/test_orchestration_start_keys.py::test_only_one_place_ends_an_orchestration_run",  # 4.19s
         "tests/test_pass_receipt.py::test_a_run_without_the_progress_plugin_hands_no_test_its_progress_file",  # 5.66s

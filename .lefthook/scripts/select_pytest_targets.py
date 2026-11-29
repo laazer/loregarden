@@ -311,32 +311,23 @@ def _package_exports(known: dict[str, Path], trees: dict[str, ast.Module]) -> Ex
     return exports
 
 
-def _imported_modules(tree: ast.AST, exports: Exports) -> set[str]:
-    """Package modules this file names — through imports and through strings.
+def _import_names(node: ast.AST, exports: Exports, found: set[str]) -> None:
+    """The package modules one `import` statement names, added to `found`.
 
-    The string scan is what keeps `importlib.import_module("loregarden.mcp.x")`
-    and the MCP tool registry from being invisible to the graph. A name imported
-    from a package that re-exports it names the module defining it; one nobody is
-    seen to define names the whole package.
+    A name imported from a package that re-exports it names the module defining
+    it; one nobody is seen to define names the whole package. Strings name
+    modules too (`importlib.import_module("loregarden.mcp.x")`, the MCP tool
+    registry); `_scan` reads those.
     """
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.startswith(f"{PACKAGE}."):
-                    found.add(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            if node.module and node.module.startswith(PACKAGE):
-                defined = exports.get(node.module, {})
-                for alias in node.names:
-                    # `from loregarden.services import doctor` names a module too.
-                    found.add(f"{node.module}.{alias.name}")
-                    found.update(defined.get(alias.name, {node.module}))
-                found.add(_init_file(node.module))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if node.value.startswith(f"{PACKAGE}."):
-                found.add(node.value)
-    return found
+    if type(node) is ast.Import:
+        found.update(a.name for a in node.names if a.name.startswith(f"{PACKAGE}."))
+    elif node.module and node.module.startswith(PACKAGE):
+        defined = exports.get(node.module, {})
+        for alias in node.names:
+            # `from loregarden.services import doctor` names a module too.
+            found.add(f"{node.module}.{alias.name}")
+            found.update(defined.get(alias.name, {node.module}))
+        found.add(_init_file(node.module))
 
 
 def _is_tree_path(value: str, tree: str) -> bool:
@@ -372,7 +363,9 @@ class _PathNames:
     source: bool = False
 
 
-class _PathFinder(ast.NodeVisitor):
+class _PathFinder:
+    """Collects `_PathNames` from the nodes `_scan` hands it, one at a time."""
+
     def __init__(self) -> None:
         self.client = False
         self.context_tree = False
@@ -380,27 +373,21 @@ class _PathFinder(ast.NodeVisitor):
         self.scripts: set[str] = set()
         self.source = False
 
-    def visit_Call(self, node: ast.Call) -> None:
+    def call(self, node: ast.Call) -> None:
         called = node.func.attr if type(node.func) is ast.Attribute else ""
         if called in ("glob", "rglob"):
             patterns = [arg.value for arg in node.args if type(arg) is ast.Constant]
             self.source = self.source or any(str(value).endswith(".py") for value in patterns)
-        self.generic_visit(node)
 
-    def visit_Import(self, node: ast.Import) -> None:
+    def import_(self, node: ast.Import) -> None:
         # `import select_pytest_targets` after a sys.path insert names the script.
         self.scripts.update(alias.name for alias in node.names)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+    def import_from(self, node: ast.ImportFrom) -> None:
         if node.module and not node.level:
             self.scripts.add(node.module)
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        value = node.value
-        # A literal's value is any of str/bytes/int/float/complex/None/Ellipsis:
-        # a stdlib union this repo does not own, and only a str can be a path.
-        if not isinstance(value, str):  # py-org: allow-isinstance
-            return
+    def string(self, value: str) -> None:
         self.client = self.client or _is_client_path(value)
         self.context_tree = self.context_tree or _is_tree_path(value, CONTEXT_DIR)
         if value.endswith(".md"):
@@ -408,17 +395,47 @@ class _PathFinder(ast.NodeVisitor):
         if len(value) <= _MAX_NAME_LENGTH and value.strip() and not any(c.isspace() for c in value):
             self.scripts.add(value)
 
+    def names(self) -> _PathNames:
+        return _PathNames(
+            client=self.client,
+            context_tree=self.context_tree,
+            markdown=frozenset(self.markdown),
+            scripts=frozenset(self.scripts),
+            source=self.source,
+        )
+
+
+def _scan(tree: ast.AST, exports: Exports) -> tuple[set[str], _PathNames]:
+    """One walk of `tree` for both questions the graph asks of a file.
+
+    Asking them separately walked every file twice, once through a recursive
+    `NodeVisitor`; the two walks were most of `build_graph` (7.4s of the
+    selection over this repository, measured 2026-11-29).
+    """
+    found: set[str] = set()
+    finder = _PathFinder()
+    for node in ast.walk(tree):
+        kind = type(node)
+        if kind is ast.Constant:
+            # Only a str can be a path or a module name; a literal's other values
+            # (bytes, numbers, None, Ellipsis) are skipped.
+            if type(node.value) is str:
+                if node.value.startswith(f"{PACKAGE}."):
+                    found.add(node.value)
+                finder.string(node.value)
+        elif kind is ast.Call:
+            finder.call(node)
+        elif kind is ast.Import:
+            _import_names(node, exports, found)
+            finder.import_(node)
+        elif kind is ast.ImportFrom:
+            _import_names(node, exports, found)
+            finder.import_from(node)
+    return found, finder.names()
+
 
 def _path_names(tree: ast.AST) -> _PathNames:
-    finder = _PathFinder()
-    finder.visit(tree)
-    return _PathNames(
-        client=finder.client,
-        context_tree=finder.context_tree,
-        markdown=frozenset(finder.markdown),
-        scripts=frozenset(finder.scripts),
-        source=finder.source,
-    )
+    return _scan(tree, {})[1]
 
 
 def names_context_file(constants: frozenset[str], rel: str) -> bool:
@@ -551,8 +568,8 @@ def build_graph(package_root: Path, test_root: Path) -> ImportGraph:
     module_markdown: dict[str, frozenset[str]] = {}
     module_scripts: dict[str, frozenset[str]] = {}
     for name, tree in trees.items():
-        module_edges[name] = _imported_modules(tree, exports) & nodes
-        names = _path_names(tree)
+        imported, names = _scan(tree, exports)
+        module_edges[name] = imported & nodes
         module_markdown[name] = names.markdown
         module_scripts[name] = names.scripts
 
@@ -563,9 +580,8 @@ def build_graph(package_root: Path, test_root: Path) -> ImportGraph:
     context_tests: set[Path] = set()
     source_tests: set[Path] = set()
     for py in sorted(test_root.rglob("test_*.py")):
-        tree = _parse(py)
-        test_edges[py] = _imported_modules(tree, exports) & nodes
-        names = _path_names(tree)
+        imported, names = _scan(_parse(py), exports)
+        test_edges[py] = imported & nodes
         test_markdown[py] = names.markdown
         test_scripts[py] = names.scripts
         if names.client:
