@@ -348,3 +348,30 @@ def test_a_rerun_clears_a_placeholder_question_on_the_workspace_link_and_keeps_r
     assert _link(session, harness).question == ""
     assert _link(session, written).question == "Which reversal applies to our memory layer?"
     assert _source(session, "written").question == "Why did v3 go ADD-only?"
+
+
+def test_an_import_is_committed_where_another_session_reads_it(ctx):
+    session, directory = ctx
+    import_legacy(session, directory, workspace_slug="loregarden")
+    with Session(session.get_bind()) as other:
+        assert other.exec(select(SurveySource)).all()
+        assert other.exec(select(SurveyLegacySection)).all()
+
+
+def test_a_missing_file_is_reported_and_the_others_still_import(ctx):
+    session, directory = ctx
+    (directory / "SURVEY_QUEUE.md").unlink()
+    report = import_legacy(session, directory, workspace_slug="loregarden")
+    assert len(report.warnings) == 1
+    assert "SURVEY_QUEUE.md" in report.warnings[0]
+    assert _source(session, "openharness"), "the links file still imports"
+    assert session.exec(
+        select(SurveyLegacySection).where(SurveyLegacySection.origin == "UXBRIEF.md")
+    ).all(), "and so does the file after it"
+
+
+def test_an_unknown_workspace_is_refused_before_anything_is_written(ctx):
+    session, directory = ctx
+    with pytest.raises(ValueError, match="no-such-workspace"):
+        import_legacy(session, directory, workspace_slug="no-such-workspace")
+    assert session.exec(select(SurveySource)).all() == []

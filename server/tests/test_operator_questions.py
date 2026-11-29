@@ -537,6 +537,62 @@ def test_queued_overrides_on_two_stages_land_the_cursor_on_the_earlier(db_sessio
     assert OPTIONS[1] in render_rework_feedback(db_session, ticket, GATE)
 
 
+def test_the_cursor_lands_on_the_earlier_stage_whichever_override_was_queued_first(
+    db_session, ticket
+):
+    run = _running_run(db_session, ticket, GATE)
+    earlier = ask_operator(
+        db_session, ticket, _request(question="Which schema?", stage_key=GATE)
+    ).approval
+    later = ask_operator(db_session, ticket, _request(stage_key=GATE, affects=GATE)).approval
+    with patch("loregarden.services.orchestration_resume.schedule_orchestration"):
+        ApprovalService(db_session).resolve(earlier.id, approved=True, answers=_answer_for(earlier))
+        _override(db_session, later)
+    _finish(db_session, run)
+
+    assert apply_queued_overrides(db_session, OrchestrationService(db_session), ticket)
+
+    db_session.refresh(ticket)
+    assert ticket.workflow_stage_key == IMPLEMENT
+
+
+def test_nothing_queued_or_a_stage_still_running_applies_nothing(db_session, ticket):
+    orch = OrchestrationService(db_session)
+    assert apply_queued_overrides(db_session, orch, ticket) is False
+
+    run = _running_run(db_session, ticket)
+    asked = ask_operator(db_session, ticket, _request(run_id=run.id)).approval
+    with patch("loregarden.services.orchestration_resume.schedule_orchestration"):
+        _override(db_session, asked)
+
+    assert apply_queued_overrides(db_session, orch, ticket) is False
+    db_session.refresh(asked)
+    assert queued_behind(asked) == IMPLEMENT, "still waiting on the run"
+    assert render_rework_feedback(db_session, ticket, IMPLEMENT) == ""
+
+
+def test_a_queued_override_on_a_closed_ticket_is_left_unapplied_and_logged(
+    db_session, ticket, caplog
+):
+    run = _running_run(db_session, ticket)
+    asked = ask_operator(db_session, ticket, _request(run_id=run.id)).approval
+    with patch("loregarden.services.orchestration_resume.schedule_orchestration"):
+        _override(db_session, asked)
+    _finish(db_session, run)
+    _close(db_session, ticket)
+
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.operator_questions"):
+        applied = apply_queued_overrides(db_session, OrchestrationService(db_session), ticket)
+
+    assert applied is False
+    assert len(_own_warnings(caplog)) == 1
+    db_session.refresh(ticket)
+    db_session.refresh(asked)
+    assert ticket.state is TicketState.DONE
+    assert queued_behind(asked) == IMPLEMENT
+    assert render_rework_feedback(db_session, ticket, IMPLEMENT) == ""
+
+
 def test_the_invariant_applies_an_override_whose_run_ended_outside_completion(db_session, ticket):
     run = _running_run(db_session, ticket)
     asked = ask_operator(db_session, ticket, _request()).approval
