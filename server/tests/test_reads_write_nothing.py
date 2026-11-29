@@ -11,13 +11,17 @@ So this calls every GET route the app mounts, over the production-shaped
 scenario with one of each entity it has none of, and records the SQL each one
 issues. A write fails the test, naming the route and the statement. So does a
 route that answers with an error: a read that never reaches its data proves
-nothing about whether reading the data writes. The few that cannot reach it in
-a test (GitHub, docker, a launched server) are listed with why, and must still
-write nothing on the way to their error.
+nothing about whether reading the data writes. GitHub is faked at `gh`, so the
+pull-request list reaches its tickets. The few that still cannot reach their
+data (docker, a launched server, an in-memory disk scan) are listed with why,
+must write nothing on the way to their error, and must not be able to write on
+the way to their data either: none of them opens a database session, except the
+disk tree, which runs a READ operation the strict read guard covers.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from collections.abc import Iterator
@@ -25,8 +29,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
+from unittest import mock
 
 import pytest
+from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from loregarden.config import settings
@@ -52,6 +58,7 @@ from loregarden.models.domain import (
     Worktree,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.operations import OPERATIONS, Effect, OperationId
 from loregarden.services.review_kit import captures_root
 from loregarden.services.slot_pool import fit_slot_pool, fitted_slot_numbers
 from loregarden.testing.prod_shape import prod_shape_id
@@ -64,15 +71,17 @@ _WRITES = ("INSERT", "UPDATE", "DELETE", "REPLACE")
 
 #: Routes that cannot reach their data in a test, and why.
 NOT_REACHABLE_IN_A_TEST: dict[str, str] = {
-    "/api/workspaces/{slug}/pull-requests": "lists pull requests from GitHub; no gh under pytest",
     "/api/machine/disk/docker": "asks docker for its disk use; no docker under pytest",
     "/api/machine/disk/tree": "reads the last scan from process memory; a scan walks the disk",
     "/api/instances/{instance_id}": "an instance is a launched server process",
     "/api/instances/{instance_id}/health": "an instance is a launched server process",
     "/api/instances/{instance_id}/logs": "an instance is a launched server process",
-    "/api/reference-research/questions/{question_id}/diff": (
-        "compares two runs of a research question, and each run is an agent turn"
-    ),
+}
+
+#: Of those, the ones that open a database session, and the READ operation that
+#: guards them on the way to their data.
+UNREACHED_BUT_GUARDED: dict[str, OperationId] = {
+    "/api/machine/disk/tree": OperationId.DISK_TREE,
 }
 
 #: Read-only MCP tools whose writes are their declared effect.
@@ -229,7 +238,7 @@ def _made_as_rows(
             workspace_id=ticket.workspace_id, before_state_json="{}", after_state_json="{}"
         )
         question = SurveyResearchQuestion(
-            workspace_id=ticket.workspace_id, thread_id=chat_id, question="why?"
+            workspace_id=ticket.workspace_id, thread_id=chat_id, question="why?", run_count=1
         )
         flow = StudioWorkflow(slug="reads-flow", name="r", published_template_id=template.id)
         writer.add_all([attempt, operation, question, flow])
@@ -342,12 +351,53 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
     )
 
 
+@contextmanager
+def _github_lists(head_branch: str) -> Iterator[None]:
+    """`gh api graphql` answering with one open PR from ``head_branch``, as GitHub shapes it."""
+    node = {
+        "number": 1,
+        "url": "https://github.com/o/r/pull/1",
+        "title": "a PR",
+        "state": "OPEN",
+        "isDraft": False,
+        "baseRefName": "main",
+        "headRefName": head_branch,
+        "additions": 1,
+        "deletions": 0,
+        "changedFiles": 1,
+        "reviewDecision": None,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "headRefOid": "sha1",
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]},
+        "body": "",
+        "files": {"nodes": [{"path": "README.md"}]},
+        "createdAt": "2026-10-01T00:00:00Z",
+        "updatedAt": "2026-10-02T00:00:00Z",
+        "author": {"login": "someone"},
+    }
+    page = {
+        "data": {
+            "repository": {
+                "pullRequests": {
+                    "totalCount": 1,
+                    "pageInfo": {"hasNextPage": False, "endCursor": "c"},
+                    "nodes": [node],
+                }
+            }
+        }
+    }
+    answer = subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps([page]), stderr="")
+    with mock.patch("loregarden.services.github_pr_listing.run_gh", return_value=answer):
+        yield
+
+
 def test_every_get_route_reaches_its_data_and_writes_nothing(world, reader, isolated_db) -> None:
     wrote: list[str] = []
     unreached: list[str] = []
     stale: list[str] = []
     for path, route in _get_routes():
-        with _writes(isolated_db) as seen:
+        with _writes(isolated_db) as seen, _github_lists(world.query["branch"]):
             response = reader.get(world.url(path), params=world.params(path, route))
         if seen:
             wrote.append(f"{path}: {seen[:3]}")
@@ -363,6 +413,24 @@ def test_every_get_route_reaches_its_data_and_writes_nothing(world, reader, isol
         " they need, or say why they cannot reach their data in a test:\n" + "\n".join(unreached)
     )
     assert not stale, "\n".join(stale)
+
+
+def _opens_a_session(dependant: Dependant) -> bool:
+    return any(dep.call is get_session or _opens_a_session(dep) for dep in dependant.dependencies)
+
+
+def test_a_route_that_cannot_reach_its_data_cannot_write_on_the_way_either() -> None:
+    """The sweep sees only their error path, so their data path must have no way to write."""
+    routes = dict(_get_routes())
+    unguarded = [
+        path
+        for path in NOT_REACHABLE_IN_A_TEST
+        if _opens_a_session(routes[path].dependant) and path not in UNREACHED_BUT_GUARDED
+    ]
+    assert not unguarded, f"unreached routes that open a database session: {unguarded}"
+    for path, operation in UNREACHED_BUT_GUARDED.items():
+        assert _opens_a_session(routes[path].dependant), f"{path} no longer needs its guard"
+        assert OPERATIONS[operation].effect is Effect.READ, path
 
 
 def test_every_listed_route_is_mounted() -> None:
