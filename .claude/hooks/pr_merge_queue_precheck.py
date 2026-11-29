@@ -14,11 +14,17 @@ names the enqueue call for the PR, by number when the command names one. A
 person can still merge from their own terminal; this hook only sees an agent's
 Bash. When the command cannot be parsed, it passes with a note saying so.
 
+Other workspaces register this same file by its absolute path in the primary
+checkout, with `--workspace-slug <slug> --cli <absolute loregarden-cli.sh>`, so
+the call it names reaches their PR and runs from their directory. Referenced,
+not copied, like the pre-commit block: a copy in each repo is a copy that drifts.
+
 Standard library only, Python 3.9: hooks run under the system `python3`.
 """
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import re
@@ -28,8 +34,10 @@ from types import ModuleType
 
 _GH_PR_MERGE = re.compile(r"\bgh\s+pr\s+merge\b")
 _PR_URL = re.compile(r"/pull/(?P<number>\d+)")
-#: The loregarden workspace's slug in its own database.
+#: The loregarden workspace's slug in its own database; the default for `--workspace-slug`.
 WORKSPACE_SLUG = "loregarden"
+#: The CLI as loregarden's own checkout reaches it; other workspaces pass an absolute path.
+CLI = "./scripts/loregarden-cli.sh"
 #: `gh pr merge` options that take a value, so their value is not the PR argument.
 _VALUED = {
     "--body",
@@ -79,7 +87,7 @@ def pr_number(args: list) -> str:
     return ""
 
 
-def decide(payload: dict):
+def decide(payload: dict, workspace_slug: str = WORKSPACE_SLUG, cli: str = CLI):
     """("deny", reason), (None, note) or None, like the UX precheck."""
     command = (payload.get("tool_input") or {}).get("command") or ""
     match = _GH_PR_MERGE.search(command)
@@ -92,13 +100,15 @@ def decide(payload: dict):
     if "--disable-auto" in args:
         return None
     number = pr_number(args) or "<the PR's number>"
-    call = f"loregarden_enqueue_merge pr_number={number} workspace_slug={WORKSPACE_SLUG}"
+    call = f"loregarden_enqueue_merge pr_number={number} workspace_slug={workspace_slug}"
     return "deny", (
         "Pull requests here land through loregarden's merge queue, not `gh pr merge`. The "
         "queue merges the PR onto main's tip, waits for the required checks on that result, "
         "and lands exactly it; nobody updates the branch by hand when main moves. Enqueue it "
-        f"with the MCP tool `{call}`, or, without MCP tools, `./scripts/loregarden-cli.sh mcp "
-        f"call {call}`. The queue then pushes its staged commit onto the PR's branch: stop "
+        f"with the MCP tool `{call}`, or, without MCP tools, `{cli} mcp call {call}`. "
+        "Wait for it with `"
+        f"{cli} merge-queue wait <entry id>` in the background (exit 0 merged, 1 stopped, "
+        "75 no verdict). The queue then pushes its staged commit onto the PR's branch: stop "
         "pushing to it unless you mean the queue to pick that push up instead. It moves only "
         "while the loregarden server runs; read where it stands with "
         "`loregarden_merge_queue_status`. If the queue is down and this cannot wait, ask the "
@@ -106,7 +116,11 @@ def decide(payload: dict):
     )
 
 
-def main() -> int:
+def main(argv: list | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--workspace-slug", default=WORKSPACE_SLUG)
+    parser.add_argument("--cli", default=CLI)
+    args = parser.parse_args(argv)
     try:
         payload = json.load(sys.stdin)
     except (
@@ -114,7 +128,7 @@ def main() -> int:
     ):  # silent-ok: _emit hands the agent a note that the check did not run
         ux._emit(None, "The merge-queue precheck could not read its hook input.")
         return 0
-    verdict = decide(payload)
+    verdict = decide(payload, args.workspace_slug, args.cli)
     if verdict is not None:
         ux._emit(*verdict)
     return 0
