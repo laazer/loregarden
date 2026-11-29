@@ -19,6 +19,7 @@ import loregarden
 import pytest
 from loregarden.config import settings
 from loregarden.models.domain.survey_enums import LicenceUse, SurveyReadState
+from loregarden.models.domain.survey_tables import SurveyCoverage
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.invariant_registry import SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD
 from loregarden.services.reference_survey import feeder, map_repair
@@ -165,6 +166,37 @@ def test_a_read_recorded_before_the_split_still_covers_the_pieces(ctx) -> None:
     assert not {"big/ui/a", "big/ui/b"} & set(
         assign_slice(session, survey_pass, file_budget=BUDGET)
     )
+
+
+def _coverage(path: str, *, in_map: bool = True, files: int | None = None) -> SurveyCoverage:
+    return SurveyCoverage(source_id="s", path=path, in_map=in_map, file_count=files)
+
+
+def test_a_leafs_own_read_outranks_what_its_parent_read_passes_down() -> None:
+    rows = [_coverage("big", files=6), _coverage("big/a", files=3), _coverage("big/b", files=3)]
+    states = {"big": SurveyReadState.READ, "big/a": SurveyReadState.PARTIAL}
+
+    assert leaf_states(rows, states) == {
+        "big/a": SurveyReadState.PARTIAL,
+        "big/b": SurveyReadState.READ,
+    }
+
+
+def test_finer_reads_neither_downgrade_a_leaf_read_whole_nor_count_outside_the_map() -> None:
+    rows = [
+        _coverage("pkg", files=4),
+        _coverage("pkg/x.py", in_map=False),
+        _coverage("elsewhere/y.py", in_map=False),
+    ]
+    states = {
+        "pkg": SurveyReadState.READ,
+        "pkg/x.py": SurveyReadState.READ,
+        "elsewhere/y.py": SurveyReadState.READ,
+    }
+
+    states_out = leaf_states(rows, states, finer_read={"pkg/x.py": 1, "elsewhere/y.py": 1})
+
+    assert states_out == {"pkg": SurveyReadState.READ}
 
 
 def test_a_directory_at_the_depth_limit_is_not_re_mapped_on_every_pass(
