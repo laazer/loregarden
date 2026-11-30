@@ -12,6 +12,7 @@ a push the author makes while the entry waits is adopted, never overwritten.
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -249,6 +250,20 @@ def test_a_push_leased_on_a_stale_head_is_refused(repo, origin, opened):
 
     assert not pushed.ok
     assert git(origin, "rev-parse", f"refs/heads/{BRANCH}") == newer
+
+
+def test_a_push_a_pre_push_hook_refuses_says_what_the_hook_said(repo, opened):
+    hooks = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / "pre-push"
+    hook.write_text("#!/bin/sh\necho 'py-tests: 1 failed (fixture drift)'\nexit 1\n")
+    hook.chmod(0o755)
+
+    pushed = push_commit_as(repo, BRANCH, git(repo, "rev-parse", "main"), lease=opened)
+
+    assert not pushed.ok
+    assert "failed to push" in pushed.detail
+    assert "py-tests: 1 failed (fixture drift)" in pushed.detail
 
 
 def _conflicting_pr(repo) -> None:

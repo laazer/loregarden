@@ -101,6 +101,21 @@ for ((i = 0; i < ${#cli_args[@]}; i++)); do
   fi
 done
 
+# A merge-queue staging push skips another workspace's pre-push command, as it
+# skips loregarden's own suites: the command would test the checkout the push
+# fired from, not the pushed commit, and CI tests exactly that commit before it
+# lands. staged-push.sh checks the commit's shape; every other push runs.
+push_command=""
+for ((i = 0; i < ${#cli_args[@]}; i++)); do
+  [ "${cli_args[$i]}" = "--push-command" ] && push_command="${cli_args[$((i + 1))]:-}"
+done
+if [ -n "$push_command" ] && [ -n "${LOREGARDEN_PUSH_STAGED:-}" ]; then
+  if push_repo="$(git rev-parse --show-toplevel 2>/dev/null)" &&
+    bash "$SCRIPT_DIR/staged-push.sh" "$push_command" "$push_repo"; then
+    exit 0
+  fi
+fi
+
 if [ "${LOREGARDEN_CAPACITY:-}" = "off" ]; then
   warn "LOREGARDEN_CAPACITY=off — running '$label' WITHOUT reserving capacity."
   exec "$@"
