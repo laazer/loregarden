@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,6 +25,7 @@ from loregarden.models.domain import (
     DomainEvent,
     EventType,
     OrchestrationRun,
+    OrchestratorDecision,
     RunStatus,
     StageInput,
     StageStatus,
@@ -383,6 +385,31 @@ def test_blocks_and_carries_are_counted_per_stage_with_the_tokens_spared(
     assert counts["verify"].unmeasured == 1
     assert counts["review"].carried_forward == 2
     assert counts["review"].tokens_saved == 2100
+
+
+def test_counts_since_a_moment_leave_out_decisions_made_before_it(db_session: Session):
+    then = datetime(2026, 1, 1)
+    for created_at in (then - timedelta(seconds=1), then, then + timedelta(days=1)):
+        db_session.add(
+            DomainEvent(
+                type=EventType.ORCHESTRATOR_DECISION,
+                payload_json=json.dumps(
+                    {
+                        "decision": OrchestratorDecision.STAGE_INPUTS_MISSING.value,
+                        "stage_key": "verify",
+                        "tokens_saved": None,
+                    }
+                ),
+                created_at=created_at,
+            )
+        )
+    db_session.commit()
+
+    (everything,) = readiness_counts(db_session)
+    (recent,) = readiness_counts(db_session, since=then)
+
+    assert everything.inputs_missing == 3
+    assert recent.inputs_missing == 2
 
 
 # --- the migration --------------------------------------------------------

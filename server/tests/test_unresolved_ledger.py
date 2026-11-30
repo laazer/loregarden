@@ -359,6 +359,16 @@ def test_human_cannot_clear(db_session, tmp_path):
     assert DURABLE in _open_names(db_session, ticket)
 
 
+def test_human_cannot_clear_even_a_name_raised_as_human(db_session, tmp_path):
+    """The refusal is about who clears, not who raised: a name the producer
+    check would otherwise match stays open."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    item = _named(DURABLE, agent_id="human", stage_key="")
+    ledger.persist_unresolved(db_session, ticket, [item], _human())
+    assert ledger.clear(db_session, ticket, DURABLE, _human(), live=()) is False
+    assert DURABLE in _open_names(db_session, ticket)
+
+
 def test_empty_producer_stage_key_matches_agent_id_only(db_session, tmp_path):
     """Handoff producer_stage_key is empty; the same agent may clear from a later stage."""
     ticket, stage, _ = _ticket(db_session, tmp_path)
