@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from tests.repo_paths import REPO_ROOT
+from tests.source_ast import trees_reused_by
 
 _ROOT = REPO_ROOT
 _SELECTOR = _ROOT / ".lefthook" / "scripts" / "select_pytest_targets.py"
@@ -68,8 +69,10 @@ def test_a_repo_file_read_by_name_selects_the_tests_naming_it(chain_repo: Path, 
     assert _names(selector.select(chain_repo, [name])) == {"test_hook.py", "test_gate.py"}
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_the_hook_config_selects_the_tests_that_check_it():
-    selected = _names(selector.select(_ROOT, ["lefthook.yml"]))
+    with trees_reused_by(selector):
+        selected = _names(selector.select(_ROOT, ["lefthook.yml"]))
     assert {
         "test_lefthook_hook_order.py",
         "test_lefthook_globs.py",
