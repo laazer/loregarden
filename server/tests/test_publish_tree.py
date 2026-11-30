@@ -496,6 +496,67 @@ def test_a_landing_during_a_publish_publishes_again_after_it(session, workspace,
     assert tree_publish_scheduler._IN_FLIGHT == set()
 
 
+def test_a_draining_server_publishes_nothing_and_says_so():
+    with (
+        mock.patch.object(tree_publish_scheduler, "is_draining", return_value=True),
+        mock.patch.object(tree_publish_scheduler, "run_tree_publish") as run,
+        mock.patch.object(tree_publish_scheduler, "logger") as log,
+    ):
+        tree_publish_scheduler.schedule_tree_publish("root-1", "ws-1")
+
+    run.assert_not_called()
+    log.warning.assert_called_once()
+    assert tree_publish_scheduler._IN_FLIGHT == set()
+
+
+def test_a_publish_already_running_is_asked_again_rather_than_run_twice():
+    tree_publish_scheduler._IN_FLIGHT.add("root-1")
+    with mock.patch.object(tree_publish_scheduler, "run_tree_publish") as run:
+        tree_publish_scheduler.schedule_tree_publish("root-1", "ws-1")
+
+    run.assert_not_called()
+    assert tree_publish_scheduler._AGAIN == {"root-1"}
+
+
+def test_a_publish_is_marked_running_before_it_starts():
+    seen: list[bool] = []
+    with mock.patch.object(
+        tree_publish_scheduler,
+        "run_tree_publish",
+        side_effect=lambda root_id, _ws: seen.append(
+            tree_publish_scheduler.publish_in_flight(root_id)
+        ),
+    ):
+        tree_publish_scheduler.schedule_tree_publish("root-1", "ws-1")
+
+    assert seen == [True]
+
+
+def test_outside_sync_mode_the_publish_runs_on_its_own_thread():
+    with (
+        mock.patch.dict("os.environ", {"LOREGARDEN_SYNC_RUNS": "0"}),
+        mock.patch.object(tree_publish_scheduler, "run_tree_publish") as run,
+        mock.patch.object(tree_publish_scheduler.threading, "Thread") as thread,
+    ):
+        tree_publish_scheduler.schedule_tree_publish("root-1", "ws-1")
+
+    run.assert_not_called()
+    assert thread.call_args.kwargs["target"] is run
+    thread.return_value.start.assert_called_once()
+
+
+def test_a_thread_that_cannot_start_is_not_left_marked_running():
+    with (
+        mock.patch.dict("os.environ", {"LOREGARDEN_SYNC_RUNS": "0"}),
+        mock.patch.object(tree_publish_scheduler.threading, "Thread") as thread,
+    ):
+        thread.return_value.start.side_effect = RuntimeError("can't start new thread")
+        with pytest.raises(RuntimeError):
+            tree_publish_scheduler.schedule_tree_publish("root-1", "ws-1")
+
+    assert tree_publish_scheduler._IN_FLIGHT == set()
+
+
 def test_a_branch_whose_work_reached_the_base_by_a_squash_publishes_nothing(
     session, workspace, repo
 ):

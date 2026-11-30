@@ -247,3 +247,48 @@ def test_a_stopped_attempt_replaced_by_a_later_entry_leaves_the_board(session, w
     with pytest.raises(QueueRefusal, match="queued again"):
         retry(session, first_try.id)
     assert retry(session, still_failed.id).state is MergeQueueState.QUEUED
+
+
+def test_a_concurrent_admission_of_the_same_head_is_named_not_queued_twice(
+    session, workspace, ticket
+):
+    """The pre-check passed because the other admission had not committed yet;
+    the live-head index refuses the insert, and the admission names the winner."""
+    first = enqueue(session, ticket, workspace, _candidate("b" * 40))
+    real = merge_queue._live_with_head
+    checks: list[int] = []
+
+    def raced(session_, workspace_id, head_sha):
+        checks.append(1)
+        return None if len(checks) == 1 else real(session_, workspace_id, head_sha)
+
+    with mock.patch.object(merge_queue, "_live_with_head", side_effect=raced):
+        raced_in = enqueue(session, ticket, workspace, _candidate("b" * 40, pr=8))
+
+    assert raced_in.outcome is MergeQueueAdmission.DUPLICATE_HEAD
+    assert raced_in.entry.id == first.entry.id
+    assert len(session.exec(select(MergeQueueEntry)).all()) == 1
+
+
+def test_a_position_taken_by_a_concurrent_admission_is_retried_then_refused(
+    session, workspace, ticket
+):
+    taken = enqueue(session, ticket, workspace, _candidate("a" * 40)).entry.position
+    real = merge_queue._next_position
+    calls: list[int] = []
+
+    def lose_once(session_, workspace_id):
+        calls.append(1)
+        return taken if len(calls) == 1 else real(session_, workspace_id)
+
+    with mock.patch.object(merge_queue, "_next_position", side_effect=lose_once):
+        admitted = enqueue(session, ticket, workspace, _candidate("b" * 40, pr=8))
+    assert admitted.outcome is MergeQueueAdmission.ADMITTED
+    assert admitted.entry.position != taken
+
+    with (
+        mock.patch.object(merge_queue, "_next_position", return_value=taken),
+        pytest.raises(RuntimeError),
+    ):
+        enqueue(session, ticket, workspace, _candidate("c" * 40, pr=9))
+    assert len(session.exec(select(MergeQueueEntry)).all()) == 2

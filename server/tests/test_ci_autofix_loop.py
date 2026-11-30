@@ -445,6 +445,32 @@ def test_a_fix_turn_with_no_new_commit_fails_its_attempt(session, workspace, rep
     assert attempt.result_summary, "a failed attempt says why"
 
 
+@pytest.mark.parametrize(
+    ("state", "blocking"),
+    [(TicketState.BLOCKED, "Gate failed: lint\nmore detail"), (TicketState.WONT_DO, "")],
+    ids=["blocked", "abandoned"],
+)
+def test_a_fix_turn_that_ends_blocked_or_abandoned_fails_its_attempt(
+    session, workspace, repo, done_ticket, state, blocking
+):
+    pr = _pr(done_ticket.branch, _tip(repo, done_ticket.branch), FAILING)
+    _observe(session, done_ticket, workspace, pr)
+    done_ticket.state = state
+    done_ticket.blocking_issues = blocking
+    session.add(done_ticket)
+    session.commit()
+
+    _observe(session, done_ticket, workspace, pr)
+
+    (attempt,) = CIService(session).attempts(done_ticket.id)
+    assert attempt.status is AutoFixStatus.FAILED
+    assert attempt.completed_at is not None
+    if blocking:
+        # The first line of the block, not the whole of it.
+        assert "Gate failed: lint" in attempt.result_summary
+        assert "more detail" not in attempt.result_summary
+
+
 def test_a_ticket_still_in_flight_is_left_to_its_own_workflow(
     session, workspace, repo, done_ticket
 ):

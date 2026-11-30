@@ -32,7 +32,12 @@ from loregarden.models.domain import (
 )
 from loregarden.services.disk_usage import cleanup, store
 from loregarden.services.disk_usage.roots import ScanPlan, ScanRoot, WorktreeRef, scan_plan
-from loregarden.services.disk_usage.safety import SafetyContext, assess, list_process_cwds
+from loregarden.services.disk_usage.safety import (
+    SafetyContext,
+    assess,
+    build_context,
+    list_process_cwds,
+)
 from loregarden.services.disk_usage.scanner import (
     MIN_NODE_BYTES,
     KindHints,
@@ -696,3 +701,38 @@ def test_the_real_lsof_lists_this_process_in_its_directory():
     assert (str(os.getpid()), Path.cwd().resolve()) in {
         (pid, path.resolve()) for pid, _, path in cwds
     }
+
+
+def test_the_safety_context_reads_only_active_worktrees_with_a_path_and_their_tickets(
+    isolated_db, tmp_path
+) -> None:
+    """The rows a cleanup refusal names come from here: an active checkout is
+    keyed by its resolved path and carries its ticket's state; a merged one, or
+    one with no path, is not a reason to refuse anything."""
+    live, merged = tmp_path / "live", tmp_path / "merged"
+    with Session(isolated_db) as session:
+        workspace = make_workspace(session)
+        ticket = make_ticket(session, workspace_id=workspace.id, state=TicketState.IN_PROGRESS)
+        other = make_ticket(session, workspace_id=workspace.id, external_id="lg-other-2")
+        run = make_agent_run(session, workspace_id=workspace.id, ticket_id=ticket.id)
+        for path, state, owner in (
+            (live, WorktreeState.ACTIVE, ticket),
+            (merged, WorktreeState.MERGED, other),
+            ("", WorktreeState.ACTIVE, other),
+        ):
+            session.add(
+                Worktree(
+                    workspace_id=workspace.id,
+                    agent_run_id=run.id,
+                    ticket_id=owner.id,
+                    worktree_path=str(path),
+                    branch="b",
+                    state=state,
+                )
+            )
+        session.commit()
+        with mock.patch("loregarden.services.disk_usage.safety.list_process_cwds", return_value=[]):
+            context = build_context(session, _plan(tmp_path / "repo"))
+
+    assert list(context.worktree_rows) == [live.resolve()]
+    assert context.ticket_states == {ticket.id: TicketState.IN_PROGRESS}

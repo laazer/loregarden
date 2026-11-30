@@ -371,3 +371,38 @@ def test_every_reader_of_a_ticket_tree_passes_over_loregardens_own_files():
         "add `*excluding_own_files(tree)` to the command, or exempt the file with its reason"
     )
     assert set(EXEMPT) == set(unguarded), "an exemption nothing needs any more"
+
+
+def _bare_trees(tmp_path: Path, *, installed: bool, already: bool) -> tuple[Path, Path]:
+    repo, tree = tmp_path / "parent", tmp_path / "tree"
+    if installed:
+        (repo / LINK).mkdir(parents=True)
+    if already:
+        (tree / LINK).mkdir(parents=True)
+    tree.mkdir(exist_ok=True)
+    return repo, tree
+
+
+def test_nothing_installed_links_nothing(tmp_path):
+    repo, tree = _bare_trees(tmp_path, installed=False, already=False)
+    toolchain_links.link_ignored_toolchains(repo, tree)
+    assert not (tree / LINK).is_symlink() and not (tree / LINK).exists()
+
+
+def test_a_directory_the_tree_already_has_is_left_alone_without_a_warning(tmp_path):
+    repo, tree = _bare_trees(tmp_path, installed=True, already=True)
+    with mock.patch.object(toolchain_links, "logger") as log:
+        toolchain_links.link_ignored_toolchains(repo, tree)
+    assert not (tree / LINK).is_symlink()
+    log.warning.assert_not_called()
+
+
+def test_a_link_that_cannot_be_made_is_logged_and_does_not_raise(tmp_path):
+    repo, tree = _bare_trees(tmp_path, installed=True, already=False)
+    with (
+        mock.patch.object(Path, "symlink_to", side_effect=PermissionError("read-only")),
+        mock.patch.object(toolchain_links, "logger") as log,
+    ):
+        toolchain_links.link_ignored_toolchains(repo, tree)
+    log.warning.assert_called_once()
+    assert not (tree / LINK).exists()
