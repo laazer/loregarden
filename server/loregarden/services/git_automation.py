@@ -237,8 +237,27 @@ def push_commit_as(
         env={**os.environ, PUSH_STAGED_ENV: head, PUSH_STAGED_BASE_ENV: base},
     )
     if push.returncode != 0:
-        return StepResult("push", False, _fail_text(push, "git push failed"))
+        return StepResult("push", False, _push_failure(push))
     return StepResult("push", True, f"pushed {head[:12]} as {branch}")
+
+
+#: How much of a refused push's stdout the failure keeps: the end of a pre-push
+#: hook's report, which names the command that failed and why.
+_HOOK_TAIL_LINES = 15
+
+
+def _push_failure(push: subprocess.CompletedProcess[str]) -> str:
+    """Git's own refusal, then the end of what a pre-push hook printed.
+
+    Git writes "failed to push some refs" to stderr, while lefthook reports the
+    failing command on stdout; the stderr alone left blobert#117 saying only
+    that six pushes failed, never that its pre-push suite had refused them.
+    """
+    refusal = _fail_text(push, "git push failed")
+    tail = (push.stdout or "").strip().splitlines()[-_HOOK_TAIL_LINES:]
+    if not tail or not push.stderr:
+        return refusal
+    return refusal + "\npre-push output ends:\n" + "\n".join(tail)
 
 
 def _gh(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:

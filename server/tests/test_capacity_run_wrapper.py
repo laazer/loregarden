@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from loregarden.services.git_subprocess import run_git
 from tests.repo_paths import REPO_ROOT
+from tests.worktree_helpers import commit_on, git, make_repo
 
 WRAPPER = REPO_ROOT / ".lefthook" / "scripts" / "capacity-run.sh"
 
@@ -548,3 +549,68 @@ def test_an_old_primary_queues_normally_and_says_the_priority_was_dropped(
     assert "predates --priority" in result.stderr
     args = (tmp_path / "args").read_text()
     assert "--priority" not in args and "--footprint heavy" in args
+
+
+@pytest.fixture(name="workspace")
+def workspace_fixture(tmp_path) -> Path:
+    """Another workspace's clone, with origin/main fetched and no loregarden scripts."""
+    repo = make_repo(tmp_path)
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "push", "-q", "-u", "origin", "main")
+    return repo
+
+
+def _push_command(workspace: Path, tmp_path: Path, fake_cli: Path, staged: str):
+    ran = tmp_path / "ran"
+    env = {k: v for k, v in _env(tmp_path, fake_cli).items() if not k.startswith("GIT_")}
+    env |= {"LOREGARDEN_PUSH_STAGED": staged, "LOREGARDEN_PUSH_STAGED_BASE": "main"}
+    result = subprocess.run(
+        [
+            "bash",
+            str(WRAPPER),
+            "pre-push py-tests",
+            "--workspace",
+            "blobert",
+            "--push-command",
+            "py-tests",
+            "--",
+            "touch",
+            str(ran),
+        ],
+        env=env,
+        cwd=workspace,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return result, ran.exists()
+
+
+def test_a_staging_push_skips_another_workspaces_push_command(
+    workspace, tmp_path, fake_cli
+) -> None:
+    """blobert#117: the queue's push ran blobert's suites on its dirty checkout and failed."""
+    git(workspace, "branch", "pr", "main")
+    staged = commit_on(workspace, "pr", "work.txt", "work\n")
+
+    result, ran = _push_command(workspace, tmp_path, fake_cli, staged)
+
+    assert result.returncode == 0, result.stderr
+    assert not ran
+    assert _calls(tmp_path) == 0, "a skipped command must not queue for capacity"
+    assert "py-tests skipped: merge-queue staging push" in result.stdout
+
+
+def test_an_ordinary_commit_naming_itself_staged_still_runs_the_command(
+    workspace, tmp_path, fake_cli
+) -> None:
+    tip = git(workspace, "rev-parse", "origin/main").stdout.strip()
+
+    result, ran = _push_command(workspace, tmp_path, fake_cli, tip)
+
+    assert result.returncode == 0, result.stderr
+    assert ran
+    assert _calls(tmp_path) == 1
