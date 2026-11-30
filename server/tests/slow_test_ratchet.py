@@ -222,7 +222,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_symbol_map_on_this_repo.py::test_a_symbol_this_suite_can_name_is_findable_at_its_real_line",  # 12.61s
         "tests/test_symbol_map_on_this_repo.py::test_the_build_over_this_checkout_reproduces_the_recorded_measurement",  # 11.04s
         "tests/test_symbol_map_on_this_repo.py::test_the_stored_rows_agree_with_the_report_on_this_checkouts_scale",  # 12.03s
-        "tests/test_symbol_map_on_this_repo.py::test_the_three_refresh_latencies_on_this_checkout_stay_inside_their_budgets",  # 25.77s
         "tests/test_ticket_list_paging.py::test_paged_listing_matches_the_unpaged_order",  # 4.25s
         "tests/test_ticket_size_guard.py::test_every_ticket_content_writer_is_a_guarded_seam_or_a_named_exception",  # 5.20s
         "tests/test_ticket_size_guard.py::test_the_census_scanner_over_reports_nothing_on_the_tree_it_scans",  # 6.16s
