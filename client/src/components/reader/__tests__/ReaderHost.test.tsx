@@ -138,3 +138,35 @@ it("renders a diff artifact's lines as a diff, not one card per line", () => {
   expect(screen.getByText("old line", { exact: false })).toHaveTextContent("-old line");
   expect(screen.queryByText(/"type":/)).not.toBeInTheDocument();
 });
+
+describe("a review kit's screenshots", () => {
+  const first = `${"a".repeat(32)}.png`;
+  const second = `${"b".repeat(32)}.png`;
+  const content = {
+    review: {
+      screenshots: [
+        { capture_id: first, caption: "Contact sheet, one failing cell" },
+        { capture_id: second, caption: "Character over the office floor" },
+      ],
+    },
+    derivation: { J1: "Rendered at zoom 8." },
+  };
+
+  it("shows each capture as an image from the ticket's captures", () => {
+    renderInApp(<ReaderHost />);
+    act(() => useReaderStore.getState().open({ title: "Review kit", ticketId: "t-1", content }));
+
+    const image = screen.getByRole("img", { name: "Contact sheet, one failing cell" });
+    expect(image.getAttribute("src")).toMatch(new RegExp(`/api/review/captures/t-1/${first}$`));
+    expect(screen.getByRole("link", { name: "Open full size: Character over the office floor" })).toBeInTheDocument();
+    expect(screen.queryByText(first)).not.toBeInTheDocument();
+  });
+
+  it("falls back to naming the files when the document has no ticket to load them from", () => {
+    renderInApp(<ReaderHost />);
+    act(() => useReaderStore.getState().open({ title: "Review kit", content }));
+
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.getByText(first)).toBeInTheDocument();
+  });
+});

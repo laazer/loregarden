@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { sceneName } from "../../lib/reviewScene";
 import { Button } from "../ui/Button";
+import "./ReviewShot.css";
 
 /**
  * One screenshot an agent captured. Its file lives beside the database rather

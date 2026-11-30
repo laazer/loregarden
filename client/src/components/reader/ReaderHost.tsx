@@ -183,7 +183,12 @@ export function ReaderHost() {
         </header>
         <div className="reader-body">
           <div className="reader-measure">
-            {raw ? <pre className="sc-raw reader-source">{source}</pre> : <StructuredContent value={document.content} />}
+            {raw ? <pre className="sc-raw reader-source">{source}</pre> : (
+              <StructuredContent
+                value={document.content}
+                ticketId={document.ticketId ?? document.partial?.ticketId}
+              />
+            )}
           </div>
         </div>
       </div>
