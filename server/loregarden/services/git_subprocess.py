@@ -16,10 +16,12 @@ here and the child never inherits the binding.
 
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from loregarden.services.native_git import git_binary
@@ -72,6 +74,89 @@ def scrubbed_git_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     return base
 
 
+#: `git worktree` subcommands that write the repository's `worktrees/` admin area.
+#: Git takes no lock there: `worktree add` creates `worktrees/<name>/` and fills it
+#: in afterwards, while another add enumerating the area reads that half-made entry
+#: and dies with `fatal: failed to read .git/worktrees/<name>/commondir`. Measured
+#: 2026-11-30 at 1 in 240 adds, eight at a time; CI hit it as two tickets started
+#: together, and the losing ticket fell back to the shared checkout.
+WORKTREE_ADMIN_SUBCOMMANDS = frozenset({"add", "move", "prune", "remove", "repair"})
+
+#: Held, in the repository's common git dir, around every command above.
+WORKTREE_ADMIN_LOCK_NAME = "loregarden-worktree-admin.lock"
+
+#: Global options that take a value and may come before the subcommand.
+_GIT_OPTIONS_WITH_VALUE = frozenset({"-C", "-c"})
+
+
+def _split_global_options(args: Sequence[str]) -> tuple[list[str], list[str]]:
+    """`args` as (the leading `-C dir` / `-c key=value` pairs, the command)."""
+    rest = list(args)
+    leading: list[str] = []
+    while len(rest) >= 2 and rest[0] in _GIT_OPTIONS_WITH_VALUE:
+        leading += rest[:2]
+        rest = rest[2:]
+    return leading, rest
+
+
+def writes_worktree_admin(args: Sequence[str]) -> bool:
+    """True when `git *args` adds, moves, prunes, removes or repairs a worktree."""
+    _leading, command = _split_global_options(args)
+    return (
+        len(command) >= 2 and command[0] == "worktree" and command[1] in WORKTREE_ADMIN_SUBCOMMANDS
+    )
+
+
+def _spawn_git(
+    args: Sequence[str], cwd: str | Path | None, child_env: Mapping[str, str], **kwargs
+) -> subprocess.CompletedProcess:
+    binary = git_binary()
+    return subprocess.run(
+        ["git", *args],
+        executable=binary if binary != "git" else None,
+        cwd=str(cwd) if cwd is not None else None,
+        env=child_env,
+        **kwargs,
+    )
+
+
+def git_common_dir(cwd: str | Path | None, global_options: Sequence[str] = ()) -> Path | None:
+    """The absolute common git dir `git *global_options` resolves at `cwd`, or None.
+
+    None means git found no repository there; the command it was asked about
+    will fail on its own and say so.
+    """
+    found = _spawn_git(
+        [*global_options, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd,
+        scrubbed_git_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return Path(found.stdout.strip()) if found.returncode == 0 else None
+
+
+@contextmanager
+def worktree_admin_lock(common_dir: Path) -> Iterator[None]:
+    """Hold the repository's worktree-admin lock: one add/remove/prune at a time.
+
+    `flock` serializes threads in this process (each open is its own file
+    description) and every other loregarden process alike, and the kernel drops it
+    when its holder dies, so a crashed command never strands it.
+    """
+    # ceiling: 1 git racing an add outside this lock — upgrade: retry on commondir
+    # read failure (`failed to read .*commondir`) once one is seen. That racer is a
+    # person's shell, or a git that only enumerates worktrees (`checkout` refusing a
+    # branch checked out elsewhere): either can still read an entry half made.
+    with (common_dir / WORKTREE_ADMIN_LOCK_NAME).open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def run_git(
     args: Sequence[str],
     *,
@@ -90,6 +175,9 @@ def run_git(
     here: an inherited GIT_INDEX_FILE is scrubbed because nobody chose it, while
     a scratch index is how a tree is snapshotted without touching the real one.
 
+    A command that writes the worktree admin area runs under
+    `worktree_admin_lock`, since git itself does not serialize those.
+
     The binary is `native_git.git_binary()`: PATH's git, unless that runs under
     Rosetta on Apple silicon and a native one is installed. It goes in as
     `executable`, so argv[0] stays `git` for everything that reads the argv.
@@ -97,14 +185,11 @@ def run_git(
     child_env = scrubbed_git_env(env)
     if index_file is not None:
         child_env["GIT_INDEX_FILE"] = str(index_file)
-    binary = git_binary()
-    return subprocess.run(
-        ["git", *args],
-        executable=binary if binary != "git" else None,
-        cwd=str(cwd) if cwd is not None else None,
-        env=child_env,
-        **kwargs,
-    )
+    common_dir = None
+    if writes_worktree_admin(args):
+        common_dir = git_common_dir(cwd, _split_global_options(args)[0])
+    with worktree_admin_lock(common_dir) if common_dir is not None else nullcontext():
+        return _spawn_git(args, cwd, child_env, **kwargs)
 
 
 #: Which `gh` `run_gh` spawns, overriding PATH lookup — the same convention as
