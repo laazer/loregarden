@@ -15,6 +15,7 @@ naming who holds it only when nothing ahead finishes for
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -33,7 +34,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
-from loregarden.services import docker_leases, docker_reaper
+from loregarden.services import docker_leases, docker_reaper, run_capacity
 from loregarden.services.docker_ledger import load_pool
 from loregarden.services.run_capacity import (
     RUNTIME_WEIGHTS,
@@ -267,11 +268,19 @@ def test_a_run_draws_on_its_orchestrations_lease_instead_of_queueing_behind_it(
     assert lease.status is DockerLeaseStatus.RELEASED
 
 
-def test_a_run_its_orchestration_cannot_cover_still_waits_in_line(session, run) -> None:
+def test_a_run_its_orchestration_cannot_cover_still_waits_in_line(session, run, caplog) -> None:
     _set_ceiling(session, CapacityPool.HOST, cpus=4, memory_mb=8192, leases=4)
     _orchestration_parent(session, run, cpus=0.1, memory_mb=128)
     assert _reserve(session, CapacityPool.HOST, label="pre-push", cpus=3.9).granted
 
-    with pytest.raises(HostCapacityUnavailable, match="the line stopped moving"):
+    with (
+        caplog.at_level(logging.WARNING, logger=run_capacity.__name__),
+        pytest.raises(HostCapacityUnavailable, match="the line stopped moving"),
+    ):
         with host_capacity_for_run(session, run, wait_seconds=0.3):
             pytest.fail("the run started without its lease")
+    # Two warnings: the denied draw on the orchestration's lease, then the stalled line.
+    assert [r.levelno for r in caplog.records if r.name == run_capacity.__name__] == [
+        logging.WARNING,
+        logging.WARNING,
+    ]

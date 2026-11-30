@@ -167,6 +167,36 @@ def test_an_observed_finding_cannot_rest_on_an_inference(ctx):
     assert render_finding(inferred, [guess]).startswith("**Inferred, not observed**")
 
 
+def _assertion(source_id, evidence_ids, *, pass_id=None):
+    return FindingIn(
+        source_id=source_id, pass_id=pass_id, claim=SurveyFindingClaim.ASSERTION,
+        epistemic=SurveyEpistemic.OBSERVED, statement="gates run pre-commit", evidence_ids=evidence_ids,
+    )  # fmt: skip
+
+
+def test_a_finding_and_its_evidence_are_committed_for_another_session(ctx, isolated_db):
+    session, source, survey_pass = ctx
+    ev = _evidence(session, source, survey_pass)
+
+    found = record_finding(session, _assertion(source.id, [ev.id], pass_id=survey_pass.id))
+
+    with Session(isolated_db) as other:
+        assert [row.id for row in finding_evidence(other, found.id)] == [ev.id]
+
+
+@pytest.mark.parametrize("which", ["source", "pass"])
+def test_a_finding_on_an_unknown_source_or_pass_is_not_found(ctx, which):
+    session, source, survey_pass = ctx
+    ev = _evidence(session, source, survey_pass)
+    body = (
+        _assertion("no-such-source", [ev.id])
+        if which == "source"
+        else _assertion(source.id, [ev.id], pass_id="no-such-pass")
+    )
+    with pytest.raises(SurveyNotFound):
+        record_finding(session, body)
+
+
 def test_retraction_keeps_the_row_with_why_and_what_replaced_it(ctx):
     session, source, survey_pass = ctx
     ev = _evidence(session, source, survey_pass, corpus=["client/src"])

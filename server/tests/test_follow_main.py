@@ -262,6 +262,21 @@ def test_a_failed_fetch_leaves_the_hold_to_its_deadline(
     assert reload_hold.holds_starts()
 
 
+def test_a_failed_fetch_reports_the_fetch_and_reads_nothing_else(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    failure = "fatal: origin is unreachable"
+    with (
+        mock.patch.object(follow_main, "fetch_base", return_value=("", failure)),
+        mock.patch.object(follow_main, "_git", wraps=follow_main._git) as reads,
+    ):
+        status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.GIT_FAILED
+    assert failure in status.detail
+    reads.assert_not_called()
+
+
 def test_a_prompt_waiting_on_a_person_ends_the_hold_and_says_so(
     db_session: Session, workspace: Workspace, held_run
 ):
