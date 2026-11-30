@@ -25,6 +25,8 @@ export interface ReaderDocument {
   /** What the document concluded, beside its title — a report's verdict, a checklist's score. */
   badge?: ReaderBadge;
   content: unknown;
+  /** The ticket the document belongs to, when it has one — where its screenshots load from. */
+  ticketId?: string;
   /**
    * Set when `content` is only the head of the document: the feed that handed it
    * over bounds a row's content, and the whole of it is one request away.
