@@ -71,7 +71,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_gate_dispatch_check.py::test_every_function_that_starts_a_stage_asks_the_criteria_check",  # 5.83s
         "tests/test_gate_timeouts.py::test_a_timed_out_commands_last_output_is_kept",  # 6.05s
         "tests/test_git_call_index.py::test_the_real_tree_names_every_branch_ref_writer",  # 8.59s
-        "tests/test_git_subprocess_gate.py::test_real_services_are_clean",  # 3.53s
         "tests/test_invariants.py::test_one_pass_leaves_nothing_for_the_next[active_worktree_rows_have_their_checkout]",  # 6.11s
         "tests/test_invariants.py::test_one_pass_leaves_nothing_for_the_next[awaiting_stages_have_a_pending_approval]",  # 4.54s
         "tests/test_invariants.py::test_one_pass_leaves_nothing_for_the_next[briefings_count_what_they_delivered]",  # 3.74s
@@ -206,7 +205,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_service_layering.py::test_every_entry_point_installs_the_scheduler[loregarden.cli.mcp_server]",  # 3.87s
         "tests/test_service_layering.py::test_every_entry_point_installs_the_scheduler[loregarden.main]",  # 5.03s
         "tests/test_service_layering.py::test_every_entry_point_installs_the_scheduler[loregarden.mcp.tools]",  # 4.46s
-        "tests/test_silent_except_gate.py::test_real_services_are_clean",  # 5.84s
         "tests/test_silent_except_gate.py::test_the_live_tree_holds_no_unclassifiable_constructs",  # 15.87s
         "tests/test_sql_like.py::test_escaping_the_memory_needle_drops_only_wildcard_hits_at_prod_shape_volume",  # 6.96s
         "tests/test_stage_git_snapshot.py::test_a_stage_starts_no_more_git_processes_than_its_ceiling",  # 7.91s
