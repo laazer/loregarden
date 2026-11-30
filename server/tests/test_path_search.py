@@ -79,3 +79,22 @@ def test_directories_are_matchable(search_workspace):
 
 def test_limit_is_capped_and_respected(search_workspace):
     assert len(search_workspace_paths(search_workspace, "", limit=2)) == 2
+
+
+@pytest.mark.parametrize(
+    ("haystack", "needle", "span"),
+    [
+        ("appactionbar.tsx", "acb", 10),
+        ("xaxbxc", "abc", 5),
+        ("abc", "", 0),
+        ("abc", "abd", None),
+        ("", "a", None),
+    ],
+)
+def test_a_subsequence_spans_from_its_first_character_to_its_last(haystack, needle, span):
+    assert path_search._subsequence_span(haystack, needle) == span
+
+
+def test_a_scattered_query_still_finds_the_file_by_subsequence(search_workspace):
+    results = search_workspace_paths(search_workspace, "acb")
+    assert results[0]["repo_path"] == "client/src/components/AppActionBar.tsx"

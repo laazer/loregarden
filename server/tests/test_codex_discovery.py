@@ -110,6 +110,33 @@ def test_parse_models_payload_skips_hidden_and_sorts_by_priority():
     ]
 
 
+def test_parse_models_payload_orders_by_priority_then_name_and_keeps_the_first_of_a_slug():
+    models = _parse_models_payload(
+        {
+            "models": [
+                {"slug": "zeta", "priority": 2},
+                "not-an-entry",
+                {"slug": "Beta", "priority": 2, "display_name": "First Beta"},
+                {"slug": "Beta", "priority": 0, "display_name": "Second Beta"},
+                {"slug": "  ", "priority": 0},
+                {"slug": "alpha", "priority": "soon"},
+            ]
+        }
+    )
+    assert [(m.slug, m.display_name, m.priority) for m in models] == [
+        ("alpha", "alpha", 0),
+        ("Beta", "First Beta", 2),
+        ("zeta", "zeta", 2),
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload", [{"models": None}, {"models": 5}, {"models": "gpt-5.5"}, ["gpt-5.5"], None]
+)
+def test_a_payload_with_no_model_list_parses_to_no_models(payload):
+    assert _parse_models_payload(payload) == []
+
+
 def test_list_codex_models_prefers_cli_catalog():
     completed = MagicMock(
         returncode=0,

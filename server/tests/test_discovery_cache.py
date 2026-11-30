@@ -470,6 +470,30 @@ def test_a_probe_that_cannot_be_dispatched_does_not_wedge_its_key():
     assert calls == ["probed"]
 
 
+def test_a_probe_that_cannot_be_dispatched_is_held_as_a_failure_for_its_ttl():
+    cache = _cache(
+        probe_budget_seconds=0.0,
+        failure_ttl_seconds=600.0,
+        join_timeout_seconds=PATIENT_JOIN,
+    )
+    calls: list[str] = []
+
+    def probe() -> ProbeOutcome[str]:
+        calls.append("probed")
+        return _ok("a")
+
+    with mock.patch.object(
+        threading.Thread, "start", side_effect=RuntimeError("can't start new thread")
+    ):
+        cache.get("k", probe)
+
+    again = cache.get("k", probe)
+
+    assert again.status == DiscoveryStatus.UNAVAILABLE
+    assert "can't start new thread" in again.detail
+    assert calls == []
+
+
 def test_a_probe_that_cannot_be_dispatched_leaves_no_unstarted_thread_to_join():
     # `join_probes` must survive a thread registered but never started: `join`
     # on one raises, which would surface in the autouse fixture of whatever
