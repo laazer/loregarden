@@ -480,6 +480,51 @@ def test_preview_then_execute_moves_only_confirmed_allowed_paths(
     assert [e.outcome for e in events] == [DiskCleanupOutcome.TRASHED]
 
 
+def test_execute_commits_its_events_and_drops_only_trashed_paths_from_the_scan(
+    isolated_db, repo, linked, real_context, tmp_path
+) -> None:
+    deps = repo / "node_modules"
+    _write(deps / "x.js")
+    with Session(isolated_db) as session:
+        plan = cleanup.preview(session, [str(deps), str(linked)])
+        _write(linked / "new-work.py")  # dirty now: refused, kept in the scan
+        with (
+            mock.patch.object(cleanup, "send2trash", side_effect=_fake_trash(tmp_path / "trash")),
+            mock.patch.object(cleanup, "remove_from_result") as dropped,
+        ):
+            result = cleanup.execute(session, plan.plan_id, [str(deps), str(linked)])
+
+    assert (result.trashed_count, result.refused_count) == (1, 1)
+    dropped.assert_called_once_with([str(deps)])
+    with Session(isolated_db) as other:
+        assert len(other.exec(select(DiskCleanupEvent)).all()) == 2
+
+
+def test_execute_that_trashes_nothing_leaves_the_scan_alone(
+    isolated_db, repo, linked, real_context
+) -> None:
+    with Session(isolated_db) as session:
+        plan = cleanup.preview(session, [str(linked)])
+        _write(linked / "new-work.py")
+        with mock.patch.object(cleanup, "remove_from_result") as dropped:
+            result = cleanup.execute(session, plan.plan_id, [str(linked)])
+
+    assert result.refused_count == 1
+    dropped.assert_not_called()
+
+
+def test_execute_with_no_paths_is_refused(isolated_db, repo, real_context) -> None:
+    _write(repo / "node_modules" / "x.js")
+    with Session(isolated_db) as session:
+        plan = cleanup.preview(session, [str(repo / "node_modules")])
+        with (
+            mock.patch.object(cleanup, "send2trash") as trash_mock,
+            pytest.raises(ValueError),
+        ):
+            cleanup.execute(session, plan.plan_id, [])
+    trash_mock.assert_not_called()
+
+
 def test_execute_refuses_a_refused_path_and_a_reused_plan(isolated_db, repo, real_context) -> None:
     _write(repo / "node_modules" / "x.js")
     with Session(isolated_db) as session:

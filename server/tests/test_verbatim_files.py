@@ -16,7 +16,7 @@ from loregarden.config import settings
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.gate_runner import run_gate_autofix
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
-from loregarden.services.verbatim_files import verbatim_paths
+from loregarden.services.verbatim_files import VerbatimSnapshot, restore, verbatim_paths
 from sqlmodel import Session
 from tests.repo_paths import REPO_ROOT
 
@@ -122,3 +122,22 @@ def test_format_staged_passes_a_byte_exact_file_to_no_fixer(repo: Path) -> None:
     assert (repo / "server" / "kept.py").read_bytes() == unformatted
     assert (repo / "server" / "loose.py").read_bytes() != unformatted
     assert "server/kept.py is byte-exact" in result.stdout
+
+
+def test_restore_puts_back_changed_and_removed_files_and_names_only_those(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "same.bin").write_bytes(b"\x00same")
+    (tmp_path / "changed.bin").write_bytes(b"\x00fixed")
+    taken = VerbatimSnapshot(
+        root=tmp_path,
+        contents={
+            "same.bin": b"\x00same",
+            "changed.bin": b"\x00original",
+            "gone/deep/removed.bin": b"\x00removed",
+        },
+    )
+
+    assert sorted(restore(taken)) == ["changed.bin", "gone/deep/removed.bin"]
+    assert (tmp_path / "changed.bin").read_bytes() == b"\x00original"
+    assert (tmp_path / "gone" / "deep" / "removed.bin").read_bytes() == b"\x00removed"

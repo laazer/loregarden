@@ -1,4 +1,5 @@
 import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ from loregarden.services.reference_repo_service import (
 )
 from loregarden.services.ticket_studio_service import (
     _assert_adapter_can_read_extra_dirs,
+    _selected_findings_block,
     build_studio_prompt,
 )
 from sqlmodel import select
@@ -352,3 +354,33 @@ def test_attaching_a_repo_from_another_workspace_is_rejected(
         json={"reference_repo_ids": [repo["id"]]},
     )
     assert response.status_code == 400
+
+
+def _findings_block(*findings: dict) -> list[str]:
+    row = TicketStudioSession(workspace_id="ws", survey_json=json.dumps(list(findings)))
+    return _selected_findings_block(row)
+
+
+def test_the_scoper_is_told_only_the_findings_the_operator_selected() -> None:
+    full = {
+        "ref": "f-1", "title": "Plugin loader", "repo_slug": "acme/widget",
+        "source_paths": ["src/load.py", "src/hooks.py"], "what_it_gives": "hot reload",
+        "fit": "matches our hooks", "risks": "global state", "verdict": "adopt",
+        "effort": "M", "selected": True,
+    }  # fmt: skip
+    bare = {"ref": "f-2", "title": "Theme tokens", "selected": True}
+    dropped = {"ref": "f-3", "title": "Telemetry", "selected": False}
+
+    lines = _findings_block(full, bare, dropped)
+    text = "\n".join(lines)
+
+    for value in [*(full[k] for k in ("ref", "title", "repo_slug", "what_it_gives", "fit", "risks", "verdict", "effort")), *full["source_paths"], "f-2", "Theme tokens"]:  # fmt: skip
+        assert value in text
+    assert "Telemetry" not in text
+    # A heading pair, then per finding its title and source, plus one line per field it has.
+    assert len(lines) == 2 + (2 + 3) + 2
+
+
+def test_no_selected_finding_adds_nothing_to_the_scopers_prompt() -> None:
+    assert _findings_block({"ref": "f-3", "title": "Telemetry", "selected": False}) == []
+    assert _findings_block() == []
