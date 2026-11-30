@@ -553,6 +553,34 @@ def test_dispatch_now_dispatches_nothing_on_a_sandbox_server(ctx):
         assert _dispatch_now_held(session, source, survey_pass) == feeder.SANDBOX_WAITING
 
 
+def test_a_sandbox_feeder_tick_waits_with_the_head_still_queued(ctx):
+    session, world, _ = ctx
+    _source, survey_pass = _queued_source(session, world)
+
+    with (
+        mock.patch.object(feeder.settings, "sandbox", True),
+        mock.patch.object(feeder, "_dispatch") as dispatch,
+    ):
+        result = feeder.feed_once(session)
+
+    dispatch.assert_not_called()
+    assert result.waiting == feeder.SANDBOX_WAITING
+    assert result.dispatched is None
+    assert session.get(SurveyPass, survey_pass.id).status is SurveyPassStatus.QUEUED
+
+
+def test_a_feeder_tick_with_nothing_queued_says_it_waits_on_the_queue(ctx):
+    session, _world, _ = ctx
+
+    with mock.patch.object(feeder, "_dispatch") as dispatch:
+        result = feeder.feed_once(session)
+
+    dispatch.assert_not_called()
+    assert result.waiting
+    assert result.waiting != feeder.SANDBOX_WAITING
+    assert result.dispatched is None
+
+
 def test_dispatch_now_reads_the_pass_again_before_dispatching_it(ctx):
     """A pass another session already dispatched is not dispatched twice."""
     session, world, _ = ctx

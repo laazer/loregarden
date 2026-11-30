@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from unittest.mock import Mock, call, patch
 
 from loregarden.main import app, lifespan
@@ -18,6 +19,7 @@ from loregarden.services.orchestration_recovery import (
     InterruptionResume,
     admit_resumes,
     resume_interrupted_orchestrations,
+    resume_plan,
     schedule_interrupted_resumes,
 )
 from loregarden.services.run_interruption import INTERRUPTED_RUN_MESSAGE
@@ -326,3 +328,36 @@ def test_a_resume_parked_in_a_full_lane_is_handled_but_not_started(isolated_db):
 
         assert (requests, handled) == ([], [ticket.id])
         assert len(session.exec(select(OrchestrationRun)).all()) == runs_before
+
+
+def _recovery_warnings(caplog):
+    return [
+        r.levelno for r in caplog.records if r.name == "loregarden.services.orchestration_recovery"
+    ]
+
+
+def test_an_external_harness_run_is_left_blocked_and_warned_about(isolated_db, caplog):
+    """Its stage is known, so without the external driver it would be re-run here."""
+    with Session(isolated_db) as session:
+        ticket = _interrupt_manual(session)
+        assert resume_plan(session, ticket, None, stage_key="testing") is not None
+        external = OrchestrationCallbackService(session).start_orchestration_run(
+            ticket, driver=OrchestrationDriver.EXTERNAL_MCP, profile_slug="default"
+        )
+        caplog.clear()
+
+        with caplog.at_level(logging.WARNING):
+            assert resume_plan(session, ticket, external, stage_key="testing") is None
+
+        assert _recovery_warnings(caplog) == [logging.WARNING]
+
+
+def test_an_interruption_naming_no_stage_is_left_for_a_human_and_warned_about(isolated_db, caplog):
+    with Session(isolated_db) as session:
+        seed_database(session)
+        ticket = _ticket(session)
+
+        with caplog.at_level(logging.WARNING):
+            assert resume_plan(session, ticket, None) is None
+
+        assert _recovery_warnings(caplog) == [logging.WARNING]
