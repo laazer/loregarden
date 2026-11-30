@@ -317,4 +317,21 @@ export interface StudioWorkflowDrift {
   template_transition_count: number;
   template_version: number;
   stranded: { count: number; stage_keys: string[]; ticket_ids: string[] };
+  /** Draft edges a workspace's transition script may not gate. */
+  ungated_edges: StudioUngatedEdge[];
+  /** Workspaces on this template whose orchestration profile could not be read. */
+  unreadable_profiles: string[];
+}
+
+/**
+ * One draft edge whose workspace transition-script gates may not run: the
+ * script passes an edge it does not recognise by name with none of its gates
+ * run, and a stage renamed or added here is how an edge gets such a name.
+ */
+export interface StudioUngatedEdge {
+  workspace_slug: string;
+  from_stage: string;
+  to_stage: string;
+  /** `new_edge`: never asked about; `last_unmodeled`: rejected last time it ran. */
+  reason: "new_edge" | "last_unmodeled";
 }

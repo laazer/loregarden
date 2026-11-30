@@ -49,6 +49,8 @@ export interface GateTestCommandResult {
 
 export interface GateTestReport {
   repo_root: string;
+  /** The commit the checks ran on, in a throwaway copy; "" when none could be made. */
+  head: string;
   transition: string;
   results: GateTestCommandResult[];
 }

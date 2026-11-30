@@ -73,6 +73,7 @@ from loregarden.services.invariant_registry import (
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     HELD_REPAIRS_READ_IN_PROGRESS,
     HELD_TICKETS_RESUME,
@@ -245,6 +246,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # holds (it re-lands, and blocks if the conflict is still there): what it
     # skipped (a parent) or what armed since is blocked here.
     _invariant(LANDING_RESOLVERS_HAVE_A_LOOP, at_startup=False),
+    # Report-only: a fixable land failure left blocked while it still has repair
+    # turns means the routing in landing._repair_offer was bypassed (2831).
+    _invariant(FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN, at_startup=False),
     # Same selection rule (nothing live behind the ticket), for the BLOCKED
     # terminal stage the step above leaves alone. It acts only when a read-only
     # merge preview says the landing would now succeed, so a conflict that is

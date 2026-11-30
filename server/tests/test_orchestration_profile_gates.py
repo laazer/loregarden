@@ -8,6 +8,8 @@ test here redirects settings.repo_root to a throwaway tmp_path rather than
 writing into the real agent_context/orchestration/ directory.
 """
 
+import shlex
+import sys
 from unittest import mock
 
 import pytest
@@ -26,6 +28,7 @@ from loregarden.services.orchestration_profile import (
     update_gates_config,
 )
 from sqlmodel import Session
+from tests.worktree_helpers import git, make_repo
 
 
 def _workspace(slug="gates-write-test", repo_path=".") -> Workspace:
@@ -329,8 +332,7 @@ def test_gate_test_endpoint_runs_every_command_and_saves_nothing(
     client: TestClient, db_session: Session, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(settings, "repo_root", tmp_path)
-    repo = tmp_path / "repo"
-    repo.mkdir()
+    repo = make_repo(tmp_path, "repo")
     ws = Workspace(slug="gates-dry-run-test", name="Gates Dry Run", repo_path=str(repo))
     db_session.add(ws)
     db_session.commit()
@@ -346,11 +348,60 @@ def test_gate_test_endpoint_runs_every_command_and_saves_nothing(
     assert res.status_code == 200
     body = res.json()
     assert body["transition"] == "plan_to_spec"
+    assert body["head"] == git(repo, "rev-parse", "HEAD").stdout.strip()
     # The first failure does not stop the run, and the blank entry is dropped.
     assert [r["outcome"] for r in body["results"]] == ["failed", "passed", "unavailable"]
     assert body["results"][1]["stdout"] == "SAMPLE-1 plan_to_spec"
     assert body["results"][1]["template"] == "echo {external_id} {transition}"
     assert not (orchestration_dir() / "gates-dry-run-test.yaml").exists()
+
+
+def test_a_dry_run_never_touches_the_shared_checkout(
+    client: TestClient, db_session: Session, tmp_path, monkeypatch
+):
+    """A draft that fixes as it checks rewrote the operator's own tree when the
+    dry run ran in the shared checkout (lg-milestone-that-2831)."""
+    monkeypatch.setattr(settings, "repo_root", tmp_path)
+    repo = make_repo(tmp_path, "repo")
+    (repo / "mod.py").write_text("import sys\nimport os\n")
+    git(repo, "add", "mod.py")
+    git(repo, "commit", "-q", "-m", "mod")
+    (repo / "mod.py").write_text("an uncommitted edit\n")
+    db_session.add(Workspace(slug="gates-rewrite-test", name="Rewrite", repo_path=str(repo)))
+    db_session.commit()
+    fixer = f"{shlex.quote(sys.executable)} -c " + shlex.quote(
+        "open('{workspace_root}/mod.py','w').write('import os\\nimport sys\\n')"
+    )
+
+    body = client.post(
+        "/api/orchestration/workspaces/gates-rewrite-test/profile/gates/test",
+        json={"commands": [fixer]},
+    ).json()
+
+    assert (repo / "mod.py").read_text() == "an uncommitted edit\n"
+    [result] = body["results"]
+    assert result["outcome"] == "failed"
+    assert "rewrote 1 file(s)" in result["message"] and "mod.py" in result["message"]
+    assert git(repo, "worktree", "list").stdout.count("\n") == 1, "the clean copy is removed"
+
+
+def test_a_dry_run_outside_a_git_repository_runs_nothing(
+    client: TestClient, db_session: Session, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "repo_root", tmp_path)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    db_session.add(Workspace(slug="gates-plain-test", name="Plain", repo_path=str(plain)))
+    db_session.commit()
+
+    body = client.post(
+        "/api/orchestration/workspaces/gates-plain-test/profile/gates/test",
+        json={"commands": ["touch {workspace_root}/marker"]},
+    ).json()
+
+    assert [r["outcome"] for r in body["results"]] == ["unavailable"]
+    assert body["head"] == ""
+    assert not (plain / "marker").exists(), "never run in the shared checkout"
 
 
 def test_gate_test_endpoint_unknown_workspace(client: TestClient):

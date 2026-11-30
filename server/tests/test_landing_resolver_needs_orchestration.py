@@ -1,6 +1,6 @@
 """A landing resolver armed where no orchestration runs gets one, or a block.
 
-`_offer_conflict_resolution` armed the terminal stage (PENDING, repair pin)
+`_offer_landing_repair` armed the terminal stage (PENDING, repair pin)
 from wherever a landing ran, including the terminal stage sweep, which runs
 only when no orchestration does. Nothing consumed the pin, so the next sweep
 landed, conflicted and armed again, every ~90s, never spending an attempt.
@@ -221,7 +221,7 @@ def test_every_writer_that_arms_a_repair_turn_has_a_loop_to_run_it():
     assert _calls_by_function("arm_repair_turn") == {
         "block_repair.py::offer_repair",
         "ci_autofix_dispatch.py::dispatch_ci_fix",
-        "landing.py::_offer_conflict_resolution",
+        "landing.py::_offer_landing_repair",
     }, "a new writer arms a repair turn: show what runs it, then add it here"
     assert "terminal_stage_sweep.py::finish_parked_terminal_tickets" in _calls_by_function(
         "serve_stranded_resolver"
