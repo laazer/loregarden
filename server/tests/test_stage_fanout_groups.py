@@ -702,3 +702,27 @@ def test_settle_group_validates_winner_and_preserves_decline_failure_fields(
     assert declined_serialized["winner_attempt_id"] is None
     assert declined_serialized["declined_reason"] == "all attempts worse than baseline"
     assert declined_serialized["failure_summary"] == "no clean candidate"
+
+
+def test_resettling_a_group_clears_its_winner_and_keeps_when_it_first_settled(
+    db_session: Session,
+):
+    service = _fanout_service()
+    ids = _seed_ticket_with_workflow(db_session)
+    group = service.create_group(db_session, ids["ticket_id"], "implement", 1)
+    winner = service.create_attempt(db_session, group.id, attempt_index=0)
+
+    promoted = service.settle_group(
+        db_session, group.id, outcome="promoted", winner_attempt_id=winner.id
+    )
+    first_settled = promoted.settled_at
+    assert first_settled.tzinfo is not None
+    assert promoted.updated_at == first_settled
+
+    declined = service.settle_group(
+        db_session, group.id, outcome="declined", declined_reason="regressed on rerun"
+    )
+
+    assert declined.winner_attempt_id is None
+    assert declined.settled_at == first_settled
+    assert declined.updated_at > first_settled

@@ -672,3 +672,37 @@ def test_migration_is_idempotent_and_leaves_threads_without_a_loop():
 
     assert tuple(row) == (None,)
     assert focus == 0
+
+
+def test_one_loop_that_cannot_advance_is_rolled_back_and_the_rest_still_advance(
+    client: TestClient, db_session: Session, started_workflows
+):
+    ids = []
+    for title in ("Dark mode", "Light mode"):
+        session_id = client.post(BASE, json={}).json()["id"]
+        client.post(f"{BASE}/{session_id}/feature", json={"title": title})
+        client.post(f"{BASE}/{session_id}/feature/criteria", json={"text": f"{title} works"})
+        ids.append(session_id)
+    seen: list[str] = []
+
+    def advance(session: Session, chat_session: BaxterChatSession) -> None:
+        seen.append(chat_session.id)
+        if len(seen) == 1:
+            chat_session.title = "half-written"
+            session.add(chat_session)
+            session.flush()
+            raise ValueError("this loop cannot advance")
+        session.commit()
+
+    with (
+        mock.patch("loregarden.services.chat_feature_loop.advance_feature_loop", advance),
+        mock.patch("loregarden.services.chat_feature_loop.logger") as log,
+    ):
+        advanced = advance_feature_loops(db_session)
+
+    assert sorted(seen) == sorted(ids)
+    assert advanced == 1
+    log.exception.assert_called_once()
+    assert seen[0] in log.exception.call_args.args
+    db_session.expire_all()
+    assert db_session.get(BaxterChatSession, seen[0]).title != "half-written"
