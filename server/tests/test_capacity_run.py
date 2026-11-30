@@ -932,3 +932,31 @@ def test_a_push_command_hands_its_recorded_instrument_and_selection_to_the_comma
 
         assert exited.value.code == 0
         assert seen.read_text() == "--cov|tests/api tests/core"
+
+
+@pytest.mark.parametrize(("holding", "lines"), [(3, 3), (5, 4)])
+def test_the_line_names_the_first_holders_and_counts_the_rest(holding, lines):
+    """Three holders by name; beyond that one line says how many more, so a
+    long line does not scroll the wait out of view."""
+    granted = datetime.now(timezone.utc) - timedelta(minutes=5)
+    front = [
+        DockerLease(
+            status=DockerLeaseStatus.HELD,
+            holder_label=f"suite {index}",
+            pool=CapacityPool.HOST,
+            footprint=DockerFootprint.HEAVY,
+            cpus=_HEAVY_CPUS,
+            memory_mb=_HEAVY_MB,
+            position=index,
+            granted_at=granted + timedelta(seconds=index),
+        )
+        for index in range(holding)
+    ]
+
+    said = capacity_run._holder_lines(front)
+
+    assert len(said) == lines
+    named = [i for i in range(holding) if any(f"'suite {i}'" in line for line in said)]
+    assert named == list(range(min(holding, 3)))
+    if holding > 3:
+        assert str(holding - 3) in said[-1]
