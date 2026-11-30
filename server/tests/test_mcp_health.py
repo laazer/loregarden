@@ -1,10 +1,12 @@
 """Whether a registered MCP server actually answers."""
 
 import json
+import logging
 from unittest.mock import patch
 
 import httpx
 from loregarden.models.domain import McpServer
+from loregarden.services import mcp_health
 from loregarden.services.mcp_health import (
     HealthResult,
     check_server,
@@ -102,6 +104,54 @@ def test_a_missing_credential_is_reported_before_dialling():
     assert not result.ok
     assert "GITHUB_MCP_TOKEN" in result.error
     posted.assert_not_called()
+
+
+def _checked_without_raising(server, caplog, **post):
+    """The check's own answer; a raise inside it would log a warning instead."""
+    with (
+        caplog.at_level(logging.WARNING, logger=mcp_health.__name__),
+        patch("httpx.post", **post) as posted,
+    ):
+        result = check_server(server)
+    assert [r for r in caplog.records if r.name == mcp_health.__name__] == []
+    return result, posted
+
+
+def test_a_server_with_no_url_is_not_dialled(caplog):
+    result, posted = _checked_without_raising(
+        McpServer(name="github", transport="http", url=""), caplog
+    )
+
+    assert not result.ok and result.error
+    posted.assert_not_called()
+
+
+def test_a_set_credential_is_sent_as_a_bearer_token(caplog):
+    server = _http_server(auth_env_var="GITHUB_MCP_TOKEN")
+    with patch.dict("os.environ", {"GITHUB_MCP_TOKEN": "t0k"}):
+        result, posted = _checked_without_raising(
+            server, caplog, return_value=_initialize_response(_ok_body())
+        )
+
+    assert result.ok
+    assert posted.call_args.kwargs["headers"]["Authorization"] == "Bearer t0k"
+
+
+def test_a_connection_error_reports_the_transports_words(caplog):
+    result, _ = _checked_without_raising(
+        _http_server(), caplog, side_effect=httpx.ConnectError("connection refused")
+    )
+
+    assert not result.ok
+    assert result.error == "connection refused"
+
+
+def test_a_reply_that_is_not_json_rpc_is_unhealthy_not_a_crashed_check(caplog):
+    result, _ = _checked_without_raising(
+        _http_server(), caplog, return_value=_initialize_response("<html>login</html>")
+    )
+
+    assert not result.ok and result.error
 
 
 def test_a_check_that_raises_is_a_failed_check_not_a_crash():

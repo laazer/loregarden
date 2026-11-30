@@ -8,6 +8,7 @@ so the landing it waited on — 17% through its suite — was invisible.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -99,13 +100,15 @@ def test_a_log_not_written_yet_has_no_line(tmp_path):
     assert wait_payload(_wait(str(tmp_path / "absent.log")))["log_line"] == ""
 
 
-def test_an_unreadable_log_says_so_rather_than_reading_as_empty(tmp_path):
+def test_an_unreadable_log_says_so_rather_than_reading_as_empty(tmp_path, caplog):
     directory = tmp_path / "a-directory"
     directory.mkdir()
 
-    line = last_log_line(str(directory))
+    with caplog.at_level(logging.WARNING, logger=chat_wait.__name__):
+        line = last_log_line(str(directory))
 
     assert line.startswith("(log unreadable"), line
+    assert [r.levelno for r in caplog.records if r.name == chat_wait.__name__] == [logging.WARNING]
 
 
 @pytest.mark.parametrize(
