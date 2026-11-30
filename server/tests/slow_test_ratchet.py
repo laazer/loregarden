@@ -227,9 +227,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_ticket_tree_filtering.py::TestMatchingTicketsStayAnchored::test_matching_ticket_keeps_its_real_position",  # 3.08s
         "tests/test_ticket_tree_filtering.py::test_ancestor_filter_on_a_leaf_is_empty",  # 3.15s
         "tests/test_ticket_workflow_template.py::test_clear_workflow_template_from_ticket",  # 4.82s
-        "tests/test_ticket_workspace_one_answer.py::test_every_receiver_resolves_to_a_class_the_package_declares",  # 9.89s
-        "tests/test_ticket_workspace_one_answer.py::test_every_workspace_lookup_receiver_resolves_to_a_class",  # 13.70s
-        "tests/test_ticket_workspace_one_answer.py::test_the_detector_scans_the_whole_package",  # 13.48s
         "tests/test_toolchain_links.py::test_every_reader_of_a_ticket_tree_passes_over_loregardens_own_files",  # 3.65s
         "tests/test_unpublished_trees.py::test_a_landing_nothing_published_is_found_and_published",  # 3.10s
         "tests/test_unresolved_ledger.py::test_rework_pause_empty_approve_keeps_names_resets_budget_sets_pending",  # 4.72s
