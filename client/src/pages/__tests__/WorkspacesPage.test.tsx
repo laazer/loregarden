@@ -552,6 +552,7 @@ describe("toolchain gates in setup", () => {
 
   const report = (outcome: "passed" | "failed", command = PYTEST) => ({
     repo_root: "/w/shop",
+    head: "0123456789abcdef",
     transition: "implement→verify",
     results: [{ template: command, command, outcome, message: "", stdout: "", stderr: "3 failed", duration_ms: 900 }],
   });

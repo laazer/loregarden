@@ -18,11 +18,14 @@ from loregarden.models.domain import (
     GateOutcome,
     OrchestrationRun,
     Ticket,
+    TransitionScriptVerdict,
     WorkflowStageDef,
     Workspace,
 )
 from loregarden.services import orchestration_capacity, verbatim_files
 from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.gate_dry_run_checkout import throwaway_checkout
+from loregarden.services.gate_tree_guard import fingerprint, rewrite_message, rewritten
 from loregarden.services.git_subprocess import scrubbed_git_env
 from loregarden.services.handoff_store import HANDOFF_SCRATCH_SUBDIR, export_for_gate
 from loregarden.services.orchestration_profile import (
@@ -70,6 +73,10 @@ class GateRunResult:
     #: Commands that timed out once and were run again (the retry is recorded
     #: whether it then passed or not).
     timeout_retries: tuple[str, ...] = ()
+    #: What the workspace transition script said about this edge. UNMODELED is
+    #: a pass in which none of the script's gates ran, so it rides on the
+    #: result to the gate evaluation record instead of stopping at a log line.
+    transition_script: TransitionScriptVerdict = TransitionScriptVerdict.NOT_CONFIGURED
 
 
 @dataclass(frozen=True)
@@ -112,16 +119,24 @@ SAMPLE_EXTERNAL_ID = "SAMPLE-1"
 
 
 def sample_gate_context(
-    workspace: Workspace, *, from_stage: str = "implement", to_stage: str = "verify"
+    workspace: Workspace,
+    *,
+    from_stage: str = "implement",
+    to_stage: str = "verify",
+    repo_root: Path | None = None,
 ) -> dict[str, str]:
-    """Every placeholder a gate command may reference, filled for no ticket."""
+    """Every placeholder a gate command may reference, filled for no ticket.
+
+    `repo_root` is the tree the commands will run in; the shared checkout when
+    omitted, which is right for showing placeholders and wrong for running them.
+    """
     return _gate_context(
         workspace=workspace,
         ticket_id=SAMPLE_TICKET_ID,
         external_id=SAMPLE_EXTERNAL_ID,
         from_stage=from_stage,
         to_stage=to_stage,
-        repo_root=resolve_workspace_root(workspace),
+        repo_root=repo_root or resolve_workspace_root(workspace),
     )
 
 
@@ -561,6 +576,22 @@ def _run_once_more_on_timeout(
     return replace(second, timeout_retries=(command,))
 
 
+def _run_judging_an_unchanged_tree(
+    command: str, repo_root: Path, *, env: dict[str, str], timeout: int
+) -> GateRunResult:
+    """The command's verdict, unless it passed and rewrote an existing file (`gate_tree_guard`)."""
+    before = fingerprint(repo_root)
+    result = _run_once_more_on_timeout(command, repo_root, env=env, timeout=timeout)
+    if not result.ok or before is None:
+        return result
+    after = fingerprint(repo_root)
+    changed = rewritten(before, after) if after is not None else []
+    if not changed:
+        return result
+    logger.warning("gate %r passed but rewrote %s", result.command, ", ".join(changed))
+    return replace(result, ok=False, outcome=GateOutcome.FAILED, message=rewrite_message(changed))
+
+
 def _run_gate_commands(
     session: Session,
     ticket: Ticket,
@@ -575,6 +606,7 @@ def _run_gate_commands(
     """Run the transition script, then each configured command, stopping at the first failure."""
     ran = 0
     retried: list[str] = []
+    script_verdict = TransitionScriptVerdict.NOT_CONFIGURED
 
     # The workspace transition-gate script runs first, and tolerates transitions
     # it doesn't model: the orchestrator emits one edge per stage advance, but a
@@ -594,47 +626,75 @@ def _run_gate_commands(
             f"--checkpoints-dir {HANDOFF_SCRATCH_SUBDIR}",
             context,
         )
-        result = _run_once_more_on_timeout(
+        result = _run_judging_an_unchanged_tree(
             script_command, repo_root, env=env, timeout=DEFAULT_GATE_TIMEOUT_SECONDS
         )
         retried += result.timeout_retries
         if result.ok:
             ran += 1
+            script_verdict = TransitionScriptVerdict.MODELED
         elif _is_undefined_transition(result):
-            logger.info(
-                "workspace transition script does not model transition %r; "
-                "treating as no gate for this edge and continuing",
+            # Still a pass: a script may gate only some edges. But never a quiet
+            # one. A stage renamed in the builder makes every edge the script
+            # keys by name land here, and an `info` line is reported nowhere.
+            script_verdict = TransitionScriptVerdict.UNMODELED
+            logger.warning(
+                "workspace transition script does not model transition %r; none of "
+                "its gates ran for this edge",
                 context["transition"],
             )
         else:
-            return _blocking(result)
+            blocked = _blocking(result)
+            # A script that could not run said nothing about the edge either way.
+            heard = blocked.outcome is None or not blocked.outcome.reached_no_verdict
+            return replace(
+                blocked,
+                transition_script=(TransitionScriptVerdict.MODELED if heard else script_verdict),
+            )
 
     # Profile- and stage-configured gate commands (lint, static analysis, etc.)
     # are objective checks with no such notion of an "unmodeled" transition, so
     # any failure blocks.
     for template in templates:
         command = format_gate_command(template, context)
-        result = _run_once_more_on_timeout(
+        result = _run_judging_an_unchanged_tree(
             command, repo_root, env=env, timeout=gates.timeout_for(template)
         )
         retried += result.timeout_retries
         if not result.ok:
-            return replace(_blocking(result), timeout_retries=tuple(retried))
+            return replace(
+                _blocking(result),
+                timeout_retries=tuple(retried),
+                transition_script=script_verdict,
+            )
         ran += 1
 
+    unmodeled = (
+        f"the workspace transition script does not model {context['transition']}, so none "
+        "of its gates ran for this edge"
+        if script_verdict is TransitionScriptVerdict.UNMODELED
+        else ""
+    )
     if ran == 0:
         return GateRunResult(
             ok=True,
             outcome=GateOutcome.SKIPPED,
-            message="no gate commands configured",
+            message=unmodeled or "no gate commands configured",
             timeout_retries=tuple(retried),
+            transition_script=script_verdict,
         )
 
     message = f"passed {ran} gate command(s)"
     if retried:
         message += f"; {len(retried)} passed only on a retry after timing out"
+    if unmodeled:
+        message += f"; {unmodeled}"
     return GateRunResult(
-        ok=True, outcome=GateOutcome.PASSED, message=message, timeout_retries=tuple(retried)
+        ok=True,
+        outcome=GateOutcome.PASSED,
+        message=message,
+        timeout_retries=tuple(retried),
+        transition_script=script_verdict,
     )
 
 
@@ -713,42 +773,63 @@ class GateDryRun:
     duration_ms: int
 
 
+@dataclass(frozen=True)
+class GateDryRunReport:
+    runs: list[GateDryRun]
+    #: The commit the clean copy held, or "" when no copy could be made.
+    head: str = ""
+
+
 def dry_run_gate_commands(
     workspace: Workspace,
     templates: list[str],
     *,
     from_stage: str,
     to_stage: str,
-) -> list[GateDryRun]:
-    """Run draft gate commands in the workspace's shared checkout, every one of
-    them, so an operator sees each command's verdict before a ticket does.
+) -> GateDryRunReport:
+    """Run draft gate commands on a clean copy of the workspace's HEAD, every
+    one of them, so an operator sees each command's verdict before a ticket does.
 
-    Unlike `run_transition_gates` this does not stop at the first failure — the
-    point is to see them all — and it runs no transition script, which needs a
-    real ticket's exported handoff to judge anything. Blank entries are
-    dropped, as the real run drops them.
+    Unlike `run_transition_gates` this does not stop at the first failure (the
+    point is to see them all), and it runs no transition script, which needs a
+    real ticket's exported handoff to judge anything. Blank entries are dropped,
+    as the real run drops them. Never in the shared checkout
+    (`gate_dry_run_checkout`), and a command that exits 0 after rewriting a file
+    fails here as it would at a transition (`gate_tree_guard`).
     """
-    repo_root = resolve_workspace_root(workspace)
-    repo_exists = repo_root.is_dir()
-    context = sample_gate_context(workspace, from_stage=from_stage, to_stage=to_stage)
-    runs: list[GateDryRun] = []
-    for template in templates:
-        if not template.strip():
-            continue
-        command = format_gate_command(template, context)
-        started = time.monotonic()
-        result = (
-            _run_command(command, repo_root)
-            if repo_exists
-            else GateRunResult(
-                ok=False,
-                outcome=GateOutcome.UNAVAILABLE,
-                message=f"Workspace repo path does not exist: {repo_root}",
-                command=command,
-            )
+    drafts = [template for template in templates if template.strip()]
+    with throwaway_checkout(resolve_workspace_root(workspace)) as checkout:
+        if checkout.path is None:
+            context = sample_gate_context(workspace, from_stage=from_stage, to_stage=to_stage)
+            refused = [
+                GateDryRun(
+                    template=template,
+                    command=format_gate_command(template, context),
+                    result=GateRunResult(
+                        ok=False, outcome=GateOutcome.UNAVAILABLE, message=checkout.refusal
+                    ),
+                    duration_ms=0,
+                )
+                for template in drafts
+            ]
+            return GateDryRunReport(runs=refused)
+        context = sample_gate_context(
+            workspace, from_stage=from_stage, to_stage=to_stage, repo_root=checkout.path
         )
-        elapsed = int((time.monotonic() - started) * 1000)
-        runs.append(
-            GateDryRun(template=template, command=command, result=result, duration_ms=elapsed)
+        runs = [_dry_run_one(template, context, checkout.path) for template in drafts]
+        return GateDryRunReport(runs=runs, head=checkout.head)
+
+
+def _dry_run_one(template: str, context: dict[str, str], tree: Path) -> GateDryRun:
+    command = format_gate_command(template, context)
+    started = time.monotonic()
+    before = fingerprint(tree)
+    result = _run_command(command, tree)
+    after = fingerprint(tree) if before is not None else None
+    changed = rewritten(before, after) if before is not None and after is not None else []
+    if result.ok and changed:
+        result = replace(
+            result, ok=False, outcome=GateOutcome.FAILED, message=rewrite_message(changed)
         )
-    return runs
+    elapsed = int((time.monotonic() - started) * 1000)
+    return GateDryRun(template=template, command=command, result=result, duration_ms=elapsed)

@@ -137,6 +137,9 @@ def test_memory_proposals_match_production(prod_shape, client):
 
     assert kinds.count("near_duplicate") == 0
     assert 20 <= kinds.count("generic_title") <= 30
+    # Live, 2026-11-30: none gone cold. Records stamped at a fixed date aged
+    # into 18+ cold proposals ninety days on, and Visual QA failed on them.
+    assert kinds.count("cold") == 0
 
 
 def test_initiatives_own_and_track_like_production(prod_shape, client):

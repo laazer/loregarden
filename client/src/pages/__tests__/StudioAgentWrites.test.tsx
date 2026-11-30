@@ -114,6 +114,8 @@ beforeEach(() => {
     template_transition_count: 0,
     template_version: 0,
     stranded: { count: 0, stage_keys: [], ticket_ids: [] },
+    ungated_edges: [],
+    unreadable_profiles: [],
   });
   mockApi.studioMcpToolGuides.mockResolvedValue([]);
   mockApi.studioExitActionRequirements.mockResolvedValue({

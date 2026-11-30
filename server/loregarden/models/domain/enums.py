@@ -988,6 +988,26 @@ class GateOutcome(str, Enum):
         return self in (GateOutcome.UNAVAILABLE, GateOutcome.TIMEOUT)
 
 
+class TransitionScriptVerdict(str, Enum):
+    """What a workspace's transition-gate script said about one stage edge.
+
+    `UNMODELED` is the one that matters: the script rejected the edge's *name*
+    ("invalid choice", "unknown transition"), so none of its gates ran for that
+    edge and the evaluation passes anyway. A stage renamed or added in the
+    workflow builder turns every edge the script keys by name into this, which
+    is how blob-sprite-studio-185's lint gate stopped running with nothing
+    saying so (lg-milestone-that-2831). It is recorded on the gate evaluation
+    rather than only logged, so the edge stays findable and the builder can warn.
+    """
+
+    #: The workspace has no transition script.
+    NOT_CONFIGURED = "not_configured"
+    #: The script accepted the edge and ran its gates (passed or failed).
+    MODELED = "modeled"
+    #: The script rejected the edge's name; none of its gates ran.
+    UNMODELED = "unmodeled"
+
+
 class GateFixTier(str, Enum):
     """What, if anything, had already tried to fix a gate before it was evaluated.
 

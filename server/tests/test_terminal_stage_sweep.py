@@ -240,7 +240,9 @@ NEVER_RAN = f"python3 -c 'import sys; sys.exit({GATE_EX_UNAVAILABLE})'"
 def _refused(session, parked, command: str) -> Ticket:
     """Land the parked ticket through the sweep with `command` as its suite, and
     check the suite refused it: blocked on its terminal stage, nothing landed."""
-    configure(session, parked, land_verify_commands=[command])
+    # The person-facing block is what these check; a FAILED verdict otherwise
+    # arms a repair turn (lg-milestone-that-2831).
+    configure(session, parked, land_verify_commands=[command], auto_resolve_conflicts=False)
     finish_parked_terminal_tickets(session)
     session.refresh(parked)
     assert parked.state == TicketState.BLOCKED, "the suite refused the landing"

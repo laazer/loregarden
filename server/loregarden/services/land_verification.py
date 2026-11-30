@@ -123,6 +123,12 @@ _TEASER_CHARS = 140
 #: The verdict's own words, kept to what the teaser can afford. "never ran" and
 #: "failed" route to different people, so they must not read the same.
 _FAILED_VERDICT = "the tests failed"
+
+#: POSIX shell exit statuses for a command that was not executable (126) or not
+#: found (127). Only the shell sets them, and no test runner this control plane
+#: drives exits with either, so a verify command ending with one never ran its
+#: suite to a verdict.
+SHELL_COULD_NOT_RUN = frozenset({126, 127})
 _UNAVAILABLE_VERDICT = "the tests never ran"
 
 
@@ -150,6 +156,18 @@ class VerifyOutcome:
     output: str = ""
     #: The operator's words, sized for `ticket.blocking_issues`.
     detail: str = ""
+
+    @property
+    def agent_fixable(self) -> bool:
+        """Whether this refusal is the code's to fix, so a repair turn may take it.
+
+        FAILED and nothing else: UNAVAILABLE, a timeout and a missing tool are
+        facts about the machine that no agent can change. The exit code is read
+        too, because receipts written before `SHELL_COULD_NOT_RUN` was
+        classified recorded a missing tool as FAILED, and a retry at unchanged
+        tips replays exactly that receipt.
+        """
+        return self.outcome is GateOutcome.FAILED and self.exit_code not in SHELL_COULD_NOT_RUN
 
 
 @dataclass(frozen=True)
@@ -318,6 +336,19 @@ def run_verify_command(
             exit_code=returncode,
             output=output,
             detail="the command reported that it could not run",
+        )
+    if returncode in SHELL_COULD_NOT_RUN:
+        # The shell's own "command not found" / "not executable", passed out by
+        # a script whose inner tool is missing. A fact about the machine: it
+        # routes to a person, never to the repair turn a FAILED verdict arms —
+        # lmkr-execution-leaves-13 was "the tests failed" on exit 127.
+        return VerifyOutcome(
+            ok=False,
+            outcome=GateOutcome.UNAVAILABLE,
+            command=command,
+            exit_code=returncode,
+            output=output,
+            detail=f"exit {returncode}: a command it runs was not found or not executable",
         )
     if returncode != 0:
         return VerifyOutcome(
