@@ -67,6 +67,7 @@ from tests.asserted_not_proven_helpers import (
     make_ticket,
     make_workspace,
     mark_a_code_site,
+    mark_code_sites,
     # Fixtures, discovered by pytest once they are in this namespace. They live
     # in the helpers so the suites cannot drift apart on the checkout their
     # answers are measured against.
@@ -803,8 +804,7 @@ def test_a_ticket_filter_returns_only_that_tickets_members(db_session, workspace
     one by decision — so no ticket filter can match it.
     """
     marked = 200
-    for index in range(marked):
-        mark_a_code_site(repo, f"server/loregarden/services/mod{index}.py")
+    mark_code_sites(repo, [f"server/loregarden/services/mod{index}.py" for index in range(marked)])
     ticket = make_ticket(db_session, workspace, number=1)
     register_claim(db_session, ticket, parse_claim(claim_values()))
     register_claim(db_session, ticket, parse_claim(claim_values(CODE_SITE_CLAIM)))
