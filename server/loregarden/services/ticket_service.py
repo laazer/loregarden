@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Sequence
+from typing import Unpack
 
 from loregarden.core.event_bus import event_bus
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
@@ -42,6 +43,7 @@ from loregarden.services.acceptance_criteria import guard_criteria_growth, seria
 from loregarden.services.hierarchy_service import child_count, validate_parent_assignment
 from loregarden.services.initiative_coverage import initiatives_tracking
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.piece_model import PieceFields, resolve_new_piece
 from loregarden.services.ticket_dependencies import (
     TicketDependencyService,
     refuse_prerequisites_for_new_child,
@@ -113,8 +115,12 @@ class TicketService:
         depends_on: Sequence[Ticket] = (),
         created_by: str = "user",
         on_insert: Callable[[Ticket], object] | None = None,
+        **piece_fields: Unpack[PieceFields],
     ) -> Ticket:
         """Create a ticket, and with ``depends_on`` the prerequisites it waits for.
+
+        ``piece_fields`` are the work-model fields (kind, conceptual, estimate,
+        risk, integration point, theme); see `piece_model`. A refusal writes nothing.
 
         ``on_insert`` adds rows that must exist exactly when the ticket does
         (a finding's discovery row): it runs before the ticket's first commit.
@@ -139,6 +145,7 @@ class TicketService:
                 depends_on=depends_on,
                 created_by=created_by,
                 on_insert=on_insert,
+                **piece_fields,
             )
 
     def _validated_parent(
@@ -260,10 +267,12 @@ class TicketService:
         depends_on: Sequence[Ticket] = (),
         created_by: str = "user",
         on_insert: Callable[[Ticket], object] | None = None,
+        **piece_fields: Unpack[PieceFields],
     ) -> Ticket:
         title = title.strip()
         if not title:
             raise ValueError("Title is required")
+        piece = resolve_new_piece(work_item_type, piece_fields)
 
         if priority < 1 or priority > 3:
             raise ValueError("Priority must be between 1 and 3")
@@ -296,6 +305,7 @@ class TicketService:
             acceptance_criteria_json=serialize_criteria(acceptance_criteria),
             is_integration_review=is_integration_review,
             last_updated_by=created_by,
+            **piece,
         )
 
         template, stages = self._assign_create_identity(

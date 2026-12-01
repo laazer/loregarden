@@ -21,6 +21,7 @@ from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import DockerCapacityPool, WorkflowInstance
 from loregarden.services import artifact_service
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.piece_model import PIECE_FIELD_NAMES
 from loregarden.services.ticket_state_payload import ticket_state_payload
 from sqlalchemy import event
 from sqlmodel import Session, select
@@ -119,6 +120,8 @@ def test_rest_and_mcp_return_one_payload(client, db_session):
         "out_of_scope",
         "documents",
         "kept_code",
+        # The work model rides on the brief beside the body, not on the state payload.
+        *PIECE_FIELD_NAMES,
     }
 
 

@@ -29,6 +29,7 @@ from loregarden.models.domain.enums_exit_actions import (
 )
 from loregarden.models.domain.stage_input_enums import StageInput
 from loregarden.models.domain.work_item_types import WorkItemType
+from loregarden.models.domain.work_kinds import WorkKind
 from pydantic import ConfigDict, model_validator
 from sqlmodel import Field, SQLModel
 
@@ -370,6 +371,16 @@ class TicketDetail(TicketSummary):
     checked_acceptance_criteria: list[str]
     #: What the spec ruled out of scope, each with its reason.
     out_of_scope: list[str] = Field(default_factory=list)
+    #: Work model fields (design 2.1); see `services.piece_model`.
+    kind: WorkKind = WorkKind.BUILD
+    is_conceptual: bool = False
+    estimate_low_cycles: int | None = None
+    estimate_high_cycles: int | None = None
+    risk_cause: str = ""
+    risk_effect: str = ""
+    risk_impact: str = ""
+    is_integration_point: bool = False
+    is_theme: bool = False
     #: Tickets this one waits for (its prerequisites) and tickets waiting on it.
     dependencies: list[TicketDependencyRef] = Field(default_factory=list)
     dependents: list[TicketDependencyRef] = Field(default_factory=list)
@@ -837,6 +848,17 @@ class UpdateTicketRequest(SQLModel):
     #: override so the ticket inherits again — which is not the same as an
     #: override with every flag false.
     git_automation: dict[str, bool | int | str] | None = None
+    #: Work model fields (see `services.piece_model`). `None` is "not supplied", except an
+    #: estimate bound sent as `None`, which clears it; the edit is judged on the state it leaves.
+    kind: WorkKind | None = None
+    is_conceptual: bool | None = None
+    estimate_low_cycles: int | None = None
+    estimate_high_cycles: int | None = None
+    risk_cause: str | None = None
+    risk_effect: str | None = None
+    risk_impact: str | None = None
+    is_integration_point: bool | None = None
+    is_theme: bool | None = None
 
 
 class ApprovalAction(SQLModel):

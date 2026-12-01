@@ -46,6 +46,7 @@ from loregarden.services.operations import OperationId
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.path_browser import read_import_files
+from loregarden.services.piece_model import ESTIMATE_BOUNDS
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.run_cancellation import request_cancel, request_orchestration_cancel
 from loregarden.services.run_ledger import capacity_waits, failed_run_error_tails, ledger_payload
@@ -501,11 +502,16 @@ def update_ticket(
     session: Session = Depends(get_session),
 ) -> TicketDetail:
     # `None` is "not supplied" throughout the model, so it is left out; ""
-    # stays, since it detaches a parent or clears an override.
+    # stays, since it detaches a parent or clears an override. An estimate
+    # bound is the exception: null clears it.
     return run_rest_operation(
         session,
         OperationId.TICKET_UPDATE,
-        {**body.model_dump(exclude_none=True), "ticket_id": ticket_id},
+        {
+            **body.model_dump(exclude_none=True),
+            **body.model_dump(include=set(ESTIMATE_BOUNDS) & body.model_fields_set),
+            "ticket_id": ticket_id,
+        },
     )
 
 
