@@ -16,6 +16,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from loregarden.agents.registry import get_agent
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -308,6 +309,9 @@ class TriageTurnExecutor:
         turn_id = run.id
         run = self.session.get(AgentRun, run.id)
         if run:
+            # Triage settles skip complete_run; close UNKNOWN after the chat
+            # usage_sink has had its chance (or for never-spawned failures).
+            ensure_terminal_usage_status(self.session, run)
             set_run_status(run, status, failure_text=stderr)
             run.stderr = stderr[:4000]
             run.finished_at = datetime.now(timezone.utc)
@@ -414,6 +418,7 @@ def fail_interrupted_triage_turns(
     ).all()
     settled: list[AgentRun] = []
     for run in orphaned:
+        ensure_terminal_usage_status(session, run, interrupted=True)
         set_run_status(run, RunStatus.FAILED, failure_text=message)
         run.stderr = message[:4000]
         run.finished_at = datetime.now(timezone.utc)
@@ -481,6 +486,7 @@ def cancel_triage_turn(
         # is waiting on, so this is not a failure of the stop.
         logger.warning("Triage run %s would not take a cancel request", run.id)
 
+    ensure_terminal_usage_status(session, run, interrupted=True)
     set_run_status(run, RunStatus.FAILED, failure_text=message)
     run.stderr = message[:4000]
     run.finished_at = datetime.now(timezone.utc)

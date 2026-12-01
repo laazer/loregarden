@@ -18,9 +18,15 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliAdapter, CliInvocation
+from loregarden.agents.cli_adapters import CliInvocation
 from loregarden.agents.executors.read_paths import record_read_paths
-from loregarden.agents.run_usage import parse_run_usage, usage_status_for
+from loregarden.agents.usage_absent import (  # noqa: F401 - re-export for callers
+    ensure_terminal_usage_status,
+    mark_interrupted_usage_if_cli_evidence,
+    mark_usage_absent,
+    run_has_cli_evidence,
+)
+from loregarden.agents.usage_record import record_usage
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.services.artifact_records import RUN_CONTEXT_ARTIFACT_TITLE
 from loregarden.services.git_commit_push_service import paths_committed_since
@@ -142,33 +148,6 @@ def _committed_since_start(tree: TreeSnapshot, start_sha: str) -> set[str] | Non
     if start_sha and tree.head_sha == start_sha:
         return set()
     return paths_committed_since(tree.repo_root, start_sha)
-
-
-def record_usage(
-    session: Session, run: AgentRun, *, stdout: str, invocation: CliInvocation
-) -> None:
-    """Store what this run consumed, and what it was charged against.
-
-    Two sources, in that order of authority. The CLI's own usage event is
-    what the provider billed, so it wins; the invocation's pins are the
-    fallback for the model and effort, and are all there is for an adapter
-    that reports no usage at all.
-
-    Anything neither source knows is left NULL. A killed run, an adapter
-    with no usage surface and a stream that ended before its usage event
-    all land here, and every one of them is *unmeasured* — writing a zero
-    would put them in a cost average as free work.
-    """
-    usage = parse_run_usage(stdout, adapter=CliAdapter(invocation.adapter))
-    run.input_tokens = usage.input_tokens
-    run.output_tokens = usage.output_tokens
-    run.cache_read_tokens = usage.cache_read_tokens
-    run.cache_write_tokens = usage.cache_write_tokens
-    run.model = usage.model or invocation.model or None
-    run.effort = usage.effort or invocation.effort or None
-    run.usage_status = usage_status_for(usage, adapter=CliAdapter(invocation.adapter))
-    session.add(run)
-    session.commit()
 
 
 def record_run_evidence(

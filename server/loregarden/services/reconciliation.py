@@ -113,6 +113,7 @@ from loregarden.services.invariant_registry import (
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
+    TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     TICKET_BRANCHES_HOLD_HISTORY,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
     UNAVAILABLE_GATES_ARE_NOT_WORK,
@@ -438,6 +439,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After RUNS_COMPLETE_ONCE, which may settle a run; at boot too, since the
     # repair is also the backfill of runs failed before the guard.
     _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND),
+    # After the failure-kind guard: a terminal run whose usage_status is still
+    # UNKNOWN means a writer skipped record_usage / mark_usage_absent
+    # (lg-cycles-one-2849). Report-only; historical UNKNOWN rows are left.
+    _invariant(TERMINAL_RUNS_HAVE_A_USAGE_STATUS),
     # A run still in flight ten minutes after its stop: nothing honoured it
     # (lg-workflow-integrity-2751). Settled CANCELLED, which leaves the stage
     # PENDING with no block, as the stop would have.
