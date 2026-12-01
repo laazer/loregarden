@@ -17,7 +17,7 @@ from sqlalchemy.exc import OperationalError
 
 logger = logging.getLogger(__name__)
 
-RETIRED_TABLES = ("conflict_reports",)
+RETIRED_TABLES = ("conflict_reports", "cycles")
 
 
 def drop_retired_tables(engine: Engine) -> list[str]:
