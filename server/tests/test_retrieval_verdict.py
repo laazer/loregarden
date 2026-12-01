@@ -447,3 +447,18 @@ def test_graph_rows_for_terms_emits_ordering_on_each_row(tmp_path):
     assert ordering is not None
     assert not isinstance(ordering, int)
     assert getattr(ordering, "value", 0) >= 1
+
+
+def test_rank_distinct_entities_keeps_each_entitys_best_and_leads_with_the_highest():
+    """Rows without an ordering are skipped; a weaker repeat never lowers an entity."""
+    mod = _verdict_mod()
+    hits = [
+        {"k": "a", "ordering": _ordering(1)},
+        {"k": "b", "ordering": _ordering(5)},
+        {"k": "b", "ordering": _ordering(2)},
+        {"k": "c"},
+    ]
+
+    ranked = mod.rank_distinct_entities(hits, content_key=lambda row: row["k"])
+
+    assert [(e.content_key, e.ordering.value) for e in ranked] == [("b", 5), ("a", 1)]
