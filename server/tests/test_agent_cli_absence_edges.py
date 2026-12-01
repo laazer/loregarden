@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import CliAdapter
+from loregarden.services import cli_settings
 from loregarden.services.baxter_chat_service import home_chat_adapter
 from loregarden.services.cli_settings import adapter_model_pins_apply, adapter_override_warning
 from loregarden.services.studio_service import StudioService, seed_builtin_agents
@@ -126,9 +127,14 @@ def test_r2_leftover_role_cli_does_not_steer_unpinned_pipeline():
         _assert_adapter_can_read_extra_dirs,
     )
 
-    with mock.patch(
-        "loregarden.agents.registry.get_agent",
-        side_effect=_leftover_cursor,
+    # The shipped default is claude (2843); pin the process tier to local so a
+    # leftover cursor on the role would show up as a different adapter.
+    with (
+        mock.patch(
+            "loregarden.agents.registry.get_agent",
+            side_effect=_leftover_cursor,
+        ),
+        mock.patch.object(cli_settings.settings, "cli_adapter", "local"),
     ):
         with pytest.raises(ValueError, match="local"):
             _assert_adapter_can_read_extra_dirs(_workspace(cli_adapter="default"))
