@@ -304,13 +304,32 @@ def test_r4_rebuild_quarantines_vault_files_whose_id_is_absent_from_graph(vault_
         node_type="memory",
     )
 
-    rebuild_workspace_exports(service, workspace_slug="lg")
+    result = rebuild_workspace_exports(service, workspace_slug="lg")
 
+    assert result["quarantined"] == 1
     assert not ghost_path.is_file()
     orphan_root = vault_dir / "Loregarden" / "Memory" / "_orphans" / "lg"
     orphaned = list(orphan_root.rglob("*.md"))
     assert orphaned, "orphan must be moved, never deleted"
     assert any("Orphan vault memory" in p.read_text(encoding="utf-8") for p in orphaned)
+
+
+def test_r4_a_file_already_under_orphans_is_left_where_it_is(vault_dir, tmp_path):
+    """Quarantine never re-moves (or counts) what an earlier pass set aside."""
+    from loregarden.services.memory_export import rebuild_workspace_exports
+
+    service = _both(vault_dir, tmp_path)
+    service.graph_for_workspace("lg").upsert_node(
+        title="Kept graph memory", body="Stays.", workspace_slug="lg", node_type="memory"
+    )
+    parked = service.obsidian.memory_dir("lg") / "_orphans" / "parked.md"
+    parked.parent.mkdir(parents=True)
+    parked.write_text("---\nid: parked-id\n---\nSet aside earlier.\n", encoding="utf-8")
+
+    result = rebuild_workspace_exports(service, workspace_slug="lg")
+
+    assert result["quarantined"] == 0
+    assert parked.is_file()
 
 
 def test_r4_orphans_are_not_search_or_recall_inputs(vault_dir, tmp_path):

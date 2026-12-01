@@ -49,7 +49,9 @@ def test_proposals_find_each_kind_and_write_nothing(db_session, memory, tmp_path
 
     kinds = _kinds(found)
     assert (ProposalKind.GENERIC_TITLE, (legacy,)) in kinds
-    assert (ProposalKind.NEAR_DUPLICATE, tuple(sorted((left, right)))) in kinds
+    assert [ids for kind, ids in kinds if kind is ProposalKind.NEAR_DUPLICATE] == [
+        tuple(sorted((left, right)))
+    ]
     assert (ProposalKind.CONTESTED, tuple(sorted((pro, con)))) in kinds
     assert (ProposalKind.COLD, (cold,)) in kinds
     generic = next(p for p in found if p.kind is ProposalKind.GENERIC_TITLE)
@@ -210,3 +212,21 @@ def test_merging_a_discredited_learning_is_refused(db_session, memory):
             reason="r",
             writer="op",
         )
+
+
+def test_near_duplicates_lead_with_the_closest_pair():
+    """Pairs are ranked by similarity, then id, whatever order the nodes came in."""
+    nodes = [
+        {"id": "n3", "title": "alpha bravo charlie echo", "body": ""},
+        {"id": "n1", "title": "alpha bravo charlie delta", "body": ""},
+        {"id": "n2", "title": "alpha bravo charlie delta", "body": ""},
+        {"id": "n4", "title": "kestrel falcon harrier osprey", "body": ""},
+    ]
+
+    found = curation._duplicates(nodes, [])
+
+    assert [(p.node_ids, p.similarity) for p in found] == [
+        (["n1", "n2"], 1.0),
+        (["n3", "n1"], 0.6),
+        (["n3", "n2"], 0.6),
+    ]
