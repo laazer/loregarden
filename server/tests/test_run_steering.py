@@ -15,6 +15,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services import cli_settings
 from loregarden.services.run_steering import (
     MAX_MESSAGE_CHARS,
     POLL_INTERVAL_SECONDS,
@@ -114,8 +115,10 @@ def test_a_claude_selected_run_stays_steerable(db_session: Session, monkeypatch)
 
 
 def test_an_unpinned_inherit_run_is_unsteerable_as_local(db_session: Session, monkeypatch):
-    """R7.2 — process default local is not in STEERABLE_ADAPTERS. Not a leftover empty string."""
+    """R7.2 — an inherit run on a local process default is not in STEERABLE_ADAPTERS.
+    Not a leftover empty string. The shipped default is claude (2843); pin local here."""
     monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
+    monkeypatch.setattr(cli_settings.settings, "cli_adapter", "local")
     ticket = db_session.exec(select(Ticket)).first()
     workspace = db_session.get(Workspace, ticket.workspace_id)
     workspace.cli_adapter = "default"

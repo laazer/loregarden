@@ -46,6 +46,7 @@ from loregarden.services.hierarchy_service import child_count
 from loregarden.services.log_storage import read_log_lines
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.piece_model import piece_fields_of
 from loregarden.services.run_errors import normalize_timeout_stderr
 from loregarden.services.studio_routing import ticket_stage_agent
 from loregarden.services.ticket_activity import (
@@ -494,6 +495,7 @@ def ticket_detail(session: Session, ticket: Ticket) -> TicketDetail:
         acceptance_criteria=criteria,
         checked_acceptance_criteria=load_checked(ticket.checked_criteria_json, criteria),
         out_of_scope=load_criteria(ticket.out_of_scope_json),
+        **piece_fields_of(ticket),
         dependencies=_prerequisite_refs(session, ticket, prereq_ids),
         dependents=_dependency_refs(session, dependent_ids),
         related=_dependency_refs(session, TicketRelationService(session).related(ticket.id)),

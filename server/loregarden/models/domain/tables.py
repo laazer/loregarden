@@ -38,6 +38,7 @@ from loregarden.models.domain.enums import (
 )
 from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.models.domain.work_item_types import WorkItemType
+from loregarden.models.domain.work_kinds import WorkKind
 from sqlalchemy import CheckConstraint, Column, Index, UniqueConstraint
 from sqlalchemy.orm import deferred
 from sqlmodel import AutoString, Field, SQLModel
@@ -190,6 +191,22 @@ class Ticket(SQLModel, table=True):
         sa_column=str_enum_column(WorkItemType, WorkItemType.TASK, index=True),
     )
     parent_ticket_id: str | None = Field(default=None, foreign_key="tickets.id", index=True)
+    # Work model (design 2.1): what the work is for, independent of depth.
+    kind: WorkKind = Field(
+        default=WorkKind.BUILD, sa_column=str_enum_column(WorkKind, WorkKind.BUILD, index=True)
+    )
+    # An unknown region: estimate range + risk record, no runnable work yet.
+    is_conceptual: bool = Field(default=False)
+    # Cycles, integer; both set or both null (services.piece_model).
+    estimate_low_cycles: int | None = None
+    estimate_high_cycles: int | None = None
+    risk_cause: str = ""
+    risk_effect: str = ""
+    risk_impact: str = ""
+    # Descendants' work lands on this ticket's branch; its subtree sits in one workspace.
+    is_integration_point: bool = Field(default=False)
+    # A standing Inventory area: never completes, holds no blueprint.
+    is_theme: bool = Field(default=False)
     cycle_id: str | None = Field(default=None, foreign_key="cycles.id", index=True)
     acceptance_criteria_json: str = "[]"
     #: The criteria an operator has ticked off, by text (services.acceptance_criteria).

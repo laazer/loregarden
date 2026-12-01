@@ -62,4 +62,5 @@ from loregarden.models.domain.ticket_import_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.toolchain_enums import *  # noqa: F401,F403
 from loregarden.models.domain.view_save_enums import *  # noqa: F401,F403
 from loregarden.models.domain.work_item_types import *  # noqa: F401,F403
+from loregarden.models.domain.work_kinds import *  # noqa: F401,F403
 from loregarden.models.domain.workspace_dashboard_enums import *  # noqa: F401,F403

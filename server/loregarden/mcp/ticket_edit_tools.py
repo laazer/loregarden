@@ -9,7 +9,32 @@ from __future__ import annotations
 
 from typing import Any
 
-from loregarden.mcp.tool_args import reject_truncated_call
+from loregarden.mcp.tool_args import coerce_optional_string, reject_truncated_call
+
+_WORK_MODEL_STRINGS = ("kind", "risk_cause", "risk_effect", "risk_impact")
+_WORK_MODEL_BOOLS = ("is_conceptual", "is_integration_point", "is_theme")
+_WORK_MODEL_INTS = ("estimate_low_cycles", "estimate_high_cycles")
+
+
+def normalize_work_model_args(args: dict[str, Any], *, coerce_int, coerce_bool) -> dict[str, Any]:
+    """The work-model fields (see `services/piece_model`) an agent named, coerced.
+
+    Shared by `loregarden_create_ticket` and `loregarden_update_ticket`, whose
+    whitelists drop any argument they do not list. An unsent field stays out, so
+    an update changes only what was sent; `""` is kept, as it blanks a risk part,
+    and a bound sent as null is kept, as it clears the estimate.
+    """
+    payload: dict[str, Any] = {}
+    for field in _WORK_MODEL_STRINGS:
+        if args.get(field) is not None:
+            payload[field] = coerce_optional_string(args.get(field))
+    for field in _WORK_MODEL_INTS:
+        if field in args:
+            payload[field] = None if args[field] is None else coerce_int(args[field], field=field)
+    for field in _WORK_MODEL_BOOLS:
+        if args.get(field) is not None:
+            payload[field] = coerce_bool(args.get(field))
+    return payload
 
 
 def normalize_update_ticket_args(
@@ -46,4 +71,5 @@ def normalize_update_ticket_args(
         )
     if args.get("auto_state") is not None:
         payload["auto_state"] = coerce_bool(args.get("auto_state"))
+    payload.update(normalize_work_model_args(args, coerce_int=coerce_int, coerce_bool=coerce_bool))
     return payload

@@ -206,10 +206,11 @@ def test_effective_credits_the_ticket_tier_when_it_wins():
 
 
 def test_effective_names_process_default_when_nothing_pins_a_provider():
-    """R6 — inherit is settings.cli_adapter (local), source process — never agent."""
+    """R6 — inherit is settings.cli_adapter (claude, never the local stub:
+    lg-protocol-executors-2843), source process — never agent."""
     effective = resolve_runtime_effective(_workspace(cli_adapter="default"))
 
-    assert effective["cli_adapter"] == "local"
+    assert effective["cli_adapter"] == "claude"
     assert effective["cli_adapter_source"] == "process"
     assert effective["cli_adapter_source"] != "agent"
 

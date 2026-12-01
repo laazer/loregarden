@@ -18,6 +18,7 @@ from loregarden.services.dependency_readiness import unmet_prerequisites_for_sta
 from loregarden.services.kept_code import ticket_kept_code
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.piece_model import piece_fields_of
 from loregarden.services.stage_shape import current_stage_shape
 from loregarden.services.studio_routing import ticket_stage_agent
 from loregarden.services.ticket_dependencies import TicketDependencyService
@@ -186,6 +187,7 @@ def ticket_brief(session: Session, ticket: Ticket) -> dict[str, Any]:
         # as a state change at 19:26 on lg-milestone-that-2196.
         ticket_state_for_read(session, ticket)
         | ticket_body(ticket)
+        | piece_fields_of(ticket)
         | {"documents": document_index(session, ticket)}
         # Modules nothing imports yet that say they wait for this ticket.
         | ticket_kept_code(session, ticket)
