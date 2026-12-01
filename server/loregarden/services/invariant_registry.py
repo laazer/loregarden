@@ -104,6 +104,7 @@ from loregarden.services.start_key_invariants import (
 )
 from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
+from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
     retire_orphaned_partitions,
@@ -1289,6 +1290,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDINGS_SURVIVE_THEIR_BRANCH,
     LANDING_RESOLVERS_HAVE_A_LOOP,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
+    NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
     LANDING_BLOCKS_CLEAR,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
     PUBLISH_CARDS_CLOSE,

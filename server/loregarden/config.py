@@ -119,7 +119,12 @@ class Settings(BaseSettings):
     #: so it reads them here; set below, never from the environment.
     seed_context_dir: Path = Path("agent_context")
     workflow_templates_dir: Path = Path("agent_context/workflows")
-    cli_adapter: str = "local"
+    #: The harness a run uses when no env, ticket or workspace pin names one. Never
+    #: `local`: that is a test stub that runs no model and reports `pass`, and when
+    #: it was this default every stage in a workspace with no provider passed
+    #: without doing anything (lg-protocol-executors-2843). Tests pin it via
+    #: `LOREGARDEN_CLI_ADAPTER` in conftest.
+    cli_adapter: str = "claude"
     claude_model: str = ""
     cursor_model: str = ""
     codex_model: str = ""
