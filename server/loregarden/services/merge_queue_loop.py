@@ -674,7 +674,28 @@ class MergeQueueLoop:
         return self._confirm_merged(entry)
 
     def _merge_refused(self, entry: MergeQueueEntry, why: str) -> bool:
-        """GitHub would not merge. A moved base restages; anything else stops the entry."""
+        """The merge call failed. Only GitHub knows whether it merged anyway, so ask.
+
+        `gh pr merge` can land and still error: a 504 on it, or on the read
+        that confirms it. The landing moves the base, so reading the error as a
+        refusal restaged a merged PR (laazer/loregarden#1048). Merged settles
+        as merged; unanswered stays MERGING for `_resume_merging`; only an open
+        PR was refused, and then a moved base restages and anything else stops.
+        """
+        try:
+            pr = self.github.read_pull_request(entry.pr_number)
+        except GitHubReadError as exc:
+            self.report.errors.append(f"PR #{entry.pr_number}: {exc}")
+            return self._hold(
+                entry,
+                MergeQueueState.MERGING,
+                when="while its failed merge could not be checked",
+                wait=MergeQueueWait.GITHUB_UNREACHABLE,
+                detail=f"the merge call failed ({why}); GitHub could not be asked whether "
+                f"it landed anyway: {exc}",
+            )
+        if pr.state is PullRequestState.MERGED:
+            return self._confirm_merged(entry)
         base_sha, failure = fetch_base(self.repo_root, entry.base_branch)
         if not failure and base_sha != entry.staged_base_sha:
             if not self._relabel(entry, MergeQueueState.MERGING, MergeQueueState.TESTING):

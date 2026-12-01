@@ -374,10 +374,15 @@ def _memory(
     # The graph stamps records from the clock at one-second resolution and lists
     # them newest first with no tie-break, so a seed that crossed a second
     # boundary at a different record came out in a different order (seen as a
-    # 1-in-5 flake of the recorded fixture). Spread them over fixed times.
+    # 1-in-5 flake of the recorded fixture). Spread them an hour apart, ending
+    # at the build. Not at `_EPOCH`: memory curation calls a record untouched
+    # for 90 days "cold", so fixed stamps aged into a wall of cold proposals
+    # production does not have (2026-11-30, failing Visual QA on /memory/health).
+    # The recorded fixtures pin `updated_at`, so only the order reaches them.
+    newest = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     with graph.connection() as conn:
         for n in range(count):
-            stamp = (_EPOCH + timedelta(hours=n)).isoformat()
+            stamp = (newest - timedelta(hours=count - 1 - n)).isoformat()
             conn.execute(
                 "UPDATE memory_nodes SET created_at = ?, updated_at = ? WHERE id = ?",
                 (stamp, stamp, prod_shape_id(f"memory-{slug}", n)),

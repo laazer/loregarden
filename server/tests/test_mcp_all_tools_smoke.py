@@ -373,6 +373,12 @@ def _args_for(
             "lease_id": WAITING_LEASE_ID,
             "reason": "smoke",
         },
+        "loregarden_push_footprints": {"workspace_slug": ws},
+        "loregarden_set_push_footprint": {
+            "workspace_slug": ws,
+            "command": "smoke",
+            "footprint": "light",
+        },
         # hooks_status only reads: the smoke test must not rewrite a real repo's
         # lefthook.yml, and `check` would shell out to both checkers over the
         # whole workspace.
@@ -628,6 +634,8 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_docker_capacity_status",
         "loregarden_force_release_docker_lease",
         "loregarden_prioritize_capacity_lease",
+        "loregarden_push_footprints",
+        "loregarden_set_push_footprint",
         "loregarden_list_instances",
         "loregarden_launch_instance",
         "loregarden_instance_status",

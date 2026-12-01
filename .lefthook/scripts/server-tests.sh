@@ -252,6 +252,9 @@ else
   echo "pre-push: ${#FILES[@]} test file(s) reach the pushed changes, closest first:"
   printf '  %s\n' "${FILES[@]}"
   echo "pre-push: (CI runs the full suite; LOREGARDEN_FULL_TESTS=1 to run it here)"
+  # One or two files run in-process: starting workers cost more than the tests
+  # (workers_for_files, test-workers.sh).
+  TEST_WORKERS="$(workers_for_files "${#FILES[@]}")"
   progress_step "pytest on ${#FILES[@]} file(s)"
   run_and_judge pytest -- "${WALL_LIMIT[@]}" env LOREGARDEN_REPO_ROOT="$ROOT" "${TEST_NICE[@]}" "${RUN[@]}" \
     pytest -x --ff -q -n "$TEST_WORKERS" --basetemp="$BASETEMP" --maxschedchunk=1 -p pytest_push_progress -p pytest_file_durations "${FILES[@]}"

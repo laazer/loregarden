@@ -237,18 +237,65 @@ def test_the_detector_sees_a_child_created_during_a_run_with_no_row(db_session, 
 def test_a_dropped_finding_revised_to_follow_up_reopens_and_keeps_its_history(db_session, family):
     parent, _child, run = family
     ticket = db_session.get(Ticket, _create(db_session, run, parent=parent, kind="bug")["id"])
-    _decide(db_session, ticket, FindingDecision.DROP)
+    with patch("loregarden.services.scope_round.logger") as log:
+        first = _decide(db_session, ticket, FindingDecision.DROP)
+    log.warning.assert_not_called()
+    assert first.decided_at is not None
     db_session.refresh(ticket)
     assert ticket.state is TicketState.WONT_DO
 
     with pytest.raises(ValueError, match="revise=true"):
         _decide(db_session, ticket, FindingDecision.FOLLOW_UP)
-    row = _decide(db_session, ticket, FindingDecision.FOLLOW_UP, revise=True)
+    with patch("loregarden.services.scope_round.logger") as log:
+        row = _decide(db_session, ticket, FindingDecision.FOLLOW_UP, revise=True)
+    # A changed decision is recorded where an operator reads logs, not only on the row.
+    log.warning.assert_called_once()
 
     db_session.refresh(ticket)
     assert ticket.state is not TicketState.WONT_DO and not ticket.state_locked
+    # The drop's reason no longer describes an open finding.
+    assert ticket.blocking_issues == ""
     assert row.decision is FindingDecision.FOLLOW_UP
     assert "revised from drop by operator" in row.decision_reason
+
+
+def test_an_amend_with_no_criterion_is_refused_and_changes_nothing(db_session, family):
+    parent, _child, run = family
+    ticket = db_session.get(Ticket, _create(db_session, run, parent=parent, kind="bug")["id"])
+    criteria = parent.acceptance_criteria_json
+
+    with pytest.raises(ValueError, match="amend needs the criterion"):
+        decide_finding(
+            db_session,
+            ticket,
+            FindingDecision.AMEND,
+            reason="test",
+            decided_by="operator",
+            criterion="  ",
+        )
+
+    db_session.rollback()
+    db_session.refresh(ticket)
+    db_session.refresh(parent)
+    assert ticket.state is not TicketState.WONT_DO
+    assert parent.acceptance_criteria_json == criteria
+    assert undecided(db_session, ticket.id) is not None
+
+
+def test_a_first_decision_leaves_a_blocked_findings_reason_alone(db_session, family):
+    """Reopening is for a dropped finding being revised; deciding a finding the
+    first time does not clear why it is blocked."""
+    parent, _child, run = family
+    ticket = db_session.get(Ticket, _create(db_session, run, parent=parent, kind="bug")["id"])
+    ticket.state = TicketState.BLOCKED
+    ticket.blocking_issues = "Waits on the lease fix"
+    db_session.add(ticket)
+    db_session.commit()
+
+    _decide(db_session, ticket, FindingDecision.DEFER)
+
+    db_session.refresh(ticket)
+    assert ticket.blocking_issues == "Waits on the lease fix"
 
 
 def test_an_amend_cannot_be_revised(db_session, family):

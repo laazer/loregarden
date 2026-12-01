@@ -141,6 +141,39 @@ def test_merge_keeps_every_claim_and_name_and_carries_the_evidence(db_session, m
     assert titles == ["Idempotent retries"]
 
 
+def test_merge_moves_edges_off_the_absorbed_node_and_drops_one_between_the_pair(db_session, memory):
+    """After a merge the absorbed node keeps only the supersedes edge; an edge
+    that joined the two would point the survivor at itself, so it goes."""
+    survivor = _node(memory, "Idempotent retries", "Retry only idempotent calls.")
+    absorbed = _node(memory, "Retry safety", "A retried POST double-charges.")
+    neighbour = _node(memory, "Payments")
+    for source, target in ((absorbed, neighbour), (survivor, absorbed)):
+        memory.create_relation(
+            source_id=source,
+            target_id=target,
+            relation_type=MemoryRelationType.PART_OF,
+            workspace_slug=WS,
+        )
+
+    result = curation.merge(
+        db_session,
+        memory,
+        survivor_id=survivor,
+        absorbed_id=absorbed,
+        workspace_slug=WS,
+        reason="same idea",
+        writer="op",
+    )
+
+    assert result["edges_moved"] == 1
+    left = memory.node_detail(node_id=absorbed, workspace_slug=WS)["relations"]
+    assert [(e["relation_type"], e["direction"], e["node_id"]) for e in left] == [
+        ("supersedes", "in", survivor)
+    ]
+    moved = memory.node_detail(node_id=survivor, workspace_slug=WS)["relations"]
+    assert survivor not in {e["node_id"] for e in moved}
+
+
 def test_merging_learnings_that_contradict_is_refused_and_changes_nothing(db_session, memory):
     a, b = _node(memory, "A", "one"), _node(memory, "B", "two")
     memory.create_relation(

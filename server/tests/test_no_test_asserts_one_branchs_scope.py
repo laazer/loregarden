@@ -49,9 +49,13 @@ ROOT_NAMES = frozenset({"REPO_ROOT", "OWN_CHECKOUT_ROOT"})
 BRANCH_ARG = re.compile(r"\.\.\.?HEAD\b|\bHEAD\.\.|^merge-base$|origin/main")
 BRANCH_NAMES = frozenset({"SHIPPED_REF"})
 TICKET_ID = re.compile(r"^[a-z]{2,4}-[a-z]+(?:-[a-z]+)*-\d+$")
-#: A module that can take part in a read runs git or names the real checkout.
-CAN_TAKE_PART = re.compile(r"run_git|[\"']git[\"']|\bREPO_ROOT\b|\bOWN_CHECKOUT_ROOT\b")
+#: A module that can take part in a read runs git or names the real checkout. Plain
+#: substrings, since a regex over every test module cost a quarter of a second.
+CAN_TAKE_PART = ("run_git", '"git"', "'git'", *ROOT_NAMES)
 SUBPROCESS_CALLS = frozenset({"run", "check_output", "check_call", "call", "Popen"})
+#: A root used whole (passed, or bound to a local), not `REPO_ROOT / "x"` or `.parent`.
+BARE_ROOT = re.compile(r"\b(?:REPO_ROOT|OWN_CHECKOUT_ROOT)\b(?![ \t]*[./\[(\w])")
+DEF_NAME = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(\w+)", re.M)
 
 
 @dataclass(frozen=True)
@@ -108,19 +112,89 @@ def _cwd(call: ast.Call) -> ast.AST | None:
 
 def names_a_ticket(tree: ast.Module) -> bool:
     """Whether a string constant is a ticket id, whole: a docstring mentioning one is not."""
-    return any(
-        TICKET_ID.match(n.value)
-        for n in ast.walk(tree)
-        if type(n) is ast.Constant and type(n.value) is str
+    return any(TICKET_ID.match(text) for text in _index(tree).strings)
+
+
+@dataclass
+class Scope:
+    """A function, or the whole module, and the calls and assignments anywhere inside it."""
+
+    node: ast.AST
+    params: list[str]
+    calls: list[ast.Call]
+    assigns: list[ast.Assign]
+
+
+@dataclass
+class Indexed:
+    functions: list[Scope]
+    module: Scope
+    strings: list[str]
+
+
+def _bare_names(call: ast.Call) -> list[str]:
+    """The names `call` passes whole, positionally or by keyword (`cwd` included)."""
+    return [
+        arg.id for arg in (*call.args, *(k.value for k in call.keywords)) if type(arg) is ast.Name
+    ]
+
+
+def _definers(sources: dict[Path, str]) -> dict[str, set[Path]]:
+    """Each function name, and the modules with a `def` of it."""
+    defines: dict[str, set[Path]] = {}
+    for path, src in sources.items():
+        for name in DEF_NAME.findall(src):
+            defines.setdefault(name, set()).add(path)
+    return defines
+
+
+def _uses_a_root_whole(src: str) -> bool:
+    """Whether a root is passed or bound whole outside an import line."""
+    code = "\n".join(
+        line for line in src.splitlines() if not line.lstrip().startswith(("from ", "import "))
     )
+    return BARE_ROOT.search(code) is not None
 
 
-def _functions(tree: ast.Module) -> list[ast.FunctionDef]:
-    return [n for n in ast.walk(tree) if type(n) in (ast.FunctionDef, ast.AsyncFunctionDef)]
+def _callees(scope: Scope, names: set[str]) -> set[str]:
+    """The functions `scope` calls handing one of `names` whole."""
+    return {_name(call.func) for call in scope.calls if names.intersection(_bare_names(call))}
 
 
-def _calls(node: ast.AST) -> list[ast.Call]:
-    return [n for n in ast.walk(node) if type(n) is ast.Call]
+def _index(tree: ast.Module) -> Indexed:
+    """One walk of `tree`: each function's calls and assignments (nested ones included,
+    as `ast.walk` of the function would give), the module's, and its string constants.
+
+    Walking each tree once per question cost five walks of every module; the scan
+    went from 2.7s to over CI's per-test ceiling as more tests named the checkout.
+
+    Only calls passing a bare name are kept, and only assignments from one: a
+    repository counts only as a bare name (a parameter, a root, or a local bound
+    to a root), so no other call or assignment can change the answer.
+    """
+    module = Scope(tree, [], [], [])
+    functions: list[Scope] = []
+    strings: list[str] = []
+    stack = [(tree, [module])]
+    while stack:
+        node, open_scopes = stack.pop()
+        for child in reversed(list(ast.iter_child_nodes(node))):
+            kind = type(child)
+            if kind is ast.Call and _bare_names(child):
+                for scope in open_scopes:
+                    scope.calls.append(child)
+            elif kind is ast.Assign and type(child.value) is ast.Name:
+                for scope in open_scopes:
+                    scope.assigns.append(child)
+            elif kind is ast.Constant and type(child.value) is str:
+                strings.append(child.value)
+            inner = open_scopes
+            if kind in (ast.FunctionDef, ast.AsyncFunctionDef):
+                scope = Scope(child, _params(child), [], [])
+                functions.append(scope)
+                inner = [*open_scopes, scope]
+            stack.append((child, inner))
+    return Indexed(functions, module, strings)
 
 
 def _params(fn: ast.FunctionDef) -> list[str]:
@@ -149,31 +223,73 @@ class Scan:
     """
 
     def __init__(self, sources: dict[Path, str]) -> None:
-        self.trees = {path: ast.parse(src) for path, src in sources.items()}
+        self.sources = sources
         self.lines = {path: src.splitlines() for path, src in sources.items()}
+        self.names_root = {path: any(n in src for n in ROOT_NAMES) for path, src in sources.items()}
         self._branch_calls: dict[int, bool] = {}
-        self.functions = {
-            path: [(fn, _params(fn), _calls(fn)) for fn in _functions(tree)]
-            for path, tree in self.trees.items()
-        }
+        self.indexed: dict[Path, Indexed] = {}
+        self._reach()
+        self.functions = {path: index.functions for path, index in self.indexed.items()}
         self.runners: dict[str, tuple[list[str], set[int]]] = {}
         self.readers: dict[str, tuple[list[str], set[int]]] = {}
         self.reader_modules: dict[str, set[Path]] = {}
-        self._fixpoint(self.runners, self._runs_git_in, None)
-        self._fixpoint(self.readers, self._reads_branch_in, self.reader_modules)
+        self._fixpoint(self.runners, self._git_repos, None)
+        self._fixpoint(self.readers, self._branch_repos, self.reader_modules)
 
-    def _fixpoint(self, index, reaches, modules) -> None:
+    def _parsed(self, path: Path) -> Indexed:
+        if path not in self.indexed:
+            self.indexed[path] = _index(ast.parse(self.sources[path]))
+        return self.indexed[path]
+
+    def _reach(self) -> None:
+        """Parse only the modules a read can reach: those using a root whole, and,
+        by name, every function a reached call passes a root or parameter to.
+
+        A read is a call handed a root (or a local bound to one), and a function
+        takes part only through a call handing it its own parameter, so nothing
+        else can change the answer. Both indexes are keyed by name, so every
+        module defining a reached name is parsed. Parsing all ~200 candidates was
+        most of the scan, which ran 4-5.5s on CI against a 5s ceiling; the reach
+        on 2026-11-29 parsed 62 of 207, in 0.6s locally against 1.6-1.8s.
+        """
+        defines = _definers(self.sources)
+        wanted: set[str] = set()
+        for path, src in self.sources.items():
+            if _uses_a_root_whole(src):
+                index = self._parsed(path)
+                for scope in [*index.functions, index.module]:
+                    wanted |= _callees(scope, self._real_roots(scope))
+        todo = list(wanted)
+        while todo:
+            name = todo.pop()
+            for path in defines.get(name, ()):
+                for scope in self._parsed(path).functions:
+                    if scope.node.name == name:
+                        new = _callees(scope, set(scope.params)) - wanted
+                        wanted |= new
+                        todo.extend(new)
+
+    def _fixpoint(self, index, repos_of, modules) -> None:
         changed = True
         while changed:
             changed = False
             for path, functions in self.functions.items():
-                for fn, params, calls in functions:
-                    found = {i for i, p in enumerate(params) if reaches(calls, p)}
-                    known = index.get(fn.name, (params, set()))[1]
+                for scope in functions:
+                    name, params = scope.node.name, scope.params
+                    if not params:
+                        continue
+                    reached = {
+                        repo.id
+                        for call in scope.calls
+                        for repo in repos_of(call)
+                        if type(repo) is ast.Name
+                    }
+                    found = {i for i, p in enumerate(params) if p in reached}
+                    known = index.get(name, (params, set()))[1]
                     if found - known:
-                        index[fn.name] = (params, known | found)
+                        index[name] = (params, known | found)
                         if modules is not None:
-                            modules.setdefault(fn.name, set()).add(path)
+                            modules.setdefault(name, set()).add(path)
                         changed = True
 
     def _repos(self, call: ast.Call, index) -> list[ast.AST]:
@@ -198,38 +314,23 @@ class Scan:
             repos = repos if self._branch_calls[key] else []
         return repos + self._repos(call, self.readers)
 
-    def _runs_git_in(self, calls: list[ast.Call], param: str) -> bool:
-        return any(
-            type(repo) is ast.Name and repo.id == param
-            for call in calls
-            for repo in self._git_repos(call)
-        )
-
-    def _reads_branch_in(self, calls: list[ast.Call], param: str) -> bool:
-        return any(
-            type(repo) is ast.Name and repo.id == param
-            for call in calls
-            for repo in self._branch_repos(call)
-        )
-
     @staticmethod
-    def _real_roots(scope: ast.AST) -> set[str]:
+    def _real_roots(scope: Scope) -> set[str]:
         """Names holding the real checkout in `scope`: the roots, and locals bound to them."""
         roots = set(ROOT_NAMES)
-        for node in ast.walk(scope):
-            if type(node) is ast.Assign and type(node.value) is ast.Name and node.value.id in roots:
+        for node in scope.assigns:
+            if type(node.value) is ast.Name and node.value.id in roots:
                 roots |= {t.id for t in node.targets if type(t) is ast.Name}
         return roots
 
     def reads(self) -> list[Read]:
         found = {}
-        for path, tree in self.trees.items():
-            if not any(name in "\n".join(self.lines[path]) for name in ROOT_NAMES):
+        for path, index in self.indexed.items():
+            if not self.names_root[path]:
                 continue
-            scopes = [(fn, calls) for fn, _params, calls in self.functions[path]]
-            for scope, calls in [*scopes, (tree, _calls(tree))]:
+            for scope in [*index.functions, index.module]:
                 roots = self._real_roots(scope)
-                for call in calls:
+                for call in scope.calls:
                     if any(
                         type(repo) is ast.Name and repo.id in roots
                         for repo in self._branch_repos(call)
@@ -255,10 +356,12 @@ class Scan:
     def ticket_named_where(self, read: Read) -> list[Path]:
         """Modules involved in `read` that name a ticket: its own, and the readers it calls."""
         involved = {read.path}
-        tree = self.trees[read.path]
-        for call in (n for n in ast.walk(tree) if type(n) is ast.Call and n.lineno == read.line):
-            involved |= self.reader_modules.get(_name(call.func), set())
-        return sorted(p for p in involved if names_a_ticket(self.trees[p]))
+        for call in self.indexed[read.path].module.calls:
+            if call.lineno == read.line:
+                involved |= self.reader_modules.get(_name(call.func), set())
+        return sorted(
+            p for p in involved if any(TICKET_ID.match(t) for t in self.indexed[p].strings)
+        )
 
 
 def problems(scan: Scan) -> list[str]:
@@ -285,7 +388,7 @@ def _scan_dir(root: Path) -> Scan:
     the other ~1,700 modules cannot hold one. Parsing all of them took 23s.
     """
     sources = {p: p.read_text(encoding="utf-8") for p in sorted(root.rglob("*.py"))}
-    return Scan({p: s for p, s in sources.items() if CAN_TAKE_PART.search(s)})
+    return Scan({p: s for p, s in sources.items() if any(k in s for k in CAN_TAKE_PART)})
 
 
 def test_every_branch_read_in_the_suite_states_a_rule_for_every_branch():
@@ -380,3 +483,24 @@ def test_it():
     run_git(["merge-base", "HEAD", SHIPPED_REF], cwd=REPO_ROOT)
 '''
     assert problems(_scan(test_x=src)) == []
+
+
+def test_a_read_through_helpers_in_two_other_modules_is_seen():
+    """The scan parses only what a root reaches by name, so a helper chain that
+    crosses modules must still be followed to the git call at its end."""
+    runner = """
+def _git_out(root, *args):
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+"""
+    reader = """
+def changed_paths(root):
+    return _git_out(root, "diff", "--name-only", "origin/main...HEAD").stdout.split()
+"""
+    test = """
+def test_it():
+    assert changed_paths(REPO_ROOT)
+"""
+    found = problems(_scan(runner=runner, reader=reader, test_x=test))
+    assert [p.split(": ", 1)[1] for p in found] == [
+        "reads this branch against main with no `# branch-rule:` reason"
+    ]

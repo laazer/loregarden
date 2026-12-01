@@ -359,6 +359,16 @@ def test_human_cannot_clear(db_session, tmp_path):
     assert DURABLE in _open_names(db_session, ticket)
 
 
+def test_human_cannot_clear_even_a_name_raised_as_human(db_session, tmp_path):
+    """The refusal is about who clears, not who raised: a name the producer
+    check would otherwise match stays open."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    item = _named(DURABLE, agent_id="human", stage_key="")
+    ledger.persist_unresolved(db_session, ticket, [item], _human())
+    assert ledger.clear(db_session, ticket, DURABLE, _human(), live=()) is False
+    assert DURABLE in _open_names(db_session, ticket)
+
+
 def test_empty_producer_stage_key_matches_agent_id_only(db_session, tmp_path):
     """Handoff producer_stage_key is empty; the same agent may clear from a later stage."""
     ticket, stage, _ = _ticket(db_session, tmp_path)
@@ -472,6 +482,16 @@ def test_waive_refuses_empty_and_whitespace_reason(db_session, tmp_path, reason)
     ticket, stage, _ = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
     assert ledger.waive(db_session, ticket, DURABLE, reason, _spec(), run_id="r1") is False
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
+
+
+def test_waive_by_an_agent_that_did_not_produce_the_item_is_refused(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    stranger = ledger.LedgerActor(agent_id="test_designer", stage_key="spec")
+
+    assert ledger.waive(db_session, ticket, DURABLE, WAIVE_REASON, stranger) is False
     assert DURABLE in _open_names(db_session, ticket)
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
 

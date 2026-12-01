@@ -55,6 +55,7 @@ from loregarden.services.land_verification_receipt_writer import (
 )
 from loregarden.services.landing_carried_work import done_tickets_that_landed_nothing
 from loregarden.services.landing_refused import landings_retried_on_refused_tips
+from loregarden.services.landing_repair_invariant import FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN
 from loregarden.services.landing_survival_checks import landings_lost_from_their_branch
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
 from loregarden.services.learning_ledger_invariants import (
@@ -1287,6 +1288,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     RUN_FILINGS_ARE_FINDINGS,
     LANDINGS_SURVIVE_THEIR_BRANCH,
     LANDING_RESOLVERS_HAVE_A_LOOP,
+    FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     LANDING_BLOCKS_CLEAR,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
     PUBLISH_CARDS_CLOSE,

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from tests.repo_paths import REPO_ROOT
+from tests.source_ast import trees_reused_by
 
 _SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
 _CHECKER_PATH = _SCRIPTS / "py_silent_except_check.py"
@@ -618,21 +619,24 @@ def test_workspace_hook_installer_ships_the_gate():
     assert "workspace-gates.sh {staged_files}" in block
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_real_services_are_clean():
     """The invariant holds across the actual server tree, not just fixtures.
 
     `repo=` is the real root, not None — see the same test in
     test_git_subprocess_gate.py. These two are the only tests that traverse a
     real repository tree, so they are where the read guard meets real source
-    rather than fixtures (594).
+    rather than fixtures (594). The checker still reads each file through that
+    guard; only its parse is answered from the worker's shared trees.
     """
     repo_root = REPO_ROOT
     services = Path(__file__).resolve().parents[1] / "loregarden"
-    offenders = [
-        f"{py}:{lineno}"
-        for py in services.rglob("*.py")
-        for lineno, _ in checker.violations_in(py, repo=repo_root)
-    ]
+    with trees_reused_by(checker):
+        offenders = [
+            f"{py}:{lineno}"
+            for py in services.rglob("*.py")
+            for lineno, _ in checker.violations_in(py, repo=repo_root)
+        ]
     assert offenders == []
 
 
@@ -964,6 +968,33 @@ def test_the_worktree_gate_path_fails_on_an_unclassifiable_construct(repo: Path)
     assert "TryStar" in result.stdout
 
 
+def _may_hold_a_handler(path: Path) -> bool:
+    """Whether the file can hold an unclassified finding at all.
+
+    Every one is anchored on an `except` handler (`_unclassified_violations`
+    takes nothing else), and a handler is spelled with that keyword. Two thirds
+    of these files never say it, and checking them was most of this test's time.
+    A skipped file never meets the checker's read guard; every package file
+    still does, in `test_real_services_are_clean`.
+    """
+    return "except" in path.read_text(encoding="utf-8")
+
+
+def test_the_handler_filter_keeps_every_way_to_write_a_handler(tmp_path):
+    """The filter is what the live-tree census trusts to skip files, so a filter
+    that dropped a handler shape would turn the census green over files it
+    never read."""
+    shapes = {
+        "bare": "try:\n    f()\nexcept:\n    pass\n",
+        "named": "try:\n    f()\nexcept (OSError, ValueError) as exc:\n    g(exc)\n",
+        "group": "try:\n    f()\nexcept* OSError:\n    pass\n",
+    }
+    for name, source in shapes.items():
+        assert _may_hold_a_handler(_write(tmp_path, source, f"{name}.py")), name
+    assert not _may_hold_a_handler(_write(tmp_path, "with suppress(OSError):\n    f()\n"))
+
+
+@pytest.mark.usefixtures("package_trees")
 def test_the_live_tree_holds_no_unclassifiable_constructs():
     """Measured, not assumed: a count in the hundreds means the recognizer is
     wrong, not that the tree is. Zero was measured at spec time over these same
@@ -980,13 +1011,14 @@ def test_the_live_tree_holds_no_unclassifiable_constructs():
         repo_root / "scripts",
     ]
 
-    offenders = [
-        f"{py}:{lineno}: {message}"
-        for tree in trees
-        for py in sorted(tree.rglob("*.py"))
-        if "__pycache__" not in py.parts
-        for lineno, message in _unclassified(checker.violations_in(py, repo=repo_root))
-    ]
+    with trees_reused_by(checker):
+        offenders = [
+            f"{py}:{lineno}: {message}"
+            for tree in trees
+            for py in sorted(tree.rglob("*.py"))
+            if "__pycache__" not in py.parts and _may_hold_a_handler(py)
+            for lineno, message in _unclassified(checker.violations_in(py, repo=repo_root))
+        ]
     assert offenders == []
 
 

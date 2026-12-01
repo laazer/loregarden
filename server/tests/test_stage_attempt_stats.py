@@ -34,7 +34,11 @@ from loregarden.services.stage_retry_budget import (
 from loregarden.services.stage_transient_retry import transient_retry_artifact_title
 from sqlmodel import Session
 
-BASE = datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc)
+#: A day ago, not a fixed date: the loader reads only the last
+#: `DEFAULT_LOOKBACK_DAYS` from the wall clock, so rows stamped on a fixed day
+#: drop out of every test the moment that day is older than the window. A fixed
+#: 2026-09-01 12:00 failed every test here from 2026-11-30 12:00 UTC on.
+BASE = datetime.now(timezone.utc) - timedelta(days=1)
 
 
 def _ticket(db_session: Session, external_id: str) -> Ticket:

@@ -138,6 +138,8 @@ it("carries no partial for a row that was not shortened", () => {
 
   expect(useReaderStore.getState().document?.partial).toBeUndefined();
   expect(useReaderStore.getState().document?.id).toBe("a1");
+  // A whole row has no partial to borrow it from, and its screenshots load from the ticket.
+  expect(useReaderStore.getState().document?.ticketId).toBe("t1");
 });
 
 it("places the row by its FULL size, not by the part it is showing", () => {

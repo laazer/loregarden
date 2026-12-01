@@ -1,6 +1,7 @@
 """Home Baxter chat API — persisted sessions, turns, and the approval bridge."""
 
 import json
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -19,7 +20,9 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
     Workspace,
+    utcnow,
 )
+from loregarden.services.baxter_chat_run_service import start_baxter_chat_turn
 from loregarden.services.baxter_chat_service import (
     ChatSessionHasUnpublishedWork,
     build_baxter_chat_prompt,
@@ -78,6 +81,55 @@ def test_baxter_chat_session_titled_from_first_message(client: TestClient, monke
     assert entry["title"] == "Triage the stuck tickets"
     assert entry["message_count"] == 2
     assert entry["preview"] == "ok"
+
+
+def _post(client: TestClient, session_id: str, **body):
+    return client.post(
+        f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}/messages", json=body
+    )
+
+
+def _listed(client: TestClient) -> list[dict]:
+    return client.get("/api/workspaces/loregarden/baxter-chat/sessions").json()
+
+
+def test_a_later_turn_keeps_the_title_the_first_one_gave(client: TestClient, monkeypatch):
+    monkeypatch.setenv("LOREGARDEN_BAXTER_CHAT_STUB_RESPONSE", "ok")
+    session_id = _new_session(client)
+    _post(client, session_id, content="Triage the stuck tickets")
+    _post(client, session_id, content="And the parked ones")
+
+    entry = next(item for item in _listed(client) if item["id"] == session_id)
+    assert entry["title"] == "Triage the stuck tickets"
+
+
+def test_starting_a_turn_moves_its_conversation_up_before_any_reply(
+    client: TestClient, db_session: Session
+):
+    """The reply runs later; the archive reorders when the operator sends."""
+    session_id = _new_session(client)
+    chat_session = db_session.get(BaxterChatSession, session_id)
+    chat_session.updated_at = utcnow() - timedelta(days=1)
+    db_session.add(chat_session)
+    db_session.commit()
+    before = chat_session.updated_at
+
+    start_baxter_chat_turn(db_session, chat_session, "Back to this one")
+
+    db_session.expire_all()
+    assert db_session.get(BaxterChatSession, session_id).updated_at > before
+
+
+def test_a_turn_naming_an_unregistered_skill_is_refused_and_writes_nothing(
+    client: TestClient,
+):
+    session_id = _new_session(client)
+
+    res = _post(client, session_id, content="run it", skill="no-such-skill")
+
+    assert res.status_code == 400
+    snapshot = client.get(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}").json()
+    assert snapshot["messages"] == []
 
 
 def test_baxter_chat_runtime_round_trips_on_session(client: TestClient):

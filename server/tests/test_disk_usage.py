@@ -32,7 +32,12 @@ from loregarden.models.domain import (
 )
 from loregarden.services.disk_usage import cleanup, store
 from loregarden.services.disk_usage.roots import ScanPlan, ScanRoot, WorktreeRef, scan_plan
-from loregarden.services.disk_usage.safety import SafetyContext, assess, list_process_cwds
+from loregarden.services.disk_usage.safety import (
+    SafetyContext,
+    assess,
+    build_context,
+    list_process_cwds,
+)
 from loregarden.services.disk_usage.scanner import (
     MIN_NODE_BYTES,
     KindHints,
@@ -475,6 +480,51 @@ def test_preview_then_execute_moves_only_confirmed_allowed_paths(
     assert [e.outcome for e in events] == [DiskCleanupOutcome.TRASHED]
 
 
+def test_execute_commits_its_events_and_drops_only_trashed_paths_from_the_scan(
+    isolated_db, repo, linked, real_context, tmp_path
+) -> None:
+    deps = repo / "node_modules"
+    _write(deps / "x.js")
+    with Session(isolated_db) as session:
+        plan = cleanup.preview(session, [str(deps), str(linked)])
+        _write(linked / "new-work.py")  # dirty now: refused, kept in the scan
+        with (
+            mock.patch.object(cleanup, "send2trash", side_effect=_fake_trash(tmp_path / "trash")),
+            mock.patch.object(cleanup, "remove_from_result") as dropped,
+        ):
+            result = cleanup.execute(session, plan.plan_id, [str(deps), str(linked)])
+
+    assert (result.trashed_count, result.refused_count) == (1, 1)
+    dropped.assert_called_once_with([str(deps)])
+    with Session(isolated_db) as other:
+        assert len(other.exec(select(DiskCleanupEvent)).all()) == 2
+
+
+def test_execute_that_trashes_nothing_leaves_the_scan_alone(
+    isolated_db, repo, linked, real_context
+) -> None:
+    with Session(isolated_db) as session:
+        plan = cleanup.preview(session, [str(linked)])
+        _write(linked / "new-work.py")
+        with mock.patch.object(cleanup, "remove_from_result") as dropped:
+            result = cleanup.execute(session, plan.plan_id, [str(linked)])
+
+    assert result.refused_count == 1
+    dropped.assert_not_called()
+
+
+def test_execute_with_no_paths_is_refused(isolated_db, repo, real_context) -> None:
+    _write(repo / "node_modules" / "x.js")
+    with Session(isolated_db) as session:
+        plan = cleanup.preview(session, [str(repo / "node_modules")])
+        with (
+            mock.patch.object(cleanup, "send2trash") as trash_mock,
+            pytest.raises(ValueError),
+        ):
+            cleanup.execute(session, plan.plan_id, [])
+    trash_mock.assert_not_called()
+
+
 def test_execute_refuses_a_refused_path_and_a_reused_plan(isolated_db, repo, real_context) -> None:
     _write(repo / "node_modules" / "x.js")
     with Session(isolated_db) as session:
@@ -696,3 +746,38 @@ def test_the_real_lsof_lists_this_process_in_its_directory():
     assert (str(os.getpid()), Path.cwd().resolve()) in {
         (pid, path.resolve()) for pid, _, path in cwds
     }
+
+
+def test_the_safety_context_reads_only_active_worktrees_with_a_path_and_their_tickets(
+    isolated_db, tmp_path
+) -> None:
+    """The rows a cleanup refusal names come from here: an active checkout is
+    keyed by its resolved path and carries its ticket's state; a merged one, or
+    one with no path, is not a reason to refuse anything."""
+    live, merged = tmp_path / "live", tmp_path / "merged"
+    with Session(isolated_db) as session:
+        workspace = make_workspace(session)
+        ticket = make_ticket(session, workspace_id=workspace.id, state=TicketState.IN_PROGRESS)
+        other = make_ticket(session, workspace_id=workspace.id, external_id="lg-other-2")
+        run = make_agent_run(session, workspace_id=workspace.id, ticket_id=ticket.id)
+        for path, state, owner in (
+            (live, WorktreeState.ACTIVE, ticket),
+            (merged, WorktreeState.MERGED, other),
+            ("", WorktreeState.ACTIVE, other),
+        ):
+            session.add(
+                Worktree(
+                    workspace_id=workspace.id,
+                    agent_run_id=run.id,
+                    ticket_id=owner.id,
+                    worktree_path=str(path),
+                    branch="b",
+                    state=state,
+                )
+            )
+        session.commit()
+        with mock.patch("loregarden.services.disk_usage.safety.list_process_cwds", return_value=[]):
+            context = build_context(session, _plan(tmp_path / "repo"))
+
+    assert list(context.worktree_rows) == [live.resolve()]
+    assert context.ticket_states == {ticket.id: TicketState.IN_PROGRESS}

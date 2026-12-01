@@ -10,8 +10,10 @@ every round.
 """
 
 import json
+import logging
 
 import pytest
+from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.core.workflow_loader import get_template_stages, sync_workflow_templates
 from loregarden.models.domain import (
     AgentRun,
@@ -25,6 +27,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services import workflow_routing
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.stage_dispatch_prep import consume_scope_reroute_pin
 from loregarden.services.stage_report import parse_stage_report
@@ -162,9 +165,38 @@ def test_a_reject_naming_the_backend_agent_steers_the_next_implement_dispatch_on
 
 
 def test_a_reject_naming_an_agent_no_stage_in_the_rework_span_runs_sets_no_pin(
-    db_session: Session, at_implement
+    db_session: Session, at_implement, caplog
 ):
     ticket, stages = at_implement
+
+    with caplog.at_level(logging.WARNING, logger=workflow_routing.__name__):
+        _reject_from_implement(
+            db_session,
+            ticket,
+            _report(
+                status="needs_rework",
+                confidence=0.9,
+                reroute_to_stage="test-break",
+                reroute_to_agent="security_reviewer",
+                reroute_context="Hand this to someone else.",
+                unmet_criteria=["AC-1"],
+            ),
+        )
+
+    assert ticket.workflow_stage_key == "test-break"
+    assert ticket.scope_reroute_agent == ""
+    assert "security_reviewer" in ticket.blocking_issues
+    assert [r.levelno for r in caplog.records if r.name == workflow_routing.__name__] == [
+        logging.WARNING
+    ]
+    assert resolve_stage_execution(ticket, _stage(stages, "implement"))[0] == FRONTEND
+
+
+def test_a_reject_naming_an_orchestrator_pinned_agent_is_neither_pinned_nor_refused(
+    db_session: Session, at_implement
+):
+    """Dispatch resolves the repair agent from `next_agent` itself."""
+    ticket, _stages = at_implement
 
     _reject_from_implement(
         db_session,
@@ -173,16 +205,15 @@ def test_a_reject_naming_an_agent_no_stage_in_the_rework_span_runs_sets_no_pin(
             status="needs_rework",
             confidence=0.9,
             reroute_to_stage="test-break",
-            reroute_to_agent="security_reviewer",
-            reroute_context="Hand this to someone else.",
+            reroute_to_agent=REPAIR_AGENT_ID,
+            reroute_context="Fix it up before review.",
             unmet_criteria=["AC-1"],
         ),
     )
 
     assert ticket.workflow_stage_key == "test-break"
     assert ticket.scope_reroute_agent == ""
-    assert "security_reviewer" in ticket.blocking_issues
-    assert resolve_stage_execution(ticket, _stage(stages, "implement"))[0] == FRONTEND
+    assert REPAIR_AGENT_ID not in ticket.blocking_issues
 
 
 def test_complete_stage_next_agent_and_the_stage_report_dispatch_the_same_agent(

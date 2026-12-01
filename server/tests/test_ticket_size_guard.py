@@ -1098,6 +1098,7 @@ def _guard_calls(path: pathlib.Path, function: str) -> set[str]:
     return set()
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_ticket_content_writer_is_a_guarded_seam_or_a_named_exception():
     """The census, and ``prevented_by`` for the invariant.
 
@@ -1230,6 +1231,7 @@ def test_the_census_sees_every_way_a_writer_can_dodge_the_scanner(tmp_path, dodg
     )
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_the_census_scanner_over_reports_nothing_on_the_tree_it_scans():
     """The other half of the control: hardening must not invent sites.
 

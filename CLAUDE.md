@@ -89,7 +89,9 @@ marker-delimited, and both take `--check` for a read-only report:
     task workspace:docs  -- [--check] (--all | [--slug <slug>] <workspace-root>)
     task workspace:check -- (--all | <workspace-root>)   # both blocks, writes nothing
 
-The first carries loregarden's rules into that repo's pre-commit. The second carries the
+The first carries loregarden's rules into that repo's pre-commit, and wraps each of its
+pre-push commands in `capacity-run.sh --push-command <name>`, which reserves the footprint
+recorded for that command (`loregarden_set_push_footprint`) at push time. The second carries the
 *tools*, the half that was missing, into that repo's `AGENTS.md`. Everything above is true in
 blobert and lore-eden too, but an agent working there reads their AGENTS.md and not this file,
 so it has no way to learn that the ticket it was handed lives in a database rather than a file

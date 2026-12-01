@@ -220,6 +220,7 @@ def test_a_claim_a_person_cancelled_keeps_its_key(db_session: Session, ticket: T
     assert retried.id == claim.id
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_only_one_place_ends_an_orchestration_run():
     """The release lives in `_finish_orchestration_run`; a second writer skips it.
 

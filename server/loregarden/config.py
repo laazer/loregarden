@@ -67,6 +67,12 @@ class Settings(BaseSettings):
     reference_survey_interval_seconds: float = 120.0
     #: Survey passes running at once. Each holds a queue lane like any ticket.
     reference_survey_max_concurrent_passes: int = 1
+    #: A launched branch instance unused this long is stopped (`services/instance_idle.py`);
+    #: its record stays, exited, with the reason. One whose launching run is still live is
+    #: never stopped. Non-positive is off.
+    instance_idle_stop_minutes: float = 30.0
+    #: How often the idle instance sweep runs. Non-positive is off.
+    instance_idle_sweep_seconds: float = 60.0
     #: Files a map-bounded pass is assigned; one entry over it is still assigned whole.
     reference_survey_pass_file_budget: int = 60
     # Push-on-edit: how often the worker drains edited tickets (0 disables the

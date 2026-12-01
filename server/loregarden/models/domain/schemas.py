@@ -713,6 +713,9 @@ class GateTestCommandResult(SQLModel):
 
 class GateTestReport(SQLModel):
     repo_root: str
+    #: The commit of `repo_root` the commands ran on, in a throwaway copy; ""
+    #: when no copy could be made and nothing ran.
+    head: str = ""
     transition: str
     results: list[GateTestCommandResult] = Field(default_factory=list)
 

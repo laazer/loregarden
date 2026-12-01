@@ -9,6 +9,7 @@ base — so the tree-equality assertion is checked against git, not a stub.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import subprocess
@@ -674,6 +675,53 @@ def test_a_preservation_check_that_raises_fails_the_entry_as_undetermined(
     assert entry.state is MergeQueueState.FAILED
     assert "could not be determined" in entry.detail and "git diff failed" in entry.detail
     assert github.merges == []
+
+
+@pytest.mark.parametrize(
+    ("step", "patch"),
+    [
+        ("fetch", {"fetch_base": mock.Mock(return_value=("", "fetch refused"))}),
+        ("head", {"_is_commit": mock.Mock(return_value=False)}),
+        ("restack", {"restack_onto": mock.Mock(side_effect=RuntimeError("merge-tree died"))}),
+        (
+            "preserved",
+            {
+                "target_preserved": mock.Mock(
+                    return_value=mock.Mock(ok=False, detail="main lost a file")
+                )
+            },
+        ),
+    ],
+)
+def test_a_cut_that_cannot_be_checked_fails_undetermined_and_stops_there(
+    session, workspace, github, entry, step, patch
+):
+    """Every step of the cut that cannot answer ends it as undetermined: nothing
+    after the failed step runs, and nothing is staged or merged."""
+    later = {
+        "fetch": ("_is_commit", "restack_onto", "target_preserved"),
+        "head": ("restack_onto", "target_preserved"),
+        "restack": ("target_preserved",),
+        "preserved": (),
+    }[step]
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.multiple(merge_queue_loop, **patch))
+        spies = {
+            name: stack.enter_context(
+                mock.patch.object(
+                    merge_queue_loop, name, side_effect=getattr(merge_queue_loop, name)
+                )
+            )
+            for name in later
+        }
+        _cycle(session, workspace, github)
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.FAILED
+    assert "could not be determined" in entry.detail
+    assert not entry.staged_sha
+    assert github.merges == []
+    assert {name: spy.called for name, spy in spies.items()} == dict.fromkeys(later, False)
 
 
 def test_an_entry_withdrawn_under_the_loop_is_left_alone(session, workspace, github, entry):

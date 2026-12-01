@@ -1,6 +1,6 @@
 """A landing resolver armed where no orchestration runs gets one, or a block.
 
-`landing._offer_conflict_resolution` arms a resolver by leaving the terminal
+`landing._offer_landing_repair` arms a resolver by leaving the terminal
 stage PENDING under the repair agent's pin, a state only an orchestration's
 loop consumes. A landing also runs where there is none (the terminal stage
 sweep, the land tool), and an orchestration can arm one and end before its

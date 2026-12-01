@@ -235,3 +235,16 @@ def test_a_parent_cycle_does_not_recurse_forever(session, workspace):
     session.commit()
 
     assert _estimator(session).estimate(a.id).work_seconds is not None
+
+
+def test_a_grandchilds_finished_stages_are_read_with_the_tree(session, workspace):
+    """The subtree is loaded level by level; the details of every level, not
+    just the root's, decide what each ticket still costs."""
+    parent = _ticket(session, workspace, "F-3")
+    child = _ticket(session, workspace, "T-d", parent_id=parent.id, done_stages=("spec",))
+    _ticket(session, workspace, "T-e", parent_id=child.id, done_stages=("spec", "implement"))
+
+    estimate = _estimator(session).estimate(parent.id)
+
+    assert estimate.work_seconds == 700.0 + 600.0 + 200.0
+    assert estimate.ticket_count == 3

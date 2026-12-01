@@ -791,6 +791,27 @@ def test_clearing_leaves_findings_the_scan_does_not_own(db_session: Session):
     assert [row.title for row in _finding_rows(db_session)] == [title]
 
 
+def test_clearing_counts_and_commits_what_it_removed(db_session: Session):
+    ticket = make_workspace_ticket(db_session, "monitor-count")
+    stale = f"{MonitorCondition.STALLED_RUN.value}:implement"
+    db_session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=MonitorArtifactKind.FINDING.value,
+            title=stale,
+            content_json=json.dumps(
+                {"condition": MonitorCondition.STALLED_RUN.value, "stage_key": "implement"}
+            ),
+        )
+    )
+    db_session.commit()
+
+    assert workflow_monitor.clear_resolved_findings(db_session, []) == 1
+    with Session(db_session.get_bind()) as other:
+        assert other.exec(select(Artifact).where(Artifact.title == stale)).all() == []
+    assert workflow_monitor.clear_resolved_findings(db_session, []) == 0
+
+
 def test_workspace_scoped_findings_are_not_persisted(db_session: Session):
     """They have no ticket_id, and artifacts.ticket_id is NOT NULL behind an
     enforced foreign key. Recomputed on read instead of hung on a invented row."""

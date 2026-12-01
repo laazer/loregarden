@@ -1,6 +1,6 @@
 """A landing resolver armed where no orchestration runs gets one, or a block.
 
-`_offer_conflict_resolution` armed the terminal stage (PENDING, repair pin)
+`_offer_landing_repair` armed the terminal stage (PENDING, repair pin)
 from wherever a landing ran, including the terminal stage sweep, which runs
 only when no orchestration does. Nothing consumed the pin, so the next sweep
 landed, conflicted and armed again, every ~90s, never spending an attempt.
@@ -35,6 +35,7 @@ from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tick
 from sqlmodel import select
 from tests.factories import make_orchestration_run
 from tests.history_helpers import decision_payloads
+from tests.source_ast import parse_path
 from tests.test_landing_conflict_resolver import (  # noqa: F401 - imported as pytest fixtures
     _land,
     conflicted_fixture,
@@ -191,8 +192,7 @@ def _service_calls() -> dict[str, frozenset[str]]:
     """What every service function calls, keyed module::function; parsed once per session."""
     calls: dict[str, frozenset[str]] = {}
     for path in sorted(SERVICES.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for fn in ast.walk(tree):
+        for fn in ast.walk(parse_path(path)):
             if type(fn) is ast.FunctionDef:
                 calls[f"{path.relative_to(SERVICES)}::{fn.name}"] = frozenset(
                     _callee(node.func) for node in ast.walk(fn) if type(node) is ast.Call
@@ -209,6 +209,7 @@ def _calls_by_function(name: str) -> set[str]:
     }
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_writer_that_arms_a_repair_turn_has_a_loop_to_run_it():
     """Enumerates the writers so a new one is read, not assumed.
 
@@ -220,7 +221,7 @@ def test_every_writer_that_arms_a_repair_turn_has_a_loop_to_run_it():
     assert _calls_by_function("arm_repair_turn") == {
         "block_repair.py::offer_repair",
         "ci_autofix_dispatch.py::dispatch_ci_fix",
-        "landing.py::_offer_conflict_resolution",
+        "landing.py::_offer_landing_repair",
     }, "a new writer arms a repair turn: show what runs it, then add it here"
     assert "terminal_stage_sweep.py::finish_parked_terminal_tickets" in _calls_by_function(
         "serve_stranded_resolver"

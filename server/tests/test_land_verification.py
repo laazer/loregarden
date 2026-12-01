@@ -66,7 +66,6 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.config import settings
 from loregarden.models.domain import (
     Artifact,
@@ -900,9 +899,14 @@ def _worktree_count(repo) -> int:
 
 @pytest.fixture(name="refused")
 def refused_fixture(session, workspace, repo, milestone):
-    """A ticket whose every stage passed and whose land is refused by a red suite."""
+    """A ticket whose every stage passed and whose land is refused by a red suite.
+
+    Auto-resolve is off: these pin the block a person reads, which a FAILED
+    verdict now reaches only once its repair turns are spent or switched off
+    (lg-milestone-that-2831; the turn itself is `test_landing_verification_repair`).
+    """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-v-30")
-    _configure(session, ticket, land_verify_commands=[FAILING_SUITE])
+    _configure(session, ticket, land_verify_commands=[FAILING_SUITE], auto_resolve_conflicts=False)
     target_before = _sha(repo, target)
 
     _finish(session, ticket)
@@ -1037,16 +1041,6 @@ def test_a_refused_landing_is_published_as_a_ticket_landed_event_with_ok_false(s
     assert payloads[-1].get("landed_sha") == ""
     assert payloads[-1].get("target") == target
     assert payloads[-1].get("conflicted_files") == [], "a red suite is not a conflict"
-
-
-def test_a_refused_landing_does_not_go_to_the_conflict_resolver(session, refused):
-    """AC5. It is not a conflict, and that resolver's brief is merging. Arming
-    it would spend a resolution attempt on a turn that cannot help and would
-    hand an implementer a merge it has no reason to make.
-    """
-    ticket, _, _ = refused
-
-    assert ticket.next_agent != REPAIR_AGENT_ID, ticket.next_agent
 
 
 def test_an_unverified_workspace_lands_exactly_as_today_but_the_result_says_so(
@@ -1254,9 +1248,13 @@ LONG_MILESTONE_ID = "lg-workflow-integrity-br"
 
 
 def _refused_land(session, workspace, repo, milestone, external_id, commands):
-    """A ticket whose every stage passed, landing with `commands` configured."""
+    """A ticket whose every stage passed, landing with `commands` configured.
+
+    Auto-resolve is off, so a refusal ends in the person-facing block these
+    tests read rather than a repair turn (lg-milestone-that-2831).
+    """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, external_id)
-    _configure(session, ticket, land_verify_commands=commands)
+    _configure(session, ticket, land_verify_commands=commands, auto_resolve_conflicts=False)
     before = _sha(repo, target)
 
     _finish(session, ticket)

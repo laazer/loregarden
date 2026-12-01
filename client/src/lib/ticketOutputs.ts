@@ -116,6 +116,7 @@ export function openOutput(
     subtitle: place.join(" · "),
     badge: outputBadge(item) ?? undefined,
     content: item.content,
+    ticketId: options.ticketId,
     partial: partialOf(item, options.ticketId),
   });
 }

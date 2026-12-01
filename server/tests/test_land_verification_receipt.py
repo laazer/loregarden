@@ -745,9 +745,12 @@ def test_the_server_command_runs_what_the_landing_reaches_from_the_detached_root
     root, and the target's tip as `LAND_BASE_ENV`. The "landing" touches one
     small test file, so the script must narrow to it rather than run the full
     suite that timed out lg-milestone-that-2250's landing seven times.
+
+    The file is small for the test's own sake: it used to be
+    `test_pytest_target_selection.py`, whose 119 tests made this one 33-44s.
     """
     require_commands("uv")
-    touched = detached / "server" / "tests" / "test_pytest_target_selection.py"
+    touched = detached / "server" / "tests" / "test_repo_paths.py"
     touched.write_text(
         touched.read_text(encoding="utf-8") + "\n\n# the landing\n", encoding="utf-8"
     )

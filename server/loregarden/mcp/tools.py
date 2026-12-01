@@ -39,6 +39,7 @@ from loregarden.mcp.initiative_plan_tools import (
     TOOL_DEFINITIONS as INITIATIVE_PLAN_TOOL_DEFINITIONS,
 )
 from loregarden.mcp.local_instance_tools import TOOL_DEFINITIONS as LOCAL_INSTANCE_TOOL_DEFINITIONS
+from loregarden.mcp.local_instance_tools import launch_for_run
 from loregarden.mcp.memory_tool_args import normalize_memory_tool_args
 from loregarden.mcp.memory_tools import execute_memory_tool
 from loregarden.mcp.merge_queue_tools import TOOL_DEFINITIONS as MERGE_QUEUE_TOOL_DEFINITIONS
@@ -50,6 +51,7 @@ from loregarden.mcp.operation_tools import (
 from loregarden.mcp.operator_question_tools import OPERATOR_QUESTION_TOOL_DEFINITIONS
 from loregarden.mcp.organization_tool import TOOL_DEFINITION as ORGANIZATION_TOOL_DEFINITION
 from loregarden.mcp.own_spec_edits import keeps_own_spec_edits
+from loregarden.mcp.push_footprint_tools import TOOL_DEFINITIONS as PUSH_FOOTPRINT_TOOL_DEFINITIONS
 from loregarden.mcp.reference_tool import TOOL_DEFINITION as REFERENCE_TOOL_DEFINITION
 from loregarden.mcp.research_tools import RESEARCH_TOOL_DEFINITIONS
 from loregarden.mcp.stage_ask_tool import STAGE_ASK_TOOL_DEFINITIONS
@@ -784,6 +786,7 @@ TOOL_DEFINITIONS.extend(EXTERNAL_HARNESS_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(DOCKER_CAPACITY_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(UI_ACTION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(LOCAL_INSTANCE_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(PUSH_FOOTPRINT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_PLAN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS)
@@ -813,10 +816,12 @@ def _settle_criterion(
 
 
 #: Tools whose answer depends on which run is calling: whether the caller is the
-#: stage that may decide a finding or settle a criterion.
+#: stage that may decide a finding or settle a criterion, and which run owns an
+#: instance it launches.
 _RUN_AWARE_HANDLERS = {
     McpTool.DECIDE_FINDING.value: _decide_finding,
     McpTool.SETTLE_CRITERION.value: _settle_criterion,
+    McpTool.LAUNCH_INSTANCE.value: launch_for_run,
 }
 
 

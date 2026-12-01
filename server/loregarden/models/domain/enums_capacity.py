@@ -128,6 +128,12 @@ class DockerLeaseEndReason(StrEnum):
     #: The shell could not find or execute the held command (exit 126/127), so
     #: its hold time measures nothing and must not teach the wait estimator.
     COMMAND_NOT_RUN = "command_not_run"
+    #: The held command was killed by the host (a SIGKILL or SIGTERM nobody in
+    #: this process relayed), or failed while the host was out of memory or
+    #: every cpu was busy. Its status says nothing about the code it ran, and
+    #: its hold time measures nothing either; the lease records the exit status
+    #: and the host reading that put it here.
+    CAPACITY_KILLED = "capacity_killed"
 
 
 class DockerProbeOutcome(StrEnum):

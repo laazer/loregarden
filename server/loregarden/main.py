@@ -94,6 +94,7 @@ from loregarden.services.follow_main import remember_running_build
 from loregarden.services.github_push_on_edit import start_push_worker
 from loregarden.services.github_sync_scheduler import start_github_sync_loop
 from loregarden.services.initiative_planner_service import fail_interrupted_planner_turns
+from loregarden.services.instance_idle import start_instance_idle_loop
 from loregarden.services.integration_branch_moves import enable_ref_logs_in_workspaces
 from loregarden.services.local_instances import register_main
 from loregarden.services.orchestration_recovery import resume_interrupted_orchestrations
@@ -215,6 +216,9 @@ def _start_background_loops() -> list[asyncio.Task]:
         start_merge_queue_fast_loop(),
         start_survey_loop(),
         start_research_schedule_loop(),
+        # A sandbox shares main's instance registry; two sweeps would race, and
+        # the sandbox's snapshot cannot say which runs are live.
+        start_instance_idle_loop(),
     ]
     return [task for task in started if task is not None]
 

@@ -38,7 +38,11 @@ from loregarden.models.domain import (
     ClaimOutcome,
     TicketState,
 )
-from loregarden.services.asserted_not_proven.listing import open_claims, owed_test_resolves
+from loregarden.services.asserted_not_proven.listing import (
+    _marker_in,
+    open_claims,
+    owed_test_resolves,
+)
 from loregarden.services.asserted_not_proven.record import (
     claim_slug,
     close_claim,
@@ -833,3 +837,18 @@ def test_a_ticket_filter_says_it_read_no_tree(db_session, workspace, repo):
     assert filtered["scanned_files"] == 0
     assert filtered["scan_truncated"] is False
     assert filtered["total"] == 1
+
+
+@pytest.mark.parametrize(
+    ("line", "clause"),
+    [
+        ("# ceiling: 500 rows - upgrade: an index", "500 rows - upgrade: an index"),
+        ("x = 1  // ceiling: 10 workers", "10 workers"),
+        ("# a", None),
+        ('MARKER = "ceiling: not a comment"', None),
+        ("# raise the ceiling: later", None),
+    ],
+    ids=["hash", "slashes", "comment-without-marker", "string-literal", "prose-mention"],
+)
+def test_a_ceiling_clause_is_read_only_where_it_opens_a_comment(line, clause):
+    assert _marker_in(line) == clause

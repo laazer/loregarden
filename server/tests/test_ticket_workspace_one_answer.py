@@ -45,6 +45,8 @@ so widening the ban is distinguishable from the resolver's reach moving.
 from __future__ import annotations
 
 import ast
+from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -252,6 +254,32 @@ def _declares_nullable(annotation: ast.AST | None) -> bool:
     return False
 
 
+#: The node types whose list fields can hold a statement. A `def`, a `class`, an
+#: `import` and an assignment are statements, and a statement sits only in a
+#: statement list, an `except` handler's body or a `match` case's body, never
+#: under an expression (a `lambda` is `ast.Lambda`).
+_STATEMENT_HOLDERS = (ast.stmt, ast.excepthandler, ast.match_case)
+
+
+def _statements(tree: ast.AST) -> Iterator[ast.AST]:
+    """Every statement under `tree`, in `ast.walk`'s order, without its expressions.
+
+    `ast.walk` visits every expression node too, and they are most of a module;
+    a census looking for definitions, imports or assignments finds nothing in
+    them. Breadth-first like `ast.walk`, over the same parent links, so the
+    statements come out in the order `ast.walk` yields them: what is skipped is
+    whole expression subtrees, which hold no statement to reorder. (`ast.walk`
+    order matters where a later declaration of a name overrides an earlier one.)
+    """
+    todo = deque([tree])
+    while todo:
+        node = todo.popleft()
+        yield node
+        for _, value in ast.iter_fields(node):
+            if type(value) is list:  # py-org: allow-isinstance - a field is a node or a list
+                todo.extend(item for item in value if isinstance(item, _STATEMENT_HOLDERS))
+
+
 def nullable_workspace_id_classes(source: str) -> frozenset[str]:
     """The classes declaring a nullable `workspace_id`, read off one module's source.
 
@@ -268,7 +296,7 @@ def nullable_workspace_id_classes(source: str) -> frozenset[str]:
     """
     tree = parse_source(source)
     nullable: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _statements(tree):
         if not isinstance(node, ast.ClassDef):
             continue
         for child in node.body:
@@ -317,7 +345,7 @@ class TypeIndex:
         self._aliases: dict[str, str] = {}
 
     def add_module(self, tree: ast.Module) -> None:
-        for node in ast.walk(tree):
+        for node in _statements(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self._add_return(node)
             elif isinstance(node, ast.ClassDef):
@@ -728,7 +756,7 @@ def _is_workspace_lookup(
 def _workspace_spellings(tree: ast.Module) -> frozenset[str]:
     """Every name bound to `Workspace` in this module, including `import … as`."""
     names = {"Workspace"}
-    for node in ast.walk(tree):
+    for node in _statements(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             names.update(
                 alias.asname
@@ -759,7 +787,16 @@ def workspace_lookups(source: str, label: str, index: TypeIndex | None = None) -
 
     `resolved` is the receiver's class name, or `""` when this walk could not
     resolve it. `""` is a failure, not a pass — see the fail-closed test.
+
+    A module whose text never says `Workspace` holds no site, and is not walked:
+    a site's model argument is matched by its `Name` or `Attribute` spelling
+    against `_workspace_spellings`, and every spelling there is `Workspace`
+    itself or a name an `import … as` or an assignment binds from it, each of
+    which writes `Workspace` into the text. About four in five of the package's
+    modules never do, and the walk below is most of the census's time.
     """
+    if "Workspace" not in source:
+        return []
     tree = parse_source(source)
     resolved_index = index if index is not None else _index_for(tree)
     workspace_names = _workspace_spellings(tree)
@@ -846,14 +883,16 @@ class PackageScan(NamedTuple):
 
 
 @pytest.fixture(scope="module")
-def package_scan() -> PackageScan:
+def package_scan(package_trees) -> PackageScan:
     """Every workspace-by-`workspace_id` lookup outside the accessor module.
 
     Built in a fixture, not a test body, so a scan that cannot run is an ERROR
     naming its own failure rather than a zero that reads as a clean tree. The
     nullable receiver set is derived here too, inside the same loop and for the
     same reason, so the package — every `MODEL_PACKAGE` module included — is read
-    off disk exactly once and no second walk is added.
+    off disk exactly once and no second walk is added. It asks for
+    `package_trees` so the parse is the worker's session setup, shared with the
+    other censuses, and its own setup is the analysis.
     """
     sources = _package_sources()
     index = TypeIndex()
@@ -954,6 +993,66 @@ _BARE_PARAMETER = """
 def f(session, workspace_id: str | None) -> Workspace | None:
     return session.get(Workspace, workspace_id)
 """
+
+
+#: Every place a statement can sit: nested bodies, both `else`s, `finally`, an
+#: `except` and an `except*` handler, a `match` case, `with`, `async`, and a
+#: class inside a function inside a branch. Expressions around each one carry
+#: nothing the walk should yield.
+_EVERY_STATEMENT_HOLDER = """
+import os as o
+X = [y for y in range(3)]
+if X:
+    def f(a=lambda: 1):
+        class Inner:
+            attr: int = 0
+            def method(self): return {k: v for k, v in {}.items()}
+        return Inner
+elif o:
+    pass
+else:
+    for i in X:
+        continue
+    else:
+        while i:
+            break
+        else:
+            pass
+try:
+    import sys
+except ValueError as e:
+    g = e
+else:
+    h = 1
+finally:
+    j = 2
+try:
+    pass
+except* OSError:
+    k = 3
+match X:
+    case [1, *rest] if rest:
+        m = rest
+    case _:
+        m = None
+with open(os.devnull) as fh:
+    n = fh
+async def coro():
+    async with a as b:
+        async for c in b:
+            await c
+"""
+
+
+def test_the_statement_walk_yields_what_ast_walk_does_minus_expressions(package_trees):
+    """`_statements` must find every statement `ast.walk` finds, in its order:
+    the type index lets a later declaration of a name override an earlier one,
+    and the census counts on not missing a `def` under some compound statement."""
+    holders = (ast.Module, ast.stmt, ast.excepthandler, ast.match_case)
+    largest = max(package_trees.values(), key=lambda tree: len(tree.body))
+    for tree in (ast.parse(_EVERY_STATEMENT_HOLDER), largest):
+        expected = [node for node in ast.walk(tree) if isinstance(node, holders)]
+        assert list(_statements(tree)) == expected
 
 
 def test_the_detector_sees_the_shapes_it_bans():

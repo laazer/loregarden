@@ -14,6 +14,7 @@ import pathlib
 from unittest.mock import patch
 from uuid import uuid4
 
+import pytest
 from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     AgentRun,
@@ -772,6 +773,7 @@ def _discovered_claimed_pass_done_writers() -> dict[str, bool]:
     return found
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_agent_facing_done_on_claimed_pass_writer_goes_through_derive_verdict():
     """R11.1 / R12.17. A new path that can mark DONE on a claimed pass must say
     which it is, and `derives` entries must actually call derive_verdict."""

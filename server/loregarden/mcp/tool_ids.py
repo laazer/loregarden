@@ -84,6 +84,8 @@ class McpTool(StrEnum):
     DOCKER_CAPACITY_STATUS = "loregarden_docker_capacity_status"
     FORCE_RELEASE_DOCKER_LEASE = "loregarden_force_release_docker_lease"
     PRIORITIZE_CAPACITY_LEASE = "loregarden_prioritize_capacity_lease"
+    PUSH_FOOTPRINTS = "loregarden_push_footprints"
+    SET_PUSH_FOOTPRINT = "loregarden_set_push_footprint"
     LIST_INSTANCES = "loregarden_list_instances"
     LIST_UI_ACTIONS = "loregarden_list_ui_actions"
     INVOKE_UI_ACTION = "loregarden_invoke_ui_action"
@@ -298,6 +300,8 @@ READ_ONLY_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.DISK_USAGE,
         # The branch-move ledger's rows; nothing on disk or in git is touched.
         McpTool.BRANCH_MOVES,
+        # The per-command push footprints a workspace's hooks read.
+        McpTool.PUSH_FOOTPRINTS,
         McpTool.DOCKER_CAPACITY_STATUS,
         # The queue's rows, plus one GitHub read of a testing entry's checks.
         McpTool.MERGE_QUEUE_STATUS,

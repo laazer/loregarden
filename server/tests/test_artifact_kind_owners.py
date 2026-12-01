@@ -523,6 +523,7 @@ def _data_driven_kind_writers() -> set[tuple[str, str]]:
     return found
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_a_fourth_writer_of_the_kind_column_cannot_appear_unnoticed():
     """AC5. The walk is over the column, not over the list of guards.
 
@@ -548,6 +549,7 @@ def test_a_fourth_writer_of_the_kind_column_cannot_appear_unnoticed():
     )
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_artifact_aware_module_sets_kind_after_construction():
     """The companion to the walk above, which only sees `kind=` at a call.
 
@@ -1359,6 +1361,7 @@ def test_every_artifact_writer_takes_its_kind_as_a_keyword_only_argument():
     assert offenders == [], "\n".join(offenders)
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_caller_splats_a_dict_into_an_artifact_writer():
     """The other way past a walk that reads keywords by name.
 
@@ -1387,6 +1390,7 @@ def test_no_caller_splats_a_dict_into_an_artifact_writer():
     )
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_the_artifact_row_is_never_constructed_under_an_alias():
     """`Artifact` is in `_KIND_WRITERS` by NAME, so an alias hides a writer.
 
