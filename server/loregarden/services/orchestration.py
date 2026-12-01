@@ -40,6 +40,7 @@ from loregarden.services.approval_resolution import (
 )
 from loregarden.services.artifact_service import record_blocking_issue
 from loregarden.services.block_classification import resolve_block_decision
+from loregarden.services.classify_shadow import shadow_after_resolve
 from loregarden.services.dependency_hold import refuse_held_dispatch
 from loregarden.services.dispatch_guard import refuse_dispatch_under_terminal_parent
 from loregarden.services.dispatch_key import commit_keyed_run, dispatch_key, replay_of
@@ -900,6 +901,7 @@ class OrchestrationService:
         chosen_agent, chosen_skill = resolve_run_agent(
             ticket, target.stage_def, agent_id=agent_id, skill_name=skill_name
         )
+        shadow_after_resolve(ticket, target.stage_def, chosen_agent)
         key = dispatch_key(
             self.session,
             ticket,
