@@ -56,6 +56,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from loregarden.models.domain import LearningOutcomeRung
+from loregarden.models.domain.calibration import CalibrationRecord, FittedState
 
 PRIOR_SUCCESS = 1.0
 PRIOR_FAILURE = 1.0
@@ -66,6 +67,16 @@ NEGATIVE_RUNGS = frozenset({LearningOutcomeRung.REROUTED, LearningOutcomeRung.BL
 #: One-sided 95% normal quantile, for the lower bound.
 _Z = 1.645
 TRUST_THRESHOLD = 0.5
+#: Declared unfitted — no held-out fit exists for this threshold. describe() is
+#: unchanged; the record rides beside the constant so no bare threshold remains
+#: (lg-code-knowledge-1140 AC8).
+TRUST_THRESHOLD_CALIBRATION = CalibrationRecord(
+    method="learning-confidence Wilson lower bound; no held-out fit",
+    fitted_state=FittedState.UNFITTED_DECLARED,
+    fitted_on="",
+    measured={},
+    version="learning-confidence-trust-v1-unfitted",
+)
 
 RUNG_EVIDENCE: dict[LearningOutcomeRung, tuple[float, float]] = {
     LearningOutcomeRung.CLEAN_PASS: (1.0, 0.0),

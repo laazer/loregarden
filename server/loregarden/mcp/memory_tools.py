@@ -41,6 +41,8 @@ from loregarden.services.memory_store import AgentMemoryService
 from loregarden.services.operations.memory_discredit import refuse_unreasoned_discredit
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.retrieval_basis import envelope_partial
+from loregarden.services.retrieval_ordering import Ordering
+from loregarden.services.retrieval_verdict import diagnostic_from_search_result
 from loregarden.services.symbol_map.grounding import (
     UNGROUNDED_FALLBACK,
     ClaimGrounding,
@@ -106,12 +108,15 @@ def _resolved_slug(session: Session, workspace_slug: str) -> str:
 
 
 def _search_envelope(result: dict[str, Any]) -> dict[str, Any]:
-    """The reply an agent reads: hits, the basis, and one `partial` field.
+    """The reply an agent reads: hits, the basis, verdict, and one `partial` field.
 
     `partial` is a mapping of key to VALUE, never a list of key names: the
     producer already holds the answer behind each flag, and naming only the
     key would discard it. A degraded leg appears as its `MemoryStoreState`,
     not as the word "graph".
+
+    The verdict diagnostic rides beside basis (lg-code-knowledge-1140); Ordering
+    on a hit is not a confidence.
     """
     basis = result["basis"]
     partial = envelope_partial(
@@ -122,7 +127,28 @@ def _search_envelope(result: dict[str, Any]) -> dict[str, Any]:
             if state is not MemoryStoreState.READ
         },
     )
-    return {**result, "basis": basis.as_dict(), "partial": partial}
+    diagnostic = diagnostic_from_search_result(result)
+    return {
+        **result,
+        "obsidian": [_json_safe_hit(row) for row in (result.get("obsidian") or [])],
+        "graph": [_json_safe_hit(row) for row in (result.get("graph") or [])],
+        "basis": basis.as_dict(),
+        "partial": partial,
+        "verdict": diagnostic.as_dict(),
+        "verdict_diagnostic": diagnostic.as_dict(),
+    }
+
+
+def _json_safe_hit(row: Any) -> Any:
+    """Serialize Ordering on a hit without claiming it is a confidence number."""
+    if type(row) is not dict:
+        return row
+    out = dict(row)
+    for key in ("overlap", "ordering"):
+        value = out.get(key)
+        if type(value) is Ordering:
+            out[key] = value.as_dict()
+    return out
 
 
 def _write_origin(
