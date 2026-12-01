@@ -11,11 +11,15 @@ import logging
 
 from loregarden.models.domain import Approval, ApprovalKind, Ticket
 from loregarden.models.domain.path_claim_enums import StageParkReason
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.ticket_dependencies import TicketDependencyService, wait_path
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
+
+#: Starts the block a rejected overlap park leaves when its wait cannot be linked.
+#: `sibling_overlap_strands` finds tickets still blocked under it.
+WAIT_REFUSED_PREFIX = "Could not wait for the overlapping siblings:"
 
 
 class SiblingOverlapPark(BaseModel):
@@ -36,19 +40,28 @@ def is_sibling_overlap_park(approval: Approval) -> bool:
 
 
 def wait_for_siblings(session: Session, ticket: Ticket, approval: Approval) -> None:
-    """Link ``ticket`` to wait for every sibling the park named.
+    """Link ``ticket`` to wait for every sibling the park named that does not already wait for it.
 
-    Raises `DependencyCycleError` when a sibling has come to wait for this
-    ticket since the park was raised; the caller blocks the stage with that
-    reason rather than leaving it to wait on a loop.
+    A sibling that waits for ``ticket`` (by edges or through its children) is
+    already ordered after it, so the overlap is settled and ``ticket`` goes
+    first. Two siblings parked against each other is the usual case: whichever
+    Wait resolves second finds the other already waiting. Linking that edge
+    would close a loop; blocking instead stranded both tickets, one blocked and
+    the other waiting for it to land (lg-cycles-one-2848 and 2849, 12-01).
     """
     park = SiblingOverlapPark.model_validate_json(approval.tool_input_json)
     dependencies = TicketDependencyService(session)
-    for sibling_id in park.sibling_ids:
+    waited_for: list[str] = []
+    for sibling_id, sibling_external_id in zip(
+        park.sibling_ids, park.sibling_external_ids, strict=True
+    ):
+        if wait_path(session, sibling_id, {ticket.id}):
+            continue
         dependencies.add_dependency(ticket.id, sibling_id, created_by=f"approval:{approval.id}")
+        waited_for.append(sibling_external_id)
     logger.info(
         "%s now waits for %s (sibling overlap park %s)",
         ticket.external_id,
-        ", ".join(park.sibling_external_ids),
+        ", ".join(waited_for) or "none: every sibling already waits for it",
         approval.id,
     )

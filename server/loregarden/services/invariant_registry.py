@@ -97,6 +97,9 @@ from loregarden.services.scope_invariants import (
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
 )
+from loregarden.services.sibling_overlap_strands import (
+    tickets_stranded_by_a_refused_overlap_wait,
+)
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
 from loregarden.services.stale_park_invariant import STALE_PARKS_ARE_CLOSED
 from loregarden.services.start_key_invariants import (
@@ -727,6 +730,29 @@ NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN = Invariant(
 )
 
 
+NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT = Invariant(
+    name="no_ticket_is_stranded_by_a_refused_overlap_wait",
+    ticket="lg-workflow-integrity-2861",
+    statement=(
+        "no ticket is blocked because a Wait on an overlapping sibling was refused as a loop"
+    ),
+    detect=tickets_stranded_by_a_refused_overlap_wait,
+    # Report-only: the ticket goes first, and that means restarting its drive,
+    # which spends agent turns on work the operator may have set aside.
+    repair=None,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 1),
+    prevented_by=(
+        "server/tests/test_sibling_overlap_park.py"
+        "::test_wait_on_a_sibling_already_waiting_for_the_ticket_lets_it_go_first"
+    ),
+    unrepaired_action=(
+        "The sibling it names already waits for this ticket. Requeue the ticket at its "
+        "blocked stage, then start its orchestration so it runs first"
+    ),
+)
+
+
 def _temp_workspaces(session: Session) -> list[Violation]:
     return [
         Violation(
@@ -1308,6 +1334,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
+    NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     LANDED_WORK_IS_COMMITTED,
     LANDINGS_CARRY_THE_WORK,
