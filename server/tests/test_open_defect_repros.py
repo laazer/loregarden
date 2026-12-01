@@ -771,14 +771,6 @@ def permission_bridge_chat_turn_with_measured_envelope(
     return fixture
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-cycles-one-2849 — open: agent_turn_runner._run_oneshot never passes a "
-        "usage_sink into run_cli_agent_turn, so a manage_run=False owner_run stays "
-        "usage_status UNKNOWN after a turn whose CLI envelope carried tokens"
-    ),
-)
 def test_oneshot_chat_turn_records_measured_usage_on_owner_run(
     oneshot_chat_turn_with_measured_envelope: _ChatUsageFixture,
 ) -> None:
@@ -793,14 +785,6 @@ def test_oneshot_chat_turn_records_measured_usage_on_owner_run(
     assert run.cache_read_tokens == 100
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-cycles-one-2849 — open: agent_turn_runner._run_permission_bridge has "
-        "invocation + result.stdout in hand but never calls record_usage before "
-        "_settle, so the owner_run stays usage_status UNKNOWN"
-    ),
-)
 def test_permission_bridge_chat_turn_records_measured_usage_on_owner_run(
     permission_bridge_chat_turn_with_measured_envelope: _ChatUsageFixture,
 ) -> None:
@@ -842,14 +826,6 @@ def external_run_with_usage_omitted(db_session: Session) -> AgentRun:
     return run
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-cycles-one-2849 — open: external_harness._record_external_usage leaves "
-        "usage=None unwritten, so the settled run stays RunUsageStatus.UNKNOWN (''); "
-        "the 14 live claude_code UNKNOWN rows are this shape"
-    ),
-)
 def test_external_harness_omit_usage_is_unavailable_not_unknown(
     external_run_with_usage_omitted: AgentRun,
 ) -> None:
@@ -892,14 +868,6 @@ def never_spawned_stage_run_completed(db_session: Session) -> AgentRun:
     return run
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-cycles-one-2849 — open: orchestration.complete_run has no NOT_RUN "
-        "backstop, so a never-spawned settle (sibling overlap / checkout / capacity) "
-        "finishes as usage_status UNKNOWN"
-    ),
-)
 def test_never_spawned_stage_settle_is_not_run_not_unknown(
     never_spawned_stage_run_completed: AgentRun,
 ) -> None:
@@ -915,11 +883,14 @@ def test_never_spawned_stage_settle_is_not_run_not_unknown(
 
 @pytest.fixture
 def planted_terminal_unknown_run(db_session: Session) -> AgentRun:
-    """A SUCCEEDED row with usage_status UNKNOWN, created 'now' for the detector."""
-    from datetime import datetime, timezone
+    """A SUCCEEDED row with usage_status UNKNOWN, created at/after the invariant since."""
+    from datetime import datetime, timedelta, timezone
 
     from loregarden.models.domain import RunUsageStatus
+    from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 
+    since = TERMINAL_RUNS_HAVE_A_USAGE_STATUS.since
+    created = datetime(since.year, since.month, since.day, tzinfo=timezone.utc) + timedelta(hours=1)
     workspace = Workspace(slug="planted-unknown", name="planted", repo_path="/tmp")
     db_session.add(workspace)
     db_session.commit()
@@ -930,8 +901,8 @@ def planted_terminal_unknown_run(db_session: Session) -> AgentRun:
         stage_key="triage",
         status=RunStatus.SUCCEEDED,
         usage_status=RunUsageStatus.UNKNOWN,
-        finished_at=datetime.now(timezone.utc),
-        created_at=datetime.now(timezone.utc),
+        finished_at=created,
+        created_at=created,
     )
     db_session.add(run)
     db_session.commit()
@@ -939,13 +910,6 @@ def planted_terminal_unknown_run(db_session: Session) -> AgentRun:
     return run
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-cycles-one-2849 — open: terminal_runs_have_a_usage_status detector is "
-        "not registered yet; a planted SUCCEEDED+UNKNOWN row must be reported"
-    ),
-)
 def test_usage_status_invariant_detects_a_planted_terminal_unknown(
     db_session: Session, planted_terminal_unknown_run: AgentRun
 ) -> None:
@@ -1018,11 +982,10 @@ def oneshot_recorder_raises(
                 warnings.append(record.getMessage())
 
     handler = _Capture()
-    logging.getLogger("loregarden.agents.executors.run_evidence").addHandler(handler)
     logging.getLogger("loregarden.services.agent_turn_runner").addHandler(handler)
 
     monkeypatch.setattr(
-        "loregarden.agents.executors.run_evidence.parse_run_usage",
+        "loregarden.agents.usage_record.parse_run_usage",
         MagicMock(side_effect=RuntimeError("recorder boom")),
     )
 
@@ -1045,21 +1008,12 @@ def oneshot_recorder_raises(
             adapter="claude",
         )
     finally:
-        logging.getLogger("loregarden.agents.executors.run_evidence").removeHandler(handler)
         logging.getLogger("loregarden.services.agent_turn_runner").removeHandler(handler)
 
     fixture.session.refresh(fixture.run)
     return fixture, warnings
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-cycles-one-2849 — open: when the usage recorder raises, the shared "
-        "Session must roll back and the turn must still settle; today there is no "
-        "recorder on the oneshot path at all"
-    ),
-)
 def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
     oneshot_recorder_raises: tuple[_ChatUsageFixture, list[str]],
 ) -> None:

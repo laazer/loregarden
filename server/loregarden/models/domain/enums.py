@@ -765,6 +765,9 @@ class RunUsageStatus(str, Enum):
 
     UNKNOWN is the empty string, so every row written before this column existed
     reads back as "nobody recorded a reason" rather than as a measurement.
+    NOT_RUN and INTERRUPTED close the same gap for settles that never had a
+    figure to parse: the CLI was never spawned, or it was live and the run was
+    reaped before a recorder ran (lg-cycles-one-2849).
     """
 
     UNKNOWN = ""
@@ -774,6 +777,10 @@ class RunUsageStatus(str, Enum):
     UNAVAILABLE = "unavailable"
     #: This adapter has no usage surface, so nothing was expected.
     UNSUPPORTED = "unsupported"
+    #: The run settled without a CLI turn ever being spawned.
+    NOT_RUN = "not_run"
+    #: A CLI turn was live and the run was reaped before usage was recorded.
+    INTERRUPTED = "interrupted"
 
 
 class StageVerdictChannel(str, Enum):

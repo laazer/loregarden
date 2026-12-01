@@ -44,7 +44,10 @@ import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from loregarden.agents.cli_adapters import CliInvocation
 from loregarden.agents.registry import REPAIR_AGENT_ID, get_agent
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.agents.usage_record import record_usage
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus, Ticket, Workspace, utcnow
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.cli_agent_runner import (
@@ -190,6 +193,7 @@ def merge_base_by_agent(
             # 2026-10-16).
             with lease_renewal(run.id):
                 resolution, reply = _merge_in_worktree(
+                    session,
                     workspace,
                     root,
                     run,
@@ -265,6 +269,8 @@ def _finish_run(session: Session, run: AgentRun, resolution: MergeResolution, re
         # Every failure path below names its kind; one that does not is
         # counted, so a missed path costs a retry rather than buying endless ones.
         logger.warning("Merge turn %s failed without a kind; counting it", run.run_code)
+    # Merge settles skip complete_run; close UNKNOWN for never-spawned turns.
+    ensure_terminal_usage_status(session, run)
     set_run_status(
         run,
         RunStatus.SUCCEEDED if resolution.ok else RunStatus.FAILED,
@@ -288,6 +294,7 @@ def _finish_run(session: Session, run: AgentRun, resolution: MergeResolution, re
 
 
 def _merge_in_worktree(
+    session: Session,
     workspace: Workspace,
     root: Ticket,
     run: AgentRun,
@@ -315,6 +322,7 @@ def _merge_in_worktree(
         if merged.returncode != 0:
             # Exit 1 with conflicts is the expected start; the agent finishes it.
             turn = _attempt(
+                session,
                 workspace,
                 root,
                 run,
@@ -363,6 +371,7 @@ def _cli_refused(detail: str) -> bool:
 
 
 def _attempt(
+    session: Session,
     workspace: Workspace,
     root: Ticket,
     run: AgentRun,
@@ -381,6 +390,7 @@ def _attempt(
     try:
         return AgentTurn(
             reply=_run_agent(
+                session,
                 workspace,
                 root,
                 run,
@@ -515,6 +525,7 @@ def _commit_staged_merge(
 
 
 def _run_agent(
+    session: Session,
     workspace: Workspace,
     root: Ticket,
     run: AgentRun,
@@ -534,6 +545,18 @@ def _run_agent(
     if not agent:
         raise ValueError(f"Unknown integration merge agent: {REPAIR_AGENT_ID}")
     budget = resolve_agent_timeout(agent, INTEGRATION_MERGE_CLI_PROFILE.timeout_env)
+
+    def usage_sink(invocation: CliInvocation, stdout: str) -> None:
+        try:
+            record_usage(session, run, stdout=stdout, invocation=invocation)
+        except Exception:  # noqa: BLE001 — recorder must not become the turn's outcome
+            session.rollback()
+            logger.warning(
+                "Failed to record usage for merge turn %s; turn continues without figures",
+                run.id,
+                exc_info=True,
+            )
+
     return run_cli_agent_turn(
         INTEGRATION_MERGE_CLI_PROFILE,
         workspace=workspace,
@@ -553,6 +576,7 @@ def _run_agent(
         # Streamed into the run's log as it arrives: a turn killed by its timeout
         # still shows what it did (both turns on lg-milestone-that-1216 left nothing).
         thinking_sink=bootstrap_run_log(run),
+        usage_sink=usage_sink,
     )
 
 

@@ -44,6 +44,8 @@ _AGENT_RUN_USAGE_WRITERS: dict[str, str] = {
 _USAGE_STATUS_ASSIGN_ALLOWLIST = frozenset(
     {
         "agents/executors/run_evidence.py",
+        "agents/usage_absent.py",
+        "agents/usage_record.py",
         "services/external_harness.py",
     }
 )
@@ -54,7 +56,7 @@ _SETTLE_PATHS_MUST_RECORD: tuple[tuple[str, str, str], ...] = (
     ("services/agent_turn_runner.py", "_run_permission_bridge", "record_usage"),
     ("services/agent_turn_runner.py", "_run_oneshot", "run_cli_agent_turn"),
     ("services/integration_merge_agent.py", "_run_agent", "run_cli_agent_turn"),
-    ("services/orchestration.py", "complete_run", "mark_usage_absent"),
+    ("services/orchestration.py", "complete_run", "backstop_unknown_as_not_run"),
 )
 
 #: Call sites that must pass usage_sink= into run_cli_agent_turn (AC3 / AC5).
@@ -189,8 +191,8 @@ def test_no_module_assigns_usage_status_outside_the_writers(package_trees):
         if writes:
             offenders[relative] = writes
     assert not offenders, (
-        "Assign usage_status only in run_evidence.py / external_harness.py "
-        f"(or via mark_usage_absent there): {offenders}"
+        "Assign usage_status only in usage_absent.py / usage_record.py / "
+        f"external_harness.py (or via mark_usage_absent): {offenders}"
     )
 
 
