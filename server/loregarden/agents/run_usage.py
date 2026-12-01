@@ -89,6 +89,7 @@ class _ClaudeEvent(_StreamEvent):
     modelUsage: dict[str, _ClaudeModelUsage] = Field(  # noqa: N815 - claude's own key
         default_factory=dict
     )
+    is_error: bool = False
 
 
 class _CursorUsageBlock(BaseModel):
@@ -231,9 +232,34 @@ def _last_of_type(events: list[_Event], event_type: _UsageEventType) -> _Event |
     return None
 
 
+def _claude_error_without_usage(result: _ClaudeEvent) -> bool:
+    """An ``is_error`` result that carried no real token accounting.
+
+    Claude Code 2.1.233 rejects an unsupported model with every usage field 0
+    and an empty ``modelUsage``. ``_positive(0)`` would keep those zeros and
+    ``measured()`` would then call the turn MEASURED — a free work entry for a
+    run that never billed. A genuine all-zero success (``is_error`` false, or
+    a modelUsage entry naming what ran) still measures.
+    """
+    if not result.is_error or result.modelUsage:
+        return False
+    usage = result.usage
+    return all(
+        value in (None, 0)
+        for value in (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_input_tokens,
+            usage.cache_creation_input_tokens,
+        )
+    )
+
+
 def _claude_usage(stdout: str) -> RunUsage:
     result = _last_of_type(_events(stdout, _ClaudeEvent), "result")
     if result is None:
+        return RunUsage()
+    if _claude_error_without_usage(result):
         return RunUsage()
     return RunUsage(
         input_tokens=_positive(result.usage.input_tokens),

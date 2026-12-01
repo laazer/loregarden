@@ -25,11 +25,11 @@ import re
 import subprocess
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import build_triage_invocation, invocation_env
+from loregarden.agents.cli_adapters import CliInvocation, build_triage_invocation, invocation_env
 from loregarden.agents.registry import get_agent
 from loregarden.agents.tool_grants import agent_tool_grants
 from loregarden.config import settings
@@ -206,6 +206,48 @@ def _drain_to_sink(
     return "".join(lines)
 
 
+def _collect_cli_stdout(
+    proc: subprocess.Popen,
+    *,
+    thinking_sink: RunStreamSink | None,
+    timeout: int,
+    assistant_label: str,
+    on_timeout_output: Callable[[str], None] | None,
+) -> tuple[str, str]:
+    """Drain the process pipes; fire ``on_timeout_output`` before raising timeout."""
+    if thinking_sink is not None:
+        try:
+            stdout_text = _drain_to_sink(
+                proc,
+                thinking_sink,
+                timeout=timeout,
+                assistant_label=assistant_label,
+            )
+        except CliTurnTimeout as exc:
+            if on_timeout_output is not None:
+                on_timeout_output(exc.output)
+            raise
+        stderr_text = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+        return stdout_text, stderr_text
+
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        stdout, _stderr = proc.communicate()
+        stdout_text = stdout.decode("utf-8", errors="replace")
+        if on_timeout_output is not None:
+            on_timeout_output(stdout_text)
+        raise CliTurnTimeout(
+            f"{assistant_label} timed out after {timeout}s",
+            stdout_text,
+        ) from None
+    return (
+        stdout.decode("utf-8", errors="replace"),
+        stderr.decode("utf-8", errors="replace"),
+    )
+
+
 def run_cli_agent_turn(
     profile: CliAgentProfile,
     *,
@@ -222,6 +264,7 @@ def run_cli_agent_turn(
     workspace_root: Path | None = None,
     surface: ChatSurface = ChatSurface.HOME,
     adapter: str = "",
+    usage_sink: Callable[[CliInvocation, str], None] | None = None,
 ) -> str:
     """Run one turn to completion and return the assistant's reply.
 
@@ -239,6 +282,12 @@ def run_cli_agent_turn(
     Claude and Cursor produce token deltas; Codex produces completed message
     items as the turn progresses. Other adapters may leave the sink empty,
     which is why it is safe to pass one unconditionally.
+
+    ``usage_sink`` receives ``(invocation, stdout)`` at every exit — success,
+    non-zero returncode, empty reply, and ``CliTurnTimeout`` with partial
+    stdout — so a chat/merge owner_run can record usage before the turn's
+    outcome is settled (lg-cycles-one-2849; same signature as
+    lg-milestone-that-1428).
     """
     repo_root = workspace_root or resolve_workspace_root(workspace)
     if not repo_root.is_dir():
@@ -277,6 +326,12 @@ def run_cli_agent_turn(
             mcp_enabled=bool(agent.get("mcp_enabled", True)),
             surface=surface,
         )
+
+        def _fire_usage(stdout: str) -> None:
+            if usage_sink is None:
+                return
+            usage_sink(invocation, stdout)
+
         proc = subprocess.Popen(
             invocation.argv,
             cwd=invocation.cwd or str(repo_root),
@@ -294,34 +349,16 @@ def run_cli_agent_turn(
             # feeds the prompt on stdin). Drop the handle so a later communicate
             # — or any flush — does not touch the closed pipe.
             proc.stdin = None
-        if thinking_sink is not None:
-            stdout_text = _drain_to_sink(
-                proc,
-                thinking_sink,
-                timeout=timeout,
-                assistant_label=profile.assistant_label,
-            )
-            # Process already exited and stdout is drained; only stderr remains.
-            # Do not call ``communicate()`` — same closed-stdin trap, and it would
-            # also try to re-read stdout. Match the stage print-mode runner.
-            stderr_text = (
-                proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-            )
-        else:
-            try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                # Collect what it wrote before the kill; the pipes close with the process.
-                stdout, _stderr = proc.communicate()
-                raise CliTurnTimeout(
-                    f"{profile.assistant_label} timed out after {timeout}s",
-                    stdout.decode("utf-8", errors="replace"),
-                ) from None
-            stdout_text = stdout.decode("utf-8", errors="replace")
-            stderr_text = stderr.decode("utf-8", errors="replace")
+        stdout_text, stderr_text = _collect_cli_stdout(
+            proc,
+            thinking_sink=thinking_sink,
+            timeout=timeout,
+            assistant_label=profile.assistant_label,
+            on_timeout_output=_fire_usage,
+        )
 
         if proc.returncode != 0:
+            _fire_usage(stdout_text)
             raise RuntimeError(
                 cli_failure_detail(stdout_text, stderr_text)
                 or f"{profile.cli_label} CLI exited with code {proc.returncode}"
@@ -331,7 +368,9 @@ def run_cli_agent_turn(
         # whether anyone happened to be watching this turn.
         reply = extract_triage_reply(stdout_text)
         if not reply:
+            _fire_usage(stdout_text)
             raise RuntimeError(f"{profile.assistant_label} returned an empty response")
+        _fire_usage(stdout_text)
         return cap_reply(
             reply,
             reply_cap if reply_cap is not None else profile.reply_cap,

@@ -505,3 +505,147 @@ def test_rows_written_before_the_column_existed_read_back_as_unknown(session):
     run = _run(session, "historical")
     session.refresh(run)
     assert run.usage_status is RunUsageStatus.UNKNOWN
+
+
+# --- lg-cycles-one-2849 AC1: claude-opus-5-5 parser permanence ----------------
+#
+# Defect 1's live rows are external_harness reports, not a parser miss. These
+# permanent cases pin that `_claude_usage` already treats the model id like any
+# other: a synthetic success envelope measures, and the captured CLI 2.1.233
+# error envelope must not look like a free measured turn.
+
+
+CLAUDE_OPUS_5_5_SYNTHETIC_CACHE_HEAVY = json.dumps(
+    {
+        "type": "result",
+        "subtype": "success",
+        "usage": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 8579,
+            "cache_read_input_tokens": 21786,
+            "output_tokens": 4,
+        },
+        "modelUsage": {
+            "claude-opus-5-5[1m]": {
+                "outputTokens": 4,
+                "canonicalModel": "claude-opus-5-5",
+            },
+        },
+    }
+)
+
+CLAUDE_OPUS_5_5_SYNTHETIC_MULTI_MODEL = json.dumps(
+    {
+        "type": "result",
+        "subtype": "success",
+        "usage": {
+            "input_tokens": 18,
+            "cache_creation_input_tokens": 100,
+            "cache_read_input_tokens": 500,
+            "output_tokens": 40,
+        },
+        "modelUsage": {
+            "claude-haiku-4-5": {
+                "outputTokens": 5,
+                "canonicalModel": "claude-haiku-4-5",
+            },
+            "claude-opus-5-5": {
+                "outputTokens": 35,
+                "canonicalModel": "claude-opus-5-5",
+            },
+        },
+    }
+)
+
+# Captured 2026-12-01 on CLI 2.1.233: `claude -p … --model claude-opus-5-5
+# --output-format stream-json --verbose`. The CLI rejects the model; usage is
+# all zeros and modelUsage is empty.
+CLAUDE_OPUS_5_5_CAPTURED_CLI_2133_ERROR = json.dumps(
+    {
+        "type": "result",
+        "subtype": "success",
+        "is_error": True,
+        "api_error_status": 400,
+        "result": (
+            "API Error: 400 Claude Code 2.1.233 does not support this model; "
+            "version 2.1.280 or newer is required"
+        ),
+        "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+        },
+        "modelUsage": {},
+        "total_cost_usd": 0,
+        "terminal_reason": "api_error",
+    }
+)
+
+
+def test_claude_opus_5_5_synthetic_cache_heavy_envelope_is_measured():
+    """AC1: a cache-heavy synthetic opus-5-5 success envelope measures exactly.
+
+    Weakness this kills: treating opus-5-5 as unrecognized and returning empty
+    usage, or recording only the uncached input_tokens and dropping the cache
+    figures (the understatement that produced this ticket's status note).
+    """
+    from loregarden.agents.run_usage import usage_status_for
+    from loregarden.models.domain import RunUsageStatus
+
+    usage = parse_run_usage(CLAUDE_OPUS_5_5_SYNTHETIC_CACHE_HEAVY, adapter=CliAdapter.CLAUDE)
+
+    assert usage.input_tokens == 2
+    assert usage.output_tokens == 4
+    assert usage.cache_read_tokens == 21786
+    assert usage.cache_write_tokens == 8579
+    assert usage.model == "claude-opus-5-5"
+    assert usage_status_for(usage, adapter=CliAdapter.CLAUDE) is RunUsageStatus.MEASURED
+
+
+def test_claude_opus_5_5_synthetic_multi_model_envelope_names_the_dominant_model():
+    """AC1: multi-model modelUsage still picks claude-opus-5-5 by output share.
+
+    Weakness this kills: naming the first map key (haiku) or the pin instead of
+    the dominant producer, so a cost query prices the turn against the wrong
+    model while still reporting MEASURED.
+    """
+    from loregarden.agents.run_usage import usage_status_for
+    from loregarden.models.domain import RunUsageStatus
+
+    usage = parse_run_usage(CLAUDE_OPUS_5_5_SYNTHETIC_MULTI_MODEL, adapter=CliAdapter.CLAUDE)
+
+    assert usage.input_tokens == 18
+    assert usage.output_tokens == 40
+    assert usage.cache_read_tokens == 500
+    assert usage.cache_write_tokens == 100
+    assert usage.model == "claude-opus-5-5"
+    assert usage_status_for(usage, adapter=CliAdapter.CLAUDE) is RunUsageStatus.MEASURED
+
+
+def test_claude_opus_5_5_captured_cli_error_envelope_is_unavailable(session):
+    """AC1: the real CLI 2.1.233 rejection must not look like a measured free turn.
+
+    Weakness this kills: counting all-zero usage as MEASURED (today's parser
+    does, via `_positive(0)` + `measured()`), which would let a run that never
+    executed on opus-5-5 enter a cost average as free work while still wearing
+    the pinned model name.
+    """
+    from loregarden.models.domain import RunUsageStatus
+
+    run = _run(session, "opus-5-5-error")
+    invocation = CliInvocation(argv=[], adapter="claude", model="claude-opus-5-5", effort="high")
+
+    record_usage(
+        session,
+        run,
+        stdout=CLAUDE_OPUS_5_5_CAPTURED_CLI_2133_ERROR,
+        invocation=invocation,
+    )
+    session.refresh(run)
+
+    assert run.usage_status is RunUsageStatus.UNAVAILABLE
+    assert run.input_tokens is None
+    assert run.output_tokens is None
+    assert run.cache_read_tokens is None
+    assert run.cache_write_tokens is None
