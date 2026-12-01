@@ -29,6 +29,7 @@ from loregarden.models.domain.memory_enums import MemoryNodeType
 from loregarden.services.memory_authority import SEARCH_GRAPH_KINDS, SEARCH_OBSIDIAN_KINDS
 from loregarden.services.memory_scope import search_basis
 from loregarden.services.retrieval_basis import Reduction, reduce_to
+from loregarden.services.retrieval_ordering import make_ordering
 from loregarden.services.sql_like import like_contains
 from loregarden.services.term_overlap import select_terms
 
@@ -136,7 +137,12 @@ def graph_rows_for_terms(
             tuple(params),
         ).fetchall()
     scored = [store.node_row(row) for row in rows]
-    scored.sort(key=lambda node: terms_matched(node, search_terms), reverse=True)
+    for node in scored:
+        count = terms_matched(node, search_terms)
+        ordering = make_ordering(count)
+        node["overlap"] = ordering
+        node["ordering"] = ordering
+    scored.sort(key=lambda node: node["ordering"].value, reverse=True)
     return scored
 
 
