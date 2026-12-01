@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     codex_model: str = ""
     lmstudio_base_url: str = "http://127.0.0.1:1234/v1"
     lmstudio_model: str = ""
+    #: Default-off closed-decision shadow beside classify DEFAULT
+    #: (lg-code-knowledge-1140). When true, records a DecisionResult without
+    #: steering the dispatched agent.
+    classify_shadow_decision: bool = False
     #: How many fresh-context iterations one LM Studio stage may take. Small
     #: local models drown in an ever-growing conversation long before a stage is
     #: done, so each iteration restarts from a prompt rebuilt out of the

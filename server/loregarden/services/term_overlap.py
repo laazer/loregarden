@@ -48,6 +48,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from loregarden.services.retrieval_ordering import make_ordering
+
 _MIN_TERM_LEN = 4
 _SCORED_BODY_CHARS = 600
 _WORD = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]+")
@@ -262,10 +264,15 @@ def rank_by_overlap(
     for candidate in candidates:
         overlap = len(query_terms & terms(_scored_text(candidate)))
         if overlap:
-            scored.append({**candidate, "overlap": overlap})
+            ordering = make_ordering(overlap)
+            scored.append({**candidate, "overlap": ordering, "ordering": ordering})
 
     scored.sort(
-        key=lambda row: (row["overlap"], row.get("updated_at") or "", row.get("id") or ""),
+        key=lambda row: (
+            row["overlap"].value,
+            row.get("updated_at") or "",
+            row.get("id") or "",
+        ),
         reverse=True,
     )
     return scored
