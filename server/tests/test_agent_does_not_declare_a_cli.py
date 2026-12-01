@@ -182,13 +182,15 @@ def test_r2_workspace_wins_when_ticket_is_default():
     assert resolve_effective_adapter(workspace=ws, ticket_adapter="") == "cursor"
 
 
-def test_r2_last_tier_is_settings_local():
+def test_r2_last_tier_is_settings_cli_adapter():
+    """The last tier is settings.cli_adapter, which ships as claude, never the
+    local stub (lg-protocol-executors-2843)."""
     from loregarden.config import Settings
 
-    assert Settings.model_fields["cli_adapter"].default == "local"
+    assert Settings.model_fields["cli_adapter"].default == "claude"
     ws = _workspace(cli_adapter="default")
-    assert resolve_effective_adapter(workspace=ws, ticket_adapter="default") == "local"
-    assert resolve_effective_adapter(workspace=None, ticket_adapter="default") == "local"
+    assert resolve_effective_adapter(workspace=ws, ticket_adapter="default") == "claude"
+    assert resolve_effective_adapter(workspace=None, ticket_adapter="default") == "claude"
 
 
 def test_r2_does_not_read_an_agent_dict():
@@ -335,9 +337,9 @@ def test_r6_pin_source_last_tier_is_process():
     assert adapter_pin_source(workspace=None) == "process"
 
 
-def test_r6_runtime_effective_names_local_process_not_agent():
+def test_r6_runtime_effective_names_the_process_not_agent():
     effective = resolve_runtime_effective(_workspace(cli_adapter="default"))
-    assert effective["cli_adapter"] == "local"
+    assert effective["cli_adapter"] == "claude"
     assert effective["cli_adapter_source"] == "process"
     src = inspect.getsource(resolve_runtime_effective)
     assert '"agent"' not in src or "cli_adapter_source" in src
@@ -378,7 +380,7 @@ def test_r7_restoring_v1_snapshot_with_adapter_does_not_write_a_cli(db_session):
         select(StudioAgent).where(StudioAgent.slug == "restored-role")
     ).one()
     assert not hasattr(row_after, "adapter")
-    assert resolve_effective_adapter(workspace=_workspace(cli_adapter="default")) == "local"
+    assert resolve_effective_adapter(workspace=_workspace(cli_adapter="default")) == "claude"
 
 
 def test_r7_no_agent_run_adapter_column():

@@ -91,6 +91,7 @@ from loregarden.services.invariant_registry import (
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
+    NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
     ORPHANED_SYMBOL_MAP_PARTITION,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
     PARKED_STARTS_KEEP_THEIR_KEY,
@@ -249,6 +250,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Report-only: a fixable land failure left blocked while it still has repair
     # turns means the routing in landing._repair_offer was bypassed (2831).
     _invariant(FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN, at_startup=False),
+    # Report-only: a workspace whose stages would run on the local stub with no
+    # pin choosing it passes every stage without a model (2843).
+    _invariant(NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB),
     # Same selection rule (nothing live behind the ticket), for the BLOCKED
     # terminal stage the step above leaves alone. It acts only when a read-only
     # merge preview says the landing would now succeed, so a conflict that is
