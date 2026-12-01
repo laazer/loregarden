@@ -6,6 +6,7 @@ import threading
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.cli import CliAgentExecutor
+from loregarden.agents.usage_absent import mark_interrupted_usage_if_cli_evidence
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -247,6 +248,7 @@ def fail_interrupted_runs(
     orch = OrchestrationService(session)
     failed: list[AgentRun] = []
     for run in session.exec(query).all():
+        mark_interrupted_usage_if_cli_evidence(session, run)
         orch.complete_run(run, status=RunStatus.FAILED, stderr=message)
         failed.append(run)
     return failed
@@ -551,6 +553,7 @@ def settle_expired_agent_runs(
         # was to reconstruct elapsed time from two timestamps and guess at the
         # lease. Recording the inputs makes the row self-contained — and would
         # have shown immediately whether the run really looked unrenewed.
+        mark_interrupted_usage_if_cli_evidence(session, run)
         OrchestrationService(session).complete_run(
             run,
             status=RunStatus.FAILED,
@@ -614,6 +617,7 @@ def settle_orphaned_agent_runs(
             parent.run_code,
             parent.status.value,
         )
+        mark_interrupted_usage_if_cli_evidence(session, run)
         OrchestrationService(session).complete_run(
             run, status=RunStatus.FAILED, stderr=message, advance_workflow=False
         )

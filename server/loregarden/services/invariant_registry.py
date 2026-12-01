@@ -92,6 +92,7 @@ from loregarden.services.run_ending_invariants import (
     RUNS_COMPLETE_ONCE,
 )
 from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
+from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 from loregarden.services.scope_invariants import (
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
@@ -1352,6 +1353,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDED_WORK_REACHES_THE_BASE,
     RUNS_COMPLETE_ONCE,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
+    TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     IDLE_TICKETS_ARE_HELD,
     STALE_PARKS_ARE_CLOSED,

@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from loregarden.agents.usage_absent import backstop_unknown_as_not_run
 from loregarden.core.event_bus import event_bus
 from loregarden.core.state_machine import StateMachine
 from loregarden.core.workflow_loader import stage_display_name
@@ -1076,6 +1077,7 @@ class OrchestrationService:
             run.stderr = recovered
         else:
             run.stderr = stderr
+        backstop_unknown_as_not_run(self.session, run, status=status)
         set_run_status(run, status, failure_text=run.stderr)
         run.finished_at = datetime.now(timezone.utc)
         self.session.add(run)

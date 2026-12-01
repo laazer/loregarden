@@ -719,9 +719,12 @@ def _record_external_usage(
     ``complete_run`` commits the run's terminal status before touching the
     ticket.
 
-    Only what was reported is written. A harness that sends nothing leaves the
-    columns NULL, and a harness that reports usage but no paths keeps the
-    ``[]`` it was created with, which already means "nothing recorded here".
+    Only what was reported is written for the token columns. A harness that
+    omits the usage block entirely (``usage is None``) is UNAVAILABLE — the
+    same answer as an empty block — never UNKNOWN: "not attempted" and "tried
+    and had nothing" must not collapse (lg-cycles-one-2849). A harness that
+    reports usage but no paths keeps the ``[]`` it was created with, which
+    already means "nothing recorded here".
     """
     if usage is not None:
         run.input_tokens = usage.input_tokens
@@ -736,14 +739,15 @@ def _record_external_usage(
         run.usage_status = (
             RunUsageStatus.MEASURED if usage.measured() else RunUsageStatus.UNAVAILABLE
         )
+    else:
+        run.usage_status = RunUsageStatus.UNAVAILABLE
     if changed_paths:
         run.changed_paths_json = json.dumps(sorted(set(changed_paths)))
         # Marked here too: a value without its marker reads as "no record",
         # and this is the other writer of that column.
         run.changed_paths_recorded_at = datetime.now(timezone.utc)
-    if usage is not None or changed_paths:
-        session.add(run)
-        session.commit()
+    session.add(run)
+    session.commit()
 
 
 def _refuse_unsettled_pass(
