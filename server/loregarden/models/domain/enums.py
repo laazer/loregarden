@@ -264,12 +264,6 @@ COMPATIBILITY_POSTURE_CONTRACT: dict[CompatibilityPosture, str] = {
 }
 
 
-class CycleStatus(str, Enum):
-    PLANNED = "planned"
-    ACTIVE = "active"
-    COMPLETED = "completed"
-
-
 class StageStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"

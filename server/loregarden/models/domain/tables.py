@@ -12,7 +12,6 @@ from loregarden.models.domain.enums import (
     ApprovalStatus,
     BoundaryVerdict,
     BtwStatus,
-    CycleStatus,
     EventType,
     ExternalHarness,
     MemoryBriefingAssembly,
@@ -85,20 +84,6 @@ class Workspace(SQLModel, table=True):
     # lists it apart from the active ones. Display only: its tickets, runs and
     # instances are untouched, and restoring clears it.
     archived_at: datetime | None = None
-
-
-class Cycle(SQLModel, table=True):
-    __tablename__ = "cycles"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    workspace_id: str = Field(foreign_key="workspaces.id", index=True)
-    name: str
-    status: CycleStatus = Field(
-        default=CycleStatus.PLANNED,
-        sa_column=str_enum_column(CycleStatus, CycleStatus.PLANNED),
-    )
-    goal: str = ""
-    created_at: datetime = Field(default_factory=utcnow)
 
 
 class WorkflowTemplate(SQLModel, table=True):
@@ -207,7 +192,6 @@ class Ticket(SQLModel, table=True):
     is_integration_point: bool = Field(default=False)
     # A standing Inventory area: never completes, holds no blueprint.
     is_theme: bool = Field(default=False)
-    cycle_id: str | None = Field(default=None, foreign_key="cycles.id", index=True)
     acceptance_criteria_json: str = "[]"
     #: The criteria an operator has ticked off, by text (services.acceptance_criteria).
     checked_criteria_json: str = "[]"
