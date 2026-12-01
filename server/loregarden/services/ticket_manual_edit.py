@@ -15,7 +15,7 @@ unchanged.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loregarden.core.event_bus import EventType, event_bus
 from loregarden.models.domain import (
@@ -37,6 +37,7 @@ from loregarden.services.acceptance_criteria import (
 from loregarden.services.compatibility_posture import apply_compatibility_posture
 from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.hierarchy_service import reparent_ticket
+from loregarden.services.piece_model import PIECE_FIELD_NAMES, piece_fields_of, resolve_piece_edit
 from loregarden.services.ticket_growth_guard import guard_description_growth
 from loregarden.services.ticket_rollup import reconcile_ancestors, reconcile_lineage
 from loregarden.services.ticket_state_service import choose
@@ -175,13 +176,42 @@ def _apply_criteria_checks(ticket: Ticket, body: UpdateTicketRequest) -> None:
     ticket.checked_criteria_json = serialize_checked(checked, criteria)
 
 
+def _work_model_after(ticket: Ticket, body: UpdateTicketRequest) -> dict[str, Any] | None:
+    """The work-model fields this edit leaves, refused unless whole; None when it names none.
+
+    `exclude_unset`, so an estimate bound sent as None (a clear) is told from one not sent.
+    """
+    sent = body.model_dump(include=set(PIECE_FIELD_NAMES), exclude_unset=True)
+    return resolve_piece_edit(ticket, sent) if sent else None
+
+
+def _apply_work_model(ticket: Ticket, after: dict[str, Any] | None) -> bool:
+    """Assign the validated work-model state; whether it changed a value."""
+    if after is None:
+        return False
+    before = piece_fields_of(ticket)
+    ticket.kind = after["kind"]
+    ticket.is_conceptual = after["is_conceptual"]
+    ticket.estimate_low_cycles = after["estimate_low_cycles"]
+    ticket.estimate_high_cycles = after["estimate_high_cycles"]
+    ticket.risk_cause = after["risk_cause"]
+    ticket.risk_effect = after["risk_effect"]
+    ticket.risk_impact = after["risk_impact"]
+    ticket.is_integration_point = after["is_integration_point"]
+    ticket.is_theme = after["is_theme"]
+    return piece_fields_of(ticket) != before
+
+
 def _apply_operator_edits(ticket: Ticket, body: UpdateTicketRequest) -> None:
     """Apply the fields a human edits directly (title, description, criteria, posture).
 
     Module-level rather than another branch inside update_ticket_manual, which is
     already well past its statement budget.
     """
+    # Refused before anything is assigned, like the content guards.
+    work_model = _work_model_after(ticket, body)
     content_updated = _apply_content_edits(ticket, body)
+    content_updated |= _apply_work_model(ticket, work_model)
     _apply_criteria_checks(ticket, body)
 
     if body.priority is not None:
