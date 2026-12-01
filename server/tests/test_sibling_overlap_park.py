@@ -35,7 +35,13 @@ from loregarden.services.sibling_overlap_park import (
     overlaps_to_park_on,
     park_for_sibling_overlap,
 )
-from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
+from loregarden.services.sibling_overlap_resolution import (
+    WAIT_REFUSED_PREFIX,
+    SiblingOverlapPark,
+)
+from loregarden.services.sibling_overlap_strands import (
+    tickets_stranded_by_a_refused_overlap_wait,
+)
 from loregarden.services.ticket_dependencies import TicketDependencyService
 from loregarden.services.worktree_snapshot import read_tree
 from loregarden.testing.factories import make_artifact, make_ticket
@@ -253,7 +259,12 @@ def test_ignoring_the_card_orders_nothing(db_session, parked):
     assert ticket.workflow_stage_status == StageStatus.BLOCKED
 
 
-def test_wait_that_would_close_a_loop_blocks_with_the_reason(db_session, parked):
+def test_wait_on_a_sibling_already_waiting_for_the_ticket_lets_it_go_first(db_session, parked):
+    """Both siblings parked on each other and both answered Wait: the second goes first.
+
+    Linking the reverse edge would close a loop; blocking instead left one
+    ticket blocked and the other waiting for it to land (2848/2849, 12-01).
+    """
     ticket, sibling, approval = parked
     TicketDependencyService(db_session).add_dependency(sibling.id, ticket.id)
 
@@ -261,10 +272,66 @@ def test_wait_that_would_close_a_loop_blocks_with_the_reason(db_session, parked)
         ApprovalService(db_session).resolve(approval.id, approved=False)
 
     db_session.refresh(ticket)
-    assert ticket.workflow_stage_status == StageStatus.BLOCKED
-    assert "already waits for" in ticket.blocking_issues
     assert _edges(db_session, ticket) == set()
-    assert not scheduled.called
+    assert ticket.workflow_stage_status == StageStatus.PENDING
+    assert ticket.blocking_issues == ""
+    assert scheduled.called
+    assert tickets_stranded_by_a_refused_overlap_wait(db_session) == []
+
+
+def test_a_sibling_waiting_through_its_child_counts_as_waiting(db_session, parked):
+    """A parent waits for its children, so a sibling whose child waits for the ticket waits too."""
+    ticket, sibling, approval = parked
+    child = make_ticket(
+        db_session,
+        workspace_id=ticket.workspace_id,
+        external_id="sib-overlap-child",
+        parent_ticket_id=sibling.id,
+    )
+    TicketDependencyService(db_session).add_dependency(child.id, ticket.id)
+
+    with mock.patch("loregarden.services.orchestration_resume.schedule_orchestration"):
+        ApprovalService(db_session).resolve(approval.id, approved=False)
+
+    db_session.refresh(ticket)
+    assert _edges(db_session, ticket) == set()
+    assert ticket.workflow_stage_status == StageStatus.PENDING
+
+
+def test_wait_links_only_the_siblings_not_already_waiting(db_session, parked):
+    ticket, sibling, approval = parked
+    other = make_ticket(
+        db_session,
+        workspace_id=ticket.workspace_id,
+        external_id="sib-overlap-2",
+        parent_ticket_id=sibling.parent_ticket_id,
+        state=TicketState.IN_PROGRESS,
+    )
+    TicketDependencyService(db_session).add_dependency(sibling.id, ticket.id)
+    approval.tool_input_json = SiblingOverlapPark(
+        sibling_ids=[sibling.id, other.id],
+        sibling_external_ids=[sibling.external_id, other.external_id],
+    ).model_dump_json()
+    db_session.add(approval)
+    db_session.commit()
+
+    with mock.patch("loregarden.services.orchestration_resume.schedule_orchestration"):
+        ApprovalService(db_session).resolve(approval.id, approved=False)
+
+    db_session.refresh(ticket)
+    assert _edges(db_session, ticket) == {other.id}
+    assert ticket.workflow_stage_status == StageStatus.PENDING
+
+
+def test_a_ticket_blocked_on_a_refused_wait_is_reported(db_session, parked):
+    ticket, _, _ = parked
+    ticket.blocking_issues = f"{WAIT_REFUSED_PREFIX} sib-overlap already waits for it"
+    db_session.add(ticket)
+    db_session.commit()
+
+    violations = tickets_stranded_by_a_refused_overlap_wait(db_session)
+
+    assert [v.subject_id for v in violations] == [ticket.id]
 
 
 # -- at dispatch ------------------------------------------------------------
