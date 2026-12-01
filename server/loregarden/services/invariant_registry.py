@@ -85,6 +85,7 @@ from loregarden.services.reference_survey.invariants import (
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
 )
+from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_IN_LOREGARDEN
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
 from loregarden.services.run_ending_invariants import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
@@ -1291,6 +1292,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDING_RESOLVERS_HAVE_A_LOOP,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
+    RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
     LANDING_BLOCKS_CLEAR,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
     PUBLISH_CARDS_CLOSE,

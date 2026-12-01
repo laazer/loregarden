@@ -56,7 +56,7 @@ from loregarden.mcp.reference_tool import TOOL_DEFINITION as REFERENCE_TOOL_DEFI
 from loregarden.mcp.research_tools import RESEARCH_TOOL_DEFINITIONS
 from loregarden.mcp.stage_ask_tool import STAGE_ASK_TOOL_DEFINITIONS
 from loregarden.mcp.survey_tools import TOOL_DEFINITIONS as SURVEY_TOOL_DEFINITIONS
-from loregarden.mcp.ticket_edit_tools import normalize_update_ticket_args
+from loregarden.mcp.ticket_edit_tools import normalize_update_ticket_args, normalize_work_model_args
 from loregarden.mcp.ticket_ops_tools import (
     TICKET_OPS_TOOL_DEFINITIONS,
     execute_ticket_ops_tool,
@@ -330,6 +330,11 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
         }
         if payload["priority"] is None:
             payload["priority"] = 3
+        payload.update(
+            normalize_work_model_args(
+                args, coerce_int=_coerce_optional_int, coerce_bool=_coerce_optional_bool
+            )
+        )
         return payload
 
     if name == "loregarden_write_handoff":

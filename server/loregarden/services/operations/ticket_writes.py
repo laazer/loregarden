@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     TicketState,
     UpdateTicketRequest,
     WorkItemType,
+    WorkKind,
 )
 from loregarden.services.acceptance_criteria import CRITERIA_MODES, load_criteria, merge_criteria
 from loregarden.services.agent_ticket_filing import (
@@ -48,6 +49,7 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.piece_model import ESTIMATE_BOUNDS, PIECE_FIELD_NAMES, parse_kind
 from loregarden.services.ticket_dependencies import resolve_prerequisites
 from loregarden.services.ticket_detail_view import ticket_detail
 from loregarden.services.ticket_revision_guard import guard_ticket_revision
@@ -100,6 +102,28 @@ class TicketCreateArgs(BaseModel):
     description: nothing dispatches a ticket until these are done and landed. Cannot be this
     ticket's parent or any ancestor — a parent is done only when its children are.
     """
+    kind: str | None = Field(default=None, json_schema_extra=one_of(WorkKind))
+    """What the work is for, independent of its type. Default: fix for a bug, else build."""
+    is_conceptual: bool = False
+    """An unknown region carrying an estimate range and a risk record, with no runnable work yet.
+    Requires estimate_low_cycles, estimate_high_cycles, risk_cause, risk_effect and risk_impact.
+    """
+    estimate_low_cycles: int | None = None
+    """Low end of the estimate range, in whole cycles (0 or more). Set both bounds or neither."""
+    estimate_high_cycles: int | None = None
+    """High end of the estimate range, in whole cycles; not below the low end."""
+    risk_cause: str = ""
+    """Risk record: what could go wrong (required when conceptual)."""
+    risk_effect: str = ""
+    """Risk record: what that does (required when conceptual)."""
+    risk_impact: str = ""
+    """Risk record: what it costs (required when conceptual)."""
+    is_integration_point: bool = False
+    """Descendants' work lands on this ticket's branch; its whole subtree must share one
+    workspace.
+    """
+    is_theme: bool = False
+    """A standing Inventory area: never completes and never holds a blueprint."""
 
 
 @dataclass(frozen=True)
@@ -172,6 +196,7 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
         depends_on=prerequisites,
         created_by="agent" if run is not None else "user",
         on_insert=on_insert,
+        **args.model_dump(include=set(PIECE_FIELD_NAMES)),
     )
     if run is not None:
         record_filing(session, run, ticket)
@@ -270,6 +295,27 @@ class TicketUpdateArgs(BaseModel):
     stage_updates: dict[str, StageStatus] | None = None
     compatibility_posture: str | None = None
     git_automation: dict[str, bool | int | str] | None = None
+    kind: str | None = Field(default=None, json_schema_extra=one_of(WorkKind))
+    """New kind: what the work is for, independent of its type."""
+    is_conceptual: bool | None = None
+    """Mark the ticket an unknown region. The edit is refused unless the result carries an
+    estimate range and all three risk parts."""
+    estimate_low_cycles: int | None = None
+    """New low end of the estimate range, in whole cycles. Both bounds stay set or both null."""
+    estimate_high_cycles: int | None = None
+    """New high end of the estimate range, in whole cycles; not below the low end."""
+    risk_cause: str | None = None
+    """New risk cause."""
+    risk_effect: str | None = None
+    """New risk effect."""
+    risk_impact: str | None = None
+    """New risk impact."""
+    is_integration_point: bool | None = None
+    """Whether descendants' work lands on this ticket's branch; refused if its subtree already
+    spans workspaces.
+    """
+    is_theme: bool | None = None
+    """Whether this is a standing Inventory area."""
 
 
 #: Fields that reach `UpdateTicketRequest` as they arrive.
@@ -289,6 +335,14 @@ _AS_SENT = frozenset(
         "stage_updates",
         "compatibility_posture",
         "git_automation",
+        "is_conceptual",
+        "estimate_low_cycles",
+        "estimate_high_cycles",
+        "risk_cause",
+        "risk_effect",
+        "risk_impact",
+        "is_integration_point",
+        "is_theme",
     }
 )
 
@@ -328,6 +382,9 @@ def collect_update_fields(ticket: Ticket, args: TicketUpdateArgs) -> dict[str, A
     """
     refuse_unpaired_stage_status(args.stage_key, args.stage_status)
     fields = args.model_dump(include=_AS_SENT, exclude_none=True)
+    # A bound sent as null is a clear, not "not supplied": it must reach the
+    # applier so the range is judged on the state it leaves.
+    fields.update(args.model_dump(include=set(ESTIMATE_BOUNDS) & args.model_fields_set))
     if args.stage_key and args.stage_status is None and args.workflow_stage_key is None:
         # A stage with no status moves the cursor to it, as `set_ticket_workflow`
         # does; `update_ticket_manual` would otherwise drop the key and answer 200.
@@ -335,6 +392,8 @@ def collect_update_fields(ticket: Ticket, args: TicketUpdateArgs) -> dict[str, A
         fields["workflow_stage_key"] = args.stage_key.strip()
     if args.state is not None:
         fields["state"] = TicketState(args.state)
+    if args.kind is not None:
+        fields["kind"] = parse_kind(args.kind)
     fields.update(_criteria_fields(ticket, args))
     if args.tags is not None:
         fields["tags"] = normalize_tags(args.tags)
