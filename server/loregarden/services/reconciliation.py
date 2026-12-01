@@ -90,6 +90,7 @@ from loregarden.services.invariant_registry import (
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
+    NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
     ORPHANED_SYMBOL_MAP_PARTITION,
@@ -380,6 +381,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A race lost to a run already doing the work is never the ticket's block
     # (lg-milestone-that-1216). Report-only: it says which run finished the work.
     _invariant(NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN),
+    _invariant(NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT),
     # After holds resume: dropping a parent-edge must not unpark a ticket whose
     # only remaining wait was the illegal one (release requires an edge).
     _invariant(NO_TICKET_DEPENDS_ON_AN_ANCESTOR),

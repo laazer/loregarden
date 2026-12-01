@@ -200,6 +200,26 @@ def mark_a_code_site(repo: Path, relpath: str, *, line: str = "500 tickets") -> 
     Re-baselining 26 contract assertions to cover one filter is the wrong
     trade; a test that needs a scanned member available to leak asks for one.
     """
+    pointer = _write_marked_site(repo, relpath, line)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"a marked site in {relpath}")
+    return pointer
+
+
+def mark_code_sites(repo: Path, relpaths: list[str]) -> list[str]:
+    """`mark_a_code_site` for many files in one commit; return their pointers.
+
+    One commit, not one per file: 200 files at two git calls each put
+    `test_a_ticket_filter_returns_only_that_tickets_members` over the slow-test
+    ceiling on CI (5.36 s against 5.31 s, PR 1077).
+    """
+    pointers = [_write_marked_site(repo, relpath, "500 tickets") for relpath in relpaths]
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"{len(relpaths)} marked sites")
+    return pointers
+
+
+def _write_marked_site(repo: Path, relpath: str, line: str) -> str:
     target = repo / relpath
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
@@ -208,6 +228,4 @@ def mark_a_code_site(repo: Path, relpath: str, *, line: str = "500 tickets") -> 
         "    return 1\n",
         encoding="utf-8",
     )
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", f"a marked site in {relpath}")
     return f"{relpath}:2"

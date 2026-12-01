@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus, StageStatus, Ticket
 from loregarden.services.sibling_overlap_resolution import (
+    WAIT_REFUSED_PREFIX,
     is_sibling_overlap_park,
     wait_for_siblings,
 )
@@ -145,7 +146,7 @@ def _wait_for_siblings_instead(
         wait_for_siblings(session, ticket, approval)
     except DependencyCycleError as exc:
         logger.warning("could not make %s wait for its siblings: %s", ticket.external_id, exc)
-        return False, f"Could not wait for the overlapping siblings: {exc}"
+        return False, f"{WAIT_REFUSED_PREFIX} {exc}"
     return True, ""
 
 
