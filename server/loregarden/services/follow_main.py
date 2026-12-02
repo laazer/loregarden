@@ -80,6 +80,8 @@ class _RunningBuild:
     head: str = ""
     #: The head a reload was last requested for, so a refused build is asked once.
     reload_requested_for: str = ""
+    #: When this worker booted; None until `remember_running_build` runs.
+    booted_at: datetime | None = None
 
 
 _running = _RunningBuild()
@@ -95,6 +97,12 @@ def remember_running_build(repo_root: Path | None = None) -> None:
         logger.warning("follow-main: cannot read the running build's HEAD in %s", root)
         _running.head = ""
     _running.reload_requested_for = ""
+    _running.booted_at = datetime.now(timezone.utc)
+
+
+def running_build() -> tuple[str, datetime | None]:
+    """The commit this worker booted on ("" when unreadable) and when it booted."""
+    return _running.head, _running.booted_at
 
 
 def is_server_checkout(workspace: Workspace) -> bool:
