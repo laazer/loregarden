@@ -652,6 +652,32 @@ details[open] > .initiative-group-summary::before {
   white-space: nowrap;
 }
 
+.initiative-activity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+  font-size: var(--fs-small);
+}
+
+.initiative-activity > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.initiative-activity dt {
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+.initiative-activity dd {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+}
+
 .initiative-table-count {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
