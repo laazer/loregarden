@@ -31,6 +31,7 @@ class McpTool(StrEnum):
     RECORD_FIX_COVERAGE = "loregarden_record_fix_coverage"
     ASK_OPERATOR = "loregarden_ask_operator"
     LIST_OPERATOR_QUESTIONS = "loregarden_list_operator_questions"
+    RELAY_OPERATOR_ANSWER = "loregarden_relay_operator_answer"
     RECORD_ASSERTED_NOT_PROVEN = "loregarden_record_asserted_not_proven"
     OPEN_CLAIMS = "loregarden_open_claims"
     WRITE_DOCUMENT = "loregarden_write_document"
@@ -345,6 +346,10 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # Files an inbox card, or the decision block a stage would raise anyway;
         # gating the question behind a click would ask whether it may ask.
         McpTool.ASK_OPERATOR,
+        # Answers an inbox item, but only with the operator's own words, which the
+        # handler finds in their chat or labels as given outside it. Gating it
+        # would ask the operator to approve passing on what they just said.
+        McpTool.RELAY_OPERATOR_ANSWER,
         # Filing what we believe without proof must be cheaper than staying
         # quiet about it: an approval card on the record is how the class stays
         # empty. Reading it is a read.
@@ -520,6 +525,9 @@ ORCHESTRATED_DENIED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         #: still be running. An agent that finds the pool full has a legitimate
         #: reason to want this and no way to know whose work it would break.
         McpTool.FORCE_RELEASE_DOCKER_LEASE,
+        # A stage is not talking to the operator, and answering the inbox from
+        # inside one would let it sign off its own gate (`services.operator_relay`).
+        McpTool.RELAY_OPERATOR_ANSWER,
         # CREATE_TICKET was here (a9-create-ticket-mcp-tool) while the review
         # contract told reviewers to file findings with it. Denied the tool, a
         # reviewer filed lg-milestone-that-1315 by curling the REST API instead,

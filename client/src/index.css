@@ -5437,6 +5437,15 @@ button.send-leaf:hover:not(:disabled) {
   min-width: 0;
 }
 
+/* Shrinks before the title does: the words are one hover away, the title is the row's name. */
+.approval-history-relay {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .approval-history-meta {
   flex: none;
   font-size: var(--fs-micro);

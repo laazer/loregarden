@@ -152,11 +152,22 @@ export interface ApprovalHistoryItem {
   stage_key: string;
   stage_name: string;
   status: "approved" | "rejected" | "ignored";
-  /** "automation" for an auto_approve run's own sign-off; "" for a person. */
+  /** "automation" for an auto_approve run's own sign-off; "" for a person; "operator_relay" for an agent passing on their words. */
   resolved_by: string;
   resolved_at: string;
   ticket_id: string;
   ticket_external_id: string;
+  /** Mirrors `RelayRecord`: present when an agent answered with the operator's words. */
+  relay?: ApprovalRelay | null;
+}
+
+/** The operator's words an agent answered an inbox item with (`services/operator_relay_record.py`). */
+export interface ApprovalRelay {
+  operator_words: string;
+  /** Found in one of their Loregarden chat messages, or recorded as given from elsewhere. */
+  source: "loregarden_chat" | "outside_loregarden";
+  relayed_by: string;
+  message_id: string;
 }
 
 /** A file uploaded with a Home chat turn. Text is inlined for the agent; images go by path. */
