@@ -44,17 +44,39 @@ export function defaultAnswers(
 }
 
 /**
- * True when the operator's pick differs from the agent's default, which
- * sends the `affects` stage back. A typed custom answer counts as a pick.
+ * True when the operator's answer differs from the agent's default, which
+ * sends the `affects` stage back. A typed custom answer counts as a pick, and
+ * words typed beside the default do too: the server delivers them as an
+ * override, since a confirm would carry them nowhere.
  */
 export function isOverride(
   meta: OperatorQuestionMeta,
   answers: Record<string, string | string[]>,
   customText: Record<string, string>,
+  words = "",
 ): boolean {
+  if (words.trim()) return true;
   const typed = Object.values(customText).find((text) => text.trim());
   const chosen = typed?.trim() ?? Object.values(answers)[0];
   return typeof chosen === "string" && chosen !== "" && chosen !== meta.default;
+}
+
+/**
+ * The options the asking agent marked as meaningless without the operator's
+ * own words ("Reject — say what is wrong"). Read for any kind, since a
+ * blocking question arrives as a decision carrying the same annotation.
+ */
+export function optionsNeedingWords(approval: Approval): string[] {
+  try {
+    const payload = JSON.parse(approval.tool_input_json || "{}") as {
+      operator_question?: { needs_words?: unknown };
+    };
+    const listed = payload.operator_question?.needs_words;
+    return Array.isArray(listed) ? listed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    /* silent-ok: an unreadable payload asks for no words here; the server still refuses a pick that needs them */
+    return [];
+  }
 }
 
 /**

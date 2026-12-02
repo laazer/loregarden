@@ -327,6 +327,20 @@ def chosen_option(approval: Approval, answers: dict[str, str | list[str]] | None
     return str(raw or "").strip()
 
 
+def with_operator_words(choice: str, response_text: str) -> str:
+    """A person's pick, with whatever they typed beside it.
+
+    The card sends the pick and the typed words separately. Reading `pick or
+    words` kept only the pick, so on blob-sprite-studio-190 "Reject — regenerate
+    canonical (say what is wrong)" reached the agent with nothing said, and the
+    agent guessed the defects itself.
+    """
+    words = response_text.strip()
+    if not choice or not words or words == choice:
+        return choice or words
+    return f"{choice}\nIn the operator's words: {words}"
+
+
 #: What each way of acting on an answer is called in the history.
 _DECISION_OUTCOMES: dict[OrchestratorDecision, str] = {
     OrchestratorDecision.REQUEUED_AFTER_DECISION: "requeued there",
@@ -413,6 +427,7 @@ def resolve_block_decision(
     if choice in OPERATION_DECISION_OPTIONS:
         _settle_operation_criteria(session, orch, ticket, approval, choice=choice)
         return True
+    choice = with_operator_words(choice, response_text)
     record_decision_outcome(session, ticket, approval, choice=choice)
     requeue_stage(
         session,

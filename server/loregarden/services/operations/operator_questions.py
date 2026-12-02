@@ -67,6 +67,11 @@ class AskOperatorCall(BaseModel):
     answer that changes criteria, scope or tests stops it regardless."""
     context: str = ""
     """What you saw that raised the question: the file, the criterion, the conflict."""
+    needs_words: list[str] = []
+    """Options that mean nothing without the operator's own words, such as "Reject — say what
+    is wrong". The operator cannot pick one without typing what. Never the default. If you
+    offer an option asking the operator to explain, list it here: otherwise it can arrive with
+    nothing said, and you would have to guess."""
     stage_key: str = ""
     """The asking stage, when the call is not made from a stage run. Defaults to the run's
     stage, then the ticket's current stage."""
@@ -98,6 +103,7 @@ def _ask(session: Session, call: AskOperatorCall, caller: Caller) -> dict[str, A
             affects=call.affects.strip(),
             blocking=call.blocking,
             context=call.context,
+            needs_words=tuple(call.needs_words),
             stage_key=call.stage_key.strip(),
             run_id=caller.run_id,
         ),
