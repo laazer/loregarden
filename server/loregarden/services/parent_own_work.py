@@ -14,6 +14,13 @@ Nothing in the database says reliably that a ticket wrote code: planning stages
 record paths too, and agents create tickets with no finding row. The branch
 does. So this asks git, and only at the moment of closing, which is rare: never
 on a read.
+
+A tree's root has a second branch of its own: `integration/<root>`, where every
+child lands. The root closing is the tree's summary too, and it says nothing
+true while that branch holds work the base lacks. lor-shared-groundwork-52 was
+closed `done` with 63 commits on its integration branch and no publish ever on
+record, in a workspace whose profile did not push trees at all; its children
+then spent a week blocked on a conflict nobody was going to deliver past.
 """
 
 from __future__ import annotations
@@ -21,14 +28,15 @@ from __future__ import annotations
 import logging
 
 from loregarden.agents.registry import SPEC_AGENT_ID
-from loregarden.models.domain import StageStatus, Ticket
+from loregarden.models.domain import StageStatus, Ticket, WorkItemType
 from loregarden.models.domain.stage_types import StageType
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.git_automation_config import base_branch
 from loregarden.services.git_merge_noco import rev
 from loregarden.services.landing_carried_work import carries_own_work
-from loregarden.services.target_branch import target_branch_name
+from loregarden.services.target_branch import integration_branch_for, target_branch_name
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_root import subtree_root
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map
@@ -102,11 +110,14 @@ def unlanded_own_work(session: Session, ticket: Ticket) -> str:
     git cannot tell, the answer is a reason too: closing on "unknown" is how the
     work was lost.
     """
-    if ticket.landed_sha:
-        return ""
-    gate = own_gate_pending(session, ticket)
-    if gate:
-        return gate
+    tree = unlanded_tree(session, ticket)
+    if tree or ticket.landed_sha:
+        return tree
+    return own_gate_pending(session, ticket) or _unlanded_own_branch(session, ticket)
+
+
+def _unlanded_own_branch(session: Session, ticket: Ticket) -> str:
+    """Why ``ticket``'s own branch holds work its target and base lack, or ""."""
     workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         return ""
@@ -138,4 +149,53 @@ def unlanded_own_work(session: Session, ticket: Ticket) -> str:
         f"Its children are resolved, but its own branch {branch} carries work that is on "
         f"neither {target} nor {base}. Land it (loregarden_land_ticket), or close it saying "
         "where the work went."
+    )
+
+
+def unlanded_tree(session: Session, ticket: Ticket) -> str:
+    """Why ``ticket``, a tree's root, must not close over its tree's work, or "".
+
+    "" when ``ticket`` roots no tree, when its integration branch does not exist
+    or is held by the base, or when that very tip is published (its PR carries
+    it: `landed_branch`/`landed_sha`, as `unpublished_trees` reads them). The
+    workspace's push policy does not matter: a tree that is never published is
+    exactly the one whose root must not read done.
+    """
+    if ticket.work_item_type is WorkItemType.INITIATIVE:
+        return ""
+    if subtree_root(session, ticket).id != ticket.id:
+        return ""
+    workspace = workspace_for_ticket(session, ticket)
+    if workspace is None:
+        return ""
+    repo_root = resolve_workspace_root(workspace)
+    if not (repo_root / ".git").exists():
+        return ""
+    branch = integration_branch_for(ticket)
+    tip = rev(repo_root, f"refs/heads/{branch}")
+    if not tip or (ticket.landed_branch == branch and ticket.landed_sha == tip):
+        return ""
+    base = base_branch(workspace)
+    try:
+        for ref in _holders(base, base):
+            held_by = rev(repo_root, ref)
+            if held_by and landing_commit(repo_root, tip, held_by):
+                return ""
+    except RuntimeError as exc:
+        logger.warning(
+            "Could not tell whether %s's tree on %s reached %s: %s",
+            ticket.external_id,
+            branch,
+            base,
+            exc,
+        )
+        return (
+            f"Could not tell whether its tree's branch {branch} has reached {base} ({exc}), so "
+            "it is not closed as its children's summary."
+        )
+    return (
+        f"Its children are resolved, but its tree's branch {branch} holds work {base} does "
+        f"not have, and no publish of {tip[:12]} is on record. Publish it "
+        f"(loregarden_land_ticket ticket_id={ticket.external_id}), or close it saying where "
+        "the work went."
     )

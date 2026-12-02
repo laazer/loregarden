@@ -51,6 +51,7 @@ from loregarden.services.exit_action_approvals import ExitActionApprovalMixin
 from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.gate_approvals import create_workflow_gate_approval, gate_would_skip_work
 from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
+from loregarden.services.integration_branch_health import refuse_closing_conflicted
 from loregarden.services.landing import land_before_done
 from loregarden.services.operator_questions import (
     refuse_unappliable_answer,
@@ -1190,8 +1191,10 @@ class ApprovalService(ExitActionApprovalMixin):
             raise ValueError("Approval already resolved")
         refuse_rerunning_a_closed_ticket(self.session, approval)
         refuse_answering_a_stale_park(self.session, approval)
-        # Approve and reject both close it; neither may lose unpublished work.
+        # Approve and reject both close it; neither may lose unpublished work,
+        # nor hide a conflict that still stops the tree.
         refuse_closing_unpublished(self.session, approval)
+        refuse_closing_conflicted(self.session, approval)
 
         if approved:
             # Work nobody did is the first refusal; then what the gate's own
@@ -1251,6 +1254,7 @@ class ApprovalService(ExitActionApprovalMixin):
         approval = self.session.get(Approval, approval_id)
         if approval is not None and approval.status is ApprovalStatus.PENDING:
             refuse_closing_unpublished(self.session, approval)
+            refuse_closing_conflicted(self.session, approval)
         return ignore_approval(
             self.session,
             approval_id,

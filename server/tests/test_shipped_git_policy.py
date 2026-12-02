@@ -82,9 +82,21 @@ def test_loremaker_commits_its_stage_work_and_publishes_nothing():
     assert config.worktree is True
 
 
-@pytest.mark.parametrize("slug", ["lore-eden", "a-workspace-with-no-profile"])
+def test_lore_eden_publishes_its_trees_and_opens_but_never_auto_merges_their_prs():
+    """Asked for on 2026-12-02, after integration/lor-shared-groundwork-52 held 63
+    commits that existed only locally while its milestone read done. Auto-merge
+    stays off until someone decides lore-eden trees may reach `main` unreviewed."""
+    config = resolve_git_automation(_workspace("lore-eden"))
+
+    assert enabled_steps(config) == ["commit", "push"]
+    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr"]
+    assert config.tree_auto_merge is False and config.auto_merge is False
+
+
+@pytest.mark.parametrize("slug", ["a-workspace-with-no-profile"])
 def test_every_other_workspace_still_publishes_nothing(slug: str):
-    """The change was scoped to loregarden, blobert and loremaker's commit, and stays that way until asked.
+    """The change was scoped to loregarden, blobert, lore-eden and loremaker's commit,
+    and stays that way until asked.
 
     A workspace falling through to `default.yaml` writes into another repository
     on this machine. Turning commit on there is a separate decision, and this is

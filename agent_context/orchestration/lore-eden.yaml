@@ -61,3 +61,20 @@ subagents:
 callbacks:
   mode: mcp
 max_stages_per_run: 0
+git:
+  # Commit and push finished work, and open a tree's PR to `main`. With no git
+  # block every switch was off, so nothing ever published a lore-eden tree:
+  # integration/lor-shared-groundwork-52 held 63 commits that existed only
+  # locally while its milestone read done, and its children spent days blocked
+  # on a conflict with `main` (#74, #76) that no publish was ever going to carry
+  # past (2026-12-02). blobert had the same gap and the same fix (2026-10-13). A
+  # tree now publishes after every landing on its integration branch.
+  #
+  # `commit`/`push` also publish an acting chat turn's branch, as loregarden's do.
+  commit: true
+  push: true
+  tree_open_pr: true
+  # Off until someone decides lore-eden trees may reach `main` without a person:
+  # `main` is PR-only with required checks, so the queue would be safe, but an
+  # opened PR waiting on a review is the conservative starting point.
+  tree_auto_merge: false
