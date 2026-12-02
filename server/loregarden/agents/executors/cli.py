@@ -100,7 +100,7 @@ from loregarden.services.run_errors import (
     agent_timeout_message,
 )
 from loregarden.services.run_failure import CHECKOUT_FAILED_PREFIX
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.spec_snapshot import stamp_run_spec
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import VERIFY_STAGE_TYPE
@@ -381,7 +381,7 @@ class CliAgentExecutor:
                 run_code=run.run_code,
                 agent_id=run.agent_id,
                 skill_name=run.skill_name,
-                partial_output="--stream-partial-output" in invocation.argv,
+                partial_output=streams_partial_output(invocation.argv),
             )
             streamer.start(run.command)
             warn_before_run(

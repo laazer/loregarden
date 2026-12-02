@@ -809,3 +809,39 @@ def test_one_run_gets_one_log_streamer_through_settlement(db_session: Session, a
         f"{len(built)} streamers were built for one run; settlement should use "
         "the one the supervising loop already fed"
     )
+
+
+def test_a_cursor_run_adopted_after_a_restart_logs_sentences_not_words(
+    db_session: Session, adopted
+):
+    """blob-sprite-studio-190's generate run, after a control-plane restart, logged
+    each token delta as its own row: "refining", "measurements", ".". The adopted
+    streamer must know the run streams partial output, read off its stored command."""
+    adopted.command = "cursor-agent agent -p --output-format stream-json --stream-partial-output"
+    db_session.add(adopted)
+    db_session.commit()
+    sentence = "Idle check passed; starting walk."
+    deltas = [
+        json.dumps(
+            {
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": ("" if i == 0 else " ") + word}]},
+            }
+        )
+        for i, word in enumerate(sentence.split(" "))
+    ]
+    _write_output(
+        adopted,
+        out="\n".join([*deltas, json.dumps({"type": "result", "result": sentence})])
+        + "\n"
+        + _report("pass"),
+        rc="0",
+    )
+
+    with mock.patch.object(run_resupervise, "liveness", _gone):
+        resupervise(adopted.id, interval_seconds=0)
+
+    db_session.expire_all()
+    texts = _log_lines(db_session, adopted)
+    assert sentence in texts
+    assert "walk." not in texts, "a token delta was written as its own line"

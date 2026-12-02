@@ -3,12 +3,16 @@ import { Link } from "react-router-dom";
 import type { TicketSummary } from "../../api/types";
 import { duration } from "../../lib/duration";
 import type { ActiveRun } from "../../lib/queueSocket";
+import { runQuiet } from "../../lib/runningTickets";
 import { willRerunStageKeys } from "../../lib/stageDisplay";
 import { Button } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
 
 /**
- * Home's second question: what is moving right now, and how far along is it?
+ * Home's second question: what is moving right now, how far along is it, and
+ * is it still moving? Each card carries the run's latest line and, once it has
+ * gone a minute without writing, how long it has been quiet; past ten minutes
+ * that turns amber, so a hung run stands out from a busy one.
  *
  * One card per ticket holding a lane (a handful at most: the lane count caps
  * it), with its stages as a strip, so "5 of 12" is visible at a glance. The card
@@ -57,6 +61,7 @@ export function HomeRunningNow({
             const done = stages.filter((stage) => stage.status === "done").length;
             const rerun = willRerunStageKeys(stages);
             const name = run.ticket_title || ticket?.title || run.ticket_code || "A ticket";
+            const quiet = runQuiet(run);
             return (
               <li key={run.ticket_id}>
                 <Button
@@ -71,6 +76,11 @@ export function HomeRunningNow({
                     <StatusChip tone="run" label={current?.name || run.status} />
                   </span>
                   <span className="home-run-card-title">{name}</span>
+                  {run.activity_text ? (
+                    <span className="home-run-card-activity" title={run.activity_text}>
+                      {run.activity_text}
+                    </span>
+                  ) : null}
                   {stages.length ? (
                     <span className="home-run-stages" aria-hidden="true">
                       {stages.map((stage) => (
@@ -86,6 +96,14 @@ export function HomeRunningNow({
                     {stages.length ? `${done} of ${stages.length} stages · ` : ""}
                     {rerun.size ? `${rerun.size} to rerun · ` : ""}
                     {duration(run.elapsed_seconds)}
+                    {quiet ? (
+                      <span
+                        className="home-run-card-quiet"
+                        data-flagged={quiet.flagged || undefined}
+                      >
+                        {` · ${quiet.label}`}
+                      </span>
+                    ) : null}
                   </span>
                 </Button>
               </li>
