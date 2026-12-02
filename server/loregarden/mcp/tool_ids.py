@@ -269,11 +269,21 @@ TICKET_STUDIO_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.READ_ARTIFACT,
 )
 
-#: The initiative planner's floor: read the plan and the tickets behind it, and
-#: file a schedule proposal. It is offered nothing that writes a ticket.
+#: The initiative planner: read the plan and the tickets behind it, file a
+#: schedule proposal, drive the work, and grow the initiative when the operator
+#: asks it to. Dates stay proposals; scope does not, because the operator asking
+#: in the initiative's own chat is the request (the same footing Ticket Studio
+#: creates tickets on). Without these the planner could only tell the operator
+#: to go and cut the tickets somewhere else.
 INITIATIVE_PLANNER_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.GET_INITIATIVE_PLAN,
     McpTool.PROPOSE_INITIATIVE_SCHEDULE,
+    # Expanding the initiative: a milestone under it, work under a milestone,
+    # an existing ticket widened or tracked, and the order between them.
+    McpTool.CREATE_TICKET,
+    McpTool.UPDATE_TICKET,
+    McpTool.ADD_INITIATIVE_MEMBER,
+    McpTool.LINK_DEPENDENCY,
     # Driving the plan: these start real agent runs, so on a stage run they go
     # to the inbox like any dispatch; marking a ticket as needing a person only
     # ever stops work, so it does not.
