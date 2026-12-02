@@ -16,7 +16,7 @@ import os
 import threading
 from datetime import date, datetime
 
-from loregarden.agents.chat_role_prompt import chat_role_blocks
+from loregarden.agents.chat_role_prompt import CHAT_IS_NOT_A_STAGE_RUN, chat_role_blocks
 from loregarden.agents.mcp_context import resolve_mcp_url
 from loregarden.agents.registry import get_agent
 from loregarden.db.session import engine
@@ -341,6 +341,8 @@ def build_planner_prompt(
     return "\n".join(
         [
             *chat_role_blocks(agent, surface=ChatSurface.INITIATIVE_PLANNER),
+            "",
+            CHAT_IS_NOT_A_STAGE_RUN,
             "",
             "## Loregarden MCP",
             f"MCP endpoint: `{resolve_mcp_url()}`",

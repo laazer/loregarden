@@ -632,7 +632,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "Obsidian dir — same vault as memory/learnings, not the workspace repo. Only for "
             "an assumption that needs nobody's answer: a question you would have asked the "
             "operator goes to loregarden_ask_operator, which the inbox and the gate read. "
-            "Multiple entries accumulate in one ticket+run file."
+            "Multiple entries accumulate in one ticket+run file. Stage runs only: a chat turn "
+            "has no run_id and states its assumptions in its reply."
         ),
         "inputSchema": _tool_schema(
             properties={

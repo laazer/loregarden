@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from loregarden.agents.chat_role_prompt import CHAT_IS_NOT_A_STAGE_RUN
 from loregarden.config import settings
 from loregarden.mcp.tool_ids import INITIATIVE_PLANNER_MCP_TOOLS, mcp_tool_values
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
@@ -624,6 +625,40 @@ def test_the_planner_prompt_offers_the_ticket_writes(db_session, workspaces):
     tools_line = next(line for line in prompt.splitlines() if line.startswith("Tools: "))
     assert "loregarden_create_ticket" in tools_line
     assert "loregarden_update_ticket" in tools_line
+    assert CHAT_IS_NOT_A_STAGE_RUN in prompt
+
+
+def test_stage_only_tools_called_from_the_planner_chat_say_to_use_the_reply(db_session, workspaces):
+    """What the planner got when it reached for them: a refusal that named no way forward."""
+    initiative = _initiative(db_session)
+
+    with pytest.raises(ValueError, match="No stage is asking") as asked:
+        _call(
+            db_session,
+            "loregarden_ask_operator",
+            {
+                "ticket_id": initiative.external_id,
+                "question": "How many hazmat bodies?",
+                "options": ["2", "3"],
+                "default": "2",
+                "confidence": "medium",
+                "reversibility": "easy",
+                "affects": "",
+            },
+        )
+    with pytest.raises(ValueError, match="run_id is required") as logged:
+        _call(
+            db_session,
+            "loregarden_append_checkpoint",
+            {
+                "ticket_id": initiative.external_id,
+                "workspace_slug": "loregarden",
+                "entry": "Assumed two bodies.",
+            },
+        )
+
+    assert "reply" in str(asked.value)
+    assert "reply" in str(logged.value)
 
 
 def test_the_planner_can_add_a_milestone_and_work_under_the_initiative(db_session, workspaces):
