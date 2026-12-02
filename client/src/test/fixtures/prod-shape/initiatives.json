@@ -1,5 +1,8 @@
 [
  {
+  "active_tickets": [],
+  "agents_running": 0,
+  "autopilot": true,
   "description": "Trustworthy gate outcomes on every stage transition, across every workspace that holds a piece of it.",
   "external_id": "init-trustworthy-gate-1",
   "id": "6b83fc43-dab2-59f2-a47e-894a3699b084",
@@ -259,6 +262,15 @@
   ]
  },
  {
+  "active_tickets": [
+   {
+    "external_id": "lg-m13-66",
+    "id": "d05f7ebe-ffc1-5434-a71a-c60fb6f42a3a",
+    "title": "Retry stage timeout budgets"
+   }
+  ],
+  "agents_running": 1,
+  "autopilot": true,
   "description": "Make the control plane safe to run a large multi-repo initiative, across every workspace that holds a piece of it.",
   "external_id": "init-make-control-2",
   "id": "b25af138-e38d-5172-80a9-1bd8bbd1a441",
@@ -1246,6 +1258,9 @@
   ]
  },
  {
+  "active_tickets": [],
+  "agents_running": 0,
+  "autopilot": false,
   "description": "Recall that ranks what the agent needs first, across every workspace that holds a piece of it.",
   "external_id": "init-recall-that-3",
   "id": "cf4b0726-5f4b-5c95-a7c7-757fecfcae7d",
@@ -1314,6 +1329,9 @@
   ]
  },
  {
+  "active_tickets": [],
+  "agents_running": 0,
+  "autopilot": true,
   "description": "Capacity leases every workspace honours, across every workspace that holds a piece of it.",
   "external_id": "init-capacity-leases-4",
   "id": "52d17e99-67ea-58e4-a9a9-1437e63812da",
@@ -1553,6 +1571,15 @@
   ]
  },
  {
+  "active_tickets": [
+   {
+    "external_id": "lg-m26-133",
+    "id": "22c9e0fd-e1bd-5e29-ae0f-1e161f5f3467",
+    "title": "Add worktree isolation for chat turns"
+   }
+  ],
+  "agents_running": 1,
+  "autopilot": true,
   "description": "A run log worth watching live, across every workspace that holds a piece of it.",
   "external_id": "init-run-log-5",
   "id": "aaaf69ed-b2fe-5cc2-ab26-e4f7147fd5d5",
@@ -1620,6 +1647,9 @@
   ]
  },
  {
+  "active_tickets": [],
+  "agents_running": 0,
+  "autopilot": false,
   "description": "Chat turns isolated in their own worktrees, across every workspace that holds a piece of it.",
   "external_id": "init-chat-turns-6",
   "id": "a5948441-1eae-5b67-9f52-e920bdc6fcf0",

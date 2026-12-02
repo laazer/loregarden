@@ -647,8 +647,30 @@ details[open] > .initiative-group-summary::before {
 }
 
 .initiative-table td[data-label="State"],
-.initiative-table td[data-label="Needs you"] {
+.initiative-table td[data-label="Needs you"],
+.initiative-table td[data-label="Autopilot"] {
   white-space: nowrap;
+}
+
+.initiative-table-count {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.initiative-table-active {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 28ch;
+}
+
+.initiative-table-ticket {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tx);
 }
 
 .initiative-table-open {
@@ -722,5 +744,9 @@ details[open] > .initiative-group-summary::before {
 
   .initiative-table .initiative-num {
     text-align: left;
+  }
+
+  .initiative-table-active {
+    max-width: 100%;
   }
 }

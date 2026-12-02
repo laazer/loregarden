@@ -2,12 +2,32 @@ import type { InitiativeView } from "../../api/client";
 import { attentionOf } from "../../lib/initiativeAttention";
 import { progressFillStyle } from "../../lib/progressFill";
 import { ticketStateChip, ticketStateLabel } from "../../lib/ticketStates";
+import { TicketLink } from "../TicketLink";
 import { Button } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
 
+/** The ticket an initiative's agents are on, the first of several plus how many more. */
+function ActiveTicket({ initiative }: { initiative: InitiativeView }) {
+  const [first, ...rest] = initiative.active_tickets;
+  if (!first) return <span className="initiative-muted">None</span>;
+  return (
+    <span className="initiative-table-active">
+      <TicketLink ticketId={first.id} className="initiative-table-ticket" title={`Open ${first.external_id}: ${first.title}`}>
+        <span className="initiative-mono">{first.external_id}</span> {first.title}
+      </TicketLink>
+      {rest.length > 0 ? (
+        <span className="initiative-muted" title={rest.map((t) => t.external_id).join(", ")}>
+          +{rest.length}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 /**
- * Every initiative on one screen, one row each: how far along it is and what in it
- * needs someone. Choosing a row opens that initiative's card below the table.
+ * Every initiative on one screen, one row each: how far along it is, what in it
+ * needs someone, and whether anything is moving it now. Choosing a row opens
+ * that initiative's card below the table.
  */
 export function InitiativeOverview({
   initiatives,
@@ -33,6 +53,11 @@ export function InitiativeOverview({
               Progress
             </th>
             <th scope="col">Needs you</th>
+            <th scope="col">Autopilot</th>
+            <th scope="col" className="initiative-num">
+              Agents
+            </th>
+            <th scope="col">Active ticket</th>
             <th scope="col">Workspaces</th>
           </tr>
         </thead>
@@ -80,6 +105,22 @@ export function InitiativeOverview({
                 </td>
                 <td data-label="Needs you" className={attention ? "initiative-group-attention" : "initiative-muted"}>
                   {attention || "—"}
+                </td>
+                <td data-label="Autopilot">
+                  {initiative.autopilot ? (
+                    <StatusChip tone="run" label="On" />
+                  ) : (
+                    <span className="initiative-muted">Off</span>
+                  )}
+                </td>
+                <td
+                  data-label="Agents"
+                  className={`initiative-num initiative-table-count${initiative.agents_running ? "" : " initiative-muted"}`}
+                >
+                  {initiative.agents_running}
+                </td>
+                <td data-label="Active ticket">
+                  <ActiveTicket initiative={initiative} />
                 </td>
                 <td data-label="Workspaces" className="initiative-muted">
                   {initiative.workspaces.join(", ") || "—"}
