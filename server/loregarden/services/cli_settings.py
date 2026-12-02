@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     WorkspaceRuntimeUpdate,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.image_input import image_input_adapter, image_input_reroute_note
 from sqlmodel import Session
 
 CLI_ADAPTER_OPTIONS: list[dict[str, str]] = [
@@ -266,11 +267,22 @@ def resolve_effective_adapter(
     *,
     workspace: Workspace | None,
     ticket_adapter: str = "default",
+    agent_id: str = "",
 ) -> str:
+    """The harness a turn runs on: env, then ticket, then workspace, then process.
+
+    ``agent_id`` names the agent of a stage run. An agent that judges images is
+    moved off a tier's harness that would not show it the pixels
+    (`services.image_input`); the env override, an explicit force, still wins.
+    """
     env_override = os.environ.get("LOREGARDEN_CLI_ADAPTER")
     if env_override:
         return env_override
+    return image_input_adapter(agent_id, _tiers_adapter(workspace, ticket_adapter))
 
+
+def _tiers_adapter(workspace: Workspace | None, ticket_adapter: str) -> str:
+    """The harness the ticket, workspace and process tiers pick, in that order."""
     if ticket_adapter and ticket_adapter != CliAdapter.DEFAULT:
         return ticket_adapter
 
@@ -279,6 +291,15 @@ def resolve_effective_adapter(
         return ws.cli_adapter
 
     return settings.cli_adapter
+
+
+def image_reroute_note_for_run(
+    *, workspace: Workspace | None, ticket_adapter: str, agent_id: str
+) -> str:
+    """The run-log line saying an image-judging agent was moved to claude, or ""."""
+    if os.environ.get("LOREGARDEN_CLI_ADAPTER"):
+        return ""
+    return image_input_reroute_note(agent_id, _tiers_adapter(workspace, ticket_adapter))
 
 
 def adapter_pin_source(*, workspace: Workspace | None, ticket_adapter: str = "default") -> str:

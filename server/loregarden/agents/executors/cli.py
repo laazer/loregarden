@@ -998,6 +998,7 @@ class CliAgentExecutor:
         adapter = resolve_effective_adapter(
             workspace=workspace,
             ticket_adapter=get_ticket_orchestration_runtime(ticket).cli_adapter,
+            agent_id=run.agent_id,
         )
         assigned_exit_actions = assign_dispatch_exit_actions(
             self.session,
