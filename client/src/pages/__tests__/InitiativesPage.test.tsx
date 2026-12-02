@@ -498,4 +498,42 @@ describe("several initiatives", () => {
     expect(await screen.findByRole("heading", { name: "Busy rollout" })).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
+
+  test("a lone initiative's card says what the table would: autopilot, agents, active ticket", async () => {
+    mockApi.initiatives.mockResolvedValue([
+      initiative({
+        ...busy,
+        autopilot: true,
+        agents_running: 2,
+        active_tickets: [
+          { id: "t-1", external_id: "lor-t-1", title: "Wire the login form" },
+          { id: "t-2", external_id: "lor-t-2", title: "Rotate the keys" },
+        ],
+      }),
+    ]);
+    renderPage();
+
+    const activity = await screen.findByLabelText("Busy rollout activity");
+    const value = (term: string) => within(activity).getByText(term).nextElementSibling;
+    expect(value("Autopilot")).toHaveTextContent("On");
+    expect(value("Agents")).toHaveTextContent("2");
+    expect(within(activity).getByRole("link", { name: /lor-t-1 Wire the login form/ })).toBeInTheDocument();
+    expect(within(activity).getByText("+1")).toHaveAttribute("title", "lor-t-2");
+  });
+
+  test("an idle lone initiative says off, 0 and none; with a table above, the card leaves it to the row", async () => {
+    mockApi.initiatives.mockResolvedValue([busy]);
+    const lone = renderPage();
+    const activity = await screen.findByLabelText("Busy rollout activity");
+    const value = (term: string) => within(activity).getByText(term).nextElementSibling;
+    expect(value("Autopilot")).toHaveTextContent("Off");
+    expect(value("Agents")).toHaveTextContent("0");
+    expect(value("Active ticket")).toHaveTextContent("None");
+    lone.unmount();
+
+    mockApi.initiatives.mockResolvedValue([quiet, busy]);
+    renderPage();
+    await screen.findByRole("table", { name: /Initiatives/ });
+    expect(screen.queryByLabelText(/activity$/)).not.toBeInTheDocument();
+  });
 });
