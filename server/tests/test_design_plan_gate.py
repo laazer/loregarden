@@ -238,13 +238,15 @@ def test_the_run_signs_off_a_design_plan_and_says_so(db_session, gated):
     assert approval.resolved_by == "automation"
     assert approval.resolving_orchestration_run_id == run.id
     assert decision_kinds(db_session, ticket.id) == ["approved_design_plan"]
+    # Nothing is left pending, so a second pass resolves nothing.
+    assert resolve_gate_if_permitted(db_session, ticket, run, DESIGN, auto_approve=False) is False
 
 
 def test_unticked_the_gate_waits_for_a_person(db_session, gated):
     ticket, park = gated
     run, approval = park(DESIGN.key, approve_design_plans=False)
 
-    assert not resolve_gate_if_permitted(db_session, ticket, run, DESIGN, auto_approve=False)
+    assert resolve_gate_if_permitted(db_session, ticket, run, DESIGN, auto_approve=False) is False
 
     db_session.refresh(approval)
     assert approval.status is ApprovalStatus.PENDING

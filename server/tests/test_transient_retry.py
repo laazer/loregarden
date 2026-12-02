@@ -14,6 +14,7 @@ runs on a CLI that can never authenticate.
 
 import json
 
+import pytest
 from loregarden.core.workflow_loader import get_template_stages, sync_workflow_templates
 from loregarden.models.domain import (
     AgentRun,
@@ -28,13 +29,16 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services.interruption_messages import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import RetryBudgetConfig
 from loregarden.services.rework_feedback import rework_reroute_count
 from loregarden.services.stage_retry_budget import count_stage_dispatches
 from loregarden.services.stage_transient_retry import (
+    INFRASTRUCTURE,
     count_transient_retries,
     stage_rearmed_for_latest_run,
+    transient_failure_reason,
 )
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, select
@@ -463,3 +467,20 @@ def test_a_ticket_with_no_retries_reports_an_empty_list_not_a_missing_key(
     ticket = _ticket_on_stage(db_session)
 
     assert artifacts_grouped(db_session, ticket)["transient_retries"] == []
+
+
+@pytest.mark.parametrize(
+    "status, stderr, expected",
+    [
+        (RunStatus.CANCELLED, "429 rate limit exceeded", ""),
+        (RunStatus.FAILED, INTERRUPTED_RUN_MESSAGE, ""),
+        (RunStatus.FAILED, "Traceback: KeyError 'x'", ""),
+        (RunStatus.FAILED, "429 rate limit exceeded", INFRASTRUCTURE),
+    ],
+)
+def test_the_retry_reason_is_always_a_string_and_empty_when_the_work_died(
+    status: RunStatus, stderr: str, expected: str
+):
+    reason = transient_failure_reason(status, stdout="", stderr=stderr)
+    assert type(reason) is str
+    assert reason == expected
