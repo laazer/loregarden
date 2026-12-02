@@ -203,6 +203,12 @@ def test_cursor_reads_count_and_each_call_is_counted_once():
     assert tools == 2
 
 
+def test_a_transcript_cut_off_mid_line_keeps_the_reads_before_the_cut():
+    stdout = _claude(("Read", {"file_path": f"{REPO}/server/tests/test_a.py"}))
+    stdout += '\n{"type": "assistant", "message": {"content": [{"ty'
+    assert judge(stdout, REPO, CHANGED)[1] == ("server/tests/test_a.py",)
+
+
 def test_a_path_in_another_worktree_of_the_repo_still_matches():
     stdout = _claude(("Read", {"file_path": "/elsewhere/.worktrees/t-9/server/tests/test_a.py"}))
     assert judge(stdout, REPO, CHANGED)[1] == ("server/tests/test_a.py",)
