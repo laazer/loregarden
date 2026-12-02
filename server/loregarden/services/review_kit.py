@@ -37,6 +37,7 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -452,3 +453,58 @@ class _ArtifactContent(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     review: ReviewKit | None = None
+
+
+class EvidenceShots(BaseModel):
+    """One evidence artifact's screenshots, as its agent attached them."""
+
+    artifact_id: str
+    title: str
+    #: Naive UTC, as every artifact row stores it.
+    created_at: datetime
+    screenshots: list[ReviewScreenshot]
+
+
+class TicketVisuals(BaseModel):
+    """Every picture agents attached to one ticket, newest artifact first.
+
+    Unlike `review_kits_for`, nothing is merged or hidden by ``replaces_earlier``:
+    this is the record of what was shown, and an old build's pictures are still
+    the ones a person may be looking for.
+    """
+
+    #: The ticket's UUID, which its captures are filed under; the request may
+    #: have named it by external id.
+    ticket_id: str
+    items: list[EvidenceShots] = Field(default_factory=list)
+    #: Kits that no longer parse, by artifact id — shown, never dropped quietly.
+    unreadable: list[str] = Field(default_factory=list)
+
+
+def ticket_visuals(session: Session, ticket_id: str) -> TicketVisuals:
+    rows = session.exec(
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket_id, Artifact.kind == ArtifactKind.EVIDENCE)
+        .order_by(col(Artifact.created_at).desc())
+    ).all()
+    visuals = TicketVisuals(ticket_id=ticket_id)
+    for artifact in rows:
+        if f'"{REVIEW_KEY}"' not in artifact.content_json:
+            continue
+        try:
+            kit = _ArtifactContent.model_validate_json(artifact.content_json).review
+        except ValidationError:
+            logger.warning("review kit on artifact %s does not parse", artifact.id)
+            visuals.unreadable.append(artifact.id)
+            continue
+        if kit is None or not kit.screenshots:
+            continue
+        visuals.items.append(
+            EvidenceShots(
+                artifact_id=artifact.id,
+                title=artifact.title,
+                created_at=artifact.created_at,
+                screenshots=kit.screenshots,
+            )
+        )
+    return visuals

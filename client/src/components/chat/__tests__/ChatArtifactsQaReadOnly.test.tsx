@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 
 import { ChatArtifactsList } from "../ChatArtifactsList";
+import { cardItems } from "../chatVisuals";
 import type { ChatMessageView } from "../chatUtils";
 import { primitiveHistory } from "../primitiveHistory";
 
@@ -43,7 +44,7 @@ describe("Artifacts panel — a qa card answered in the thread", () => {
   it("renders read-only with the reply, not a Needs you card with a Send button", () => {
     const entries = primitiveHistory(threadWithAnsweredQa());
     render(
-      <ChatArtifactsList entries={entries} onShowInChat={() => {}} onSubmit={() => {}} />,
+      <ChatArtifactsList items={cardItems(entries)} emptyText="" onShowInChat={() => {}} onSubmit={() => {}} />,
     );
 
     // The chip agrees with the thread's copy of the same card.

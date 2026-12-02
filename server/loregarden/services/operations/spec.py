@@ -50,6 +50,8 @@ class OperationId(StrEnum):
     ARTIFACT_FEED = "artifact_feed"
     #: One artifact of one ticket with its whole content, past the feed's bound.
     ARTIFACT_DETAIL = "artifact_detail"
+    #: The screenshots agents attached as evidence on one ticket, for chat's Artifacts tab.
+    TICKET_VISUALS = "ticket_visuals"
     #: Start a ticket's orchestration on the profile's driver, admitted to a lane.
     ORCHESTRATION_START = "orchestration_start"
     #: The calls a run makes back as it works (`run_callbacks.py`).
