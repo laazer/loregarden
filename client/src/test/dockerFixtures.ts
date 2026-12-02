@@ -59,6 +59,7 @@ export function capacityStatus(overrides: Partial<DockerCapacityStatus> = {}): D
     in_use: { cpus: 2, memory_mb: 4096, leases: 1 },
     external_cpus: 0,
     available: { cpus: 3, memory_mb: 5846, leases: 3 },
+    available_after_load: { cpus: 3 },
     host: {
       ceiling: {
         cpus: 12,
@@ -71,6 +72,7 @@ export function capacityStatus(overrides: Partial<DockerCapacityStatus> = {}): D
       in_use: { cpus: 2, memory_mb: 4096, leases: 1 },
       external_cpus: 0,
       available: { cpus: 10, memory_mb: 28672, leases: 3 },
+      available_after_load: { cpus: 10 },
     },
     holders: [],
     waiting: [],

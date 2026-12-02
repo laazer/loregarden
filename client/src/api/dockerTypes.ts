@@ -148,6 +148,11 @@ export interface CapacityShortfall {
   resource: CapacityResource;
   needed: number;
   free: number;
+  /**
+   * Busy cores outside the ledger counted as held for this claim, so `free`
+   * is below ceiling - in_use by this much. 0 when load is not holding it back.
+   */
+  outside_load: number;
 }
 
 export interface DockerUnverifiable {
@@ -161,13 +166,16 @@ export interface CapacityPoolSummary {
   ceiling: DockerCeiling;
   in_use: DockerCapacityAmounts;
   /**
-   * Busy cores outside the ledger: the load average less what leases hold,
-   * capped at the core count. Host pool only; always 0 on the docker pool.
+   * Busy cores outside the ledger: cpu utilisation times the core count,
+   * less what leases hold. Host pool only; always 0 on the docker pool.
    * Admission counts it as held for claims of a core or more, so a pool can
    * book almost nothing and still have no cpu free.
    */
   external_cpus: number;
+  /** Ceiling less what leases hold, ignoring outside load. */
   available: DockerCapacityAmounts;
+  /** Cpus free to a claim the load gate applies to: `available` less `external_cpus`. */
+  available_after_load: { cpus: number };
 }
 
 /**
