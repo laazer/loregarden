@@ -19,7 +19,7 @@ export function ApprovalReviewShots({
   const shots = kit?.screenshots ?? [];
   if (!ticketId || shots.length === 0) return null;
   return (
-    <section className="approval-review-shots" aria-label="Screenshots captured for this gate">
+    <section className="approval-review-shots" aria-label="Screenshots captured for this review">
       <div className="approval-review-shots-label">Screenshots the review captured ({shots.length})</div>
       <ul className="review-shots">
         {shots.map((shot) => {

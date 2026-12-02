@@ -12,6 +12,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from loregarden.models.domain import (
+    Approval,
+    ApprovalKind,
     Artifact,
     ArtifactKind,
     StageStatus,
@@ -139,6 +141,78 @@ def test_screenshots_without_steps_leave_the_stage_checklist(
 
     assert view["review_kit"]["screenshots"][0]["capture_id"] == SHOT_ID
     assert any("Play it and judge" in item for item in view["checklist"])
+
+
+def _ask(db_session: Session, ticket: Ticket, kind: ApprovalKind, checklist: list[str]) -> str:
+    approval = Approval(
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        kind=kind,
+        title="Decision needed",
+        stage_key="generate",
+        impact="Approve the canonical draft v0002 before any action sheets?",
+        checklist_json=json.dumps(checklist),
+    )
+    db_session.add(approval)
+    db_session.commit()
+    return approval.id
+
+
+def _view(client: TestClient, ticket: Ticket, approval_id: str) -> dict:
+    resp = client.get("/api/inbox/approvals", params={"ticket_id": ticket.id})
+    assert resp.status_code == 200
+    return next(a for a in resp.json() if a["id"] == approval_id)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [ApprovalKind.BLOCK_DECISION, ApprovalKind.OPERATOR_QUESTION, ApprovalKind.CLI_QUESTION],
+)
+def test_a_decision_question_shows_the_kit_and_its_steps(
+    client: TestClient, db_session: Session, gated_ticket: Ticket, kind: ApprovalKind
+):
+    """blob-sprite-studio-190: "approve canonical v0002?" named evidence dacae282
+    in prose, and the card showed no picture of what was being approved."""
+    _attach_kit(
+        db_session,
+        gated_ticket,
+        {"steps": [STEP], "screenshots": [{"capture_id": SHOT_ID, "caption": "Canonical v0002"}]},
+    )
+    approval_id = _ask(db_session, gated_ticket, kind, [])
+
+    view = _view(client, gated_ticket, approval_id)
+
+    assert view["review_kit"]["screenshots"][0]["capture_id"] == SHOT_ID
+    assert view["checklist"][0].startswith("Open the hive-office screenshot")
+
+
+def test_a_human_action_shows_the_kit_and_keeps_its_findings(
+    client: TestClient, db_session: Session, gated_ticket: Ticket
+):
+    _attach_kit(
+        db_session, gated_ticket, {"steps": [STEP], "screenshots": [{"capture_id": SHOT_ID}]}
+    )
+    approval_id = _ask(db_session, gated_ticket, ApprovalKind.HUMAN_ACTION, ["Rotate the key"])
+
+    view = _view(client, gated_ticket, approval_id)
+
+    assert view["review_kit"]["screenshots"][0]["capture_id"] == SHOT_ID
+    assert view["checklist"] == ["Rotate the key"]
+
+
+@pytest.mark.parametrize("kind", [ApprovalKind.CLI_PERMISSION, ApprovalKind.STAGE_PARK])
+def test_a_permission_or_park_carries_no_kit(
+    client: TestClient, db_session: Session, gated_ticket: Ticket, kind: ApprovalKind
+):
+    _attach_kit(
+        db_session, gated_ticket, {"steps": [STEP], "screenshots": [{"capture_id": SHOT_ID}]}
+    )
+    approval_id = _ask(db_session, gated_ticket, kind, [])
+
+    view = _view(client, gated_ticket, approval_id)
+
+    assert view["review_kit"] is None
+    assert view["checklist"] == []
 
 
 def test_triage_gate_context_names_the_captures_and_the_card(

@@ -62,8 +62,40 @@ describe("a gate's review kit on its approval card", () => {
       <ApprovalCard approval={{ ...GATE, review_kit: null }} onApprove={() => {}} onReject={() => {}} />,
     );
 
-    expect(screen.queryByRole("region", { name: "Screenshots captured for this gate" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Screenshots captured for this review" })).toBeNull();
     expect(screen.getByText(/Testing checklist/)).toBeInTheDocument();
+  });
+});
+
+describe("a decision question's review kit", () => {
+  // blob-sprite-studio-190: "approve canonical v0002?" named its evidence by id
+  // and showed no picture of what was being approved.
+  const DECISION: Approval = {
+    ...GATE,
+    id: "appr_2",
+    title: "Decision needed — Sprite batch: Dwayne Schryke pilot",
+    stage_key: "generate",
+    stage_name: "Generate",
+    impact: "Approve Dwayne Schryke canonical draft v0002 before any action sheets?",
+    kind: "block_decision",
+    tool_input_json: JSON.stringify({
+      questions: [
+        {
+          question: "Approve canonical v0002?",
+          header: "Canonical",
+          options: [{ label: "Approve v0002" }, { label: "Regenerate" }],
+          multiSelect: false,
+        },
+      ],
+    }),
+  };
+
+  it("shows the screenshots beside the question", () => {
+    renderWithRouter(<ApprovalCard approval={DECISION} onApprove={() => {}} onReject={() => {}} />);
+
+    expect(screen.getByRole("region", { name: "Screenshots captured for this review" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open full size: Style v0001 on hive_office" })).toBeInTheDocument();
+    expect(screen.getByText(/What to judge, from the review/)).toBeInTheDocument();
   });
 });
 
