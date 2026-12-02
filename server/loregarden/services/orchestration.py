@@ -1,8 +1,10 @@
+import json
 import logging
 import secrets
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 from loregarden.agents.usage_absent import backstop_unknown_as_not_run
 from loregarden.core.event_bus import event_bus
@@ -1172,7 +1174,15 @@ class ApprovalService(ExitActionApprovalMixin):
         allow_for_ticket: bool = False,
         allow_for_stage: bool = False,
         route_to_stage_key: str = "",
+        resolved_by: str = "",
+        response_extra: Mapping[str, Any] | None = None,
     ) -> Approval:
+        """Approve or reject a pending item.
+
+        ``resolved_by`` names who answered when it was not a person in the inbox,
+        and ``response_extra`` is merged into ``response_json`` in the same commit
+        as the status, so an answer is never stored without its attribution.
+        """
         approval = self.session.get(Approval, approval_id)
         if not approval:
             raise ValueError("Approval not found")
@@ -1209,6 +1219,11 @@ class ApprovalService(ExitActionApprovalMixin):
 
         approval.status = ApprovalStatus.APPROVED if approved else ApprovalStatus.REJECTED
         approval.resolved_at = datetime.now(timezone.utc)
+        approval.resolved_by = resolved_by
+        if response_extra:
+            approval.response_json = json.dumps(
+                {**json.loads(approval.response_json or "{}"), **response_extra}
+            )
         self.session.add(approval)
         self.session.commit()
 

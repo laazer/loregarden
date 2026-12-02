@@ -133,6 +133,8 @@ class OperationId(StrEnum):
     #: (`operator_questions.py`), and the list a ticket shows of them.
     OPERATOR_QUESTION_ASK = "operator_question_ask"
     OPERATOR_QUESTION_LIST = "operator_question_list"
+    #: An agent answering an inbox item with the operator's own words.
+    APPROVAL_RELAY = "approval_relay"
     #: The asserted-not-proven debt class (`asserted_claims.py`): write one
     #: member, and read the class.
     ASSERTED_CLAIM_RECORD = "asserted_claim_record"

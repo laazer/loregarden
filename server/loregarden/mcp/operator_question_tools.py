@@ -28,8 +28,21 @@ OPERATOR_QUESTION_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "The questions agents have asked the operator on a ticket: each one's default, "
             "confidence, the stage it affects, and whether it holds the gate; with "
             "include_settled, the answers too. With no ticket_id and a workspace_slug, every "
-            "open question across that workspace. Answering is the operator's: in chat, stage "
-            "their answer on an `operator_question` card for them to confirm."
+            "open question across that workspace. When the operator tells you how to answer one, "
+            "answer it with loregarden_relay_operator_answer, quoting their words."
+        ),
+    },
+    {
+        "name": McpTool.RELAY_OPERATOR_ANSWER,
+        "description": (
+            "Answer an inbox item for the operator when they have told you to: an agent's "
+            "question, a gate, a rework pause or a permission. Only on their instruction, never "
+            "on your own judgment, and never from a pipeline stage. Pass their own words in "
+            "operator_words, quoted exactly; they are kept on the answer. From a Loregarden "
+            "chat the words must appear in one of their messages since the item was raised, or "
+            "the answer is refused; if they said it elsewhere, pass source='outside_loregarden'. "
+            "For a question, map its text to the option they chose (word for word) or to their "
+            "own answer in `answers`, and put any reason in response_text."
         ),
     },
 ]
