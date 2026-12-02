@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import Any, Literal, get_args
 
@@ -116,6 +116,17 @@ _TOOL_EXCHANGE_EVENTS = frozenset({TOOL_USE_BLOCK, TOOL_RESULT_BLOCK})
 #: Every event that ends a partial-output message. Built once: `append_stream_line`
 #: tests it against every line of the stream.
 _TOOL_TURN_EVENTS = _TOOL_EXCHANGE_EVENTS | {TOOL_CALL_EVENT}
+
+#: Cursor's flag for token-by-token output. Each delta arrives as its own event, so a
+#: streamer must know the flag was given to coalesce them; one that does not writes a
+#: log line per word. The executor reads it off the argv it launches, and a run
+#: re-supervised after a restart off the command stored from that same argv.
+PARTIAL_OUTPUT_FLAG = "--stream-partial-output"  # py-org: allow-string - Cursor CLI flag
+
+
+def streams_partial_output(argv: Iterable[str]) -> bool:
+    """Whether an agent launched with ``argv`` streams token deltas."""
+    return PARTIAL_OUTPUT_FLAG in argv
 
 
 def _format_opencode_stream_payload(

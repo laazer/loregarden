@@ -69,7 +69,7 @@ from loregarden.services.run_lease import (
     SUPERVISED,
     renew_agent_run_lease,
 )
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.run_output_files import (
     RunOutputPaths,
     RunOutputTail,
@@ -110,6 +110,9 @@ class _Adopted:
     skill_name: str
     pid: int | None
     identity: str
+    #: Read off the stored command. Without it a Cursor run adopted after a restart
+    #: logged each token delta as its own line, one word per row.
+    partial_output: bool
 
 
 def resupervise(run_id: str, *, interval_seconds: float = RENEWAL_INTERVAL_SECONDS) -> None:
@@ -160,6 +163,7 @@ def _adopted(run_id: str) -> _Adopted | None:
             skill_name=run.skill_name or "",
             pid=run.agent_pid,
             identity=run.agent_pid_identity,
+            partial_output=streams_partial_output(run.command.split()),
         )
 
 
@@ -171,6 +175,7 @@ def _hydrated_streamer(adopted: _Adopted) -> RunLogStreamer:
         run_code=adopted.run_code,
         agent_id=adopted.agent_id,
         skill_name=adopted.skill_name,
+        partial_output=adopted.partial_output,
     )
     streamer.resume()
     return streamer
