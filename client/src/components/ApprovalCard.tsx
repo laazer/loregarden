@@ -434,7 +434,9 @@ export function ApprovalCard({
           />
         )}
 
-        {isGate && <ApprovalReviewShots ticketId={approval.ticket_id} kit={approval.review_kit} />}
+        {/* The server sends a kit only where a person judges the work: a gate,
+            a decision question, a handover. A permission prompt never has one. */}
+        <ApprovalReviewShots ticketId={approval.ticket_id} kit={approval.review_kit} />
 
         {!!checklist.length && (
           <div className="approval-checklist">
