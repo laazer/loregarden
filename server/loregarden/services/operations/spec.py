@@ -110,6 +110,8 @@ class OperationId(StrEnum):
     DISK_OVERVIEW = "disk_overview"
     DISK_SCAN = "disk_scan"
     DISK_TREE = "disk_tree"
+    #: Which commit the server booted on and the page loaded (`version_operations.py`).
+    RUNNING_VERSION = "running_version"
     #: The `loregarden_sync_github_issues` tool, dispatching on its action.
     GITHUB_ISSUES = "github_issues"
     GITHUB_ISSUE_LINK = "github_issue_link"
