@@ -58,6 +58,16 @@ CLI_TOOL_COMMAND = "./scripts/loregarden-cli.sh mcp call"
 #: the home directory. It has no flag for any other location.
 CURSOR_MCP_CONFIG_REL = Path(".cursor/mcp.json")
 
+#: The headers cursor's loregarden entry must send for a run to reach the server
+#: as itself. cursor takes no per-run MCP config, so the entry interpolates the
+#: identity `_as_supervised` puts in the agent's environment; outside a run the
+#: variables are unset, cursor sends the placeholder verbatim, and the server
+#: reads that as "not orchestrated, no run" (verified against cursor-agent).
+CURSOR_RUN_IDENTITY_HEADERS: dict[str, str] = {
+    ORCHESTRATED_HEADER: f"${{env:{ORCHESTRATED_ENV}}}",
+    RUN_ID_HEADER: f"${{env:{RUN_ID_ENV}}}",
+}
+
 #: The adapters this process actually wires its MCP server into — the union of
 #: what ``append_mcp_cli_args`` and ``mcp_cli_env`` configure. Both read it, so
 #: "which runs have MCP tools" has one answer rather than two that can drift.
@@ -129,6 +139,14 @@ def resolve_control_plane_transport(
     return ControlPlaneTransport.MCP
 
 
+class _CursorMcpServer(BaseModel):
+    """One server entry in cursor's ``mcp.json``; only its headers are read."""
+
+    model_config = ConfigDict(extra="allow")
+
+    headers: dict[str, str] = {}
+
+
 class _CursorMcpConfig(BaseModel):
     """The one part of cursor's ``mcp.json`` this process reads."""
 
@@ -144,6 +162,12 @@ def cursor_config_names_loregarden(project_root: Path) -> bool:
     can only pre-approve what those files already name. Blobert has neither, so
     every blobert cursor run was told its MCP tools were pre-configured, got
     "MCP server does not exist: loregarden", and improvised raw JSON-RPC.
+
+    An entry that does not forward ``CURSOR_RUN_IDENTITY_HEADERS`` does not
+    count: its calls reach the server as no run, so a run's own spec edits read
+    as the spec changing under it (lg-work-model-2853 hit the rework cap on
+    that) and the stage deny-list never applies. The CLI carries the identity
+    in its environment, so that run gets the CLI transport instead.
     """
     return any(
         _names_loregarden(path)
@@ -164,7 +188,8 @@ def _names_loregarden(config_path: Path) -> bool:
         )
         return False
     try:
-        config = _CursorMcpConfig.model_validate_json(text)
+        named = _CursorMcpConfig.model_validate_json(text).mcpServers.get(MCP_SERVER_NAME)
+        entry = None if named is None else _CursorMcpServer.model_validate(named)
     except ValidationError:
         # cursor cannot load it either, so the CLI transport is the true answer;
         # the warning is what tells the operator their config is broken.
@@ -174,7 +199,23 @@ def _names_loregarden(config_path: Path) -> bool:
             exc_info=True,
         )
         return False
-    return MCP_SERVER_NAME in config.mcpServers
+    if entry is None:
+        return False
+    missing = {
+        name: value
+        for name, value in CURSOR_RUN_IDENTITY_HEADERS.items()
+        if entry.headers.get(name) != value
+    }
+    if missing:
+        logger.warning(
+            "Cursor MCP config %s names %s but does not forward the run's identity "
+            "(headers %s); this run gets the CLI transport, which carries it",
+            config_path,
+            MCP_SERVER_NAME,
+            json.dumps(missing),
+        )
+        return False
+    return True
 
 
 def tool_reference(name: str, transport: ControlPlaneTransport) -> str:
@@ -444,8 +485,9 @@ def append_mcp_cli_args(
     MCP dispatch layer). Chat surfaces — triage, Home, branch triage, Ticket
     Studio — must pass ``orchestrated=False`` so interactive MCP stays open.
     ``run_id`` names the supervised run, so memory writes record where they came
-    from. cursor cannot carry it: it reads its MCP servers from its own config,
-    and receives only ``--approve-mcps`` here.
+    from. cursor cannot take it here: it reads its MCP servers from its own
+    config, which forwards the run's environment as headers
+    (``CURSOR_RUN_IDENTITY_HEADERS``), and receives only ``--approve-mcps``.
 
     ``granted_servers`` is an agent's per-agent server grant; only the claude
     adapter can express it, because only claude receives the server list as argv.

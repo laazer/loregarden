@@ -6,6 +6,7 @@ at all. An externally driven run has none, so it was told to call tools it did
 not have and then corrected by whatever harness happened to be driving it.
 """
 
+import json
 import os
 import re
 from pathlib import Path
@@ -15,10 +16,15 @@ from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.mcp_context import (
     CLAUDE_MCP_TOOL_PREFIX,
     CLI_TOOL_COMMAND,
+    CURSOR_MCP_CONFIG_REL,
+    CURSOR_RUN_IDENTITY_HEADERS,
+    cursor_config_names_loregarden,
     load_loregarden_mcp_doc,
     resolve_control_plane_transport,
+    supervised_run_env,
 )
 from loregarden.config import settings
+from loregarden.mcp.caller import ORCHESTRATED_HEADER, RUN_ID_HEADER
 from loregarden.models.domain import (
     AgentRun,
     ControlPlaneTransport,
@@ -33,6 +39,7 @@ from loregarden.services.ticket_worktree import resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_agent_context_dir, resolve_workspace_root
 from sqlmodel import Session, SQLModel, create_engine, select
 from sqlmodel.pool import StaticPool
+from tests.repo_paths import REPO_ROOT
 
 _AGENT = {"role_file": "agents/9_static_qa/static_qa_v1.md", "adapter": "claude"}
 
@@ -218,8 +225,13 @@ def test_a_cursor_run_with_no_loregarden_config_gets_the_cli_transport(tmp_path)
     assert _cursor_transport(project, home) is ControlPlaneTransport.CLI
 
 
+def _cursor_entry(headers: dict[str, str]) -> str:
+    server = {"type": "http", "url": "http://127.0.0.1:8000/mcp", "headers": headers}
+    return json.dumps({"mcpServers": {"loregarden": server}})
+
+
 def test_a_cursor_run_gets_mcp_when_either_config_names_the_server(tmp_path):
-    entry = '{"mcpServers": {"loregarden": {"type": "http", "url": "http://127.0.0.1:8000/mcp"}}}'
+    entry = _cursor_entry(CURSOR_RUN_IDENTITY_HEADERS)
     in_project, bare_home = tmp_path / "p1", tmp_path / "h1"
     bare_project, in_home = tmp_path / "p2", tmp_path / "h2"
     for d in (in_project, bare_home, bare_project, in_home):
@@ -229,6 +241,35 @@ def test_a_cursor_run_gets_mcp_when_either_config_names_the_server(tmp_path):
 
     assert _cursor_transport(in_project, bare_home) is ControlPlaneTransport.MCP
     assert _cursor_transport(bare_project, in_home) is ControlPlaneTransport.MCP
+
+
+def test_a_cursor_config_that_drops_the_run_identity_gets_the_cli_and_says_so(tmp_path, caplog):
+    """Its calls would reach the server as no run: the run's own criteria edits
+    then read as the spec changing under it, and the stage re-runs until the
+    rework cap (lg-work-model-2853). The CLI carries the identity in its env."""
+    project, home = tmp_path / "project", tmp_path / "home"
+    project.mkdir()
+    home.mkdir()
+    _write_cursor_config(project, _cursor_entry({}))
+
+    with caplog.at_level("WARNING", logger="loregarden.agents.mcp_context"):
+        assert _cursor_transport(project, home) is ControlPlaneTransport.CLI
+    assert any(RUN_ID_HEADER in r.getMessage() for r in caplog.records)
+
+
+def test_the_checked_in_cursor_config_sends_the_headers_the_server_reads_for_a_run():
+    """cursor interpolates ``${env:NAME}`` in headers; with the environment a
+    supervised run's process gets, the checked-in entry sends exactly what
+    `api/mcp.py` reads as that run."""
+    assert cursor_config_names_loregarden(REPO_ROOT)
+
+    config = json.loads((REPO_ROOT / CURSOR_MCP_CONFIG_REL).read_text(encoding="utf-8"))
+    env = supervised_run_env("run-123")
+    sent = {
+        name: re.sub(r"\$\{env:(\w+)\}", lambda m: env.get(m.group(1), m.group(0)), value)
+        for name, value in config["mcpServers"]["loregarden"]["headers"].items()
+    }
+    assert sent == {ORCHESTRATED_HEADER: "1", RUN_ID_HEADER: "run-123"}
 
 
 def test_an_unreadable_cursor_config_falls_back_to_cli_and_says_so(tmp_path, caplog):
