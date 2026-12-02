@@ -36,6 +36,9 @@ function initiative(overrides: Partial<InitiativeView> = {}): InitiativeView {
     milestones: [milestone()],
     progress: { resolved: 1, total: 2 },
     workspaces: ["loregarden"],
+    autopilot: false,
+    agents_running: 0,
+    active_tickets: [],
     ...overrides,
   };
 }
@@ -432,6 +435,37 @@ describe("several initiatives", () => {
     expect(screen.getByRole("heading", { name: "Busy rollout" })).toBeInTheDocument();
     expect(within(table).getByRole("button", { name: /Busy rollout/ })).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByRole("heading", { name: "Quiet backlog" })).not.toBeInTheDocument();
+  });
+
+  test("each row says whether its autopilot is on, how many agents run, and on which ticket", async () => {
+    const moving = initiative({
+      ...busy,
+      autopilot: true,
+      agents_running: 3,
+      active_tickets: [
+        { id: "t-1", external_id: "lor-t-1", title: "Wire the login form" },
+        { id: "t-2", external_id: "lor-t-2", title: "Rotate the keys" },
+        { id: "t-3", external_id: "lor-t-3", title: "Drop the old table" },
+      ],
+    });
+    mockApi.initiatives.mockResolvedValue([quiet, moving]);
+    renderPage();
+
+    const table = await screen.findByRole("table", { name: /Initiatives/ });
+    expect(within(table).getByRole("columnheader", { name: "Agents" })).toHaveClass("initiative-num");
+    const busyRow = within(table).getByRole("row", { name: /Busy rollout/ });
+    expect(within(busyRow).getByText("On")).toBeInTheDocument();
+    expect(within(busyRow).getByText("3")).toHaveClass("initiative-num");
+    const link = within(busyRow).getByRole("link", { name: /lor-t-1 Wire the login form/ });
+    expect(link).toHaveAttribute("href", expect.stringContaining("t-1"));
+    expect(within(busyRow).getByText("+2")).toHaveAttribute("title", "lor-t-2, lor-t-3");
+
+    // Idle says so in words, never a blank cell.
+    const quietRow = within(table).getByRole("row", { name: /Quiet backlog/ });
+    expect(within(quietRow).getByText("Off")).toBeInTheDocument();
+    expect(within(quietRow).getByText("0")).toBeInTheDocument();
+    expect(within(quietRow).getByText("None")).toBeInTheDocument();
+    expect(within(quietRow).queryByRole("link")).not.toBeInTheDocument();
   });
 
   test("choosing a row swaps the open card", async () => {

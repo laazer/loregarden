@@ -55,6 +55,9 @@ test("searching and adding a ticket tracks it and refreshes the plan", async () 
     milestones: [item()],
     progress: { resolved: 0, total: 1 },
     workspaces: ["loregarden"],
+    autopilot: false,
+    agents_running: 0,
+    active_tickets: [],
   });
   const onChanged = renderPanel();
 
