@@ -6,6 +6,7 @@
 
 import type { ChatBranch, ChatFocus, FeatureLoop } from "./chatWorkbenchTypes";
 import type { ChatPart } from "../components/chat/primitives/types";
+import type { TicketReviewKit } from "./reviewApi";
 import type { TicketState, WorkspaceRuntimeSettings } from "./types";
 
 export interface AgentQuestionOption {
@@ -100,6 +101,11 @@ export interface Approval {
   stage_name: string;
   impact: string;
   checklist?: string[];
+  /**
+   * A workflow gate's review kit: what the stage before it captured for the
+   * person signing. When it has steps, `checklist` is those steps.
+   */
+  review_kit?: TicketReviewKit | null;
   route_options?: { key: string; name: string }[];
   ticket_id: string;
   ticket_external_id: string;

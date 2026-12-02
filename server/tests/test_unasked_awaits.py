@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import functools
 import json
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
@@ -34,14 +35,20 @@ from loregarden.models.domain import (
     WorkflowInstance,
 )
 from loregarden.services import orchestration as orchestration_module
+from loregarden.services import unasked_awaits as unasked_awaits_module
 from loregarden.services.invariant_registry import AWAITING_STAGES_ARE_ASKED
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.unasked_awaits import UNASKED_POINTER, unasked_awaits
+from loregarden.services.unasked_awaits import (
+    UNASKED_POINTER,
+    UnaskedAwait,
+    block_unasked_awaits,
+    unasked_awaits,
+)
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
-from tests.factories import make_task_in_tree
+from tests.factories import make_task_in_tree, make_ticket, make_workspace
 from tests.source_ast import parse_source
 
 
@@ -242,6 +249,61 @@ def test_the_invariant_blocks_an_unasked_await_and_leaves_an_asked_one(db_sessio
     assert unasked.blocking_issues == UNASKED_POINTER.format(stage=key)
     assert asked.workflow_stage_status == StageStatus.AWAITING
     assert unasked_awaits(db_session) == []
+
+
+def test_blocking_commits_the_block_its_cursor_and_its_settlement(
+    db_session: Session, ticket: Ticket
+):
+    key = _second_stage(db_session, ticket)
+    _park_unasked(db_session, ticket, key)
+    first = sorted(resolve_ticket_stages(db_session, ticket)[1], key=lambda s: s.order)[0].key
+    ticket.workflow_stage_key = first
+    db_session.add(ticket)
+    db_session.commit()
+
+    moved = block_unasked_awaits(db_session, [UnaskedAwait(ticket=ticket, stage_key=key)])
+
+    assert moved == 1
+    with Session(db_session.get_bind()) as fresh:
+        stored = fresh.get(Ticket, ticket.id)
+        assert stored.state == TicketState.BLOCKED
+        assert stored.workflow_stage_key == key
+        assert stored.next_status == "Blocked"
+        assert stored.block_kind is not None
+        assert _statuses(fresh, stored)[key] == StageStatus.BLOCKED.value
+
+
+def test_a_ticket_with_no_workflow_is_still_blocked(db_session: Session):
+    workspace = make_workspace(db_session, slug="no-workflow")
+    bare = make_ticket(db_session, workspace_id=workspace.id, state=TicketState.IN_PROGRESS)
+
+    moved = block_unasked_awaits(db_session, [UnaskedAwait(ticket=bare, stage_key="review")])
+
+    db_session.refresh(bare)
+    assert moved == 1
+    assert bare.state == TicketState.BLOCKED
+    assert bare.blocking_issues == UNASKED_POINTER.format(stage="review")
+
+
+def test_a_ticket_that_cannot_be_blocked_is_left_and_logged(
+    db_session: Session, ticket: Ticket, caplog
+):
+    key = _second_stage(db_session, ticket)
+    _park_unasked(db_session, ticket, key)
+    ticket.state = TicketState.DONE
+    db_session.add(ticket)
+    db_session.commit()
+
+    with caplog.at_level(logging.WARNING):
+        moved = block_unasked_awaits(db_session, [UnaskedAwait(ticket=ticket, stage_key=key)])
+
+    db_session.refresh(ticket)
+    assert moved == 0
+    assert ticket.state == TicketState.DONE
+    assert ticket.blocking_issues != UNASKED_POINTER.format(stage=key)
+    assert [r.levelno for r in caplog.records if r.name == unasked_awaits_module.logger.name] == [
+        logging.WARNING
+    ]
 
 
 def test_a_closed_ticket_is_not_this_invariants(db_session: Session, ticket: Ticket):

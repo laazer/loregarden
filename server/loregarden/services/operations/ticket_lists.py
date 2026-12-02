@@ -23,6 +23,7 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.operations.ticket_reads import TicketKey
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.review_kit import TicketVisuals, ticket_visuals
 from loregarden.services.ticket_discovery import list_tickets_mcp
 from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT, list_artifacts
 from loregarden.services.ticket_summaries import SummaryFilters, ticket_summaries
@@ -146,6 +147,10 @@ def _artifact(session: Session, query: ArtifactDetailQuery, _caller: Caller) -> 
     return item
 
 
+def _visuals(session: Session, key: TicketKey, _caller: Caller) -> TicketVisuals:
+    return ticket_visuals(session, key.resolve(session).id)
+
+
 TICKET_LISTS = (
     Operation(
         id=OperationId.TICKET_SEARCH,
@@ -191,6 +196,17 @@ TICKET_LISTS = (
         unavailable_on={
             Transport.MCP: "the whole of one artifact for the Artifacts tab; agents read "
             "an artifact through artifact_index and the document tools",
+            Transport.CLI: "the CLI runs MCP's tools, which do not offer it",
+        },
+    ),
+    Operation(
+        id=OperationId.TICKET_VISUALS,
+        effect=Effect.READ,
+        args=TicketKey,
+        handler=_visuals,
+        unavailable_on={
+            Transport.MCP: "capture ids for the page to draw; an agent reads the same kits "
+            "through artifact_index and cannot look at the pictures",
             Transport.CLI: "the CLI runs MCP's tools, which do not offer it",
         },
     ),

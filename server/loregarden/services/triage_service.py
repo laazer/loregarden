@@ -49,9 +49,10 @@ from loregarden.services.cli_settings import (
     parse_runtime_settings,
     resolve_chat_adapter,
 )
-from loregarden.services.gate_checklist import expand_gate_checklist_for_ticket
+from loregarden.services.gate_checklist import gate_checklist_for_ticket
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.landing_status import landing_summary, ticket_landing_status
+from loregarden.services.review_kit import TicketReviewKit, review_kits_for
 from loregarden.services.run_concurrency import find_active_stage_run
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
@@ -369,6 +370,32 @@ def _gate_focus_guidance(stage) -> str:
     )
 
 
+def _review_shots_section(ticket: Ticket, kit: TicketReviewKit | None) -> list[str]:
+    """The screenshots captured for this gate, and the one way the operator sees them.
+
+    On blob-sprite-studio-189 the chat agent Read the images into its own
+    context, told the operator they were "in chat above", and they were not:
+    a file the agent reads reaches nobody else. The card is what renders.
+    """
+    if kit is None or not kit.screenshots:
+        return []
+    lines = [
+        "",
+        "Screenshots already captured for this gate (the operator sees an image only "
+        "when you emit a `review_shots` card; reading the file yourself shows it to "
+        "nobody else):",
+    ]
+    lines.extend(
+        f"- capture_id `{shot.capture_id}`: {shot.caption or 'no caption'}"
+        for shot in kit.screenshots
+    )
+    lines.append(
+        f'Show them with `{{"primitive":"review_shots","ticket_id":"{ticket.id}",'
+        '"shots":[{"capture_id":"…","caption":"…"}]}`.'
+    )
+    return lines
+
+
 def build_gate_triage_sections(session: Session, ticket: Ticket) -> list[str]:
     stage = current_human_gate_stage(session, ticket)
     if stage is None:
@@ -381,10 +408,12 @@ def build_gate_triage_sections(session: Session, ticket: Ticket) -> list[str]:
         "that verification: reproduce what they see, diagnose issues, and fix what you can.",
         _gate_focus_guidance(stage),
     ]
-    checklist = expand_gate_checklist_for_ticket(session, ticket, list(stage.checklist or []))
+    kit = review_kits_for(session, [ticket.id]).get(ticket.id)
+    checklist = gate_checklist_for_ticket(session, ticket, list(stage.checklist or []), kit)
     if checklist:
         sections.append("Verification checklist for this gate:")
         sections.extend(f"- {item}" for item in checklist)
+    sections.extend(_review_shots_section(ticket, kit))
     sections.append(
         "Fixes made during this verification are prototypes. When the operator is "
         "satisfied, they resolve the gate from the approvals panel — approving it "

@@ -454,7 +454,9 @@ def _selected_adapter(run: AgentRun) -> str:
     ticket_adapter = (
         get_ticket_orchestration_runtime(ticket).cli_adapter if ticket is not None else "default"
     )
-    return resolve_effective_adapter(workspace=workspace, ticket_adapter=ticket_adapter)
+    return resolve_effective_adapter(
+        workspace=workspace, ticket_adapter=ticket_adapter, agent_id=run.agent_id
+    )
 
 
 def _delete_output_files(paths: RunOutputPaths) -> None:

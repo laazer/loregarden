@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.models.domain import AgentRun, StageReportStatus, Ticket, WorkflowStageDef
+from loregarden.services.chat_beside_stage import chat_during_previous_run_lines
 from loregarden.services.compatibility_posture import ResolvedPosture
 from loregarden.services.gate_prep import gate_prep_target
 from loregarden.services.person_judgment import PersonJudgment
@@ -216,6 +217,7 @@ def turn_context_lines(
     stage_key = run.stage_key or ticket.workflow_stage_key
     return [
         *_why_youre_here_lines(session, ticket, run, stage_key),
+        *chat_during_previous_run_lines(session, run),
         *_unresolved_context_lines(session, ticket, run, stage_def),
         *recheck_context_lines(session, ticket, run),
         *deferral_context_lines(session, ticket),

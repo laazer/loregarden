@@ -115,6 +115,7 @@ def runtime_for_run(session: Session, run: AgentRun) -> CliAdapter:
             if ticket is not None
             else CliAdapter.DEFAULT
         ),
+        agent_id=run.agent_id,
     )
     try:
         return CliAdapter(adapter)

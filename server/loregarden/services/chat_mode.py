@@ -62,7 +62,8 @@ _ADVICE: dict[ChatAdvisoryCause, str] = {
     ),
     ChatAdvisoryCause.STAGE_RUN_IN_FLIGHT: (
         "Nothing to fix — Baxter still answers, it just will not edit while that run "
-        "is writing. Ask again once the run finishes to make changes."
+        "is writing. What you say here still reaches that stage: the running agent now "
+        "where its harness takes input, and the stage's next run always."
     ),
     ChatAdvisoryCause.RESEARCH_THREAD: (
         "Nothing to fix — this thread researches and records. Switch the thread to General "

@@ -60,7 +60,11 @@ from loregarden.models.domain import (
     TicketState,
     WorkflowStageDef,
 )
-from loregarden.services.block_classification import chosen_option, raise_decision
+from loregarden.services.block_classification import (
+    chosen_option,
+    raise_decision,
+    with_operator_words,
+)
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.rework_feedback import (
     MAX_REWORK_REROUTES,
@@ -111,6 +115,9 @@ class OperatorQuestionMeta(BaseModel):
     #: The question as the agent worded it. A blocking question's stored
     #: question text also carries the default and context; this does not.
     question: str = ""
+    #: Options that mean nothing without the operator's own words, such as
+    #: "Reject — say what is wrong". An answer picking one is refused without them.
+    needs_words: list[str] = []
 
 
 class _StoredQuestion(BaseModel):
@@ -146,6 +153,8 @@ class AskRequest:
     affects: str
     blocking: bool = False
     context: str = ""
+    #: Options the operator must explain in their own words to pick.
+    needs_words: tuple[str, ...] = ()
     #: The stage asking; the run's stage, else the ticket's cursor.
     stage_key: str = ""
     run_id: str = ""
@@ -238,6 +247,13 @@ def _validated_options(request: AskRequest) -> list[str]:
         )
     if request.default.strip() not in options:
         raise ValueError(f"default {request.default!r} is not one of the options")
+    needs_words = {option.strip() for option in request.needs_words}
+    if not needs_words <= set(options):
+        raise ValueError(
+            f"needs_words names {sorted(needs_words - set(options))}, which are not options"
+        )
+    if request.default.strip() in needs_words:
+        raise ValueError("the default cannot need words: it is what happens when nobody answers")
     return options
 
 
@@ -340,6 +356,7 @@ def ask_operator(session: Session, ticket: Ticket, request: AskRequest) -> AskRe
         asked_by_run_id=request.run_id,
         context=request.context.strip(),
         question=question,
+        needs_words=[option for option in options if option in set(request.needs_words)],
     )
     if reasons:
         open_decision = _open_decision(session, ticket, asking)
@@ -523,9 +540,11 @@ def _answer(
     approval: Approval, answers: dict[str, str | list[str]] | None, response_text: str
 ) -> _Answer:
     meta = question_meta(approval)
-    chosen = chosen_option(approval, answers) or response_text.strip()
+    chosen = with_operator_words(chosen_option(approval, answers), response_text)
     if not chosen or chosen == meta.default:
         return _Answer(QuestionOutcome.CONFIRMED, meta.default)
+    # Words typed beside the default are an override too: confirming would
+    # deliver them nowhere. The card labels that submit "Override".
     return _Answer(QuestionOutcome.OVERRIDDEN, chosen)
 
 
@@ -539,6 +558,25 @@ def _rejection(approval: Approval, response_text: str) -> _Answer:
         f"Not '{question_meta(approval).default}'. The operator rejected this default; "
         "do not proceed on it.",
     )
+
+
+#: What an agent's question is filed as: an inbox row, or a decision block when it stops.
+_ASKED_KINDS = frozenset({ApprovalKind.OPERATOR_QUESTION, ApprovalKind.BLOCK_DECISION})
+
+
+def _refuse_missing_words(
+    approval: Approval, answers: dict[str, str | list[str]] | None, response_text: str
+) -> None:
+    # Only the two kinds an agent's question becomes carry the flag; any other
+    # approval's payload is not ours to parse (a permission's can be truncated).
+    if approval.kind not in _ASKED_KINDS or response_text.strip():
+        return
+    meta = _annotation(approval)
+    if meta is None:
+        return
+    chosen = chosen_option(approval, answers)
+    if chosen in meta.needs_words:
+        raise ValueError(f"'{chosen}' needs your own words: say what, then submit again.")
 
 
 def refuse_unappliable_answer(
@@ -556,7 +594,13 @@ def refuse_unappliable_answer(
     override while a stage runs is queued behind it, and an override at the
     rework cap resets the cap (a person deciding the work goes back is what the
     reset is for).
+
+    The one other refusal: an option the agent marked as needing the
+    operator's words, picked without any. The card already asks for them; this
+    holds every other writer to it.
     """
+    if approved:
+        _refuse_missing_words(approval, answers, response_text)
     if approval.kind is not ApprovalKind.OPERATOR_QUESTION:
         return
     if approved and _answer(approval, answers, response_text).outcome is (
@@ -597,14 +641,32 @@ def _record_answer(session: Session, ticket: Ticket, approval: Approval, answer:
     )
 
 
+#: The last line of every override an agent reads; see `_override_context`.
+OVERRIDE_CONFIRMS_NOTHING = (
+    "Nothing in the agent's assumption is confirmed, including the parts this answer does "
+    "not mention, even if the chosen option was worded as an addition to it ('also…'). Act "
+    "only on what the operator said; anything else the assumption decided is open again, so "
+    "ask before relying on it."
+)
+
+
 def _override_context(approval: Approval, answer: _Answer) -> str:
+    """What the next run of `affects` is told about an override.
+
+    The last line is the guessed-defects trap from blob-sprite-studio-190: an
+    agent guessed three defects, offered "Also wrong: proportions" as an option,
+    and kept all three guesses when the operator picked it. One was long sleeves
+    the operator never wanted, and every later prompt said "keep the long
+    sleeves". Not choosing the default confirms nothing in it.
+    """
     meta = question_meta(approval)
     return (
         f"The operator overrode an assumption made at '{meta.asked_at_stage}'. "
         f"Question: {question_text(approval)}\n"
         f"The agent assumed: {meta.default}\n"
         f"BINDING DECISION — use this instead: {answer.text}\n"
-        "Redo this stage's work where it relied on the assumption."
+        "Redo this stage's work where it relied on the assumption.\n"
+        f"{OVERRIDE_CONFIRMS_NOTHING}"
     )
 
 

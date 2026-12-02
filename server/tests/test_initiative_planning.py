@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
+    InitiativePlan,
     InitiativePlanUpdate,
     ProposalSource,
     ProposalStatus,
@@ -557,3 +558,31 @@ def test_the_refusal_names_each_missing_workspace_once(db_session, workspaces):
         planner_workspace(db_session, initiative)
 
     assert f"({there.slug})" in str(refused.value)
+
+
+def _plan_row(session: Session, initiative: Ticket) -> InitiativePlan | None:
+    row = session.get(InitiativePlan, initiative.id)
+    if row is not None:
+        session.refresh(row)
+    return row
+
+
+def test_a_plan_edit_changes_only_the_fields_it_names(db_session, workspaces):
+    here, _ = workspaces
+    initiative = _initiative(db_session)
+    m = _milestone(db_session, here, "M", initiative)
+
+    _set_target(db_session, initiative, m, TODAY, 0)
+    assert _plan_row(db_session, initiative) is None  # a target alone writes no plan row
+
+    update_plan(
+        db_session, initiative.id, InitiativePlanUpdate(mode=ScheduleMode.ROLLING), actor="t"
+    )
+    first = _plan_row(db_session, initiative)
+    assert (first.mode, first.notes) == (ScheduleMode.ROLLING, "")
+    stamped = first.updated_at
+
+    update_plan(db_session, initiative.id, InitiativePlanUpdate(notes="why"), actor="t")
+    second = _plan_row(db_session, initiative)
+    assert (second.mode, second.notes) == (ScheduleMode.ROLLING, "why")
+    assert second.updated_at > stamped

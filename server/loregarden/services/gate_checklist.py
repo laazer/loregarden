@@ -4,6 +4,13 @@
 into items given the data. This module is the half that has to touch the
 workspace — reading the ticket's branch diff to find the scenes a playtest gate
 should tell the operator to open — and keeps that git work out of the core.
+
+It also decides *whose* checklist a gate shows. A stage's checklist is written
+once for every ticket the workflow will ever run; the review kit is written by
+the agent that just looked at this change. On blobert-sprite-studio-189 the
+sprite-batch gate asked the operator to "play each loop" of a style sheet that
+had no frames, while the visual-review kit beside it said exactly what to judge.
+Where a kit has steps, they are the checklist.
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ from loregarden.models.domain import Ticket
 from loregarden.services.artifact_service import git_base_ref
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.review_kit import ReviewStep, TicketReviewKit
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
@@ -134,3 +142,27 @@ def expand_gate_checklist_for_ticket(
     if any(item.strip() == PLAYTEST_SCENES_PLACEHOLDER for item in checklist):
         scenes = resolve_playtest_scenes(session, ticket)
     return expand_gate_checklist(ticket, checklist, scenes=scenes)
+
+
+def review_step_item(step: ReviewStep) -> str:
+    """One review-kit step as a checklist line: what to do, what right looks like, and wrong."""
+    item = f"{step.action.strip()} Expect: {step.expect.strip()}"
+    if step.wrong_if.strip():
+        item += f" Wrong if: {step.wrong_if.strip()}"
+    return item
+
+
+def gate_checklist_for_ticket(
+    session: Session,
+    ticket: Ticket,
+    checklist: list[str],
+    kit: TicketReviewKit | None,
+) -> list[str]:
+    """What a human gate on ``ticket`` asks the operator to judge.
+
+    The ticket's review kit steps when it has any, since they were written for
+    this change; otherwise the stage's own checklist, expanded for the ticket.
+    """
+    if kit is not None and kit.steps:
+        return [review_step_item(step) for step in kit.steps]
+    return expand_gate_checklist_for_ticket(session, ticket, checklist)

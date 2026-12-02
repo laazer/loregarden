@@ -16,6 +16,7 @@ import json
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -35,6 +36,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
+from loregarden.services import stage_readiness
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.orchestration import OrchestrationService
@@ -44,6 +46,7 @@ from loregarden.services.stage_readiness import (
     StageInputsMissing,
     missing_inputs,
     readiness_counts,
+    unchanged_since,
 )
 from loregarden.services.ticket_worktree import TicketCheckout
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -450,3 +453,13 @@ def test_the_migration_declares_inputs_by_role_and_leaves_edits_alone(db_session
         StageInput.DIFF,
         StageInput.ACCEPTANCE_CRITERIA,
     ]
+
+
+def test_unchanged_since_says_nothing_for_a_ticket_with_no_workspace(db_session, ticket):
+    run = SimpleNamespace(start_head_sha="a" * 40, start_dirty_paths_json="[]")
+    with (
+        patch.object(stage_readiness, "workspace_for_ticket", return_value=None),
+        patch.object(stage_readiness, "resolve_ticket_checkout") as checkout,
+    ):
+        assert unchanged_since(db_session, ticket, run) is None
+    checkout.assert_not_called()

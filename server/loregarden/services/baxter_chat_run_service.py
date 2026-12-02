@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -199,6 +200,7 @@ def _settle(
         run = session.get(AgentRun, assistant.run_id)
         if run:
             failed = status != "complete"
+            ensure_terminal_usage_status(session, run)
             set_run_status(
                 run,
                 RunStatus.FAILED if failed else RunStatus.SUCCEEDED,
@@ -364,6 +366,7 @@ def fail_interrupted_baxter_chat_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
+                ensure_terminal_usage_status(session, run, interrupted=True)
                 set_run_status(run, RunStatus.FAILED, failure_text=message)
                 run.stderr = message[:4000]
                 run.finished_at = datetime.now(timezone.utc)

@@ -36,7 +36,12 @@ from loregarden.services.initiative_autopilot import (
     set_autopilot,
     start_ready_work,
 )
-from loregarden.services.initiative_graph import NEEDS_PERSON_TAG, lane_for
+from loregarden.services.initiative_graph import (
+    NEEDS_PERSON_TAG,
+    PlanGraphBuilder,
+    PlanNode,
+    lane_for,
+)
 from loregarden.services.initiative_plan_service import plan_view, update_plan
 from loregarden.services.ticket_service import TicketService
 from loregarden.services.ticket_tags import load_tags, serialize_tags
@@ -700,3 +705,25 @@ def test_the_plan_endpoint_takes_an_external_id(client, db_session, workspaces):
 
     assert res.status_code == 200, res.text
     assert res.json()["id"] == initiative.id
+
+
+def _graph(edges: dict[str, list[str]]) -> dict[str, PlanNode]:
+    """Nodes keyed by name, each listing the names it depends on."""
+    nodes = {
+        name: PlanNode(ticket=Ticket(title=name), lane="a", milestone_id=None) for name in edges
+    }
+    for name, deps in edges.items():
+        nodes[name].deps = list(deps)
+        for dep in deps:
+            nodes[dep].dependents.append(name)
+    return nodes
+
+
+def test_topological_order_puts_each_ticket_after_its_prerequisites():
+    nodes = _graph({"a": [], "b": ["a"], "c": ["b", "a"], "d": ["b", "c"]})
+    assert PlanGraphBuilder._topological(nodes, set(nodes)) == ["a", "b", "c", "d"]
+
+
+def test_topological_order_leaves_out_dependents_outside_the_set():
+    nodes = _graph({"a": [], "b": ["a"]})
+    assert PlanGraphBuilder._topological(nodes, {"a"}) == ["a"]

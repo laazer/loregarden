@@ -548,7 +548,9 @@ def run_holding(
         except Terminated as stopped:
             code = 128 + stopped.signum
         finally:
-            ending = classify_end(code, forwarded=relay.forwarded, reading=sample_host())
+            # Utilisation only decides a failed command's end; a pass skips the wait.
+            reading = sample_host(measure_cpu=code not in (0, None))
+            ending = classify_end(code, forwarded=relay.forwarded, reading=reading)
             _release(session_factory, lease_id, report, ending=ending)
             # A temp dir left behind costs disk; a cleanup that raises would cost the run's status.
             shutil.rmtree(progress_dir, ignore_errors=True)
