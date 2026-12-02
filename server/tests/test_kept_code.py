@@ -71,6 +71,7 @@ def test_a_marker_is_read_from_any_comment_style(repo, comment):
             "const x = 1; // kept-for: lg-floor-72 - trailing code, as the gate reads it\n",
         ),
         ("DOC.md", "Write `kept-for: <ticket> - <reason>` in the module.\n"),
+        ("src/a.py", "# kept-for: lg-floor-72 -\n"),
     ],
 )
 def test_text_that_only_mentions_a_marker_is_not_one(repo, path, text):
