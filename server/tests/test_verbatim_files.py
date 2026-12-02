@@ -10,13 +10,20 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from loregarden.config import settings
 from loregarden.models.domain import Ticket, Workspace
+from loregarden.services import verbatim_files
 from loregarden.services.gate_runner import run_gate_autofix
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
-from loregarden.services.verbatim_files import VerbatimSnapshot, restore, verbatim_paths
+from loregarden.services.verbatim_files import (
+    VerbatimSnapshot,
+    VerbatimUnreadable,
+    restore,
+    verbatim_paths,
+)
 from sqlmodel import Session
 from tests.repo_paths import REPO_ROOT
 
@@ -69,6 +76,33 @@ def test_the_declaration_names_tracked_and_untracked_files_and_binary_ones(repo:
 
 def test_outside_a_repository_nothing_is_declared(tmp_path: Path) -> None:
     assert verbatim_paths(tmp_path) == []
+
+
+def test_a_repository_with_no_files_declares_nothing(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"  # tmp_path itself holds the test database
+    empty.mkdir()
+    _git(empty, "init", "-q", "-b", "main")
+    assert verbatim_paths(empty) == []
+
+
+def _done(returncode: int, stdout: bytes = b"", stderr: bytes = b"") -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], returncode, stdout=stdout, stderr=stderr)
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        [_done(128, stderr=b"fatal: index file corrupt")],
+        [_done(0, stdout=b"fixtures/a.json\0"), _done(1, stderr=b"fatal: check-attr broke")],
+    ],
+    ids=["ls-files", "check-attr"],
+)
+def test_a_git_failure_is_unreadable_not_an_empty_declaration(tmp_path: Path, replies) -> None:
+    with (
+        mock.patch.object(verbatim_files, "run_git", side_effect=replies),
+        pytest.raises(VerbatimUnreadable),
+    ):
+        verbatim_paths(tmp_path)
 
 
 def test_a_gate_fixer_leaves_byte_exact_files_identical_and_says_it_put_them_back(

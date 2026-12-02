@@ -7,12 +7,14 @@ anyway (lg-milestone-that-2624).
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from unittest import mock
 
 import pytest
 from loregarden.db.versions.landing_lost_delivery_cleared import m_landing_lost_delivery_cleared
 from loregarden.models.domain import Delivery, Ticket, TicketState
+from loregarden.services import landing_survival_checks
 from loregarden.services.base_delivery import delivery_of, record_base_holdings
 from loregarden.services.branch_triage_service import delete_branch
 from loregarden.services.doctor_landings import DELIVERED_IN_PART, DeliveredInPart
@@ -217,6 +219,36 @@ def test_the_invariant_reports_a_landing_on_neither_its_branch_nor_the_base(
     [violation] = landings_lost_from_their_branch(session)
     assert violation.subject_id == child.id
     assert LANDINGS_SURVIVE_THEIR_BRANCH.detect is landings_lost_from_their_branch
+
+
+def test_the_invariant_asks_nothing_of_a_landing_whose_branch_is_gone(
+    session, workspace, repo, caplog
+):
+    _ms, child, branch = landed_tree(session, workspace, repo)
+    _done(session, child)
+    _lose(repo, branch, child.landed_sha)
+    git(repo, "update-ref", "-d", f"refs/heads/{branch}")
+
+    with caplog.at_level(logging.WARNING):
+        assert landings_lost_from_their_branch(session) == []
+    assert [r for r in caplog.records if r.name == landing_survival_checks.logger.name] == []
+
+
+def test_a_landing_git_could_not_place_is_logged_not_reported(session, workspace, repo, caplog):
+    _ms, child, branch = landed_tree(session, workspace, repo)
+    _done(session, child)
+    _lose(repo, branch, child.landed_sha)
+
+    with (
+        mock.patch.object(
+            landing_survival_checks, "_why_lost", side_effect=RuntimeError("git died")
+        ),
+        caplog.at_level(logging.WARNING),
+    ):
+        assert landings_lost_from_their_branch(session) == []
+    assert [r.levelno for r in caplog.records if r.name == landing_survival_checks.logger.name] == [
+        logging.WARNING
+    ]
 
 
 def test_the_invariant_reports_a_landing_whose_files_its_branch_deleted(session, workspace, repo):
