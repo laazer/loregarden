@@ -532,7 +532,8 @@ def _refresh_stale_host_load(session: Session) -> None:
     The reaper re-measures every sweep while anything is on the board, but it
     returns early on an idle ledger, so the first claim after a quiet hour would
     otherwise be judged by the load of an hour ago. Reading it is in-process
-    (`getloadavg`, `sysctlbyname`), so this costs a row write, not a fork.
+    (cpu tick counters, `sysctlbyname`), so this costs a row write and at most
+    a two-second sample (usually none), not a fork.
     Only a measured ceiling carries a load reading; an override has none.
     """
     if not settings.host_load_aware:
