@@ -66,6 +66,20 @@ CLAIMS_NEED_A_CHECK = (
 )
 
 
+#: The workspace's CLAUDE.md tells an agent to ask with `loregarden_ask_operator`
+#: and log assumptions with `loregarden_append_checkpoint`. Both belong to a
+#: stage run: one sends a stage's work back, the other files under a run id.
+#: The initiative planner, asked to expand init-hive-office-6, spent two calls
+#: on them from a chat turn, which has neither, before answering in its reply.
+CHAT_IS_NOT_A_STAGE_RUN = (
+    "This turn is a conversation with the operator, not a pipeline stage run. Ask your "
+    "questions and state your assumptions in this reply: the operator reads it. "
+    "Do not call `loregarden_ask_operator` or `loregarden_append_checkpoint`: they belong to "
+    "a stage run, and here they either fail for want of a stage or run id or file into an "
+    "inbox and a log while the operator is waiting on this reply."
+)
+
+
 def chat_advisory_blocks(advisory_reason: str = "") -> list[str]:
     """What to tell a rail that has no tools this turn.
 
@@ -92,6 +106,7 @@ def chat_advisory_blocks(advisory_reason: str = "") -> list[str]:
         "this read-only turn. If one is genuinely unavailable to you, say so plainly "
         "rather than inventing a way to do it.",
         CLAIMS_NEED_A_CHECK,
+        CHAT_IS_NOT_A_STAGE_RUN,
     ]
     if advisory_reason:
         # Naming the cause turns "I can't do that" into something the operator
@@ -130,6 +145,7 @@ def chat_posture_blocks(
         "the Loregarden MCP tools where the runtime supports them.",
         "Investigate before answering: read code, run tests, reproduce failures.",
         CLAIMS_NEED_A_CHECK,
+        CHAT_IS_NOT_A_STAGE_RUN,
         "When you find an actionable fix, make it directly rather than only describing it.",
         "If you start work in the background and cannot register it with "
         "loregarden_register_chat_wait, the whole reply constraint for that work is: "

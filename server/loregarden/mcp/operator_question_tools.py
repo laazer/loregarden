@@ -19,7 +19,8 @@ OPERATOR_QUESTION_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "to, when confidence is 'low', when the default is 'irreversible', or when "
             "`affects` is an earlier stage that settles criteria, scope or tests; then report "
             "the stage blocked with blocked_kind 'decision'. The gate waits for any question "
-            "below 'high' confidence to be answered."
+            "below 'high' confidence to be answered. Stage runs only: from a chat turn, ask in your "
+            "reply."
         ),
     },
     {
