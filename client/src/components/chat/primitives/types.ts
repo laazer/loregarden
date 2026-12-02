@@ -27,6 +27,7 @@ export type PrimitiveKind =
   | "qa"
   | "btw"
   | "giphy"
+  | "review_shots"
   | "research_candidates"
   | "research_claim"
   | "research_project"
@@ -289,6 +290,19 @@ export interface GiphyPart {
   caption?: string | null;
 }
 
+/**
+ * Screenshots stored for a ticket's review, by capture id. Mirrors
+ * `ReviewShotsPart`: never a path or URL, so the card can only show what a
+ * stage attached as evidence.
+ */
+export interface ReviewShotsPart {
+  primitive: "review_shots";
+  /** The ticket's UUID, which is what its captures are filed under. */
+  ticket_id: string;
+  shots: { capture_id: string; caption?: string }[];
+  title?: string | null;
+}
+
 /** A research question's comparison table, read from the record by `question_id`. */
 export interface ResearchCandidatesPart {
   primitive: "research_candidates";
@@ -359,6 +373,7 @@ export type ChatPart =
   | QAPart
   | BtwPart
   | GiphyPart
+  | ReviewShotsPart
   | ResearchCandidatesPart
   | ResearchClaimPart
   | ResearchProjectPart

@@ -233,6 +233,13 @@ export const CHAT_PRIMITIVE_VERDICTS: Record<PrimitiveKind, ChatPrimitiveAudit> 
       "Its Repair button asks the thread's agent to fix the failure, so it needs the thread; " +
       "the merge queue board is where a PR's place in line lives outside a conversation.",
   },
+  review_shots: {
+    verdict: "chat-bound",
+    needs: "a ticket UUID and the capture ids of screenshots already stored for it.",
+    reason:
+      "It points at pictures while a conversation is about them; the review page and the " +
+      "approval card already show a ticket's screenshots outside a thread.",
+  },
   giphy: {
     verdict: "chat-bound",
     needs: "`giphy_id` or a Giphy media `url`, and an alt/caption.",

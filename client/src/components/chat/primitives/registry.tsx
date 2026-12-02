@@ -17,6 +17,7 @@ import { ResearchCandidatesPrimitive } from "./ResearchCandidatesPrimitive";
 import { ResearchClaimPrimitive } from "./ResearchClaimPrimitive";
 import { ResearchDiffPrimitive } from "./ResearchDiffPrimitive";
 import { ResearchProjectPrimitive } from "./ResearchProjectPrimitive";
+import { ReviewShotsPrimitive } from "./ReviewShotsPrimitive";
 import { TerminalPrimitive } from "./TerminalPrimitive";
 import { ThinkingPrimitive } from "./ThinkingPrimitive";
 import { TicketListPrimitive } from "./TicketListPrimitive";
@@ -76,6 +77,7 @@ export const PRIMITIVE_RENDERERS: Record<PrimitiveKind, Renderer> = {
   qa: QAPrimitive as Renderer,
   btw: BtwPrimitive as Renderer,
   giphy: GiphyPrimitive as Renderer,
+  review_shots: ReviewShotsPrimitive as Renderer,
   research_candidates: ResearchCandidatesPrimitive as Renderer,
   research_claim: ResearchClaimPrimitive as Renderer,
   research_project: ResearchProjectPrimitive as Renderer,

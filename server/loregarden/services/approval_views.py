@@ -17,9 +17,13 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.approval_ignore import ignore_effect
-from loregarden.services.gate_checklist import expand_gate_checklist_for_ticket
+from loregarden.services.gate_checklist import (
+    expand_gate_checklist_for_ticket,
+    gate_checklist_for_ticket,
+)
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.reference_survey.card_view import SurveyCardView, survey_card_view
+from loregarden.services.review_kit import TicketReviewKit, review_kits_for
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select
 
@@ -146,7 +150,14 @@ def approval_to_view(session: Session, approval: Approval) -> dict:
         except json.JSONDecodeError:
             human_required_actions = []
             allowed_actions = []
-    if ticket:
+    review_kit: TicketReviewKit | None = None
+    if ticket and approval.kind == ApprovalKind.WORKFLOW_GATE:
+        # What the stage before the gate captured for the person who signs it.
+        # Without it on the card, the screenshots were reachable only from the
+        # review page, and the gate asked questions written for another ticket.
+        review_kit = review_kits_for(session, [ticket.id]).get(ticket.id)
+        checklist = gate_checklist_for_ticket(session, ticket, checklist, review_kit)
+    elif ticket:
         # Gates recorded before the checklist was expanded still hold a raw
         # {{acceptance_criteria}} token; expand on read so it never reaches the UI.
         checklist = expand_gate_checklist_for_ticket(session, ticket, checklist)
@@ -167,6 +178,7 @@ def approval_to_view(session: Session, approval: Approval) -> dict:
         "stage_name": stage_name,
         "impact": approval.impact,
         "checklist": checklist,
+        "review_kit": review_kit.model_dump(mode="json") if review_kit else None,
         "route_options": route_options,
         "prepared_action": prepared_action,
         "survey_card": survey_card.model_dump(mode="json") if survey_card else None,

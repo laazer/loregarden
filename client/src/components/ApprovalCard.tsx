@@ -7,6 +7,7 @@ import { parkRejectLabel } from "../utils/approvalCriteria";
 import { BringInChangesButton } from "./BringInChangesButton";
 import { CloseOnlyActions } from "./CloseOnlyActions";
 import { PreparedActionPanel } from "./PreparedActionPanel";
+import { ApprovalReviewShots } from "./ApprovalReviewShots";
 import { MarkdownContent } from "./chat/MarkdownContent";
 import { exitActionCategoryLabel } from "./exitActionCategories";
 import { IgnoreApprovalModal } from "./IgnoreApprovalModal";
@@ -433,10 +434,14 @@ export function ApprovalCard({
           />
         )}
 
+        {isGate && <ApprovalReviewShots ticketId={approval.ticket_id} kit={approval.review_kit} />}
+
         {!!checklist.length && (
           <div className="approval-checklist">
             <div style={{ fontSize: "var(--fs-micro)", fontWeight: 700, color: "var(--ac2)" }}>
-              Testing checklist (notes only, not required to approve)
+              {approval.review_kit?.steps.length
+                ? "What to judge, from the review (notes only, not required to approve)"
+                : "Testing checklist (notes only, not required to approve)"}
             </div>
             {checklist.map((item, idx) => (
               <label
