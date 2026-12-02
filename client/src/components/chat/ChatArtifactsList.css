@@ -57,3 +57,93 @@
   line-height: 1.5;
   color: var(--txm);
 }
+
+/* All / Visuals, above both halves of the tab. */
+.chat-artifacts-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-artifacts-filter {
+  display: flex;
+  gap: 4px;
+  padding: 10px 12px 0;
+}
+
+.chat-artifacts-filter-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--bd);
+  border-radius: 999px;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.chat-artifacts-filter-option:hover {
+  color: var(--tx);
+}
+
+.chat-artifacts-filter-option.is-on {
+  color: var(--tx);
+  font-weight: 600;
+  border-color: var(--ac);
+  background: color-mix(in srgb, var(--ac) 14%, transparent);
+}
+
+.chat-artifacts-filter-option:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 1px;
+}
+
+.chat-artifacts-filter-count {
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  font-weight: 400;
+  color: var(--txm);
+}
+
+.chat-artifacts-heading {
+  margin: 0;
+  padding: 14px 12px 0;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--txm);
+}
+
+.chat-artifacts-note {
+  margin: 0;
+  padding: 8px 14px 0;
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  color: var(--txm);
+}
+
+.chat-artifacts-note p {
+  margin: 0;
+}
+
+/* An image the operator sent, at the width of the panel. */
+.chat-artifact-image-link {
+  display: block;
+  max-width: 100%;
+}
+
+.chat-artifact-image {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+.chat-artifact-missing {
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.chat-artifact-missing p {
+  margin: 0 0 4px;
+}
