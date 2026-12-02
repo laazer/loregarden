@@ -286,6 +286,36 @@ class GiphyPart(BaseModel):
     caption: str | None = None
 
 
+#: A stored review capture's file name — `review_kit._CAPTURE_ID`.
+_CAPTURE_ID_PATTERN = r"^[0-9a-f]{32}\.(png|jpg|gif|webp)$"
+#: The ticket UUID the captures are filed under — `review_kit._TICKET_ID`.
+_CAPTURE_TICKET_PATTERN = r"^[0-9a-fA-F-]{8,64}$"
+
+
+class ReviewShot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    capture_id: str = Field(pattern=_CAPTURE_ID_PATTERN)
+    caption: str = ""
+
+
+class ReviewShotsPart(BaseModel):
+    """Screenshots a stage captured for a ticket, shown to the operator in chat.
+
+    Names stored captures, never a path or URL: an agent shows a picture by
+    attaching it as evidence first (``loregarden_attach_evidence``,
+    ``review.screenshots``), which copies the file in. A file the agent only
+    reads with its own tools reaches nobody else.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    primitive: Literal["review_shots"] = "review_shots"
+    ticket_id: str = Field(pattern=_CAPTURE_TICKET_PATTERN)
+    shots: list[ReviewShot] = Field(min_length=1, max_length=12)
+    title: str | None = None
+
+
 class ResearchCandidatesPart(BaseModel):
     """A research question's comparison table, read from the record by id.
 
@@ -375,6 +405,7 @@ ChatPart = Annotated[
     | QAPart
     | BtwPart
     | GiphyPart
+    | ReviewShotsPart
     | ResearchCandidatesPart
     | ResearchClaimPart
     | ResearchProjectPart
@@ -409,6 +440,7 @@ KNOWN_PRIMITIVES = frozenset(
         "qa",
         "btw",
         "giphy",
+        "review_shots",
         "research_candidates",
         "research_claim",
         "research_project",

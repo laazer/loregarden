@@ -46,6 +46,7 @@ const KIND_LABELS: Record<string, string> = {
   qa: "Question",
   btw: "Aside",
   giphy: "GIF",
+  review_shots: "Screenshots",
   research_candidates: "Research",
   research_claim: "Research claim",
   research_project: "Research project",

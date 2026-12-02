@@ -373,6 +373,10 @@ _MINIMAL_FENCES: dict[str, dict[str, object]] = {
     "qa": {"items": [{"id": "q", "question": "Which?"}]},
     "btw": {"exchange_id": "e1", "ticket_id": "t1", "question": "Why?"},
     "giphy": {"giphy_id": "abc"},
+    "review_shots": {
+        "ticket_id": "1ea947ed-5a75-4e26-82f9-6d79c680e720",
+        "shots": [{"capture_id": "9325d8f1ddf8464b9d645b2e8fc82569.png"}],
+    },
     "research_candidates": {"question_id": "q1"},
     "research_claim": {"url": "https://github.com/acme/rigger", "capability": "rigs"},
     "research_project": {"url": "https://github.com/acme/rigger"},
