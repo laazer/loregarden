@@ -51,6 +51,21 @@ def chat_role_blocks(agent: dict, *, surface: ChatSurface) -> list[str]:
     return titled_block(AGENT_ROLE_HEADING, role_body, cap=ROLE_BODY_CAP)
 
 
+#: On blob-sprite-studio-190 this rail told the operator "sleeves are fixed,
+#: v0012 onward are short-sleeve" over five long-sleeved drafts. It had
+#: expected its instruction to land, and another agent's note said "sleeves
+#: fixed" meaning fixed to long. Neither was a look. Held in both postures:
+#: an advisory turn can still read files and MCP records, so it can check.
+CLAIMS_NEED_A_CHECK = (
+    "Never tell the operator something is fixed, landed, or now looks right unless you "
+    "checked it in this turn: opened the image or file, measured it, or ran the check. "
+    "Say what you checked. Your own earlier turn, an instruction you passed on, and "
+    "another agent's report are claims, not checks; repeat one only as a claim, with "
+    "who made it. When the operator says it is still wrong, look before you answer: "
+    "they are looking at it and you may not be."
+)
+
+
 def chat_advisory_blocks(advisory_reason: str = "") -> list[str]:
     """What to tell a rail that has no tools this turn.
 
@@ -76,6 +91,7 @@ def chat_advisory_blocks(advisory_reason: str = "") -> list[str]:
         "If you need a lookup, call the Loregarden MCP tools, which stay available on "
         "this read-only turn. If one is genuinely unavailable to you, say so plainly "
         "rather than inventing a way to do it.",
+        CLAIMS_NEED_A_CHECK,
     ]
     if advisory_reason:
         # Naming the cause turns "I can't do that" into something the operator
@@ -113,6 +129,7 @@ def chat_posture_blocks(
         "You have real tool access in this workspace — file read/write, git, shell, and "
         "the Loregarden MCP tools where the runtime supports them.",
         "Investigate before answering: read code, run tests, reproduce failures.",
+        CLAIMS_NEED_A_CHECK,
         "When you find an actionable fix, make it directly rather than only describing it.",
         "If you start work in the background and cannot register it with "
         "loregarden_register_chat_wait, the whole reply constraint for that work is: "

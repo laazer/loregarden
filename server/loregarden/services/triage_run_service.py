@@ -20,6 +20,7 @@ from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
+    ChatAdvisoryCause,
     ChatSurface,
     ChatWait,
     RunStatus,
@@ -33,6 +34,7 @@ from loregarden.services.agent_turn_runner import (
     resolve_chat_intent,
     run_agent_turn,
 )
+from loregarden.services.chat_beside_stage import deliver_to_running_stage
 from loregarden.services.chat_primitives import cli_card_corrector, settle_reply
 from loregarden.services.chat_primitives.repair import CardCorrector
 from loregarden.services.chat_publish import report_ticket_turn
@@ -173,17 +175,28 @@ def start_triage_continuation(
     return run
 
 
-def _intent_beside_stage(session: Session, ticket: Ticket, adapter: str) -> tuple[TurnIntent, str]:
+def _intent_beside_stage(
+    session: Session, ticket: Ticket, adapter: str, operator_message: str
+) -> tuple[TurnIntent, str]:
     """This turn's intent and, when advisory, the operator-facing reason.
 
     Decided at execution rather than when the message was queued: that is when
     the overlap with a stage run would happen, and the stage may have started
     or finished in between. See ``resolve_ticket_chat_mode``.
+
+    Beside a running stage, the operator's message is delivered to that stage
+    here (`chat_beside_stage`), and the reason says where it went, so the
+    turn neither asks the operator to record it nor claims it was ignored.
     """
     mode = resolve_ticket_chat_mode(session, ticket, adapter)
     if mode.can_act:
         return resolve_chat_intent(adapter), ""
-    return "advisory", mode.reason
+    if mode.cause is not ChatAdvisoryCause.STAGE_RUN_IN_FLIGHT or not operator_message:
+        return "advisory", mode.reason
+    delivery = deliver_to_running_stage(session, ticket.id, operator_message)
+    if delivery is None:
+        return "advisory", mode.reason
+    return "advisory", f"{mode.reason} {delivery.sentence()}"
 
 
 class TriageTurnExecutor:
@@ -214,9 +227,11 @@ class TriageTurnExecutor:
         )
         # Capability map — not adapter name. Codex/Cursor/LM Studio execute via
         # writable oneshot; Claude via the permission bridge.
-        intent, advisory_reason = _intent_beside_stage(self.session, ticket, selected)
         history = list_triage_messages(self.session, ticket.id)
         latest_user_message = history[-1].content if history and history[-1].role == "user" else ""
+        intent, advisory_reason = _intent_beside_stage(
+            self.session, ticket, selected, latest_user_message
+        )
         # Bound once: three sites downstream turn on it, and the third was
         # enough for the string-vocabulary gate to call it an untyped vocabulary
         # — which it is, until `TurnIntent` stops being a Literal alias.
