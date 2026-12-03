@@ -124,6 +124,7 @@ from loregarden.services.invariant_registry import (
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
+    WONT_DO_TICKETS_CARRY_NO_BLOCK,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
@@ -364,6 +365,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A done ticket closed by hand over its block kept the block's words on
     # its card (lg-carry-product-2918). The same flush guard clears them now.
     _invariant(DONE_TICKETS_CARRY_NO_BLOCK),
+    # A wont_do ticket keeps its supersession reason, but not a block_kind or a
+    # pointer to an error left from before it closed.
+    _invariant(WONT_DO_TICKETS_CARRY_NO_BLOCK),
     # After closed tickets close: a stage awaiting a person with no approval
     # waits on nobody (lg-workflow-integrity-1625). It is blocked and settled,
     # so the operator sees why and a requeue runs it.
