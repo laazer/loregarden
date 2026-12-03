@@ -123,7 +123,7 @@ def _stages(session: Session, ticket: Ticket) -> dict[str, StageStatus]:
     return parse_stage_map(instance, stages)
 
 
-def _record(session: Session, ticket: Ticket, **answers: str) -> None:
+def _record(session: Session, ticket: Ticket, **answers) -> None:
     HANDLERS["loregarden_record_ux_answers"](session, {"ticket_id": ticket.external_id, **answers})
 
 
@@ -138,12 +138,30 @@ def test_a_design_pass_with_no_answers_goes_back_to_the_design_stage(db_session,
 
 
 def test_recorded_answers_let_the_design_stage_pass(db_session, ticket):
+    """The three answers plus what the design stage decides: a UI ticket's output
+    is held until it carries each state's copy and live controls and the error
+    state's four properties (lg-carry-product-885, AC10). `no_change_reason` is
+    the other way to pass, and has its own test below."""
     _record(
         db_session,
         ticket,
         question="Which monitor findings need me now, and on which ticket?",
         action="Open the ticket a finding group names",
         real_data="138 findings grouped into 11 tickets on the sandbox snapshot",
+        state_copy=[
+            {
+                "state": state,
+                "copy": f"Waiting for permission… ({state})",
+                "live_controls": ["Cancel"],
+            }
+            for state in ("loading", "empty", "error", "in_flight", "keyboard")
+        ],
+        error_state={
+            "draft_survives": True,
+            "retry_offered": True,
+            "dismissible": True,
+            "recovery_destination": "the Instances page for this workspace",
+        },
     )
 
     _passes(db_session, ticket)

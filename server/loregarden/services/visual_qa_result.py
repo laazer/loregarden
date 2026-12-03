@@ -51,11 +51,12 @@ from loregarden.models.domain import Artifact, ArtifactKind, Ticket, Workspace
 from loregarden.services.local_instances import get_template_source
 from loregarden.services.review_config import CONFIG_FILE, readable_config
 from loregarden.services.review_kit import is_capture_id
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_instance_templates import (
     SEPARATOR,
     TEMPLATE_FILE,
 )
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlmodel import Session, col, select
 
 RECORD_TOOL = "loregarden_record_visual_qa_result"
@@ -266,22 +267,30 @@ class VisualQaResult(_Record):
     #: only for a non-capture, where there was no instance to drive.
     instance_template: str
     outcome: VisualQaOutcome
-    viewports: list[Viewport]
-    reference: Capture | None
-    implementation: Capture | None
-    fidelity: FidelityClaim
-    compared_regions: list[str]
-    severities: list[SeverityReport]
-    accepted_differences: list[AcceptedDifference]
-    #: No default on purpose: a `[]` default collapses "there were none" into
-    #: "nobody looked", and this field exists to keep those apart.
+    #: Empty defaults everywhere below, and they are not a way out: the
+    #: validators refuse an empty one wherever the verdict needs it — two
+    #: viewports in the two width bands, a severity line, a baseline, both
+    #: captures measured, a compared region, a capture_id. Absent and empty mean
+    #: the same thing for these, and the honesty is in the refusal rather than
+    #: in forcing the lane to spell out a null.
+    viewports: list[Viewport] = Field(default_factory=list)
+    reference: Capture | None = None
+    implementation: Capture | None = None
+    fidelity: FidelityClaim = FidelityClaim.NOT_CLAIMED
+    compared_regions: list[str] = Field(default_factory=list)
+    severities: list[SeverityReport] = Field(default_factory=list)
+    accepted_differences: list[AcceptedDifference] = Field(default_factory=list)
+    #: The one field with NO default, and the exception proves the rule above: no
+    #: validator can tell "the console was clean" from "nobody read the console",
+    #: so a `[]` default would collapse the two. Absent is refused;
+    #: empty-and-present is the clean answer.
     console_errors: list[str]
-    baseline: Baseline | None
+    baseline: Baseline | None = None
     #: The literal copy the design stage decided, which this lane compared against.
-    decided_copy_compared: list[str]
-    accepted_limits: list[LimitReport]
-    holds: list[Hold]
-    evidence_capture_ids: list[str]
+    decided_copy_compared: list[str] = Field(default_factory=list)
+    accepted_limits: list[LimitReport] = Field(default_factory=list)
+    holds: list[Hold] = Field(default_factory=list)
+    evidence_capture_ids: list[str] = Field(default_factory=list)
     not_captured: NotCaptured | None = None
 
     @property
@@ -464,7 +473,7 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
     """
     if agent_id != VISUAL_QA_AGENT_ID:
         return ""
-    workspace = session.get(Workspace, ticket.workspace_id) if ticket.workspace_id else None
+    workspace = workspace_for_ticket(session, ticket)
     try:
         result = latest_visual_qa_result(session, ticket)
     except ValueError as exc:
