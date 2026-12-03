@@ -50,7 +50,9 @@ describe("the accept-blueprint dialog", () => {
     const text = screen.getByRole("dialog").textContent ?? "";
     expect(text).toMatch(/4 pieces/);
     expect(text).toMatch(/6\D+11/);
-    expect(text).toMatch(/20/, );
+    // Against the appetite, named: the range alone does not say what it is being
+    // compared to, and 20 on its own could be any figure on the panel.
+    expect(text).toMatch(/appetite of 20 cycles/);
     expect(text).toMatch(/replan review/);
   });
 

@@ -10,9 +10,16 @@
  * has never been in.
  *
  * `lg-cycles-one-2852` AC6-AC10.
+ *
+ * The type names mirror the server's payload models one-for-one —
+ * `AppetiteView`, `BaselineView`, `BaselinePreview` in
+ * `models/domain/initiative_schemas.py`, where `BaselineView` extends
+ * `BaselinePreview` with `version`, `accepted_at` and `pieces_added_since`.
+ * No renaming on the way across: a translation layer is a second place for the
+ * two to disagree about "is this inside the appetite".
  */
 
-import type { Appetite, BaselineComparison, BaselinePreview, InitiativePlan } from "../../../../api/initiativeApi";
+import type { AppetiteView, BaselinePreview, BaselineView, InitiativePlan } from "../../../../api/initiativeApi";
 
 /** The measured maximum: the largest live initiative covers 256 pieces in its subtree. */
 export const LARGEST_SUBTREE = 256;
@@ -20,7 +27,7 @@ export const LARGEST_SUBTREE = 256;
 /** The measured maximum `initiative_members` list. */
 export const LARGEST_MEMBER_LIST = 97;
 
-export function appetite(over: Partial<Appetite> = {}): Appetite {
+export function appetite(over: Partial<AppetiteView> = {}): AppetiteView {
   return {
     cycles: 20,
     version: 1,
@@ -34,7 +41,7 @@ export function appetite(over: Partial<Appetite> = {}): Appetite {
 }
 
 /** The honest default: pieces carry no estimate, so both bounds are null. */
-export function baseline(over: Partial<BaselineComparison> = {}): BaselineComparison {
+export function baseline(over: Partial<BaselineView> = {}): BaselineView {
   return {
     version: 1,
     accepted_at: "2026-11-02T09:00:00Z",
