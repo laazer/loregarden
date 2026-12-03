@@ -139,6 +139,7 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "requeued_after_decision" ||
     decision === "parked_after_decision" ||
     decision === "advanced_after_decision" ||
+    decision === "closed_after_decision" ||
     decision === "dispatched_repair" ||
     decision === "dispatched_landing_resolver" ||
     decision === "dispatched_ci_fix" ||
