@@ -24,6 +24,7 @@ from typing import Any
 
 from loregarden.cli.errors import UsageError
 from loregarden.cli.main_build import run_on_main_build
+from loregarden.cli.server_scheduler import start_on_server
 from loregarden.config import settings
 from loregarden.db import session as db_session
 from loregarden.db.migrations import MIGRATIONS
@@ -32,6 +33,7 @@ from loregarden.mcp.caller import orchestrated_from_env, run_id_from_env
 from loregarden.mcp.tool_ids import READ_ONLY_MCP_TOOLS, McpTool
 from loregarden.mcp.tools import TOOL_DEFINITIONS, execute_tool
 from loregarden.services.operations import Transport
+from loregarden.services.scheduling import orchestration_scheduler
 from sqlmodel import Session
 
 TOOL_PREFIX = "loregarden_"
@@ -253,7 +255,9 @@ def _run_tool(
         return run_on_main_build(
             settings.repo_root, name, arguments, orchestrated=orchestrated, why=stale.refusal
         )
-    with Session(db_session.engine) as session:
+    # The pipeline a write resumes runs in the server, never on a daemon thread
+    # in this process, which exits as soon as the tool returns (`server_scheduler`).
+    with orchestration_scheduler(start_on_server), Session(db_session.engine) as session:
         return execute_tool(
             session,
             name,

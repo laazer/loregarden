@@ -92,6 +92,19 @@ def test_words_the_operator_wrote_answer_the_question_and_stay_on_it(db_session,
     assert item.relay == record
 
 
+def test_a_relaying_agents_note_is_its_own_and_never_labelled_the_operators(db_session, ticket):
+    asked = _ask(db_session, ticket)
+    _said(db_session, ticket, SAID)
+    note = "Regenerate from the revised criteria; keep the approved drafts"
+
+    resolved = _relay(db_session, asked, response_text=note)
+
+    _, answer = settled_answer(resolved)
+    assert answer == (
+        f"{OPTIONS[1]}\nIn the operator's words: {WORDS}\nNote from Baxter, who relayed it: {note}"
+    )
+
+
 def test_words_no_operator_wrote_are_refused_and_the_item_stays_open(db_session, ticket):
     asked = _ask(db_session, ticket)
     _said(db_session, ticket, "looks fine to me")

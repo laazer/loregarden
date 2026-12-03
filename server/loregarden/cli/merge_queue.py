@@ -24,6 +24,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from loregarden.cli.errors import EXIT_ERROR, UsageError
+from loregarden.cli.server_scheduler import DEFAULT_SERVER_URL
 from loregarden.db import session as db_session
 from loregarden.services.merge_queue import QueueNotFound
 from loregarden.services.merge_queue_requests import EntryDetail, entry_detail
@@ -45,8 +46,6 @@ EXIT_WAIT_STOPPED = 75
 #: retry from the same checkout fails the same way. Kept off 1, which a caller
 #: reads as "the entry stopped".
 EXIT_WAIT_UNREADABLE = 78
-
-DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
 
 
 def _report(line: str) -> None:
