@@ -189,32 +189,42 @@ def _add_file_entries(
         )
 
 
+def collect_one(
+    session: Session,
+    workspace: Workspace,
+    registry: FileInstanceRegistry,
+    code: list[InstanceTemplate],
+) -> WorkspaceTemplates:
+    """One workspace's templates, with what is wrong with any of them."""
+    root = resolve_workspace_root(workspace)
+    found = WorkspaceTemplates(
+        slug=workspace.slug,
+        name=workspace.name,
+        repo_root=root,
+        template_file=root / TEMPLATE_FILE,
+        file_exists=(root / TEMPLATE_FILE).is_file(),
+    )
+    make = _spec_maker(workspace.slug, root, registry)
+    found.entries.extend(_code_entries(code))
+    _add_file_entries(found, make)
+    taken = {entry.name: entry.origin for entry in found.entries}
+    for entry in _stored_entries(session, workspace, make):
+        if entry.name in taken:
+            entry.shadowed_by = taken[entry.name]
+            entry.template = None
+        found.entries.append(entry)
+    return found
+
+
 def collect(
     session: Session, registry: FileInstanceRegistry, code_templates: CodeTemplates
 ) -> list[WorkspaceTemplates]:
     """Every workspace's templates, with what is wrong with any of them."""
     code = code_templates()
-    result = []
-    for workspace in sorted(active_workspaces(session), key=lambda ws: ws.name):
-        root = resolve_workspace_root(workspace)
-        found = WorkspaceTemplates(
-            slug=workspace.slug,
-            name=workspace.name,
-            repo_root=root,
-            template_file=root / TEMPLATE_FILE,
-            file_exists=(root / TEMPLATE_FILE).is_file(),
-        )
-        make = _spec_maker(workspace.slug, root, registry)
-        found.entries.extend(_code_entries(code.get(workspace.slug, [])))
-        _add_file_entries(found, make)
-        taken = {entry.name: entry.origin for entry in found.entries}
-        for entry in _stored_entries(session, workspace, make):
-            if entry.name in taken:
-                entry.shadowed_by = taken[entry.name]
-                entry.template = None
-            found.entries.append(entry)
-        result.append(found)
-    return result
+    return [
+        collect_one(session, workspace, registry, code.get(workspace.slug, []))
+        for workspace in sorted(active_workspaces(session), key=lambda ws: ws.name)
+    ]
 
 
 class WorkspaceTemplateSource:
@@ -230,6 +240,18 @@ class WorkspaceTemplateSource:
             return collect(session, self._registry, self._code_templates)
         with Session(db.engine) as own:
             return collect(own, self._registry, self._code_templates)
+
+    def for_workspace(self, session: Session, workspace: Workspace) -> WorkspaceTemplates:
+        """One workspace's templates, read fresh, without touching the others.
+
+        Separate from `collect` because the callers that ask about a single
+        workspace — the review lane asking whether the instance it named
+        resolves — would otherwise read every other workspace's
+        `.loregarden/instances.yaml` off disk to answer one question.
+        """
+        return collect_one(
+            session, workspace, self._registry, self._code_templates().get(workspace.slug, [])
+        )
 
     def get(self, name: str) -> InstanceTemplate:
         for workspace in self.collect():

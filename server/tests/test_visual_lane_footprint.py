@@ -182,7 +182,7 @@ def test_the_visual_lane_reserves_its_declared_footprint(session: Session, ticke
         assert reservation.granted
         held = session.get(DockerLease, reservation.lease_id)
         assert held.footprint is LANE_FOOTPRINT
-        assert held.status is DockerLeaseStatus.GRANTED
+        assert held.status is DockerLeaseStatus.HELD
         reserved = (held.cpus, held.memory_mb)
 
     assert reserved == resolve_weights(LANE_FOOTPRINT, cpus=0.0, memory_mb=0)

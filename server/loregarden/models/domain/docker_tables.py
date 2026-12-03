@@ -244,6 +244,28 @@ class DockerLease(SQLModel, table=True):
     cpu_sampled_at: datetime | None = None
     cpu_active_at: datetime | None = None
 
+    #: The highest reading any ONE SAMPLE of the held command's process tree
+    #: took, with the interval and the number of readings it is a peak over.
+    #: Named `observed_peak` and not `peak` because that is what it is: the
+    #: sampler reads the tree once every `capacity_activity.SAMPLE_INTERVAL_
+    #: SECONDS` (60), so a browser peaking between two readings is not measured
+    #: and this number is below the true peak by an unknown amount. A figure
+    #: presented as a bound that is an estimate is the dishonesty the whole
+    #: ledger exists to avoid, so the field name carries the caveat rather than
+    #: leaving it to whoever renders it. The BOUND is the reserved footprint.
+    #: Null where nothing sampled this lease — not measured is not zero.
+    observed_peak_memory_mb: int | None = None
+    #: Always null from the per-minute sampler: `ps` reports no disk figure at
+    #: all, per process or otherwise. Carried so a different instrument (a `du`
+    #: over the lease's compose project, a different cost) can fill it without
+    #: a schema change, and left null rather than filled with a number nobody
+    #: measured.
+    observed_peak_disk_mb: int | None = None
+    observed_peak_sample_interval_seconds: float | None = None
+    #: How many readings the peak is over. A reading the sampler could not take
+    #: does not count, so this is not the number of attempts.
+    observed_peak_sample_count: int = 0
+
     #: How the held command ended, for a lease `capacity run` held: its exit
     #: status (128+N for signal N), and the host's free memory and load per cpu
     #: sampled as it ended. They are what decided a CAPACITY_KILLED end, kept
