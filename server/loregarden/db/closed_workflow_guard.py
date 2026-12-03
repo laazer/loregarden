@@ -22,8 +22,12 @@ that finished keeps its status. Without the reverse half a reopened ticket
 would have every stage resolved, derive `done` again on its next read, and
 have nothing left to run.
 
-`blocking_issues` is deliberately left alone. On a `wont_do` ticket it holds
-the supersession reason, and that is information, not a stale block.
+`blocking_issues` is cleared on a `done` ticket, with its `block_kind`: the
+block was about work the ticket no longer owes, and a done card still saying
+"'verify' was not started: missing diff" (lg-carry-product-887, closed by hand
+over its block) reads as a live problem. It is deliberately left alone on a
+`wont_do` ticket, where it holds the supersession reason: information, not a
+stale block.
 
 Registered on the session rather than at the writers, as `workflow_pin_guard`
 is on the mapper: there are a dozen writers of `tickets.state` and of
@@ -142,6 +146,17 @@ def settle_closed_workflow(ticket: Ticket, instance: WorkflowInstance) -> tuple[
     return change.keys
 
 
+def clear_done_block(ticket: Ticket) -> bool:
+    """A done ticket carries no block. True when one was cleared. Mutates only."""
+    if ticket.state is not TicketState.DONE:
+        return False
+    if not ticket.blocking_issues and ticket.block_kind is None:
+        return False
+    ticket.blocking_issues = ""
+    ticket.block_kind = None
+    return True
+
+
 def _instance_for(
     session: OrmSession, ticket_id: str, pending: dict[str, WorkflowInstance]
 ) -> WorkflowInstance | None:
@@ -159,7 +174,8 @@ def _state_changed(ticket: Ticket) -> bool:
 
 @event.listens_for(OrmSession, "before_flush")
 def _settle_closed_workflows(session: OrmSession, _flush: UOWTransaction, _objects: object) -> None:
-    """Close the workflow of every closed ticket this flush touches, either side.
+    """Close the workflow of every closed ticket this flush touches, either side,
+    and clear the block of every done one.
 
     A closed ticket is settled whenever it is flushed; an open one only when
     its state changed, since that is the only way it can carry closed-with-the-
@@ -183,6 +199,7 @@ def _settle_closed_workflows(session: OrmSession, _flush: UOWTransaction, _objec
             settled.add(ticket.id)
             if ticket.state not in CLOSED_STATES and not _state_changed(ticket):
                 continue
+            clear_done_block(ticket)
             instance = _instance_for(session, ticket.id, instances)
             if instance is not None:
                 settle_closed_workflow(ticket, instance)

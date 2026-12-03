@@ -118,6 +118,7 @@ def test_rest_and_mcp_return_one_payload(client, db_session):
         "description",
         "acceptance_criteria",
         "out_of_scope",
+        "no_diff_reason",
         "documents",
         "kept_code",
         # The work model rides on the brief beside the body, not on the state payload.

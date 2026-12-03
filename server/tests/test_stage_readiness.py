@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 import pytest
 from loregarden.db.versions.stage_required_inputs import m_stage_required_inputs
+from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
     AgentRun,
     DomainEvent,
@@ -225,6 +226,48 @@ def test_a_ticket_with_no_criteria_is_missing_them(db_session, ticket, checkout,
 def test_a_stage_that_declares_nothing_is_never_checked(db_session, ticket, checkout):
     ticket.acceptance_criteria_json = "[]"
     assert missing_inputs(db_session, ticket, _stage(db_session, ticket, "implement")) == []
+
+
+def test_a_ticket_whose_work_lands_elsewhere_needs_no_diff(db_session, ticket, checkout):
+    """An empty branch the ticket says is empty on purpose is not a missing input.
+
+    lg-carry-product-887 created another repository and was forbidden any
+    change here; its empty branch blocked verify with nothing able to clear it.
+    """
+    ticket.no_diff_reason = "The deliverable is the tinkercg repository; no loregarden change."
+    for key in ("verify", "review"):
+        assert missing_inputs(db_session, ticket, _stage(db_session, ticket, key)) == []
+    # The declaration waives the diff, not the criteria.
+    ticket.acceptance_criteria_json = "[]"
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert missing.input is StageInput.ACCEPTANCE_CRITERIA
+
+
+def test_the_missing_diff_names_the_declaration_that_waives_it(db_session, ticket, checkout):
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert "no_diff_reason" in missing.remedy
+
+
+def test_no_diff_reason_is_written_and_read_through_the_ticket_tools(db_session, ticket, checkout):
+    reason = "The deliverable is the tinkercg repository; no loregarden change."
+    execute_tool(
+        db_session,
+        "loregarden_update_ticket",
+        normalize_tool_arguments(
+            "loregarden_update_ticket", {"ticket_id": ticket.id, "no_diff_reason": f" {reason} "}
+        ),
+    )
+    read = json.loads(
+        execute_tool(
+            db_session,
+            "loregarden_get_ticket",
+            normalize_tool_arguments("loregarden_get_ticket", {"ticket_id": ticket.id}),
+        )
+    )
+    assert read["no_diff_reason"] == reason
+    db_session.refresh(ticket)
+    assert not before_next_stage(db_session, _orch_run(db_session, ticket), ticket)
+    assert _decisions(db_session, ticket, "stage_inputs_missing") == []
 
 
 # --- AC1: not spawned -----------------------------------------------------

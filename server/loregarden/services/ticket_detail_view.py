@@ -495,6 +495,7 @@ def ticket_detail(session: Session, ticket: Ticket) -> TicketDetail:
         acceptance_criteria=criteria,
         checked_acceptance_criteria=load_checked(ticket.checked_criteria_json, criteria),
         out_of_scope=load_criteria(ticket.out_of_scope_json),
+        no_diff_reason=ticket.no_diff_reason,
         **piece_fields_of(ticket),
         dependencies=_prerequisite_refs(session, ticket, prereq_ids),
         dependents=_dependency_refs(session, dependent_ids),

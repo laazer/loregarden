@@ -38,6 +38,7 @@ from loregarden.services.closed_workflow_sweep import close_workflows, open_work
 from loregarden.services.codex_pin_invariant import NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
 from loregarden.services.diff_artifact_repair import DIFFS_SHOW_NO_DELETED_FILE_HEADER
+from loregarden.services.done_ticket_blocks import DONE_TICKETS_CARRY_NO_BLOCK
 from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
@@ -1331,6 +1332,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     TICKET_BRANCHES_HOLD_HISTORY,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
+    DONE_TICKETS_CARRY_NO_BLOCK,
     AWAITING_STAGES_ARE_ASKED,
     HELD_TICKETS_RESUME,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
