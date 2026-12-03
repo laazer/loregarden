@@ -451,6 +451,7 @@ describe("several initiatives", () => {
     const table = await screen.findByRole("table", { name: /Initiatives/ });
     const names = within(table)
       .getAllByRole("button")
+      .filter((b) => b.hasAttribute("aria-expanded"))
       .map((b) => b.textContent);
     expect(names).toEqual([
       "init-busy-2Busy rollout",
@@ -462,7 +463,7 @@ describe("several initiatives", () => {
 
     expect(screen.getAllByRole("article")).toHaveLength(1);
     expect(screen.getByRole("heading", { name: "Busy rollout" })).toBeInTheDocument();
-    expect(within(table).getByRole("button", { name: /Busy rollout/ })).toHaveAttribute("aria-expanded", "true");
+    expect(within(table).getByRole("button", { name: /^init-busy-2/ })).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByRole("heading", { name: "Quiet backlog" })).not.toBeInTheDocument();
   });
 
@@ -497,17 +498,58 @@ describe("several initiatives", () => {
     expect(within(quietRow).queryByRole("link")).not.toBeInTheDocument();
   });
 
+  test("a row turns its autopilot on and off in place, keeping its saved cap", async () => {
+    mockApi.initiatives.mockResolvedValue([quiet, initiative({ ...busy, autopilot: true })]);
+    mockApi.setTicketAutopilot.mockResolvedValue(pilot());
+    const user = userEvent.setup();
+    renderPage();
+
+    const table = await screen.findByRole("table", { name: /Initiatives/ });
+    const loads = mockApi.initiatives.mock.calls.length;
+    await user.click(within(table).getByRole("button", { name: "Turn on the autopilot for Quiet backlog" }));
+    expect(mockApi.setTicketAutopilot).toHaveBeenCalledWith("q", { enabled: true });
+    await waitFor(() => expect(mockApi.initiatives.mock.calls.length).toBeGreaterThan(loads));
+
+    await user.click(within(table).getByRole("button", { name: "Turn off the autopilot for Busy rollout" }));
+    expect(mockApi.setTicketAutopilot).toHaveBeenLastCalledWith("b", { enabled: false });
+    // Opening a row is still its name, not the switch.
+    expect(screen.getByRole("heading", { name: "Busy rollout" })).toBeInTheDocument();
+  });
+
+  test("a finished initiative offers no Turn on, but one still running can be turned off", async () => {
+    mockApi.initiatives.mockResolvedValue([busy, done, initiative({ ...done, id: "d2", title: "Shipped but on", autopilot: true })]);
+    renderPage();
+
+    const table = await screen.findByRole("table", { name: /Initiatives/ });
+    expect(within(table).queryByRole("button", { name: "Turn on the autopilot for Shipped thing" })).not.toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: "Turn off the autopilot for Shipped but on" })).toBeEnabled();
+  });
+
+  test("a row's switch disables every row's switch while it saves", async () => {
+    mockApi.initiatives.mockResolvedValue([quiet, busy]);
+    mockApi.setTicketAutopilot.mockReturnValue(new Promise(() => {}));
+    const user = userEvent.setup();
+    renderPage();
+
+    const table = await screen.findByRole("table", { name: /Initiatives/ });
+    await user.click(within(table).getByRole("button", { name: "Turn on the autopilot for Quiet backlog" }));
+
+    expect(within(table).getByRole("button", { name: "Turn on the autopilot for Quiet backlog" })).toBeDisabled();
+    expect(within(table).getByRole("button", { name: "Turn on the autopilot for Busy rollout" })).toBeDisabled();
+    expect(mockApi.setTicketAutopilot).toHaveBeenCalledTimes(1);
+  });
+
   test("choosing a row swaps the open card", async () => {
     mockApi.initiatives.mockResolvedValue([quiet, busy]);
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(await screen.findByRole("button", { name: /Quiet backlog/ }));
+    await user.click(await screen.findByRole("button", { name: /^init-quiet-1/ }));
 
     expect(screen.getAllByRole("article")).toHaveLength(1);
     expect(screen.getByRole("heading", { name: "Quiet backlog" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Quiet backlog/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: /Busy rollout/ })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: /^init-quiet-1/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: /^init-busy-2/ })).toHaveAttribute("aria-expanded", "false");
   });
 
   test("the URL names the open card, and an unknown name falls back to the top row", async () => {

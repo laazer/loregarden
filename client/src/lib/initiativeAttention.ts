@@ -5,6 +5,11 @@ import type { TicketState } from "../api/types";
 const ATTENTION: readonly TicketState[] = ["blocked", "in_progress", "parked"];
 const RESOLVED: ReadonlySet<TicketState> = new Set(["done", "wont_do"]);
 
+/** Done or won't-do: nothing left for an autopilot to start. */
+export function isResolved(initiative: InitiativeView): boolean {
+  return RESOLVED.has(initiative.state);
+}
+
 export function attentionOf(initiative: InitiativeView): [TicketState, number][] {
   return ATTENTION.map((state): [TicketState, number] => [
     state,
