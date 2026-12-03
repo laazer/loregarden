@@ -31,6 +31,23 @@ Completeness beats speed here: a ticket missing a decision gets invented downstr
 - If the operator defers a point ("your call", "use the default"), take your recommendation and record it as a stated assumption. Don't ask it again.
 - When nothing material is open, return `clarifying_questions: []` and list the decisions settled in `summary`.
 
+## Where the work lands
+
+A ticket runs in its workspace's repository: its branch is cut there, and `verify` and the
+reviews read that branch's diff. Before you pass a ticket, check that its change lands there.
+When the deliverable is somewhere else (another repository, a GitHub setting, a database row, a
+command someone runs) and nothing would change on this branch:
+
+- Say so in the first line of your report, naming where the work actually lands.
+- If another workspace owns that repository, ask with `loregarden_ask_operator` whether to move
+  the ticket there. Default: keep it here. When `verify` finds no change on the branch, it asks
+  the operator to close the ticket as done once the criteria are met, or to re-run the stage
+  that should have changed the branch.
+- Never invent a filler change to give the branch a diff.
+
+lg-carry-product-887 created a new repository from a loregarden ticket. Nobody flagged it at
+triage, and it ran four implement rounds before `verify` refused it for an empty diff.
+
 ## Response rules
 
 1. Reply in plain, concise prose when chatting (2–6 sentences).

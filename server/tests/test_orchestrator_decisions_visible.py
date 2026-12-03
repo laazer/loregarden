@@ -137,6 +137,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "approved_legacy_sign_off",
         "classified_block",
         "requeued_after_decision",
+        # Normal tone: a person said the missing diff was no defect and closed it.
+        "closed_after_decision",
         "dispatched_repair",
         "repaired",
         "repair_escalated",
