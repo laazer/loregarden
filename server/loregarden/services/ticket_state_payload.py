@@ -161,6 +161,8 @@ def ticket_body(ticket: Ticket) -> dict[str, Any]:
         # What the spec ruled out, with reasons: a finding on one of these is
         # not new scope unless the reason is wrong.
         "out_of_scope": load_criteria(ticket.out_of_scope_json),
+        # Why the branch changes nothing by design; "" when it should change something.
+        "no_diff_reason": ticket.no_diff_reason,
     }
 
 

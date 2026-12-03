@@ -265,6 +265,11 @@ class TicketUpdateArgs(BaseModel):
     """What the spec rules out of this ticket's scope, one entry each, written as '<what> — <why>'.
     Replaces the stored list; read the ticket first. Reviewers check findings against it.
     """
+    no_diff_reason: str | None = None
+    """Why this ticket's own branch changes nothing by design, e.g. its deliverable lands in
+    another repository. Set, the verify and review stages run without a diff instead of blocking
+    on an empty branch, and their agents read this reason. Send "" to clear it.
+    """
     tags: list[str] | None = None
     """Free-form labels. Replaces the stored tags outright — read the ticket first and resend the
     ones to keep. Send [] to clear them.
@@ -325,6 +330,7 @@ _AS_SENT = frozenset(
         "title",
         "description",
         "out_of_scope",
+        "no_diff_reason",
         "checked_acceptance_criteria",
         "branch",
         "workflow_stage_key",
@@ -419,7 +425,8 @@ def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
         # ticket, as it always has.
         raise ValueError(
             "Nothing to update — supply at least one of: state, auto_state, title, "
-            "description, priority, acceptance_criteria, out_of_scope, tags, parent."
+            "description, priority, acceptance_criteria, out_of_scope, no_diff_reason, tags, "
+            "parent."
         )
     # After the fields guard, so a refused call does not claim the row. Not in
     # `update_ticket_manual`: its system writers must never fail on contention.

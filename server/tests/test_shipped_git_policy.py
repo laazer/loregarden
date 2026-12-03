@@ -72,13 +72,14 @@ def test_blobert_publishes_its_trees_and_opens_but_never_auto_merges_their_prs()
     assert config.tree_auto_merge is False and config.auto_merge is False
 
 
-def test_loremaker_commits_its_stage_work_and_publishes_nothing():
-    """Asked for on 2026-11-26 (`loremaker.yaml` gained `commit: true`): stage work
-    is committed on the ticket branch rather than left for a person to commit.
-    Push and PRs were not part of that decision and stay off."""
+def test_loremaker_publishes_its_trees_with_a_pr_that_waits_for_a_person():
+    """Asked for on 2026-12-03, after two loremaker trees held 17 and 37 commits that
+    existed only locally. Its `master` cannot require checks, so nothing auto-merges."""
     config = resolve_git_automation(_workspace("loremaker"))
 
-    assert enabled_steps(config) == ["commit"]
+    assert enabled_steps(config) == ["commit", "push"]
+    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr"]
+    assert config.auto_merge is False
     assert config.worktree is True
 
 
