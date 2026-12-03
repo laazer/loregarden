@@ -82,15 +82,15 @@ def test_loremaker_commits_its_stage_work_and_publishes_nothing():
     assert config.worktree is True
 
 
-def test_lore_eden_publishes_its_trees_and_opens_but_never_auto_merges_their_prs():
+def test_lore_eden_publishes_its_trees_with_a_pr_that_merges_on_green():
     """Asked for on 2026-12-02, after integration/lor-shared-groundwork-52 held 63
-    commits that existed only locally while its milestone read done. Auto-merge
-    stays off until someone decides lore-eden trees may reach `main` unreviewed."""
+    commits that existed only locally while its milestone read done. A tree's PR
+    merges on green: lore-eden's `main` requires checks. Chat turns never auto-merge."""
     config = resolve_git_automation(_workspace("lore-eden"))
 
     assert enabled_steps(config) == ["commit", "push"]
-    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr"]
-    assert config.tree_auto_merge is False and config.auto_merge is False
+    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr", "auto_merge"]
+    assert config.auto_merge is False
 
 
 @pytest.mark.parametrize("slug", ["a-workspace-with-no-profile"])

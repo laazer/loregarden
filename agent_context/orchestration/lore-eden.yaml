@@ -74,7 +74,8 @@ git:
   commit: true
   push: true
   tree_open_pr: true
-  # Off until someone decides lore-eden trees may reach `main` without a person:
-  # `main` is PR-only with required checks, so the queue would be safe, but an
-  # opened PR waiting on a review is the conservative starting point.
-  tree_auto_merge: false
+  # A tree's PR merges when `main`'s required checks pass (turned on 2026-12-02).
+  # Safe because lore-eden's `main` is PR-only with required checks; blobert's
+  # cannot require checks, which is why its stays off. Chat turns open a PR and
+  # never auto-merge (`auto_merge` stays off).
+  tree_auto_merge: true
