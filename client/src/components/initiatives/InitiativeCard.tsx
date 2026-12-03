@@ -5,6 +5,7 @@ import { navigateToInitiative } from "../../lib/useAppNavigation";
 import { Button } from "../ui/Button";
 import { InitiativeActivityList } from "./InitiativeActivity";
 import { InitiativeBrief } from "./InitiativeBrief";
+import { InitiativeCardAutopilot } from "./InitiativeCardAutopilot";
 import { InitiativeRows } from "./InitiativeRows";
 import { AddSprintWork } from "./SprintWorkControls";
 import { ticketStateChip } from "../../lib/ticketStates";
@@ -24,7 +25,7 @@ interface InitiativeCardProps {
   /** Re-parent a feature or bug: into this initiative, or out to a milestone. */
   onMoveWork: (ticketId: string, parentId: string) => void;
   onDelete: () => void;
-  /** Show autopilot, agents and active ticket: true when no overview table carries them. */
+  /** Show agents and active ticket: true when no overview table carries them. */
   showActivity?: boolean;
 }
 
@@ -145,6 +146,7 @@ export function InitiativeCard({
               initiative.milestones.every((m) => m.work_item_type === "milestone") ? "milestones" : "items"
             } resolved · ${initiative.workspaces.join(", ")}`}
       </div>
+      <InitiativeCardAutopilot initiative={initiative} />
       {showActivity ? <InitiativeActivityList initiative={initiative} /> : null}
 
       {hasMilestones ? (

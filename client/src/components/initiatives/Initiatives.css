@@ -776,3 +776,61 @@ details[open] > .initiative-group-summary::before {
     max-width: 100%;
   }
 }
+
+/* The autopilot switch on an initiative card; the plan page has the rest of it. */
+.initiative-autopilot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg1);
+}
+
+.initiative-autopilot-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.initiative-autopilot-heading,
+.initiative-autopilot-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.initiative-autopilot-title {
+  margin: 0;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--txm);
+}
+
+.initiative-autopilot-status {
+  margin: 0;
+  max-width: 70ch;
+  color: var(--txl);
+  font-size: var(--fs-small);
+}
+
+.initiative-autopilot-alert {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: var(--fs-small);
+  color: var(--tx);
+  background: color-mix(in srgb, var(--red) 14%, var(--bg1));
+  border: 1px solid color-mix(in srgb, var(--red) 45%, var(--bd));
+}
+
+.initiative-autopilot-skeleton {
+  height: 14px;
+  width: min(360px, 80%);
+  border-radius: 4px;
+  background: var(--bg3);
+}
