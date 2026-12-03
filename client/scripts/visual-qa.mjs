@@ -115,6 +115,16 @@ async function visit(route, budget) {
   const check = () =>
     page.evaluate(`(() => { ${usabilityCheck}; return findUsabilityProblems(document.body); })()`);
   const usability = await check();
+  // The resolved-contrast check's own three-valued outcome, read here as well
+  // as through `usability`. Its measured-bad findings already arrive in that
+  // list; what only this call can report is the OTHER two states — a surface
+  // measured and found readable, and a surface where no pair could be measured
+  // at all. The third one has to be said out loud: a page whose colours or
+  // boxes could not be read is not a page that passed, and recording only the
+  // findings would make the two indistinguishable in summary.json.
+  const resolvedContrast = await page.evaluate(
+    `(() => { ${usabilityCheck}; return checkResolvedContrast(document.body); })()`,
+  );
   // Only a narrower window shows what a layout squeezes, and only squeezing is
   // asked of it: the other shapes do not depend on the window's width.
   for (const width of NARROWER_WIDTHS) {
@@ -128,7 +138,7 @@ async function visit(route, budget) {
   const screenshot = join(outDir, `${route.name}.png`);
   await page.screenshot({ path: screenshot, fullPage: true });
   await page.close();
-  return { errors, usability, screenshot, settledMs };
+  return { errors, usability, resolvedContrast, screenshot, settledMs };
 }
 
 const results = [];
@@ -186,6 +196,9 @@ for (const r of results) {
   console.log(`${status.padEnd(11)} ${r.name.padEnd(20)} ${r.path}`);
   for (const e of r.errors.slice(0, 3)) console.log(`             ${e}`);
   for (const p of (r.usability ?? []).slice(0, 3)) console.log(`             ${p.kind}: ${p.detail}`);
+  if (r.resolvedContrast?.kind === "not-measured") {
+    console.log(`             contrast NOT MEASURED: ${r.resolvedContrast.reason}`);
+  }
   if (r.loadError) console.log(`             ${r.loadError}`);
   if (r.unsettled) console.log(`             ${r.unsettled} — unchecked, not failed`);
   else if (r.retried) console.log(`             first visit ${r.retried}; settled on retry in ${r.settledMs}ms`);
