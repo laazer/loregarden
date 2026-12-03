@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from loregarden.models.domain.block_kinds import AgentRetry, BlockedOn, BlockKind, WaitingReason
+from loregarden.models.domain.cycle_schemas import PieceCyclesView
 from loregarden.models.domain.enums import (
     CliTool,
     Delivery,
@@ -371,6 +372,8 @@ class TicketDetail(TicketSummary):
     checked_acceptance_criteria: list[str]
     #: What the spec ruled out of scope, each with its reason.
     out_of_scope: list[str] = Field(default_factory=list)
+    #: Trips through this piece's workflow, and its subtree's (`cycle_payload`).
+    cycles: PieceCyclesView | None = None
     #: Work model fields (design 2.1); see `services.piece_model`.
     kind: WorkKind = WorkKind.BUILD
     is_conceptual: bool = False
