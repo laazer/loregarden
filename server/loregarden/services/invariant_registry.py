@@ -34,6 +34,7 @@ from loregarden.services.capacity_blocks import (
 )
 from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
+from loregarden.services.closed_ticket_cards import CLOSED_TICKETS_HOLD_NO_PENDING_CARDS
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.codex_pin_invariant import NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
@@ -1337,6 +1338,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
+    CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     AWAITING_STAGES_ARE_ASKED,
     HELD_TICKETS_RESUME,
     UNDECIDED_FINDINGS_DO_NOT_RUN,

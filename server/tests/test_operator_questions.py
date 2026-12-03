@@ -18,6 +18,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from loregarden.db.closed_workflow_guard import CARD_CLOSED_WITH_TICKET
 from loregarden.mcp.tool_ids import AUTO_APPROVED_MCP_TOOLS, STAGE_DEFAULT_MCP_TOOLS, McpTool
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
@@ -79,6 +80,7 @@ from loregarden.services.rework_feedback import (
 from loregarden.services.stage_report import parse_stage_report
 from loregarden.services.stage_verdict import collect_signals, derive_verdict
 from loregarden.services.unasked_awaits import refuse_unasked_awaits
+from sqlalchemy import text
 from sqlmodel import Session, select
 
 SPEC, IMPLEMENT, GATE, DONE = "spec", "implement", "gate", "done"
@@ -883,6 +885,25 @@ def _pending_of_kind(session: Session, ticket: Ticket, kind: ApprovalKind) -> Ap
     return approval
 
 
+def _left_pending(session: Session, approval: Approval) -> None:
+    """Undo the closed-workflow guard's close of `approval`, as if it got past it.
+
+    Closing a ticket now ignores its pending stage cards, so a card pending on a
+    closed ticket is one raised after the close (a run that outlived it) or one
+    from before the guard. These tests are about answering such a card, so they
+    put it back the way the raw backlog row would be.
+    """
+    session.execute(
+        text(
+            "UPDATE approvals SET status='pending', resolved_at=NULL, resolved_by='', "
+            "response_json='{}' WHERE id=:id AND resolved_by=:by"
+        ),
+        {"id": approval.id, "by": CARD_CLOSED_WITH_TICKET},
+    )
+    session.commit()
+    session.refresh(approval)
+
+
 def _answer_for(approval: Approval) -> dict[str, str]:
     questions = json.loads(approval.tool_input_json or "{}").get("questions") or []
     return {questions[0]["question"]: OPTIONS[1]} if questions else {}
@@ -899,6 +920,7 @@ def test_no_resolve_branch_records_the_row_and_then_fails_the_request(
     pending, and a resolved row must come back with no error."""
     approval = _pending_of_kind(db_session, ticket, kind)
     _close(db_session, ticket)
+    _left_pending(db_session, approval)
 
     try:
         with patch("loregarden.services.run_service.schedule_orchestration"):
@@ -923,6 +945,7 @@ def test_no_resolve_branch_records_the_row_and_then_fails_the_request(
 def test_an_answer_on_a_closed_ticket_is_refused_and_stays_pending(db_session, ticket, kind, state):
     approval = _pending_of_kind(db_session, ticket, kind)
     _close(db_session, ticket, state)
+    _left_pending(db_session, approval)
 
     with pytest.raises(ValueError, match=f"{state.value}.*[Rr]eopen"):
         ApprovalService(db_session).resolve(
@@ -960,6 +983,7 @@ def test_ignoring_a_question_on_a_closed_ticket_closes_it_and_leaves_the_ticket_
     be refused, and it must not try to move the ticket either."""
     approval = _pending_of_kind(db_session, ticket, kind)
     _close(db_session, ticket)
+    _left_pending(db_session, approval)
 
     ApprovalService(db_session).ignore(approval.id, reason="The ticket shipped without it.")
 
