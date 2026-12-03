@@ -39,6 +39,16 @@ a runner cannot be reviewed in a browser at all; the record says so as
 `missing_visual_qa_result` holds the lane's pass. That is the difference between
 "we looked and it is fine" and "nothing looked", which is the whole reason this
 module exists.
+
+And the ticket with nothing to look at. AC10 settles what a UI ticket is — a
+design output that does NOT carry `no_change_reason` — so an output that DOES
+carry one says nobody can see a change, and the lane is owed no capture. The
+hold stands aside there (`_no_user_facing_surface`), because the alternative is
+not a stricter lane but a jammed one: a `not_captured` is false wherever the
+workspace declares an instance template, and a captured verdict is refused for
+citing copy the design stage never decided, so every backend-only ticket's
+review stage came back NEEDS_REWORK on every round with no record it could
+honestly write. A hold with no honest way out is not a standard; it is an outage.
 """
 
 from __future__ import annotations
@@ -52,6 +62,7 @@ from loregarden.services.local_instances import get_template_source
 from loregarden.services.review_config import CONFIG_FILE, readable_config
 from loregarden.services.review_kit import is_capture_id
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.workspace_instance_templates import (
     SEPARATOR,
     TEMPLATE_FILE,
@@ -479,6 +490,22 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
     except ValueError as exc:
         return _hold(str(exc), session, workspace)
     if result is None:
+        try:
+            no_surface = _no_user_facing_surface(session, ticket)
+        except ValueError as exc:
+            # The design output exists and no longer validates, so whether this
+            # ticket has a surface at all is UNKNOWN rather than False. The lane
+            # keeps owing its capture — an unreadable record is not a claim that
+            # nothing is visible — and says which record it could not read, so
+            # the held agent is told the real cause instead of being asked for a
+            # capture nobody could have known was owed.
+            return (
+                f"{exc}, so whether {ticket.external_id} has a user-facing surface cannot be "
+                "read, and this lane does not pass on an unreadable design output: re-record "
+                "the design answers, then report pass again."
+            )
+        if no_surface:
+            return ""
         return _hold(
             f"No visual QA result is recorded for {ticket.external_id}", session, workspace
         )
@@ -500,6 +527,38 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
             workspace,
         )
     return ""
+
+
+def _no_user_facing_surface(session: Session, ticket: Ticket) -> bool:
+    """Whether the design stage said nobody can see a change in this ticket.
+
+    AC10 settles what a UI ticket is, and settles it as the design output's own
+    claim about itself rather than as a guess from changed paths: an output
+    carrying `no_change_reason` names no surface, so there is nothing for the
+    lane to drive and no capture it is owed.
+
+    `missing_ux_answers._undecided` already returns [] on exactly this record,
+    and the lane must give the same answer or the two disagree about the same
+    ticket. Without it every backend-only ticket's review stage was held on
+    every round with no record it could honestly write — a `not_captured` is
+    false wherever the workspace DOES declare an instance template, and a
+    captured verdict is refused by `_check_findings` for citing no
+    `decided_copy_compared`, copy a `no_change_reason` output never decided. The
+    blast radius was not only the product workspaces: loregarden's own v3 review
+    stage has carried this lane since migration 0123.
+
+    Checked only where NO result is recorded. A lane that did record one is
+    still judged on it, so a dishonest record on a no-surface ticket is caught
+    rather than excused.
+
+    Raises ``ValueError`` from `latest_ux_answers` when the recorded output no
+    longer validates, and does NOT turn that into False: "nobody can see a
+    change" and "nobody can read the record" are different claims, and
+    collapsing them would let a corrupt row excuse the lane. The caller folds
+    the raise into a hold that names the record.
+    """
+    answers = latest_ux_answers(session, ticket)
+    return answers is not None and bool(answers.no_change_reason)
 
 
 def _hold(problem: str, session: Session, workspace: Workspace | None) -> str:

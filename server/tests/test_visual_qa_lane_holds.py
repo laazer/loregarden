@@ -20,8 +20,11 @@ from uuid import uuid4
 import pytest
 from loregarden.agents.registry import VISUAL_QA_AGENT_ID
 from loregarden.mcp.tool_registry import EXTENDED_TOOLS
+from loregarden.mcp.ux_answers_tools import HANDLERS as UX_HANDLERS
 from loregarden.mcp.visual_qa_tools import HANDLERS, VISUAL_QA_TOOL_DEFINITIONS
 from loregarden.models.domain import (
+    Artifact,
+    ArtifactKind,
     ParallelAgentSpec,
     StageReportStatus,
     StageStatus,
@@ -387,3 +390,73 @@ def test_the_record_references_captures_the_existing_store_already_holds(
     assert stored.evidence_capture_ids
     for capture_id in stored.evidence_capture_ids:
         assert _CAPTURE_ID.match(capture_id), capture_id
+
+
+# ---- a ticket with no user-facing change ---------------------------------------------
+
+
+def _record_no_visible_change(session: Session, ticket: Ticket) -> None:
+    """The design output of a ticket nobody can see a change in (AC10's own definition)."""
+    UX_HANDLERS["loregarden_record_ux_answers"](
+        session,
+        {
+            "ticket_id": ticket.external_id,
+            "no_change_reason": (
+                "Adds a server-side validator; no client file changes and nothing on screen moves"
+            ),
+        },
+    )
+
+
+def test_a_ticket_whose_design_output_says_nothing_is_visible_does_not_hold_the_lane(
+    db_session: Session, ticket: Ticket
+):
+    """A backend-only ticket's visual lane has nothing to look at, and no honest
+    record it can write.
+
+    AC10 settles what a UI ticket is: a design output that does NOT carry
+    `no_change_reason`. The design stage therefore has an honest answer for a
+    ticket nobody can see a change in, and `missing_ux_answers` accepts it. The
+    lane has no such answer: `missing_visual_qa_result` fires on every ticket,
+    and the only two records that clear it are a `not_captured` (false here —
+    the workspace declares an instance template) and a captured verdict, which
+    `VisualQaResult._check_findings` refuses unless it cites
+    `decided_copy_compared`, copy this ticket's design stage never decided.
+
+    So every non-UI ticket's review stage comes back NEEDS_REWORK on every round
+    until the rework cap jams it — in loregarden, whose v3 review stage has
+    carried this lane since 0123, as well as in tinkercg and loremaker.
+    """
+    _record_no_visible_change(db_session, ticket)
+
+    held = missing_visual_qa_result(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
+
+    assert held == "", held
+
+
+def test_an_unreadable_design_output_holds_the_lane_and_names_the_record(
+    db_session: Session, ticket: Ticket
+):
+    """ "Nobody can see a change" and "nobody can read the record" are not one claim.
+
+    The exemption above reads `no_change_reason` off the design output. A
+    recorded output that no longer validates says nothing either way, so the
+    lane keeps owing its capture rather than being excused by a corrupt row —
+    and the hold names the record it could not read, because asking this agent
+    for a capture without saying why would send it looking in the wrong place.
+    """
+    db_session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.UX_ANSWERS,
+            title="UX answers",
+            content_json=json.dumps({"question": "?", "not_a_field": "forbidden by the model"}),
+        )
+    )
+    db_session.commit()
+
+    held = missing_visual_qa_result(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
+
+    assert held, "an unreadable design output must not excuse the lane"
+    assert "no longer validate" in held, held
+    assert "cannot be read" in held, held
