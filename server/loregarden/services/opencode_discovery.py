@@ -19,7 +19,7 @@ import os
 import subprocess
 from shutil import which
 
-from loregarden.services.cli_settings import ADAPTER_BINARIES
+from loregarden.services.adapter_binaries import ADAPTER_BINARIES
 from loregarden.services.discovery_cache import (
     ProbeAnswer,
     ProbeCache,
