@@ -61,6 +61,7 @@ from loregarden.services.invariant_registry import (
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
@@ -368,6 +369,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A wont_do ticket keeps its supersession reason, but not a block_kind or a
     # pointer to an error left from before it closed.
     _invariant(WONT_DO_TICKETS_CARRY_NO_BLOCK),
+    # Its stage cards close with it: an answer to one would re-run a stage a
+    # closed ticket refuses (lg-carry-product-887's verify decision).
+    _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_CARDS),
     # After closed tickets close: a stage awaiting a person with no approval
     # waits on nobody (lg-workflow-integrity-1625). It is blocked and settled,
     # so the operator sees why and a requeue runs it.

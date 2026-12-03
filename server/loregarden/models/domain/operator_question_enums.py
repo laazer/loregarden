@@ -55,3 +55,18 @@ class QuestionOutcome(StrEnum):
 #: run carries on past them. Readers that treat any pending approval as "a
 #: person must act" (lane release, `awaiting` writers) must leave them out.
 ADVISORY_APPROVAL_KINDS: frozenset[ApprovalKind] = frozenset({ApprovalKind.OPERATOR_QUESTION})
+
+
+#: The kinds whose answer re-runs a stage (`ApprovalService._apply_ticket_resolution`
+#: dispatches each): a park re-dispatches it, a decision or an operator's
+#: override requeues it. A gate or rework pause is not here: answering a stale one
+#: on a closed ticket marks or routes a stage and moves nothing, and operators do
+#: clear them that way. Here rather than in `services.approval_resolution`
+#: because the closed-workflow guard (`db/`) closes them too.
+STAGE_RERUNNING_APPROVAL_KINDS: frozenset[ApprovalKind] = frozenset(
+    {
+        ApprovalKind.STAGE_PARK,
+        ApprovalKind.BLOCK_DECISION,
+        ApprovalKind.OPERATOR_QUESTION,
+    }
+)

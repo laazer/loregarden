@@ -18,6 +18,7 @@ from collections.abc import Callable
 
 import pytest
 from loregarden.db.closed_workflow_guard import (
+    CARD_CLOSED_WITH_TICKET,
     CLOSED_WITH_TICKET,
     close_stage_rows,
     open_stage_keys,
@@ -25,6 +26,10 @@ from loregarden.db.closed_workflow_guard import (
 )
 from loregarden.db.versions.closed_tickets_close_workflows import m_closed_tickets_close_workflows
 from loregarden.models.domain import (
+    STAGE_RERUNNING_APPROVAL_KINDS,
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
     BlockKind,
     StageStatus,
     Ticket,
@@ -33,6 +38,7 @@ from loregarden.models.domain import (
     WorkflowInstance,
 )
 from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE
+from loregarden.services.closed_ticket_cards import CLOSED_TICKETS_HOLD_NO_PENDING_CARDS
 from loregarden.services.done_ticket_blocks import (
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
@@ -412,3 +418,74 @@ def test_a_superseded_tickets_reason_is_not_a_violation(db_session: Session, stu
     _superseded(db_session, stuck)
 
     assert run_invariant(db_session, WONT_DO_TICKETS_CARRY_NO_BLOCK).found == 0
+
+
+# ---- a closed ticket's stage cards close with it -----------------------------
+
+
+def _card(session: Session, ticket: Ticket, kind: ApprovalKind) -> Approval:
+    approval = Approval(
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        kind=kind,
+        title="decide",
+        stage_key=ticket.workflow_stage_key,
+    )
+    session.add(approval)
+    session.commit()
+    return approval
+
+
+@pytest.mark.parametrize("writer", WRITERS.values(), ids=WRITERS.keys())
+def test_every_writer_that_closes_a_ticket_closes_its_pending_stage_cards(
+    db_session: Session, stuck: Ticket, writer: Callable[[Session, Ticket], None]
+):
+    """lg-carry-product-887 was closed over its verify decision, which stayed in the inbox."""
+    cards = [_card(db_session, stuck, kind) for kind in STAGE_RERUNNING_APPROVAL_KINDS]
+
+    writer(db_session, stuck)
+
+    for card in cards:
+        db_session.refresh(card)
+        assert card.status == ApprovalStatus.IGNORED, card.kind
+        assert card.resolved_by == CARD_CLOSED_WITH_TICKET
+        assert stuck.external_id in json.loads(card.response_json)["ignored_reason"]
+
+
+def test_a_card_answered_in_the_same_commit_stays_answered(db_session: Session, stuck: Ticket):
+    """Answering "close it as done" closes the ticket in the unit of work that records it."""
+    card = _card(db_session, stuck, ApprovalKind.BLOCK_DECISION)
+    card.status = ApprovalStatus.APPROVED
+    db_session.add(card)
+
+    _operator_closes(db_session, stuck)
+
+    db_session.refresh(card)
+    assert card.status == ApprovalStatus.APPROVED
+
+
+def test_a_card_no_answer_reruns_is_left_for_the_operator(db_session: Session, stuck: Ticket):
+    """A stale gate can still be answered on a closed ticket, and operators clear them so."""
+    card = _card(db_session, stuck, ApprovalKind.WORKFLOW_GATE)
+
+    _operator_closes(db_session, stuck)
+
+    db_session.refresh(card)
+    assert card.status == ApprovalStatus.PENDING
+
+
+def test_the_card_invariant_repairs_a_card_raised_after_the_close(
+    db_session: Session, stuck: Ticket
+):
+    """A run that outlived its ticket raises its decision on a ticket already done."""
+    _operator_closes(db_session, stuck)
+    card = _card(db_session, stuck, ApprovalKind.BLOCK_DECISION)
+    db_session.expire_all()
+
+    first = run_invariant(db_session, CLOSED_TICKETS_HOLD_NO_PENDING_CARDS)
+    second = run_invariant(db_session, CLOSED_TICKETS_HOLD_NO_PENDING_CARDS)
+
+    assert (first.found, first.repaired) == (1, 1)
+    assert second.found == 0
+    db_session.refresh(card)
+    assert card.status == ApprovalStatus.IGNORED
