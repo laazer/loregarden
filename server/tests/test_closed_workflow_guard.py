@@ -32,7 +32,11 @@ from loregarden.models.domain import (
     UpdateTicketRequest,
     WorkflowInstance,
 )
-from loregarden.services.done_ticket_blocks import DONE_TICKETS_CARRY_NO_BLOCK
+from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE
+from loregarden.services.done_ticket_blocks import (
+    DONE_TICKETS_CARRY_NO_BLOCK,
+    WONT_DO_TICKETS_CARRY_NO_BLOCK,
+)
 from loregarden.services.invariant_registry import CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
@@ -336,3 +340,75 @@ def test_the_block_invariant_repairs_a_row_written_past_the_guard(
     assert second.found == 0
     db_session.refresh(stuck)
     assert (stuck.blocking_issues, stuck.block_kind) == ("", None)
+
+
+# ---- a wont_do ticket keeps its reason, not its block -------------------------
+
+
+def _pointer_written_after_supersession(session: Session, ticket: Ticket) -> None:
+    """A late run records a block, pointer and all, on a ticket already superseded."""
+    _superseded(session, ticket)
+    ticket.blocking_issues = f"Stage 'verify' {BLOCKING_POINTER_PHRASE} for the rest."
+    ticket.block_kind = BlockKind.WORK
+    session.add(ticket)
+    session.commit()
+
+
+WONT_DO_WRITERS: dict[str, Callable[[Session, Ticket], None]] = {
+    "superseded": _superseded,
+    "a pointer is written after the supersession": _pointer_written_after_supersession,
+}
+
+
+@pytest.mark.parametrize("writer", WONT_DO_WRITERS.values(), ids=WONT_DO_WRITERS.keys())
+def test_every_writer_that_closes_a_ticket_wont_do_clears_its_block_and_keeps_its_reason(
+    db_session: Session, stuck: Ticket, writer: Callable[[Session, Ticket], None]
+):
+    """lg-hive-workplace-77 was superseded and kept `work` on its card."""
+    stuck.block_kind = BlockKind.WORK
+    db_session.add(stuck)
+    db_session.commit()
+
+    writer(db_session, stuck)
+    db_session.refresh(stuck)
+
+    assert stuck.state == TicketState.WONT_DO
+    assert stuck.block_kind is None
+    assert BLOCKING_POINTER_PHRASE not in stuck.blocking_issues
+    expected = "Superseded by lg-probe-2" if writer is _superseded else ""
+    assert stuck.blocking_issues == expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "kept"),
+    [
+        ("Superseded by lg-probe-2", "Superseded by lg-probe-2"),
+        (f"Stage 'implement' {BLOCKING_POINTER_PHRASE} for the rest.", ""),
+    ],
+    ids=["a reason is kept", "a pointer is cleared"],
+)
+def test_the_wont_do_invariant_repairs_a_row_written_past_the_guard(
+    db_session: Session, stuck: Ticket, stored: str, kept: str
+):
+    """Raw SQL stands in for the backlog: lg-milestone-that-2596 and three more."""
+    _superseded(db_session, stuck)
+    db_session.execute(
+        text("UPDATE tickets SET blocking_issues=:b, block_kind='work' WHERE id=:t"),
+        {"t": stuck.id, "b": stored},
+    )
+    db_session.commit()
+    db_session.expire_all()
+
+    first = run_invariant(db_session, WONT_DO_TICKETS_CARRY_NO_BLOCK)
+    second = run_invariant(db_session, WONT_DO_TICKETS_CARRY_NO_BLOCK)
+
+    assert (first.found, first.repaired) == (1, 1)
+    assert second.found == 0
+    db_session.refresh(stuck)
+    assert (stuck.blocking_issues, stuck.block_kind) == (kept, None)
+
+
+def test_a_superseded_tickets_reason_is_not_a_violation(db_session: Session, stuck: Ticket):
+    _superseded(db_session, stuck)
+
+    assert run_invariant(db_session, WONT_DO_TICKETS_CARRY_NO_BLOCK).found == 0
