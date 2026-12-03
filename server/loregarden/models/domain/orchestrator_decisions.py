@@ -55,6 +55,10 @@ class OrchestratorDecision(StrEnum):
     #: (a spec's operation criteria split or kept), so it did, and the stage
     #: moved on rather than running its agent again.
     ADVANCED_AFTER_DECISION = "advanced_after_decision"
+    #: A person answered that a stage's missing diff is no defect (the work
+    #: needed no change on the ticket's branch), so the ticket was closed as
+    #: done instead of requeueing a stage that would refuse again.
+    CLOSED_AFTER_DECISION = "closed_after_decision"
     #: A harness/work block got its one repair turn: the stage was re-armed
     #: under the repair agent instead of waiting for a person (750).
     DISPATCHED_REPAIR = "dispatched_repair"

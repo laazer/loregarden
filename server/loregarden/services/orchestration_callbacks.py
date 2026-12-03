@@ -828,6 +828,7 @@ class OrchestrationCallbackService:
         prepared_action: PreparedAction | None = None,
         settlement: BlockSettlement | None = None,
         declared: BlockKind | None = None,
+        options: list[str] | None = None,
     ) -> Ticket:
         """Stop this ticket, recording why.
 
@@ -848,6 +849,8 @@ class OrchestrationCallbackService:
         records the caller's own reason. Either way the block leaves with a kind
         and a recorded disposition, so nothing arrives on the board looking
         handled when nothing handled it (802).
+
+        ``options`` are a `decision` block's answers, offered on its approval.
 
         ``declared`` is the kind when the caller knows it and the message would
         not say: a short pointer to the Timeline reads as no kind at all, and the
@@ -883,6 +886,7 @@ class OrchestrationCallbackService:
                 stage_key=key or "",
                 message=message,
                 declared=declared,
+                options=options,
                 repairable=repair.may_repair,
                 no_repair_reason=repair.withheld_reason,
                 repair_brief=repair.brief,

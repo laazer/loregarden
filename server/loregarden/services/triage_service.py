@@ -57,6 +57,7 @@ from loregarden.services.review_kit import TicketReviewKit, review_kits_for
 from loregarden.services.run_concurrency import find_active_stage_run
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.triage_decision_section import build_decision_section
 from sqlmodel import Session, col, select
 
 TRIAGE_AGENT_ID = "triage"
@@ -512,6 +513,7 @@ def build_triage_prompt(
             ]
         )
     _append_triage_ticket_card(sections, ticket, ac, list(runs))
+    sections.extend(build_decision_section(session, ticket))
 
     if history:
         sections.extend(["", "## Triage conversation so far"])

@@ -103,8 +103,13 @@ def _diff_missing(session: Session, ticket: Ticket, stage_key: str) -> MissingIn
     """The branch has no change against the commit it was cut from, or None.
 
     None also when that cannot be told: no worktree with a parent, a parent git
-    cannot name, or git failing. Those warn and let the stage run.
+    cannot name, or git failing. Those warn and let the stage run. And None when
+    the ticket says why its branch changes nothing (`no_diff_reason`): its work
+    lands elsewhere, and an empty branch is then the answer `work_landed`
+    already holds as landed, not an input gone missing.
     """
+    if ticket.no_diff_reason:
+        return None
     workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         return None
@@ -143,7 +148,9 @@ def _diff_missing(session: Session, ticket: Ticket, stage_key: str) -> MissingIn
     return MissingInput(
         StageInput.DIFF,
         f"the branch has no change against {checkout.parent_branch} (merge-base {base[:9]})",
-        "Re-run the stage that writes the code, or close the ticket if nothing needed changing.",
+        "Re-run the stage that writes the code, or close the ticket if nothing needed changing. "
+        "If its work lands in another repository by design, say so with loregarden_update_ticket "
+        "no_diff_reason=<why> and requeue the ticket.",
     )
 
 
