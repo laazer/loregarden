@@ -198,6 +198,11 @@ class Ticket(SQLModel, table=True):
     #: What the spec ruled out of this ticket's scope, each entry with its reason;
     #: same shape as the criteria. Reviewers check findings against it (scope_round).
     out_of_scope_json: str = "[]"
+    #: Why this ticket's own branch changes nothing by design (its deliverable
+    #: lands in another repository, say). Non-empty, the stages that declare the
+    #: diff as an input run without one (`stage_readiness`); empty, an empty
+    #: branch at such a stage blocks it.
+    no_diff_reason: str = ""
     #: Free-form labels, a JSON array of strings (see services.ticket_tags for the
     #: one place they are normalized). Not a table: tags carry no attributes of
     #: their own and are only ever read alongside the ticket that owns them.

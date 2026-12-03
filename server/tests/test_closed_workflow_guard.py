@@ -25,12 +25,14 @@ from loregarden.db.closed_workflow_guard import (
 )
 from loregarden.db.versions.closed_tickets_close_workflows import m_closed_tickets_close_workflows
 from loregarden.models.domain import (
+    BlockKind,
     StageStatus,
     Ticket,
     TicketState,
     UpdateTicketRequest,
     WorkflowInstance,
 )
+from loregarden.services.done_ticket_blocks import DONE_TICKETS_CARRY_NO_BLOCK
 from loregarden.services.invariant_registry import CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
@@ -279,3 +281,58 @@ def test_the_invariant_repairs_a_row_written_past_the_guard(db_session: Session,
     assert second.found == 0
     db_session.refresh(stuck)
     assert stuck.workflow_stage_status == StageStatus.WONT_DO
+
+
+# ---- a done ticket carries no block (lg-carry-product-2918) ------------------
+
+
+def _block_written_after_close(session: Session, ticket: Ticket) -> None:
+    """A writer that records a block on a ticket that is already done."""
+    _operator_closes(session, ticket)
+    ticket.blocking_issues = "'verify' was not started: missing diff. The history says what to do."
+    ticket.block_kind = BlockKind.DECISION
+    session.add(ticket)
+    session.commit()
+
+
+DONE_WRITERS: dict[str, Callable[[Session, Ticket], None]] = {
+    **{name: writer for name, writer in WRITERS.items() if writer is not _superseded},
+    "a block is written after the close": _block_written_after_close,
+}
+
+
+@pytest.mark.parametrize("writer", DONE_WRITERS.values(), ids=DONE_WRITERS.keys())
+def test_every_writer_that_closes_a_ticket_done_clears_its_block(
+    db_session: Session, stuck: Ticket, writer: Callable[[Session, Ticket], None]
+):
+    """lg-carry-product-887 was closed by hand over its readiness block and kept the words."""
+    stuck.block_kind = BlockKind.DECISION
+    db_session.add(stuck)
+    db_session.commit()
+
+    writer(db_session, stuck)
+    db_session.refresh(stuck)
+
+    assert stuck.state == TicketState.DONE
+    assert (stuck.blocking_issues, stuck.block_kind) == ("", None)
+
+
+def test_the_block_invariant_repairs_a_row_written_past_the_guard(
+    db_session: Session, stuck: Ticket
+):
+    """Raw SQL stands in for the backlog: done tickets closed before the guard."""
+    _operator_closes(db_session, stuck)
+    db_session.execute(
+        text("UPDATE tickets SET blocking_issues='stale', block_kind='decision' WHERE id=:t"),
+        {"t": stuck.id},
+    )
+    db_session.commit()
+    db_session.expire_all()
+
+    first = run_invariant(db_session, DONE_TICKETS_CARRY_NO_BLOCK)
+    second = run_invariant(db_session, DONE_TICKETS_CARRY_NO_BLOCK)
+
+    assert (first.found, first.repaired) == (1, 1)
+    assert second.found == 0
+    db_session.refresh(stuck)
+    assert (stuck.blocking_issues, stuck.block_kind) == ("", None)

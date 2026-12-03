@@ -65,6 +65,7 @@ from loregarden.services.invariant_registry import (
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
+    DONE_TICKETS_CARRY_NO_BLOCK,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     EVERY_BLOCK_IS_SETTLED,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
@@ -360,6 +361,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # flush guard closes them now; this repairs the backlog and reports a writer
     # that gets past it.
     _invariant(CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS),
+    # A done ticket closed by hand over its block kept the block's words on
+    # its card (lg-carry-product-2918). The same flush guard clears them now.
+    _invariant(DONE_TICKETS_CARRY_NO_BLOCK),
     # After closed tickets close: a stage awaiting a person with no approval
     # waits on nobody (lg-workflow-integrity-1625). It is blocked and settled,
     # so the operator sees why and a requeue runs it.

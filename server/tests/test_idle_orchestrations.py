@@ -275,7 +275,10 @@ def test_a_ticket_already_stopped_keeps_its_own_reason(session, ticket, state):
     _sweep(session, ticket, run)
 
     assert run.status is OrchestrationRunStatus.FAILED
-    assert (ticket.state, ticket.blocking_issues) == (state, "its own reason")
+    # A done ticket carries no block at all (`closed_workflow_guard`); the
+    # sweep's own words must not appear on any of them.
+    kept = "" if state is TicketState.DONE else "its own reason"
+    assert (ticket.state, ticket.blocking_issues) == (state, kept)
 
 
 def test_the_invariant_finds_a_ticket_no_sweep_held(session, ticket):
