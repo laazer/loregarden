@@ -112,6 +112,7 @@ from loregarden.services.cli_settings import (
     resolve_chat_adapter,
     validated_effort_pins,
 )
+from loregarden.services.codex_model_availability import require_available_codex_model
 from loregarden.services.run_concurrency import find_active_chat_thread_run
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import ticket_stage_agent
@@ -712,7 +713,7 @@ def set_chat_runtime(
         "cli_adapter": runtime.cli_adapter,
         "claude_model": runtime.claude_model.strip(),
         "cursor_model": runtime.cursor_model.strip(),
-        "codex_model": runtime.codex_model.strip(),
+        "codex_model": require_available_codex_model(runtime.codex_model),
         "lmstudio_base_url": runtime.lmstudio_base_url.strip(),
         "lmstudio_model": runtime.lmstudio_model.strip(),
         **validated_effort_pins(runtime),

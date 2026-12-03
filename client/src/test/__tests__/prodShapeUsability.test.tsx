@@ -132,6 +132,14 @@ it("Initiatives lists every initiative in one table and opens one card, without 
   expect(first).toHaveAttribute("aria-expanded", "true");
   // Blocked work sorts first.
   expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Blocked");
+  // What is moving now: autopilot on, and a link to each running ticket.
+  expect(within(table).getAllByText("On")).toHaveLength(data.filter((i) => i.autopilot).length);
+  const running = data.filter((i) => i.active_tickets.length > 0);
+  expect(running.length).toBeGreaterThan(0);
+  for (const i of running) {
+    expect(within(table).getByRole("link", { name: new RegExp(i.active_tickets[0].external_id) })).toBeInTheDocument();
+  }
+  expect(within(table).getAllByText("None")).toHaveLength(data.length - running.length);
   expect(findUsabilityProblems(container)).toEqual([]);
 });
 

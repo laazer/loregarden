@@ -87,6 +87,7 @@ from loregarden.services.invariant_registry import (
     LANDINGS_CARRY_THE_WORK,
     LANDINGS_SURVIVE_THEIR_BRANCH,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
+    NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
@@ -504,6 +505,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # External runs that finished with no start commit; report-only, since the
     # commit cannot be recovered (lg-verdict-outcome-2756).
     _invariant(EXTERNAL_RUNS_RECORD_THEIR_START, at_startup=False),
+    # Codex pins its account no longer runs; report-only, the operator picks the
+    # model. Not at startup: the catalogue probe answers on a later pass anyway
+    # (lg-free-model-2915).
+    _invariant(NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL, at_startup=False),
 )
 
 

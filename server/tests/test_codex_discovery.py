@@ -102,11 +102,15 @@ CATALOG = {
 }
 
 
-def test_parse_models_payload_skips_hidden_and_sorts_by_priority():
+def test_parse_models_payload_keeps_hidden_models_unlisted_and_sorts_by_priority():
+    """Codex hides some models it still runs (gpt-5.6-terra), so a pin to one is
+    checked against them; only the picker leaves them out."""
     models = _parse_models_payload(CATALOG)
-    assert [(m.slug, m.display_name) for m in models] == [
-        ("gpt-5.6-sol", "GPT-5.6-Sol"),
-        ("gpt-5.5", "GPT-5.5"),
+    assert [(m.slug, m.display_name, m.listed) for m in models] == [
+        ("gpt-5.6-sol", "GPT-5.6-Sol", True),
+        ("gpt-5.5", "GPT-5.5", True),
+        ("gpt-5.4", "GPT-5.4", False),
+        ("codex-auto-review", "Codex Auto Review", False),
     ]
 
 
@@ -150,7 +154,12 @@ def test_list_codex_models_prefers_cli_catalog():
     ):
         answer = list_codex_models()
 
-    assert [m.slug for m in answer.found] == ["gpt-5.6-sol", "gpt-5.5"]
+    assert [m.slug for m in answer.found] == [
+        "gpt-5.6-sol",
+        "gpt-5.5",
+        "gpt-5.4",
+        "codex-auto-review",
+    ]
     assert answer.status == DiscoveryStatus.FRESH
     assert answer.detail == ""
     assert answer.target == "codex"
@@ -167,7 +176,7 @@ def test_list_codex_models_falls_back_to_cache(tmp_path: Path, monkeypatch):
     with patch("loregarden.services.codex_discovery.resolve_codex_binary", return_value=None):
         answer = list_codex_models()
 
-    assert [m.slug for m in answer.found] == ["gpt-5.6-sol", "gpt-5.5"]
+    assert [m.slug for m in answer.found if m.listed] == ["gpt-5.6-sol", "gpt-5.5"]
     # The cache file answered, so this is not a failure — there is nothing for
     # the operator to fix and nothing to tell them.
     assert answer.status == DiscoveryStatus.FRESH
@@ -178,12 +187,20 @@ def test_list_codex_models_falls_back_to_cache(tmp_path: Path, monkeypatch):
 def test_codex_model_options_prepends_default():
     with patch(
         "loregarden.services.codex_discovery.list_codex_models",
-        return_value=_answer([CodexModel(slug="gpt-5.5", display_name="GPT-5.5", priority=7)]),
+        return_value=_answer(
+            [
+                CodexModel(slug="gpt-5.5", display_name="GPT-5.5", priority=7),
+                CodexModel(slug="gpt-5.4", display_name="GPT-5.4", priority=9, listed=False),
+            ]
+        ),
     ):
         options, discovery = codex_model_options()
 
-    assert options[0] == {"id": "", "label": "Default (Codex profile)"}
-    assert options[1] == {"id": "gpt-5.5", "label": "GPT-5.5"}
+    # A hidden model is not offered; Codex's own picker leaves it out too.
+    assert options == [
+        {"id": "", "label": "Default (Codex profile)"},
+        {"id": "gpt-5.5", "label": "GPT-5.5"},
+    ]
     assert "gpt-5" not in {opt["id"] for opt in options}
     assert discovery == {
         "status": DiscoveryStatus.FRESH,
@@ -201,8 +218,8 @@ def test_the_cli_runs_once_and_the_catalog_is_reused():
             return_value="/bin/codex",
         ),
     ):
-        assert [m.slug for m in list_codex_models().found] == ["gpt-5.6-sol", "gpt-5.5"]
-        assert [m.slug for m in list_codex_models().found] == ["gpt-5.6-sol", "gpt-5.5"]
+        assert [m.slug for m in list_codex_models().found if m.listed] == ["gpt-5.6-sol", "gpt-5.5"]
+        assert [m.slug for m in list_codex_models().found if m.listed] == ["gpt-5.6-sol", "gpt-5.5"]
 
     # It used to run on every runtime-options request, inside a request holding
     # a database connection.
@@ -286,7 +303,7 @@ def test_a_cli_that_times_out_but_has_a_readable_cache_is_not_a_failure(tmp_path
 
     # The fallback is the point of having it: a catalogue was produced, so the
     # picker is not in an error state.
-    assert [m.slug for m in answer.found] == ["gpt-5.6-sol", "gpt-5.5"]
+    assert [m.slug for m in answer.found if m.listed] == ["gpt-5.6-sol", "gpt-5.5"]
     assert answer.status == DiscoveryStatus.FRESH
     assert answer.detail == ""
 

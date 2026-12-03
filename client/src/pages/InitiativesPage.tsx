@@ -207,6 +207,7 @@ export function InitiativesPage() {
                 milestoneChoices={milestoneChoices}
                 onMoveWork={(ticketId, parentId) => moveWork.mutate({ ticketId, parentId })}
                 onDelete={() => remove.mutate(open.id)}
+                showActivity={list.length === 1}
               />
             </div>
           </>

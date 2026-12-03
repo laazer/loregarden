@@ -21,6 +21,7 @@ from loregarden.services.gate_checklist import (
     expand_gate_checklist_for_ticket,
     gate_checklist_for_ticket,
 )
+from loregarden.services.operator_relay_record import RelayRecord, relay_record
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.reference_survey.card_view import SurveyCardView, survey_card_view
 from loregarden.services.review_kit import TicketReviewKit, review_kits_for
@@ -255,9 +256,12 @@ class ApprovalHistoryItem(BaseModel):
     stage_key: str
     stage_name: str
     status: ApprovalStatus
-    #: "automation" for an auto_approve run's own sign-off; "" for a person.
+    #: "automation" for an auto_approve run's own sign-off; "" for a person;
+    #: `operator_relay.RESOLVED_BY_RELAY` for an agent passing on their words.
     resolved_by: str
     resolved_at: str
+    #: The relay, when an agent answered with the operator's words.
+    relay: RelayRecord | None = None
     ticket_id: str
     ticket_external_id: str
 
@@ -295,6 +299,7 @@ def approval_history(session: Session, scope_ids: list[str]) -> list[ApprovalHis
                 status=row.status,
                 resolved_by=row.resolved_by,
                 resolved_at=row.resolved_at.isoformat() if row.resolved_at else "",
+                relay=relay_record(row),
                 ticket_id=ticket_id,
                 ticket_external_id=external_ids[ticket_id],
             )

@@ -115,6 +115,10 @@ export interface ActiveRun extends RunLabels, RunEstimates {
    */
   repair_route?: string;
   repair_attempts?: number;
+  /** The run's latest line worth reading (its own words, a tool call); empty before it writes one. */
+  activity_text?: string;
+  /** Seconds since the run wrote any log line, reasoning included; null before its first. */
+  activity_quiet_seconds?: number | null;
 }
 
 export interface QueuedRun extends RunLabels, RunEstimates {

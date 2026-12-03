@@ -49,6 +49,7 @@ from loregarden.services.cli_settings import (
     parse_runtime_settings,
     resolve_chat_adapter,
 )
+from loregarden.services.codex_model_availability import require_available_codex_model
 from loregarden.services.gate_checklist import gate_checklist_for_ticket
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.landing_status import landing_summary, ticket_landing_status
@@ -92,7 +93,7 @@ def set_triage_runtime(
         "cli_adapter": body.cli_adapter,
         "claude_model": body.claude_model.strip(),
         "cursor_model": body.cursor_model.strip(),
-        "codex_model": body.codex_model.strip(),
+        "codex_model": require_available_codex_model(body.codex_model),
         "lmstudio_base_url": body.lmstudio_base_url.strip(),
         "lmstudio_model": body.lmstudio_model.strip(),
     }

@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+from loregarden.agents.chat_role_prompt import CHAT_IS_NOT_A_STAGE_RUN
+from loregarden.config import settings
+from loregarden.mcp.tool_ids import INITIATIVE_PLANNER_MCP_TOOLS, mcp_tool_values
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
     InitiativePlan,
     InitiativePlanUpdate,
+    PlannerTurnMode,
     ProposalSource,
     ProposalStatus,
     ScheduleMode,
@@ -32,7 +37,7 @@ from loregarden.services.initiative_plan_service import (
     propose_schedule,
     update_plan,
 )
-from loregarden.services.initiative_planner_service import planner_workspace
+from loregarden.services.initiative_planner_service import build_planner_prompt, planner_workspace
 from loregarden.services.ticket_service import TicketService
 from loregarden.services.ticket_state_service import choose, derive
 from loregarden.testing.factories import make_ticket
@@ -586,3 +591,109 @@ def test_a_plan_edit_changes_only_the_fields_it_names(db_session, workspaces):
     second = _plan_row(db_session, initiative)
     assert (second.mode, second.notes) == (ScheduleMode.ROLLING, "why")
     assert second.updated_at > stamped
+
+
+# --- Expanding the initiative from its chat ----------------------------------
+
+
+def test_every_tool_the_planner_role_names_is_one_it_is_granted():
+    """The role and the grant drifted once: the role said "never create tickets" and the
+    grant matched, so asked to expand an initiative the planner sent the operator elsewhere.
+    A role that names a tool the grant withholds promises the operator something it cannot do.
+    """
+    role = (settings.agent_context_dir / "agents/misc_agents/initiative_planner_v1.md").read_text(
+        encoding="utf-8"
+    )
+    # The stage-outcome section is for a pipeline dispatch, which the chat never is.
+    chat_part = role.split("## Stage outcome", 1)[0]
+    named = set(re.findall(r"loregarden_[a-z_]+", chat_part))
+    granted = set(mcp_tool_values(INITIATIVE_PLANNER_MCP_TOOLS))
+    assert named, "the role names no tools; this test reads nothing"
+    assert named <= granted, sorted(named - granted)
+    assert {"loregarden_create_ticket", "loregarden_update_ticket"} <= granted
+
+
+def test_the_planner_prompt_offers_the_ticket_writes(db_session, workspaces):
+    here, _ = workspaces
+    initiative = _initiative(db_session)
+    _milestone(db_session, here, "M", initiative)
+
+    prompt = build_planner_prompt(
+        db_session, initiative, [], "Add a milestone for hazmat NPCs", mode=PlannerTurnMode.CHAT
+    )
+
+    tools_line = next(line for line in prompt.splitlines() if line.startswith("Tools: "))
+    assert "loregarden_create_ticket" in tools_line
+    assert "loregarden_update_ticket" in tools_line
+    assert CHAT_IS_NOT_A_STAGE_RUN in prompt
+
+
+def test_stage_only_tools_called_from_the_planner_chat_say_to_use_the_reply(db_session, workspaces):
+    """What the planner got when it reached for them: a refusal that named no way forward."""
+    initiative = _initiative(db_session)
+
+    with pytest.raises(ValueError, match="No stage is asking") as asked:
+        _call(
+            db_session,
+            "loregarden_ask_operator",
+            {
+                "ticket_id": initiative.external_id,
+                "question": "How many hazmat bodies?",
+                "options": ["2", "3"],
+                "default": "2",
+                "confidence": "medium",
+                "reversibility": "easy",
+                "affects": "",
+            },
+        )
+    with pytest.raises(ValueError, match="run_id is required") as logged:
+        _call(
+            db_session,
+            "loregarden_append_checkpoint",
+            {
+                "ticket_id": initiative.external_id,
+                "workspace_slug": "loregarden",
+                "entry": "Assumed two bodies.",
+            },
+        )
+
+    assert "reply" in str(asked.value)
+    assert "reply" in str(logged.value)
+
+
+def test_the_planner_can_add_a_milestone_and_work_under_the_initiative(db_session, workspaces):
+    """What the planner's tools do with the arguments its role tells it to pass."""
+    here, there = workspaces
+    initiative = _initiative(db_session)
+    _milestone(db_session, here, "Existing", initiative)
+
+    milestone = _call(
+        db_session,
+        "loregarden_create_ticket",
+        {
+            "title": "Hazmat flavor NPCs",
+            "work_item_type": "milestone",
+            "parent": initiative.external_id,
+            "workspace_slug": there.slug,
+        },
+    )
+    feature = _call(
+        db_session,
+        "loregarden_create_ticket",
+        {
+            "title": "Hazmat sprite batch",
+            "work_item_type": "feature",
+            "parent": milestone["external_id"],
+            "workspace_slug": there.slug,
+            "acceptance_criteria": ["Idle and walk cycles for two hazmat bodies"],
+        },
+    )
+
+    created = db_session.get(Ticket, milestone["id"])
+    assert created is not None
+    assert created.parent_ticket_id == initiative.id
+    assert created.workspace_id == there.id
+    child = db_session.get(Ticket, feature["id"])
+    assert child is not None and child.parent_ticket_id == created.id
+    view = plan_view(db_session, initiative.id)
+    assert "Hazmat flavor NPCs" in {m.title for m in view.milestones}

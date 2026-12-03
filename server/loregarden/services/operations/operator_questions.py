@@ -1,7 +1,7 @@
 """Operator questions: an agent asks (`ask`), and anyone reads them back (`list`).
 
-Answering is not here: it is the approval inbox's resolve, a person's act that
-no agent is offered (`ui_action_catalog` keeps resolving `human_only`).
+Answering is not here: a person answers in the inbox, and an agent passing on
+their words answers through `operator_relay`.
 """
 
 from __future__ import annotations

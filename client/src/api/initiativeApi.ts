@@ -89,6 +89,12 @@ export interface InitiativeView {
   /** `resolved` counts done and wont_do milestones — the rollup's own rule. */
   progress: { resolved: number; total: number };
   workspaces: string[];
+  /** The initiative's own plan has its autopilot on. */
+  autopilot: boolean;
+  /** Running orchestrations anywhere the initiative covers. */
+  agents_running: number;
+  /** The tickets those runs work, longest-running first, each once. */
+  active_tickets: AutopilotTicketRef[];
 }
 
 export type ScheduleMode = "fixed" | "rolling" | "pace";

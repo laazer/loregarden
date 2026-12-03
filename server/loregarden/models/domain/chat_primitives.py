@@ -121,8 +121,9 @@ class OperatorQuestionPart(BaseModel):
     """An agent's question to the operator, with the answer they gave in chat staged.
 
     The card is the inbox card itself: the operator presses Confirm or Override,
-    and only that press records the answer. Resolving an approval stays a
-    person's act, so a model emitting this card answers nothing.
+    and only that press records the answer, so a model emitting this card
+    answers nothing. An agent the operator told what to answer relays it
+    instead (`services.operator_relay`); this card is for when that is unclear.
     """
 
     primitive: Literal["operator_question"] = "operator_question"

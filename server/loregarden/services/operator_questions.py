@@ -65,6 +65,7 @@ from loregarden.services.block_classification import (
     raise_decision,
     with_operator_words,
 )
+from loregarden.services.operator_relay_record import relay_record
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.rework_feedback import (
     MAX_REWORK_REROUTES,
@@ -340,6 +341,14 @@ def ask_operator(session: Session, ticket: Ticket, request: AskRequest) -> AskRe
         raise ValueError("question is empty")
     options = _validated_options(request)
     asking = _asking_stage(session, ticket, request)
+    if not asking:
+        # An override sends the asking stage's work back; with no stage there is
+        # nothing to send back. Said plainly, because the caller is usually a chat.
+        raise ValueError(
+            f"No stage is asking: {ticket.external_id or ticket.id} has no current stage and "
+            "the call names neither a run_id nor a stage_key. An operator question belongs to "
+            "a stage run; from a chat turn, ask the operator in your reply."
+        )
     _, stages = resolve_ticket_stages(session, ticket)
     distance, affects_stage = _stage_positions(stages, asking=asking, affects=request.affects)
     reasons = block_reasons(
@@ -540,7 +549,9 @@ def _answer(
     approval: Approval, answers: dict[str, str | list[str]] | None, response_text: str
 ) -> _Answer:
     meta = question_meta(approval)
-    chosen = with_operator_words(chosen_option(approval, answers), response_text)
+    chosen = with_operator_words(
+        chosen_option(approval, answers), response_text, relay_record(approval)
+    )
     if not chosen or chosen == meta.default:
         return _Answer(QuestionOutcome.CONFIRMED, meta.default)
     # Words typed beside the default are an override too: confirming would

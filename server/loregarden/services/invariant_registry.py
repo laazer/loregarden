@@ -35,6 +35,7 @@ from loregarden.services.capacity_blocks import (
 from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
+from loregarden.services.codex_pin_invariant import NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
 from loregarden.services.diff_artifact_repair import DIFFS_SHOW_NO_DELETED_FILE_HEADER
 from loregarden.services.done_ticket_ship import (
@@ -1319,6 +1320,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDING_RESOLVERS_HAVE_A_LOOP,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
+    NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
     LANDING_BLOCKS_CLEAR,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,

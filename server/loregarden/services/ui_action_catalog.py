@@ -468,8 +468,9 @@ CATALOG: dict[UiAction, UiActionSpec] = {
         UiActionSpec(
             UiAction.APPROVAL_RESOLVE,
             UiActionEffect.HUMAN_ONLY,
-            "Approve or reject an inbox item. The inbox is the human gate on agents' "
-            "work, so no agent may resolve one — this is refused, always.",
+            "Approve or reject an inbox item from the page. Refused to agents: one passing on "
+            "what the operator said uses loregarden_relay_operator_answer, which keeps their "
+            "words on the answer.",
             ApprovalResolveArgs,
             offered="never to an agent",
         ),

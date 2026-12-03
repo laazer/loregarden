@@ -18,6 +18,7 @@ from loregarden.services.cli_settings import (
     resolve_effort_for_adapter,
     resolve_runtime_effective,
 )
+from loregarden.services.codex_discovery import CodexModel
 from loregarden.services.discovery_cache import ProbeAnswer, ProbeCache, join_probes
 from loregarden.services.runtime_options import runtime_options_payload
 from sqlmodel import select
@@ -294,8 +295,6 @@ def test_runtime_options_include_codex_adapter_and_models(client):
 
 
 def test_runtime_options_surface_discovered_codex_models(client):
-    from loregarden.services.codex_discovery import CodexModel
-
     fake = _probe_answer(
         [
             CodexModel(slug="gpt-5.5", display_name="GPT-5.5", priority=7),
@@ -350,7 +349,11 @@ def test_workspace_runtime_round_trips_codex_model(client):
         "cursor_effort": "",
         "lmstudio_effort": "",
     }
-    assert client.patch("/api/workspaces/loregarden/runtime", json=body).status_code == 200
+    catalog = _probe_answer([CodexModel(slug="gpt-5", display_name="GPT-5")])
+    with mock.patch(
+        "loregarden.services.codex_model_availability.list_codex_models", return_value=catalog
+    ):
+        assert client.patch("/api/workspaces/loregarden/runtime", json=body).status_code == 200
 
     saved = client.get("/api/workspaces/loregarden/runtime").json()
     assert saved["codex_model"] == "gpt-5"
