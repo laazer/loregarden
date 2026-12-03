@@ -48,6 +48,7 @@ from loregarden.services.operation_criteria import (
     pending_operation_criteria,
     split_operation_criteria,
 )
+from loregarden.services.operator_relay_record import RelayRecord, relay_record
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.ticket_stage_control import StageControl
@@ -327,17 +328,30 @@ def chosen_option(approval: Approval, answers: dict[str, str | list[str]] | None
     return str(raw or "").strip()
 
 
-def with_operator_words(choice: str, response_text: str) -> str:
+def with_operator_words(choice: str, response_text: str, relay: RelayRecord | None = None) -> str:
     """A person's pick, with whatever they typed beside it.
 
     The card sends the pick and the typed words separately. Reading `pick or
     words` kept only the pick, so on blob-sprite-studio-190 "Reject — regenerate
     canonical (say what is wrong)" reached the agent with nothing said, and the
     agent guessed the defects itself.
+
+    When an agent relayed the answer (`operator_relay`), the text beside the pick
+    is the agent's note, not the operator's: labelling it as their words put an
+    agent's paraphrase in the operator's mouth on blob-sprite-studio-192. The
+    operator's own words come from the relay record, and the note is named as
+    the relaying agent's.
     """
     words = response_text.strip()
-    if not choice or not words or words == choice:
+    if not words or words == choice:
         return choice or words
+    if relay is not None:
+        said = f"In the operator's words: {relay.operator_words}"
+        if words != relay.operator_words:
+            said += f"\nNote from {relay.relayed_by}, who relayed it: {words}"
+        return f"{choice}\n{said}" if choice else said
+    if not choice:
+        return words
     return f"{choice}\nIn the operator's words: {words}"
 
 
@@ -427,7 +441,7 @@ def resolve_block_decision(
     if choice in OPERATION_DECISION_OPTIONS:
         _settle_operation_criteria(session, orch, ticket, approval, choice=choice)
         return True
-    choice = with_operator_words(choice, response_text)
+    choice = with_operator_words(choice, response_text, relay_record(approval))
     record_decision_outcome(session, ticket, approval, choice=choice)
     requeue_stage(
         session,

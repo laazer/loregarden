@@ -65,6 +65,7 @@ from loregarden.services.block_classification import (
     raise_decision,
     with_operator_words,
 )
+from loregarden.services.operator_relay_record import relay_record
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.rework_feedback import (
     MAX_REWORK_REROUTES,
@@ -548,7 +549,9 @@ def _answer(
     approval: Approval, answers: dict[str, str | list[str]] | None, response_text: str
 ) -> _Answer:
     meta = question_meta(approval)
-    chosen = with_operator_words(chosen_option(approval, answers), response_text)
+    chosen = with_operator_words(
+        chosen_option(approval, answers), response_text, relay_record(approval)
+    )
     if not chosen or chosen == meta.default:
         return _Answer(QuestionOutcome.CONFIRMED, meta.default)
     # Words typed beside the default are an override too: confirming would
