@@ -39,10 +39,11 @@ When the deliverable is somewhere else (another repository, a GitHub setting, a 
 command someone runs) and nothing would change on this branch:
 
 - Say so in the first line of your report, naming where the work actually lands.
-- If another workspace owns that repository, ask with `loregarden_ask_operator` whether to move
-  the ticket there. Default: keep it here. When `verify` finds no change on the branch, it asks
-  the operator to close the ticket as done once the criteria are met, or to re-run the stage
-  that should have changed the branch.
+- If it stays here, record why with `loregarden_update_ticket no_diff_reason=<where the work
+  lands and why nothing changes on this branch>`. With that set, `verify` and the reviews run
+  against the criteria instead of refusing an empty branch.
+- If another workspace owns that repository, also ask with `loregarden_ask_operator` whether to
+  move the ticket there. Default: keep it here, with the reason recorded.
 - Never invent a filler change to give the branch a diff.
 
 lg-carry-product-887 created a new repository from a loregarden ticket. Nobody flagged it at

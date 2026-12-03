@@ -444,14 +444,24 @@ def resolve_block_decision(
         _settle_operation_criteria(session, orch, ticket, approval, choice=choice)
         return True
     if missing_input_decision.is_missing_input_answer(choice):
+        relay = relay_record(approval)
         record_decision_outcome(
             session,
             ticket,
             approval,
-            choice=with_operator_words(choice, response_text, relay_record(approval)),
+            choice=with_operator_words(choice, response_text, relay),
             decision=missing_input_decision.outcome_of(choice),
         )
-        return missing_input_decision.carry_out(session, orch, ticket, approval, choice=choice)
+        # The operator's own words, never a relaying agent's note or the echoed pick.
+        words = relay.operator_words if relay is not None else response_text
+        return missing_input_decision.carry_out(
+            session,
+            orch,
+            ticket,
+            approval,
+            choice=choice,
+            words="" if words.strip() == choice else words,
+        )
     choice = with_operator_words(choice, response_text, relay_record(approval))
     record_decision_outcome(session, ticket, approval, choice=choice)
     requeue_stage(
