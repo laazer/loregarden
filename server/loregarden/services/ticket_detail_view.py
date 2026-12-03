@@ -499,6 +499,7 @@ def ticket_detail(session: Session, ticket: Ticket) -> TicketDetail:
         # The same builder the two MCP projections use, so the page and an
         # agent cannot be told different numbers (`cycle_payload`).
         cycles=cycles_view(session, ticket),
+        no_diff_reason=ticket.no_diff_reason,
         **piece_fields_of(ticket),
         dependencies=_prerequisite_refs(session, ticket, prereq_ids),
         dependents=_dependency_refs(session, dependent_ids),

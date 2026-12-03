@@ -374,6 +374,8 @@ class TicketDetail(TicketSummary):
     out_of_scope: list[str] = Field(default_factory=list)
     #: Trips through this piece's workflow, and its subtree's (`cycle_payload`).
     cycles: PieceCyclesView | None = None
+    #: Why the ticket's branch changes nothing by design; "" when it should change something.
+    no_diff_reason: str = ""
     #: Work model fields (design 2.1); see `services.piece_model`.
     kind: WorkKind = WorkKind.BUILD
     is_conceptual: bool = False
@@ -828,6 +830,8 @@ class UpdateTicketRequest(SQLModel):
     checked_acceptance_criteria: list[str] | None = None
     #: Replaces what the spec ruled out of scope; omit to leave it, [] to clear it.
     out_of_scope: list[str] | None = None
+    #: Why the ticket's branch changes nothing by design; omit to leave it, "" to clear it.
+    no_diff_reason: str | None = None
     #: Replaces the stored tags; omit to leave them alone, [] to clear them.
     tags: list[str] | None = None
     state: TicketState | None = None

@@ -28,6 +28,17 @@ callbacks:
 max_stages_per_run: 0
 git:
   commit: true
+  # Push finished work and open a tree's PR to `master` (turned on 2026-12-03).
+  # Before this a tree published nothing: integration/lmkr-dockerbox-runs-17 and
+  # integration/lmkr-execution-leaves-10 held 17 and 37 commits that existed only
+  # on this machine, the gap lore-eden closed on 2026-12-02. A tree now publishes
+  # after every landing on its integration branch.
+  #
+  # Its PR does not merge itself: loremaker's `master` cannot require checks on
+  # its plan (as with blobert), so GitHub auto-merge would merge it before CI
+  # ran. `tree_auto_merge` and `auto_merge` stay off.
+  push: true
+  tree_open_pr: true
   # The suites the landing's diff reaches, on the candidate merge, before its ref
   # moves. A candidate cut before these scripts existed is refused, not passed:
   # merge master into it.
