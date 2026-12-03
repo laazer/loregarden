@@ -834,3 +834,9 @@ details[open] > .initiative-group-summary::before {
   border-radius: 4px;
   background: var(--bg3);
 }
+
+.initiative-table-autopilot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
