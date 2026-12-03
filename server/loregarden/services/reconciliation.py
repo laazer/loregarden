@@ -130,6 +130,7 @@ from loregarden.services.invariant_registry import (
 )
 from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
+from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
     resume_usage_limit_waits,
@@ -214,6 +215,10 @@ def _reconcile_lanes(session: Session) -> object:
 PERIODIC_STEPS: tuple[SweepStep, ...] = (
     SweepStep("settle_expired_agent_runs", settle_expired_agent_runs),
     SweepStep("settle_orphaned_agent_runs", settle_orphaned_agent_runs),
+    # Before the lease sweep, which would fail an orphan and leave its ticket
+    # for a person: a driver that died in a restart is replaced here, its
+    # ticket queued to carry on from the stage its surviving agent finished.
+    _invariant(ORCHESTRATIONS_OUTLIVE_NO_DRIVER),
     SweepStep("settle_expired_orchestration_leases", _settle_leases),
     SweepStep("settle_stranded_stages", settle_stranded_stages),
     # Before `reconcile_lanes`, and that order is the whole point. The lane
