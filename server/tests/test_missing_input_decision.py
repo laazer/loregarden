@@ -29,7 +29,7 @@ from loregarden.models.domain import (
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.block_classification import PARK_OPTION
 from loregarden.services.criterion_gate import before_next_stage
-from loregarden.services.missing_input_decision import CLOSE_DONE_OPTION
+from loregarden.services.missing_input_decision import CLOSE_DONE_OPTION, CONTINUE_OPTION
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.seed import seed_database
 from loregarden.services.ticket_worktree import TicketCheckout
@@ -150,7 +150,7 @@ def test_a_missing_diff_offers_answers_that_act(db_session, ticket, checkout):
     approval = _block(db_session, ticket)
 
     assert approval.stage_key == "verify"
-    assert _options(approval) == [RERUN_IMPLEMENT, CLOSE_DONE_OPTION]
+    assert _options(approval) == [RERUN_IMPLEMENT, CONTINUE_OPTION, CLOSE_DONE_OPTION]
 
 
 def test_rerunning_requeues_the_stage_that_writes_not_the_one_that_found_nothing(
@@ -175,6 +175,40 @@ def test_closing_as_done_ends_the_ticket_without_another_round(db_session, ticke
     assert ticket.state is TicketState.DONE
     assert _statuses(db_session, ticket)["verify"] is StageStatus.WONT_DO
     assert "closed_after_decision" in decision_kinds(db_session, ticket.id)
+
+
+def _answer_with_words(session: Session, approval: Approval, choice: str, words: str) -> bool:
+    question = json.loads(approval.tool_input_json)["questions"][0]["question"]
+    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+        ApprovalService(session).resolve(
+            approval.id, approved=True, answers={question: choice}, response_text=words
+        )
+    return scheduled.called
+
+
+def test_continuing_without_a_diff_records_why_and_lets_the_stage_run(db_session, ticket, checkout):
+    """The better answer for 887: verify still judges the criteria, nothing is skipped."""
+    resumed = _answer_with_words(
+        db_session, _block(db_session, ticket), CONTINUE_OPTION, "it is the tinkercg repo"
+    )
+
+    db_session.refresh(ticket)
+    assert resumed
+    assert "it is the tinkercg repo" in ticket.no_diff_reason
+    assert _statuses(db_session, ticket)["verify"] is StageStatus.PENDING
+    assert ticket.state is TicketState.IN_PROGRESS
+    run = make_orchestration_run(
+        db_session, workspace_id=ticket.workspace_id, ticket_id=ticket.id, run_code="o-mi-2"
+    )
+    assert not before_next_stage(db_session, run, ticket), "verify must now pass its readiness"
+
+
+def test_continuing_with_only_the_pick_still_records_a_reason(db_session, ticket, checkout):
+    _answer(db_session, _block(db_session, ticket), CONTINUE_OPTION)
+
+    db_session.refresh(ticket)
+    assert "outside its branch by design" in ticket.no_diff_reason
+    assert CONTINUE_OPTION not in ticket.no_diff_reason
 
 
 def test_a_missing_criterion_alone_keeps_the_plain_requeue(db_session, ticket, checkout):

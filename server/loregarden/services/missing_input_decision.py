@@ -13,6 +13,9 @@ So a missing diff now offers answers the control plane carries out:
 
 - re-run the stage before it that should have changed the branch, not the
   stage that found nothing to read;
+- continue without a diff: record why on the ticket (`no_diff_reason`) and run
+  the refused stage, so verify and review still judge the criteria (the stage
+  check passes once the reason is set);
 - close the ticket as done, when the work needed no change on this branch;
 - park it (`PARK_OPTION`), as every decision may.
 
@@ -38,6 +41,10 @@ from loregarden.services.requeue import requeue_stage
 from loregarden.services.ticket_stage_control import StageControl
 from sqlmodel import Session
 
+CONTINUE_OPTION = (
+    "Continue without a diff: its work lands outside this branch by design "
+    "(record that as the ticket's no_diff_reason, then run the refused stage)"
+)
 CLOSE_DONE_OPTION = (
     "Close it as done: the work needed no change on this branch "
     "(it lives in another repository, or nothing here needed changing) and its criteria are met"
@@ -69,11 +76,13 @@ def options_for_missing(
         return []
     producer = _producer(stages, statuses, blocked_key)
     options = [_RERUN_OPTION.format(stage=producer)] if producer else []
-    return [*options, CLOSE_DONE_OPTION]
+    return [*options, CONTINUE_OPTION, CLOSE_DONE_OPTION]
 
 
 def is_missing_input_answer(choice: str) -> bool:
-    return choice == CLOSE_DONE_OPTION or _RERUN_PATTERN.match(choice) is not None
+    return (
+        choice in (CONTINUE_OPTION, CLOSE_DONE_OPTION) or _RERUN_PATTERN.match(choice) is not None
+    )
 
 
 def outcome_of(choice: str) -> OrchestratorDecision:
@@ -83,19 +92,47 @@ def outcome_of(choice: str) -> OrchestratorDecision:
     return OrchestratorDecision.REQUEUED_AFTER_DECISION
 
 
+def _no_diff_reason(approval: Approval, words: str) -> str:
+    """Why the branch is empty: the decision taken, and the operator's words when given.
+
+    The pick alone says where; their words ("it is the tinkercg repo") say what,
+    and a bare "yes" relayed from a chat is not a reason on its own.
+    """
+    reason = (
+        f"The operator answered the missing-diff decision on '{approval.stage_key}': "
+        "this ticket's work lands outside its branch by design."
+    )
+    said = words.strip()
+    return f"{reason} In their words: {said}" if said else reason
+
+
 def carry_out(
-    session: Session, orch: StageControl, ticket: Ticket, approval: Approval, *, choice: str
+    session: Session,
+    orch: StageControl,
+    ticket: Ticket,
+    approval: Approval,
+    *,
+    choice: str,
+    words: str,
 ) -> bool:
-    """Act on a missing-input answer. True when a stage was requeued and the run resumes."""
-    rerun = _RERUN_PATTERN.match(choice)
-    if rerun is None:
+    """Act on a missing-input answer. True when a stage was requeued and the run resumes.
+
+    `words` is what the operator typed beside the pick; it becomes the
+    `no_diff_reason` when they continue without a diff.
+    """
+    if choice == CLOSE_DONE_OPTION:
         orch.update_ticket_manual(ticket, UpdateTicketRequest(state=TicketState.DONE))
         return False
+    rerun = _RERUN_PATTERN.match(choice)
+    if rerun is None:
+        orch.update_ticket_manual(
+            ticket, UpdateTicketRequest(no_diff_reason=_no_diff_reason(approval, words))
+        )
     requeue_stage(
         session,
         orch,
         ticket,
-        stage_key=rerun.group("stage"),
+        stage_key=approval.stage_key if rerun is None else rerun.group("stage"),
         reason=f"Decision answered: {choice} ('{approval.stage_key}' found no change)",
         actor="workflow",
         state=TicketState.IN_PROGRESS,
