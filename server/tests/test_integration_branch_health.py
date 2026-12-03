@@ -38,6 +38,7 @@ from loregarden.services.integration_conflict_card import (
     report_integration_conflict,
 )
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
+from loregarden.services.orchestration import ApprovalService
 from loregarden.services.target_branch import (
     IntegrationConflictError,
     TargetBranchError,
@@ -617,3 +618,61 @@ def test_a_turn_that_crashes_is_recorded_on_the_card(session, repo, tree):
     [card] = _cards(session, ms)
     assert "the merge turn crashed: boom" in card.impact
     assert integration_branch_health._IN_FLIGHT == set()
+
+
+# --- closing the card by hand -------------------------------------------------------
+
+
+def _resolve_by_merge(repo):
+    tree_dir = repo.parent / "resolve"
+    git(repo, "worktree", "add", "-q", str(tree_dir), BRANCH)
+    git(tree_dir, "merge", "-q", "-X", "theirs", "main", "-m", "resolve")
+
+
+CLOSES = {
+    "approve": lambda svc, card: svc.resolve(card.id, approved=True),
+    "reject": lambda svc, card: svc.resolve(card.id, approved=False),
+    "ignore": lambda svc, card: svc.ignore(card.id, reason="looked at it"),
+}
+
+
+@pytest.mark.parametrize("close", CLOSES.values(), ids=CLOSES.keys())
+def test_a_card_whose_conflict_remains_cannot_be_closed_by_hand(session, repo, tree, close):
+    """lor-shared-groundwork-52's card was closed six times with the conflict still there."""
+    ms, _ = tree
+    _conflict(repo)
+    check_integration_branches(session)
+    [card] = _cards(session, ms)
+
+    with pytest.raises(ValueError, match="still cannot take"):
+        close(ApprovalService(session), card)
+
+    session.refresh(card)
+    assert card.status is ApprovalStatus.PENDING
+
+
+def test_a_card_whose_conflict_is_resolved_closes_by_hand(session, repo, tree):
+    ms, _ = tree
+    _conflict(repo)
+    check_integration_branches(session)
+    [card] = _cards(session, ms)
+    _resolve_by_merge(repo)
+
+    ApprovalService(session).resolve(card.id, approved=True)
+
+    session.refresh(card)
+    assert card.status is ApprovalStatus.APPROVED
+
+
+def test_a_card_whose_branch_was_deleted_closes_by_hand(session, repo, tree):
+    """Deleting the integration branch is how a tree is abandoned on purpose."""
+    ms, _ = tree
+    _conflict(repo)
+    check_integration_branches(session)
+    [card] = _cards(session, ms)
+    git(repo, "branch", "-D", BRANCH)
+
+    ApprovalService(session).ignore(card.id, reason="abandoned the tree")
+
+    session.refresh(card)
+    assert card.status is not ApprovalStatus.PENDING
