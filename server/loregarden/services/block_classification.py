@@ -32,6 +32,7 @@ from loregarden.models.domain import (
     TicketState,
     UpdateTicketRequest,
 )
+from loregarden.services import missing_input_decision
 from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.interruption_messages import (
     DISPATCH_REFUSED_TERMINAL_PARENT_PREFIX,
@@ -360,6 +361,7 @@ _DECISION_OUTCOMES: dict[OrchestratorDecision, str] = {
     OrchestratorDecision.REQUEUED_AFTER_DECISION: "requeued there",
     OrchestratorDecision.PARKED_AFTER_DECISION: "parked the ticket",
     OrchestratorDecision.ADVANCED_AFTER_DECISION: "carried it out and moved the stage on",
+    OrchestratorDecision.CLOSED_AFTER_DECISION: "closed the ticket as done",
 }
 
 
@@ -441,6 +443,25 @@ def resolve_block_decision(
     if choice in OPERATION_DECISION_OPTIONS:
         _settle_operation_criteria(session, orch, ticket, approval, choice=choice)
         return True
+    if missing_input_decision.is_missing_input_answer(choice):
+        relay = relay_record(approval)
+        record_decision_outcome(
+            session,
+            ticket,
+            approval,
+            choice=with_operator_words(choice, response_text, relay),
+            decision=missing_input_decision.outcome_of(choice),
+        )
+        # The operator's own words, never a relaying agent's note or the echoed pick.
+        words = relay.operator_words if relay is not None else response_text
+        return missing_input_decision.carry_out(
+            session,
+            orch,
+            ticket,
+            approval,
+            choice=choice,
+            words="" if words.strip() == choice else words,
+        )
     choice = with_operator_words(choice, response_text, relay_record(approval))
     record_decision_outcome(session, ticket, approval, choice=choice)
     requeue_stage(
