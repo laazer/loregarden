@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { api, type InitiativeMilestone, type InitiativeView } from "../../api/client";
+import { api, type InitiativeMilestone, type InitiativeView, type SubtreeAutopilot } from "../../api/client";
 import { useReaderStore } from "../../state/readerStore";
 import { InitiativesPage } from "../InitiativesPage";
 
@@ -43,6 +43,34 @@ function initiative(overrides: Partial<InitiativeView> = {}): InitiativeView {
   };
 }
 
+function pilot(autopilot: Partial<SubtreeAutopilot["autopilot"]> = {}, overrides: Partial<SubtreeAutopilot> = {}): SubtreeAutopilot {
+  return {
+    root_id: "i1",
+    autopilot: {
+      enabled: false,
+      max_parallel: 3,
+      paused_reason: "",
+      in_flight: 0,
+      next_up: [],
+      available: true,
+      recent: [],
+      stops: [],
+      schedule: {},
+      stops_at: null,
+      next_start: null,
+      ...autopilot,
+    },
+    total_items: 4,
+    open_items: 3,
+    next_up: [],
+    waiting_on_person: [],
+    blocked: [],
+    running_above: null,
+    also_driven_by: [],
+    ...overrides,
+  };
+}
+
 function renderPage(url = "/initiatives") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -57,6 +85,7 @@ function renderPage(url = "/initiatives") {
 beforeEach(() => {
   jest.clearAllMocks();
   mockApi.attachableMilestones.mockResolvedValue([]);
+  mockApi.ticketAutopilot.mockResolvedValue(pilot());
 });
 
 test("an empty list says what an initiative is and offers to create one", async () => {
@@ -499,7 +528,7 @@ describe("several initiatives", () => {
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
-  test("a lone initiative's card says what the table would: autopilot, agents, active ticket", async () => {
+  test("a lone initiative's card says what the table would: agents and active ticket", async () => {
     mockApi.initiatives.mockResolvedValue([
       initiative({
         ...busy,
@@ -515,18 +544,17 @@ describe("several initiatives", () => {
 
     const activity = await screen.findByLabelText("Busy rollout activity");
     const value = (term: string) => within(activity).getByText(term).nextElementSibling;
-    expect(value("Autopilot")).toHaveTextContent("On");
+    expect(within(activity).queryByText("Autopilot")).not.toBeInTheDocument();
     expect(value("Agents")).toHaveTextContent("2");
     expect(within(activity).getByRole("link", { name: /lor-t-1 Wire the login form/ })).toBeInTheDocument();
     expect(within(activity).getByText("+1")).toHaveAttribute("title", "lor-t-2");
   });
 
-  test("an idle lone initiative says off, 0 and none; with a table above, the card leaves it to the row", async () => {
+  test("an idle lone initiative says 0 and none; with a table above, the card leaves it to the row", async () => {
     mockApi.initiatives.mockResolvedValue([busy]);
     const lone = renderPage();
     const activity = await screen.findByLabelText("Busy rollout activity");
     const value = (term: string) => within(activity).getByText(term).nextElementSibling;
-    expect(value("Autopilot")).toHaveTextContent("Off");
     expect(value("Agents")).toHaveTextContent("0");
     expect(value("Active ticket")).toHaveTextContent("None");
     lone.unmount();
@@ -535,5 +563,86 @@ describe("several initiatives", () => {
     renderPage();
     await screen.findByRole("table", { name: /Initiatives/ });
     expect(screen.queryByLabelText(/activity$/)).not.toBeInTheDocument();
+  });
+});
+
+describe("the card's autopilot switch", () => {
+  const section = async () => within(await screen.findByRole("region", { name: "Autopilot" }));
+
+  test("off, a picked cap is sent with Turn on, and the overview re-reads the switch", async () => {
+    mockApi.initiatives.mockResolvedValue([initiative()]);
+    mockApi.setTicketAutopilot.mockResolvedValue(pilot({ enabled: true, max_parallel: 5, in_flight: 1 }));
+    const user = userEvent.setup();
+    renderPage();
+
+    const pilotSection = await section();
+    expect(await pilotSection.findByText("Off")).toBeInTheDocument();
+    expect(pilotSection.getByRole("button", { name: "Turn off" })).toBeDisabled();
+    await user.selectOptions(pilotSection.getByRole("combobox", { name: "Most tickets the autopilot runs at once" }), "5");
+    expect(mockApi.setTicketAutopilot).not.toHaveBeenCalled();
+    const loads = mockApi.initiatives.mock.calls.length;
+
+    await user.click(pilotSection.getByRole("button", { name: "Turn on" }));
+
+    expect(mockApi.setTicketAutopilot).toHaveBeenCalledWith("i1", { enabled: true, max_parallel: 5 });
+    expect(await pilotSection.findByText("On")).toBeInTheDocument();
+    expect(pilotSection.getByText(/1 of 5 running/)).toBeInTheDocument();
+    await waitFor(() => expect(mockApi.initiatives.mock.calls.length).toBeGreaterThan(loads));
+  });
+
+  test("on, Turn off stops it", async () => {
+    mockApi.initiatives.mockResolvedValue([initiative({ autopilot: true })]);
+    mockApi.ticketAutopilot.mockResolvedValue(pilot({ enabled: true }));
+    mockApi.setTicketAutopilot.mockResolvedValue(pilot());
+    const user = userEvent.setup();
+    renderPage();
+
+    const pilotSection = await section();
+    await user.click(await pilotSection.findByRole("button", { name: "Turn off" }));
+
+    expect(mockApi.setTicketAutopilot).toHaveBeenCalledWith("i1", { enabled: false });
+    expect(await pilotSection.findByRole("button", { name: "Turn on" })).toBeEnabled();
+  });
+
+  test("a stopped autopilot says why", async () => {
+    mockApi.initiatives.mockResolvedValue([initiative()]);
+    mockApi.ticketAutopilot.mockResolvedValue(pilot({ paused_reason: "three runs failed in a row" }));
+    renderPage();
+
+    const pilotSection = await section();
+    expect(await pilotSection.findByRole("alert")).toHaveTextContent("Stopped itself: three runs failed in a row");
+    expect(pilotSection.getByText("Stopped itself")).toBeInTheDocument();
+  });
+
+  test("a load failure says so and retries", async () => {
+    mockApi.initiatives.mockResolvedValue([initiative()]);
+    mockApi.ticketAutopilot.mockRejectedValueOnce(new Error("boom")).mockResolvedValue(pilot());
+    const user = userEvent.setup();
+    renderPage();
+
+    const pilotSection = await section();
+    expect(await pilotSection.findByRole("alert")).toHaveTextContent("Could not load the autopilot: boom");
+    await user.click(pilotSection.getByRole("button", { name: "Retry" }));
+    expect(await pilotSection.findByRole("button", { name: "Turn on" })).toBeInTheDocument();
+  });
+
+  test("a failed refresh keeps the switch and says it may be stale", async () => {
+    jest.useFakeTimers();
+    try {
+      mockApi.initiatives.mockResolvedValue([initiative()]);
+      renderPage();
+      const pilotSection = await section();
+      expect(await pilotSection.findByRole("button", { name: "Turn on" })).toBeInTheDocument();
+
+      mockApi.ticketAutopilot.mockRejectedValue(new Error("server went away"));
+      await act(async () => {
+        jest.advanceTimersByTime(30_000);
+      });
+
+      expect(await pilotSection.findByTestId("initiative-autopilot-refresh-failed")).toHaveTextContent("server went away");
+      expect(pilotSection.getByRole("button", { name: "Turn on" })).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
