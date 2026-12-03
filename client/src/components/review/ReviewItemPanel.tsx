@@ -136,8 +136,8 @@ export function ReviewItemPanel({
       ) : null}
 
       <ApprovalCard
-        // The generated checklist says "open the scene and play it"; the guide above says what to judge.
-        approval={guided ? { ...approval, checklist: [] } : approval}
+        // The guide and the screenshots above already show the kit; the card would repeat them.
+        approval={guided ? { ...approval, checklist: [], review_kit: null } : { ...approval, review_kit: null }}
         impactText={ticket.acceptance_criteria.length > 0 ? impactWithoutCriteria(approval.impact) : undefined}
         clampBrief
         showWorkspace={false}

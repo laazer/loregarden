@@ -515,7 +515,7 @@ def resolve_terminal_handoff_invocation(
     if override is not None:
         return override
 
-    selected = resolve_effective_adapter(workspace=workspace)
+    selected = resolve_effective_adapter(workspace=workspace, agent_id=agent_id)
     model = resolve_model_for_adapter(selected, workspace)
     effort = resolve_effort_for_adapter(selected, workspace)
 
@@ -1092,7 +1092,9 @@ def resolve_cli_invocation(
     if override is not None:
         return _as_supervised(override, run_id)
 
-    selected = resolve_effective_adapter(workspace=workspace, ticket_adapter=ticket_adapter)
+    selected = resolve_effective_adapter(
+        workspace=workspace, ticket_adapter=ticket_adapter, agent_id=agent_id
+    )
     _warn_if_stash_unguarded(selected)
     pins_apply = adapter_model_pins_apply(pin_adapter=CliAdapter.CLAUDE, selected_adapter=selected)
     model = resolve_model_for_adapter(

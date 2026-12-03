@@ -334,6 +334,11 @@
   padding: 1px 5px;
 }
 
+.app-sidebar-kind[data-quiet] {
+  color: var(--aml);
+  border-color: color-mix(in srgb, var(--amb) 50%, transparent);
+}
+
 /*
  * **Out of flow, revealed on approach.** Six 22px controls and the kind badge
  * come to ~180px of the 228px a row has, and the link is what gives that up:

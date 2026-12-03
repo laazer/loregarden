@@ -101,6 +101,11 @@ NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
 #   and a checkout, and a claude CLI. test_stage_ask.py drives it through execute_tool
 #   with the subprocess mocked.
 NEEDS_A_CLAUDE_SESSION = "loregarden_ask_earlier_stage"
+#   loregarden_relay_operator_answer -> answers a pending inbox item, so it needs the id
+#   of one raised earlier in the same run, and every call here is built before any tool
+#   runs. test_operator_relay.py drives it through execute_tool, as a chat caller and as
+#   a refused pipeline stage.
+NEEDS_A_PENDING_INBOX_ITEM = "loregarden_relay_operator_answer"
 
 
 def _rpc(client: TestClient, method: str, params: dict | None = None, rpc_id: int = 1) -> dict:
@@ -658,6 +663,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         *NEEDS_A_QUEUED_PULL_REQUEST,
         NEEDS_A_BLOCKED_TICKET,
         NEEDS_A_CLAUDE_SESSION,
+        NEEDS_A_PENDING_INBOX_ITEM,
     }
     assert set(ordered) | exempt >= advertised, (
         f"tool advertised but not covered here: {sorted(advertised - (set(ordered) | exempt))}"

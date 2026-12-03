@@ -42,6 +42,7 @@ from loregarden.services.cli_settings import (
     parse_runtime_settings,
     resolve_effective_adapter,
 )
+from loregarden.services.codex_model_availability import require_available_codex_model
 from loregarden.services.draft_hierarchy import (
     DraftHierarchyError,
     find_hierarchy_violations,
@@ -1082,7 +1083,7 @@ class TicketStudioService:
             "cli_adapter": body.cli_adapter,
             "claude_model": body.claude_model.strip(),
             "cursor_model": body.cursor_model.strip(),
-            "codex_model": body.codex_model.strip(),
+            "codex_model": require_available_codex_model(body.codex_model),
             "lmstudio_base_url": body.lmstudio_base_url.strip(),
             "lmstudio_model": body.lmstudio_model.strip(),
         }

@@ -48,6 +48,7 @@ from loregarden.services.orchestration_callbacks import OrchestrationCallbackSer
 from loregarden.services.path_browser import read_import_files
 from loregarden.services.piece_model import ESTIMATE_BOUNDS
 from loregarden.services.queue_admission import QueueAdmissionService
+from loregarden.services.review_kit import TicketVisuals
 from loregarden.services.run_cancellation import request_cancel, request_orchestration_cancel
 from loregarden.services.run_ledger import capacity_waits, failed_run_error_tails, ledger_payload
 from loregarden.services.run_service import RunService, schedule_agent_run, schedule_orchestration
@@ -445,6 +446,16 @@ def get_ticket_artifacts(
     return run_rest_operation(
         session, OperationId.ARTIFACT_FEED, {**query.model_dump(), "ticket_id": ticket_id}
     )
+
+
+@router.get("/{ticket_id}/visuals", response_model=TicketVisuals)
+def get_ticket_visuals(ticket_id: str, session: Session = Depends(get_session)) -> TicketVisuals:
+    """The screenshots agents attached as evidence, newest first, for chat's Artifacts tab.
+
+    The feed bounds each artifact's content, which can cut a kit's screenshot
+    list; this reads the kits whole and returns only the pictures.
+    """
+    return run_rest_operation(session, OperationId.TICKET_VISUALS, {"ticket_id": ticket_id})
 
 
 class OperatorQuestionsQuery(

@@ -185,3 +185,23 @@ def test_a_moved_tip_is_recomputed(repo: Path):
     _commit(repo, "drop b", {"b.txt": None})
     _git(repo, "checkout", "-q", "main")
     assert landed_branches(repo, "main", ["pending"]) == {"pending"} == _fresh(repo) & {"pending"}
+
+
+@pytest.mark.parametrize("tips, new", [([], {"abc"}), (["main"], set())])
+def test_tips_reaching_with_nothing_to_walk_is_an_empty_answer_without_git(
+    repo: Path, tips: list[str], new: set[str]
+):
+    with patch.object(branch_landed, "_git", wraps=branch_landed._git) as git:
+        assert branch_landed._tips_reaching(repo, tips, "main", new) == frozenset()
+    assert git.call_count == 0
+
+
+def test_tips_reaching_a_rev_list_git_refuses_is_no_answer(repo: Path):
+    tip = _git(repo, "rev-parse", "pending")
+    assert branch_landed._tips_reaching(repo, [tip], "no-such-ref", {tip}) is None
+
+
+def test_tips_reaching_names_only_the_tips_above_a_new_commit(repo: Path):
+    pending, landed = _git(repo, "rev-parse", "pending"), _git(repo, "rev-parse", "landed")
+    reached = branch_landed._tips_reaching(repo, [pending, landed], "main", {pending})
+    assert reached == frozenset({pending})

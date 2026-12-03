@@ -4,10 +4,12 @@ import { progressFillStyle } from "../../lib/progressFill";
 import { ticketStateChip, ticketStateLabel } from "../../lib/ticketStates";
 import { Button } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
+import { ActiveTicket, AutopilotStatus } from "./InitiativeActivity";
 
 /**
- * Every initiative on one screen, one row each: how far along it is and what in it
- * needs someone. Choosing a row opens that initiative's card below the table.
+ * Every initiative on one screen, one row each: how far along it is, what in it
+ * needs someone, and whether anything is moving it now. Choosing a row opens
+ * that initiative's card below the table.
  */
 export function InitiativeOverview({
   initiatives,
@@ -33,6 +35,11 @@ export function InitiativeOverview({
               Progress
             </th>
             <th scope="col">Needs you</th>
+            <th scope="col">Autopilot</th>
+            <th scope="col" className="initiative-num">
+              Agents
+            </th>
+            <th scope="col">Active ticket</th>
             <th scope="col">Workspaces</th>
           </tr>
         </thead>
@@ -80,6 +87,18 @@ export function InitiativeOverview({
                 </td>
                 <td data-label="Needs you" className={attention ? "initiative-group-attention" : "initiative-muted"}>
                   {attention || "—"}
+                </td>
+                <td data-label="Autopilot">
+                  <AutopilotStatus initiative={initiative} />
+                </td>
+                <td
+                  data-label="Agents"
+                  className={`initiative-num initiative-table-count${initiative.agents_running ? "" : " initiative-muted"}`}
+                >
+                  {initiative.agents_running}
+                </td>
+                <td data-label="Active ticket">
+                  <ActiveTicket initiative={initiative} />
                 </td>
                 <td data-label="Workspaces" className="initiative-muted">
                   {initiative.workspaces.join(", ") || "—"}

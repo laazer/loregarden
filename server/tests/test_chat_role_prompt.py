@@ -10,7 +10,9 @@ import json
 import logging
 import re
 
+import pytest
 from loregarden.agents.chat_role_prompt import (
+    CHAT_IS_NOT_A_STAGE_RUN,
     chat_posture_blocks,
     chat_role_blocks,
     chat_ui_primitives_blocks,
@@ -175,3 +177,11 @@ class TestPromptBuildersUseSharedPosture:
         assert "sess-wait-home" in prompt
         assert "chat_session_id" in prompt
         assert HONEST_BACKGROUND_SENTENCE in prompt
+
+
+@pytest.mark.parametrize("surface", list(ChatSurface))
+@pytest.mark.parametrize("interactive", [True, False])
+def test_every_chat_posture_says_it_is_not_a_stage_run(surface, interactive):
+    """The workspace's CLAUDE.md sends agents to stage-only tools; a chat must say it is not one."""
+    blocks = chat_posture_blocks(surface=surface, interactive=interactive)
+    assert CHAT_IS_NOT_A_STAGE_RUN in blocks

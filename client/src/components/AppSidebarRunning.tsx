@@ -3,7 +3,9 @@
  * any page, one click from its ticket view.
  *
  * It answers "what is running right now, and how long has it been going?"
- * without a trip to the Queue screen. The data is `useQueueStatus`'s — the one
+ * without a trip to the Queue screen. A run that has written nothing for ten
+ * minutes says "quiet 12m" in amber in place of its elapsed time, and its
+ * latest line is the row's title. The data is `useQueueStatus`'s — the one
  * app-wide subscription — so this adds no poller of its own.
  *
  * The section is always drawn, so runs starting and finishing never make the
@@ -16,7 +18,7 @@ import { Link } from "react-router-dom";
 import { duration } from "../lib/duration";
 import { ticketPath } from "../lib/appNavigation";
 import { useTicketIdFromPath } from "../lib/useAppNavigation";
-import { LIVE_RUN_STATUSES, runningTickets } from "../lib/runningTickets";
+import { LIVE_RUN_STATUSES, runQuiet, runningTickets } from "../lib/runningTickets";
 import { runStatusLabel, ticketStateColor } from "../lib/ticketStates";
 import { useQueueStatus } from "../state/QueueStatusContext";
 import { blurOnClick } from "./appSidebarBlur";
@@ -105,12 +107,14 @@ export function SidebarRunningSection({ headingId }: { headingId: string }) {
       const live = LIVE_RUN_STATUSES.has(run.status);
       const name = run.ticket_title || run.ticket_code || run.ticket_id.slice(0, 8);
       const active = currentTicketId === run.ticket_id;
+      const quiet = live ? runQuiet(run) : null;
       return (
         <li key={run.ticket_id} className="app-sidebar-row">
           <Link
             to={ticketPath(run.ticket_id)}
             aria-current={active ? "page" : undefined}
             className={`app-sidebar-link${active ? " app-sidebar-link--active" : ""}`}
+            title={run.activity_text || undefined}
             onClick={blurOnClick}
           >
             {active ? <span className="app-sidebar-bar" aria-hidden /> : null}
@@ -131,9 +135,19 @@ export function SidebarRunningSection({ headingId }: { headingId: string }) {
                   {run.stages_rerun ? `, ${run.stages_rerun} to rerun` : ""}
                 </span>
               ) : null}
+              {run.activity_text ? (
+                <span className="app-sidebar-sr">, latest: {run.activity_text}</span>
+              ) : null}
             </span>
-            <span className="app-sidebar-kind app-sidebar-reveal">
-              {live ? duration(run.elapsed_seconds) : runStatusLabel(run.status)}
+            <span
+              className="app-sidebar-kind app-sidebar-reveal"
+              data-quiet={quiet?.flagged || undefined}
+            >
+              {quiet?.flagged
+                ? quiet.label
+                : live
+                  ? duration(run.elapsed_seconds)
+                  : runStatusLabel(run.status)}
             </span>
           </Link>
         </li>

@@ -602,6 +602,8 @@ export interface RuntimeOptions {
   claude_models: RuntimeOption[];
   cursor_models: RuntimeOption[];
   codex_models?: RuntimeOption[];
+  /** Models Codex runs but hides from its own picker; offered only when already pinned. */
+  codex_unlisted_models?: RuntimeOption[];
   lmstudio_models?: RuntimeOption[];
   opencode_models?: RuntimeOption[];
   claude_efforts?: RuntimeOption[];

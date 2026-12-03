@@ -102,7 +102,17 @@ EXPECTED_SHAPE = {
 def _live_db() -> Path | None:
     raw = os.environ.get("LOREGARDEN_HIVE_FIXTURE_DB")
     candidate = Path(raw) if raw else resolved_database_path()
-    return candidate if candidate.is_file() else None
+    if not candidate.is_file():
+        return None
+    # A worktree can hold an empty placeholder database (no schema); it is not a live one.
+    conn = sqlite3.connect(f"file:{candidate}?mode=ro", uri=True)
+    try:
+        has_runs = conn.execute(
+            "select 1 from sqlite_master where type = 'table' and name = 'agent_runs'"
+        ).fetchone()
+    finally:
+        conn.close()
+    return candidate if has_runs else None
 
 
 def _headline(text: str) -> str:

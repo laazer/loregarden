@@ -18,6 +18,7 @@ from loregarden.services.cli_settings import (
     WorkspaceRuntimeSettings,
     adapter_model_pins_apply,
     adapter_override_warning,
+    image_reroute_note_for_run,
     resolve_model_for_adapter,
     weak_mcp_model_warning,
 )
@@ -65,6 +66,26 @@ def warn_before_run(
         stage_def=stage_def,
         selected_adapter=invocation.adapter,
     )
+    maybe_warn_image_reroute(
+        streamer=streamer, run=run, workspace=workspace, ticket_runtime=ticket_runtime
+    )
+
+
+def maybe_warn_image_reroute(
+    *,
+    streamer: RunLogStreamer,
+    run: AgentRun,
+    workspace: Workspace,
+    ticket_runtime: WorkspaceRuntimeSettings,
+) -> None:
+    """Say, in the run's log, that an image-judging agent was moved to claude."""
+    message = image_reroute_note_for_run(
+        workspace=workspace, ticket_adapter=ticket_runtime.cli_adapter, agent_id=run.agent_id
+    )
+    if not message:
+        return
+    logger.warning("run %s (%s): %s", run.run_code, run.agent_id, message)
+    streamer.append("WARN", message, force=True)
 
 
 def maybe_warn_symbol_map_refresh(

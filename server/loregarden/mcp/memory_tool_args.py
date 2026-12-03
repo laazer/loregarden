@@ -79,6 +79,12 @@ def _normalize_upsert_blog_post_args(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_append_checkpoint_args(args: dict[str, Any]) -> dict[str, Any]:
+    if not args.get("run_id"):
+        # Named, not just "required": the caller is usually a chat turn, which has no run.
+        raise ValueError(
+            "run_id is required: a checkpoint is filed under the stage run that made the "
+            "assumption. Outside a stage run (a chat turn), state the assumption in your reply."
+        )
     return {
         "ticket_id": _coerce_string(args.get("ticket_id"), field="ticket_id"),
         "workspace_slug": _coerce_string(args.get("workspace_slug"), field="workspace_slug"),

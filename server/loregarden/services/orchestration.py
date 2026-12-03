@@ -1,8 +1,10 @@
+import json
 import logging
 import secrets
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 from loregarden.agents.usage_absent import backstop_unknown_as_not_run
 from loregarden.core.event_bus import event_bus
@@ -49,6 +51,7 @@ from loregarden.services.exit_action_approvals import ExitActionApprovalMixin
 from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.gate_approvals import create_workflow_gate_approval, gate_would_skip_work
 from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
+from loregarden.services.integration_branch_health import refuse_closing_conflicted
 from loregarden.services.landing import land_before_done
 from loregarden.services.operator_questions import (
     refuse_unappliable_answer,
@@ -1172,7 +1175,15 @@ class ApprovalService(ExitActionApprovalMixin):
         allow_for_ticket: bool = False,
         allow_for_stage: bool = False,
         route_to_stage_key: str = "",
+        resolved_by: str = "",
+        response_extra: Mapping[str, Any] | None = None,
     ) -> Approval:
+        """Approve or reject a pending item.
+
+        ``resolved_by`` names who answered when it was not a person in the inbox,
+        and ``response_extra`` is merged into ``response_json`` in the same commit
+        as the status, so an answer is never stored without its attribution.
+        """
         approval = self.session.get(Approval, approval_id)
         if not approval:
             raise ValueError("Approval not found")
@@ -1180,8 +1191,10 @@ class ApprovalService(ExitActionApprovalMixin):
             raise ValueError("Approval already resolved")
         refuse_rerunning_a_closed_ticket(self.session, approval)
         refuse_answering_a_stale_park(self.session, approval)
-        # Approve and reject both close it; neither may lose unpublished work.
+        # Approve and reject both close it; neither may lose unpublished work,
+        # nor hide a conflict that still stops the tree.
         refuse_closing_unpublished(self.session, approval)
+        refuse_closing_conflicted(self.session, approval)
 
         if approved:
             # Work nobody did is the first refusal; then what the gate's own
@@ -1209,6 +1222,11 @@ class ApprovalService(ExitActionApprovalMixin):
 
         approval.status = ApprovalStatus.APPROVED if approved else ApprovalStatus.REJECTED
         approval.resolved_at = datetime.now(timezone.utc)
+        approval.resolved_by = resolved_by
+        if response_extra:
+            approval.response_json = json.dumps(
+                {**json.loads(approval.response_json or "{}"), **response_extra}
+            )
         self.session.add(approval)
         self.session.commit()
 
@@ -1236,6 +1254,7 @@ class ApprovalService(ExitActionApprovalMixin):
         approval = self.session.get(Approval, approval_id)
         if approval is not None and approval.status is ApprovalStatus.PENDING:
             refuse_closing_unpublished(self.session, approval)
+            refuse_closing_conflicted(self.session, approval)
         return ignore_approval(
             self.session,
             approval_id,

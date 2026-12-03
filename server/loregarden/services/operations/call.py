@@ -18,6 +18,7 @@ from loregarden.services.operations.memory_discredit import MEMORY_DISCREDIT
 from loregarden.services.operations.memory_operations import MEMORY_OPERATIONS
 from loregarden.services.operations.merge_queue_ops import MERGE_QUEUE_OPS
 from loregarden.services.operations.operator_questions import OPERATOR_QUESTIONS
+from loregarden.services.operations.operator_relay import OPERATOR_RELAY
 from loregarden.services.operations.organization_operations import ORGANIZATION_OPERATIONS
 from loregarden.services.operations.path_claim_operations import PATH_CLAIM_OPERATIONS
 from loregarden.services.operations.pull_request_merges import PULL_REQUEST_MERGES
@@ -40,6 +41,7 @@ from loregarden.services.operations.ticket_lists import TICKET_LISTS
 from loregarden.services.operations.ticket_reads import TICKET_READS
 from loregarden.services.operations.ticket_requeue import TICKET_REQUEUE
 from loregarden.services.operations.ticket_writes import TICKET_WRITES
+from loregarden.services.operations.version_operations import VERSION_OPERATIONS
 from pydantic import BaseModel
 from sqlalchemy import event
 from sqlmodel import Session
@@ -63,12 +65,14 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *DOCKER_CAPACITY_OPERATIONS,
         *PUSH_FOOTPRINT_OPERATIONS,
         *DISK_OPERATIONS,
+        *VERSION_OPERATIONS,
         *REVIEW_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
         *ORGANIZATION_OPERATIONS,
         *TICKET_WRITES,
         *PULL_REQUEST_MERGES,
         *OPERATOR_QUESTIONS,
+        *OPERATOR_RELAY,
         *ASSERTED_CLAIMS,
         *PATH_CLAIM_OPERATIONS,
         *HANDOFF_OPERATIONS,

@@ -23,6 +23,7 @@ from loregarden.services import capacity_run
 from loregarden.services.capacity_run import CapacityRequest, classify_end, run_holding
 from loregarden.services.docker_ledger import load_pool
 from loregarden.services.host_pressure import (
+    CPU_SATURATED_FRACTION,
     LOAD_CEILING_PER_CPU,
     MEMORY_FLOOR_PCT,
     HostReading,
@@ -31,9 +32,20 @@ from loregarden.services.host_pressure import (
 from loregarden.services.signal_relay import EXIT_TIMED_OUT
 from sqlmodel import Session, select
 
-CALM = HostReading(memory_available_pct=60.0, load_per_cpu=0.5)
+CALM = HostReading(memory_available_pct=60.0, load_per_cpu=0.5, cpu_busy_fraction=0.4)
 OUT_OF_MEMORY = HostReading(memory_available_pct=MEMORY_FLOOR_PCT, load_per_cpu=0.5)
-OVERSUBSCRIBED = HostReading(memory_available_pct=60.0, load_per_cpu=LOAD_CEILING_PER_CPU)
+OVERSUBSCRIBED = HostReading(
+    memory_available_pct=60.0,
+    load_per_cpu=LOAD_CEILING_PER_CPU,
+    cpu_busy_fraction=CPU_SATURATED_FRACTION,
+)
+#: 2026-12-02: load 12.95 on 10 cores with the machine 62% idle — threads
+#: waiting on the disk, not a machine out of cpu.
+IO_BOUND = HostReading(memory_available_pct=60.0, load_per_cpu=2.5, cpu_busy_fraction=0.38)
+#: A high load average nobody could confirm with a utilisation reading.
+LOAD_ONLY = HostReading(
+    memory_available_pct=60.0, load_per_cpu=2.5, cpu_busy_fraction=None, error="cpu busy: x"
+)
 UNREAD = HostReading(memory_available_pct=None, load_per_cpu=None, error="memory: no sysctl")
 
 KILLED = DockerLeaseEndReason.CAPACITY_KILLED
@@ -51,6 +63,8 @@ RELEASED = DockerLeaseEndReason.RELEASED
         (1, None, OUT_OF_MEMORY, KILLED),
         (1, None, OVERSUBSCRIBED, KILLED),
         (1, None, CALM, RELEASED),  # a real failure
+        (1, None, IO_BOUND, RELEASED),  # a high load average over idle cores
+        (1, None, LOAD_ONLY, RELEASED),  # saturation nobody measured excuses nothing
         (1, None, UNREAD, RELEASED),  # nothing classified from a reading nobody took
         (0, None, OUT_OF_MEMORY, RELEASED),  # a pass is a pass
         (EXIT_TIMED_OUT, signal.SIGTERM, OUT_OF_MEMORY, RELEASED),  # its own timeout
@@ -68,10 +82,31 @@ def test_a_reading_that_fails_is_none_and_says_why() -> None:
     def broken() -> float:
         raise OSError("sysctl: unknown oid")
 
-    reading = sample_host(read_memory=broken, read_load=lambda: 0.4)
+    reading = sample_host(read_memory=broken, read_load=lambda: 0.4, read_busy=lambda: 0.3)
     assert reading.memory_available_pct is None and reading.load_per_cpu == 0.4
+    assert reading.cpu_busy_fraction == 0.3
     assert "sysctl: unknown oid" in reading.error
     assert not reading.at_limit
+
+
+def test_a_failed_utilisation_read_is_none_and_says_why() -> None:
+    def broken() -> float:
+        raise OSError("host_statistics returned 5")
+
+    reading = sample_host(read_memory=lambda: 50.0, read_load=lambda: 3.0, read_busy=broken)
+    assert reading.cpu_busy_fraction is None
+    assert "cpu busy: host_statistics returned 5" in reading.error
+    assert not reading.at_limit
+
+
+def test_a_reading_for_a_pass_does_not_wait_on_utilisation() -> None:
+    def must_not_run() -> float:
+        raise AssertionError("utilisation was read for a pass")
+
+    reading = sample_host(
+        read_memory=lambda: 50.0, read_load=lambda: 0.5, read_busy=must_not_run, measure_cpu=False
+    )
+    assert (reading.cpu_busy_fraction, reading.error) == (None, "")
 
 
 @pytest.fixture(name="host")

@@ -265,7 +265,9 @@ export const StudioChatMessages = memo(function StudioChatMessages({
           // payload one hover away.
           const oneShotTask = runSummary ? null : agentPlanRequestTask(body);
           return (
-            <div key={message.id} className="lg-chat-turn lg-chat-turn--user">
+            // Addressable like a reply: the Artifacts tab's "Show in chat" leads
+            // to the turn that sent an image.
+            <div key={message.id} data-message-id={message.id} className="lg-chat-turn lg-chat-turn--user">
               <div className="lg-chat-user-col">
                 {runSummary ? (
                   <div className="lg-chat-action-chip" title={body}>

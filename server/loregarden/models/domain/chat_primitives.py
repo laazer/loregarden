@@ -121,8 +121,9 @@ class OperatorQuestionPart(BaseModel):
     """An agent's question to the operator, with the answer they gave in chat staged.
 
     The card is the inbox card itself: the operator presses Confirm or Override,
-    and only that press records the answer. Resolving an approval stays a
-    person's act, so a model emitting this card answers nothing.
+    and only that press records the answer, so a model emitting this card
+    answers nothing. An agent the operator told what to answer relays it
+    instead (`services.operator_relay`); this card is for when that is unclear.
     """
 
     primitive: Literal["operator_question"] = "operator_question"
@@ -286,6 +287,36 @@ class GiphyPart(BaseModel):
     caption: str | None = None
 
 
+#: A stored review capture's file name — `review_kit._CAPTURE_ID`.
+_CAPTURE_ID_PATTERN = r"^[0-9a-f]{32}\.(png|jpg|gif|webp)$"
+#: The ticket UUID the captures are filed under — `review_kit._TICKET_ID`.
+_CAPTURE_TICKET_PATTERN = r"^[0-9a-fA-F-]{8,64}$"
+
+
+class ReviewShot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    capture_id: str = Field(pattern=_CAPTURE_ID_PATTERN)
+    caption: str = ""
+
+
+class ReviewShotsPart(BaseModel):
+    """Screenshots a stage captured for a ticket, shown to the operator in chat.
+
+    Names stored captures, never a path or URL: an agent shows a picture by
+    attaching it as evidence first (``loregarden_attach_evidence``,
+    ``review.screenshots``), which copies the file in. A file the agent only
+    reads with its own tools reaches nobody else.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    primitive: Literal["review_shots"] = "review_shots"
+    ticket_id: str = Field(pattern=_CAPTURE_TICKET_PATTERN)
+    shots: list[ReviewShot] = Field(min_length=1, max_length=12)
+    title: str | None = None
+
+
 class ResearchCandidatesPart(BaseModel):
     """A research question's comparison table, read from the record by id.
 
@@ -375,6 +406,7 @@ ChatPart = Annotated[
     | QAPart
     | BtwPart
     | GiphyPart
+    | ReviewShotsPart
     | ResearchCandidatesPart
     | ResearchClaimPart
     | ResearchProjectPart
@@ -409,6 +441,7 @@ KNOWN_PRIMITIVES = frozenset(
         "qa",
         "btw",
         "giphy",
+        "review_shots",
         "research_candidates",
         "research_claim",
         "research_project",

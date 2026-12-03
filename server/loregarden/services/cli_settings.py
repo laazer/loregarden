@@ -29,6 +29,9 @@ from loregarden.models.domain import (
     WorkspaceRuntimeUpdate,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.adapter_binaries import ADAPTER_BINARIES
+from loregarden.services.codex_model_availability import require_available_codex_model
+from loregarden.services.image_input import image_input_adapter, image_input_reroute_note
 from sqlmodel import Session
 
 CLI_ADAPTER_OPTIONS: list[dict[str, str]] = [
@@ -40,18 +43,6 @@ CLI_ADAPTER_OPTIONS: list[dict[str, str]] = [
     {"id": "lmstudio", "label": "LM Studio"},
     {"id": "opencode", "label": "OpenCode"},
 ]
-
-# The executable each adapter spawns, and the env key that overrides its path.
-# ``default``/``local``/``lmstudio`` spawn nothing local, so they are always
-# available. Everything else is only selectable if the CLI is actually on PATH —
-# picking one that is not turns every run into a raw ``FileNotFoundError``.
-ADAPTER_BINARIES: dict[str, tuple[str, str]] = {
-    "claude": ("claude", "LOREGARDEN_CLAUDE_BIN"),
-    "cursor": ("cursor-agent", "LOREGARDEN_CURSOR_BIN"),
-    "codex": ("codex", "LOREGARDEN_CODEX_BIN"),
-    "opencode": ("opencode", "LOREGARDEN_OPENCODE_BIN"),
-}
-
 
 #: `AgentRun.command` carries this instead of an argv when a harness outside this process ran the
 #: turn. Mirrors `external_harness.EXTERNAL_HARNESS_COMMAND_PREFIX`, spelled here rather than
@@ -266,11 +257,22 @@ def resolve_effective_adapter(
     *,
     workspace: Workspace | None,
     ticket_adapter: str = "default",
+    agent_id: str = "",
 ) -> str:
+    """The harness a turn runs on: env, then ticket, then workspace, then process.
+
+    ``agent_id`` names the agent of a stage run. An agent that judges images is
+    moved off a tier's harness that would not show it the pixels
+    (`services.image_input`); the env override, an explicit force, still wins.
+    """
     env_override = os.environ.get("LOREGARDEN_CLI_ADAPTER")
     if env_override:
         return env_override
+    return image_input_adapter(agent_id, _tiers_adapter(workspace, ticket_adapter))
 
+
+def _tiers_adapter(workspace: Workspace | None, ticket_adapter: str) -> str:
+    """The harness the ticket, workspace and process tiers pick, in that order."""
     if ticket_adapter and ticket_adapter != CliAdapter.DEFAULT:
         return ticket_adapter
 
@@ -279,6 +281,15 @@ def resolve_effective_adapter(
         return ws.cli_adapter
 
     return settings.cli_adapter
+
+
+def image_reroute_note_for_run(
+    *, workspace: Workspace | None, ticket_adapter: str, agent_id: str
+) -> str:
+    """The run-log line saying an image-judging agent was moved to claude, or ""."""
+    if os.environ.get("LOREGARDEN_CLI_ADAPTER"):
+        return ""
+    return image_input_reroute_note(agent_id, _tiers_adapter(workspace, ticket_adapter))
 
 
 def adapter_pin_source(*, workspace: Workspace | None, ticket_adapter: str = "default") -> str:
@@ -745,7 +756,7 @@ def runtime_override_json(body: WorkspaceRuntimeUpdate) -> str:
             "cli_adapter": body.cli_adapter,
             "claude_model": body.claude_model.strip(),
             "cursor_model": body.cursor_model.strip(),
-            "codex_model": body.codex_model.strip(),
+            "codex_model": require_available_codex_model(body.codex_model),
             "lmstudio_base_url": body.lmstudio_base_url.strip(),
             "lmstudio_model": body.lmstudio_model.strip(),
             "opencode_model": body.opencode_model.strip(),

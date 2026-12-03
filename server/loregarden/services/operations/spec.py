@@ -50,6 +50,8 @@ class OperationId(StrEnum):
     ARTIFACT_FEED = "artifact_feed"
     #: One artifact of one ticket with its whole content, past the feed's bound.
     ARTIFACT_DETAIL = "artifact_detail"
+    #: The screenshots agents attached as evidence on one ticket, for chat's Artifacts tab.
+    TICKET_VISUALS = "ticket_visuals"
     #: Start a ticket's orchestration on the profile's driver, admitted to a lane.
     ORCHESTRATION_START = "orchestration_start"
     #: The calls a run makes back as it works (`run_callbacks.py`).
@@ -110,6 +112,8 @@ class OperationId(StrEnum):
     DISK_OVERVIEW = "disk_overview"
     DISK_SCAN = "disk_scan"
     DISK_TREE = "disk_tree"
+    #: Which commit the server booted on and the page loaded (`version_operations.py`).
+    RUNNING_VERSION = "running_version"
     #: The `loregarden_sync_github_issues` tool, dispatching on its action.
     GITHUB_ISSUES = "github_issues"
     GITHUB_ISSUE_LINK = "github_issue_link"
@@ -129,6 +133,8 @@ class OperationId(StrEnum):
     #: (`operator_questions.py`), and the list a ticket shows of them.
     OPERATOR_QUESTION_ASK = "operator_question_ask"
     OPERATOR_QUESTION_LIST = "operator_question_list"
+    #: An agent answering an inbox item with the operator's own words.
+    APPROVAL_RELAY = "approval_relay"
     #: The asserted-not-proven debt class (`asserted_claims.py`): write one
     #: member, and read the class.
     ASSERTED_CLAIM_RECORD = "asserted_claim_record"

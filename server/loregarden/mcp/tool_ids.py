@@ -31,6 +31,7 @@ class McpTool(StrEnum):
     RECORD_FIX_COVERAGE = "loregarden_record_fix_coverage"
     ASK_OPERATOR = "loregarden_ask_operator"
     LIST_OPERATOR_QUESTIONS = "loregarden_list_operator_questions"
+    RELAY_OPERATOR_ANSWER = "loregarden_relay_operator_answer"
     RECORD_ASSERTED_NOT_PROVEN = "loregarden_record_asserted_not_proven"
     OPEN_CLAIMS = "loregarden_open_claims"
     WRITE_DOCUMENT = "loregarden_write_document"
@@ -268,11 +269,21 @@ TICKET_STUDIO_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.READ_ARTIFACT,
 )
 
-#: The initiative planner's floor: read the plan and the tickets behind it, and
-#: file a schedule proposal. It is offered nothing that writes a ticket.
+#: The initiative planner: read the plan and the tickets behind it, file a
+#: schedule proposal, drive the work, and grow the initiative when the operator
+#: asks it to. Dates stay proposals; scope does not, because the operator asking
+#: in the initiative's own chat is the request (the same footing Ticket Studio
+#: creates tickets on). Without these the planner could only tell the operator
+#: to go and cut the tickets somewhere else.
 INITIATIVE_PLANNER_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.GET_INITIATIVE_PLAN,
     McpTool.PROPOSE_INITIATIVE_SCHEDULE,
+    # Expanding the initiative: a milestone under it, work under a milestone,
+    # an existing ticket widened or tracked, and the order between them.
+    McpTool.CREATE_TICKET,
+    McpTool.UPDATE_TICKET,
+    McpTool.ADD_INITIATIVE_MEMBER,
+    McpTool.LINK_DEPENDENCY,
     # Driving the plan: these start real agent runs, so on a stage run they go
     # to the inbox like any dispatch; marking a ticket as needing a person only
     # ever stops work, so it does not.
@@ -345,6 +356,10 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # Files an inbox card, or the decision block a stage would raise anyway;
         # gating the question behind a click would ask whether it may ask.
         McpTool.ASK_OPERATOR,
+        # Answers an inbox item, but only with the operator's own words, which the
+        # handler finds in their chat or labels as given outside it. Gating it
+        # would ask the operator to approve passing on what they just said.
+        McpTool.RELAY_OPERATOR_ANSWER,
         # Filing what we believe without proof must be cheaper than staying
         # quiet about it: an approval card on the record is how the class stays
         # empty. Reading it is a read.
@@ -520,6 +535,9 @@ ORCHESTRATED_DENIED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         #: still be running. An agent that finds the pool full has a legitimate
         #: reason to want this and no way to know whose work it would break.
         McpTool.FORCE_RELEASE_DOCKER_LEASE,
+        # A stage is not talking to the operator, and answering the inbox from
+        # inside one would let it sign off its own gate (`services.operator_relay`).
+        McpTool.RELAY_OPERATOR_ANSWER,
         # CREATE_TICKET was here (a9-create-ticket-mcp-tool) while the review
         # contract told reviewers to file findings with it. Denied the tool, a
         # reviewer filed lg-milestone-that-1315 by curling the REST API instead,

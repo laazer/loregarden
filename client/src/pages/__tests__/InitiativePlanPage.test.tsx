@@ -254,6 +254,9 @@ beforeEach(() => {
     milestones: [],
     progress: { resolved: 0, total: 0 },
     workspaces: [],
+    autopilot: false,
+    agents_running: 0,
+    active_tickets: [],
   });
   mockApi.plannerChat.mockResolvedValue(emptyChat);
   mockApi.tickets.mockResolvedValue(boardTickets());
@@ -333,6 +336,9 @@ test("a tracked ticket is a phase that names where it lives, and stops being tra
     ],
     progress: { resolved: 0, total: 1 },
     workspaces: ["loregarden"],
+    autopilot: false,
+    agents_running: 0,
+    active_tickets: [],
   });
   mockApi.removeInitiativeMember.mockResolvedValue(undefined);
   const user = userEvent.setup();

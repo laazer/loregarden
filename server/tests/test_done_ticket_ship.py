@@ -1623,3 +1623,16 @@ def test_a_workspace_probed_recently_is_not_asked_again(db_session: Session):
             with _github(dts, open_prs=[], all_prs=[]):
                 dts.probe_all_workspaces(db_session)
             assert asked.call_count == 2
+
+
+def test_recording_a_probe_replaces_the_row_and_restamps_it(db_session: Session):
+    dts = _dts()
+    workspace = _lore(db_session)
+    answer = dts.WorkspaceProbe(listing_state=PrListingState.COMPLETE, error="", violations=[])
+
+    first = dts.record_probe(db_session, workspace, answer)
+    first_id, first_probed = first.id, first.probed_at
+    second = dts.record_probe(db_session, workspace, answer)
+
+    assert (second.id, second.workspace_id) == (first_id, workspace.id)
+    assert second.probed_at > first_probed

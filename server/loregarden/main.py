@@ -239,8 +239,8 @@ def _prepare_database_and_recover() -> None:
             )
         else:
             _recover_previous_boot(session)
-    if not settings.sandbox:
-        remember_running_build()
+    # A sandbox never follows main, but still answers "which build is this?".
+    remember_running_build()
 
 
 class BootMode(Enum):

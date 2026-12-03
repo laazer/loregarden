@@ -8,6 +8,10 @@ owned and 132 tickets tracked by membership across six initiatives, 80
 milestones still unclaimed. Membership dominates (one initiative owns nothing
 and tracks 97, a quarter of them done), and the members are features and bugs.
 
+What is live on them was measured 2026-12-02 (read-only): of seven
+initiatives, four had their autopilot on and two had one running
+orchestration each, both on an in-progress ticket; none had more than one.
+
 Selection is by order, not by a random stream, so seeding these does not
 reshuffle every row drawn after them. Split from `prod_shape` (near its size
 cap); `build_prod_shape` calls it.
@@ -20,7 +24,15 @@ from collections.abc import Callable
 from pydantic import BaseModel
 from sqlmodel import Session
 
-from loregarden.models.domain import InitiativeMember, Ticket, TicketState, WorkItemType
+from loregarden.models.domain import (
+    InitiativeMember,
+    InitiativePlan,
+    OrchestrationRun,
+    OrchestrationRunStatus,
+    Ticket,
+    TicketState,
+    WorkItemType,
+)
 from loregarden.services.ticket_ids import assign_initiative_external_id
 from loregarden.services.ticket_rollup import reconcile_parent
 from loregarden.testing.factories import make_ticket
@@ -36,6 +48,10 @@ class InitiativeShape(BaseModel):
     owned: int
     #: Tickets it tracks by membership, by state; they keep their own milestones.
     members: dict[TicketState, int]
+    #: Its own plan's autopilot is on.
+    autopilot: bool = False
+    #: Running orchestrations, one each on its first in-progress members.
+    running: int = 0
 
 
 class InitiativeCalibration(BaseModel):
@@ -53,6 +69,7 @@ INITIATIVE_CALIBRATION = InitiativeCalibration(
             theme="gate outcomes on stage transitions",
             owned=14,
             members={TicketState.BACKLOG: 14},
+            autopilot=True,
         ),
         InitiativeShape(
             title="Make the control plane safe to run a large multi-repo initiative",
@@ -64,6 +81,8 @@ INITIATIVE_CALIBRATION = InitiativeCalibration(
                 TicketState.IN_PROGRESS: 2,
                 TicketState.BLOCKED: 2,
             },
+            autopilot=True,
+            running=1,
         ),
         InitiativeShape(
             title="Recall that ranks what the agent needs first",
@@ -76,12 +95,15 @@ INITIATIVE_CALIBRATION = InitiativeCalibration(
             theme="docker capacity leases",
             owned=4,
             members={TicketState.BACKLOG: 18},
+            autopilot=True,
         ),
         InitiativeShape(
             title="A run log worth watching live",
             theme="the run log's live tail",
             owned=2,
             members={TicketState.BACKLOG: 2, TicketState.IN_PROGRESS: 1},
+            autopilot=True,
+            running=1,
         ),
         InitiativeShape(
             title="Chat turns isolated in their own worktrees",
@@ -154,6 +176,7 @@ def add_initiatives(
                     )
                 )
         tracked.update(members)
+        _add_live_work(session, n, initiative, shape, members, prod_shape_id)
         owned_total += len(owned)
         members_total += len(members)
 
@@ -166,6 +189,36 @@ def add_initiatives(
         owned=owned_total,
         members=members_total,
     )
+
+
+def _add_live_work(
+    session: Session,
+    n: int,
+    initiative: Ticket,
+    shape: InitiativeShape,
+    members: list[str],
+    prod_shape_id: Callable[[str, int], str],
+) -> None:
+    """The autopilot switch and the running orchestrations `shape` asks for."""
+    if shape.autopilot and session.get(InitiativePlan, initiative.id) is None:
+        session.add(InitiativePlan(initiative_id=initiative.id, autopilot=True))
+    working = [
+        ticket
+        for ticket in (session.get(Ticket, ticket_id) for ticket_id in members)
+        if ticket.state == TicketState.IN_PROGRESS
+    ][: shape.running]
+    for k, ticket in enumerate(working):
+        run_id = prod_shape_id("initiative-run", n * 100 + k)
+        if session.get(OrchestrationRun, run_id) is None:
+            session.add(
+                OrchestrationRun(
+                    id=run_id,
+                    run_code=f"ORCH-INIT-{n}-{k}",
+                    ticket_id=ticket.id,
+                    workspace_id=ticket.workspace_id,
+                    status=OrchestrationRunStatus.RUNNING,
+                )
+            )
 
 
 def _pick_members(
