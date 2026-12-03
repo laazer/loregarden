@@ -29,6 +29,8 @@ from loregarden.models.domain import (
     WorkspaceRuntimeUpdate,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.adapter_binaries import ADAPTER_BINARIES
+from loregarden.services.codex_model_availability import require_available_codex_model
 from loregarden.services.image_input import image_input_adapter, image_input_reroute_note
 from sqlmodel import Session
 
@@ -41,18 +43,6 @@ CLI_ADAPTER_OPTIONS: list[dict[str, str]] = [
     {"id": "lmstudio", "label": "LM Studio"},
     {"id": "opencode", "label": "OpenCode"},
 ]
-
-# The executable each adapter spawns, and the env key that overrides its path.
-# ``default``/``local``/``lmstudio`` spawn nothing local, so they are always
-# available. Everything else is only selectable if the CLI is actually on PATH —
-# picking one that is not turns every run into a raw ``FileNotFoundError``.
-ADAPTER_BINARIES: dict[str, tuple[str, str]] = {
-    "claude": ("claude", "LOREGARDEN_CLAUDE_BIN"),
-    "cursor": ("cursor-agent", "LOREGARDEN_CURSOR_BIN"),
-    "codex": ("codex", "LOREGARDEN_CODEX_BIN"),
-    "opencode": ("opencode", "LOREGARDEN_OPENCODE_BIN"),
-}
-
 
 #: `AgentRun.command` carries this instead of an argv when a harness outside this process ran the
 #: turn. Mirrors `external_harness.EXTERNAL_HARNESS_COMMAND_PREFIX`, spelled here rather than
@@ -766,7 +756,7 @@ def runtime_override_json(body: WorkspaceRuntimeUpdate) -> str:
             "cli_adapter": body.cli_adapter,
             "claude_model": body.claude_model.strip(),
             "cursor_model": body.cursor_model.strip(),
-            "codex_model": body.codex_model.strip(),
+            "codex_model": require_available_codex_model(body.codex_model),
             "lmstudio_base_url": body.lmstudio_base_url.strip(),
             "lmstudio_model": body.lmstudio_model.strip(),
             "opencode_model": body.opencode_model.strip(),

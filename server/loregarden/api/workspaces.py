@@ -17,6 +17,7 @@ from loregarden.services.cli_settings import (
     validated_effort_pins,
     workspace_cli_settings,
 )
+from loregarden.services.codex_model_availability import require_available_codex_model
 from loregarden.services.runtime_options import runtime_options_payload
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import WorkflowService, resolve_workspace_stages
@@ -190,12 +191,13 @@ def update_workspace_runtime(
         raise HTTPException(400, f"Invalid cli_adapter: {body.cli_adapter}")
     try:
         efforts = validated_effort_pins(body)
+        codex_model = require_available_codex_model(body.codex_model)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     ws.cli_adapter = body.cli_adapter
     ws.claude_model = body.claude_model.strip()
     ws.cursor_model = body.cursor_model.strip()
-    ws.codex_model = body.codex_model.strip()
+    ws.codex_model = codex_model
     ws.lmstudio_base_url = body.lmstudio_base_url.strip()
     ws.lmstudio_model = body.lmstudio_model.strip()
     ws.opencode_model = body.opencode_model.strip()

@@ -641,13 +641,13 @@ def test_baxter_chat_execute_plan_uses_selected_codex_writable(
     monkeypatch.setattr(agent_turn_runner, "_run_permission_bridge", fail_bridge)
 
     session_id = _new_session(client)
-    client.patch(
+    pinned = client.patch(
         f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}/runtime",
         json={
             "cli_adapter": "codex",
             "claude_model": "",
             "cursor_model": "",
-            "codex_model": "gpt-5.5",
+            "codex_model": "",
             "lmstudio_base_url": "",
             "lmstudio_model": "",
             "claude_effort": "",
@@ -655,6 +655,7 @@ def test_baxter_chat_execute_plan_uses_selected_codex_writable(
             "lmstudio_effort": "",
         },
     )
+    assert pinned.status_code == 200, pinned.text
     res = client.post(
         f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}/messages",
         json={
