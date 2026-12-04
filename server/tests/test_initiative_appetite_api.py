@@ -16,8 +16,6 @@ establishing an initiative can set one in the same call.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
@@ -511,7 +509,11 @@ def test_mcp_create_ticket_with_an_out_of_range_appetite_files_nothing(db_sessio
     the passthrough for.
     """
     before = pool_number(db_session)
-    payload = json.loads(
+
+    # `execute_tool` raises; `mcp/protocol.py` is the layer that words an
+    # exception for the agent, uniformly for every refusal, so the refusal is
+    # asserted here where it is made rather than where it is phrased.
+    with pytest.raises(ValueError, match="cycle or more"):
         execute_tool(
             db_session,
             "loregarden_create_ticket",
@@ -525,9 +527,6 @@ def test_mcp_create_ticket_with_an_out_of_range_appetite_files_nothing(db_sessio
                 },
             ),
         )
-    )
-
-    assert payload.get("error")
     assert db_session.exec(select(Ticket).where(Ticket.title == "MCP refused")).all() == []
     assert pool_number(db_session) == before
 

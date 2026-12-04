@@ -217,7 +217,7 @@ def test_first_persist_copies_producer_later_persist_does_not_overwrite(db_sessi
 
 
 def test_first_seen_run_id_is_not_overwritten(db_session, tmp_path):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     remaining = ledger.settle_unresolved(
         db_session,
         ticket,
@@ -225,6 +225,7 @@ def test_first_seen_run_id_is_not_overwritten(db_session, tmp_path):
         _spec(),
         current_stage_key="spec",
         run_id="run-1",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     ledger.settle_unresolved(
@@ -234,6 +235,7 @@ def test_first_seen_run_id_is_not_overwritten(db_session, tmp_path):
         _spec(),
         current_stage_key="spec",
         run_id="run-2",
+        stage_keys_in_order=[item.key for item in stages],
     )
     item = next(entry for entry in _newest_open(db_session, ticket).items if entry.name == DURABLE)
     assert item.first_seen_run_id == "run-1"
@@ -479,23 +481,18 @@ def test_a_name_raised_at_an_earlier_stage_still_holds_a_later_stage_pass(db_ses
     assert DURABLE in [item.name for item in remaining]
 
 
-def test_a_caller_that_names_no_stage_order_holds_on_every_visible_name(db_session, tmp_path):
-    """One parallel member cannot name the order; it must not release anything."""
-    ticket, stage, _ = _ticket(db_session, tmp_path)
-    ledger.persist_unresolved(
-        db_session,
-        ticket,
-        [_named(DURABLE, agent_id="backend_implementer", stage_key="implement")],
-        ledger.LedgerActor(agent_id="backend_implementer", stage_key="implement"),
-    )
-    remaining = ledger.settle_unresolved(db_session, ticket, (), _spec(), current_stage_key="spec")
-    assert DURABLE in [item.name for item in remaining]
+# The test that stood here asserted the opposite of AC6: that a caller naming no
+# stage order holds on every visible name. That silent default IS the defect —
+# `stage_keys_in_order` is required now, so no such caller exists to test. What
+# it wanted is covered by `test_settle_unresolved_has_no_silent_stage_order_default`
+# and by `test_a_pass_is_not_turned_back_by_a_name_only_a_later_stage_can_clear`,
+# which reaches this same ledger state through the ticket's real workflow order.
 
 
 def test_later_complete_handoff_from_a_different_agent_does_not_drop_recorded_name(
     db_session, tmp_path
 ):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
     live = _live(db_session, ticket, stage, agent_id="spec")
     ledger.persist_unresolved(db_session, ticket, live, _spec())
@@ -513,6 +510,7 @@ def test_later_complete_handoff_from_a_different_agent_does_not_drop_recorded_na
         later_live,
         _designer(),
         current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     assert DURABLE in _open_names(db_session, ticket)
@@ -520,7 +518,7 @@ def test_later_complete_handoff_from_a_different_agent_does_not_drop_recorded_na
 
 
 def test_same_producer_completing_their_own_item_clears_it(db_session, tmp_path):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
     ledger.persist_unresolved(
         db_session, ticket, _live(db_session, ticket, stage, agent_id="spec"), _spec()
@@ -534,6 +532,7 @@ def test_same_producer_completing_their_own_item_clears_it(db_session, tmp_path)
         _live(db_session, ticket, stage, agent_id="spec"),
         _spec(),
         current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE not in [item.name for item in remaining]
     assert DURABLE not in _open_names(db_session, ticket)
@@ -541,7 +540,7 @@ def test_same_producer_completing_their_own_item_clears_it(db_session, tmp_path)
 
 
 def test_missing_latest_handoff_doc_does_not_drop_recorded_names(db_session, tmp_path):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
     ledger.persist_unresolved(
         db_session, ticket, _live(db_session, ticket, stage, agent_id="spec"), _spec()
@@ -555,14 +554,19 @@ def test_missing_latest_handoff_doc_does_not_drop_recorded_names(db_session, tmp
     live = _live(db_session, ticket, stage, agent_id="spec")
     assert DURABLE not in [item.name for item in live]
     remaining = ledger.settle_unresolved(
-        db_session, ticket, live, _designer(), current_stage_key="spec"
+        db_session,
+        ticket,
+        live,
+        _designer(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     assert DURABLE in _open_names(db_session, ticket)
 
 
 def test_malformed_latest_envelope_does_not_drop_recorded_names(db_session, tmp_path):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
     ledger.persist_unresolved(
         db_session, ticket, _live(db_session, ticket, stage, agent_id="spec"), _spec()
@@ -579,7 +583,12 @@ def test_malformed_latest_envelope_does_not_drop_recorded_names(db_session, tmp_
     live = _live(db_session, ticket, stage, agent_id="spec")
     assert DURABLE not in [item.name for item in live]
     remaining = ledger.settle_unresolved(
-        db_session, ticket, live, _designer(), current_stage_key="spec"
+        db_session,
+        ticket,
+        live,
+        _designer(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     assert DURABLE in _open_names(db_session, ticket)
@@ -627,7 +636,7 @@ def test_waive_writes_audit_then_drops(db_session, tmp_path):
 def test_stage_report_waivers_from_later_agent_refused_producer_succeeds(db_session, tmp_path):
     from loregarden.services.stage_report import WaiverItem
 
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
     refused = ledger.settle_unresolved(
         db_session,
@@ -636,6 +645,7 @@ def test_stage_report_waivers_from_later_agent_refused_producer_succeeds(db_sess
         _designer(),
         waivers=[WaiverItem(name=DURABLE, reason=WAIVE_REASON)],
         current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in refused]
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
@@ -647,6 +657,7 @@ def test_stage_report_waivers_from_later_agent_refused_producer_succeeds(db_sess
         waivers=[WaiverItem(name=DURABLE, reason=WAIVE_REASON)],
         current_stage_key="spec",
         run_id="r-producer",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE not in [item.name for item in remaining]
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER)
@@ -668,10 +679,15 @@ def test_human_waive_actor_is_literal_human(db_session, tmp_path):
 
 
 def test_settle_does_not_drop_any_other_way(db_session, tmp_path):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
     remaining = ledger.settle_unresolved(
-        db_session, ticket, (), _designer(), current_stage_key="spec"
+        db_session,
+        ticket,
+        (),
+        _designer(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     assert DURABLE in _open_names(db_session, ticket)
@@ -1569,7 +1585,7 @@ def test_advance_stage_message_names_every_remaining_item(db_session, tmp_path):
 def test_settle_waiver_for_a_name_not_in_open_writes_no_row(db_session, tmp_path):
     from loregarden.services.stage_report import WaiverItem
 
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
     remaining = ledger.settle_unresolved(
         db_session,
@@ -1578,6 +1594,7 @@ def test_settle_waiver_for_a_name_not_in_open_writes_no_row(db_session, tmp_path
         _spec(),
         waivers=[WaiverItem(name="handoff:ghost incomplete", reason=WAIVE_REASON)],
         current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
@@ -1621,7 +1638,12 @@ def test_missing_evidence_is_cleared_by_whoever_runs_its_stage(db_session, tmp_p
 
     live = _live(db_session, ticket, stage, agent_id="spec")
     remaining = ledger.settle_unresolved(
-        db_session, ticket, live, _spec(), current_stage_key="spec"
+        db_session,
+        ticket,
+        live,
+        _spec(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in resolve_ticket_stages(db_session, ticket)[1]],
     )
 
     assert EVIDENCE not in {item.name for item in live}
@@ -1634,7 +1656,12 @@ def test_missing_evidence_stays_open_until_the_evidence_is_attached(db_session, 
 
     live = _live(db_session, ticket, stage, agent_id="spec")
     remaining = ledger.settle_unresolved(
-        db_session, ticket, live, _spec(), current_stage_key="spec"
+        db_session,
+        ticket,
+        live,
+        _spec(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in resolve_ticket_stages(db_session, ticket)[1]],
     )
 
     assert EVIDENCE in {item.name for item in remaining}

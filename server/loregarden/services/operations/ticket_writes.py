@@ -42,6 +42,7 @@ from loregarden.services.discovered_work import record_discovery
 from loregarden.services.initiative_appetite import (
     appetite_for_new_initiative,
     refuse_appetite_on_non_initiative,
+    refuse_appetite_out_of_range,
 )
 from loregarden.services.operations.advertised import one_of, one_of_values
 from loregarden.services.operations.spec import (
@@ -178,6 +179,10 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
     # Before anything is filed: a 400 raised after the row exists leaves a
     # ticket behind that the caller was told failed.
     refuse_appetite_on_non_initiative(work_item_type, args.appetite_cycles)
+    # The value, checked at the same point as the type: `set_appetite` runs
+    # after `create_ticket` has committed, so an out-of-range value refused
+    # there leaves the initiative and the pool number it consumed behind.
+    refuse_appetite_out_of_range(args.appetite_cycles)
     parent_ticket_id = _parent_id(session, args.parent)
     prerequisites = _prerequisites(session, args.depends_on)
 

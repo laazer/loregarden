@@ -41,6 +41,20 @@ candidate off three measured pieces. The multiple is carried as an
 over 1.5 or 3.0 — the record is what lets it be fitted later against a
 measurement instead of accumulating as "this is simplified".
 
+**A kind whose median is exactly 0.0 yields no candidates, and says why.**
+`run_token_usage` keeps "nobody measured this run" and "this run measured zero"
+deliberately distinct, so ``total_tokens == 0`` with ``unmeasured_runs == 0`` is
+a *figure* of zero: it enters the kind's sample and can be its median. Dividing
+by it raises, and the two fudges that do not raise are worse — a bare `continue`
+reports the kind exactly as an unmeasured one, and `figure / (kind_median or 1)`
+reports a multiple with no denominator behind it, which is the fabricated number
+this whole module exists to refuse. So the kind is skipped and the reason is
+carried as **no cost signal**: `OversizedSkip.NO_COST_SIGNAL` ("measured, and
+it cost nothing we can see") is a different answer from `OversizedSkip.NO_SAMPLE` (fewer than
+`MIN_OVERSIZED_SAMPLE` figures, the floor reasoned about above). `oversized_report`
+returns both halves; `oversized_candidates` is the candidate list alone, for the
+callers that only want it.
+
 No surface renders either of these here: `lg-work-model-2859` owns the
 gap-analysis screen that consumes candidates (AC12a). They are API and MCP
 reads.
@@ -52,7 +66,11 @@ from dataclasses import dataclass
 from statistics import median
 
 from loregarden.models.domain import AgentRun, Ticket, TicketState, WorkItemType, WorkKind
-from loregarden.models.domain.calibration import CalibrationRecord, FittedState
+from loregarden.models.domain.calibration import (
+    CalibrationRecord,
+    FittedState,
+    OversizedSkip,
+)
 from loregarden.models.domain.estimate_sizes import ESTIMATE_SIZES, EstimateSize
 from loregarden.services.cycle_accounting import PieceCycles, cycles_for_tickets, piece_cycles
 from loregarden.services.run_token_usage import totals_for
@@ -120,6 +138,19 @@ class OversizedCandidate:
     multiple: float
     sample_size: int
     calibration: CalibrationRecord = OVERSIZED_RECORD
+
+
+@dataclass(frozen=True, slots=True)
+class OversizedReport:
+    """The candidates, and the kinds that produced none together with why.
+
+    The second half is the point: an empty candidate list on its own cannot
+    tell a database nobody has worked from one whose every run recorded zero
+    tokens. A kind is absent from ``skipped`` exactly when it was compared.
+    """
+
+    candidates: list[OversizedCandidate]
+    skipped: dict[WorkKind, OversizedSkip]
 
 
 def _finished_pieces(session: Session, kind: WorkKind | None = None) -> list[Ticket]:
@@ -224,22 +255,33 @@ def _figures(session: Session, tickets: list[Ticket]) -> dict[str, float]:
     return figures
 
 
-def oversized_candidates(session: Session) -> list[OversizedCandidate]:
+def oversized_report(session: Session) -> OversizedReport:
     """Finished pieces whose cost per cycle is far above their own kind's median.
 
     Within the kind, always. `fix` pieces are cheaper than `build` ones, so a
     pooled median lands between them and every expensive kind reads as
     oversized while every cheap one hides.
 
-    Ordered by multiple, then ticket id, so two reports of the same database
-    can be diffed without the caller sorting them.
+    Each kind answers for itself: a kind with no sample, or none with a cost
+    signal, is recorded in ``skipped`` and the sweep carries on, so one bad kind
+    never throws away another's real candidates.
+
+    Candidates are ordered by multiple, then ticket id, so two reports of the
+    same database can be diffed without the caller sorting them.
     """
     candidates: list[OversizedCandidate] = []
+    skipped: dict[WorkKind, OversizedSkip] = {}
     for kind in WorkKind:
         figures = _figures(session, _finished_pieces(session, kind))
         if len(figures) < MIN_OVERSIZED_SAMPLE:
+            skipped[kind] = OversizedSkip.NO_SAMPLE
             continue
         kind_median = median(figures.values())
+        if kind_median == 0:
+            # Not a threshold anyone can be above: every positive piece would
+            # read as infinitely oversized, and the division itself raises.
+            skipped[kind] = OversizedSkip.NO_COST_SIGNAL
+            continue
         threshold = OVERSIZED_MULTIPLE * kind_median
         candidates.extend(
             OversizedCandidate(
@@ -254,7 +296,19 @@ def oversized_candidates(session: Session) -> list[OversizedCandidate]:
             for ticket_id, figure in figures.items()
             if figure > threshold
         )
-    return sorted(candidates, key=lambda c: (-c.multiple, c.ticket_id))
+    return OversizedReport(
+        candidates=sorted(candidates, key=lambda c: (-c.multiple, c.ticket_id)),
+        skipped=skipped,
+    )
+
+
+def oversized_candidates(session: Session) -> list[OversizedCandidate]:
+    """`oversized_report`'s candidate list, for a caller that wants only it.
+
+    One code path computes candidates, so a fix here cannot survive behind the
+    older name.
+    """
+    return oversized_report(session).candidates
 
 
 def oversized_candidate_ids(session: Session) -> list[str]:
@@ -270,9 +324,11 @@ __all__ = [
     "CalibrationBand",
     "KindCalibration",
     "OversizedCandidate",
+    "OversizedReport",
     "calibration_for_kind",
     "oversized_candidate_ids",
     "oversized_candidates",
+    "oversized_report",
     "tokens_per_cycle",
     "tokens_per_cycle_of",
 ]

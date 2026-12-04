@@ -240,7 +240,7 @@ def settle_unresolved(
     waivers: Sequence[WaiverItem] = (),
     *,
     current_stage_key: str,
-    stage_keys_in_order: Sequence[str] = (),
+    stage_keys_in_order: Sequence[str],
     run_id: str = "",
 ) -> tuple[UnresolvedItem, ...]:
     """Persist new names; producer-waive; producer-clear live-gone; return the
@@ -248,9 +248,12 @@ def settle_unresolved(
 
     ``stage_keys_in_order`` is the ticket's resolved stage keys in workflow
     order, and only scopes the *hold* — nothing is dropped from the ledger and
-    nothing leaves the agent's prompt (``visible_unresolved``). A caller that
-    cannot name the order (one parallel member) passes none and holds on every
-    visible name, as before.
+    nothing leaves the agent's prompt (``visible_unresolved``). It is required,
+    with no default: a pin is a claim about every path that runs the pinned
+    thing, and a caller that passed nothing did not get a weaker hold scope, it
+    got none, silently. Every caller can name the order — a parallel review
+    member resolves it from the ticket's own workflow the same way the stage
+    lane already resolves its ``stage_def``.
     """
     persist_unresolved(session, ticket, live, actor, run_id=run_id)
     live_names = {item.name for item in live}

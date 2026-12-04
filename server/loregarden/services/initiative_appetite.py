@@ -66,6 +66,14 @@ from sqlmodel import Session, col, desc, select
 #: already establishes this bound for estimate ranges.
 MIN_APPETITE_CYCLES = 1
 
+#: The largest value `appetite_cycles` can store: SQLite's signed 64-bit
+#: INTEGER maximum. The bound is the column's, not a policy — a larger value is
+#: an `OverflowError` out of the driver, which reaches the caller as an
+#: unhandled 500 on a request the server could have refused in words. A product
+#: ceiling, if anyone ever wants one, is a different constant with its own
+#: reason, so that a reader cannot mistake taste for storage.
+MAX_APPETITE_CYCLES = 2**63 - 1
+
 #: The one source a frozen appetite accepts. `lg-scope-control-2855` passes it.
 _UNFREEZES = AppetiteSource.REPLAN_REVIEW
 
@@ -133,11 +141,7 @@ def set_appetite(
     silently false — which is the one thing the circuit breaker needs.
     """
     initiative = load_initiative(session, initiative_id)
-    if cycles < MIN_APPETITE_CYCLES:
-        raise ValueError(
-            f"An appetite is {MIN_APPETITE_CYCLES} cycle or more; got {cycles}. "
-            "Zero reads as no appetite at all."
-        )
+    refuse_appetite_out_of_range(cycles)
     if latest_baseline(session, initiative.id) is not None and source is not _UNFREEZES:
         raise ValueError(
             "This appetite was frozen when the blueprint was accepted. "
@@ -310,6 +314,33 @@ def appetite_state(session: Session, initiative_id: str) -> AppetiteState:
     )
 
 
+def refuse_appetite_out_of_range(cycles: int | None) -> None:
+    """Refuse an appetite outside the range the column accepts, in words.
+
+    Both ends, and both callers: `set_appetite` on its own, and ticket creation
+    *before* anything is filed. The second is why this is a function rather
+    than two lines inside `set_appetite` — raising once the row exists leaves an
+    initiative the caller was told it did not create, and burns an
+    `InitiativeNumberPool` number, a high-water mark no later create reuses.
+
+    Refusing rather than clamping: the appetite is the number the whole
+    blueprint is shaped to, so quietly substituting `MIN_APPETITE_CYCLES` would
+    give an initiative an appetite nobody chose and nothing would contradict it.
+    """
+    if cycles is None:
+        return
+    if cycles < MIN_APPETITE_CYCLES:
+        raise ValueError(
+            f"An appetite is {MIN_APPETITE_CYCLES} cycle or more; got {cycles}. "
+            "Zero reads as no appetite at all."
+        )
+    if cycles > MAX_APPETITE_CYCLES:
+        raise ValueError(
+            f"An appetite of {cycles} cycles is larger than the "
+            f"{MAX_APPETITE_CYCLES} this column can store."
+        )
+
+
 def refuse_appetite_on_non_initiative(work_item_type: WorkItemType, cycles: int | None) -> None:
     """Refuse an `appetite_cycles` on anything but an initiative, before it is filed.
 
@@ -346,11 +377,13 @@ def appetite_for_new_initiative(session: Session, initiative_id: str, cycles: in
 
 
 __all__ = [
+    "MAX_APPETITE_CYCLES",
     "MIN_APPETITE_CYCLES",
     "accept_blueprint",
     "appetite_for_new_initiative",
     "appetite_state",
     "refuse_appetite_on_non_initiative",
+    "refuse_appetite_out_of_range",
     "current_appetite",
     "latest_baseline",
     "original_appetite",
