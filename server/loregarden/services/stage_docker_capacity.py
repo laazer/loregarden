@@ -212,10 +212,44 @@ def group_docker_def(session: Session, run: AgentRun) -> WorkflowStageDef | None
 
 
 def _footprint_stage(session: Session, run: AgentRun) -> WorkflowStageDef | None:
-    """The stage whose footprint `run` holds: its own, or its group's heaviest."""
+    """The footprint `run` holds: its lane's, its stage's, or its group's heaviest."""
     if run_covered_keys(run):
         return group_docker_def(session, run)
-    return stage_def_for_run(session, run)
+    stage = stage_def_for_run(session, run)
+    return stage if stage is None else _lane_footprint(stage, run)
+
+
+def _lane_footprint(stage: WorkflowStageDef, run: AgentRun) -> WorkflowStageDef:
+    """`stage` priced for THIS LANE, where the run is one member of a parallel stage.
+
+    A parallel stage's members do different work. `review` runs an architecture
+    reviewer, a static analyser, a security reviewer and a visual lane that
+    drives a browser; only the last one starts anything. A footprint on the
+    stage is charged to all four, which makes the declared bound four times the
+    real one and serialises every review stage behind it on a busy machine. So
+    the matching member's declaration REPLACES the stage's rather than adding to
+    it: a lane that declares nothing books nothing, whatever its stage says.
+
+    A run whose agent is no member of the stage falls back to the stage's own
+    footprint. That is the group-run and misconfiguration case, and the fallback
+    direction is deliberate: a lookup that refused the dispatch would turn a
+    naming mismatch into an outage.
+    """
+    if not stage.parallel_agents:
+        return stage
+    lane = next(
+        (member for member in stage.parallel_agents if member.agent_id == (run.agent_id or "")),
+        None,
+    )
+    if lane is None:
+        return stage
+    return stage.model_copy(
+        update={
+            "docker_footprint": lane.docker_footprint,
+            "docker_cpus": lane.docker_cpus,
+            "docker_memory_mb": lane.docker_memory_mb,
+        }
+    )
 
 
 @contextmanager

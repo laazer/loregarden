@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from loregarden.agents.executors.shell_reads import shell_reads
+from loregarden.mcp.visual_qa_tools import HANDLERS as VISUAL_QA_HANDLERS
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -33,6 +35,7 @@ from loregarden.services.parallel_stage import member_result_from_run
 from loregarden.services.read_evidence import judge as judge_transcript
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from sqlmodel import Session, select
+from tests.test_visual_qa_result_record import _payload as visual_qa_payload
 
 REPO = "/repo/.claude/worktrees/feature-x"
 CHANGED = ("client/src/App.tsx", "server/loregarden/services/a.py", "server/tests/test_a.py")
@@ -430,12 +433,40 @@ def test_a_rerun_that_reads_the_diff_passes(db_session, reviewing):
     assert _review_status(db_session, ticket) is StageStatus.DONE
 
 
-def test_visual_qa_is_not_judged(db_session, reviewing):
+def test_visual_qa_is_not_judged(db_session, reviewing, tmp_path):
+    """Its transcript is a browser session, so there is no diff read to judge.
+
+    The lane owes a visual QA result instead (lg-carry-product-885, AC12), so
+    one is recorded here: with it in place, the stage reaching DONE is read
+    evidence standing aside rather than two holds cancelling out.
+    """
     ticket, orch = reviewing(agent_id="visual_qa")
+    _declare_instance_template(tmp_path)
+    _record_visual_result(db_session, ticket)
     _finish(db_session, ticket, orch, UNREAD + _report(), agent_id="visual_qa")
 
     assert _review_status(db_session, ticket) is StageStatus.DONE
     assert _decisions(db_session, ticket) == []
+
+
+def _declare_instance_template(repo: Path) -> None:
+    """`.loregarden/instances.yaml`, so `<slug>/web` resolves for this workspace."""
+    declared = repo / ".loregarden"
+    declared.mkdir(exist_ok=True)
+    (declared / "instances.yaml").write_text(
+        "version: 1\ntemplates:\n  - name: web\n    kind: server\n"
+        '    command: ["python3", "-m", "http.server", "{port}"]\n',
+        encoding="utf-8",
+    )
+
+
+def _record_visual_result(session: Session, ticket: Ticket) -> None:
+    workspace = session.get(Workspace, ticket.workspace_id)
+    payload = visual_qa_payload(
+        workspace_slug=workspace.slug, instance_template=f"{workspace.slug}/web"
+    )
+    payload["ticket_id"] = ticket.external_id
+    VISUAL_QA_HANDLERS["loregarden_record_visual_qa_result"](session, payload)
 
 
 def test_a_run_with_no_transcript_is_not_judged(db_session, reviewing):

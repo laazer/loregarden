@@ -924,6 +924,11 @@ UNGUARDED_WRITERS: dict[str, str] = {
         "the test factory: suites plant the over-cap rows the guard exists to refuse, which is "
         "exactly what this module's own AC3 tests do"
     ),
+    "loregarden/testing/factories.py::make_runnable": (
+        "the same test factory, writing the ONE criterion that makes a fixture's ticket "
+        "runnable (lg-work-model-2853 AC1) rather than any caller-supplied content: it can "
+        "only ever shorten a list, so it cannot grow one past the cap"
+    ),
 }
 
 #: Every writer that must call a growth guard before it writes.

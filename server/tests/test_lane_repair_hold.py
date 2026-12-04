@@ -42,6 +42,7 @@ from loregarden.services.queue_repair import (
 from loregarden.services.run_interruption import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
+from tests.factories import make_runnable
 from tests.source_ast import parse_path
 from tests.test_block_repair import (  # noqa: F401 - fixtures are used by name
     REVIEWER,
@@ -74,6 +75,10 @@ def _ticket(session: Session, workspace_id: str, code: str) -> Ticket:
     session.add(ticket)
     session.commit()
     session.refresh(ticket)
+    # A leaf with no acceptance criteria is held at every work driver
+    # (lg-work-model-2853 AC1), and this suite is about lane dispatch, not
+    # about the hold, so its tickets say they are runnable work.
+    make_runnable(session, ticket)
     return ticket
 
 

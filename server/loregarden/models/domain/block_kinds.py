@@ -85,3 +85,19 @@ class WaitingReason(StrEnum):
     BLOCKED_CHILD = "blocked_child"
     #: A prerequisite (`ticket_dependencies`) that has not finished.
     PREREQUISITE = "prerequisite"
+
+
+#: What `record_blocking_issue` leaves inline when the real message went to an
+#: error artifact — classifying this text would call every long block `work`.
+#: New writes name the Timeline tab; rows stored before the Errors tab merged
+#: into it still carry the legacy wording, so both must be recognised. Here
+#: rather than in `services.block_classification` because the closed-workflow
+#: guard (`db/`) reads them too, and `db/` imports nothing from `services`.
+BLOCKING_POINTER_PHRASE = "hit a blocking issue — see the Timeline tab"
+LEGACY_BLOCKING_POINTER_PHRASE = "hit a blocking issue — see the Errors tab"
+BLOCKING_POINTER_PHRASES = (BLOCKING_POINTER_PHRASE, LEGACY_BLOCKING_POINTER_PHRASE)
+
+
+def is_block_pointer(text: str) -> bool:
+    """True when `text` is a block's pointer to its error, not words of its own."""
+    return any(phrase in text for phrase in BLOCKING_POINTER_PHRASES)

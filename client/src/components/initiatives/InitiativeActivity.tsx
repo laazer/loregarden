@@ -29,16 +29,10 @@ export function ActiveTicket({ initiative }: { initiative: InitiativeView }) {
   );
 }
 
-/** The same three answers as the overview's columns, for a card with no table above it. */
+/** The overview's Agents and Active ticket columns, for a card with no table above it; the card has its own autopilot. */
 export function InitiativeActivityList({ initiative }: { initiative: InitiativeView }) {
   return (
     <dl className="initiative-activity" aria-label={`${initiative.title} activity`}>
-      <div>
-        <dt>Autopilot</dt>
-        <dd>
-          <AutopilotStatus initiative={initiative} />
-        </dd>
-      </div>
       <div>
         <dt>Agents</dt>
         <dd className={`initiative-table-count${initiative.agents_running ? "" : " initiative-muted"}`}>

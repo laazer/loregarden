@@ -6,9 +6,11 @@ keeps every existing `from tests.factories import …` working unchanged.
 """
 
 from loregarden.testing.factories import (
+    DEFAULT_CRITERIA,
     NO_REPO,
     make_agent_run,
     make_orchestration_run,
+    make_runnable,
     make_task_in_tree,
     make_ticket,
     make_workspace,
@@ -19,9 +21,11 @@ from loregarden.testing.factories import (
 from sqlmodel import select
 
 __all__ = [
+    "DEFAULT_CRITERIA",
     "NO_REPO",
     "make_agent_run",
     "make_orchestration_run",
+    "make_runnable",
     "make_task_in_tree",
     "make_ticket",
     "make_workspace",

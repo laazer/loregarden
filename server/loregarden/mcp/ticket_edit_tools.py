@@ -12,17 +12,28 @@ from typing import Any
 from loregarden.mcp.tool_args import coerce_optional_string, reject_truncated_call
 
 _WORK_MODEL_STRINGS = ("kind", "risk_cause", "risk_effect", "risk_impact")
-_WORK_MODEL_BOOLS = ("is_conceptual", "is_integration_point", "is_theme")
+_WORK_MODEL_BOOLS = ("is_integration_point", "is_theme")
+#: `is_conceptual` is a create-time initial value only. Changing it afterwards is the
+#: recorded "resolved" moment, which earns a validation reference, a baseline and a
+#: domain event, so `loregarden_set_ticket_conceptual` owns it and the update whitelist
+#: refuses it rather than dropping it silently.
+_CREATE_ONLY_BOOLS = ("is_conceptual",)
 _WORK_MODEL_INTS = ("estimate_low_cycles", "estimate_high_cycles")
 
 
-def normalize_work_model_args(args: dict[str, Any], *, coerce_int, coerce_bool) -> dict[str, Any]:
+def normalize_work_model_args(
+    args: dict[str, Any], *, coerce_int, coerce_bool, creating: bool
+) -> dict[str, Any]:
     """The work-model fields (see `services/piece_model`) an agent named, coerced.
 
     Shared by `loregarden_create_ticket` and `loregarden_update_ticket`, whose
     whitelists drop any argument they do not list. An unsent field stays out, so
     an update changes only what was sent; `""` is kept, as it blanks a risk part,
     and a bound sent as null is kept, as it clears the estimate.
+
+    `creating` adds the fields only a new ticket may name: an update that names one
+    is refused by name, since a dropped argument would answer 200 having changed
+    nothing the caller asked for.
     """
     payload: dict[str, Any] = {}
     for field in _WORK_MODEL_STRINGS:
@@ -31,10 +42,24 @@ def normalize_work_model_args(args: dict[str, Any], *, coerce_int, coerce_bool) 
     for field in _WORK_MODEL_INTS:
         if field in args:
             payload[field] = None if args[field] is None else coerce_int(args[field], field=field)
-    for field in _WORK_MODEL_BOOLS:
+    bools = (*_WORK_MODEL_BOOLS, *_CREATE_ONLY_BOOLS) if creating else _WORK_MODEL_BOOLS
+    for field in bools:
         if args.get(field) is not None:
             payload[field] = coerce_bool(args.get(field))
+    if not creating:
+        refuse_conceptual_patch(args)
     return payload
+
+
+def refuse_conceptual_patch(args: dict[str, Any]) -> None:
+    """Refuse an update that names `is_conceptual`, pointing at the tool that owns it."""
+    if "is_conceptual" in args:
+        raise ValueError(
+            "is_conceptual cannot be set through loregarden_update_ticket: clearing it is "
+            "the recorded resolved moment and needs a validation reference and a baseline "
+            "estimate, and re-setting it needs a written reason. Use "
+            "loregarden_set_ticket_conceptual."
+        )
 
 
 def normalize_update_ticket_args(
@@ -71,5 +96,9 @@ def normalize_update_ticket_args(
         )
     if args.get("auto_state") is not None:
         payload["auto_state"] = coerce_bool(args.get("auto_state"))
-    payload.update(normalize_work_model_args(args, coerce_int=coerce_int, coerce_bool=coerce_bool))
+    payload.update(
+        normalize_work_model_args(
+            args, coerce_int=coerce_int, coerce_bool=coerce_bool, creating=False
+        )
+    )
     return payload
