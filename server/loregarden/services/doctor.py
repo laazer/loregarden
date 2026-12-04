@@ -62,6 +62,7 @@ from loregarden.services.doctor_gate_commands import (
     unresolved_gate_commands,
 )
 from loregarden.services.doctor_landings import check_landed_files_reach_base
+from loregarden.services.doctor_memory_graphs import check_memory_graphs_readable
 from loregarden.services.git_subprocess import (
     GH_USER_ENV,
     GIT_LOCATION_ENV_VARS,
@@ -756,6 +757,7 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.AGENT_DETACH_TRANSPORT: check_agent_detach_transport,
     DoctorCheck.LANDED_FILES_REACH_BASE: check_landed_files_reach_base,
     DoctorCheck.KEPT_CODE_TICKETS: check_kept_code_tickets,
+    DoctorCheck.MEMORY_GRAPHS_READABLE: check_memory_graphs_readable,
 }
 
 

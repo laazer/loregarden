@@ -42,6 +42,19 @@ if [[ "$seeded" == 0 ]] && ! resolve_primary_checkout >/dev/null; then
 fi
 
 ENV_FILE="$SNAP/env.sh"
+
+# Installed ABOVE the redirects that create "$ENV_FILE.tmp", not after them: a
+# failed snapshot used to leave a zero-byte env.sh.tmp behind, so a failure cost
+# the disk of a success and a retry needed manual cleanup. The server kill stays
+# here too, since one trap is simpler than two.
+server_pid=""
+cleanup() {
+  [[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null
+  rm -f "$ENV_FILE.tmp"
+  return 0
+}
+trap cleanup EXIT INT TERM
+
 if [[ "$keep" == 1 && -f "$ENV_FILE" ]]; then
   echo "sandbox: reusing the snapshot in $SNAP"
 elif [[ "$seeded" == 1 ]]; then
@@ -74,10 +87,6 @@ export LOREGARDEN_DEV_PORT="$SERVER_PORT"
 # server then proves it on boot (services/sandbox_endpoint.py) before any agent runs.
 export LOREGARDEN_API_URL="http://127.0.0.1:$SERVER_PORT"
 export LOREGARDEN_MCP_URL="$LOREGARDEN_API_URL/mcp"
-
-server_pid=""
-cleanup() { [[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null || true; }
-trap cleanup EXIT INT TERM
 
 # Both halves register as branch instances (sandbox-server, sandbox-client): the
 # server's own registration stands down in a sandbox, so it never claims main.
