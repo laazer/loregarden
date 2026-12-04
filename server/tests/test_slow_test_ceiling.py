@@ -49,6 +49,11 @@ def slow_function_fixture():
     time.sleep(0.3)
 
 
+@pytest.fixture
+def fast_function_fixture():
+    pass
+
+
 @pytest.fixture(scope="module")
 def slow_module_fixture():
     time.sleep(0.3)
@@ -68,6 +73,10 @@ def test_slow_in_a_function_fixture(slow_function_fixture):
 
 def test_slow_only_in_a_module_fixture(slow_module_fixture):
     pass
+
+
+def test_fixture_requested_during_the_call(request):
+    request.getfixturevalue("fast_function_fixture")
 
 
 @pytest.mark.slow(reason="it sleeps on purpose")
@@ -174,6 +183,23 @@ def test_an_unmarked_test_over_the_ceiling_fails_with_its_time_and_the_ceiling(e
     assert "per-test ceiling of 0.10s" in failure
 
 
+def test_a_breach_names_where_the_test_was_while_over_the_ceiling(enforced):
+    """A stall that does not reproduce must still say where it was: the
+    message carries the test thread's stack, sampled once it was over."""
+    failure = _failure(enforced["test_slow_and_unmarked"]) or ""
+
+    assert "Where it was while over the ceiling" in failure
+    assert "in test_slow_and_unmarked" in failure
+    assert "time.sleep(0.3)" in failure
+
+
+def test_a_test_under_the_ceiling_is_never_sampled():
+    watch = slow_test_ceiling.StackWatch()
+    watch.arm(elapsed=0.0, deadline=5.0)
+
+    assert watch.disarm() == []
+
+
 def test_a_function_fixture_counts_toward_the_test(enforced):
     assert "took" in (_failure(enforced["test_slow_in_a_function_fixture"]) or "")
 
@@ -185,6 +211,7 @@ def test_a_function_fixture_counts_toward_the_test(enforced):
         "test_slow_and_marked",
         "test_slow_and_inherited",
         "test_slow_only_in_a_module_fixture",
+        "test_fixture_requested_during_the_call",
     ],
 )
 def test_what_the_ceiling_passes(enforced, name):
