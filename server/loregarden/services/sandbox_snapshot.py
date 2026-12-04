@@ -71,7 +71,8 @@ SANCTIONED_COMMANDS = (
 CLEANUP_LINE_PREFIX = "sandbox: removed the partial copy "
 
 #: At most one progress line per this many seconds, and only on a TTY. The live
-#: copy fires ~966 callbacks; `scripts/sandbox.sh` captures this output, and 966
+#: ~240 s copy is sampled every `local_instances.PROGRESS_POLL_SECONDS`, so it
+#: offers ~480 readings; `scripts/sandbox.sh` captures this output, and 480
 #: lines in a captured log is noise rather than a loading state.
 PROGRESS_INTERVAL_SECONDS = 2.0
 
