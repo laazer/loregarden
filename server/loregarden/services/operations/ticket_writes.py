@@ -39,6 +39,11 @@ from loregarden.services.agent_ticket_filing import (
     record_filing,
 )
 from loregarden.services.discovered_work import record_discovery
+from loregarden.services.initiative_appetite import (
+    appetite_for_new_initiative,
+    refuse_appetite_on_non_initiative,
+    refuse_appetite_out_of_range,
+)
 from loregarden.services.operations.advertised import one_of, one_of_values
 from loregarden.services.operations.spec import (
     Caller,
@@ -124,6 +129,12 @@ class TicketCreateArgs(BaseModel):
     """
     is_theme: bool = False
     """A standing Inventory area: never completes and never holds a blueprint."""
+    appetite_cycles: int | None = None
+    """Cycles this INITIATIVE is willing to spend, written as its appetite version 1.
+    An initiative carries its appetite from the moment it is established, before any
+    blueprint is shaped to it; this is how that is reachable in the same call. Refused
+    on any other work_item_type. 1 or more.
+    """
 
 
 @dataclass(frozen=True)
@@ -165,6 +176,13 @@ def _prerequisites(session: Session, refs: list[str]) -> list[Ticket]:
 
 def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTicket:
     work_item_type = _work_item_type(args.work_item_type)
+    # Before anything is filed: a 400 raised after the row exists leaves a
+    # ticket behind that the caller was told failed.
+    refuse_appetite_on_non_initiative(work_item_type, args.appetite_cycles)
+    # The value, checked at the same point as the type: `set_appetite` runs
+    # after `create_ticket` has committed, so an out-of-range value refused
+    # there leaves the initiative and the pool number it consumed behind.
+    refuse_appetite_out_of_range(args.appetite_cycles)
     parent_ticket_id = _parent_id(session, args.parent)
     prerequisites = _prerequisites(session, args.depends_on)
 
@@ -198,6 +216,7 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
         on_insert=on_insert,
         **args.model_dump(include=set(PIECE_FIELD_NAMES)),
     )
+    appetite_for_new_initiative(session, ticket.id, args.appetite_cycles)
     if run is not None:
         record_filing(session, run, ticket)
     return FiledTicket(ticket=ticket, placed=placed)
