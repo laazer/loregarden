@@ -38,6 +38,7 @@ from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.workflow_state import initial_stages_json
+from loregarden.testing.factories import DEFAULT_CRITERIA, serialize_criteria
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds, decision_payloads
 from tests.source_ast import parse_path
@@ -90,6 +91,11 @@ def ticket_fixture(db_session: Session) -> Ticket:
         state=TicketState.BACKLOG,
         work_item_type=WorkItemType.TASK,
         workflow_stage_key=IMPLEMENT,
+        # A leaf with no acceptance criteria is held at every work driver
+        # (lg-work-model-2853 AC1), and the lane suites that reuse these
+        # fixtures are about repairing a held lane, not about the start hold, so
+        # the ticket says it is runnable work.
+        acceptance_criteria_json=serialize_criteria(DEFAULT_CRITERIA),
     )
     db_session.add(ticket)
     db_session.commit()
@@ -532,6 +538,11 @@ def test_a_classify_stage_gets_its_repair_turn_and_never_spins(db_session, monke
         state=TicketState.BACKLOG,
         work_item_type=WorkItemType.TASK,
         workflow_stage_key=IMPLEMENT,
+        # A leaf with no acceptance criteria is held at every work driver
+        # (lg-work-model-2853 AC1), and the lane suites that reuse these
+        # fixtures are about repairing a held lane, not about the start hold, so
+        # the ticket says it is runnable work.
+        acceptance_criteria_json=serialize_criteria(DEFAULT_CRITERIA),
     )
     db_session.add(ticket)
     db_session.commit()

@@ -25,6 +25,7 @@ from loregarden.models.domain import (
     AutopilotUpdate,
     InitiativePlanView,
     InitiativeView,
+    StartWorkOutcome,
     SubtreeAutopilotView,
     Ticket,
 )
@@ -190,7 +191,9 @@ def _set_initiative_autopilot(
     return _switch(session, _initiative(session, args.initiative_id), args, caller)
 
 
-def _start_work(session: Session, args: TicketSelection, caller: Caller) -> dict[str, str]:
+def _start_work(
+    session: Session, args: TicketSelection, caller: Caller
+) -> dict[str, StartWorkOutcome]:
     initiative = _initiative(session, args.initiative_id)
     with _found():
         return start_ready_work(

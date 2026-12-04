@@ -23,6 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.run_duration_stats import DurationStats
 from loregarden.services.ticket_tree_estimate import TicketTreeEstimator
+from sqlalchemy import update
 from sqlmodel import Session
 
 STAGES = [
@@ -82,10 +83,21 @@ def _ticket(
         workspace_id=workspace.id,
         title=code,
         state=state,
-        parent_ticket_id=parent_id,
     )
     session.add(ticket)
     session.commit()
+    if parent_id is not None:
+        # Planted with a Core UPDATE, outside the ORM flush that
+        # `started_brick_children_guard` listens on: this helper writes each
+        # ticket's stage map before building its children, so the subtree is
+        # reconstructed in the opposite order to the one a real tree is refined
+        # in. AC4 refuses refining a RUNNING brick, which is proven in
+        # test_started_brick_children.py; this is an estimate read over a
+        # subtree that already existed.
+        session.exec(
+            update(Ticket).where(Ticket.id == ticket.id).values(parent_ticket_id=parent_id)
+        )
+        session.commit()
     session.refresh(ticket)
 
     stages_json = json.dumps(

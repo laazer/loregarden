@@ -46,8 +46,12 @@ from loregarden.services.hierarchy_service import child_count
 from loregarden.services.log_storage import read_log_lines
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.piece_model import piece_fields_of
+from loregarden.services.piece_model import (
+    parse_stored_validation_reference,
+    piece_fields_of,
+)
 from loregarden.services.run_errors import normalize_timeout_stderr
+from loregarden.services.runnable_readiness import runnable_start_hold
 from loregarden.services.studio_routing import ticket_stage_agent
 from loregarden.services.ticket_activity import (
     activity_for,
@@ -123,10 +127,16 @@ def ticket_summary(
     run_code: str | None = None,
     stuck: StuckPage | None = None,
     children: int | None = None,
+    owned_children: bool | None = None,
 ) -> TicketSummary:
-    """``activity``, ``run_code``, ``stuck`` and ``children`` are passed in by list endpoints,
-    which resolve the whole page in one batch each; single-ticket callers let
-    them resolve themselves."""
+    """``activity``, ``run_code``, ``stuck``, ``children`` and ``owned_children`` are
+    passed in by list endpoints, which resolve the whole page in one batch each;
+    single-ticket callers let them resolve themselves.
+
+    ``children`` counts EVERY child (the tree pane's number); ``owned_children``
+    is the leaf predicate the start hold is derived from, which excludes findings
+    nobody has decided. They are two facts and not one — see
+    `services.runnable_readiness`."""
     stuck = stuck or StuckPage.of(session, [ticket])
     ws = workspace_for(session, ticket.workspace_id)
     orch = OrchestrationService(session)
@@ -165,6 +175,7 @@ def ticket_summary(
         agent_retry=stuck.agent_retry.get(ticket.id),
         waiting_on=stuck.waiting_on.get(ticket.id, []),
         root_blockers=stuck.root_blockers.get(ticket.id, []),
+        start_hold=runnable_start_hold(session, ticket, owned_children=owned_children),
     )
 
 
@@ -497,6 +508,8 @@ def ticket_detail(session: Session, ticket: Ticket) -> TicketDetail:
         out_of_scope=load_criteria(ticket.out_of_scope_json),
         no_diff_reason=ticket.no_diff_reason,
         **piece_fields_of(ticket),
+        baseline_estimate_cycles=ticket.baseline_estimate_cycles,
+        validation_reference=parse_stored_validation_reference(ticket.validation_reference_json),
         dependencies=_prerequisite_refs(session, ticket, prereq_ids),
         dependents=_dependency_refs(session, dependent_ids),
         related=_dependency_refs(session, TicketRelationService(session).related(ticket.id)),

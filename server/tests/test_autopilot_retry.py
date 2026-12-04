@@ -44,6 +44,7 @@ from loregarden.services.ticket_service import TicketService
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
+from tests.factories import make_runnable
 from tests.test_block_repair import (  # noqa: F401 - fixtures are used by name
     IMPLEMENT,
     REVIEWER,
@@ -230,6 +231,9 @@ def _plan_root(session: Session, ticket: Ticket) -> Ticket:
     ticket.parent_ticket_id = root.id
     session.add(ticket)
     session.commit()
+    # The retried ticket is runnable work: a criteria-less leaf is never picked
+    # (lg-work-model-2853 AC1), and this suite is about the retry, not the hold.
+    make_runnable(session, ticket)
     set_autopilot(session, root.id, AutopilotUpdate(enabled=True), actor="t")
     return root
 
@@ -301,6 +305,9 @@ def _blocked_children(session: Session, workspace: Workspace) -> tuple[Ticket, l
         session.add(child)
         children.append(child)
     session.commit()
+    # Runnable work, so the breaker counts blocks and not the start hold
+    # (lg-work-model-2853 AC1): a criteria-less leaf is never picked at all.
+    make_runnable(session, *children)
     set_autopilot(session, root.id, AutopilotUpdate(enabled=True), actor="t")
     return root, children
 

@@ -947,6 +947,12 @@ class EventType(str, Enum):
     #: workspace gate. Distinct from the outcome events above: those record
     #: what happened, this records why (lg-workflow-integrity-734).
     ORCHESTRATOR_DECISION = "OrchestratorDecision"
+    #: A piece's conceptual flag cleared or re-set — the recorded "resolved"
+    #: moment and its legitimate reverse (design 2.1 §2.1). One event per
+    #: transition, append-only: the baseline and the validation reference
+    #: recorded on a clear are what a later cycle comparison reads, so a
+    #: history keeping only the latest state answers nothing.
+    PIECE_CONCEPTUAL_CHANGED = "PieceConceptualChanged"
 
 
 class QueueOperationType(str, Enum):

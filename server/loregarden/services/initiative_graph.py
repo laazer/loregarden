@@ -43,6 +43,7 @@ from loregarden.models.domain import (
     NodeStatus,
     ScheduleTarget,
     StageStatus,
+    StartHold,
     Ticket,
     TicketActivity,
     TicketDependency,
@@ -60,6 +61,7 @@ from loregarden.services.initiative_forecast import (
 )
 from loregarden.services.initiative_service import load_targets, workspace_slugs
 from loregarden.services.run_duration_stats import cached_duration_stats
+from loregarden.services.runnable_readiness import leaf_map, runnable_start_hold
 from loregarden.services.ticket_activity import classify_ticket_activity
 from loregarden.services.ticket_state_service import RESOLVED_STATES
 from loregarden.services.ticket_tags import load_tags
@@ -124,6 +126,11 @@ class PlanNode:
     phase: int = _UNPLANNED_ORDER
     #: The open ticket whose finish freed the slot this one starts in.
     follows: str | None = None
+    #: Why this leaf will not be dispatched (`services.runnable_readiness`), or
+    #: None when nothing holds it. Derived once per graph build so `_candidates`
+    #: — which takes no session — can drop a held leaf rather than advertise it
+    #: as `next_up` forever.
+    start_hold: StartHold | None = None
 
     @property
     def id(self) -> str:
@@ -526,4 +533,19 @@ def build_plan(session: Session, initiative: Ticket, *, now: datetime) -> PlanCo
             if node.external:
                 node.lane = f"outside:{slugs.get(node.ticket.workspace_id or '', '')}"
         graph.lanes = sorted({n.lane for n in graph.nodes.values()})
+    _apply_start_holds(session, graph)
     return PlanContext(initiative, milestones, coverage.member_ids, slugs, targets, graph, paces)
+
+
+def _apply_start_holds(session: Session, graph: PlanGraph) -> None:
+    """Derive each node's start hold, batching the leaf predicate over the plan.
+
+    Here rather than in `_candidates` because that function takes no session and
+    is also what the page's `next_up` renders: deriving the hold at build time is
+    what lets the sort, the dispatch and the view answer from one fact.
+    """
+    leaves = leaf_map(session, list(graph.nodes))
+    for node in graph.nodes.values():
+        node.start_hold = runnable_start_hold(
+            session, node.ticket, owned_children=not leaves.get(node.id, True)
+        )

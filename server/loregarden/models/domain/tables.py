@@ -185,6 +185,14 @@ class Ticket(SQLModel, table=True):
     # Cycles, integer; both set or both null (services.piece_model).
     estimate_low_cycles: int | None = None
     estimate_high_cycles: int | None = None
+    #: The point estimate snapshotted when the conceptual flag was cleared, which
+    #: actual cycles are compared against. Null until the piece is resolved; the
+    #: range bounds above stay, so the original uncertainty remains auditable.
+    baseline_estimate_cycles: int | None = None
+    #: What showed the approach was tried or built, not only reasoned: a
+    #: `ValidationReference` as JSON (`models.domain.start_hold`). Blank means
+    #: unset; any shape other than the two discriminated ones is refused on clear.
+    validation_reference_json: str = ""
     risk_cause: str = ""
     risk_effect: str = ""
     risk_impact: str = ""

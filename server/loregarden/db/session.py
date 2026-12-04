@@ -14,6 +14,9 @@ from loregarden.db.integration_subtree_guard import IntegrationSubtreeWorkspaceE
 from loregarden.db.migrations import MIGRATIONS, apply_migrations, assert_may_change_schema
 from loregarden.db.shared_database_guard import UnshippedMigrationError
 
+# Same, for the Ticket flush: a brick with any started stage gains no children.
+from loregarden.db.started_brick_children_guard import StartedBrickChildRefused  # noqa: F401
+
 # Imported for its side effect: registering the WorkflowInstance mapper events
 # that refuse a pin to a template version with no terminal stage. Kept here so
 # every process that opens a session — app, tests, CLI — has the guard armed.
