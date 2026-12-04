@@ -13,6 +13,8 @@ from typing import Any
 from lore_eden.instances.ports import instance_url
 from loregarden.config import settings
 from loregarden.mcp.caller import (
+    CHAT_RUN_ENV,
+    CHAT_RUN_HEADER,
     ORCHESTRATED_ENV,
     ORCHESTRATED_HEADER,
     RUN_ID_ENV,
@@ -304,14 +306,17 @@ def _default_mcp_transport() -> str:
     return "http"
 
 
-def _orchestration_headers(*, orchestrated: bool, run_id: str) -> dict[str, str]:
+def _orchestration_headers(
+    *, orchestrated: bool, run_id: str, chat_run_id: str = ""
+) -> dict[str, str]:
     """What an HTTP MCP client sends to say which supervised run it belongs to.
 
     The run id rides only beside the orchestrated flag: a chat or terminal
-    session has no run whose memory writes it could claim.
+    session has no run whose memory writes it could claim. A chat turn sends its
+    own turn's id under a header of its own instead (`mcp.caller.CHAT_RUN_HEADER`).
     """
     if not orchestrated:
-        return {}
+        return {CHAT_RUN_HEADER: chat_run_id} if chat_run_id else {}
     headers = {ORCHESTRATED_HEADER: "1"}
     if run_id:
         headers[RUN_ID_HEADER] = run_id
@@ -330,7 +335,12 @@ def supervised_run_env(run_id: str) -> dict[str, str]:
     return env
 
 
-def _stdio_server_env(*, orchestrated: bool, run_id: str) -> dict[str, str]:
+def chat_turn_env(chat_run_id: str) -> dict[str, str]:
+    """The environment that marks a process as belonging to chat turn ``chat_run_id``."""
+    return {CHAT_RUN_ENV: chat_run_id} if chat_run_id else {}
+
+
+def _stdio_server_env(*, orchestrated: bool, run_id: str, chat_run_id: str = "") -> dict[str, str]:
     """The stdio counterpart of `_orchestration_headers`, plus the in-process wiring."""
     env = {
         "LOREGARDEN_MCP_INPROCESS": "1",
@@ -338,19 +348,25 @@ def _stdio_server_env(*, orchestrated: bool, run_id: str) -> dict[str, str]:
     }
     if orchestrated:
         env.update(supervised_run_env(run_id))
+    else:
+        env.update(chat_turn_env(chat_run_id))
     return env
 
 
-def loregarden_mcp_server_entry(*, orchestrated: bool = False, run_id: str = "") -> dict[str, Any]:
+def loregarden_mcp_server_entry(
+    *, orchestrated: bool = False, run_id: str = "", chat_run_id: str = ""
+) -> dict[str, Any]:
     transport = _default_mcp_transport()
     if transport == "http":
         entry: dict[str, Any] = {"type": "http", "url": resolve_mcp_url()}
-        headers = _orchestration_headers(orchestrated=orchestrated, run_id=run_id)
+        headers = _orchestration_headers(
+            orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
+        )
         if headers:
             entry["headers"] = headers
         return entry
     script = settings.repo_root / "scripts" / "mcp-server.sh"
-    env = _stdio_server_env(orchestrated=orchestrated, run_id=run_id)
+    env = _stdio_server_env(orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id)
     return {
         "type": "stdio",
         "command": str(script),
@@ -365,6 +381,7 @@ def loregarden_mcp_cli_config_json(
     orchestrated: bool = False,
     run_id: str = "",
     granted_servers: Sequence[str] | None = None,
+    chat_run_id: str = "",
 ) -> str:
     """Claude Code `--mcp-config` payload (full settings shape with mcpServers).
 
@@ -403,7 +420,9 @@ def loregarden_mcp_cli_config_json(
                 logger.info("MCP servers withheld by agent grant: %s", ", ".join(dropped))
             registered = {name: entry for name, entry in registered.items() if name in allowed}
         servers.update(registered)
-    servers[MCP_SERVER_NAME] = loregarden_mcp_server_entry(orchestrated=orchestrated, run_id=run_id)
+    servers[MCP_SERVER_NAME] = loregarden_mcp_server_entry(
+        orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
+    )
     return json.dumps({"mcpServers": servers})
 
 
@@ -411,7 +430,9 @@ def mcp_cli_injection_enabled() -> bool:
     return os.environ.get("LOREGARDEN_DISABLE_MCP_CLI", "").lower() not in {"1", "true", "yes"}
 
 
-def _opencode_mcp_server_entry(*, orchestrated: bool, run_id: str) -> dict[str, Any]:
+def _opencode_mcp_server_entry(
+    *, orchestrated: bool, run_id: str, chat_run_id: str = ""
+) -> dict[str, Any]:
     """Loregarden's entry in OpenCode's own MCP config vocabulary.
 
     OpenCode names the two transports ``remote``/``local`` and puts a stdio
@@ -419,7 +440,9 @@ def _opencode_mcp_server_entry(*, orchestrated: bool, run_id: str) -> dict[str, 
     none of which matches the shape ``loregarden_mcp_server_entry`` renders for
     Claude Code. Translating here keeps that difference in one place.
     """
-    entry = loregarden_mcp_server_entry(orchestrated=orchestrated, run_id=run_id)
+    entry = loregarden_mcp_server_entry(
+        orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
+    )
     if entry["type"] == "http":
         remote: dict[str, Any] = {"type": "remote", "url": entry["url"], "enabled": True}
         if entry.get("headers"):
@@ -433,7 +456,9 @@ def _opencode_mcp_server_entry(*, orchestrated: bool, run_id: str) -> dict[str, 
     }
 
 
-def loregarden_mcp_opencode_config_json(*, orchestrated: bool = False, run_id: str = "") -> str:
+def loregarden_mcp_opencode_config_json(
+    *, orchestrated: bool = False, run_id: str = "", chat_run_id: str = ""
+) -> str:
     """``OPENCODE_CONFIG_CONTENT`` payload wiring Loregarden's MCP server in.
 
     OpenCode has no ``--mcp-config`` flag; an inline config is the only per-run
@@ -447,14 +472,16 @@ def loregarden_mcp_opencode_config_json(*, orchestrated: bool = False, run_id: s
         {
             "mcp": {
                 MCP_SERVER_NAME: _opencode_mcp_server_entry(
-                    orchestrated=orchestrated, run_id=run_id
+                    orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
                 )
             }
         }
     )
 
 
-def mcp_cli_env(*, adapter: str, orchestrated: bool = False, run_id: str = "") -> dict[str, str]:
+def mcp_cli_env(
+    *, adapter: str, orchestrated: bool = False, run_id: str = "", chat_run_id: str = ""
+) -> dict[str, str]:
     """Environment an agent subprocess needs to see Loregarden's MCP server.
 
     The argv-based counterpart is ``append_mcp_cli_args``; opencode is the one
@@ -465,7 +492,7 @@ def mcp_cli_env(*, adapter: str, orchestrated: bool = False, run_id: str = "") -
         return {}
     return {
         "OPENCODE_CONFIG_CONTENT": loregarden_mcp_opencode_config_json(
-            orchestrated=orchestrated, run_id=run_id
+            orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
         )
     }
 
@@ -478,6 +505,7 @@ def append_mcp_cli_args(
     orchestrated: bool = False,
     run_id: str = "",
     granted_servers: Sequence[str] | None = None,
+    chat_run_id: str = "",
 ) -> None:
     """Inject Loregarden MCP into headless Claude/Cursor/Codex agent subprocesses.
 
@@ -485,7 +513,8 @@ def append_mcp_cli_args(
     MCP dispatch layer). Chat surfaces — triage, Home, branch triage, Ticket
     Studio — must pass ``orchestrated=False`` so interactive MCP stays open.
     ``run_id`` names the supervised run, so memory writes record where they came
-    from. cursor cannot take it here: it reads its MCP servers from its own
+    from. ``chat_run_id`` names a chat turn instead (never beside ``orchestrated``),
+    so a stage that chat checks out is recorded as its own. cursor cannot take it here: it reads its MCP servers from its own
     config, which forwards the run's environment as headers
     (``CURSOR_RUN_IDENTITY_HEADERS``), and receives only ``--approve-mcps``.
 
@@ -508,6 +537,7 @@ def append_mcp_cli_args(
                     orchestrated=orchestrated,
                     run_id=run_id,
                     granted_servers=granted_servers,
+                    chat_run_id=chat_run_id,
                 ),
             ]
         )
@@ -519,7 +549,7 @@ def append_mcp_cli_args(
         # Chat and stage runs share that need — only the orchestrated env flag
         # differs (pipeline deny list).
         script = settings.repo_root / "scripts" / "mcp-server.sh"
-        env = _stdio_server_env(orchestrated=orchestrated, run_id=run_id)
+        env = _stdio_server_env(orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id)
         argv.extend(
             [
                 "-c",
