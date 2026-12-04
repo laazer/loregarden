@@ -141,10 +141,10 @@ function countLabel(shown: number, total: number, search: string): string {
 function HandoffRow({ entry, showTicket }: { entry: HandoffEntry; showTicket: boolean }) {
   const [open, setOpen] = useState(false);
   const detailId = useId();
-  const short =
-    entry.required_items_met !== null &&
-    entry.total_required_items !== null &&
-    entry.required_items_met < entry.total_required_items;
+  // The strict count where the handoff has one: `required_items_met` is what the
+  // workspace gate checks, a complete item with any evidence at all.
+  const proven = entry.required_items_proven ?? entry.required_items_met;
+  const short = proven !== null && entry.total_required_items !== null && proven < entry.total_required_items;
   const pair = entry.unreadable ? "Unreadable handoff" : `${entry.from_agent} → ${entry.to_agent}`;
   return (
     <li className="dock-handoff">
@@ -160,10 +160,10 @@ function HandoffRow({ entry, showTicket }: { entry: HandoffEntry; showTicket: bo
         </Link>
       ) : null}
       <div className="dock-handoff-meta">
-        {entry.total_required_items !== null && entry.required_items_met !== null ? (
+        {entry.total_required_items !== null && proven !== null ? (
           <StatusChip
             tone={short ? "wait" : "done"}
-            label={`${entry.required_items_met}/${entry.total_required_items} required met`}
+            label={`${proven}/${entry.total_required_items} required proven`}
           />
         ) : null}
         {entry.checklist.length > 0 || entry.note || entry.unreadable ? (

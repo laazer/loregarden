@@ -36,14 +36,18 @@ export function verdictTone(status: string): ReaderBadge["tone"] {
   return PASSING.has(status) ? "good" : FAILING.has(status) ? "bad" : "warn";
 }
 
-/** A handoff's checklist score: `required_items_met` of `total_required_items`. */
+/** A handoff's checklist score: the required items whose claim still stands, of
+ * `total_required_items`. `required_items_met` is the workspace gate's looser count
+ * (complete with evidence), and was the strict one on handoffs written before
+ * `required_items_proven` existed. */
 function handoffScore(content: unknown): ReaderBadge | null {
   const handoff = isRecord(content) && isRecord(content.handoff) ? content.handoff : null;
   if (!handoff) return null;
-  const met = handoff.required_items_met;
+  const proven = handoff.required_items_proven;
+  const met = typeof proven === "number" ? proven : handoff.required_items_met;
   const total = handoff.total_required_items;
   if (typeof met !== "number" || typeof total !== "number" || total === 0) return null;
-  return { text: `${met}/${total} required met`, tone: met === total ? "good" : "warn" };
+  return { text: `${met}/${total} required proven`, tone: met === total ? "good" : "warn" };
 }
 
 /** What an output concluded, when it says: the reader shows it beside the title. */
