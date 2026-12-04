@@ -480,6 +480,9 @@ export interface HandoffEntry {
   from_agent: string;
   to_agent: string;
   required_items_met: number | null;
+  /** Required items whose claim still stands; null on a handoff from before the
+   * count had its own field, when `required_items_met` was that count. */
+  required_items_proven: number | null;
   total_required_items: number | null;
   checklist: HandoffItem[];
   note: string;
