@@ -19,6 +19,7 @@ from loregarden.models.domain.criterion_tables import *  # noqa: F401,F403
 from loregarden.models.domain.discovery_tables import *  # noqa: F401,F403
 from loregarden.models.domain.disk_tables import *  # noqa: F401,F403
 from loregarden.models.domain.docker_tables import *  # noqa: F401,F403
+from loregarden.models.domain.doctor_enums import *  # noqa: F401,F403
 from loregarden.models.domain.enums import *  # noqa: F401,F403
 from loregarden.models.domain.enums_capacity import *  # noqa: F401,F403
 from loregarden.models.domain.enums_exit_actions import *  # noqa: F401,F403
