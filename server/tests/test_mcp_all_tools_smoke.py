@@ -250,6 +250,19 @@ def _args_for(
             "ticket_id": ticket_id,
             "no_change_reason": "smoke: the ticket changes nothing a person can see",
         },
+        "loregarden_record_visual_qa_result": {
+            "ticket_id": ticket_id,
+            "workspace_slug": "smoke",
+            "instance_template": "",
+            "outcome": "not_captured",
+            # The honest smoke shape: this workspace declares no instance
+            # template and no runner, so the lane captured nothing and says so.
+            "not_captured": {
+                "workspace_slug": "smoke",
+                "missing": [".loregarden/instances.yaml", ".loregarden/review.yaml"],
+            },
+            "console_errors": [],
+        },
         "loregarden_record_fix_coverage": {
             "ticket_id": ticket_id,
             "not_a_state_bug": "smoke: the fix leaves nothing persisted behind",
@@ -591,6 +604,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_upsert_blog_post",
         "loregarden_attach_artifact",
         "loregarden_record_ux_answers",
+        "loregarden_record_visual_qa_result",
         "loregarden_record_fix_coverage",
         "loregarden_record_asserted_not_proven",
         "loregarden_open_claims",

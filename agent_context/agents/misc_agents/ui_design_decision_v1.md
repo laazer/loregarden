@@ -141,6 +141,37 @@ naming what is missing; after the rework loop cap, a person is asked instead.
 - Do not restate the ticket back as criteria. A criterion that repeats the title adds nothing
   and dilutes the ones that matter.
 
+## Decide the copy and the numbers, or the stage does not pass
+
+`loregarden_record_ux_answers` takes more than the three answers, and an output
+giving the three without the rest is sent back before implement. A control-plane
+ticket with no surface gives `no_change_reason` instead and is asked for none of
+it.
+
+- **`state_copy`, one entry per state, all five** (`loading`, `empty`, `error`,
+  `in_flight`, `keyboard`): its `copy`, the words on screen VERBATIM, and
+  `live_controls`, which controls stay usable while it is on screen —
+  "Waiting for permission…; Cancel remains available". A state where nothing
+  stays live is a real answer and must be said out loud ("nothing is interactive
+  while loading"); silence is not an answer.
+- **`error_state`**: `draft_survives`, `retry_offered`, `dismissible` — each one
+  a claim the implementer is held to — and `recovery_destination`, the exact
+  destination the control opens where the cause has a known recovery. "Somewhere
+  useful" names nothing and is refused.
+- **`thresholds`**: every number the design argued, with the alternative it
+  rejected AND why. A threshold with no rejected alternative is refused — it is
+  a preference presented as a finding.
+- **`tie_breaks`**: the asymmetry that decided each close call.
+- **`accepted_limits`**: every boundary the design does NOT claim, with the
+  reason. The visual lane reports one it reached as accepted rather than as a
+  finding, so an unlisted boundary becomes a finding against you.
+- **`holds`**: where no automated check can establish a fact, the person, the
+  act and the reason. A hold with no named person is one nobody owns.
+
+A design that argues no number, claims every boundary and needs nobody's hands
+is a real design: these four lists may be empty. The five states and the error
+state may not.
+
 ## Stage outcome (required)
 
 End every stage run with the `<<<LOREGARDEN_STAGE_REPORT>>>` … `<<<END_STAGE_REPORT>>>`

@@ -16,6 +16,9 @@ SPEC_AGENT_ID = "spec"
 #: Decides a ticket's user-facing surfaces; its passing run must leave the UX
 #: answers the ticket's PR is built from (`services.ux_answers`).
 UI_DESIGN_AGENT_ID = "ui-design-decision"
+#: Reviews a ticket in a browser, on the workspace's own instance; its passing
+#: run must leave a conforming record (`services.visual_qa_result`).
+VISUAL_QA_AGENT_ID = "visual_qa"
 #: Proves a ticket's acceptance criteria met, one by one (`services.criterion_ledger`).
 VERIFIER_AGENT_ID = "verifier"
 #: Blobert TDD's gate: maps each acceptance criterion to its evidence, so in a

@@ -36,6 +36,7 @@ from loregarden.services.stage_report import StageReport
 from loregarden.services.studio_routing import is_agentless_stage, took_light_route
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ux_answers import missing_ux_answers
+from loregarden.services.visual_qa_result import missing_visual_qa_result
 from loregarden.services.workflow_service import resolve_ticket_stages
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session
@@ -58,6 +59,7 @@ _UNJUDGEABLE_EVIDENCE_NAME = "evidence:unjudgeable"
 _UX_ANSWERS_NAME = "ux_answers missing"
 _FIX_COVERAGE_NAME = "fix_coverage missing"
 _REVIEW_KIT_NAME = "review_kit missing"
+_VISUAL_QA_NAME = "visual_qa_result missing"
 _OPERATION_CRITERIA_NAME = "operation_criteria pending"
 _OPERATOR_QUESTIONS_NAME = "operator_questions unanswered"
 #: A waiver in the run's report does not clear these: the signal is live, read
@@ -596,6 +598,21 @@ def _folded_pass_held_signals(
                 producer_agent_id=agent_id,
                 producer_stage_key=stage_key,
                 detail=coverage_missing,
+            )
+        )
+    # Agent-scoped to the visual lane: `parallel_stage.member_result` calls
+    # `collect_signals` with the LANE's agent id, so the other three reviewers
+    # in the same stage never see this.
+    visual_missing = missing_visual_qa_result(session, ticket, agent_id=agent_id)
+    if visual_missing:
+        signals.append(
+            VerdictSignal(
+                source="visual_qa_result",
+                item_key=_VISUAL_QA_NAME,
+                outcome=StageReportStatus.NEEDS_REWORK,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
+                detail=visual_missing,
             )
         )
     kit_missing = missing_review_kit(session, ticket, stage_key=stage_key)
