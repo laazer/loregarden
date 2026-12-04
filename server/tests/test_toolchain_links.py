@@ -256,7 +256,8 @@ def test_a_git_that_cannot_answer_discounts_nothing(linked, failing, caplog):
     assert "fatal: refused" in caplog.text
 
 
-def test_a_tree_with_no_link_costs_no_git_call(repo):
+def test_a_tree_with_no_link_costs_no_git_call_once_its_projects_are_known(repo):
+    toolchain_links.dependency_dirs(repo)
     with mock.patch.object(toolchain_links, "run_git") as run_git:
         assert excluding_own_files(repo) == []
     run_git.assert_not_called()
@@ -265,6 +266,7 @@ def test_a_tree_with_no_link_costs_no_git_call(repo):
 @pytest.mark.parametrize("repo", [f"{LINK}\n"], indirect=True)
 def test_a_link_git_already_ignores_changes_no_command(tree):
     assert (tree / LINK).is_symlink()
+    toolchain_links.dependency_dirs(tree)
     with mock.patch.object(toolchain_links, "run_git", wraps=toolchain_links.run_git) as run_git:
         assert excluding_own_files(tree) == []
     assert run_git.call_count == 1, "the common case: every loregarden tree, on every read"
@@ -373,24 +375,32 @@ def test_every_reader_of_a_ticket_tree_passes_over_loregardens_own_files():
     assert set(EXEMPT) == set(unguarded), "an exemption nothing needs any more"
 
 
-def _bare_trees(tmp_path: Path, *, installed: bool, already: bool) -> tuple[Path, Path]:
-    repo, tree = tmp_path / "parent", tmp_path / "tree"
+def _project_trees(
+    tmp_path: Path, project: str = "client", *, installed: bool, already: bool = False
+) -> tuple[Path, Path]:
+    """A parent checkout tracking a node project at ``project``, and a worktree of it."""
+    repo = make_repo(tmp_path, "parent")
+    (repo / project).mkdir(parents=True, exist_ok=True)
+    (repo / project / "package.json").write_text("{}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "a node project")
     if installed:
-        (repo / LINK).mkdir(parents=True)
+        (repo / project / "node_modules").mkdir()
+    tree = tmp_path / "tree"
+    git(repo, "worktree", "add", "-q", "--detach", str(tree))
     if already:
-        (tree / LINK).mkdir(parents=True)
-    tree.mkdir(exist_ok=True)
+        (tree / project / "node_modules").mkdir()
     return repo, tree
 
 
 def test_nothing_installed_links_nothing(tmp_path):
-    repo, tree = _bare_trees(tmp_path, installed=False, already=False)
+    repo, tree = _project_trees(tmp_path, installed=False)
     toolchain_links.link_ignored_toolchains(repo, tree)
     assert not (tree / LINK).is_symlink() and not (tree / LINK).exists()
 
 
 def test_a_directory_the_tree_already_has_is_left_alone_without_a_warning(tmp_path):
-    repo, tree = _bare_trees(tmp_path, installed=True, already=True)
+    repo, tree = _project_trees(tmp_path, installed=True, already=True)
     with mock.patch.object(toolchain_links, "logger") as log:
         toolchain_links.link_ignored_toolchains(repo, tree)
     assert not (tree / LINK).is_symlink()
@@ -398,7 +408,7 @@ def test_a_directory_the_tree_already_has_is_left_alone_without_a_warning(tmp_pa
 
 
 def test_a_link_that_cannot_be_made_is_logged_and_does_not_raise(tmp_path):
-    repo, tree = _bare_trees(tmp_path, installed=True, already=False)
+    repo, tree = _project_trees(tmp_path, installed=True)
     with (
         mock.patch.object(Path, "symlink_to", side_effect=PermissionError("read-only")),
         mock.patch.object(toolchain_links, "logger") as log,
@@ -406,3 +416,86 @@ def test_a_link_that_cannot_be_made_is_logged_and_does_not_raise(tmp_path):
         toolchain_links.link_ignored_toolchains(repo, tree)
     log.warning.assert_called_once()
     assert not (tree / LINK).exists()
+
+
+# ---- every node project, not only loregarden's client/ ------------------------
+
+BLOBERT_PROJECT = "asset_generation/web/frontend"
+
+
+def test_a_nested_project_is_linked_and_told_from_the_tickets_work(tmp_path):
+    """blob-sprite-studio-227: blobert's api-contract-check needs this project's
+    node_modules, and a stage run's sandbox has no network to install it."""
+    repo, tree = _project_trees(tmp_path, BLOBERT_PROJECT, installed=True)
+
+    toolchain_links.link_ignored_toolchains(repo, tree)
+
+    link = f"{BLOBERT_PROJECT}/node_modules"
+    assert (tree / link).is_symlink()
+    assert (tree / link).resolve() == (repo / link).resolve()
+    assert own_toolchain_links(tree) == {link}
+
+
+def test_an_untracked_project_is_not_linked(tmp_path):
+    repo, tree = _project_trees(tmp_path, installed=False)
+    for root in (repo, tree):
+        (root / "scratch").mkdir()
+        (root / "scratch" / "package.json").write_text("{}\n")
+    (repo / "scratch" / "node_modules").mkdir()
+
+    toolchain_links.link_ignored_toolchains(repo, tree)
+
+    assert not (tree / "scratch" / "node_modules").exists()
+
+
+def test_a_project_added_on_the_branch_is_found_without_a_stale_answer(tmp_path):
+    _, tree = _project_trees(tmp_path, installed=True)
+    assert toolchain_links.dependency_dirs(tree) == [LINK]
+
+    (tree / "web").mkdir()
+    (tree / "web" / "package.json").write_text("{}\n")
+    git(tree, "add", "web/package.json")
+    git(tree, "commit", "-q", "-m", "a second project")
+
+    assert toolchain_links.dependency_dirs(tree) == [LINK, "web/node_modules"]
+
+
+def test_a_stage_snapshot_rewriting_the_index_costs_no_git_call(tmp_path):
+    """Every stage hands its tree out and snapshots it (`add -A`, `write-tree`), so a key
+    the index carries would miss every time; the stage git ceiling counts the misses."""
+    _, tree = _project_trees(tmp_path, installed=True)
+    assert toolchain_links.dependency_dirs(tree) == [LINK]
+    (tree / "work.py").write_text("VALUE = 1\n")
+    git(tree, "add", "-A")
+
+    with mock.patch.object(toolchain_links, "run_git") as run_git:
+        assert toolchain_links.dependency_dirs(tree) == [LINK]
+    run_git.assert_not_called()
+
+
+def test_a_reused_ticket_tree_gets_a_project_installed_after_it_was_cut(
+    session, workspace, ticket, tree, repo
+):
+    """A tree cut before the parent installed a project, or before every project was linked,
+    would otherwise fail that project's gate for as long as the ticket lives."""
+    (repo / "web").mkdir()
+    (repo / "web" / "package.json").write_text("{}\n")
+    git(repo, "add", "web/package.json")
+    git(repo, "commit", "-q", "-m", "a second project")
+    git(tree, "merge", "-q", "main")
+    (repo / "web" / "node_modules").mkdir()
+    assert not (tree / "web" / "node_modules").exists()
+
+    next_stage = AgentRun(
+        run_code="r-verify",
+        ticket_id=ticket.id,
+        workspace_id=workspace.id,
+        agent_id="verifier",
+        status=RunStatus.RUNNING,
+    )
+    session.add(next_stage)
+    session.commit()
+
+    assert resolve_execution_root(session, next_stage, ticket, workspace) == tree
+
+    assert (tree / "web" / "node_modules").is_symlink()
