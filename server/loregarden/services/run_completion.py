@@ -420,7 +420,8 @@ def _sign_off_gate_if_permitted(
         orch.session.refresh(gate_approval)
         record_sign_off(orch.session, ticket, parent, gate_approval, signer)
     elif parent is not None:
-        record_design_plan_sign_off(orch.session, ticket, parent, run.stage_key)
+        orch.session.refresh(gate_approval)
+        record_design_plan_sign_off(orch.session, ticket, parent, gate_approval)
 
 
 def complete_run_tail(

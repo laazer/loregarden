@@ -62,6 +62,7 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.PUSH_FOOTPRINTS.value: OperationId.PUSH_FOOTPRINTS,
     McpTool.SET_PUSH_FOOTPRINT.value: OperationId.PUSH_FOOTPRINT_SET,
     McpTool.DISK_USAGE.value: OperationId.DISK_USAGE,
+    McpTool.INTERVENTION_METRIC.value: OperationId.INTERVENTION_METRIC,
     McpTool.SYNC_GITHUB_ISSUES.value: OperationId.GITHUB_ISSUES,
     McpTool.CHECK_ORGANIZATION.value: OperationId.ORGANIZATION_CHECK,
     # Filing and editing a ticket, and merging its pull request.
