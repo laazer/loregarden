@@ -1,0 +1,1 @@
+../../server/loregarden/agents/hook_bypass_guard.py
