@@ -125,16 +125,34 @@ def _worktree_param() -> tuple[TemplateParam, dict[str, Worktree]]:
     )
 
 
-def snapshot_database(target: Path) -> None:
+#: Pages per `Connection.backup` step. The live database is 1,979,411 pages, so
+#: this is ~966 progress callbacks over the measured ~4 minutes — often enough
+#: that a caller can report a real percentage, rare enough that the callback
+#: itself costs nothing. The caller does the rate limiting; see
+#: `sandbox_snapshot`, which prints at most one line per 2 s and only on a TTY.
+SNAPSHOT_BACKUP_PAGES = 2048
+
+#: sqlite3's own `Connection.backup(progress=…)` signature: (status, remaining,
+#: pagecount). `pagecount` is the total, so the first call already carries the
+#: size of the whole copy.
+BackupProgress = Callable[[int, int, int], None]
+
+
+def snapshot_database(target: Path, *, progress: BackupProgress | None = None) -> None:
     """A consistent copy of main's database, taken while main keeps writing.
 
     Through SQLite's backup API rather than a file copy: a copy of a WAL
     database taken mid-write can be torn, and one missing its ``-wal`` file is
     missing whatever has not been checkpointed yet.
+
+    ``progress`` is sqlite's own callback, passed through unwrapped. Four
+    minutes of total silence was the loading state this replaced, and the page
+    count is known before the first byte moves, so a caller can report a true
+    percentage rather than a spinner.
     """
     source = resolve_sqlite_path(settings.database_url, settings.repo_root)
     with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as src, sqlite3.connect(target) as dst:
-        src.backup(dst)
+        src.backup(dst, pages=SNAPSHOT_BACKUP_PAGES, progress=progress)
 
 
 class ServerTemplate:

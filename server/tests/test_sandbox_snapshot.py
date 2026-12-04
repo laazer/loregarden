@@ -924,9 +924,12 @@ def test_the_skipped_clause_is_omitted_when_nothing_was_skipped(tmp_path, capsys
     with _env(main_db, memory):
         take_snapshot(tmp_path / "sb")
 
-    err = capsys.readouterr().err
-    assert "skipped" not in err
-    assert f"{MEMORY_PREFIX}2 graphs copied (blobert, loregarden)" in err
+    # Scoped to the memory phase's own lines: this test's `tmp_path` is named
+    # after the test, so every path printed anywhere contains "skipped" and a
+    # whole-stderr assertion is a false positive rather than a mutant.
+    memory_lines = _lines(capsys.readouterr().err, MEMORY_PREFIX)
+    assert not [line for line in memory_lines if "skipped" in line], memory_lines
+    assert f"{MEMORY_PREFIX}2 graphs copied (blobert, loregarden)" in memory_lines
 
 
 def test_progress_is_reported_only_on_a_tty(tmp_path, capsys):
@@ -1112,8 +1115,11 @@ def test_a_lock_whose_pid_is_gone_is_reclaimed(tmp_path, capsys):
     main_db = _db(tmp_path / "loregarden.db", "main")
     into = tmp_path / "sb"
     into.mkdir(parents=True)
-    # a reaped child's pid is free; nothing can answer os.kill(pid, 0) for it
-    dead = subprocess.run([sys.executable, "-c", ""], check=True).pid
+    # a reaped child's pid is free; nothing can answer os.kill(pid, 0) for it.
+    # Popen, not run(): CompletedProcess carries no pid.
+    reaped = subprocess.Popen([sys.executable, "-c", ""])  # noqa: S603
+    assert reaped.wait() == 0
+    dead = reaped.pid
     lock = into / "snapshot.lock"
     lock.write_text(json.dumps({"pid": dead, "started_at": "2026-12-03T11:22:33"}))
 
