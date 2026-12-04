@@ -24,6 +24,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
+from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
 from loregarden.services.capacity_block_resume import (
     cleared_capacity_violations,
     resume_cleared_capacity_blocks,
@@ -1340,6 +1341,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
+    BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     AWAITING_STAGES_ARE_ASKED,
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,

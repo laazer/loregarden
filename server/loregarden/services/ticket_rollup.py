@@ -42,6 +42,7 @@ from __future__ import annotations
 import logging
 
 from loregarden.core.event_bus import event_bus
+from loregarden.core.terminal_text import strip_ansi
 from loregarden.models.domain import BlockKind, EventType, Ticket, TicketState, WorkItemType
 from loregarden.services.criteria_answered import criteria_left_unanswered
 from loregarden.services.deferral_state import is_deferred
@@ -268,7 +269,9 @@ def _blocked_leaves(session: Session, parent: Ticket) -> list[Ticket]:
 
 def _blocker(ticket: Ticket) -> str:
     kind = ticket.block_kind.value if ticket.block_kind is not None else "unclassified"
-    words = " ".join(ticket.blocking_issues.split())
+    # Stripped before the cut: a reason from before `db.block_text_guard` spent
+    # the whole budget on colour codes and was cut inside one (lg-tickets-reach-2982).
+    words = " ".join(strip_ansi(ticket.blocking_issues).split())
     if len(words) > _BLOCKER_WORDS:
         words = words[: _BLOCKER_WORDS - 1].rstrip() + "…"
     return f"{ticket.external_id} ({kind}: {words})" if words else f"{ticket.external_id} ({kind})"
