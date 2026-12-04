@@ -34,8 +34,13 @@ def _exports(summary: str, database: Path, memory_sqlite: Path | None, captures:
     env = {
         "LOREGARDEN_SANDBOX": "1",
         "LOREGARDEN_DATABASE_URL": sqlite_url_for_path(database),
-        # Blank, not unset: the sandbox must never fall back to main's graph or
-        # vault, and an empty value is what `config` reads as "none".
+        # An empty value here is NOT read as "none": `config._memory_sqlite_base
+        # _path` finds the url empty and falls through to the Obsidian vault and
+        # then the iCloud root, i.e. to the LIVE graph. So it is only ever empty
+        # when `take_snapshot` found no memory graph location at all — in which
+        # case that same fallback resolves to nothing for the sandbox too. Any
+        # configured install gets a path under `--into`, even when the source
+        # could not be read; see `sandbox_snapshot._copy_memory`.
         "LOREGARDEN_MEMORY_SQLITE_URL": sqlite_url_for_path(memory_sqlite) if memory_sqlite else "",
         "LOREGARDEN_OBSIDIAN_VAULT_DIR": "",
         "LOREGARDEN_REVIEW_CAPTURES_DIR": str(captures.resolve()),
@@ -53,7 +58,7 @@ def _memory_summary(snap: SandboxSnapshot) -> str:
     the run as a clean success. Zero-count clauses are omitted: "2 copied, 0
     unreadable (), 0 directories held none" reads as a problem report.
     """
-    if snap.memory_root is None:
+    if snap.memory_sqlite is None:
         return "no memory graph configured"
     clauses = []
     if snap.copied:

@@ -534,10 +534,14 @@ def test_an_unreadable_base_graph_is_reported_and_not_fatal(tmp_path, capsys):
     """AC5 says "a source path", not "a workspace's source path" — the base
     `memory.db` is a candidate too, and today it crashes the run identically.
 
-    SPEC GAP (reported): R6 does not say what `memory_sqlite` becomes when the
-    base is unreadable. `None` is the only self-consistent answer, since the
-    CLI exports that value as the sandbox's graph URL and a path with no file
-    behind it would hand the sandbox a graph it cannot open.
+    SPEC GAP, resolved the other way from GAP-3 after measuring: R6 does not say
+    what `memory_sqlite` becomes when the base is unreadable, and `None` was the
+    wrong answer. The CLI exports it as the sandbox's graph URL, and
+    `LOREGARDEN_MEMORY_SQLITE_URL=''` is NOT read as "none" —
+    `config._memory_sqlite_base_path` falls through to the Obsidian vault and
+    then the iCloud root, i.e. to the LIVE production graph, which the sandbox
+    would then read and write. So it stays a path under `--into` with no file
+    behind it, and the sandbox creates its own empty graph there.
     """
     main_db = _db(tmp_path / "loregarden.db", "main")
     memory = _vault(tmp_path / "vault", valid=("loregarden",), base=None)
@@ -548,9 +552,11 @@ def test_an_unreadable_base_graph_is_reported_and_not_fatal(tmp_path, capsys):
         snap = take_snapshot(out)
 
     err = capsys.readouterr().err
-    assert not (out / "memory" / "memory.db").exists()
+    assert not (out / "memory" / "memory.db").exists(), "the unreadable base was not copied"
     assert str(memory) in err
-    assert snap.memory_sqlite is None
+    assert snap.memory_sqlite == out / "memory" / "memory.db", (
+        "the sandbox's graph must stay inside --into, or the export resolves to the live graph"
+    )
     assert (out / "memory" / "loregarden" / "memory.db").is_file()
 
 
@@ -1157,3 +1163,42 @@ def test_the_lock_is_released_even_when_the_database_phase_fails(tmp_path, capsy
         assert cli_main(["sandbox", "snapshot", "--into", str(into)]) == 1
 
     assert not (into / "snapshot.lock").exists()
+
+
+@pytest.mark.parametrize("base_state", ["absent", "unreadable"])
+def test_a_base_graph_that_is_absent_or_unreadable_is_reported_and_keeps_the_sandbox_sandboxed(
+    tmp_path, capsys, base_state
+):
+    """AC5: "A source path that does not exist, or whose first 16 bytes are not
+    `b'SQLite format 3\\x00'`, is reported".
+
+    The base `memory.db` is such a source. An absent one is reported by no line
+    at all today, and both routes set `memory_sqlite=None`, which `cli/sandbox.py`
+    exports as `LOREGARDEN_MEMORY_SQLITE_URL=''`. An empty value is NOT read as
+    "none": `config._memory_sqlite_base_path` falls through to the Obsidian vault
+    and then to the iCloud root, so the sandbox server reads and WRITES the live
+    production memory graph instead of the copy this snapshot just made.
+    """
+    main_db = _db(tmp_path / "loregarden.db", "main")
+    memory = _vault(tmp_path / "vault", valid=("loregarden",), base=None)
+    if base_state == "unreadable":
+        _garbage(memory)
+    into = tmp_path / "sb"
+
+    with _env(main_db, memory):
+        assert cli_main(["sandbox", "snapshot", "--into", str(into)]) == 0
+
+    captured = capsys.readouterr()
+    assert str(memory) in captured.err, (
+        f"a base graph that is {base_state} is a source path AC5 says must be reported"
+    )
+    exported = [
+        line for line in captured.out.splitlines() if "LOREGARDEN_MEMORY_SQLITE_URL=" in line
+    ]
+    assert exported, captured.out
+    url = exported[0].split("=", 1)[1].strip("'")
+    assert url, (
+        "an empty LOREGARDEN_MEMORY_SQLITE_URL falls through to the live iCloud graph, "
+        "so the sandbox would read and write production's memories"
+    )
+    assert str(into) in url, f"the sandbox's graph must live under {into}, not at {url}"

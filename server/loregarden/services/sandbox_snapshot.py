@@ -112,13 +112,13 @@ class MemoryGraphOutcome(BaseModel):
 
 class SandboxSnapshot(BaseModel):
     database: Path
-    #: The base memory graph copy, or None when this install has no memory graph
-    #: configured, the base file is absent, or the base file could not be read.
+    #: Where the sandbox's base graph lives, under `--into`. `None` ONLY when
+    #: this install has no memory graph location at all — never merely because
+    #: the base source was absent or unreadable, because the CLI exports this as
+    #: the sandbox's graph URL and an empty one resolves to the LIVE graph. So
+    #: `None` here also means "configured nowhere", which is what the `#`
+    #: summary tells apart from "configured and empty".
     memory_sqlite: Path | None
-    #: The sandbox's memory directory, or None when no graph is configured at
-    #: all. This is what tells "configured and empty" from "not configured",
-    #: which the two phases word differently and the `#` summary needs.
-    memory_root: Path | None
     #: One entry per directory under the memory root, in a stable order.
     memory: list[MemoryGraphOutcome]
     #: The review screenshots the database names.
@@ -406,20 +406,29 @@ def _report_memory(outcomes: list[MemoryGraphOutcome]) -> None:
         _say(SnapshotPhase.MEMORY, "; ".join(clauses))
 
 
-def _copy_base_graph(base: Path, memory_root: Path, state: _Writing) -> Path | None:
+def _copy_base_graph(base: Path, target: Path, state: _Writing) -> None:
+    """Copy the base `memory.db`, saying so when it is absent or unreadable.
+
+    Reports rather than returns: the caller points the sandbox at ``target``
+    whatever happens here, and must not be able to decide otherwise. See
+    `_copy_memory` for why.
+    """
     if not base.exists():
-        return None
+        _say(
+            SnapshotPhase.MEMORY,
+            "there is no base graph to copy, so the sandbox gets an empty one of its own at "
+            f"{target}; nothing has been recorded outside a workspace at: {base}",
+        )
+        return
     reason = sniff_sqlite_header(base)
-    target = memory_root / base.name
     if not reason:
         try:
             _backup(base, target, state)
         except Exception as exc:  # noqa: BLE001 - named on stderr; the run keeps going
             reason = f"{type(exc).__name__}: {exc}"
         else:
-            return target
+            return
     _say(SnapshotPhase.MEMORY, _memory_failure(BASE_GRAPH_LABEL, base, reason))
-    return None
 
 
 def _copy_memory(into: Path, database: Path, captures: Path, state: _Writing) -> SandboxSnapshot:
@@ -436,16 +445,20 @@ def _copy_memory(into: Path, database: Path, captures: Path, state: _Writing) ->
             "none configured (LOREGARDEN_MEMORY_SQLITE_URL is unset)"
             " — the sandbox starts with an empty graph",
         )
-        return SandboxSnapshot(
-            database=database,
-            memory_sqlite=None,
-            memory_root=None,
-            memory=[],
-            captures=captures,
-        )
+        return SandboxSnapshot(database=database, memory_sqlite=None, memory=[], captures=captures)
 
     memory_root = into / MEMORY_DIR_NAME
-    memory_base = _copy_base_graph(base, memory_root, state)
+    # The sandbox's graph is this path WHATEVER became of the base source, and
+    # that is not a detail. `cli/sandbox._exports` turns a `None` here into
+    # `LOREGARDEN_MEMORY_SQLITE_URL=''`, and an empty value is NOT read as
+    # "none": `config._memory_sqlite_base_path` finds the url empty and falls
+    # through to `resolved_obsidian_vault()` and then `resolved_icloud_root()`,
+    # so the sandbox server would read and WRITE the live production graph and
+    # ignore the copy just made. `LOREGARDEN_SANDBOX=1` does not stop it. An
+    # empty graph the sandbox creates for itself inside `--into` is the only
+    # safe answer when the base source is absent or unreadable.
+    memory_base = memory_root / base.name
+    _copy_base_graph(base, memory_base, state)
     outcomes: list[MemoryGraphOutcome] = []
     if base.parent.is_dir():
         # Sorted, because the summary's slug list and the skipped line's names
@@ -461,11 +474,7 @@ def _copy_memory(into: Path, database: Path, captures: Path, state: _Writing) ->
             )
     _report_memory(outcomes)
     return SandboxSnapshot(
-        database=database,
-        memory_sqlite=memory_base,
-        memory_root=memory_root,
-        memory=outcomes,
-        captures=captures,
+        database=database, memory_sqlite=memory_base, memory=outcomes, captures=captures
     )
 
 
