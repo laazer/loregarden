@@ -32,10 +32,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,20 +45,14 @@ from loregarden.config import resolved_memory_sqlite_path
 from loregarden.models.domain import MemoryGraphStatus, SnapshotPhase, utcnow
 from loregarden.services.local_instances import snapshot_database
 from loregarden.services.review_kit import snapshot_captures
-from loregarden.services.sqlite_header import sniff_sqlite_header
-from pydantic import BaseModel
+from loregarden.services.sqlite_header import BASE_GRAPH_LABEL, sniff_sqlite_header
+from pydantic import BaseModel, Field, ValidationError
 
 CAPTURES_DIR_NAME = "review-captures"
 DATABASE_FILE_NAME = "loregarden.db"
 MEMORY_DIR_NAME = "memory"
 LOCK_FILE_NAME = "snapshot.lock"
 _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
-
-#: The label the base `memory.db` wears where a workspace slug would go. It is a
-#: graph file under the memory root like any other and an unreadable one breaks
-#: every workspace's snapshot rather than one, so it is reported — but it is not
-#: a workspace, so it is not counted among them.
-BASE_GRAPH_LABEL = "the base graph"
 
 #: The only commands any line here may tell the operator to run. One per line,
 #: so a failure never offers a choice of three things to try. `<into>` is
@@ -181,6 +176,21 @@ def _sanctioned(template: str, into: Path) -> str:
     return template.replace("<into>", str(into))
 
 
+def _underlying(exc: BaseException) -> str:
+    """The trailing `<ExceptionType>: <text>` clause, with aggregates flattened.
+
+    `shutil.Error` carries a list of `(src, dst, why)` triples, so `str(exc)` is
+    a Python tuple repr — `Error: [('/a/b.png', '/c/b.png', "[Errno 13] …")]`.
+    That is precisely the thing this ticket calls a storage error reported
+    verbatim as the whole diagnosis: the triple's reason is the diagnosis and
+    the repr around it is noise. Every other exception renders as itself.
+    """
+    if isinstance(exc, shutil.Error):  # py-org: allow-isinstance - a stdlib aggregate, not ours
+        reasons = "; ".join(str(why) for *_paths, why in exc.args[0])
+        return f"{type(exc).__name__}: {reasons}"
+    return f"{type(exc).__name__}: {exc}"
+
+
 def _memory_failure(workspace: str, source: Path, underlying: str) -> str:
     """One workspace's failure line, in the clause order the ticket fixes.
 
@@ -194,6 +204,24 @@ def _memory_failure(workspace: str, source: Path, underlying: str) -> str:
         "Remove or replace that file and re-run, or run `task sandbox -- --seeded` to "
         f"build a sandbox from the production-shaped scenario instead: {source}"
     )
+
+
+def _announce_graph_failure(
+    workspace: str, source: Path, announced: list[str]
+) -> Callable[[BaseException], None]:
+    """Say why a graph copy failed, and record the reason for the caller's outcome.
+
+    Handed to `_backup` as its `on_error`, so this runs while the exception is
+    still in flight and before the partial destination is removed — the order
+    the operator needs to read them in.
+    """
+
+    def announce(exc: BaseException) -> None:
+        reason = _underlying(exc)
+        announced.append(reason)
+        _say(SnapshotPhase.MEMORY, _memory_failure(workspace, source, reason))
+
+    return announce
 
 
 def _discard_partial(path: Path, state: _Writing) -> None:
@@ -226,16 +254,33 @@ def _writing(state: _Writing, target: Path) -> Iterator[None]:
             state.path = None
 
 
-def _backup(source: Path, target: Path, state: _Writing) -> None:
-    """Copy one SQLite file. The caller has already sniffed ``source``'s header."""
+def _backup(
+    source: Path,
+    target: Path,
+    state: _Writing,
+    on_error: Callable[[BaseException], None] | None = None,
+) -> None:
+    """Copy one SQLite file. The caller has already sniffed ``source``'s header.
+
+    ``on_error`` is called with the in-flight exception before `_writing`'s
+    `finally` removes the partial destination, so the line explaining the
+    failure precedes the line reporting the cleanup. The handler only announces
+    and re-raises bare — it waives nothing, and the `finally` still runs for an
+    exception, a `KeyboardInterrupt` and a clean return alike.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
     _clear(target)
     with _writing(state, target):
-        with (
-            sqlite3.connect(f"file:{source}?mode=ro", uri=True) as src,
-            sqlite3.connect(target) as dst,
-        ):
-            src.backup(dst)
+        try:
+            with (
+                sqlite3.connect(f"file:{source}?mode=ro", uri=True) as src,
+                sqlite3.connect(target) as dst,
+            ):
+                src.backup(dst)
+        except BaseException as exc:
+            if on_error is not None:
+                on_error(exc)
+            raise
 
 
 class _ProgressReporter:
@@ -263,21 +308,31 @@ class _ProgressReporter:
         )
 
 
-def _lock_record(lock: Path) -> tuple[int | None, str]:
-    """``(pid, started_at)`` as recorded in ``lock``, with what it did not record.
+class _LockRecord(BaseModel):
+    """What a `snapshot.lock` says about the run holding it.
 
-    A lock whose JSON is unparsable, or that names no usable pid, reports
-    ``None``: nothing can be said about a holder it does not name, and a file
-    nobody can interpret must not wedge the sandbox forever.
+    A model rather than hand-rolled `hasattr`/`type(...) is int` checks on a
+    parsed dict: that shape is a schema check written by hand, which is what
+    Pydantic is already for at this boundary.
+    """
+
+    pid: int = Field(gt=0)
+    started_at: str = "an unrecorded time"
+
+
+def _lock_record(lock: Path) -> _LockRecord | None:
+    """The lock's contents, or ``None`` when it does not name a usable holder.
+
+    Unparsable JSON, a missing pid and a nonsense pid all land here, and all
+    mean the same thing: nothing can be said about a holder the file does not
+    name, and a lock nobody can interpret must not wedge the sandbox forever.
+    No criterion covers that case, and reclaiming with a line saying so is the
+    answer consistent with the dead-pid rule.
     """
     try:
-        payload = json.loads(lock.read_text())
-    except (OSError, ValueError):
-        return None, "an unrecorded time"
-    recorded = payload.get("pid") if hasattr(payload, "get") else None
-    started = payload.get("started_at") if hasattr(payload, "get") else None
-    pid = recorded if type(recorded) is int and recorded > 0 else None
-    return pid, str(started) if started else "an unrecorded time"
+        return _LockRecord.model_validate_json(lock.read_text())
+    except (OSError, ValidationError):
+        return None
 
 
 def _alive(pid: int) -> bool:
@@ -303,18 +358,18 @@ def _claim_lock(into: Path) -> Path:
         try:
             handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         except FileExistsError:
-            pid, started = _lock_record(lock)
-            if pid is not None and _alive(pid):
+            held = _lock_record(lock)
+            if held is not None and _alive(held.pid):
                 raise SandboxSnapshotError(
                     f"refusing to snapshot into {into}: another run is already writing there, "
-                    f"pid {pid} started at {started}. Wait for it, or re-run with "
+                    f"pid {held.pid} started at {held.started_at}. Wait for it, or re-run with "
                     f"`{SANCTIONED_COMMANDS[1]}` to reuse the snapshot it leaves; if that "
                     f"process is gone, remove its lock: {lock}"
                 ) from None
+            holder = f"pid {held.pid}, started {held.started_at}" if held else "an unnamed holder"
             _say(
                 SnapshotPhase.DATABASE,
-                f"reclaimed a snapshot lock whose holder (pid {pid if pid else 'unrecorded'}, "
-                f"started {started}) is no longer running: {lock}",
+                f"reclaimed a snapshot lock whose holder ({holder}) is no longer running: {lock}",
             )
             lock.unlink(missing_ok=True)
             continue
@@ -325,6 +380,34 @@ def _claim_lock(into: Path) -> Path:
         f"refusing to snapshot into {into}: its lock keeps being retaken by another run. "
         f"Re-run with `{SANCTIONED_COMMANDS[1]}` to reuse what is there, or remove: {lock}"
     )
+
+
+def _copy_captures(into: Path) -> Path:
+    """The review screenshots, with a failure the operator can act on.
+
+    This is the FIRST copy the snapshot makes, and it was the one phase nothing
+    wrapped — so `shutil.copytree` hitting an unreadable screenshot reached the
+    operator through `cli/main.py` as `Error: [('/a/b.png', '/c/b.png', "[Errno
+    13] …")]`: a bare type name, a raw tuple repr, no phase, no attempt, no
+    remediation and no path at the end. That is defect 3 of this ticket's own
+    three, surviving on the copy that runs first.
+
+    The partial tree goes with the failure. `snapshot_captures` replaces its
+    target, so a half-copied one is a partial copy like any other, and the disk
+    this was measured on is 96% used. `review_kit.snapshot_captures` itself is
+    out of scope and unchanged; this wraps the call.
+    """
+    target = into / CAPTURES_DIR_NAME
+    try:
+        return snapshot_captures(target)
+    except Exception as exc:  # noqa: BLE001 - re-raised whole; the message IS the diagnosis
+        removed = "The partial copy was removed" if target.exists() else "Nothing was left behind"
+        shutil.rmtree(target, ignore_errors=True)
+        raise SandboxSnapshotError(
+            f"sandbox: {SnapshotPhase.CAPTURES.value}: FAILED — copying the review screenshots "
+            f"into the sandbox did not finish; {_underlying(exc)}. {removed}; run "
+            f"`{SANCTIONED_COMMANDS[0]}` to build a sandbox with no screenshots instead: {target}"
+        ) from exc
 
 
 def _copy_database(into: Path, state: _Writing) -> Path:
@@ -338,7 +421,7 @@ def _copy_database(into: Path, state: _Writing) -> Path:
     except Exception as exc:  # noqa: BLE001 - re-raised whole; the message IS the diagnosis
         raise SandboxSnapshotError(
             f"sandbox: {SnapshotPhase.DATABASE.value}: FAILED — copying the control-plane "
-            f"database into the sandbox did not finish; {type(exc).__name__}: {exc}. Run "
+            f"database into the sandbox did not finish; {_underlying(exc)}. Run "
             f"`{SANCTIONED_COMMANDS[0]}` to build a sandbox from the production-shaped "
             f"scenario instead, which needs no live database: {target}"
         ) from exc
@@ -364,10 +447,15 @@ def _copy_graph(workspace: str, source: Path, target: Path, state: _Writing) -> 
         )
     reason = sniff_sqlite_header(source)
     if not reason:
+        # Announced through `on_error` rather than from the `except` below, so
+        # the line explaining the failure precedes the one reporting the
+        # cleanup. Read the other way round the operator meets "removed the
+        # partial copy X" before anything has said why.
+        announced: list[str] = []
         try:
-            _backup(source, target, state)
+            _backup(source, target, state, _announce_graph_failure(workspace, source, announced))
         except Exception as exc:  # noqa: BLE001 - named on stderr and carried on the outcome
-            reason = f"{type(exc).__name__}: {exc}"
+            reason = announced[0] if announced else _underlying(exc)
         else:
             return MemoryGraphOutcome(
                 workspace=workspace,
@@ -375,7 +463,8 @@ def _copy_graph(workspace: str, source: Path, target: Path, state: _Writing) -> 
                 target=target,
                 status=MemoryGraphStatus.COPIED,
             )
-    _say(SnapshotPhase.MEMORY, _memory_failure(workspace, source, reason))
+    else:
+        _say(SnapshotPhase.MEMORY, _memory_failure(workspace, source, reason))
     return MemoryGraphOutcome(
         workspace=workspace, source=source, status=MemoryGraphStatus.UNREADABLE, error=reason
     )
@@ -422,12 +511,15 @@ def _copy_base_graph(base: Path, target: Path, state: _Writing) -> None:
         return
     reason = sniff_sqlite_header(base)
     if not reason:
+        announced: list[str] = []
         try:
-            _backup(base, target, state)
+            _backup(base, target, state, _announce_graph_failure(BASE_GRAPH_LABEL, base, announced))
         except Exception as exc:  # noqa: BLE001 - named on stderr; the run keeps going
-            reason = f"{type(exc).__name__}: {exc}"
-        else:
-            return
+            if not announced:
+                _say(
+                    SnapshotPhase.MEMORY, _memory_failure(BASE_GRAPH_LABEL, base, _underlying(exc))
+                )
+        return
     _say(SnapshotPhase.MEMORY, _memory_failure(BASE_GRAPH_LABEL, base, reason))
 
 
@@ -482,14 +574,15 @@ def take_snapshot(into: Path) -> SandboxSnapshot:
     """Snapshot the configured database, its screenshots and every memory graph.
 
     Raises `SandboxSnapshotError` only when the operator has no sandbox to look
-    at: the database phase failed, or a live run holds the lock. A memory graph
-    that could not be read is named and carried on the result instead.
+    at: the captures or database phase failed, or a live run holds the lock. A
+    memory graph that could not be read is named and carried on the result
+    instead, because it costs its own workspace and nothing else.
     """
     into.mkdir(parents=True, exist_ok=True)
     lock = _claim_lock(into)
     state = _Writing(into=into)
     try:
-        captures = snapshot_captures(into / CAPTURES_DIR_NAME)
+        captures = _copy_captures(into)
         database = _copy_database(into, state)
         return _copy_memory(into, database, captures, state)
     finally:

@@ -313,6 +313,11 @@ class SnapshotPhase(str, Enum):
     one of these as its prefix.
     """
 
+    #: The review screenshots, copied first and cheapest. It prints no line of
+    #: its own on the happy path — AC4 fixes the two prefixes a *human line* may
+    #: carry — but a failure here is labelled like any other, because an
+    #: unlabelled one reached the operator as a raw `shutil.Error` tuple repr.
+    CAPTURES = "captures"
     DATABASE = "database"
     MEMORY = "memory"
 

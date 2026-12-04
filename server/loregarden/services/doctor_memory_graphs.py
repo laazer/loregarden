@@ -28,12 +28,8 @@ from pathlib import Path
 
 from loregarden.config import resolved_memory_sqlite_path
 from loregarden.models.domain import DoctorCheck, DoctorFinding, DoctorStatus, Workspace
-from loregarden.services.sqlite_header import sniff_sqlite_header
+from loregarden.services.sqlite_header import BASE_GRAPH_LABEL, sniff_sqlite_header
 from sqlmodel import Session, select
-
-#: The base `memory.db`'s label where a workspace slug would go. An unreadable
-#: base graph breaks every workspace's snapshot rather than one.
-BASE_GRAPH_LABEL = "the base graph"
 
 
 def _candidates(base: Path) -> list[tuple[str, Path]]:

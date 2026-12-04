@@ -473,8 +473,17 @@ def test_both_phases_are_prefixed_and_the_summary_names_both(tmp_path, capsys):
 
 
 def test_the_phase_vocabulary_is_an_enum_not_a_string(tmp_path):
-    """R1: a closed set of two phases is an enum, per CLAUDE.md's no-stringly-typed rule."""
-    assert {phase.value for phase in SnapshotPhase} == {"database", "memory"}
+    """R1: a closed set of phases is an enum, per CLAUDE.md's no-stringly-typed rule.
+
+    Three, not the two R1 named: `take_snapshot`'s FIRST copy is the review
+    screenshots, and leaving that one unlabelled is what let a `shutil.Error`
+    tuple repr reach the operator as the whole diagnosis. CAPTURES prints no
+    human line of its own, so AC4's two prefixes (asserted by
+    `test_both_phases_are_prefixed_and_the_summary_names_both`) are unaffected
+    — it exists so the failure message can name its phase from the vocabulary
+    rather than from a loose string.
+    """
+    assert {phase.value for phase in SnapshotPhase} == {"captures", "database", "memory"}
     assert {status.value for status in MemoryGraphStatus} == {"copied", "absent", "unreadable"}
 
 
@@ -1202,3 +1211,41 @@ def test_a_base_graph_that_is_absent_or_unreadable_is_reported_and_keeps_the_san
         "so the sandbox would read and write production's memories"
     )
     assert str(into) in url, f"the sandbox's graph must live under {into}, not at {url}"
+
+
+def test_a_captures_failure_is_not_a_bare_storage_error(tmp_path, capsys):
+    """AC3 over the FIRST copy `take_snapshot` makes, not only the two it labels.
+
+    `take_snapshot` calls `snapshot_captures` before it reaches the database,
+    and nothing wraps it. An unreadable screenshot makes `shutil.copytree`
+    raise, the exception escapes unwrapped, and `cli/main.py:98` renders it as
+    `Error: [Errno 13] Permission denied: '…'` — one line, no phase, no attempt,
+    no remediation. That is the exact shape of the defect this ticket is about
+    ("a SQLite error is reported verbatim as the whole diagnosis"), surviving on
+    the one phase that runs first. Labelling the captures copy is inside the
+    ticket's scope: its exclusion is "beyond labelling it".
+    """
+    main_db = _db(tmp_path / "main" / "loregarden.db", "main")
+    captures = tmp_path / "captures"
+    unreadable = captures / "t1" / "shot.png"
+    unreadable.parent.mkdir(parents=True)
+    unreadable.write_bytes(b"\x89PNG\r\n\x1a\n")
+    unreadable.chmod(0o000)
+    into = tmp_path / "sb"
+
+    try:
+        with _env(main_db, None, captures=captures):
+            code = cli_main(["sandbox", "snapshot", "--into", str(into)])
+    finally:
+        unreadable.chmod(0o600)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    rendered = [line for line in captured.err.splitlines() if "Error" in line]
+    assert len(rendered) == 1, captured.err
+    message = rendered[0]
+    assert message.startswith("SandboxSnapshotError:"), message
+    assert "screenshot" in message or "captures" in message
+    assert str(into / "review-captures") in message
+    assert "PermissionError" in message or "Error: [Errno 13]" in message
+    assert any(cmd in message for cmd in _sanctioned(into))

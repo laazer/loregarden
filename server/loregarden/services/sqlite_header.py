@@ -20,6 +20,12 @@ from pathlib import Path
 #: whose 16th byte is something else entirely.
 SQLITE_HEADER = b"SQLite format 3\x00"
 
+#: What the base `memory.db` is called where a workspace slug would go. It is a
+#: graph file under the memory root like any other, and an unreadable one breaks
+#: every workspace rather than one — so both callers report it, and both need
+#: the same word for it.
+BASE_GRAPH_LABEL = "the base graph"
+
 
 def sniff_sqlite_header(path: Path) -> str:
     """``""`` when ``path`` starts with the SQLite header, else why it does not.
