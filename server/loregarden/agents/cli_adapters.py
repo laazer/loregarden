@@ -11,6 +11,7 @@ from pathlib import Path
 from loregarden.agents.cli_tool_ids import STAGE_ASK_CLI_TOOLS
 from loregarden.agents.mcp_context import (
     append_mcp_cli_args,
+    chat_turn_env,
     mcp_cli_env,
     resolve_api_base_url,
     resolve_mcp_url,
@@ -345,6 +346,7 @@ def _codex_invocation(
     orchestrated: bool = False,
     run_id: str = "",
     grant_git_dirs: bool = True,
+    chat_run_id: str = "",
 ) -> CliInvocation:
     # ``--json`` is the Codex equivalent of Claude/Cursor stream-json: events
     # land on stdout as the turn progresses. Without it, exec is silent until
@@ -360,10 +362,18 @@ def _codex_invocation(
     if grant_git_dirs:
         argv.extend(_codex_git_dir_flags(workspace_root))
     _append_model_flag(argv, codex_model)
-    append_mcp_cli_args(argv, adapter="codex", orchestrated=orchestrated, run_id=run_id)
+    append_mcp_cli_args(
+        argv,
+        adapter="codex",
+        orchestrated=orchestrated,
+        run_id=run_id,
+        chat_run_id=chat_run_id,
+    )
     argv.append("-")
     return CliInvocation(
         argv=argv,
+        # The agent's own shell names the turn too, for `loregarden mcp call`.
+        env={} if orchestrated else chat_turn_env(chat_run_id),
         stdin_prompt=prompt,
         adapter="codex",
         cwd=str(workspace_root),
@@ -382,6 +392,7 @@ def build_interactive_invocation(
     db_session=None,
     orchestrated: bool = True,
     run_id: str = "",
+    chat_run_id: str = "",
     tool_grants: StudioAgentToolGrants | None = None,
     mcp_tools: Sequence[str] = (),
     mcp_enabled: bool = True,
@@ -465,9 +476,11 @@ def build_interactive_invocation(
             orchestrated=orchestrated,
             run_id=run_id,
             granted_servers=(list(tool_grants.mcp_servers) or None) if tool_grants else None,
+            chat_run_id="" if orchestrated else chat_run_id,
         )
         return CliInvocation(
             argv=argv,
+            env={} if orchestrated else chat_turn_env(chat_run_id),
             interactive=True,
             adapter="claude",
             cwd=cwd,
@@ -1251,6 +1264,7 @@ def _claude_triage_invocation(
     tool_flags: Sequence[str] = (),
     granted_servers: Sequence[str] | None = None,
     db_session=None,
+    chat_run_id: str = "",
 ) -> CliInvocation:
     """Claude's one-shot chat invocation — see ``build_triage_invocation``.
 
@@ -1300,9 +1314,11 @@ def _claude_triage_invocation(
         session=db_session,
         orchestrated=False,
         granted_servers=granted_servers,
+        chat_run_id=chat_run_id,
     )
     return CliInvocation(
         argv=argv,
+        env=chat_turn_env(chat_run_id),
         use_prompt_file=True,
         adapter="claude",
         cwd=str(workspace_root),
@@ -1399,6 +1415,7 @@ def build_triage_invocation(
             ),
             granted_servers=(list(tool_grants.mcp_servers) or None) if tool_grants else None,
             db_session=db_session,
+            chat_run_id=run_id,
         )
 
     if selected == CliAdapter.CURSOR:
@@ -1441,6 +1458,7 @@ def build_triage_invocation(
             codex_model=model,
             orchestrated=False,
             grant_git_dirs=not read_only,
+            chat_run_id=run_id,
         )
         # Explicit either way: omiting -s leaves Codex on whatever ~/.codex says,
         # which is how advisory Home turns accidentally stayed read-only forever

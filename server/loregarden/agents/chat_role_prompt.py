@@ -124,6 +124,29 @@ def chat_advisory_blocks(advisory_reason: str = "") -> list[str]:
     return sections
 
 
+#: On blob-sprite-studio-227 (2026-12-04) the ticket rail ended five turns in a
+#: row with numbered "shall I…?" questions for steps the operator had just asked
+#: for, then checked an implement stage out to itself, left ~1,200 lines
+#: uncommitted, and told the operator its own checkout was another agent it
+#: could not reach. Held in every executing turn, on every rail.
+DO_WHAT_WAS_ASKED = (
+    "A step the operator asked for, or said yes to, is the go-ahead: do it in this turn. "
+    "Do not end a turn asking them to confirm what they just asked for. Ask only for a "
+    "real fork (two reasonable paths with different results), an irreversible or "
+    "outward-facing action they have not asked for, or input you cannot get from the "
+    "snapshot, the code, or an MCP call."
+)
+OWN_YOUR_CHECKOUT = (
+    "A stage you check out with loregarden_begin_external_stage is yours: you are the "
+    "writer behind that run. Commit the work and release it with "
+    "loregarden_finish_external_stage before the turn ends, or say exactly what is left "
+    "and that the run is still yours. Never leave it open with the work uncommitted, and "
+    "never describe your own checkout as another agent. Never skip git hooks "
+    "(--no-verify, -n, LEFTHOOK=0, LEFTHOOK_EXCLUDE): if a hook cannot run, fix what it "
+    "needs or stop and say so."
+)
+
+
 def chat_posture_blocks(
     *,
     surface: ChatSurface,
@@ -147,6 +170,8 @@ def chat_posture_blocks(
         CLAIMS_NEED_A_CHECK,
         CHAT_IS_NOT_A_STAGE_RUN,
         "When you find an actionable fix, make it directly rather than only describing it.",
+        DO_WHAT_WAS_ASKED,
+        OWN_YOUR_CHECKOUT,
         "If you start work in the background and cannot register it with "
         "loregarden_register_chat_wait, the whole reply constraint for that work is: "
         "I started X in the background; it will not report back here — "
@@ -264,6 +289,8 @@ def chat_ui_primitives_blocks() -> list[str]:
         "  Do not end an execution turn while actionable items remain.",
         "  Stop only after all items are checked, or after emitting a `qa`",
         "  card for a concrete blocker, required approval, or operator input.",
+        "  A step the operator already asked for or approved is not a blocker:",
+        "  do it; never emit a `qa` card asking them to confirm it again.",
         "- To ask the operator before proceeding, emit `qa`: one or more",
         "  questions in `items`. When the answer is one of a few known choices",
         "  (restart, skip, wait…), give the item 2-4 `options`, each a short",

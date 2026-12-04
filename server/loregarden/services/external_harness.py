@@ -81,6 +81,7 @@ from loregarden.services.review_relens import (
     record_relens_decisions,
     skipped_members,
 )
+from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
 from loregarden.services.run_interruption import SUPERSEDED_RUN_MESSAGE
 from loregarden.services.run_lease import agent_run_lease_expired
 from loregarden.services.run_service import RunService, fail_interrupted_runs
@@ -556,7 +557,11 @@ def _aggregator_view(session: Session, ticket: Ticket, stage_key: str) -> Extern
 
 
 def begin_external_stage(
-    session: Session, orch_run: OrchestrationRun, *, stage_key: str | None = None
+    session: Session,
+    orch_run: OrchestrationRun,
+    *,
+    stage_key: str | None = None,
+    chat_run_id: str = "",
 ) -> ExternalStageView:
     """Check the next stage out to the harness driving ``orch_run``.
 
@@ -566,6 +571,11 @@ def begin_external_stage(
     other stage returns exactly one. Every view carries ``stage_shape`` — what
     the stage is, in words — so a harness reading ``runs`` cannot mistake a
     parallel stage for a human gate (745).
+
+    ``chat_run_id`` is the ticket chat turn making the call, when one is
+    (`mcp.caller.current_chat_run_id`). The runs it checks out are recorded as
+    that chat's (`AgentRun.checked_out_by_run_id`), because the chat is then the
+    writer behind them and must not be made read-only by its own checkout.
     """
     ticket = session.get(Ticket, orch_run.ticket_id)
     if not ticket:
@@ -579,10 +589,39 @@ def begin_external_stage(
                 stage_key=ticket.workflow_stage_key, message=ticket.blocking_issues
             )
     view = _begin_external_stage(session, orch_run, ticket, stage_key=stage_key)
+    _stamp_chat_checkout(session, ticket, view, chat_run_id)
     stage = ticket_stage_definition(session, ticket, view.stage_key) if view.stage_key else None
     if stage is not None:
         view.stage_shape = describe_stage_shape(session, ticket, stage)
     return view
+
+
+def _stamp_chat_checkout(
+    session: Session, ticket: Ticket, view: ExternalStageView, chat_run_id: str
+) -> None:
+    """Record the ticket chat turn behind this checkout on every run it handed out.
+
+    The id is a claim (`mcp.caller`), so it counts only when it names a triage
+    turn on this same ticket: a chat on another ticket, or a stage run, cannot
+    make itself the owner of this ticket's checkout.
+    """
+    if not chat_run_id or not view.runs:
+        return
+    turn = session.get(AgentRun, chat_run_id)
+    if turn is None or turn.ticket_id != ticket.id or turn.stage_key != TRIAGE_STAGE_KEY:
+        logger.warning(
+            "begin_external_stage on %s named chat turn %r, which is not a chat turn on "
+            "that ticket; the checkout is recorded as no chat's",
+            ticket.external_id,
+            chat_run_id,
+        )
+        return
+    for item in view.runs:
+        run = session.get(AgentRun, item.agent_run_id) if item.agent_run_id else None
+        if run is not None and run.checked_out_by_run_id != chat_run_id:
+            run.checked_out_by_run_id = chat_run_id
+            session.add(run)
+    session.commit()
 
 
 def _begin_external_stage(

@@ -15,10 +15,12 @@ import sys
 import httpx
 from loregarden.db import session as db_session
 from loregarden.mcp.caller import (
+    CHAT_RUN_HEADER,
     ORCHESTRATED_ENV,
     ORCHESTRATED_HEADER,
     RUN_ID_ENV,
     RUN_ID_HEADER,
+    chat_run_id_from_env,
 )
 from loregarden.mcp.protocol import handle_message
 from sqlmodel import Session
@@ -29,12 +31,15 @@ USE_INPROCESS = os.environ.get("LOREGARDEN_MCP_INPROCESS", "").lower() in ("1", 
 # (agents/mcp_context.py); mirrors the HTTP transport's headers (mcp/caller.py).
 ORCHESTRATED = os.environ.get(ORCHESTRATED_ENV, "").lower() in ("1", "true", "yes")
 RUN_ID = os.environ.get(RUN_ID_ENV, "") if ORCHESTRATED else ""
+CHAT_RUN_ID = chat_run_id_from_env(os.environ)
 
 
 def _post_http(body: dict | list) -> dict | list:
     headers = {ORCHESTRATED_HEADER: "1"} if ORCHESTRATED else {}
     if RUN_ID:
         headers[RUN_ID_HEADER] = RUN_ID
+    if CHAT_RUN_ID:
+        headers[CHAT_RUN_HEADER] = CHAT_RUN_ID
     with httpx.Client(base_url=API_BASE, timeout=120.0) as client:
         res = client.post("/mcp", json=body, headers=headers)
         res.raise_for_status()
@@ -57,7 +62,9 @@ def _handle_stdio_line(line: str) -> dict | list | None:
     if USE_INPROCESS:
         _open_db_once()
         with Session(db_session.engine) as session:
-            return handle_message(session, req, orchestrated=ORCHESTRATED, run_id=RUN_ID)
+            return handle_message(
+                session, req, orchestrated=ORCHESTRATED, run_id=RUN_ID, chat_run_id=CHAT_RUN_ID
+            )
 
     if isinstance(req, dict):
         resp = _post_http(req)
