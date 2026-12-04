@@ -63,6 +63,7 @@ from loregarden.services.prepared_action import (
     assess_handover,
 )
 from loregarden.services.queue_lanes import QueueLaneService
+from loregarden.services.requeue import live_stage_run
 from loregarden.services.rework_pause import file_rework_pause
 from loregarden.services.run_concurrency import (
     OrchestrationAlreadyRunning,
@@ -78,6 +79,7 @@ from loregarden.services.stage_retry_budget import (
     guard_standalone_stage_dispatch,
 )
 from loregarden.services.stage_verdict import (
+    StageCompletion,
     StageVerdict,
     UnresolvedItem,
     claim_from_tool_outcome,
@@ -100,7 +102,7 @@ from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from loregarden.services.worktree_lifecycle import release_ticket_worktree
-from sqlmodel import Session, col, select
+from sqlmodel import Session, select
 
 
 def _orch_code() -> str:
@@ -542,14 +544,14 @@ class OrchestrationCallbackService:
         blocking_issues: str = "",
         advance: bool = True,
         findings: list[Finding] | None = None,
-    ) -> Ticket:
+    ) -> StageCompletion:
         self.touch_lease(orch_run)
         instance, stages = self.orch._resolve_stages(ticket)
         if not instance or not stages:
             raise ValueError("Ticket has no workflow instance")
         stage_def = next(s for s in stages if s.key == stage_key)
         # Before any write: a live group run refuses any step but its current one.
-        group_run, run = self._stage_runs(ticket.id, stage_key)
+        group_run, run = self._stage_runs(ticket, stage_key)
         agent_id = (run.agent_id if run else "") or stage_def.agent_id
         # Before anything is written: the agent is still live.
         _refuse_before_writes(self.session, ticket, stage_def, run, outcome, findings)
@@ -565,7 +567,7 @@ class OrchestrationCallbackService:
             message=blocking_issues,
         )
 
-        report, outcome = settle_stage_claim(
+        report, settled_outcome = settle_stage_claim(
             self.session,
             ticket,
             stage_def,
@@ -574,7 +576,7 @@ class OrchestrationCallbackService:
             outcome=outcome,
             findings=findings,
         )
-        tool_claim = claim_from_tool_outcome(outcome)
+        tool_claim = claim_from_tool_outcome(settled_outcome)
         claimed_reject = tool_claim is not StageReportStatus.PASS
         verdict = derive_verdict(
             collect_signals(
@@ -689,7 +691,7 @@ class OrchestrationCallbackService:
         # A passed step moves a group run on to its next step (a vetoed pass,
         # a reject, a block or an opened gate leave it where it is).
         passed = advance and gate is None and verdict.status is StageReportStatus.PASS
-        return _reconcile_and_advance_group(
+        _reconcile_and_advance_group(
             self.session,
             self.orch,
             ticket,
@@ -697,25 +699,20 @@ class OrchestrationCallbackService:
             completed_key=stage_key,
             stage_map=parse_stage_map(instance, stages),
         )
+        # The caller's claim, before the finding bar turned an unadmitted reject into a pass.
+        return StageCompletion(claimed=claim_from_tool_outcome(outcome), verdict=verdict)
 
     def _stage_runs(
-        self, ticket_id: str, stage_key: str
+        self, ticket: Ticket, stage_key: str
     ) -> tuple[AgentRun | None, AgentRun | None]:
-        """`(live group run, newest run on stage_key)` for a completion of `stage_key`.
+        """`(live group run, newest run on stage_key since a requeue at or before it)`.
 
         Raises when a live group run is on another step (`group_run_for_completion`).
         """
         return (
-            group_run_for_completion(self.session, ticket_id, stage_key),
-            self._latest_stage_run(ticket_id, stage_key),
+            group_run_for_completion(self.session, ticket.id, stage_key),
+            live_stage_run(self.session, ticket, stage_key),
         )
-
-    def _latest_stage_run(self, ticket_id: str, stage_key: str) -> AgentRun | None:
-        return self.session.exec(
-            select(AgentRun)
-            .where(AgentRun.ticket_id == ticket_id, AgentRun.stage_key == stage_key)
-            .order_by(col(AgentRun.created_at).desc())
-        ).first()
 
     def skip_stage(
         self,

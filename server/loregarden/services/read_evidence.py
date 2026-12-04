@@ -51,6 +51,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.requeue import live_stage_run
 from pydantic import BaseModel, Field, ValidationError
 from sqlmodel import Session, col, select
 
@@ -283,15 +284,13 @@ def judge(
 def latest_stage_run(
     session: Session, ticket: Ticket, *, agent_id: str, stage_key: str
 ) -> AgentRun | None:
-    return session.exec(
-        select(AgentRun)
-        .where(
-            AgentRun.ticket_id == ticket.id,
-            AgentRun.agent_id == agent_id,
-            AgentRun.stage_key == stage_key,
-        )
-        .order_by(col(AgentRun.created_at).desc())
-    ).first()
+    """The run this agent's pass at this stage is judged by, or None once a requeue superseded it.
+
+    Through `requeue.live_stage_run`, the one cutoff: an orchestrator's pass
+    after a requeue was judged by the superseded run's transcript, and a run
+    with no tool calls blocked it on the very environment the requeue fixed.
+    """
+    return live_stage_run(session, ticket, stage_key, agent_id=agent_id)
 
 
 def run_read_evidence(session: Session, ticket: Ticket, run: AgentRun) -> ReadEvidence | None:
