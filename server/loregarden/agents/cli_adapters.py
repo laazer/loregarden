@@ -37,7 +37,9 @@ from loregarden.services.cli_settings import (
 from loregarden.services.git_subprocess import (
     GH_USER_ENV,
     GhAccountUnavailable,
+    GitDirsUnresolved,
     configured_gh_token,
+    linked_worktree_git_dirs,
 )
 from loregarden.services.path_resolve import resolve_sqlite_path
 
@@ -308,6 +310,27 @@ def _env_command_override(
     return CliInvocation(argv=argv, stdin_prompt=None, cwd=str(workspace_root))
 
 
+def _codex_git_dir_flags(workspace_root: Path) -> list[str]:
+    """``--add-dir`` flags making a linked worktree's git dirs writable to Codex.
+
+    Codex's workspace-write sandbox allows writes under ``--cd`` only, and a
+    linked worktree's index and objects live outside it, so without these every
+    ``git add`` / ``git commit`` exits 128 on ``index.lock``. A main checkout
+    needs nothing: its ``.git`` is already under the root.
+    """
+    try:
+        dirs = linked_worktree_git_dirs(workspace_root)
+    except GitDirsUnresolved as exc:
+        logger.warning(
+            "codex: could not resolve the git dirs of %s, so its sandbox will not cover "
+            "them and git writes from this run will fail: %s",
+            workspace_root,
+            exc,
+        )
+        return []
+    return [flag for git_dir in dirs for flag in ("--add-dir", str(git_dir))]
+
+
 def _codex_invocation(
     *,
     prompt: str,
@@ -315,6 +338,7 @@ def _codex_invocation(
     codex_model: str = "",
     orchestrated: bool = False,
     run_id: str = "",
+    grant_git_dirs: bool = True,
 ) -> CliInvocation:
     # ``--json`` is the Codex equivalent of Claude/Cursor stream-json: events
     # land on stdout as the turn progresses. Without it, exec is silent until
@@ -327,6 +351,8 @@ def _codex_invocation(
         "--cd",
         str(workspace_root),
     ]
+    if grant_git_dirs:
+        argv.extend(_codex_git_dir_flags(workspace_root))
     _append_model_flag(argv, codex_model)
     append_mcp_cli_args(argv, adapter="codex", orchestrated=orchestrated, run_id=run_id)
     argv.append("-")
@@ -1408,6 +1434,7 @@ def build_triage_invocation(
             workspace_root=workspace_root,
             codex_model=model,
             orchestrated=False,
+            grant_git_dirs=not read_only,
         )
         # Explicit either way: omiting -s leaves Codex on whatever ~/.codex says,
         # which is how advisory Home turns accidentally stayed read-only forever
