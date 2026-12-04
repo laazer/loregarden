@@ -1686,3 +1686,43 @@ def test_a_pass_is_not_turned_back_by_a_name_only_a_later_stage_can_clear(db_ses
     assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
     assert DURABLE in _open_names(db_session, ticket)
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
+
+
+def test_the_live_strand_shape_lets_the_pass_stand(db_session, tmp_path):
+    """The exact rows this ticket stranded on, end to end through `complete_run`.
+
+    Both names were persisted by a run at `implement` with no
+    `producer_stage_key` of their own — the shape every row written before
+    `_handoff_signals` carried a stage key has — so the owner is only readable
+    off `stage_key`. The cursor was then rerouted to an earlier stage, where
+    nothing could clear them and every pass was converted and rerouted back.
+    """
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    names = [
+        "handoff:implementation_complete incomplete",
+        "handoff:tests_passing incomplete",
+    ]
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(name, agent_id="backend_implementer", stage_key="") for name in names],
+        ledger.LedgerActor(agent_id="backend_implementer", stage_key="implement"),
+    )
+    stored = {item.name: item for item in ledger.open_items(db_session, ticket)}
+    assert [stored[name].producer_stage_key for name in names] == ["", ""]
+    assert [stored[name].stage_key for name in names] == ["implement", "implement"]
+    run = _agent_run(
+        db_session,
+        ticket,
+        orch,
+        agent_id="test_designer",
+        stage_key=stage.key,
+        status=RunStatus.RUNNING,
+    )
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+    assert set(names) <= set(_open_names(db_session, ticket))
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
