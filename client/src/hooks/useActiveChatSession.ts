@@ -38,8 +38,11 @@ export interface ChatArchive {
   sessionId: string;
   openSession: (id: string) => void;
   startNewChat: () => void;
-  /** Create a fresh thread and send into it — what a note's "new chat" does. */
-  sendInNewChat: (content: string) => Promise<unknown>;
+  /**
+   * Create a fresh thread and send into it — what a note's "new chat" does, and
+   * what the Home hand-off does with the files it carries.
+   */
+  sendInNewChat: (content: string, options?: { files?: File[] }) => Promise<unknown>;
   /**
    * Branch the open thread into a copy. Optional `body` is sent as the first
    * new turn on the fork. No-op when there is no session id yet.

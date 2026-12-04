@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
 import { baxterChatSessionsKey } from "../../hooks/useBaxterChatSession";
+import { ChatArchiveCapNote } from "./ChatArchiveCapNote";
 import { relativeTime } from "./relativeTime";
 
 /**
@@ -71,6 +72,8 @@ export function ChatHistoryRail({
           </span>
         </button>
       ))}
+
+      <ChatArchiveCapNote count={entries.length} className="copilot-dock-rail-note" />
     </>
   );
 }

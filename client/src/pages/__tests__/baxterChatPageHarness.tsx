@@ -26,6 +26,57 @@ export const NO_WORKBENCH = {
 export const mockedApi = api as jest.Mocked<typeof api>;
 
 /**
+ * How many entries the archive listing returns, as the server does.
+ *
+ * `list_chat_sessions` orders `updated_at desc` with `limit=50`
+ * (server/loregarden/services/baxter_chat_service.py:350-361). The fake used to
+ * return Map insertion order with no cap, so a position assertion ("the
+ * previous conversation is the second entry") was measuring insertion order and
+ * would have read the *new* session second.
+ */
+export const ARCHIVE_PAGE_SIZE = 50;
+
+/** One archived thread, for a test that needs the scope to already hold some. */
+export function threadFixture(
+  overrides: Partial<BaxterChatSnapshot> & { id: string },
+): BaxterChatSnapshot {
+  return {
+    workspace_id: "w1",
+    scope: "workspace",
+    initiative_id: null,
+    host_workspace_slug: "loregarden",
+    mode: "general",
+    ...NO_WORKBENCH,
+    title: "Archived chat",
+    messages: [],
+    pending_approvals: [],
+    runtime: DEFAULT_RUNTIME,
+    run_status: "idle",
+    active_turn_id: null,
+    created_at: "2026-11-01T09:00:00.000Z",
+    updated_at: "2026-11-01T09:00:00.000Z",
+    ...overrides,
+  } as BaxterChatSnapshot;
+}
+
+/**
+ * Put a thread in the store the way the server already holds one.
+ *
+ * Needed for the Home hand-off criteria: an id the page holds but the store
+ * does not is cleared by the 404 reset in `useBaxterChatSession`, so a test
+ * that only sets `baxterChatSessionId` proves nothing — the send would land in
+ * a fresh session either way.
+ */
+export function seedThread(
+  threads: Map<string, BaxterChatSnapshot>,
+  overrides: Partial<BaxterChatSnapshot> & { id: string },
+): BaxterChatSnapshot {
+  const thread = threadFixture(overrides);
+  threads.set(thread.id, thread);
+  return thread;
+}
+
+/**
  * A stand-in for the server's thread store.
  *
  * The reply now lands on a persisted thread rather than in the send's response,
@@ -36,6 +87,11 @@ export const mockedApi = api as jest.Mocked<typeof api>;
 export function fakeChatServer(reply = "Model says ship Home polish.") {
   const threads = new Map<string, BaxterChatSnapshot>();
   let nextId = 1;
+  // Strictly increasing, because "newest first" has to be decidable: two
+  // creates or sends in the same millisecond would tie, and an ordering
+  // assertion would then pass or fail on the tie-break the sort happens to use.
+  let clock = Date.parse("2026-12-04T10:00:00.000Z");
+  const stamp = () => new Date((clock += 60_000)).toISOString();
 
   const snapshot = (id: string): BaxterChatSnapshot => {
     const found = threads.get(id);
@@ -58,8 +114,8 @@ export function fakeChatServer(reply = "Model says ship Home polish.") {
       runtime: DEFAULT_RUNTIME,
       run_status: "idle",
       active_turn_id: null,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      created_at: stamp(),
+      updated_at: stamp(),
     };
     threads.set(created.id, created);
     return created;
@@ -74,6 +130,9 @@ export function fakeChatServer(reply = "Model says ship Home polish.") {
     const thread = snapshot(id);
     const updated: BaxterChatSnapshot = {
       ...thread,
+      // The server touches the row on a send; without this the listing would
+      // order by creation and a resumed thread would never move to the top.
+      updated_at: stamp(),
       title: thread.messages.length ? thread.title : content,
       messages: [
         ...thread.messages,
@@ -108,14 +167,18 @@ export function fakeChatServer(reply = "Model says ship Home polish.") {
     return { deleted: id };
   });
   mockedApi.baxterChatSessions.mockImplementation(async () =>
-    [...threads.values()].map((thread) => ({
-      id: thread.id,
-      title: thread.title,
-      message_count: thread.messages.length,
-      preview: thread.messages[thread.messages.length - 1]?.content ?? "",
-      created_at: thread.created_at,
-      updated_at: thread.updated_at,
-    })),
+    [...threads.values()]
+      // As `list_chat_sessions` does: newest first, then the cap.
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .slice(0, ARCHIVE_PAGE_SIZE)
+      .map((thread) => ({
+        id: thread.id,
+        title: thread.title,
+        message_count: thread.messages.length,
+        preview: thread.messages[thread.messages.length - 1]?.content ?? "",
+        created_at: thread.created_at,
+        updated_at: thread.updated_at,
+      })),
   );
   return threads;
 }
@@ -160,9 +223,13 @@ export function resetBaxterChatPage() {
   sessionStorage.clear();
   // The workbench remembers being hidden; one test must not hide it for the next.
   localStorage.clear();
-  // Call history leaks between tests otherwise, so per-workspace assertions
-  // would see requests another test made.
-  jest.clearAllMocks();
+  // Reset, not clear: call history leaks between tests otherwise, so
+  // per-workspace assertions would see requests another test made — and a
+  // `mockImplementationOnce` that the test under way never consumed (a held
+  // create whose hand-off never ran, say) survives `clearAllMocks` and answers
+  // the *next* test's first call, which reads as a real failure in the wrong
+  // place. Every implementation this harness relies on is re-installed below.
+  jest.resetAllMocks();
   mockedApi.approvals.mockResolvedValue([]);
   mockedApi.ticket.mockRejectedValue(new ApiError(404, "Example ticket not found"));
   mockedApi.ticketTree.mockResolvedValue([]);
