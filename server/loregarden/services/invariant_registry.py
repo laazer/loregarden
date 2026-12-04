@@ -117,6 +117,7 @@ from loregarden.services.start_key_invariants import (
 from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
+from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
     retire_orphaned_partitions,
@@ -1369,6 +1370,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     IDLE_TICKETS_ARE_HELD,
     STALE_PARKS_ARE_CLOSED,
+    REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,

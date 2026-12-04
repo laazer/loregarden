@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import pytest
 from loregarden.core.state_machine import StateMachine
+from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -28,6 +29,7 @@ from loregarden.models.domain import (
     StageStatus,
     Ticket,
     TicketState,
+    UpdateTicketRequest,
     WorkflowInstance,
     WorkflowStageDef,
     WorkflowTemplate,
@@ -46,6 +48,7 @@ from loregarden.services.parallel_stage import (
 )
 from loregarden.services.rework_feedback import render_rework_feedback, rework_reroute_count
 from loregarden.services.stage_verdict import StageVerdict, routing_outcome
+from loregarden.services.superseded_report_blocks import blocked_on_a_superseded_report
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from loregarden.testing.factories import findings_fragment
@@ -1221,3 +1224,144 @@ def test_an_internal_complete_stage_reject_is_not_held_to_the_bar(db_session, tm
     )
     db_session.refresh(ticket)
     assert ticket.workflow_stage_key == "plan"
+
+
+# --------------------------------------------------------------------------- #
+# A requeue supersedes the claim of a run that started before it
+# --------------------------------------------------------------------------- #
+
+
+def _blocked_stdout() -> str:
+    return (
+        "Narrative.\n<<<LOREGARDEN_STAGE_REPORT>>>\n"
+        '{"status": "blocked", "confidence": 0.9}\n<<<END_STAGE_REPORT>>>\n'
+    )
+
+
+def _tool(session: Session, name: str, arguments: dict) -> dict:
+    return json.loads(execute_tool(session, name, normalize_tool_arguments(name, arguments)))
+
+
+def _requeued_with_blocked_run(
+    session: Session, tmp_path, *, blocked_after_requeue: bool
+) -> tuple[Ticket, OrchestrationRun, WorkflowStageDef]:
+    """A stage requeued, with a run reporting `blocked` before or after the requeue."""
+    ticket, orch, stage, _ = _running_ticket(session, tmp_path)
+
+    def blocked_run() -> None:
+        _agent_run(
+            session, ticket, orch, agent_id="spec", stage_key=stage.key, stdout=_blocked_stdout()
+        )
+
+    if not blocked_after_requeue:
+        blocked_run()
+    _tool(
+        session,
+        "loregarden_requeue_ticket",
+        {"ticket_id": ticket.id, "stage_key": stage.key, "reason": "The environment is fixed."},
+    )
+    if blocked_after_requeue:
+        blocked_run()
+    return ticket, orch, stage
+
+
+def _requeue_then_pass(
+    session: Session, tmp_path, *, blocked_after_requeue: bool
+) -> tuple[Ticket, WorkflowStageDef, dict]:
+    """A stage blocked by its run's report, requeued, then passed by the orchestrator."""
+    ticket, orch, stage = _requeued_with_blocked_run(
+        session, tmp_path, blocked_after_requeue=blocked_after_requeue
+    )
+    reply = _tool(
+        session,
+        "loregarden_complete_stage",
+        {"run_id": orch.id, "stage_key": stage.key, "outcome": "pass", "findings": []},
+    )
+    session.refresh(ticket)
+    return ticket, stage, reply
+
+
+def test_a_requeue_supersedes_a_blocked_report_from_before_it(db_session, tmp_path):
+    """blob-sprite-studio-227: the requeued stage's pass re-blocked on the old report."""
+    ticket, stage, reply = _requeue_then_pass(db_session, tmp_path, blocked_after_requeue=False)
+
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+    assert ticket.state is not TicketState.BLOCKED
+    assert "report:blocked" not in (ticket.blocking_issues or "")
+    assert (reply["accepted"], reply["verdict"], reply["stage_status"]) == (True, "pass", "done")
+
+
+def test_a_requeue_upstream_supersedes_a_later_stages_blocked_report(db_session, tmp_path):
+    """`requeue_stage` resets the BLOCKED stages after the requeued one; their old runs go too."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    _agent_run(
+        db_session,
+        ticket,
+        orch,
+        agent_id="backend_implementer",
+        stage_key="implement",
+        stdout=_blocked_stdout(),
+    )
+    OrchestrationService(db_session).update_ticket_manual(
+        ticket, UpdateTicketRequest(stage_key="implement", stage_status=StageStatus.BLOCKED)
+    )
+    _tool(
+        db_session,
+        "loregarden_requeue_ticket",
+        {"ticket_id": ticket.id, "stage_key": stage.key, "reason": "The environment is fixed."},
+    )
+
+    for key in (stage.key, "implement"):
+        reply = _tool(
+            db_session,
+            "loregarden_complete_stage",
+            {"run_id": orch.id, "stage_key": key, "outcome": "pass", "findings": []},
+        )
+        assert reply["accepted"] is True, reply
+
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, "implement") is StageStatus.DONE
+    assert ticket.state is not TicketState.BLOCKED
+
+
+def test_a_blocked_report_from_after_the_requeue_still_blocks(db_session, tmp_path):
+    ticket, stage, reply = _requeue_then_pass(db_session, tmp_path, blocked_after_requeue=True)
+
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.BLOCKED
+    assert "report:blocked" in reply["unresolved"]
+    assert (reply["ok"], reply["accepted"], reply["verdict"]) == (True, False, "blocked")
+    assert "report:blocked" in reply["overruled"]
+
+
+def test_complete_stage_reply_names_what_overruled_a_pass(db_session, tmp_path):
+    """A vetoed pass used to answer a bare ok:true; the reply now says what beat it."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    _incomplete_handoff(db_session, ticket)
+
+    reply = _tool(
+        db_session,
+        "loregarden_complete_stage",
+        {"run_id": orch.id, "stage_key": stage.key, "outcome": "pass", "findings": []},
+    )
+
+    assert reply["accepted"] is False
+    assert reply["verdict"] != "pass" and reply["stage_status"] != "done"
+    assert reply["unresolved"] and all(name in reply["overruled"] for name in reply["unresolved"])
+
+
+@pytest.mark.parametrize("blocked_after_requeue", [False, True])
+def test_the_invariant_finds_a_block_standing_on_a_superseded_report(
+    db_session, tmp_path, blocked_after_requeue
+):
+    """The pre-fix shape: re-blocked on `report:blocked` from a run older than the requeue."""
+    ticket, _, _ = _requeued_with_blocked_run(
+        db_session, tmp_path, blocked_after_requeue=blocked_after_requeue
+    )
+    db_session.refresh(ticket)
+    ticket.state, ticket.blocking_issues = TicketState.BLOCKED, "report:blocked"
+    db_session.add(ticket)
+    db_session.commit()
+
+    found = [v.ticket_id for v in blocked_on_a_superseded_report(db_session)]
+
+    assert (ticket.id in found) is not blocked_after_requeue

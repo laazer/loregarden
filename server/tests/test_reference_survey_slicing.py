@@ -18,8 +18,8 @@ from unittest import mock
 import loregarden
 import pytest
 from loregarden.config import settings
-from loregarden.models.domain.survey_enums import LicenceUse, SurveyReadState
-from loregarden.models.domain.survey_tables import SurveyCoverage
+from loregarden.models.domain.survey_enums import LicenceUse, SurveyPassMode, SurveyReadState
+from loregarden.models.domain.survey_tables import SurveyCoverage, SurveyPass, SurveySource
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.invariant_registry import SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD
 from loregarden.services.reference_survey import feeder, map_repair
@@ -40,6 +40,7 @@ from loregarden.services.reference_survey.passes import (
     store_map,
 )
 from loregarden.services.reference_survey.schemas import ReadIn
+from loregarden.services.ticket_growth_guard import MAX_DESCRIPTION_CHARS, guard_description_growth
 from sqlmodel import Session
 from tests.source_ast import parse_path
 from tests.survey_support import build_world, running_pass, write_tree
@@ -322,3 +323,43 @@ def test_a_source_refused_on_licence_is_not_reported(cloned) -> None:
     session.add(source)
     session.commit()
     assert SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.detect(session) == []
+
+
+def _scoped_pass(question: str = "") -> tuple[SurveySource, SurveyPass]:
+    source = SurveySource(workspace_id="ws", url="https://github.com/o/big", name="big")
+    survey_pass = SurveyPass(
+        source_id=source.id,
+        ordinal=7,
+        mode=SurveyPassMode.SCOPED,
+        question=question,
+        file_budget=60,
+    )
+    return source, survey_pass
+
+
+def test_a_scoped_pass_over_a_large_map_still_creates_its_carrier() -> None:
+    # A scoped pass's slice is every map leaf; 3,000 of them once took the
+    # carrier's description past the cap and wedged the head of the queue.
+    source, survey_pass = _scoped_pass()
+    paths = [f"browser_tests/tests/area_{i:04d}/component.spec.ts-snapshots" for i in range(3000)]
+    text = feeder._brief(source, survey_pass, paths, None, ["loregarden"], [], [], [])
+    guard_description_growth(None, text)
+    listed = text.count("-snapshots`")
+    assert 0 < listed < len(paths)
+    assert f"and {len(paths) - listed} more (the full slice is in the brief)" in text
+    assert f"action=brief pass_id={survey_pass.id}" in text
+
+
+def test_a_brief_over_the_cap_is_cut_to_fit_and_says_where_the_rest_is() -> None:
+    source, survey_pass = _scoped_pass(question="q" * (MAX_DESCRIPTION_CHARS * 2))
+    text = feeder._brief(source, survey_pass, ["src"], None, ["loregarden"], [], [], [])
+    guard_description_growth(None, text)
+    assert len(text) <= MAX_DESCRIPTION_CHARS
+    assert text.endswith(f"`loregarden_survey_pass action=brief pass_id={survey_pass.id}`.")
+
+
+def test_a_small_brief_is_untouched() -> None:
+    source, survey_pass = _scoped_pass(question="how do they batch?")
+    text = feeder._brief(source, survey_pass, ["a", "b"], None, ["loregarden"], [], [], [])
+    assert "cut to fit" not in text
+    assert "**Slice (2 map paths, budget 60 files):** `a`, `b`" in text

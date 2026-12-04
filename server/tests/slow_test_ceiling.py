@@ -48,6 +48,15 @@ report is how you find out before you push. Even in CI the ceiling is scaled by
 the run queue per core, ``CEILING_SECONDS * max(1, load1 / cpus)``, so a runner
 oversubscribed by its own workers gets headroom and an idle one the plain 5 s.
 
+**Where the time went.** A breach that cannot be reproduced is a claim nobody
+can check: ``test_random_nested_claims_never_deadlock_or_overbook[2]`` took
+12.56 s in one CI run and again on its warm rerun (0.4-0.7 s in every other
+profiled run, 180 local runs under load never past 0.73 s), and nothing said
+where those seconds went. So a watchdog thread samples the test's own stack
+when it crosses the ceiling and twice more while it stays over, and the breach
+message carries those samples: a busy wait on a SQLite lock, a subprocess, a
+`time.sleep` or plain Python each name themselves.
+
 A blank or missing ``reason`` fails everywhere: that is not a timing question.
 
 Not enforced under ``--pdb``/``--trace`` (a person is stepping through it) or under
@@ -58,7 +67,10 @@ failure would count as a killed mutant: a wrong oracle that reports green.
 from __future__ import annotations
 
 import os
+import sys
+import threading
 import time
+import traceback
 from collections.abc import Callable, Generator, Iterable, Mapping
 
 import pytest
@@ -82,6 +94,11 @@ _REPORTED = "slow_test_ceiling"
 #: What a breach reruns on, matched by pytest-rerunfailures against
 #: ``f"{type(exc).__name__}: {exc}"``.
 _RERUN_ON = r"^SlowTestCeilingExceeded: "
+
+#: Stack samples a breach carries: at the ceiling, then two more while still over.
+SAMPLES = 3
+#: Innermost frames kept per sample; the outer ones are pytest's own call chain.
+SAMPLE_FRAMES = 10
 
 
 class SlowTestCeilingExceeded(pytest.fail.Exception):
@@ -128,6 +145,74 @@ def over_ceiling_message(nodeid: str, seconds: float, ceiling: float, factor: fl
     )
 
 
+class StackWatch:
+    """One daemon thread that samples a test thread's stack once it runs over.
+
+    Armed at the start of each test's call with the time it has left, disarmed
+    at the end; it only wakes for a test that is still running at its deadline,
+    so a test under the ceiling costs two condition-variable calls.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.perf_counter) -> None:
+        self._clock = clock
+        self._cond = threading.Condition()
+        self._target: int | None = None
+        self._started = 0.0
+        self._next = 0.0
+        self._period = 0.0
+        self._samples: list[str] = []
+        self._thread: threading.Thread | None = None
+
+    def arm(self, *, elapsed: float, deadline: float) -> None:
+        """Watch the calling thread; `elapsed` already spent, first sample at `deadline`."""
+        with self._cond:
+            now = self._clock()
+            self._target = threading.get_ident()
+            self._started = now - elapsed
+            self._next = now + max(0.0, deadline - elapsed)
+            self._period = max(deadline / 2, 0.01)
+            self._samples = []
+            if self._thread is None:
+                self._thread = threading.Thread(
+                    target=self._run, name="slow-test-ceiling-watch", daemon=True
+                )
+                self._thread.start()
+            self._cond.notify()
+
+    def disarm(self) -> list[str]:
+        """Stop watching; the samples taken while this test was over its deadline."""
+        with self._cond:
+            self._target = None
+            samples, self._samples = self._samples, []
+            return samples
+
+    def _run(self) -> None:
+        with self._cond:
+            while True:
+                if self._target is None or len(self._samples) >= SAMPLES:
+                    self._cond.wait()
+                    continue
+                wait = self._next - self._clock()
+                if wait > 0:
+                    self._cond.wait(wait)
+                    continue
+                frame = sys._current_frames().get(self._target)
+                if frame is not None:
+                    elapsed = self._clock() - self._started
+                    stack = "".join(traceback.format_stack(frame)[-SAMPLE_FRAMES:])
+                    self._samples.append(f"  at {elapsed:.2f}s:\n{stack}")
+                self._next += self._period
+
+
+def with_samples(message: str, samples: list[str]) -> str:
+    if not samples:
+        return message
+    return (
+        f"{message}\nWhere it was while over the ceiling (the test thread's innermost "
+        f"{SAMPLE_FRAMES} frames, sampled):\n" + "".join(samples)
+    )
+
+
 class SlowTestCeiling:
     """The pytest plugin. Registered by conftest.py's `pytest_configure`."""
 
@@ -139,7 +224,10 @@ class SlowTestCeiling:
         self._fixture_seconds: dict[str, float] = {}
         #: Call + function-scoped setup, per test, from the call wrapper to the report.
         self._seconds: dict[str, float] = {}
+        #: Stack samples taken while a test was over the ceiling, for its report.
+        self._samples: dict[str, list[str]] = {}
         self._current: str | None = None
+        self._watch = StackWatch()
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_setup(self, item: pytest.Item) -> Generator[None, None, None]:
@@ -159,18 +247,29 @@ class SlowTestCeiling:
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_call(self, item: pytest.Item) -> Generator[None, None, None]:
+        applies = self._applies(item)
+        if applies:
+            self._watch.arm(
+                elapsed=self._fixture_seconds.get(item.nodeid, 0.0),
+                deadline=CEILING_SECONDS * load_factor(),
+            )
         started = time.perf_counter()
-        outcome = yield
+        try:
+            outcome = yield
+        finally:
+            samples = self._watch.disarm() if applies else []
+        # Popped only now: a fixture the test requests mid-call
+        # (request.getfixturevalue) still adds its setup time to this key.
         seconds = self._fixture_seconds.pop(item.nodeid, 0.0) + time.perf_counter() - started
         self._seconds[item.nodeid] = seconds
-        if not self._fail or outcome.excinfo is not None or not self._applies(item):
+        self._samples[item.nodeid] = samples
+        if not self._fail or outcome.excinfo is not None or not applies:
             return
         factor = load_factor()
         ceiling = CEILING_SECONDS * factor
         if seconds > ceiling:
-            outcome.force_exception(
-                SlowTestCeilingExceeded(over_ceiling_message(item.nodeid, seconds, ceiling, factor))
-            )
+            message = over_ceiling_message(item.nodeid, seconds, ceiling, factor)
+            outcome.force_exception(SlowTestCeilingExceeded(with_samples(message, samples)))
 
     def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> None:
         """In CI, give every item one warm rerun for a breach and nothing else.
@@ -191,15 +290,15 @@ class SlowTestCeiling:
         self._current = None
         report = outcome.get_result()
         seconds = self._seconds.pop(item.nodeid, 0.0)
+        samples = self._samples.pop(item.nodeid, [])
         # In CI the call wrapper already failed it; here only the local report.
         if self._fail or not report.passed or not self._applies(item):
             return
         factor = load_factor()
         ceiling = CEILING_SECONDS * factor
         if seconds > ceiling:
-            report.user_properties.append(
-                (_REPORTED, over_ceiling_message(item.nodeid, seconds, ceiling, factor))
-            )
+            message = over_ceiling_message(item.nodeid, seconds, ceiling, factor)
+            report.user_properties.append((_REPORTED, with_samples(message, samples)))
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         """Collect reported (not failed) overruns, from this process or an xdist worker."""

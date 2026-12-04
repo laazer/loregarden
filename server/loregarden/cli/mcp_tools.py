@@ -29,7 +29,12 @@ from loregarden.config import settings
 from loregarden.db import session as db_session
 from loregarden.db.migrations import MIGRATIONS
 from loregarden.db.migrations_runner import unknown_migration_ids
-from loregarden.mcp.caller import orchestrated_from_env, run_id_from_env
+from loregarden.mcp.caller import (
+    chat_run_id_from_env,
+    chat_turn_caller,
+    orchestrated_from_env,
+    run_id_from_env,
+)
 from loregarden.mcp.tool_ids import READ_ONLY_MCP_TOOLS, McpTool
 from loregarden.mcp.tools import TOOL_DEFINITIONS, execute_tool
 from loregarden.services.operations import Transport
@@ -357,10 +362,12 @@ def _run_call(args: argparse.Namespace) -> str:
     # agent falling back to this CLI gets the pipeline policy without having to
     # remember a flag. `--orchestrated` can only add the policy, never remove it.
     orchestrated = args.orchestrated or orchestrated_from_env(os.environ)
-    return _run_tool(
-        tool["name"],
-        arguments,
-        orchestrated=orchestrated,
-        run_id=run_id_from_env(os.environ),
-        allow_stale=args.allow_stale,
-    )
+    # A chat turn's shell carries its turn id the same way (`CHAT_RUN_ENV`).
+    with chat_turn_caller("" if orchestrated else chat_run_id_from_env(os.environ)):
+        return _run_tool(
+            tool["name"],
+            arguments,
+            orchestrated=orchestrated,
+            run_id=run_id_from_env(os.environ),
+            allow_stale=args.allow_stale,
+        )

@@ -16,10 +16,17 @@ from unittest import mock
 import pytest
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tools import execute_tool
-from loregarden.models.domain import Artifact, OrchestrationRun, OrchestratorDecision, Ticket
+from loregarden.models.domain import (
+    Artifact,
+    OrchestrationRun,
+    OrchestratorDecision,
+    StageReportStatus,
+    Ticket,
+)
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.queue_admission import QueueAdmissionService, Reservation
+from loregarden.services.stage_verdict import StageCompletion, StageVerdict
 from loregarden.services.ticket_dependencies import TicketDependencyService
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_orchestration_run, make_workspace_ticket
@@ -116,8 +123,11 @@ def test_rest_and_mcp_complete_stage_reply_with_one_shape(client, db_session, ru
 
 def test_rest_complete_stage_keeps_its_findings(client, run):
     finding = {"summary": "the empty state says nothing", "blocking": False}
+    settled = StageCompletion(
+        claimed=StageReportStatus.PASS, verdict=StageVerdict(StageReportStatus.PASS, ())
+    )
     with mock.patch.object(
-        OrchestrationCallbackService, "complete_stage", return_value=None
+        OrchestrationCallbackService, "complete_stage", return_value=settled
     ) as complete:
         _post(client, run.id, "complete_stage", {"stage_key": "plan", "findings": [finding]})
 

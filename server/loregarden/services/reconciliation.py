@@ -105,6 +105,7 @@ from loregarden.services.invariant_registry import (
     QUEUED_OVERRIDES_APPLY,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
+    REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
     RUN_FILINGS_ARE_FINDINGS,
     RUN_PARENTS_END_WITH_THEIR_RUN,
@@ -475,6 +476,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # requeue, a hand move): every answer on it would move a stage it no longer
     # describes (lg-workflow-integrity-2759). Closed as superseded.
     _invariant(STALE_PARKS_ARE_CLOSED),
+    # A ticket re-blocked on a report its stage's requeue superseded: the
+    # orchestrator's pass read the old run's `report:blocked` (blob-sprite-studio-227).
+    # Report-only: running the stage again is the operator's call.
+    _invariant(REQUEUES_SUPERSEDE_EARLIER_REPORTS),
     # A stage sign-off waiting on a person whose ticket's review kit says nothing
     # is theirs to judge: opened outside a run, or the kit came later
     # (lg-gate-studio-2810). Approved, with the kit's proof on the history.
