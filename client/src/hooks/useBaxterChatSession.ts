@@ -143,10 +143,12 @@ export function useBaxterChatSessionAt(
       content,
       skill = "",
       files = [],
+      answersQuestion,
     }: {
       content: string;
       skill?: string;
       files?: File[];
+      answersQuestion?: string;
     }) => {
       let id = sessionId;
       if (!id) {
@@ -161,7 +163,7 @@ export function useBaxterChatSessionAt(
         const stored = await api.uploadBaxterChatAttachment(scope, id, file);
         attachmentIds.push(stored.id);
       }
-      return api.sendBaxterChatMessage(scope, id, content, skill, attachmentIds);
+      return api.sendBaxterChatMessage(scope, id, content, skill, attachmentIds, answersQuestion);
     },
     onSuccess: (result) => {
       // The POST returns the thread with the user turn already on it, so the
@@ -320,7 +322,12 @@ export function useBaxterChatSessionAt(
         ? (saveRuntime.error as Error)?.message || "Failed to save model settings"
       : null,
     send: (content: string, options) =>
-      sendMessage.mutateAsync({ content, skill: options?.skill, files: options?.files }),
+      sendMessage.mutateAsync({
+        content,
+        skill: options?.skill,
+        files: options?.files,
+        answersQuestion: options?.answersQuestion,
+      }),
     sendInNewChat: (content: string) => sendInNewChat.mutateAsync(content),
     forkSession: (body = "") => forkSession.mutateAsync({ body }),
     forkFromMessage: (messageId: string) =>

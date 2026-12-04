@@ -265,9 +265,14 @@ def chat_ui_primitives_blocks() -> list[str]:
         "  Stop only after all items are checked, or after emitting a `qa`",
         "  card for a concrete blocker, required approval, or operator input.",
         "- To ask the operator before proceeding, emit `qa`: one or more",
-        "  free-text questions in `items`. It has no choices or options field;",
-        "  to offer choices, list them in the question or in prose above it.",
+        "  questions in `items`. When the answer is one of a few known choices",
+        "  (restart, skip, wait…), give the item 2-4 `options`, each a short",
+        "  `label` and an optional `description`; the operator clicks one and it",
+        "  comes back as their next message. Set `allow_other: true` when none of",
+        "  the options may fit. Leave `options` out for a free-text answer.",
         '  Example: ```loregarden\\n{"primitive":"qa","title":"Before I file it",'
-        '"items":[{"id":"scope","question":"File it in loregarden or blobert?"}]}\\n```',
+        '"items":[{"id":"scope","question":"Where should I file it?",'
+        '"options":[{"label":"loregarden"},{"label":"blobert"}],'
+        '"allow_other":true}]}\\n```',
         "- After creating a ticket via MCP, emit `ticket` with the real returned id.",
     ]
