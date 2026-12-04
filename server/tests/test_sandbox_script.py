@@ -33,7 +33,7 @@ DEV_CLIENT_SH = REPO_ROOT / "scripts" / "dev-client.sh"
 CHECK_NODE_VERSION = REPO_ROOT / "client" / "scripts" / "check-node-version.cjs"
 
 #: The range the repository itself declares; the harness's default, so a test
-#: that says nothing about node runs against the real requirement (AC11).
+#: that says nothing about node runs against the real requirement (AC10).
 REPO_ENGINES_NODE: str = json.loads((REPO_ROOT / "client" / "package.json").read_text())["engines"][
     "node"
 ]
@@ -48,11 +48,11 @@ FIX_CLAUSE = " — run `nvm use` in the repo root (reads .nvmrc), or install a s
 
 #: Externals `sandbox.sh` reaches before the node check — everything else it
 #: uses up to that point (`cd`, `pwd`, `echo`, `command -v`) is a bash builtin.
-#: AC9 builds its PATH from where these resolve, not from a hardcoded prefix.
+#: AC8 builds its PATH from where these resolve, not from a hardcoded prefix.
 COMMANDS_BEFORE_THE_CHECK = ("dirname",)
 
 #: A stub CLI that records having run, so "nothing else runs" is observable
-#: rather than inferred from the absence of output (AC6c).
+#: rather than inferred from the absence of output (AC5c).
 CLI_LEAVES_A_MARKER = 'touch "$(dirname "$0")/../cli-ran"\n'
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -238,7 +238,7 @@ def test_the_summary_comment_is_the_line_the_wrapper_echoes(tmp_path):
 
 
 def test_no_node_on_path_is_refused_with_the_dev_client_line(tmp_path):
-    """AC1/AC9: with no node reachable, exactly `NO_NODE_LINE` on stderr, exit 1.
+    """AC1/AC8: with no node reachable, exactly `NO_NODE_LINE` on stderr, exit 1.
 
     The PATH is derived (see `_path_without_node`), so this asserts the script's
     behaviour rather than this host's `/usr/bin` contents.
@@ -248,7 +248,7 @@ def test_no_node_on_path_is_refused_with_the_dev_client_line(tmp_path):
     result = _run(root, path=_path_without_node())
 
     assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
-    # AC12: one \n-terminated line, and no second line.
+    # AC11: one \n-terminated line, and no second line.
     assert result.stderr == NO_NODE_LINE + "\n", repr(result.stderr)
     assert NO_NODE_LINE not in result.stdout, "the refusal belongs on stderr"
     assert not (root / "data" / "sandbox").exists()
@@ -271,7 +271,7 @@ def test_the_no_node_line_is_the_one_dev_client_already_prints(tmp_path):
 
 
 def test_an_out_of_range_node_is_refused_naming_the_version_and_the_range(tmp_path):
-    """AC2/AC8: `sandbox: ` + the checker's own output + the fix clause, exit 1.
+    """AC2/AC7: `sandbox: ` + the checker's own output + the fix clause, exit 1.
 
     The out-of-range condition is produced by the fake checkout's DECLARED
     range, so the oracle is the real checker running under the real node — not
@@ -292,7 +292,7 @@ def test_an_out_of_range_node_is_refused_naming_the_version_and_the_range(tmp_pa
 
     assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
     # byte-for-byte: the script must not reformat, truncate, re-quote or
-    # re-order the checker's text, and must add no second line (AC2, AC12)
+    # re-order the checker's text, and must add no second line (AC2, AC11)
     assert result.stderr == expected + "\n", repr(result.stderr)
     assert "is not supported" not in result.stdout, "the refusal belongs on stderr"
     assert not (root / "data" / "sandbox").exists()
@@ -300,7 +300,7 @@ def test_an_out_of_range_node_is_refused_naming_the_version_and_the_range(tmp_pa
 
 
 def test_a_checker_exit_2_refuses_identically(tmp_path):
-    """AC3/AC10: an unreadable range is no evidence the bad state was avoided.
+    """AC3/AC9: an unreadable range is no evidence the bad state was avoided.
 
     Kills the `|| true` / `if [[ $? -eq 1 ]]` mutant, which falls through to the
     launch on exit 2 — exactly the "Vite dies on syntax and the process still
@@ -324,7 +324,7 @@ def test_a_checker_exit_2_refuses_identically(tmp_path):
 
 
 def test_an_unknown_argument_still_beats_the_node_refusal(tmp_path):
-    """AC6a/AC6b: an operator's typo is named before their toolchain.
+    """AC5a/AC5b: an operator's typo is named before their toolchain.
 
     With no node reachable at all, `--bogus` must still exit 2 with the
     argument error. Kills a mutant that puts the check above the argument loop
@@ -340,7 +340,7 @@ def test_an_unknown_argument_still_beats_the_node_refusal(tmp_path):
 
 
 def test_the_checker_is_found_from_a_cwd_that_is_not_the_checkout(tmp_path):
-    """AC5: the checker is invoked by absolute path, `$ROOT/client/...`.
+    """AC4b: the checker is invoked by absolute path, `$ROOT/client/...`.
 
     At the insertion point the cwd is still wherever the operator ran
     `task sandbox` from (the script's own `cd "$ROOT/client"` is far below), so
@@ -369,7 +369,7 @@ def test_the_checker_is_found_from_a_cwd_that_is_not_the_checkout(tmp_path):
 
 
 def test_a_supported_node_prints_nothing_and_the_script_carries_on(tmp_path):
-    """AC7: under a node inside the range the check is invisible.
+    """AC6: under a node inside the range the check is invisible.
 
     Kills the mutant that refuses unconditionally (or that inverts the
     comparison): the stub CLI must be reached, and nothing about node may reach
@@ -397,7 +397,7 @@ def test_a_supported_node_prints_nothing_and_the_script_carries_on(tmp_path):
 
 
 def test_the_script_declares_no_node_version_of_its_own():
-    """AC4: the requirement is read from `client/package.json`, never copied.
+    """AC4a: the requirement is read from `client/package.json`, never copied.
 
     A second copy of the range is how this class of bug spreads: the copy and
     the manifest drift, and the refusal starts naming a requirement nothing
@@ -413,12 +413,31 @@ def test_the_script_declares_no_node_version_of_its_own():
 
 
 def test_the_refusals_each_end_in_a_runnable_command():
-    """AC12: the operator's question ends in something they can type.
+    """AC11: the operator's question ends in something they can type.
 
     A refusal that only describes the problem leaves them where they started.
     """
     assert NO_NODE_LINE.endswith("(`nvm use` in the repo root reads .nvmrc)")
     assert FIX_CLAUSE.endswith("or install a supported Node")
     assert "`nvm use`" in FIX_CLAUSE
-    # AC12's measured volume, against the live range
+    # AC11's measured volume, against the live range
     assert len(NO_NODE_LINE) == 124, len(NO_NODE_LINE)
+
+
+def test_the_out_of_range_refusal_is_the_length_the_spec_measured():
+    """AC11: the 194-character figure, and why it must not be shortened.
+
+    The wording is pinned verbatim by AC2, so the volume is a consequence of it
+    rather than a budget to hit — 194 characters cannot wrap into the two visual
+    lines the inherited criterion claimed. Recorded as a test so that a later
+    "let's trim this message" edit has to argue with the criterion rather than
+    with nobody. Composed for Node 14.21.3, the version the bug was observed
+    under, against the range the repository declares today.
+    """
+    line = (
+        "sandbox: Node v14.21.3 is not supported; "
+        f'client/package.json engines.node requires "{REPO_ENGINES_NODE}"' + FIX_CLAUSE
+    )
+
+    assert len(line) == 194, len(line)
+    assert -(-len(line) // 80) == 3, "no longer three visual lines at 80 columns"
