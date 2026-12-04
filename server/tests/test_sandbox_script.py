@@ -17,8 +17,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.repo_paths import REPO_ROOT
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 SANDBOX_SH = REPO_ROOT / "scripts" / "sandbox.sh"
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
