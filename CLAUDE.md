@@ -750,8 +750,11 @@ A fix that leaves nothing persisted (a crash, a wrong label, a typo) says
 
 The gates encode the standards this repo has decided on. Tripping one is not an obstacle between
 you and your change; it *is* part of your change. Fix the cause and move on; do not ask which
-gate to skip, and never reach for `--no-verify`, `LEFTHOOK=0`, or `LEFTHOOK_EXCLUDE` (a
-`PreToolUse` hook denies the first of these outright).
+gate to skip, and never reach for `--no-verify`, `LEFTHOOK=0`, or `LEFTHOOK_EXCLUDE`.
+`agents/hook_bypass_guard.py` denies all three, plus `git commit -n` and `git -c
+core.hooksPath=…`, as a `PreToolUse` hook in this repo's `.claude/settings.json`, the
+loregarden plugin, and every Claude or Cursor run the control plane spawns; the permission
+bridge gives the same answer. Codex and opencode runs get no such hook.
 
 This includes the case that feels unfair: **a file already over a limit before you touched it.**
 The size, complexity and organization gates run on the whole staged file, not on your diff, so

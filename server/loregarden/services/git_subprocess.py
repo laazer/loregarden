@@ -137,6 +137,46 @@ def git_common_dir(cwd: str | Path | None, global_options: Sequence[str] = ()) -
     return Path(found.stdout.strip()) if found.returncode == 0 else None
 
 
+class GitDirsUnresolved(RuntimeError):
+    """git could not say where a checkout's git dirs are (not merely "no repository")."""
+
+
+def linked_worktree_git_dirs(root: Path) -> tuple[Path, ...]:
+    """The private git dir and the shared common dir of the linked worktree at `root`.
+
+    Empty when `root` is not a linked worktree: a main checkout keeps both under
+    its own `.git`, and a directory outside any repository has none. A linked
+    worktree's are `<repo>/.git/worktrees/<name>` (index, HEAD) and `<repo>/.git`
+    (objects, refs), both outside the worktree, which is what a sandbox scoped to
+    the worktree must be told about before `git add` or `git commit` can work.
+
+    Raises `GitDirsUnresolved` when git fails for any other reason, so a caller
+    can tell "nothing to grant" from "could not find out".
+    """
+    try:
+        found = run_git(
+            ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise GitDirsUnresolved(f"git rev-parse at {root}: {exc}") from exc
+    if found.returncode != 0:
+        if "not a git repository" in found.stderr:
+            return ()
+        raise GitDirsUnresolved(
+            f"git rev-parse at {root} exited {found.returncode}: {found.stderr.strip()}"
+        )
+    lines = found.stdout.splitlines()
+    if len(lines) != 2:
+        raise GitDirsUnresolved(f"git rev-parse at {root} printed {found.stdout!r}")
+    git_dir, common_dir = (Path(line) for line in lines)
+    return () if git_dir == common_dir else (git_dir, common_dir)
+
+
 @contextmanager
 def worktree_admin_lock(common_dir: Path) -> Iterator[None]:
     """Hold the repository's worktree-admin lock: one add/remove/prune at a time.
