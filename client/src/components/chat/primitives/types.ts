@@ -232,11 +232,47 @@ export interface CommitPart {
   title?: string | null;
 }
 
+/** One answer the operator can pick with a click instead of typing it. */
+export interface QAOption {
+  label: string;
+  description?: string;
+}
+
 export interface QAItem {
   id: string;
   question: string;
   answer?: string;
+  /** 2–4 choices; absent or empty is a free-text question. */
+  options?: QAOption[];
+  /** A free-text answer beside the options, for when none fits. */
+  allow_other?: boolean;
 }
+
+/** Whether `item` is a choice (2–4 options) rather than a free-text question. */
+export function isChoice(item: QAItem): boolean {
+  return (item.options?.length ?? 0) >= 2;
+}
+
+/**
+ * How a card sends the operator's reply into its conversation.
+ *
+ * Resolves once the turn is accepted and rejects when it is not, so a card can
+ * hold its controls while the send is in flight and say so when it failed. A
+ * host that cannot send returns nothing, which a card treats as accepted.
+ */
+export type PrimitiveSubmit = (content: string) => Promise<unknown> | void;
+
+/** What a thread adds when it binds a card's reply to the message the card came in. */
+export interface PrimitiveSubmitOptions {
+  /** The assistant message holding the question this reply answers. */
+  answersQuestion?: string;
+}
+
+/** A thread's sender: the card's reply plus which message it answers. */
+export type ThreadPrimitiveSubmit = (
+  content: string,
+  options?: PrimitiveSubmitOptions,
+) => Promise<unknown> | void;
 
 /**
  * The first user message after a card's own message, as the thread sees it.

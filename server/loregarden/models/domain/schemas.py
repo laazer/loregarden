@@ -906,6 +906,9 @@ class ApprovalAction(SQLModel):
 class TriageMessageCreate(SQLModel):
     content: str
     auto_approve: bool = False
+    #: The assistant message holding the question card this message answers.
+    #: Refused when that card is not a question here or is already answered.
+    answers_question: str | None = None
 
 
 class BtwQuestionCreate(SQLModel):

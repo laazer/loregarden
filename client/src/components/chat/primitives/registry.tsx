@@ -24,14 +24,14 @@ import { TicketListPrimitive } from "./TicketListPrimitive";
 import { TicketPrimitive } from "./TicketPrimitive";
 import { TicketWorkflowPrimitive } from "./TicketWorkflowPrimitive";
 import { TodoListPrimitive } from "./TodoListPrimitive";
-import type { ChatPart, LaterUserReply, PrimitiveKind, UnknownPart } from "./types";
+import type { ChatPart, LaterUserReply, PrimitiveKind, PrimitiveSubmit, UnknownPart } from "./types";
 import { WorkflowPrimitive } from "./WorkflowPrimitive";
 import { WorkspacePrimitive } from "./WorkspacePrimitive";
 import { MarkdownContent } from "../MarkdownContent";
 
 type Renderer = ComponentType<{
   part: never;
-  onSubmit?: (content: string) => void;
+  onSubmit?: PrimitiveSubmit;
   laterUserReply?: LaterUserReply | null;
 }>;
 
@@ -96,7 +96,7 @@ export const PRIMITIVE_RENDERERS: Record<PrimitiveKind, Renderer> = {
  * operator had already answered. `null` is the honest answer where nothing did.
  */
 export interface ChatPartContext {
-  onSubmit?: (content: string) => void;
+  onSubmit?: PrimitiveSubmit;
   laterUserReply: LaterUserReply | null;
 }
 
@@ -112,7 +112,7 @@ export function renderChatPart(
   }
   const Comp = Renderer as ComponentType<{
     part: ChatPart;
-    onSubmit?: (content: string) => void;
+    onSubmit?: PrimitiveSubmit;
     laterUserReply?: LaterUserReply | null;
   }>;
   return (
