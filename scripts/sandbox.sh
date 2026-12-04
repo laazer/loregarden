@@ -34,6 +34,23 @@ for arg in "$@"; do
   esac
 done
 
+# Before anything starts Vite: under a Node older than client/package.json
+# engines.node, Vite dies on syntax it cannot parse and the process still exits
+# 0, so the client simply never appears. Refused here, above the snapshot, so a
+# bad node costs one line instead of a ~2.5 GB copy. Same wording as
+# scripts/dev-client.sh, so the two launchers never describe one machine
+# differently; the checker owns the version found and the range required.
+if ! command -v node >/dev/null 2>&1; then
+  echo "sandbox: node not found — install a Node matching client/package.json engines.node (\`nvm use\` in the repo root reads .nvmrc)" >&2
+  exit 1
+fi
+# any non-zero, not just 1: the checker's exit 2 ("cannot check the Node
+# version") is no evidence the bad state was avoided.
+if ! node_problem="$(node "$ROOT/client/scripts/check-node-version.cjs" 2>&1)"; then
+  echo "sandbox: $node_problem — run \`nvm use\` in the repo root (reads .nvmrc), or install a supported Node" >&2
+  exit 1
+fi
+
 # shellcheck source=lib/primary-checkout.sh
 source "$ROOT/scripts/lib/primary-checkout.sh"
 if [[ "$seeded" == 0 ]] && ! resolve_primary_checkout >/dev/null; then
