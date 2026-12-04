@@ -594,7 +594,10 @@ test("a paused autopilot says why", async () => {
 });
 
 test("the board acts on a selection from one toolbar, and caps long columns", async () => {
-  mockApi.startInitiativeWork.mockResolvedValue({ "t0-2": "queued", "t0-1": "not ready: waiting" });
+  mockApi.startInitiativeWork.mockResolvedValue({
+    "t0-2": { status: "queued", detail: "queued", start_hold: null },
+    "t0-1": { status: "not_ready", detail: "not ready: waiting", start_hold: null },
+  });
   const user = userEvent.setup();
   const { container } = renderPage();
 

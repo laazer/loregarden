@@ -52,6 +52,7 @@ from loregarden.services.review_kit import TicketVisuals
 from loregarden.services.run_cancellation import request_cancel, request_orchestration_cancel
 from loregarden.services.run_ledger import capacity_waits, failed_run_error_tails, ledger_payload
 from loregarden.services.run_service import RunService, schedule_agent_run, schedule_orchestration
+from loregarden.services.runnable_readiness import StartHeld, refuse_held_start
 from loregarden.services.stage_retry_budget import (
     StageRetryBudgetExceeded,
 )
@@ -570,6 +571,15 @@ def orchestrate_ticket(
     active = OrchestrationCallbackService(session).get_active_orchestration_run(ticket.id)
     if active:
         raise HTTPException(400, f"Orchestration already running: {active.run_code}")
+    # The ticket page's Run is a work driver too, and this route dispatches
+    # directly when a lane is free rather than going through
+    # `start_orchestration_admitted`, so it asks the hold itself
+    # (lg-work-model-2853 AC1). Before the reservation, so a refused start takes
+    # no slot.
+    try:
+        refuse_held_start(session, ticket, driver="orchestrate")
+    except StartHeld as held:
+        raise HTTPException(400, str(held)) from held
     _admit_named_start(session, ticket, body.stop_at_stage_key, body.ignore_prerequisites)
     # Through the same slot pool as the queue board. Started directly, this
     # oversubscribed the machine — the board would show idle lanes while every
@@ -627,6 +637,36 @@ def orchestrate_ticket(
 
     session.refresh(ticket)
     return _detail_reply(session, ticket_id)
+
+
+class TicketConceptualRequest(
+    OperationBody, operation=OperationId.PIECE_CONCEPTUAL_SET, supplied={"ticket_id"}
+):
+    """Set or clear a piece's conceptual flag — the recorded "resolved" moment.
+
+    FLAT, and deliberately not a discriminated union: the client does not
+    discriminate because the server owns which combination is legal, and the
+    operation refuses the wrong one with a sentence the modal shows verbatim.
+    """
+
+
+@router.post("/{ticket_id}/conceptual", response_model=TicketDetail)
+def set_ticket_conceptual(
+    ticket_id: str,
+    body: TicketConceptualRequest,
+    session: Session = Depends(get_session),
+) -> TicketDetail:
+    """Clearing the flag resolves the piece; re-setting it needs a written reason.
+
+    Answers the resolved ticket, not a bare ok: the Resolve conceptual modal
+    refetches on success and the hold has to be gone in the same payload. A
+    refusal is a 400 whose detail names the condition that failed.
+    """
+    return run_rest_operation(
+        session,
+        OperationId.PIECE_CONCEPTUAL_SET,
+        {**body.model_dump(), "ticket_id": ticket_id},
+    )
 
 
 @router.post("/{ticket_id}/open-pr", response_model=TicketDetail)

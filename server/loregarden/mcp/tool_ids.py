@@ -41,6 +41,7 @@ class McpTool(StrEnum):
     REQUEST_APPROVAL = "loregarden_request_approval"
     COMPLETE_ORCHESTRATION = "loregarden_complete_orchestration"
     UPDATE_TICKET = "loregarden_update_ticket"
+    SET_TICKET_CONCEPTUAL = "loregarden_set_ticket_conceptual"
     LINK_DEPENDENCY = "loregarden_link_dependency"
     UNLINK_DEPENDENCY = "loregarden_unlink_dependency"
     LINK_RELATION = "loregarden_link_relation"

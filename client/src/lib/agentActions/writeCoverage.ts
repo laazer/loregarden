@@ -101,6 +101,7 @@ export const API_WRITE_COVERAGE = {
   buildTerminalHandoffCommand: { kind: "not_a_write", reason: DRAFT },
   buildExternalHarnessPrompt: { kind: "not_a_write", reason: DRAFT },
   setTicketRuntime: { kind: "agent_action", action: "ticket.set_runtime" },
+  setTicketConceptual: { kind: "mcp_tool", tool: "loregarden_set_ticket_conceptual" },
   setTriageRuntime: { kind: "agent_action", action: "triage.set_runtime" },
   sendTriageMessage: { kind: "not_agent_driven", reason: CONVERSATION },
   stopTriageTurn: { kind: "not_agent_driven", reason: CONVERSATION },

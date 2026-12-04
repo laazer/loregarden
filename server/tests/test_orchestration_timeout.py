@@ -12,6 +12,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.queue_lanes import QueueLaneService
 from sqlmodel import Session, select
+from tests.factories import make_runnable
 
 
 def _workspace(session: Session) -> Workspace:
@@ -28,6 +29,10 @@ def _ticket(session: Session, ws: Workspace, code: str) -> Ticket:
     session.add(ticket)
     session.commit()
     session.refresh(ticket)
+    # A leaf with no acceptance criteria is held at every work driver
+    # (lg-work-model-2853 AC1), and this suite is about lane dispatch, not
+    # about the hold, so its tickets say they are runnable work.
+    make_runnable(session, ticket)
     return ticket
 
 
