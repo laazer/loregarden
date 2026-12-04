@@ -174,7 +174,7 @@ class WorktreeService:
         existing = self.active_worktree_for_ticket(ticket.id)
         if existing:
             if Path(existing.worktree_path).is_dir():
-                return self._restamp_claim(existing)
+                return self._hand_back(existing)
             # Recorded but gone: a manual `git worktree remove`, a wiped temp
             # directory, or a cleanup that crashed halfway. Handing the path
             # back would set a nonexistent cwd on the run.
@@ -216,7 +216,7 @@ class WorktreeService:
         existing = self.active_worktree_for_chat_session(chat_session.id)
         if existing:
             if Path(existing.worktree_path).is_dir():
-                return self._restamp_claim(existing)
+                return self._hand_back(existing)
             logger.warning(
                 "Worktree %s for chat session %s is missing at %s; cutting a replacement",
                 existing.id,
@@ -256,6 +256,16 @@ class WorktreeService:
             .order_by(Worktree.created_at.desc())
         )
         return self.session.exec(stmt).first()
+
+    def _hand_back(self, worktree: Worktree) -> Worktree:
+        """Reuse a tree that is still there: relink its dependencies, then claim it.
+
+        A tree cut before a project was installed in the parent, or before
+        loregarden linked every project, would otherwise keep failing that
+        project's gate for as long as the ticket lives.
+        """
+        link_ignored_toolchains(self.repo_path, Path(worktree.worktree_path))
+        return self._restamp_claim(worktree)
 
     def _restamp_claim(self, worktree: Worktree) -> Worktree:
         """Record the process reusing this tree as its claimant.
