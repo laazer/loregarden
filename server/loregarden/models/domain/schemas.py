@@ -28,6 +28,7 @@ from loregarden.models.domain.enums_exit_actions import (
     ExitActionResolutionMode,
 )
 from loregarden.models.domain.stage_input_enums import StageInput
+from loregarden.models.domain.start_hold import StartHold, ValidationReference
 from loregarden.models.domain.work_item_types import WorkItemType
 from loregarden.models.domain.work_kinds import WorkKind
 from pydantic import ConfigDict, model_validator
@@ -267,6 +268,11 @@ class TicketSummary(SQLModel):
     #: first (`services.blocked_on.root_blockers_map`). Equal to the direct
     #: prerequisites when no chain is deeper than one.
     root_blockers: list[WaitingOnRef] = []
+    #: Why this leaf will not be dispatched, derived (`services.runnable_readiness`).
+    #: None when it is runnable AND when it is not a leaf — an assembly's own
+    #: hold is `subtree_start_hold`. Never `StartHold(codes=[])`: the client
+    #: renders nothing for an empty list, but that payload is a defect.
+    start_hold: StartHold | None = None
 
 
 class TicketStatusSummary(SQLModel):
@@ -395,6 +401,10 @@ class TicketDetail(TicketSummary):
     risk_impact: str = ""
     is_integration_point: bool = False
     is_theme: bool = False
+    #: Snapshotted when the conceptual flag was cleared; null while unresolved.
+    baseline_estimate_cycles: int | None = None
+    #: What showed the approach was tried or built; null while unset.
+    validation_reference: ValidationReference | None = None
     #: Tickets this one waits for (its prerequisites) and tickets waiting on it.
     dependencies: list[TicketDependencyRef] = Field(default_factory=list)
     dependents: list[TicketDependencyRef] = Field(default_factory=list)
@@ -866,8 +876,11 @@ class UpdateTicketRequest(SQLModel):
     git_automation: dict[str, bool | int | str] | None = None
     #: Work model fields (see `services.piece_model`). `None` is "not supplied", except an
     #: estimate bound sent as `None`, which clears it; the edit is judged on the state it leaves.
+    #: `is_conceptual` is deliberately absent: setting or clearing it is the recorded
+    #: "resolved" moment, which earns a validation reference, a baseline and a domain event,
+    #: so `services.conceptual_transitions.set_conceptual` is its only writer. The model
+    #: forbids extras, so a patch naming it is refused rather than silently dropped.
     kind: WorkKind | None = None
-    is_conceptual: bool | None = None
     estimate_low_cycles: int | None = None
     estimate_high_cycles: int | None = None
     risk_cause: str | None = None

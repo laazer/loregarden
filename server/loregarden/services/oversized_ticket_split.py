@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 
+from loregarden.db.started_brick_children_guard import scope_control_refinement
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.models.domain import (
     VALID_HIERARCHY,
@@ -278,7 +279,15 @@ def _split(
 
 
 def _persist(session: Session, ticket: Ticket, children: list[HierarchyWorkItem]) -> list[str]:
-    """Create the children under ``ticket``, chained so they run in proposal order."""
+    """Create the children under ``ticket``, chained so they run in proposal order.
+
+    Under `scope_control_refinement(ticket.id)`, because a split is asked at
+    every stage boundary and so routinely gives children to a brick whose stages
+    have started — which `started_brick_children_guard` otherwise refuses,
+    naming scope control as where mid-run work goes. This IS that path. The
+    admission names only this ticket, so any other parent write that lands in
+    the same flush is still judged.
+    """
     workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         raise UnknownWorkspaceSlug(ticket.external_id)
@@ -287,11 +296,12 @@ def _persist(session: Session, ticket: Ticket, children: list[HierarchyWorkItem]
     for index, child in enumerate(children, start=1):
         child.external_id = f"{ticket.external_id}-part-{index}"
         child.parent_ticket_id = ticket.id
-    child_ids = finalize_hierarchy(session, workspace_slug=workspace.slug, hierarchy=children)
-    dependencies = TicketDependencyService(session)
-    for earlier, later in zip(child_ids, child_ids[1:], strict=False):
-        dependencies.add_dependency(later, earlier, created_by=SPLIT_CREATED_BY)
-    ensure_review_child(session, ticket, created_by=SPLIT_CREATED_BY)
+    with scope_control_refinement(ticket.id):
+        child_ids = finalize_hierarchy(session, workspace_slug=workspace.slug, hierarchy=children)
+        dependencies = TicketDependencyService(session)
+        for earlier, later in zip(child_ids, child_ids[1:], strict=False):
+            dependencies.add_dependency(later, earlier, created_by=SPLIT_CREATED_BY)
+        ensure_review_child(session, ticket, created_by=SPLIT_CREATED_BY)
     return child_ids
 
 

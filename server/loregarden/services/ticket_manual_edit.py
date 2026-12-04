@@ -190,12 +190,18 @@ def _work_model_after(ticket: Ticket, body: UpdateTicketRequest) -> dict[str, An
 
 
 def _apply_work_model(ticket: Ticket, after: dict[str, Any] | None) -> bool:
-    """Assign the validated work-model state; whether it changed a value."""
+    """Assign the validated work-model state; whether it changed a value.
+
+    `is_conceptual` is not assigned here, and `UpdateTicketRequest` does not carry
+    it: the flag's only writer is `conceptual_transitions.set_conceptual`, so this
+    patch cannot resolve a piece without the evidence, the baseline or the event.
+    The resolved state still *reads* the stored flag, so blanking a risk part on a
+    conceptual piece is refused by `resolve_piece_edit` as before.
+    """
     if after is None:
         return False
     before = piece_fields_of(ticket)
     ticket.kind = after["kind"]
-    ticket.is_conceptual = after["is_conceptual"]
     ticket.estimate_low_cycles = after["estimate_low_cycles"]
     ticket.estimate_high_cycles = after["estimate_high_cycles"]
     ticket.risk_cause = after["risk_cause"]
