@@ -96,6 +96,14 @@ NEEDS_A_DISPATCHED_SURVEY_PASS = frozenset(
 #   blocked, and its honest answer here is a refusal. test_ticket_deferral.py drives
 #   it over MCP against a blocked ticket.
 NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
+#   loregarden_set_ticket_conceptual -> both directions need a piece in the opposite
+#   state with its work model already whole: clearing needs a CONCEPTUAL piece with
+#   criteria, an estimate range and a validation reference naming a done ticket or an
+#   artifact on it; re-setting needs a RESOLVED one carrying both estimate bounds and
+#   all three risk parts. The seed ticket has none of that, so its honest answer here
+#   is a refusal. test_conceptual_transitions.py drives both directions over REST and
+#   through the service.
+NEEDS_A_CONCEPTUAL_PIECE = "loregarden_set_ticket_conceptual"
 #   loregarden_ask_earlier_stage -> resumes an earlier stage's claude session in a
 #   subprocess, so a well-formed call needs a stage run, an earlier one with a session
 #   and a checkout, and a claude CLI. test_stage_ask.py drives it through execute_tool
@@ -249,6 +257,19 @@ def _args_for(
         "loregarden_record_ux_answers": {
             "ticket_id": ticket_id,
             "no_change_reason": "smoke: the ticket changes nothing a person can see",
+        },
+        "loregarden_record_visual_qa_result": {
+            "ticket_id": ticket_id,
+            "workspace_slug": "smoke",
+            "instance_template": "",
+            "outcome": "not_captured",
+            # The honest smoke shape: this workspace declares no instance
+            # template and no runner, so the lane captured nothing and says so.
+            "not_captured": {
+                "workspace_slug": "smoke",
+                "missing": [".loregarden/instances.yaml", ".loregarden/review.yaml"],
+            },
+            "console_errors": [],
         },
         "loregarden_record_fix_coverage": {
             "ticket_id": ticket_id,
@@ -591,6 +612,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_upsert_blog_post",
         "loregarden_attach_artifact",
         "loregarden_record_ux_answers",
+        "loregarden_record_visual_qa_result",
         "loregarden_record_fix_coverage",
         "loregarden_record_asserted_not_proven",
         "loregarden_open_claims",
@@ -662,6 +684,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         *NEEDS_A_DISPATCHED_SURVEY_PASS,
         *NEEDS_A_QUEUED_PULL_REQUEST,
         NEEDS_A_BLOCKED_TICKET,
+        NEEDS_A_CONCEPTUAL_PIECE,
         NEEDS_A_CLAUDE_SESSION,
         NEEDS_A_PENDING_INBOX_ITEM,
     }

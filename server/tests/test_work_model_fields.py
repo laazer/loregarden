@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from loregarden.mcp.tools import TOOL_DEFINITIONS, execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
     Ticket,
+    TicketState,
     UpdateTicketRequest,
     WorkItemType,
     WorkKind,
@@ -20,9 +21,11 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.work_kinds import WorkKind as DirectWorkKind
 from loregarden.models.domain.work_kinds import kind_for_type
+from loregarden.services.conceptual_transitions import clear_conceptual, mark_conceptual
 from loregarden.services.operations.ticket_writes import TicketCreateArgs, TicketUpdateArgs
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.ticket_service import TicketService
+from pydantic import ValidationError
 from sqlmodel import Session, select
 
 EXPECTED_KINDS = {"build", "fix", "investigate", "scaffold", "renovate"}
@@ -260,9 +263,15 @@ def test_conceptual_create_names_only_the_missing_part(
 
 
 def test_conceptual_update_judged_on_resulting_state(db_session: Session):
-    """AC6 + AC8: flagging lacking parts refused; supplying missing parts together accepted;
-    blanking a part or clearing a bound on a conceptual ticket refused with revision unchanged;
-    unflagging while clearing accepted.
+    """AC6 + AC8: the patch judges the state it leaves, and cannot touch the flag.
+
+    `is_conceptual` left `UpdateTicketRequest` with lg-work-model-2853 (AC2/AC3):
+    changing it is the recorded "resolved" moment, which earns a validation
+    reference, a baseline and a domain event, so `conceptual_transitions` is its
+    only writer and a patch naming it is refused outright. What this test still
+    pins is the resulting-state rule either side of that transition: blanking a
+    risk part or clearing a bound on a CONCEPTUAL piece is refused with the
+    revision unchanged, and the same patch is accepted once the piece is resolved.
     """
     svc = TicketService(db_session)
     orch = OrchestrationService(db_session)
@@ -274,21 +283,28 @@ def test_conceptual_update_judged_on_resulting_state(db_session: Session):
         title="Plain feature",
         work_item_type=WorkItemType.FEATURE,
         parent_ticket_id=ms.id,
+        acceptance_criteria=["The resolved piece says what done means"],
     )
     rev0 = ticket.revision
 
-    # Setting flag alone when lacking parts -> refused, revision unchanged
-    with pytest.raises(ValueError, match="estimate range"):
-        orch.update_ticket_manual(ticket, UpdateTicketRequest(is_conceptual=True))
+    # The patch cannot set the flag at all: the request model forbids the field.
+    with pytest.raises(ValidationError):
+        UpdateTicketRequest(is_conceptual=True)
     db_session.refresh(ticket)
     assert ticket.is_conceptual is False
     assert ticket.revision == rev0
 
-    # Supplying flag + all required parts in one call -> accepted
+    # Marking it conceptual while it lacks the parts -> refused, revision unchanged
+    with pytest.raises(ValueError, match="estimate range"):
+        mark_conceptual(db_session, ticket, reason="the importer shape is unknown", actor="tester")
+    db_session.refresh(ticket)
+    assert ticket.is_conceptual is False
+    assert ticket.revision == rev0
+
+    # The parts through the patch, then the transition through its own writer
     orch.update_ticket_manual(
         ticket,
         UpdateTicketRequest(
-            is_conceptual=True,
             estimate_low_cycles=2,
             estimate_high_cycles=4,
             risk_cause="Unclear scope",
@@ -296,6 +312,7 @@ def test_conceptual_update_judged_on_resulting_state(db_session: Session):
             risk_impact="Moderate delay",
         ),
     )
+    mark_conceptual(db_session, ticket, reason="the importer shape is unknown", actor="tester")
     db_session.refresh(ticket)
     assert ticket.is_conceptual is True
     rev1 = ticket.revision
@@ -317,11 +334,26 @@ def test_conceptual_update_judged_on_resulting_state(db_session: Session):
     assert (ticket.estimate_low_cycles, ticket.estimate_high_cycles) == (2, 4)
     assert ticket.revision == rev1
 
-    # Unsetting is_conceptual while clearing estimate & risk in the same call -> accepted
+    # Resolved through its own writer, the same patch is accepted
+    evidence = svc.create_ticket(
+        workspace_slug="loregarden",
+        title="The spike that tried it",
+        work_item_type=WorkItemType.FEATURE,
+        parent_ticket_id=ms.id,
+    )
+    evidence.state = TicketState.DONE
+    db_session.add(evidence)
+    db_session.commit()
+    clear_conceptual(
+        db_session,
+        ticket,
+        validation_reference={"kind": "ticket", "ticket_id": evidence.id},
+        baseline_estimate_cycles=3,
+        actor="tester",
+    )
     orch.update_ticket_manual(
         ticket,
         UpdateTicketRequest(
-            is_conceptual=False,
             estimate_low_cycles=None,
             estimate_high_cycles=None,
             risk_cause="",
@@ -331,6 +363,7 @@ def test_conceptual_update_judged_on_resulting_state(db_session: Session):
     )
     db_session.refresh(ticket)
     assert ticket.is_conceptual is False
+    assert ticket.baseline_estimate_cycles == 3
     assert (ticket.estimate_low_cycles, ticket.estimate_high_cycles) == (None, None)
 
 
@@ -439,18 +472,30 @@ def test_partial_update_pushing_low_above_existing_high_is_refused(db_session: S
 
 
 def test_args_and_mcp_schemas_expose_all_nine_fields():
-    """AC11: TicketCreateArgs, TicketUpdateArgs, UpdateTicketRequest, and MCP schemas carry
-    all nine fields, with kind constrained to the five WorkKind members.
+    """AC11: the create args and schemas carry all nine fields; the patch carries eight.
+
+    `is_conceptual` is a create-time initial value only. lg-work-model-2853 (AC2,
+    AC3) made changing it the recorded "resolved" moment, earning a validation
+    reference, a baseline and a domain event, so it left the patch models and the
+    update tool's schema and lives on `loregarden_set_ticket_conceptual` alone.
     """
-    for model in (TicketCreateArgs, TicketUpdateArgs, UpdateTicketRequest):
-        missing = set(WORK_MODEL_FIELDS) - set(model.model_fields)
+    missing = set(WORK_MODEL_FIELDS) - set(TicketCreateArgs.model_fields)
+    assert not missing, f"TicketCreateArgs missing fields: {missing}"
+    for model in (TicketUpdateArgs, UpdateTicketRequest):
+        patchable = set(WORK_MODEL_FIELDS) - {"is_conceptual"}
+        missing = patchable - set(model.model_fields)
         assert not missing, f"{model.__name__} missing fields: {missing}"
+        assert "is_conceptual" not in model.model_fields
 
     by_name = {d["name"]: d for d in TOOL_DEFINITIONS}
-    for tool_name in ("loregarden_create_ticket", "loregarden_update_ticket"):
-        props = by_name[tool_name]["inputSchema"]["properties"]
-        missing = set(WORK_MODEL_FIELDS) - set(props)
-        assert not missing, f"{tool_name} schema missing properties: {missing}"
+    create_props = by_name["loregarden_create_ticket"]["inputSchema"]["properties"]
+    missing = set(WORK_MODEL_FIELDS) - set(create_props)
+    assert not missing, f"loregarden_create_ticket schema missing properties: {missing}"
+    update_props = by_name["loregarden_update_ticket"]["inputSchema"]["properties"]
+    missing = (set(WORK_MODEL_FIELDS) - {"is_conceptual"}) - set(update_props)
+    assert not missing, f"loregarden_update_ticket schema missing properties: {missing}"
+    assert "is_conceptual" not in update_props
+    for props in (create_props, update_props):
         assert set(props["kind"].get("enum", [])) == EXPECTED_KINDS
 
 

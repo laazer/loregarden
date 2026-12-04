@@ -1,6 +1,12 @@
 import type { ChatMessageView } from "../components/chat/chatUtils";
 import { request } from "./http";
-import type { TicketDetail, TicketState, WorkItemType, WorkspaceRuntimeSettings } from "./types";
+import type {
+  StartHold,
+  TicketDetail,
+  TicketState,
+  WorkItemType,
+  WorkspaceRuntimeSettings,
+} from "./types";
 
 /** A ticket an initiative view lists, tagged with the workspace it lives in. */
 export interface InitiativeItem {
@@ -136,6 +142,24 @@ export interface MilestoneSchedule {
 export type NodeStatus = "done" | "running" | "ready" | "waiting" | "needs_person" | "blocked";
 
 /** One ticket in the plan's dependency graph. */
+/**
+ * What a Start-now ask did to one ticket.
+ *
+ * It replaced a `Record<string, string>` whose every refusal read "refused —
+ * see the autopilot log": the reason the operator needs was built server-side
+ * and thrown away before it reached them. `start_hold` is set only for a
+ * not-runnable refusal, so the board can tell "nothing clears this from here"
+ * (a prerequisite still running) from "this control clears it".
+ */
+export type StartWorkStatus = "queued" | "refused" | "not_ready" | "not_in_plan";
+
+export interface StartWorkOutcome {
+  status: StartWorkStatus;
+  /** One sentence for the operator; the status alone does not name the cause. */
+  detail: string;
+  start_hold: StartHold | null;
+}
+
 export interface PlanNode {
   id: string;
   external_id: string;
@@ -402,7 +426,7 @@ export const initiativeApi = {
     }),
   /** Queue named tickets if the plan says they are ready; returns id -> outcome. */
   startInitiativeWork: (id: string, ticketIds: string[]) =>
-    request<Record<string, string>>(`/api/initiatives/${id}/work`, {
+    request<Record<string, StartWorkOutcome>>(`/api/initiatives/${id}/work`, {
       method: "POST",
       body: JSON.stringify({ ticket_ids: ticketIds }),
     }),

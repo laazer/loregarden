@@ -5,6 +5,7 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { CreateInitiativeForm } from "../components/initiatives/CreateInitiativeForm";
 import { InitiativeCard } from "../components/initiatives/InitiativeCard";
+import { ticketAutopilotKey } from "../components/autopilot/ticketAutopilotKey";
 import { InitiativeOverview } from "../components/initiatives/InitiativeOverview";
 import { UnassignedMilestones } from "../components/initiatives/UnassignedMilestones";
 import { PageTopbar } from "../components/TopbarPageSlot";
@@ -108,6 +109,14 @@ export function InitiativesPage() {
     },
   });
 
+  // A row's switch; omitting max_parallel keeps the cap the initiative already has.
+  const autopilot = useMutation({
+    meta: { errorTitle: "Change the autopilot" },
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => api.setTicketAutopilot(id, { enabled }),
+    onSuccess: (next, { id }) => qc.setQueryData(ticketAutopilotKey(id), next),
+    onSettled: () => void qc.invalidateQueries({ queryKey: INITIATIVES_KEY }),
+  });
+
   const list = sortByAttention(initiatives.data ?? []);
   // The card the URL names, by external id or id; else the one needing attention most.
   // A stale name (deleted, or a typo) falls back the same way rather than opening nothing.
@@ -194,6 +203,8 @@ export function InitiativesPage() {
                 openId={open.id}
                 cardId={OPEN_CARD_ID}
                 onOpen={openInitiative}
+                onAutopilot={(id, enabled) => autopilot.mutate({ id, enabled })}
+                autopilotBusyId={autopilot.isPending ? autopilot.variables.id : null}
               />
             ) : null}
             <div id={OPEN_CARD_ID}>

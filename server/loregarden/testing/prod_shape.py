@@ -498,10 +498,6 @@ def build_prod_shape(
     worked_runs, worked_artifacts = _add_worked_history(
         session, all_tickets, random.Random(_RNG_SEED + 1)
     )
-    # Its own stream too, and after the worked history so it does not reshuffle
-    # it: attempt history for every finished piece, which is what makes the
-    # cycle unit measurable over the scenario at all (`prod_shape_cycles`).
-    cycles = add_cycle_history(session, all_tickets, random.Random(_RNG_SEED + 4), prod_shape_id)
     landings = _add_landings(session, all_tickets)
     ci_attempts = _add_ci_history(session, all_tickets)
     activity_events = add_activity(session, random.Random(_RNG_SEED + 2), prod_shape_id)
@@ -512,6 +508,15 @@ def build_prod_shape(
         prod_shape_id,
         scale=(len(all_tickets) + milestones) / TREE_CALIBRATION.tickets,
     )
+    # Its own stream too, and after the worked history so it does not reshuffle
+    # it: attempt history for every finished piece, which is what makes the
+    # cycle unit measurable over the scenario at all (`prod_shape_cycles`).
+    # After the nesting as well, and not only for the stream: pinning the
+    # instances starts every finished piece's stages, and
+    # `started_brick_children_guard` refuses a child hung under a started
+    # brick, so the scenario nests first and starts second, as the real thing
+    # does. Nothing between the two reads a run or an instance.
+    cycles = add_cycle_history(session, all_tickets, random.Random(_RNG_SEED + 4), prod_shape_id)
     memory = {}
     if graph_path is not None:
         for slug, count in CALIBRATION.memory.items():

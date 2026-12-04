@@ -32,6 +32,7 @@ from loregarden.models.domain import (
     TicketState,
     UpdateTicketRequest,
 )
+from loregarden.models.domain.block_kinds import is_block_pointer
 from loregarden.services import missing_input_decision
 from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.interruption_messages import (
@@ -291,19 +292,10 @@ def record_block(
     return kind
 
 
-#: What `record_blocking_issue` leaves inline when the real message went to an
-#: error artifact — classifying this text would call every long block `work`.
-#: New writes name the Timeline tab; rows stored before the Errors tab merged
-#: into it still carry the legacy wording, so both must be recognised.
-BLOCKING_POINTER_PHRASE = "hit a blocking issue — see the Timeline tab"
-LEGACY_BLOCKING_POINTER_PHRASE = "hit a blocking issue — see the Errors tab"
-_BLOCKING_POINTER_PHRASES = (BLOCKING_POINTER_PHRASE, LEGACY_BLOCKING_POINTER_PHRASE)
-
-
 def block_message_for(session: Session, ticket: Ticket) -> str:
     """The block's own words: the inline text, or the artifact it points at."""
     inline = ticket.blocking_issues or ""
-    if not any(phrase in inline for phrase in _BLOCKING_POINTER_PHRASES):
+    if not is_block_pointer(inline):
         return inline
     artifact = session.exec(
         select(Artifact)

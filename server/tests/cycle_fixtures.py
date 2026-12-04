@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from loregarden.db.started_brick_children_guard import scope_control_refinement
 from loregarden.models.domain import (
     AgentRun,
     RunStatus,
@@ -169,7 +170,14 @@ def make_piece(
         estimate_high_cycles=estimate_high_cycles,
     )
     session.add(ticket)
-    session.commit()
+    # These fixtures reconstruct finished history, so a parent already carries a
+    # done stage map by the time its children are written and
+    # `started_brick_children_guard` would refuse them. The subtree is the unit
+    # under test here, not the order it was filed in, so the write enters the
+    # guard's own sanctioned admission, named to this one parent — exactly the
+    # scope-control path the refusal points at.
+    with scope_control_refinement(parent_ticket_id):
+        session.commit()
     session.refresh(ticket)
     session.add(
         WorkflowInstance(

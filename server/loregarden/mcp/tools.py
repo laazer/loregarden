@@ -81,6 +81,7 @@ from loregarden.mcp.tool_schemas import string_prop as _string_prop
 from loregarden.mcp.tool_schemas import tool_schema as _tool_schema
 from loregarden.mcp.ui_action_tools import TOOL_DEFINITIONS as UI_ACTION_TOOL_DEFINITIONS
 from loregarden.mcp.ux_answers_tools import UX_ANSWERS_TOOL_DEFINITIONS
+from loregarden.mcp.visual_qa_tools import VISUAL_QA_TOOL_DEFINITIONS
 from loregarden.services.evidence import EVIDENCE_KINDS
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -252,7 +253,10 @@ def _normalize_create_ticket(args: dict[str, Any]) -> dict[str, Any]:
         )
     payload.update(
         normalize_work_model_args(
-            args, coerce_int=_coerce_optional_int, coerce_bool=_coerce_optional_bool
+            args,
+            coerce_int=_coerce_optional_int,
+            coerce_bool=_coerce_optional_bool,
+            creating=True,
         )
     )
     return payload
@@ -521,6 +525,19 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "acceptance criteria, tags, parent). Supply at least one field besides ticket_id. "
             "Acceptance criteria belong here — never append them to the description. "
             "Naming a state pins it; pass auto_state to hand it back to the workflow."
+        ),
+    },
+    {
+        "name": McpTool.SET_TICKET_CONCEPTUAL,
+        "description": (
+            "Set or clear a piece's conceptual flag. Clearing it is the recorded "
+            '"resolved" moment and is refused unless the piece has acceptance criteria '
+            "and you pass a validation_reference showing the approach was tried or built "
+            "- {kind: ticket, ticket_id: <a DONE ticket>} or {kind: artifact, artifact_id: "
+            "<an artifact on this piece>} - plus a baseline_estimate_cycles inside the "
+            "piece's own estimate range, which is then kept as its baseline. Re-setting it "
+            "(is_conceptual true) needs a written reason instead. Each transition is one "
+            "event on the ticket's history; a refusal names the condition that failed."
         ),
     },
     {
@@ -807,6 +824,7 @@ TOOL_DEFINITIONS.append(REFERENCE_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DEVDOCS_TOOL_DEFINITION)
 TOOL_DEFINITIONS.extend(TICKET_OPS_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(UX_ANSWERS_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(VISUAL_QA_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(RESEARCH_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FIX_COVERAGE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(OPERATOR_QUESTION_TOOL_DEFINITIONS)

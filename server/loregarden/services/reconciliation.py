@@ -61,6 +61,7 @@ from loregarden.services.invariant_registry import (
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
@@ -124,10 +125,12 @@ from loregarden.services.invariant_registry import (
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
+    WONT_DO_TICKETS_CARRY_NO_BLOCK,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
+from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
     resume_usage_limit_waits,
@@ -212,6 +215,10 @@ def _reconcile_lanes(session: Session) -> object:
 PERIODIC_STEPS: tuple[SweepStep, ...] = (
     SweepStep("settle_expired_agent_runs", settle_expired_agent_runs),
     SweepStep("settle_orphaned_agent_runs", settle_orphaned_agent_runs),
+    # Before the lease sweep, which would fail an orphan and leave its ticket
+    # for a person: a driver that died in a restart is replaced here, its
+    # ticket queued to carry on from the stage its surviving agent finished.
+    _invariant(ORCHESTRATIONS_OUTLIVE_NO_DRIVER),
     SweepStep("settle_expired_orchestration_leases", _settle_leases),
     SweepStep("settle_stranded_stages", settle_stranded_stages),
     # Before `reconcile_lanes`, and that order is the whole point. The lane
@@ -364,6 +371,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A done ticket closed by hand over its block kept the block's words on
     # its card (lg-carry-product-2918). The same flush guard clears them now.
     _invariant(DONE_TICKETS_CARRY_NO_BLOCK),
+    # A wont_do ticket keeps its supersession reason, but not a block_kind or a
+    # pointer to an error left from before it closed.
+    _invariant(WONT_DO_TICKETS_CARRY_NO_BLOCK),
+    # Its stage cards close with it: an answer to one would re-run a stage a
+    # closed ticket refuses (lg-carry-product-887's verify decision).
+    _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_CARDS),
     # After closed tickets close: a stage awaiting a person with no approval
     # waits on nobody (lg-workflow-integrity-1625). It is blocked and settled,
     # so the operator sees why and a requeue runs it.

@@ -20,10 +20,12 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.ticket_service import TicketService
 from sqlmodel import Session, select
+from tests.factories import DEFAULT_CRITERIA
 
 
 @pytest.fixture(name="session")
@@ -42,7 +44,14 @@ def workspace_fixture(session):
 
 
 def _ticket(session: Session, workspace_id: str, code: str) -> Ticket:
-    ticket = Ticket(external_id=code, workspace_id=workspace_id, title=code)
+    # Runnable work: a criteria-less leaf is held at every work driver
+    # (lg-work-model-2853 AC1), and this suite is about lanes, not the hold.
+    ticket = Ticket(
+        external_id=code,
+        workspace_id=workspace_id,
+        title=code,
+        acceptance_criteria_json=serialize_criteria(DEFAULT_CRITERIA),
+    )
     session.add(ticket)
     session.commit()
     session.refresh(ticket)
