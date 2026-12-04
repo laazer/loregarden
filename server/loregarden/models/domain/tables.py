@@ -540,6 +540,11 @@ class AgentRun(SQLModel, table=True):
     #: Set on an ask (`services/stage_ask`): the stage run that asked the earlier
     #: stage whose session this run resumed (`resumed_from_run_id`). "" otherwise.
     asked_by_run_id: str = ""
+    #: Set on an external-harness stage run a ticket chat checked out
+    #: (`begin_external_stage` called from a Baxter turn): that turn's run id.
+    #: The chat is the writer behind such a run, so it is not shut out of the
+    #: worktree by it (`triage_service.resolve_ticket_chat_mode`). "" otherwise.
+    checked_out_by_run_id: str = ""
     #: Lane and attempt this dispatch was keyed by, and when it was first executed (`dispatch_key`).
     dispatch_key: str = ""
     execution_claimed_at: datetime | None = None

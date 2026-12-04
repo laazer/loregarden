@@ -488,6 +488,8 @@ def _run_permission_bridge(request: AgentTurnRequest) -> tuple[str, str]:
                     db_session=request.session,
                     # Chat surfaces — not pipeline stages. Keep interactive MCP open.
                     orchestrated=False,
+                    # ...and name this turn, so a stage it checks out is its own.
+                    chat_run_id=run.id,
                     tool_grants=agent_tool_grants(request.agent),
                     mcp_tools=list(request.agent.get("mcp_tools") or []),
                     mcp_enabled=bool(request.agent.get("mcp_enabled", True)),

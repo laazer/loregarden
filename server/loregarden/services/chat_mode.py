@@ -192,16 +192,33 @@ def aside_mode() -> ChatModeView:
     )
 
 
-def stage_run_in_flight(agent_id: str, stage_key: str) -> ChatModeView:
+def stage_run_in_flight(
+    agent_id: str, stage_key: str, *, run_code: str = "", external_harness: str = ""
+) -> ChatModeView:
     """Ticket triage beside a running stage: read-only until that run finishes.
 
     Separate from ``resolve_chat_mode`` because it is not a capability question
     and only ticket triage has a stage to share a worktree with. Callers apply
     it after ``resolve_chat_mode``, so an adapter that cannot act at all is
     still named first.
+
+    An external-harness run has no process here: whoever checked it out (a
+    terminal session, another chat) is the writer, and only its
+    ``loregarden_finish_external_stage`` or a stop releases it. Saying so is
+    what keeps the chat from describing it as an agent it could message.
     """
+    named = f"{agent_id} ({run_code})" if run_code else agent_id
+    if external_harness:
+        return advisory(
+            ChatAdvisoryCause.STAGE_RUN_IN_FLIGHT,
+            f"{named} holds the {stage_key} stage as an external {external_harness} "
+            "checkout from outside this chat. No process runs it here: the session that "
+            "checked it out writes the worktree, and the stage is released when that "
+            "session calls loregarden_finish_external_stage or the run is stopped. This "
+            "turn is read-only until then.",
+        )
     return advisory(
         ChatAdvisoryCause.STAGE_RUN_IN_FLIGHT,
-        f"{agent_id} is running the {stage_key} stage in this ticket's worktree, so "
+        f"{named} is running the {stage_key} stage in this ticket's worktree, so "
         "this turn is read-only to avoid colliding with it.",
     )
