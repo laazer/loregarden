@@ -72,7 +72,17 @@ describe("on a ticket", () => {
     mockHandoffs.mockResolvedValue({ items: [short!], total: 1 });
     renderTab({ ticketId: "t1" });
 
-    const chip = await screen.findByText(`${short!.required_items_met}/${short!.total_required_items} required met`);
+    const chip = await screen.findByText(`${short!.required_items_met}/${short!.total_required_items} required proven`);
+    expect(chip).toHaveAttribute("data-tone", "wait");
+  });
+
+  it("scores a handoff by the claims that still stand, not by the gate's complete-with-evidence count", async () => {
+    const [first] = chain.items;
+    const gatePassed = { ...first, required_items_met: 3, required_items_proven: 1, total_required_items: 3 };
+    mockHandoffs.mockResolvedValue({ items: [gatePassed], total: 1 });
+    renderTab({ ticketId: "t1" });
+
+    const chip = await screen.findByText("1/3 required proven");
     expect(chip).toHaveAttribute("data-tone", "wait");
   });
 });
