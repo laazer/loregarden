@@ -656,10 +656,18 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
-  sendTriageMessage: (ticketId: string, content: string, options?: { auto_approve?: boolean }) =>
+  sendTriageMessage: (
+    ticketId: string,
+    content: string,
+    options?: { auto_approve?: boolean; answers_question?: string },
+  ) =>
     request<TriageSendResult>(`/api/tickets/${ticketId}/triage/messages`, {
       method: "POST",
-      body: JSON.stringify({ content, auto_approve: options?.auto_approve ?? false }),
+      body: JSON.stringify({
+        content,
+        auto_approve: options?.auto_approve ?? false,
+        answers_question: options?.answers_question ?? null,
+      }),
     }),
   /**
    * Settle the in-flight triage turn so the composer unlocks.
@@ -709,10 +717,16 @@ export const api = {
     content: string,
     skill = "",
     attachmentIds: string[] = [],
+    answersQuestion?: string,
   ) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}/messages`, {
       method: "POST",
-      body: JSON.stringify({ content, skill, attachment_ids: attachmentIds }),
+      body: JSON.stringify({
+        content,
+        skill,
+        attachment_ids: attachmentIds,
+        answers_question: answersQuestion ?? null,
+      }),
     }),
   /** Store one file for the next turn in this conversation. */
   uploadBaxterChatAttachment: (scope: string, sessionId: string, file: File) => {

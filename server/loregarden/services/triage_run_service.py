@@ -38,6 +38,7 @@ from loregarden.services.chat_beside_stage import deliver_to_running_stage
 from loregarden.services.chat_primitives import cli_card_corrector, settle_reply
 from loregarden.services.chat_primitives.repair import CardCorrector
 from loregarden.services.chat_publish import report_ticket_turn
+from loregarden.services.chat_question_answer import ensure_triage_question_open
 from loregarden.services.chat_thinking import (
     finish_chat_turn_thinking,
     with_thinking_part,
@@ -94,11 +95,18 @@ def _run_code() -> str:
 
 
 def start_triage_run(
-    session: Session, ticket: Ticket, content: str, *, auto_approve: bool = False
+    session: Session,
+    ticket: Ticket,
+    content: str,
+    *,
+    auto_approve: bool = False,
+    answers_question: str | None = None,
 ) -> tuple[TriageMessage, AgentRun]:
     """Validate, guard concurrency, persist the user message, and queue a run.
 
     Does not execute anything — call ``schedule_triage_turn(run.id)`` next.
+    ``answers_question`` names the question card this turn answers, which must
+    still be open (see ``chat_question_answer``).
     """
     text = content.strip()
     if not text:
@@ -123,6 +131,8 @@ def start_triage_run(
         raise TriageConflictError(
             "Another run is already active for this ticket — wait for it to finish."
         )
+    if answers_question:
+        ensure_triage_question_open(session, ticket.id, answers_question)
 
     user_message = TriageMessage(ticket_id=ticket.id, role="user", content=text)
     session.add(user_message)

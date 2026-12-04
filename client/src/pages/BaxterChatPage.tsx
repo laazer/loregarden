@@ -34,7 +34,8 @@ import { useChatWorkbenchState } from "../hooks/useChatWorkbenchActions";
 import { useChatMessageActions } from "../hooks/useChatMessageActions";
 import { useChatScope } from "../hooks/useChatScope";
 import { chatScopeWorkspaceSlug, isGlobalChatScope } from "../lib/chatScope";
-import { showsChatWalker } from "../lib/chatSession";
+import { sendCardAnswer, showsChatWalker } from "../lib/chatSession";
+import { TRIAGE_AGENT_NAME } from "../lib/triageAgent";
 import { BAXTER_RESEARCH, TRY_ASKING, withReplyPrompts } from "../lib/dockChatPrompts";
 import { takeHomeBaxterFiles, takeHomeBaxterPrompt } from "../lib/homeBaxter";
 import { useUiStore } from "../state/uiStore";
@@ -647,7 +648,16 @@ export function BaxterChatPage() {
                 assistantLabel="Baxter"
                 showAssistantAvatar={false}
                 messageActions={messageActions}
-                onPrimitiveSubmit={(content) => void respond(content)}
+                onPrimitiveSubmit={(content, options) => {
+                  // A gallery card is an example: answering it leaves the gallery
+                  // and starts a real turn, naming no question the server stored.
+                  const answersQuestion = inGallery ? undefined : options?.answersQuestion;
+                  const sent = sendCardAnswer({ ...chat, isBusy: busy }, content, answersQuestion, {
+                    agentName: TRIAGE_AGENT_NAME,
+                  });
+                  if (inGallery) setGalleryTurns(null);
+                  return sent;
+                }}
                 renderAfterMessage={(message) => {
                   const sent = attachmentsByMessage.get(message.id);
                   return sent ? (
