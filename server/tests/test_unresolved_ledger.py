@@ -10,6 +10,8 @@ fails until the module exists, which is the intended RED for test-design.
 
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import logging
 from pathlib import Path
@@ -26,6 +28,7 @@ from loregarden.models.domain import (
     InvariantReentry,
     ParallelAgentSpec,
     RunStatus,
+    StageReportStatus,
     StageStatus,
     TicketState,
 )
@@ -50,6 +53,7 @@ from loregarden.services.rework_pause import ReworkPausePayload, file_rework_pau
 from loregarden.services.stage_dispatch_prep import consume_dispatch_waiver
 from loregarden.services.stage_report import StageReport
 from loregarden.services.stage_verdict import UnresolvedItem, collect_signals, derive_verdict
+from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, col, select
 from tests.test_stage_verdict import (
@@ -1726,3 +1730,203 @@ def test_the_live_strand_shape_lets_the_pass_stand(db_session, tmp_path):
     assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
     assert set(names) <= set(_open_names(db_session, ticket))
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
+
+
+# ---------------------------------------------------------------------------
+# lg-cycles-one-2852 AC6 — every call site names the stage order, the parallel
+# review lane included, and the parameter carries no silent default.
+# ---------------------------------------------------------------------------
+
+
+def _call_name(node: ast.Call) -> str:
+    func = node.func
+    if isinstance(func, ast.Attribute):  # py-org: allow-isinstance - ast nodes
+        return func.attr
+    if isinstance(func, ast.Name):  # py-org: allow-isinstance - ast nodes
+        return func.id
+    return ""
+
+
+def _collect_settle_calls() -> list[tuple[str, int, tuple[str, ...]]]:
+    found: list[tuple[str, int, tuple[str, ...]]] = []
+    for path in sorted(_SOURCE_ROOT.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):  # py-org: allow-isinstance - ast nodes
+                continue
+            if _call_name(node) != "settle_unresolved":
+                continue
+            keywords = tuple(kw.arg or "**" for kw in node.keywords)
+            found.append((str(path.relative_to(_SOURCE_ROOT)), node.lineno, keywords))
+    return found
+
+
+#: Every module that calls `settle_unresolved`, with the line of the call, read
+#: off the source rather than listed by hand: a call site added later shows up
+#: here as a new parametrisation and fails until it names the order. Listing the
+#: four known sites by hand is the version of this test that cannot catch the
+#: fifth, which is how the parallel review lane stayed unnoticed.
+_SETTLE_CALLS = _collect_settle_calls()
+
+
+def test_the_source_walk_finds_every_known_settle_call_site():
+    """The instrument before the measurement.
+
+    Weakness this kills: a walk that matched nothing would make every
+    parametrised case below vacuous and the suite green with the bug intact.
+    The five sites are the four writers plus the parallel review lane; the
+    assertion is on the modules, not the count, so moving a call within a file
+    does not fail it.
+    """
+    modules = {module for module, _, _ in _SETTLE_CALLS}
+    assert modules == {
+        "services/orchestration_callbacks.py",
+        "services/parallel_stage.py",
+        "services/run_completion.py",
+    }
+    assert len(_SETTLE_CALLS) >= 5
+
+
+@pytest.mark.parametrize(
+    ("module", "lineno", "keywords"),
+    _SETTLE_CALLS,
+    ids=[f"{module}:{lineno}" for module, lineno, _ in _SETTLE_CALLS],
+)
+def test_every_settle_unresolved_call_site_supplies_the_stage_order(module, lineno, keywords):
+    """AC6, one case per call site, discovered from the source.
+
+    A pin is a claim about every path that runs the pinned thing: a caller that
+    passes fewer arguments does not get a weaker hold scope, it gets none, and
+    nothing reports the difference because the resolver answers the shorter
+    question successfully.
+    """
+    assert "stage_keys_in_order" in keywords, (
+        f"{module}:{lineno} calls settle_unresolved without stage_keys_in_order"
+    )
+
+
+def test_settle_unresolved_has_no_silent_stage_order_default():
+    """AC6. The parameter is required, so a new call site fails loudly.
+
+    Weakness this kills: a fix that only edits the parallel lane. With a `()`
+    default still in place, the next caller written without the argument is
+    silently back to "hold on every visible name" — the same defect under a new
+    call site.
+    """
+    parameter = inspect.signature(ledger.settle_unresolved).parameters["stage_keys_in_order"]
+    assert parameter.default is inspect.Parameter.empty
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_the_ledger_no_longer_claims_a_parallel_member_cannot_name_the_order():
+    """AC6. The docstring claim that licensed the gap is gone.
+
+    It is not decoration: it told the next reader that passing nothing was the
+    designed behaviour for a parallel member, which is why the lane was never
+    read as a defect.
+    """
+    source = (_SOURCE_ROOT / "services/unresolved_ledger.py").read_text(encoding="utf-8")
+    assert "cannot name the order" not in source
+    assert "holds on every visible name" not in source
+
+
+def _review_ticket(db_session, tmp_path, *, agent_id: str = "architecture_reviewer"):
+    """A parallel `review` stage whose workflow has `implement` AFTER it."""
+    spec_a = ParallelAgentSpec(agent_id=agent_id)
+    spec_b = ParallelAgentSpec(agent_id="static_qa")
+    return _running_ticket(
+        db_session,
+        tmp_path,
+        stage_key="review",
+        agent_id=agent_id,
+        stage_type="parallel",
+        parallel_agents=[spec_a, spec_b],
+    )
+
+
+def _member_report(db_session, ticket, orch, stage, agent_id: str):
+    run = _agent_run(
+        db_session,
+        ticket,
+        orch,
+        agent_id=agent_id,
+        stage_key=stage.key,
+        stdout=_pass_stdout(),
+        status=RunStatus.SUCCEEDED,
+    )
+    return member_result_from_run(run)
+
+
+def test_a_parallel_members_pass_is_not_held_by_a_name_only_a_later_stage_can_clear(
+    db_session, tmp_path
+):
+    """AC6. The loop this closes, through the lane rather than the ledger alone.
+
+    `implement` is order 3 and `review` is order 2 in this ticket's own
+    workflow, so a name raised at `implement` is unreachable from `review`:
+    holding the member's pass on it converts the pass to needs_rework and
+    reroutes to `review` again, every round, until the loop cap blocks the
+    ticket on a name no agent could ever clear from there.
+    """
+    ticket, orch, stage, _ = _review_ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE, agent_id="backend_implementer", stage_key="implement")],
+        ledger.LedgerActor(agent_id="backend_implementer", stage_key="implement"),
+    )
+
+    result = _member_report(db_session, ticket, orch, stage, "architecture_reviewer")
+
+    assert result.failure == ""
+    assert result.report is not None
+    assert result.report.status == StageReportStatus.PASS
+    # Not dropped, only unheld: it is still owed at its own stage.
+    assert DURABLE in _open_names(db_session, ticket)
+
+
+def test_a_parallel_member_is_still_held_by_a_name_an_earlier_stage_owns(db_session, tmp_path):
+    """AC6, the other side. Weakness this kills: a lane fixed by never holding.
+
+    Passing `stage_keys_in_order` but ignoring the scope — or returning an
+    empty tuple from `_can_hold` for a parallel member — satisfies the test
+    above and advances past a name someone can still act on. `plan` is order 1,
+    upstream of `review`, so a reject can be routed to it and the hold stands.
+    """
+    ticket, orch, stage, _ = _review_ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE, agent_id="planner", stage_key="plan")],
+        ledger.LedgerActor(agent_id="planner", stage_key="plan"),
+    )
+
+    result = _member_report(db_session, ticket, orch, stage, "architecture_reviewer")
+
+    assert result.report is not None
+    assert result.report.status is not StageReportStatus.PASS
+
+
+def test_the_parallel_lane_reads_the_order_off_the_tickets_own_workflow(db_session, tmp_path):
+    """AC6. Weakness this kills: a hardcoded stage list in the lane.
+
+    A literal `["plan", "review", "implement", "done"]` passes both behavioural
+    tests above and is wrong for every workspace with a workflow of its own —
+    and silently so, because an unknown key makes `_can_hold` return True and
+    the hold reappears. The order has to come from this ticket's resolved
+    workflow.
+    """
+    ticket, orch, stage, stages = _review_ticket(db_session, tmp_path)
+    expected = [stage_def.key for stage_def in resolve_ticket_stages(db_session, ticket)[1]]
+    seen: list[list[str]] = []
+    real = ledger.settle_unresolved
+
+    def record(*args, **kwargs):
+        seen.append(list(kwargs["stage_keys_in_order"]))
+        return real(*args, **kwargs)
+
+    with patch("loregarden.services.parallel_stage.settle_unresolved", side_effect=record):
+        _member_report(db_session, ticket, orch, stage, "architecture_reviewer")
+
+    assert seen == [expected]
+    assert "review" in expected and "implement" in expected

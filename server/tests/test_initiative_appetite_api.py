@@ -16,9 +16,18 @@ establishing an initiative can set one in the same call.
 
 from __future__ import annotations
 
+import json
+
 import pytest
-from loregarden.models.domain import TicketState, WorkItemType, Workspace
+from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
+from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
 from loregarden.models.domain.appetite_enums import AppetiteSource
+from loregarden.models.domain.initiative_tables import (
+    GLOBAL_INITIATIVE_POOL_ID,
+    InitiativeAppetiteVersion,
+    InitiativeNumberPool,
+)
+from loregarden.services.initiative_appetite import MAX_APPETITE_CYCLES, MIN_APPETITE_CYCLES
 from loregarden.services.ticket_service import TicketService
 from sqlmodel import select
 from tests.cycle_fixtures import (
@@ -395,3 +404,182 @@ def test_the_plan_refuses_an_unknown_initiative_rather_than_reporting_zero(clien
     """
     assert client.get("/api/initiatives/does-not-exist/cycles").status_code == 404
     assert client.get("/api/initiatives/does-not-exist/plan").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# AC8 — an out-of-range appetite_cycles on creation writes nothing
+# ---------------------------------------------------------------------------
+#
+# `refuse_appetite_on_non_initiative` is already checked before the ticket is
+# filed, for exactly this reason. The *value* check is not: `set_appetite`
+# raises after `create_ticket` has committed, so a refused create leaves an
+# initiative behind — and an initiative's number comes out of
+# `InitiativeNumberPool`, a global high-water mark, so the refusal also burns a
+# number nothing will ever use.
+#
+# Two ranges reach it. Below `MIN_APPETITE_CYCLES` is a 400 today, raised too
+# late. Above what the column can store there is no bound at all: SQLite's
+# INTEGER tops out at 2**63-1, and a larger value is an `OverflowError` from the
+# driver — an unhandled 500 on a request the server could have refused in words.
+
+
+def pool_number(db_session) -> int:
+    row = db_session.get(InitiativeNumberPool, GLOBAL_INITIATIVE_POOL_ID)
+    db_session.expire_all()
+    return 0 if row is None else row.last_initiative_number
+
+
+def create_initiative_over_http(client, title: str, appetite: int):
+    return client.post(
+        "/api/tickets",
+        json={
+            "title": title,
+            "work_item_type": WorkItemType.INITIATIVE.value,
+            "appetite_cycles": appetite,
+        },
+    )
+
+
+def titles_on_the_initiative_list(client) -> list[str]:
+    listed = client.get("/api/initiatives")
+    assert listed.status_code == 200, listed.text
+    return [row["title"] for row in listed.json()]
+
+
+@pytest.mark.parametrize(
+    ("label", "appetite"),
+    [
+        ("under", MIN_APPETITE_CYCLES - 1),
+        ("negative", -4),
+        ("over", MAX_APPETITE_CYCLES + 1),
+    ],
+)
+def test_an_out_of_range_appetite_on_create_is_four_hundred_and_files_nothing(
+    client, db_session, label, appetite
+):
+    """AC8. The refusal is raised before the first commit, so nothing is left behind.
+
+    Both ends of the range, and the two things a late refusal leaves: the
+    ticket row itself, and the `InitiativeNumberPool` number the row consumed.
+    The number matters on its own — a pool is a high-water mark, so a burned
+    number is a permanent gap no later create reuses.
+    """
+    title = f"Refused {label}"
+    before = pool_number(db_session)
+
+    res = create_initiative_over_http(client, title, appetite)
+
+    assert res.status_code == 400, res.text
+    assert res.json()["detail"]
+    assert title not in titles_on_the_initiative_list(client)
+    assert db_session.exec(select(Ticket).where(Ticket.title == title)).all() == []
+    assert pool_number(db_session) == before
+
+
+def test_an_out_of_range_appetite_on_create_writes_no_appetite_row(client, db_session):
+    """AC8. Weakness this kills: clamping the value instead of refusing it.
+
+    A guard that wrote `MIN_APPETITE_CYCLES` when it was handed 0 would satisfy
+    "no error, no orphan" and silently give the initiative an appetite nobody
+    chose — the number the whole blueprint is then shaped to.
+    """
+    create_initiative_over_http(client, "Clamped?", 0)
+
+    assert db_session.exec(select(InitiativeAppetiteVersion)).all() == []
+
+
+def test_a_create_at_the_top_of_the_range_is_accepted(client):
+    """AC8's boundary from the other side. Weakness: a bound set too tight.
+
+    `MAX_APPETITE_CYCLES` is storable by definition, so the value AT the bound
+    is accepted and reads back unchanged. Without this, "refuse everything
+    large" passes every test above.
+    """
+    created = create_initiative_over_http(client, "At the bound", MAX_APPETITE_CYCLES)
+
+    assert created.status_code == 201, created.text
+    plan = client.get(f"/api/initiatives/{created.json()['id']}/plan").json()
+    assert plan["appetite"]["cycles"] == MAX_APPETITE_CYCLES
+
+
+def test_mcp_create_ticket_with_an_out_of_range_appetite_files_nothing(db_session):
+    """AC8. `loregarden_create_ticket` is the other caller of the same passthrough.
+
+    It is a separate entry point into `_create`, so a guard added in the REST
+    router rather than in the write path would leave the agent-facing one
+    unprotected — and an agent establishing an initiative is the caller D7 added
+    the passthrough for.
+    """
+    before = pool_number(db_session)
+    payload = json.loads(
+        execute_tool(
+            db_session,
+            "loregarden_create_ticket",
+            normalize_tool_arguments(
+                "loregarden_create_ticket",
+                {
+                    "workspace_slug": "loregarden",
+                    "title": "MCP refused",
+                    "work_item_type": WorkItemType.INITIATIVE.value,
+                    "appetite_cycles": 0,
+                },
+            ),
+        )
+    )
+
+    assert payload.get("error")
+    assert db_session.exec(select(Ticket).where(Ticket.title == "MCP refused")).all() == []
+    assert pool_number(db_session) == before
+
+
+@pytest.mark.parametrize("cycles", [MAX_APPETITE_CYCLES + 1, 10**30])
+def test_post_appetite_above_the_column_bound_is_four_hundred_with_the_reason(
+    client, initiative, cycles
+):
+    """AC8. A value the column cannot hold is a refusal in words, never a 500.
+
+    `10**30` is far past any driver's range; `MAX_APPETITE_CYCLES + 1` is one
+    step past the bound, which is where an off-by-one lives. The dialog shows
+    `detail` through `describeError`, so a 500 — or a 400 with no words — is a
+    decision the server made and could not explain.
+    """
+    res = set_appetite_over_http(client, initiative, cycles)
+
+    assert res.status_code == 400, res.text
+    assert res.json()["detail"]
+
+
+def test_post_appetite_above_the_bound_appends_no_version(client, db_session, initiative):
+    """AC8. Weakness this kills: a 400 returned after the row was added.
+
+    The refusal is about the write, not about the response code: a handler that
+    caught `OverflowError` on the way out would answer 400 and still leave a
+    flushed version behind on a session something else later commits.
+    """
+    set_appetite_over_http(client, initiative, MAX_APPETITE_CYCLES + 1)
+
+    assert db_session.exec(select(InitiativeAppetiteVersion)).all() == []
+    assert client.get(f"/api/initiatives/{initiative.id}/plan").json()["appetite"] is None
+
+
+def test_post_appetite_at_the_column_bound_is_accepted(client, initiative):
+    """The boundary's other side, so the refusals above cannot pass by refusing
+    every large number. The stored value reads back exactly, which is what
+    "storable" means."""
+    res = set_appetite_over_http(client, initiative, MAX_APPETITE_CYCLES)
+
+    assert res.status_code == 200, res.text
+    assert res.json()["appetite"]["cycles"] == MAX_APPETITE_CYCLES
+
+
+def test_the_bound_is_the_largest_value_the_column_can_store():
+    """AC8. The constant is not an arbitrary ceiling.
+
+    Weakness this kills: `MAX_APPETITE_CYCLES = 1_000` dressed as a storage
+    bound. The criterion says "above the bound the column can store", so the
+    constant has to be that bound — SQLite's signed 64-bit INTEGER maximum — and
+    a product-policy ceiling, if anyone wants one, is a different constant with
+    its own reason.
+    """
+    assert MAX_APPETITE_CYCLES == 2**63 - 1
+    assert MIN_APPETITE_CYCLES < MAX_APPETITE_CYCLES

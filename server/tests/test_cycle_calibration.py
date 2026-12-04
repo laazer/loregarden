@@ -41,14 +41,16 @@ from loregarden.models.domain import (
     WorkKind,
     Workspace,
 )
-from loregarden.models.domain.calibration import FittedState
+from loregarden.models.domain.calibration import FittedState, OversizedSkip
 from loregarden.models.domain.estimate_sizes import EstimateSize
+from loregarden.services import cycle_calibration
 from loregarden.services.cycle_calibration import (
     MIN_BAND_PIECES,
     MIN_OVERSIZED_SAMPLE,
     OVERSIZED_MULTIPLE,
     calibration_for_kind,
     oversized_candidates,
+    oversized_report,
     tokens_per_cycle,
 )
 from sqlmodel import Session
@@ -516,3 +518,193 @@ def test_candidates_are_the_same_on_a_second_call(session, world):
 
     assert len(first) == 3
     assert first == second
+
+
+# ---------------------------------------------------------------------------
+# AC7 — a kind whose median cost per cycle is exactly 0.0
+# ---------------------------------------------------------------------------
+#
+# `run_token_usage` keeps "nobody measured this run" and "this run measured
+# zero" deliberately distinct: `total_tokens == 0` with `unmeasured_runs == 0`
+# is a *figure*, so it enters the kind's sample and can be its median. Dividing
+# by that median is a ZeroDivisionError, and a kind of five measured-zero pieces
+# and one positive one is the smallest database that reaches it.
+#
+# The behaviour pinned here, the two answers this stage chose over a silent
+# skip:
+#
+#   * A zero median yields **no candidates** for that kind. "2.0x nothing" is
+#     not a measurement of anything, and every positive piece would otherwise
+#     read as infinitely oversized.
+#   * The kind is reported as `OversizedSkip.NO_COST_SIGNAL`, which is a
+#     different answer from `OversizedSkip.NO_SAMPLE` (fewer than
+#     `MIN_OVERSIZED_SAMPLE` figures). "We measured this kind and it cost
+#     nothing we can see" and "we have not measured this kind" must not
+#     collapse into one empty list, which is what a bare `continue` does.
+
+
+def zero_cost_kind(session, world, kind: WorkKind, *, positive: int = 1):
+    """Five measured-zero pieces of `kind`, plus `positive` pieces that cost.
+
+    Five is `MIN_OVERSIZED_SAMPLE`, so the kind is over the floor and its
+    median is the third of 5 + `positive` sorted figures — 0.0 while the zeros
+    are the majority.
+    """
+    for n in range(5):
+        piece_costing(session, world, f"{kind.value}-free{n}", trips=1, tokens_each=0, kind=kind)
+    return [
+        piece_costing(
+            session, world, f"{kind.value}-paid{n}", trips=1, tokens_each=9_000, kind=kind
+        )
+        for n in range(positive)
+    ]
+
+
+def test_a_measured_zero_run_is_a_figure_of_zero_not_an_unknown(session, world):
+    """The instrument before the measurement (AC7).
+
+    If `tokens_per_cycle` answered None for a measured-zero piece, the zeros
+    would never reach the sample, the median could not be 0.0, and every test
+    below would be vacuously green while the division stayed reachable. This
+    pins the state `run_token_usage` keeps distinct: zero tokens *measured*.
+    """
+    piece = piece_costing(session, world, "free", trips=1, tokens_each=0)
+
+    assert tokens_per_cycle(session, piece.id) == 0.0
+
+
+def test_oversized_candidates_does_not_raise_on_a_zero_median_kind(session, world):
+    """AC7. The repro: `ZeroDivisionError` before the fix.
+
+    `figure / kind_median` with a median of 0.0. Five measured-zero build
+    pieces and one at 9,000 tokens: the median is 0.0, the threshold is 0.0,
+    and the positive piece is over it — so the candidate is built, and building
+    it divides by zero.
+    """
+    zero_cost_kind(session, world, WorkKind.BUILD)
+
+    assert oversized_candidates(session) == []
+
+
+def test_a_zero_median_kind_is_reported_as_no_cost_signal(session, world):
+    """AC7. "Measured, and it cost nothing visible" is its own answer.
+
+    Weakness this kills: a fix that is a bare `continue`. The kind then reports
+    exactly what an unmeasured kind reports — an empty list — and the reader
+    cannot tell a database with no runs from one whose runs all recorded zero.
+    """
+    zero_cost_kind(session, world, WorkKind.BUILD)
+
+    report = oversized_report(session)
+
+    assert report.candidates == []
+    assert report.skipped[WorkKind.BUILD] is OversizedSkip.NO_COST_SIGNAL
+
+
+def test_a_kind_below_the_sample_floor_is_reported_as_no_sample(session, world):
+    """AC7, the other side of the same distinction.
+
+    Weakness this kills: one reason used for both cases. Four measured pieces
+    is under `MIN_OVERSIZED_SAMPLE`, and the reason is the sample, not the
+    cost — these pieces cost plenty.
+    """
+    for n in range(MIN_OVERSIZED_SAMPLE - 1):
+        piece_costing(session, world, f"thin{n}", trips=1, tokens_each=1_000)
+
+    skipped = oversized_report(session).skipped
+
+    assert skipped[WorkKind.BUILD] is OversizedSkip.NO_SAMPLE
+
+
+def test_the_two_reasons_are_distinct_values(session, world):
+    """Weakness: two enum members spelled differently and compared equal.
+
+    A `StrEnum` whose members both carry "" — or one member aliased to the
+    other — would satisfy both tests above at once.
+    """
+    assert OversizedSkip.NO_COST_SIGNAL is not OversizedSkip.NO_SAMPLE
+    assert OversizedSkip.NO_COST_SIGNAL.value != OversizedSkip.NO_SAMPLE.value
+
+
+def test_a_zero_median_kind_does_not_suppress_another_kinds_candidates(session, world):
+    """AC7. Weakness this kills: a fix that returns early on the first bad kind.
+
+    `WorkKind` is iterated in order, so a `return []` (or a raised-and-swallowed
+    error around the whole loop) when build has no cost signal would also throw
+    away fix's real candidate. Each kind answers for itself.
+    """
+    zero_cost_kind(session, world, WorkKind.BUILD)
+    for n in range(5):
+        piece_costing(session, world, f"fix{n}", trips=1, tokens_each=1_000, kind=WorkKind.FIX)
+    fat = piece_costing(session, world, "fix-fat", trips=1, tokens_each=5_000, kind=WorkKind.FIX)
+
+    report = oversized_report(session)
+
+    assert [c.ticket_id for c in report.candidates] == [fat.id]
+    assert report.skipped[WorkKind.BUILD] is OversizedSkip.NO_COST_SIGNAL
+    assert WorkKind.FIX not in report.skipped
+
+
+def test_a_zero_median_is_not_treated_as_a_median_of_one(session, world):
+    """AC7. Weakness this kills: `figure / (kind_median or 1)`.
+
+    That fudge raises nothing and reports the positive piece as 9,000x
+    oversized — a number with no denominator behind it, which is exactly the
+    "unknown rendered as a figure" rule this ticket exists to hold. No
+    candidate is the answer; a fabricated multiple is not.
+    """
+    zero_cost_kind(session, world, WorkKind.BUILD, positive=2)
+
+    report = oversized_report(session)
+
+    assert report.candidates == []
+    assert WorkKind.BUILD not in {c.kind for c in oversized_candidates(session)}
+
+
+def test_oversized_candidates_is_the_reports_candidate_list(session, world):
+    """Weakness: two code paths computing candidates, only one of them fixed.
+
+    `oversized_candidates` is kept for the callers that only want the list; it
+    has to be the same list, or the ZeroDivisionError survives behind the older
+    name.
+    """
+    zero_cost_kind(session, world, WorkKind.BUILD)
+    for n in range(5):
+        piece_costing(session, world, f"fix{n}", trips=1, tokens_each=1_000, kind=WorkKind.FIX)
+    piece_costing(session, world, "fix-fat", trips=1, tokens_each=5_000, kind=WorkKind.FIX)
+
+    assert oversized_candidates(session) == oversized_report(session).candidates
+
+
+def test_a_kind_with_a_positive_median_still_reports_candidates(session, world):
+    """Weakness: a guard that skips every kind, not just the zero-median one.
+
+    `if not kind_median` is true for a median of 0.0 and also for a median that
+    a later refactor makes None; `if kind_median == 0` placed before the floor
+    check would skip a kind that has a perfectly good median. This is the
+    unchanged happy path, asserted beside the new one.
+    """
+    for n in range(5):
+        piece_costing(session, world, f"normal{n}", trips=1, tokens_each=1_000)
+    over = piece_costing(session, world, "over", trips=1, tokens_each=2_100)
+
+    report = oversized_report(session)
+
+    assert [c.ticket_id for c in report.candidates] == [over.id]
+    assert report.candidates[0].kind_median == 1_000.0
+    assert WorkKind.BUILD not in report.skipped
+
+
+def test_the_module_docstring_states_the_zero_median_behaviour():
+    """AC7. The chosen behaviour is stated where the floor's reasoning already is.
+
+    A reader meeting `NO_COST_SIGNAL` needs the same thing the
+    `MIN_OVERSIZED_SAMPLE` paragraph gives them: why this answer and not a
+    number. The assertion is on the docstring, because a comment next to the
+    guard is not where the next reader looks.
+    """
+    docstring = cycle_calibration.__doc__ or ""
+
+    assert "MIN_OVERSIZED_SAMPLE" in docstring
+    assert "no cost signal" in docstring.lower()
+    assert "zero" in docstring.lower()
