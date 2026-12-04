@@ -55,6 +55,7 @@ from loregarden.services.integration_branch_health import check_integration_bran
 from loregarden.services.invariant_registry import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     AWAITING_STAGES_ARE_ASKED,
+    BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
@@ -375,6 +376,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A wont_do ticket keeps its supersession reason, but not a block_kind or a
     # pointer to an error left from before it closed.
     _invariant(WONT_DO_TICKETS_CARRY_NO_BLOCK),
+    # A block reason copied from a CLI's output kept its colour codes, and a
+    # parent's rollup repeated them (lg-tickets-reach-2982). The attribute
+    # guard strips them now; this repairs the rows from before it.
+    _invariant(BLOCK_REASONS_CARRY_NO_TERMINAL_CODES),
     # Its stage cards close with it: an answer to one would re-run a stage a
     # closed ticket refuses (lg-carry-product-887's verify decision).
     _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_CARDS),
