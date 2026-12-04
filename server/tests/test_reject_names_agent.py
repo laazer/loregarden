@@ -40,11 +40,16 @@ FRONTEND = "implementation_frontend"
 BACKEND = "implementation_backend"
 
 # The live row's criterion, verbatim in substance: it names frontend work only
-# to exclude it, which is exactly what the term matcher cannot tell apart.
+# to exclude it. The term matcher once scored it as frontend work; it now drops
+# negated clauses (`test_the_negated_criterion_no_longer_reads_as_frontend`).
 _NEGATIVE_AC = (
     "AC-UI-39-00: No player-facing or editor UI surfaces; Frontend/R3F, "
     "HTTP bake UI are out of scope"
 )
+_SDF_39_TITLE = "Procedural SDF bake: Python pipeline"
+# The reroute tests below need content routing to pick the frontend agent, so
+# the fixture states frontend work outright rather than leaning on a misread.
+_FRONTEND_AC = "AC-UI-39-00: The editor UI surfaces the bake; Frontend/R3F renders it"
 
 
 def _report(**fields: object) -> str:
@@ -68,8 +73,8 @@ def at_implement(db_session: Session) -> tuple[Ticket, list[WorkflowStageDef]]:
     ticket = Ticket(
         external_id="reject-names-agent",
         workspace_id=ws.id,
-        title="Procedural SDF bake: Python pipeline",
-        acceptance_criteria_json=json.dumps([_NEGATIVE_AC]),
+        title="Procedural SDF bake preview",
+        acceptance_criteria_json=json.dumps([_FRONTEND_AC]),
         state=TicketState.IN_PROGRESS,
         work_item_type=WorkItemType.TASK,
         workflow_stage_key="implement",
@@ -131,6 +136,15 @@ def test_content_routing_alone_picks_the_frontend_agent(at_implement):
     proves nothing about content routing."""
     ticket, stages = at_implement
     assert resolve_stage_execution(ticket, _stage(stages, "implement"))[0] == FRONTEND
+
+
+def test_the_negated_criterion_no_longer_reads_as_frontend(at_implement):
+    """sdf-39's own criteria: "No ... editor UI" excludes the frontend."""
+    ticket, stages = at_implement
+    ticket.title = _SDF_39_TITLE
+    ticket.acceptance_criteria_json = json.dumps([_NEGATIVE_AC])
+
+    assert resolve_stage_execution(ticket, _stage(stages, "implement"))[0] == BACKEND
 
 
 def test_a_reject_naming_the_backend_agent_steers_the_next_implement_dispatch_once(
