@@ -34,10 +34,12 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.block_classification import (
+from loregarden.models.domain.block_kinds import (
     BLOCKING_POINTER_PHRASE,
-    DECISION_ROUNDS_BEFORE_PARK_OFFER,
     LEGACY_BLOCKING_POINTER_PHRASE,
+)
+from loregarden.services.block_classification import (
+    DECISION_ROUNDS_BEFORE_PARK_OFFER,
     PARK_OPTION,
     block_message_for,
     classify_block_message,
