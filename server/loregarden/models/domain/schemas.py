@@ -51,6 +51,18 @@ class ClassifyRoute(SQLModel):
 class ParallelAgentSpec(SQLModel):
     agent_id: str
     skill_name: str = ""
+    #: Docker capacity this ONE LANE books, not its stage. Declared here rather
+    #: than on the stage because a parallel stage's lanes do different work: a
+    #: `review` stage whose `visual_qa` lane drives a browser would charge the
+    #: same browser-sized grant to `architecture_reviewer`, `static_qa` and
+    #: `security_reviewer`, which start no container — four times the real claim,
+    #: and every review stage serialised behind it on a busy machine.
+    #: `stage_docker_capacity._footprint_stage` prefers the member whose
+    #: `agent_id` matches the run's.
+    docker_footprint: DockerFootprint = DockerFootprint.NONE
+    #: Explicit price, overriding the named size; see `WorkflowStageDef`.
+    docker_cpus: float = 0.0
+    docker_memory_mb: int = 0
 
 
 from loregarden.models.domain.schemas_exit_actions import (  # noqa: E402
