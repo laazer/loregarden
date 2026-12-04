@@ -31,8 +31,10 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.parallel_stage import member_result_from_run
 from loregarden.services.read_evidence import judge as judge_transcript
+from loregarden.services.requeue import requeue_stage
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from sqlmodel import Session, select
 from tests.test_visual_qa_result_record import _payload as visual_qa_payload
@@ -431,6 +433,42 @@ def test_a_rerun_that_reads_the_diff_passes(db_session, reviewing):
     _finish(db_session, ticket, orch, READ_ONE + _report())
 
     assert _review_status(db_session, ticket) is StageStatus.DONE
+
+
+NO_TOOLS = json.dumps({"type": "assistant", "message": {"content": [{"type": "text"}]}})
+
+
+@pytest.mark.parametrize("requeued", [True, False])
+def test_a_superseded_run_with_no_tool_calls_does_not_judge_a_pass_after_a_requeue(
+    db_session, reviewing, requeued
+):
+    """The run had no tools, the operator fixed that and requeued; the orchestrator's pass
+    was still judged by the old transcript and blocked as the harness."""
+    ticket, orch = reviewing()
+    _run(
+        db_session,
+        ticket,
+        orch,
+        "architecture_reviewer",
+        status=RunStatus.SUCCEEDED,
+        stdout=NO_TOOLS,
+    )
+    if requeued:
+        requeue_stage(
+            db_session,
+            OrchestrationService(db_session),
+            ticket,
+            stage_key="review",
+            reason="The tools are back.",
+            actor="operator",
+        )
+
+    completion = OrchestrationCallbackService(db_session).complete_stage(
+        orch, ticket, stage_key="review", outcome="pass", findings=[]
+    )
+
+    assert completion.accepted is requeued, completion
+    assert (_review_status(db_session, ticket) is StageStatus.DONE) is requeued
 
 
 def test_visual_qa_is_not_judged(db_session, reviewing, tmp_path):

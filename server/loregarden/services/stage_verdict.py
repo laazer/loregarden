@@ -54,6 +54,8 @@ _RANK: tuple[StageReportStatus, ...] = (
 _ROUTING_PASS = "pass"
 _ROUTING_REJECT = "reject"
 
+#: The unresolved name of a run's own report claim: `report:<status>`.
+REPORT_CLAIM_PREFIX = "report:"
 _TOOL_REJECT_NAME = "tool:reject"
 _UNJUDGEABLE_EVIDENCE_NAME = "evidence:unjudgeable"
 _UX_ANSWERS_NAME = "ux_answers missing"
@@ -178,6 +180,25 @@ class StageVerdict:
             StageReportStatus.NEEDS_REWORK if self.status is StageReportStatus.PASS else self.status
         )
         return replace(self, status=status, unresolved=remaining)
+
+
+@dataclass(frozen=True)
+class StageCompletion:
+    """What a `complete_stage` claimed, and what the derivation made of it."""
+
+    claimed: StageReportStatus
+    verdict: StageVerdict
+
+    @property
+    def accepted(self) -> bool:
+        """Whether the claim stood: a pass derived PASS, a reject derived a send-back.
+
+        A reject that derives BLOCKED did not stand either: the stage blocks
+        instead of routing where the caller asked.
+        """
+        if self.claimed is StageReportStatus.PASS:
+            return self.verdict.status is StageReportStatus.PASS
+        return self.verdict.status in (StageReportStatus.NEEDS_REWORK, StageReportStatus.FAIL)
 
 
 def claim_from_tool_outcome(outcome: str) -> StageReportStatus:
@@ -371,7 +392,7 @@ def _claimed_signals(
     signals: list[VerdictSignal] = []
     if report is not None:
         status = _report_status(report)
-        item_key = "report:pass" if status is StageReportStatus.PASS else f"report:{status.value}"
+        item_key = f"{REPORT_CLAIM_PREFIX}{status.value}"
         signals.append(
             VerdictSignal(
                 source="claimed",
