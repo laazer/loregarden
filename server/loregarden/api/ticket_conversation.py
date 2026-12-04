@@ -26,6 +26,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import btw_service
 from loregarden.services.btw_run_service import schedule_btw_exchange
+from loregarden.services.chat_question_answer import QuestionAlreadyAnsweredError
 from loregarden.services.cli_settings import set_ticket_orchestration_runtime
 from loregarden.services.triage_run_service import (
     TriageConflictError,
@@ -73,9 +74,13 @@ def post_triage_message(
         raise HTTPException(404, "Ticket not found")
     try:
         user_message, run = start_triage_run(
-            session, ticket, body.content, auto_approve=body.auto_approve
+            session,
+            ticket,
+            body.content,
+            auto_approve=body.auto_approve,
+            answers_question=body.answers_question,
         )
-    except TriageConflictError as exc:
+    except (TriageConflictError, QuestionAlreadyAnsweredError) as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

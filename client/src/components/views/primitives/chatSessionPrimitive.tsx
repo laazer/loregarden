@@ -32,7 +32,7 @@
 import { useState } from "react";
 
 import { useBaxterChatSessionAt } from "../../../hooks/useBaxterChatSession";
-import { showsChatWalker } from "../../../lib/chatSession";
+import { sendCardAnswer, showsChatWalker } from "../../../lib/chatSession";
 import { ChatWaitStatus } from "../../chat/ChatWaitStatus";
 import { useComposerAttachments } from "../../../hooks/useComposerAttachments";
 import { ComposerAttachButton, ComposerAttachmentTray } from "../../chat/ComposerAttachments";
@@ -93,7 +93,9 @@ function ChatSessionPane({ workspaceSlug, sessionId }: ChatSessionSettings) {
           thinkingSub="Fetching a reply from your workspace model"
           thinkingActivity="typing"
           emptyMessage="Nothing in this conversation yet."
-          onPrimitiveSubmit={(content) => void chat.send(content)}
+          onPrimitiveSubmit={(content, options) =>
+            sendCardAnswer(chat, content, options?.answersQuestion, { agentName: "Baxter" })
+          }
         />
       </div>
       <StudioChatComposer

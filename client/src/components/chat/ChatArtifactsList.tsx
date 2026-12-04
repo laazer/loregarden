@@ -4,6 +4,7 @@ import { PrimitiveSlot } from "./primitives/PrimitiveSlot";
 import { renderChatPart } from "./primitives/registry";
 import { primitiveKindLabel } from "./primitiveHistory";
 import type { AttachedImage, ChatArtifactItem } from "./chatVisuals";
+import type { ThreadPrimitiveSubmit } from "./primitives/types";
 import { Button } from "../ui/Button";
 
 import "./ChatArtifactsList.css";
@@ -24,8 +25,11 @@ export function ChatArtifactsList({
   /** What would be here, and how one gets made: the panel knows which filter is on. */
   emptyText: string;
   onShowInChat: (messageId: string) => void;
-  /** A card that asks something (a question, a plan step) answers through the chat. */
-  onSubmit: (content: string) => void;
+  /**
+   * A card that asks something (a question, a plan step) answers through the
+   * chat, tagged with the message the card came in.
+   */
+  onSubmit: ThreadPrimitiveSubmit;
 }) {
   if (items.length === 0) {
     return <p className="chat-artifacts-empty">{emptyText}</p>;
@@ -43,7 +47,10 @@ export function ChatArtifactsList({
               onShow={() => onShowInChat(item.entry.messageId)}
             />
             <PrimitiveSlot kind={item.entry.part.primitive}>
-              {renderChatPart(item.entry.part, item.key, { onSubmit, laterUserReply: item.entry.laterUserReply })}
+              {renderChatPart(item.entry.part, item.key, {
+                onSubmit: (content) => onSubmit(content, { answersQuestion: item.entry.messageId }),
+                laterUserReply: item.entry.laterUserReply,
+              })}
             </PrimitiveSlot>
           </li>
         ),

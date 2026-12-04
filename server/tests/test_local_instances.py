@@ -8,6 +8,8 @@ branch server off main's runs and worktrees.
 
 import sqlite3
 import subprocess
+import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,11 +28,13 @@ from loregarden.config import settings
 from loregarden.main import app
 from loregarden.services import local_instances
 from loregarden.services.local_instances import (
+    SNAPSHOT_BACKUP_PAGES,
     ClientTemplate,
     DatabaseMode,
     ServerTemplate,
     list_worktrees,
     register_main,
+    snapshot_database,
 )
 
 
@@ -211,3 +215,137 @@ def test_templates_are_served_under_api_instances(client: TestClient) -> None:
     assert response.status_code == 200, response.text
     assert sorted(t["name"] for t in response.json()) == ["loregarden/client", "loregarden/server"]
     assert client.get("/api/instances").json() == {"instances": [], "unreadable": []}
+
+
+# -- the stepped backup, against a source that is still being written ---------
+
+#: Enough pages that `SNAPSHOT_BACKUP_PAGES` takes more than one step, so a
+#: restart has progress to throw away. 2048 pages is ~8.4 MB per step.
+_STEPPED_SOURCE_MB = 60
+#: The writer's bounded lifetime. The copy must finish well inside it; with the
+#: defect the copy cannot finish until the writer stops, which is also what
+#: makes this test terminate either way.
+_WRITER_SECONDS = 15
+
+_WRITER = """
+import sqlite3, sys, time
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("INSERT INTO busy VALUES ('started')")
+conn.commit()
+end = time.monotonic() + float(sys.argv[2])
+while time.monotonic() < end:
+    conn.execute("INSERT INTO busy VALUES ('x')")
+    conn.commit()
+    time.sleep(0.005)
+"""
+
+
+def test_the_database_copy_converges_while_main_keeps_writing(tmp_path: Path) -> None:
+    """`snapshot_database` must finish while main is still writing to the source.
+
+    Its own docstring promises "a consistent copy of main's database, taken
+    while main keeps writing", and both callers do exactly that: `task sandbox`
+    copies the live database with the dev server running (the live WAL changed
+    in 13 of 19 one-second intervals when this was measured), and
+    `ServerTemplate.build` does it for `database=snapshot`.
+
+    `Connection.backup(pages=N)` with N > 0 releases the source lock between
+    steps, so an EXTERNAL writer restarts the copy from zero — `remaining` goes
+    back UP, and the copy converges only once the writing stops. A copy of the
+    live 1,979,411-page database takes ~240 s, so it would never converge.
+    """
+    source = tmp_path / "main.db"
+    with sqlite3.connect(source) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE t (v TEXT)")
+        conn.execute("CREATE TABLE busy (v TEXT)")
+        for _ in range(_STEPPED_SOURCE_MB // 5):
+            conn.executemany("INSERT INTO t VALUES (?)", [("y" * 500,)] * 10_000)
+            conn.commit()
+
+    writer_script = tmp_path / "writer.py"
+    writer_script.write_text(_WRITER)
+    writer = subprocess.Popen(
+        [sys.executable, str(writer_script), str(source), str(_WRITER_SECONDS)]
+    )
+    try:
+        # do not start the copy until the writer has really committed once
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as probe:
+                if probe.execute("SELECT count(*) FROM busy").fetchone()[0]:
+                    break
+            time.sleep(0.05)
+        else:  # pragma: no cover - the writer failed to start at all
+            pytest.fail("the concurrent writer never committed")
+
+        remaining: list[int] = []
+        started = time.monotonic()
+        with patch.object(settings, "database_url", f"sqlite:///{source}"):
+            snapshot_database(
+                tmp_path / "copy.db",
+                progress=lambda status, left, total: remaining.append(left),
+            )
+        elapsed = time.monotonic() - started
+    finally:
+        writer.terminate()
+        writer.wait(timeout=10)
+
+    discarded = sum(1 for a, b in zip(remaining, remaining[1:]) if b > a)
+    assert elapsed < _WRITER_SECONDS / 2, (
+        f"the copy took {elapsed:.1f} s of the writer's {_WRITER_SECONDS} s, i.e. it only "
+        f"converged once the writing stopped: the backup threw away its progress {discarded} "
+        f"time(s) (`remaining` went back up). pages={SNAPSHOT_BACKUP_PAGES} releases the source "
+        "lock between steps, so an external writer restarts the copy from zero."
+    )
+    with sqlite3.connect(f"file:{tmp_path / 'copy.db'}?mode=ro", uri=True) as copy:
+        assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_the_copy_reports_a_real_percentage_before_it_finishes(tmp_path: Path) -> None:
+    """Progress must advance *during* the copy, not arrive once at 100%.
+
+    The single-step backup that makes the copy converge cannot report through
+    sqlite's own callback — one step fires it once, on completion, which is the
+    four minutes of total silence the Loading criterion exists to replace. So
+    the percentage is read from the destination's measured growth instead, and
+    this pins that it is a true series: several readings, strictly before the
+    end, never going backwards, over the page count the source reported up
+    front.
+
+    Without this, swapping the watcher back for `backup(progress=…)` would
+    still converge, still pass every other test, and quietly ship the silence.
+    """
+    source = tmp_path / "main.db"
+    with sqlite3.connect(source) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE t (v TEXT)")
+        for _ in range(_STEPPED_SOURCE_MB // 5):
+            conn.executemany("INSERT INTO t VALUES (?)", [("y" * 500,)] * 10_000)
+            conn.commit()
+    with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as probe:
+        pages = probe.execute("PRAGMA page_count").fetchone()[0]
+
+    seen: list[tuple[int, int]] = []
+    with (
+        patch.object(local_instances, "PROGRESS_POLL_SECONDS", 0.002),
+        patch.object(settings, "database_url", f"sqlite:///{source}"),
+    ):
+        snapshot_database(
+            tmp_path / "copy.db",
+            progress=lambda status, left, total: seen.append((left, total)),
+        )
+
+    assert len(seen) >= 3, (
+        f"only {len(seen)} progress reading(s): that is a spinner, not a percentage"
+    )
+    assert {total for _left, total in seen} == {pages}, "the page count must be the source's own"
+    remaining = [left for left, _total in seen]
+    assert remaining == sorted(remaining, reverse=True), (
+        f"`remaining` went back up, so the copy threw away progress: {remaining}"
+    )
+    assert remaining[0] < pages, "the first reading already claims nothing was copied"
+    assert remaining[0] > 0, (
+        "the first reading is already at 100%, so every reading landed after the copy finished — "
+        "that is the silence this reports instead of a percentage"
+    )

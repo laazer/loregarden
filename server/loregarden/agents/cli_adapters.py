@@ -11,6 +11,7 @@ from pathlib import Path
 from loregarden.agents.cli_tool_ids import STAGE_ASK_CLI_TOOLS
 from loregarden.agents.mcp_context import (
     append_mcp_cli_args,
+    chat_turn_env,
     mcp_cli_env,
     resolve_api_base_url,
     resolve_mcp_url,
@@ -37,7 +38,9 @@ from loregarden.services.cli_settings import (
 from loregarden.services.git_subprocess import (
     GH_USER_ENV,
     GhAccountUnavailable,
+    GitDirsUnresolved,
     configured_gh_token,
+    linked_worktree_git_dirs,
 )
 from loregarden.services.path_resolve import resolve_sqlite_path
 
@@ -210,8 +213,9 @@ def _control_plane_http_hook() -> dict[str, object]:
 
 _STASH_GUARD = Path(__file__).with_name("shared_stash_guard.py")
 _SUITE_GUARD = Path(__file__).with_name("unleased_suite_guard.py")
+_HOOK_BYPASS_GUARD = Path(__file__).with_name("hook_bypass_guard.py")
 
-#: The cursor plugin whose ``beforeShellExecution`` hooks run both guards.
+#: The cursor plugin whose ``beforeShellExecution`` hooks run the shell guards.
 #: cursor-agent takes no settings flag; ``--plugin-dir`` is the one way to hand
 #: it a hook per run, without writing into the workspace or the home directory.
 #: A `git` shim on PATH does not reach it: cursor runs commands in `zsh -ilc`,
@@ -219,7 +223,10 @@ _SUITE_GUARD = Path(__file__).with_name("unleased_suite_guard.py")
 _CURSOR_GUARD_PLUGIN = Path(__file__).with_name("cursor_plugin")
 
 #: Why no hook keeps each adapter's shell off the shared stash stack, or "" when
-#: one does or the adapter has no shell. `test_shared_stash_guard` fails when a
+#: one does or the adapter has no shell. The same hooks carry every shell guard
+#: (`_shell_guard_hooks`), so an adapter named here also runs `git commit
+#: --no-verify` / `LEFTHOOK=0` and unleased parallel suites unrefused: its prompt
+#: is the only thing between it and them. `test_shared_stash_guard` fails when a
 #: new adapter declares neither.
 STASH_GUARD_UNSUPPORTED: dict[CliAdapter, str] = {
     CliAdapter.CLAUDE: "",
@@ -243,6 +250,7 @@ def _shell_guard_hooks() -> list[dict[str, object]]:
     commands = [
         f"{shlex.quote(sys.executable)} {shlex.quote(str(_STASH_GUARD))} --agent-run",
         f"{shlex.quote(sys.executable)} {shlex.quote(str(_SUITE_GUARD))}",
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(_HOOK_BYPASS_GUARD))}",
     ]
     return [
         {"matcher": "Bash", "hooks": [{"type": "command", "command": command, "timeout": 10}]}
@@ -251,7 +259,7 @@ def _shell_guard_hooks() -> list[dict[str, object]]:
 
 
 def chat_hook_settings() -> str:
-    """``--settings`` JSON for a chat turn: the two shell guards and nothing else."""
+    """``--settings`` JSON for a chat turn: the shell guards and nothing else."""
     return json.dumps({"hooks": {"PreToolUse": _shell_guard_hooks()}})
 
 
@@ -260,8 +268,9 @@ def stage_run_hook_settings(*, stage_report: bool) -> str:
 
     Every supervised run gets the ``PreToolUse`` hooks that keep its Bash off
     this control plane's HTTP API (``agents/control_plane_http_hook``), off the
-    shared stash stack (``agents/shared_stash_guard``), and from running a
-    parallel suite without a lease (``agents/unleased_suite_guard``); a stage run
+    shared stash stack (``agents/shared_stash_guard``), from running a
+    parallel suite without a lease (``agents/unleased_suite_guard``), and from
+    skipping git hooks (``agents/hook_bypass_guard``); a stage run
     also gets the stage-report ``Stop`` hook.
     """
     hooks: dict[str, list[dict[str, object]]] = {
@@ -308,6 +317,27 @@ def _env_command_override(
     return CliInvocation(argv=argv, stdin_prompt=None, cwd=str(workspace_root))
 
 
+def _codex_git_dir_flags(workspace_root: Path) -> list[str]:
+    """``--add-dir`` flags making a linked worktree's git dirs writable to Codex.
+
+    Codex's workspace-write sandbox allows writes under ``--cd`` only, and a
+    linked worktree's index and objects live outside it, so without these every
+    ``git add`` / ``git commit`` exits 128 on ``index.lock``. A main checkout
+    needs nothing: its ``.git`` is already under the root.
+    """
+    try:
+        dirs = linked_worktree_git_dirs(workspace_root)
+    except GitDirsUnresolved as exc:
+        logger.warning(
+            "codex: could not resolve the git dirs of %s, so its sandbox will not cover "
+            "them and git writes from this run will fail: %s",
+            workspace_root,
+            exc,
+        )
+        return []
+    return [flag for git_dir in dirs for flag in ("--add-dir", str(git_dir))]
+
+
 def _codex_invocation(
     *,
     prompt: str,
@@ -315,6 +345,8 @@ def _codex_invocation(
     codex_model: str = "",
     orchestrated: bool = False,
     run_id: str = "",
+    grant_git_dirs: bool = True,
+    chat_run_id: str = "",
 ) -> CliInvocation:
     # ``--json`` is the Codex equivalent of Claude/Cursor stream-json: events
     # land on stdout as the turn progresses. Without it, exec is silent until
@@ -327,11 +359,21 @@ def _codex_invocation(
         "--cd",
         str(workspace_root),
     ]
+    if grant_git_dirs:
+        argv.extend(_codex_git_dir_flags(workspace_root))
     _append_model_flag(argv, codex_model)
-    append_mcp_cli_args(argv, adapter="codex", orchestrated=orchestrated, run_id=run_id)
+    append_mcp_cli_args(
+        argv,
+        adapter="codex",
+        orchestrated=orchestrated,
+        run_id=run_id,
+        chat_run_id=chat_run_id,
+    )
     argv.append("-")
     return CliInvocation(
         argv=argv,
+        # The agent's own shell names the turn too, for `loregarden mcp call`.
+        env={} if orchestrated else chat_turn_env(chat_run_id),
         stdin_prompt=prompt,
         adapter="codex",
         cwd=str(workspace_root),
@@ -350,6 +392,7 @@ def build_interactive_invocation(
     db_session=None,
     orchestrated: bool = True,
     run_id: str = "",
+    chat_run_id: str = "",
     tool_grants: StudioAgentToolGrants | None = None,
     mcp_tools: Sequence[str] = (),
     mcp_enabled: bool = True,
@@ -433,9 +476,11 @@ def build_interactive_invocation(
             orchestrated=orchestrated,
             run_id=run_id,
             granted_servers=(list(tool_grants.mcp_servers) or None) if tool_grants else None,
+            chat_run_id="" if orchestrated else chat_run_id,
         )
         return CliInvocation(
             argv=argv,
+            env={} if orchestrated else chat_turn_env(chat_run_id),
             interactive=True,
             adapter="claude",
             cwd=cwd,
@@ -1219,6 +1264,7 @@ def _claude_triage_invocation(
     tool_flags: Sequence[str] = (),
     granted_servers: Sequence[str] | None = None,
     db_session=None,
+    chat_run_id: str = "",
 ) -> CliInvocation:
     """Claude's one-shot chat invocation — see ``build_triage_invocation``.
 
@@ -1268,9 +1314,11 @@ def _claude_triage_invocation(
         session=db_session,
         orchestrated=False,
         granted_servers=granted_servers,
+        chat_run_id=chat_run_id,
     )
     return CliInvocation(
         argv=argv,
+        env=chat_turn_env(chat_run_id),
         use_prompt_file=True,
         adapter="claude",
         cwd=str(workspace_root),
@@ -1367,6 +1415,7 @@ def build_triage_invocation(
             ),
             granted_servers=(list(tool_grants.mcp_servers) or None) if tool_grants else None,
             db_session=db_session,
+            chat_run_id=run_id,
         )
 
     if selected == CliAdapter.CURSOR:
@@ -1408,6 +1457,8 @@ def build_triage_invocation(
             workspace_root=workspace_root,
             codex_model=model,
             orchestrated=False,
+            grant_git_dirs=not read_only,
+            chat_run_id=run_id,
         )
         # Explicit either way: omiting -s leaves Codex on whatever ~/.codex says,
         # which is how advisory Home turns accidentally stayed read-only forever
