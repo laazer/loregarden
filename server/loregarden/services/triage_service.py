@@ -54,7 +54,7 @@ from loregarden.services.gate_checklist import gate_checklist_for_ticket
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.landing_status import landing_summary, ticket_landing_status
 from loregarden.services.review_kit import TicketReviewKit, review_kits_for
-from loregarden.services.run_concurrency import find_active_stage_run
+from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES, find_stage_run_beside_chat
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_decision_section import build_decision_section
@@ -182,14 +182,40 @@ def resolve_ticket_chat_mode(session: Session, ticket: Ticket, adapter: str) -> 
     stage agent writes too, so while one is in flight Baxter answers read-only.
     One function for the badge and the executor, so the panel cannot promise an
     edit the turn then declines.
+
+    Except a stage this chat checked out itself (`checked_out_by_run_id`): the
+    chat *is* the writer behind that run, so there is nothing to collide with,
+    and read-only would leave it unable to commit, finish or release the stage
+    it holds — the deadlock blob-sprite-studio-227 sat in on 2026-12-04.
     """
     mode = resolve_chat_mode(adapter)
     if not mode.can_act:
         return mode
-    stage_run = find_active_stage_run(session, ticket.id)
+    stage_run = find_stage_run_beside_chat(session, ticket.id)
     if stage_run is None:
         return mode
-    return stage_run_in_flight(stage_run.agent_id, stage_run.stage_key)
+    return stage_run_in_flight(
+        stage_run.agent_id,
+        stage_run.stage_key,
+        run_code=stage_run.run_code,
+        external_harness=stage_run.external_harness.value if stage_run.external_harness else "",
+    )
+
+
+def _checkout_note(run: AgentRun) -> str:
+    """Who is behind an in-flight external checkout, as the run list states it.
+
+    Without it the chat read its own checkout as some other agent it could not
+    reach (blob-sprite-studio-227, 2026-12-04) and sent the operator to the UI.
+    """
+    if run.status not in IN_FLIGHT_STATUSES or run.external_harness is None:
+        return ""
+    if run.checked_out_by_run_id:
+        return (
+            " · checked out by this ticket's chat — yours to commit and release with "
+            "loregarden_finish_external_stage"
+        )
+    return " · external checkout held outside this chat; no process runs it here"
 
 
 def triage_snapshot(session: Session, ticket: Ticket) -> dict:
@@ -455,6 +481,7 @@ def _append_triage_ticket_card(
         for run in reversed(runs):
             sections.append(
                 f"- {run.run_code} · {run.stage_key} · {run.agent_id} · {run.status.value}"
+                f"{_checkout_note(run)}"
             )
             if run.stderr:
                 sections.append(f"  stderr: {run.stderr[:400]}")
