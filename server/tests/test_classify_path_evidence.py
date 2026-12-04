@@ -124,3 +124,74 @@ def test_routes_with_the_same_agent_read_differently():
 def test_a_branching_route_names_where_it_goes():
     route = ClassifyRoute(agent_id="ticket_scoper", to_stage="test-design")
     assert _route_label(route) == "ticket_scoper then test-design"
+
+
+# ---- a specialty-named directory at any depth ----------------------------------
+
+#: blobert's implement lanes, where the backend lives under
+#: `asset_generation/web/backend/` and the frontend lane declares `web`.
+NESTED_ROUTES = [
+    ClassifyRoute(specialties=["backend"], agent_id="implementation_backend"),
+    ClassifyRoute(specialties=["frontend", "web"], agent_id="implementation_frontend"),
+    ClassifyRoute(agent_id="core_simulation", default=True),
+]
+NESTED_STAGE = WorkflowStageDef(
+    key="implement",
+    name="Implement",
+    stage_type="classify",
+    agent_id="core_simulation",
+    classify_routes=NESTED_ROUTES,
+)
+
+
+@pytest.mark.parametrize(
+    ("criterion", "agent"),
+    [
+        (
+            "asset_generation/web/backend/routers/sprites.py and "
+            "asset_generation/web/backend/services/pose.py return the sheet.",
+            "implementation_backend",
+        ),
+        ("Edits land under asset_generation/web/backend/.", "implementation_backend"),
+        (
+            "asset_generation/web/frontend/src/Editor.tsx and "
+            "asset_generation/web/frontend/src/Toolbar.tsx gain a field.",
+            "implementation_frontend",
+        ),
+    ],
+)
+def test_a_nested_specialty_directory_credits_that_specialty(criterion, agent):
+    assert resolve_classify_route(_ticket([criterion], title="Sprites"), NESTED_STAGE)[0] == agent
+
+
+def test_a_word_inside_a_path_is_not_prose():
+    # `web` sits inside the backend path; it must not also vote frontend.
+    hay = studio_routing._classify_haystack(
+        _ticket(["asset_generation/web/backend/app.py returns 404."], title="Sprites")
+    )
+
+    assert not studio_routing._word_in_haystack("web", studio_routing._prose(hay))
+    assert studio_routing._path_hits(NESTED_ROUTES[0], hay) == 1
+    assert studio_routing._path_hits(NESTED_ROUTES[1], hay) == 0
+
+
+def test_a_path_in_a_negated_clause_still_places_the_work():
+    # Removing the literal is the work, and it lands in the frontend tree.
+    criterion = "No literal remains under game/frontend/src/components/conceptImage/."
+    assert resolve_classify_route(_ticket([criterion], title="Sprites"), NESTED_STAGE)[0] == (
+        "implementation_frontend"
+    )
+
+
+def test_a_path_that_credits_nothing_keeps_its_words():
+    # `api/client.ts` is relative to the client tree; "client" is its only signal.
+    hay = studio_routing._classify_haystack(_ticket(["Calls go through api/client.ts."]))
+
+    assert studio_routing._word_in_haystack("client", studio_routing._prose(hay))
+
+
+@pytest.mark.parametrize("shorthand", ["api/cli", "page/component/route"])
+def test_slash_separated_words_are_prose_not_a_path(shorthand):
+    hay = studio_routing._classify_haystack(_ticket([f"The {shorthand} returns it."]))
+
+    assert studio_routing._path_tokens(hay) == []

@@ -409,7 +409,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": McpTool.COMPLETE_STAGE,
         "description": (
             "Mark a stage complete and advance the workflow cursor. "
-            "Use outcome=reject with next_stage_key to route back to an upstream agent."
+            "Use outcome=reject with next_stage_key to route back to an upstream agent. "
+            "`ok` only says the call ran: read `accepted`, `verdict` and `stage_status` for "
+            "what it did; a claim the derivation overruled carries `overruled`, naming the "
+            "signals in `unresolved` that beat it."
         ),
     },
     {
