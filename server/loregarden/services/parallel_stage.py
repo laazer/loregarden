@@ -178,6 +178,11 @@ def member_result(
                 agent_id=agent_id,
             )
         )
+        # The order comes from this ticket's own resolved workflow, never a
+        # literal list: an unknown key makes `_can_hold` return True, so a
+        # hardcoded order is wrong *and* silent on every workspace whose
+        # workflow differs from the one it was written against.
+        _, resolved_stages = resolve_ticket_stages(session, ticket)
         remaining = settle_unresolved(
             session,
             ticket,
@@ -185,6 +190,7 @@ def member_result(
             LedgerActor(agent_id=agent_id, stage_key=stage_def.key),
             waivers=tuple(report.waivers),
             current_stage_key=stage_def.key,
+            stage_keys_in_order=[stage.key for stage in resolved_stages],
         )
         verdict = verdict.after_settle(remaining)
         report = report_with_verdict(report, verdict, current_stage=stage_def.key)

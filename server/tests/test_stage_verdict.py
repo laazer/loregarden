@@ -46,6 +46,7 @@ from loregarden.services.stage_verdict import (
     claim_from_tool_outcome,
     collect_signals,
     derive_verdict,
+    report_with_verdict,
     routing_outcome,
 )
 from loregarden.services.workflow_state import initial_stages_json
@@ -435,14 +436,17 @@ def test_producer_fields_do_not_change_ranking():
     assert derive_verdict([fail_sig, pass_sig]).status is StageReportStatus.FAIL
 
 
-def test_handoff_signals_stamp_from_agent_and_empty_stage_key(db_session, tmp_path):
-    """136 R1. Handoff producer is envelope.from_agent; stage_key empty-ok."""
+def test_handoff_signals_stamp_from_agent_and_the_judged_stage(db_session, tmp_path):
+    """136 R1, amended by lg-cycles-one-2852: the producer agent is still
+    envelope.from_agent, but the stage is the one being judged rather than
+    empty. An empty stage key left the name clearable by `from_agent` alone, so
+    nothing could clear it once that agent stopped running the stage."""
     ticket, stage, _ = _ticket(db_session, tmp_path)
     _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
     signals = _collect(db_session, ticket, stage, agent_id="test_designer")
     handoff = next(s for s in signals if s.item_key == "handoff:test_suite_complete incomplete")
     assert handoff.producer_agent_id == "spec"
-    assert handoff.producer_stage_key == ""
+    assert handoff.producer_stage_key == stage.key
 
 
 def test_claimed_and_folded_signals_stamp_finishing_run(db_session, tmp_path):
@@ -1239,3 +1243,120 @@ def test_a_pair_catalog_is_read_from_the_file(tmp_path):
     path = tmp_path / "catalog.py"
     path.write_text("PAIR_CATALOGS = {'a': ['b']}\n")
     assert _load_pair_catalogs(path) == {"a": ["b"]}
+
+
+# --------------------------------------------------------------------------- #
+# A handoff name is owned by the stage that read the document (lg-cycles-one-2852)
+# --------------------------------------------------------------------------- #
+
+
+def test_incomplete_handoff_signal_carries_the_judged_stage_as_its_producer_stage(
+    db_session, tmp_path
+):
+    """Inverting this back to "" rebinds the name to `from_agent` alone, which is
+    the trap `unresolved_ledger._may_clear` closes: no later run can clear it."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="backend_implementer")
+    signals = collect_signals(
+        db_session,
+        ticket,
+        report=_pass_report(),
+        tool_outcome=None,
+        stage_def=stage,
+        handoff_expected=True,
+        agent_id="spec",
+    )
+    handoff = [signal for signal in signals if signal.source == "handoff"]
+    assert handoff, "an incomplete required item must raise a handoff signal"
+    assert {signal.producer_stage_key for signal in handoff} == {stage.key}
+    assert {signal.producer_agent_id for signal in handoff} == {"backend_implementer"}
+
+
+def test_missing_catalog_key_signal_carries_the_judged_stage_as_its_producer_stage(
+    db_session, tmp_path
+):
+    """The second emit site. A fix applied to only one leaves half the names
+    stuck, and the two sites are 15 lines apart."""
+    repo = tmp_path / "catalog-repo"
+    repo.mkdir()
+    _write_pair_catalog(repo)
+    ticket, stage, _ = _ticket(db_session, tmp_path, repo_path=str(repo))
+    _handoff(db_session, ticket, [_item(status="complete", certainty="inferred")])
+    signals = [
+        signal
+        for signal in collect_signals(
+            db_session,
+            ticket,
+            report=_pass_report(),
+            tool_outcome=None,
+            stage_def=stage,
+            handoff_expected=True,
+            agent_id="spec",
+        )
+        if signal.item_key == "handoff:test_all_runnable missing"
+    ]
+    assert len(signals) == 1
+    assert signals[0].producer_stage_key == stage.key
+
+
+# --------------------------------------------------------------------------- #
+# A held pass goes back to the stage that can clear the name
+# --------------------------------------------------------------------------- #
+
+
+def test_held_pass_reroutes_to_the_stage_that_owns_the_remaining_name():
+    """Rerouting to the stage that just ran, which cannot clear the name, is the
+    loop the reroute budget then spends. The owner is the only reachable target."""
+    verdict = StageVerdict(
+        status=StageReportStatus.NEEDS_REWORK,
+        unresolved=(
+            UnresolvedItem(
+                name="handoff:tests_passing incomplete",
+                producer_agent_id="backend_implementer",
+                producer_stage_key="plan",
+            ),
+        ),
+    )
+    stamped = report_with_verdict(_pass_report(), verdict, current_stage="spec")
+    assert stamped.reroute_to_stage == "plan"
+
+
+def test_held_pass_with_names_from_two_stages_reroutes_to_the_current_stage():
+    """No single owner, so no single target: the fallback must stay in place."""
+    verdict = StageVerdict(
+        status=StageReportStatus.NEEDS_REWORK,
+        unresolved=(
+            UnresolvedItem(name="handoff:a incomplete", producer_stage_key="plan"),
+            UnresolvedItem(name="handoff:b incomplete", producer_stage_key="implement"),
+        ),
+    )
+    stamped = report_with_verdict(_pass_report(), verdict, current_stage="spec")
+    assert stamped.reroute_to_stage == "spec"
+
+
+def test_held_pass_on_a_name_this_stage_owns_still_reroutes_to_this_stage():
+    verdict = StageVerdict(
+        status=StageReportStatus.NEEDS_REWORK,
+        unresolved=(UnresolvedItem(name="evidence:tests missing", producer_stage_key="spec"),),
+    )
+    stamped = report_with_verdict(_pass_report(), verdict, current_stage="spec")
+    assert stamped.reroute_to_stage == "spec"
+
+
+def test_held_pass_on_a_name_with_no_owner_reroutes_to_the_current_stage():
+    verdict = StageVerdict(
+        status=StageReportStatus.NEEDS_REWORK,
+        unresolved=(UnresolvedItem(name="handoff:a incomplete"),),
+    )
+    stamped = report_with_verdict(_pass_report(), verdict, current_stage="spec")
+    assert stamped.reroute_to_stage == "spec"
+
+
+def test_a_blocked_verdict_still_names_no_reroute_target():
+    """The owner rule must not give a blocked verdict somewhere to go."""
+    verdict = StageVerdict(
+        status=StageReportStatus.BLOCKED,
+        unresolved=(UnresolvedItem(name="handoff:a incomplete", producer_stage_key="plan"),),
+    )
+    stamped = report_with_verdict(_pass_report(), verdict, current_stage="spec")
+    assert stamped.reroute_to_stage is None

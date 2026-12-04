@@ -815,6 +815,7 @@ def _pass_held(
         LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
         waivers=tuple(report.waivers),
         current_stage_key=run.stage_key,
+        stage_keys_in_order=[stage.key for stage in stages],
         run_id=run.id,
     )
     verdict = verdict.after_settle(remaining)
@@ -1223,6 +1224,7 @@ def _settled_pessimistic_report(
             LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
             waivers=tuple(report.waivers),
             current_stage_key=run.stage_key,
+            stage_keys_in_order=[stage.key for stage in stages],
             run_id=run.id,
         )
     if report.status == StageReportStatus.BLOCKED:
@@ -1264,6 +1266,7 @@ def _stamp_derived_report(
         LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
         waivers=tuple(report.waivers),
         current_stage_key=run.stage_key,
+        stage_keys_in_order=[stage.key for stage in stages],
         run_id=run.id,
     )
     verdict = verdict.after_settle(remaining)
