@@ -32,6 +32,8 @@ export type {
   ScheduleProposal,
   AutopilotTicketRef,
   SubtreeAutopilot,
+  StartWorkOutcome,
+  StartWorkStatus,
 } from "./initiativeApi";
 export type * from "./memoryApi";
 export type * from "./referenceAreasApi";
@@ -47,6 +49,7 @@ import type {
   TicketSummary,
   TicketTreeNode,
   TicketDetail,
+  ValidationReference,
   ExternalHarness,
   ExternalHarnessPrompt,
   CalendarEventView,
@@ -396,6 +399,32 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  /**
+   * Set or clear a piece's conceptual flag — the recorded "resolved" moment.
+   *
+   * Clearing is refused (400) unless the piece has criteria, identified
+   * prerequisites, an estimate inside its own range, and a validation
+   * reference showing the approach was tried or built; on success the estimate
+   * is snapshotted as the piece's baseline. Re-setting the flag needs a written
+   * reason, because a scope sliding back is a decision and not a no-op. Each
+   * transition is one domain event on the ticket's history.
+   */
+  setTicketConceptual: (
+    id: string,
+    body: {
+      is_conceptual: boolean;
+      /** Clearing only: what shows the approach was tried or built. */
+      validation_reference?: ValidationReference;
+      /** Clearing only: the point inside the piece's range to keep as its baseline. */
+      baseline_estimate_cycles?: number;
+      /** Re-setting only: why the scope slid back. */
+      reason?: string;
+    },
+  ) =>
+    request<TicketDetail>(`/api/tickets/${id}/conceptual`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   updateTicket: (
     id: string,
     body: {
@@ -627,10 +656,18 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
-  sendTriageMessage: (ticketId: string, content: string, options?: { auto_approve?: boolean }) =>
+  sendTriageMessage: (
+    ticketId: string,
+    content: string,
+    options?: { auto_approve?: boolean; answers_question?: string },
+  ) =>
     request<TriageSendResult>(`/api/tickets/${ticketId}/triage/messages`, {
       method: "POST",
-      body: JSON.stringify({ content, auto_approve: options?.auto_approve ?? false }),
+      body: JSON.stringify({
+        content,
+        auto_approve: options?.auto_approve ?? false,
+        answers_question: options?.answers_question ?? null,
+      }),
     }),
   /**
    * Settle the in-flight triage turn so the composer unlocks.
@@ -680,10 +717,16 @@ export const api = {
     content: string,
     skill = "",
     attachmentIds: string[] = [],
+    answersQuestion?: string,
   ) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}/messages`, {
       method: "POST",
-      body: JSON.stringify({ content, skill, attachment_ids: attachmentIds }),
+      body: JSON.stringify({
+        content,
+        skill,
+        attachment_ids: attachmentIds,
+        answers_question: answersQuestion ?? null,
+      }),
     }),
   /** Store one file for the next turn in this conversation. */
   uploadBaxterChatAttachment: (scope: string, sessionId: string, file: File) => {

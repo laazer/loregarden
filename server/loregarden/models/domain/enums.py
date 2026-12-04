@@ -517,6 +517,11 @@ class ArtifactKind(StrEnum):
     #: A ticket's answers for the PR "User-facing surfaces" section: the question,
     #: action and real data, or why nobody can see the change (`services.ux_answers`).
     UX_ANSWERS = "ux_answers"
+    #: One `visual_qa` lane's structured verdict: what it compared at what size,
+    #: an explicit empty at each severity, its accepted differences and baseline,
+    #: and its captures by id (`services.visual_qa_result`). Sits beside the
+    #: stage's `real_surface` evidence rather than replacing it.
+    VISUAL_QA_RESULT = "visual_qa_result"
     #: A bug ticket's answers for the PR "Fix coverage" section: how rows already
     #: in the bad state are repaired, which invariant catches re-entry, which test
     #: proves prevention, and the learning (`services.fix_coverage`).
@@ -942,6 +947,12 @@ class EventType(str, Enum):
     #: workspace gate. Distinct from the outcome events above: those record
     #: what happened, this records why (lg-workflow-integrity-734).
     ORCHESTRATOR_DECISION = "OrchestratorDecision"
+    #: A piece's conceptual flag cleared or re-set — the recorded "resolved"
+    #: moment and its legitimate reverse (design 2.1 §2.1). One event per
+    #: transition, append-only: the baseline and the validation reference
+    #: recorded on a clear are what a later cycle comparison reads, so a
+    #: history keeping only the latest state answers nothing.
+    PIECE_CONCEPTUAL_CHANGED = "PieceConceptualChanged"
 
 
 class QueueOperationType(str, Enum):

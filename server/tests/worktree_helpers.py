@@ -121,19 +121,34 @@ def make_tree_ticket(session, workspace, external_id, *, parent=None, kind=None,
     item is an initiative.
     """
     from loregarden.models.domain import Ticket, TicketState, WorkItemType
+    from loregarden.services.acceptance_criteria import serialize_criteria
+    from sqlalchemy import update
+    from tests.factories import DEFAULT_CRITERIA
 
     ticket = Ticket(
         external_id=external_id,
         workspace_id=workspace.id if workspace else None,
         title=f"Ticket {external_id}",
         branch=f"loregarden/{external_id}",
-        parent_ticket_id=parent.id if parent else None,
         state=TicketState.IN_PROGRESS,
         work_item_type=kind or WorkItemType.TASK,
+        acceptance_criteria_json=serialize_criteria(DEFAULT_CRITERIA),
         **fields,
     )
     session.add(ticket)
     session.commit()
+    if parent is not None:
+        # The parent edge is planted with a Core UPDATE, which does not go through
+        # the ORM flush and so is not judged by `started_brick_children_guard`.
+        # Deliberate: these are publish and landing tests, whose trees were refined
+        # BEFORE anything ran and are reconstructed here in the opposite order —
+        # the parent fixtures are already done or in flight. Reconstructing history
+        # is not the same act as refining a running brick, which AC4 refuses, and
+        # `test_started_brick_children.py` is where that refusal is proven.
+        session.exec(
+            update(Ticket).where(Ticket.id == ticket.id).values(parent_ticket_id=parent.id)
+        )
+        session.commit()
     session.refresh(ticket)
     return ticket
 

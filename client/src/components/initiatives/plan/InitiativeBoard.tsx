@@ -2,12 +2,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 
 import { api } from "../../../api/client";
-import type { MilestoneSchedule, PlanNode } from "../../../api/initiativeApi";
+import type { MilestoneSchedule, PlanNode, StartWorkOutcome } from "../../../api/initiativeApi";
 import type { TicketState, TicketSummary, WaitingOnRef } from "../../../api/types";
 import { planQueryKey } from "../../../hooks/useInitiativePlanner";
 import { usePolledReadFailure } from "../../../hooks/usePolledReadFailure";
 import { boardQueryKey, buildColumns, milestoneOf } from "../../../lib/initiativeBoard";
+import { clearActionLabel, startHoldRows } from "../../../lib/startHold";
 import { TICKET_STATE_LABELS, type BoardColumnKey } from "../../../lib/ticketStates";
+import { resolveConceptual } from "../../../state/resolveConceptualStore";
+import { peekTicketToEdit } from "../../../state/ticketPeekStore";
 import { describeError, pushToast } from "../../../state/toastStore";
 import { KanbanColumns } from "../../chat/primitives/KanbanPrimitive";
 import { Button } from "../../ui/Button";
@@ -58,6 +61,53 @@ function tileHint(
 }
 
 /**
+ * Why a tile will not start, on the tile, with the control that clears it.
+ *
+ * A hint inside the tile foot rather than a column of its own or a filter:
+ * ui-design measured 90 of 2,196 open leaf bricks holding on missing criteria,
+ * spread across every column, so a "not runnable" column would move a tenth of
+ * the board into a lane that says nothing about its state. The existing Show-all
+ * caps still bound what is drawn.
+ *
+ * The clear action's accessible name carries the ticket's title: one board
+ * showed 215 tiles, and "Add criteria" alone would be dozens of identically
+ * named buttons — ambiguous to a screen reader and to an agent driving the UI
+ * by role and name.
+ */
+function TileStartHold({ ticket }: { ticket: TicketSummary }) {
+  const rows = startHoldRows(ticket.start_hold);
+  if (rows.length === 0) return null;
+  const hold = ticket.start_hold!;
+  const action = clearActionLabel(hold.clear_action);
+  const clear = () =>
+    hold.clear_action === "resolve_conceptual"
+      ? resolveConceptual(ticket.id)
+      : // Edit mode, not a read-only peek: the criteria editor IS this action.
+        peekTicketToEdit(ticket.id);
+
+  return (
+    <div className="plan-tile-hold">
+      {rows.map((row) => (
+        <p key={row.code} className="plan-tile-hold-row">
+          <span className="plan-tile-hold-label">{row.label}</span>
+          {row.reason ? <span className="plan-tile-hold-reason">{row.reason}</span> : null}
+        </p>
+      ))}
+      {action ? (
+        <Button
+          variant="plain"
+          className="plan-inline-btn"
+          aria-label={`${action} on ${ticket.title}`}
+          onClick={clear}
+        >
+          {action}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * Every work item under the initiative, across its workspaces, by state.
  *
  * Answers "what is moving, and what is stuck?" for one goal rather than one
@@ -76,7 +126,7 @@ export function InitiativeBoard({
   milestones: MilestoneSchedule[];
   nodes: PlanNode[];
   onNeedsPerson: (ticketIds: string[], needsPerson: boolean) => Promise<unknown>;
-  onStart: (ticketIds: string[]) => Promise<Record<string, string>>;
+  onStart: (ticketIds: string[]) => Promise<Record<string, StartWorkOutcome>>;
 }) {
   const qc = useQueryClient();
   const [milestoneFilter, setMilestoneFilter] = useState("");
@@ -135,6 +185,31 @@ export function InitiativeBoard({
     onSettled: refresh,
   });
 
+  /**
+   * Start now, with its own mutation rather than `act`'s: `act` clears the
+   * selection on any resolved call, and a batch where one ticket refused still
+   * resolves. The operator's next move on a refusal is the clear action on the
+   * tiles that did not start, so the selection is cleared only when every one
+   * of them did.
+   */
+  const startWork = useMutation({
+    meta: { errorTitle: "Start work", suppressErrorToast: false },
+    mutationFn: (ticketIds: string[]) => onStart(ticketIds),
+    onSuccess: (outcome, ticketIds) => {
+      const refused = Object.entries(outcome).filter(([, result]) => result.status !== "queued");
+      if (refused.length === 0) {
+        setSelected(new Set());
+        return;
+      }
+      pushToast({
+        tone: "warning",
+        title: `${refused.length} of ${ticketIds.length} not started`,
+        message: refused.map(([id, result]) => refusalLine(id, result)).join("\n"),
+      });
+    },
+    onSettled: refresh,
+  });
+
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const ticketsById = useMemo(() => new Map((board.data ?? []).map((t) => [t.id, t])), [board.data]);
   const milestoneIds = useMemo(() => new Set(milestones.map((m) => m.id)), [milestones]);
@@ -152,7 +227,7 @@ export function InitiativeBoard({
 
   const filtered = Boolean(milestoneFilter || workspaceFilter);
   const ids = [...selected].filter((id) => workItems.some((t) => t.id === id));
-  const busy = move.isPending || act.isPending;
+  const busy = move.isPending || act.isPending || startWork.isPending;
   const toggle = (id: string) =>
     setSelected((current) => {
       const next = new Set(current);
@@ -161,18 +236,29 @@ export function InitiativeBoard({
       return next;
     });
 
+  /**
+   * One line per ticket that did not start: its id, why, and — only when the
+   * refusal is a start hold — the control that clears it.
+   *
+   * A refusal with no hold ("not ready: waiting on …") has nothing to offer,
+   * and naming a clear action there would send the operator to an editor that
+   * changes nothing. The hold's own reasons are preferred over `detail`,
+   * because `detail` is the dispatcher's one-word verdict and the reasons are
+   * the sentences written for a person.
+   */
+  const refusalLine = (ticketId: string, result: StartWorkOutcome): string => {
+    const id = nodeById.get(ticketId)?.external_id ?? ticketsById.get(ticketId)?.external_id ?? ticketId;
+    const reasons = startHoldRows(result.start_hold)
+      .map((row) => row.reason)
+      .filter(Boolean)
+      .join(" ");
+    const why = reasons || result.detail;
+    const clears = result.start_hold ? ` — ${clearActionLabel(result.start_hold.clear_action)}` : "";
+    return `${id}: ${why}${clears}`;
+  };
+
   const start = () =>
-    act.mutate(async () => {
-      const outcome = await onStart(ids);
-      const refused = Object.entries(outcome).filter(([, result]) => result !== "queued");
-      if (refused.length > 0) {
-        pushToast({
-          tone: "warning",
-          title: `${refused.length} of ${ids.length} not started`,
-          message: refused.map(([id, result]) => `${nodeById.get(id)?.external_id ?? id}: ${result}`).join("\n"),
-        });
-      }
-    });
+    startWork.mutate(ids);
 
   return (
     <section className="plan-board" aria-label="Initiative board">
@@ -316,17 +402,20 @@ export function InitiativeBoard({
           tileAction={(ticket) => {
             const hint = tileHint(nodeById.get(ticket.id), ticket, ticketsById);
             return (
-              <div className="plan-tile-foot">
-                <label className="plan-tile-select">
-                  <Input
-                    type="checkbox"
-                    checked={selected.has(ticket.id)}
-                    onChange={() => toggle(ticket.id)}
-                    aria-label={`Select ${ticket.title}`}
-                  />
-                  Select
-                </label>
-                {hint ? <span className="plan-tile-hint">{hint}</span> : null}
+              <div className="plan-tile-under">
+                <div className="plan-tile-foot">
+                  <label className="plan-tile-select">
+                    <Input
+                      type="checkbox"
+                      checked={selected.has(ticket.id)}
+                      onChange={() => toggle(ticket.id)}
+                      aria-label={`Select ${ticket.title}`}
+                    />
+                    Select
+                  </label>
+                  {hint ? <span className="plan-tile-hint">{hint}</span> : null}
+                </div>
+                <TileStartHold ticket={ticket} />
               </div>
             );
           }}
