@@ -15,7 +15,8 @@ import { DockHandoffs } from "./chat/DockHandoffs";
 import { DockChatWelcome } from "./chat/DockChatWelcome";
 import { GardenSky } from "./GardenSky";
 import { ChatHistoryRail } from "./chat/ChatHistoryRail";
-import { showsChatWalker } from "../lib/chatSession";
+import { sendCardAnswer, showsChatWalker } from "../lib/chatSession";
+import type { ThreadPrimitiveSubmit } from "./chat/primitives/types";
 import { primitiveHistory } from "./chat/primitiveHistory";
 import { Button } from "./ui/Button";
 import { showChatMessage } from "../lib/chatJump";
@@ -199,6 +200,12 @@ export function CopilotDock() {
     });
   };
 
+  const answerCard: ThreadPrimitiveSubmit = (content, options) =>
+    sendCardAnswer(session, content, options?.answersQuestion, {
+      agentName: assistantLabel,
+      blocked: composerBlocked,
+    });
+
   return (
     <div
       className={`copilot-dock${edgeClass}${keptOnlyClass}`}
@@ -237,7 +244,7 @@ export function CopilotDock() {
                   items={artifacts}
                   ticketId={ticketId ?? null}
                   visuals={ticketVisuals}
-                  onSubmit={sendQuick}
+                  onSubmit={answerCard}
                   onShowInChat={(messageId) => {
                     setTab("chat");
                     // After the chat panel is shown again: a hidden turn cannot scroll into view.
@@ -313,7 +320,7 @@ export function CopilotDock() {
                 role="group"
                 aria-label="Conversation"
                 tabIndex={0}
-                onPrimitiveSubmit={(content) => sendQuick(content)}
+                onPrimitiveSubmit={answerCard}
                 // Agent questions arrive as approvals, not messages — show them
                 // as the agent's ask inside the thread, not as dock chrome.
                 trailingAsk={approvalsInThread ? approvals : null}

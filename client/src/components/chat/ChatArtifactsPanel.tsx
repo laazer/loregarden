@@ -11,6 +11,7 @@ import { StaleReadNotice } from "../ui/StaleReadNotice";
 import { ChatArtifactsList } from "./ChatArtifactsList";
 import { isVisualItem, type ChatArtifactItem } from "./chatVisuals";
 import { ReviewShotsPrimitive } from "./primitives/ReviewShotsPrimitive";
+import type { ThreadPrimitiveSubmit } from "./primitives/types";
 
 type Filter = "all" | "visuals";
 
@@ -43,7 +44,7 @@ export function ChatArtifactsPanel({
   ticketId: string | null;
   visuals: TicketVisualsRead;
   onShowInChat: (messageId: string) => void;
-  onSubmit: (content: string) => void;
+  onSubmit: ThreadPrimitiveSubmit;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const chatHeading = useId();

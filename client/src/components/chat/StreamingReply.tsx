@@ -4,7 +4,7 @@ import { chunkStreamingReply } from "../../lib/streamingReply";
 import { MarkdownContent } from "./MarkdownContent";
 import { agentPlanIdentity } from "./primitives/agentPlan";
 import { PrimitiveParts } from "./primitives/PrimitiveParts";
-import type { TodoListPart } from "./primitives/types";
+import type { PrimitiveSubmit, TodoListPart } from "./primitives/types";
 
 function cardName(primitive: string | null): string {
   return primitive ? `${primitive.replace(/_/g, " ")} card` : "card";
@@ -28,7 +28,7 @@ export function StreamingReply({
   plans: TodoListPart[];
   /** Plans already on a card in the thread; that card shows the live copy. */
   threadPlanIdentities: Set<string>;
-  onPrimitiveSubmit?: (content: string) => void;
+  onPrimitiveSubmit?: PrimitiveSubmit;
 }) {
   const chunks = useMemo(() => chunkStreamingReply(answer, plans), [answer, plans]);
 
