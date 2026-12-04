@@ -40,7 +40,7 @@ from loregarden.services.local_instances import (
     register_main,
     snapshot_database,
 )
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.toolchain import require_commands
 
 
@@ -375,7 +375,12 @@ def test_the_copy_reports_a_real_percentage_before_it_finishes(tmp_path: Path) -
 # stubbed — it is a true external boundary, and it is also how "npm was never
 # reached" becomes observable rather than inferred from absent output.
 
-CHECK_NODE_VERSION = REPO_ROOT / "client" / "scripts" / "check-node-version.cjs"
+# OWN_CHECKOUT_ROOT, not REPO_ROOT: the checker and local_instances.py read
+# here are the ones THIS BRANCH changed. Through REPO_ROOT a run that
+# inherits LOREGARDEN_REPO_ROOT naming another checkout greps that tree
+# instead, and the AC12c assertion below passes vacuously without ever
+# reading this branch's code. See tests/repo_paths.py.
+CHECK_NODE_VERSION = OWN_CHECKOUT_ROOT / "client" / "scripts" / "check-node-version.cjs"
 
 #: What a stub npm records, so reaching it is observable (AC12a).
 NPM_STUB = '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$NPM_LOG"\nexit 0\n'
@@ -569,9 +574,9 @@ def test_local_instances_declares_no_node_version_of_its_own() -> None:
     drift, and the refusal starts naming a requirement nothing enforces. Static,
     because a copied range that happens to agree today is still the defect.
     """
-    source = (REPO_ROOT / "server" / "loregarden" / "services" / "local_instances.py").read_text(
-        encoding="utf-8"
-    )
+    source = (
+        OWN_CHECKOUT_ROOT / "server" / "loregarden" / "services" / "local_instances.py"
+    ).read_text(encoding="utf-8")
 
     literals = re.findall(r"(?:\^|>=)\s*\d+(?:\.\d+)+|\b\d+\.\d+\.\d+\b", source)
     assert literals == [], f"local_instances.py carries its own node version: {literals}"

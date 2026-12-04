@@ -25,18 +25,25 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.toolchain import require_commands
 
-SANDBOX_SH = REPO_ROOT / "scripts" / "sandbox.sh"
-DEV_CLIENT_SH = REPO_ROOT / "scripts" / "dev-client.sh"
-CHECK_NODE_VERSION = REPO_ROOT / "client" / "scripts" / "check-node-version.cjs"
+# The four below are files THIS BRANCH changed, so they are resolved from
+# OWN_CHECKOUT_ROOT rather than REPO_ROOT: REPO_ROOT honours
+# LOREGARDEN_REPO_ROOT, and the pre-gate criteria check inherits that
+# variable naming the PRIMARY checkout while cwd is the ticket worktree.
+# Through the override the harness would copy the primary's unguarded
+# scripts/sandbox.sh, and the refusal these tests assert could never
+# appear. See tests/repo_paths.py, which names this trap.
+SANDBOX_SH = OWN_CHECKOUT_ROOT / "scripts" / "sandbox.sh"
+DEV_CLIENT_SH = OWN_CHECKOUT_ROOT / "scripts" / "dev-client.sh"
+CHECK_NODE_VERSION = OWN_CHECKOUT_ROOT / "client" / "scripts" / "check-node-version.cjs"
 
 #: The range the repository itself declares; the harness's default, so a test
 #: that says nothing about node runs against the real requirement (AC10).
-REPO_ENGINES_NODE: str = json.loads((REPO_ROOT / "client" / "package.json").read_text())["engines"][
-    "node"
-]
+REPO_ENGINES_NODE: str = json.loads((OWN_CHECKOUT_ROOT / "client" / "package.json").read_text())[
+    "engines"
+]["node"]
 
 #: AC1, verbatim: `scripts/dev-client.sh`'s own line with the label changed.
 NO_NODE_LINE = (
