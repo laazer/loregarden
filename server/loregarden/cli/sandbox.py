@@ -45,9 +45,22 @@ def _exports(summary: str, database: Path, memory_sqlite: Path | None, captures:
         "LOREGARDEN_OBSIDIAN_VAULT_DIR": "",
         "LOREGARDEN_REVIEW_CAPTURES_DIR": str(captures.resolve()),
     }
-    lines = [f"# {summary}"]
+    lines = [f"# {_one_line(summary)}"]
     lines += [f"export {key}={shlex.quote(value)}" for key, value in env.items()]
+    for line in lines:
+        # `scripts/sandbox.sh` *sources* this stdout. A `#` comment is inert to
+        # bash for every metacharacter except a newline, which ends the comment
+        # and makes whatever follows a command — and the summary carries memory
+        # root directory names, where a newline is legal on APFS. Checked rather
+        # than trusted, because the cost of being wrong is arbitrary execution.
+        if not (line.startswith(("# ", "export ")) and "\n" not in line):
+            raise UsageError(f"refusing to print a line a shell would not read as env: {line!r}")
     return "\n".join(lines)
+
+
+def _one_line(summary: str) -> str:
+    """Flatten the summary to one line, so its `#` comment cannot end early."""
+    return " ".join(summary.split())
 
 
 def _memory_summary(snap: SandboxSnapshot) -> str:

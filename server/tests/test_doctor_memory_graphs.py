@@ -11,6 +11,7 @@ database. A diagnostic that changes what it diagnoses is not one.
 
 from __future__ import annotations
 
+import shlex
 import sqlite3
 from pathlib import Path
 from unittest.mock import patch
@@ -176,10 +177,38 @@ def test_an_unreadable_graph_fails_and_names_its_path_and_rm(session, workspace,
         bad = base.parent / slug / "memory.db"
         assert str(bad) in finding.finding, f"{slug}'s path must be in the finding"
         assert slug in finding.finding
-        assert f"rm {bad}" in finding.remediation, f"the exact rm for {slug}"
+        # Quoted, since that is what the operator pastes; identity under the
+        # space-free `tmp_path`, which is why a tmp-only suite missed the defect.
+        assert f"rm {shlex.quote(str(bad))}" in finding.remediation, f"the exact rm for {slug}"
     assert "loregarden" not in finding.remediation.replace(str(base.parent), ""), (
         "a readable graph must not be offered for deletion"
     )
+
+
+def test_the_rm_remediation_is_one_runnable_command_per_path(session, workspace, repo, tmp_path):
+    """AC12: the remediation gives the exact `rm` per path — and the live memory
+    root is `~/Library/Mobile Documents/com~apple~CloudDocs/Loregarden`, whose
+    path carries a space. An unquoted path makes every `rm` this check will ever
+    emit on that machine a two-argument `rm` that removes neither file: pasting
+    it reports `rm: /Users/<u>/Library/Mobile: No such file or directory`. The
+    assertion is over EVERY rm clause, not one site, so a fix cannot quote one
+    path and leave the rest."""
+    root = tmp_path / "Mobile Documents" / "com~apple~CloudDocs" / "Loregarden"
+    base = _vault(root, valid=("loregarden",), invalid=("blobert", "lore-eden"))
+
+    finding = _check(session, workspace, repo, base)
+
+    assert finding.status is DoctorStatus.FAIL
+    removes = [c for c in finding.remediation.split("; ") if "rm " in c]
+    assert len(removes) == 2, f"one rm per bad path, got {removes!r}"
+    for clause in removes:
+        command = clause[clause.index("rm ") :]
+        argv = shlex.split(command)
+        assert argv[0] == "rm"
+        assert len(argv) == 2, (
+            f"pasting {command!r} hands rm {len(argv) - 1} arguments, not one path"
+        )
+        assert Path(argv[1]).is_file(), f"{argv[1]} is not the graph file at fault"
 
 
 def test_one_bad_graph_among_many_still_fails(session, workspace, repo, tmp_path):

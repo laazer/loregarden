@@ -24,6 +24,7 @@ to every dispatch is a preflight somebody turns off.
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 from loregarden.config import resolved_memory_sqlite_path
@@ -96,7 +97,7 @@ def check_memory_graphs_readable(
     ]
     if unreadable:
         named = "; ".join(f"{label} at {path} — {reason}" for label, path, reason in unreadable)
-        removes = "; ".join(f"rm {path}" for _label, path, _reason in unreadable)
+        removes = "; ".join(f"rm {shlex.quote(str(path))}" for _label, path, _reason in unreadable)
         return DoctorFinding(
             check=DoctorCheck.MEMORY_GRAPHS_READABLE,
             status=DoctorStatus.FAIL,

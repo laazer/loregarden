@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -173,7 +174,10 @@ def _clear(db_path: Path) -> None:
 
 
 def _sanctioned(template: str, into: Path) -> str:
-    return template.replace("<into>", str(into))
+    # Quoted: the live memory root is `~/Library/Mobile Documents/…`, and an
+    # unquoted path makes the `rm -rf` this hands the operator a two-argument
+    # command that removes neither thing. Identity on a space-free path.
+    return template.replace("<into>", shlex.quote(str(into)))
 
 
 def _underlying(exc: BaseException) -> str:
