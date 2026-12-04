@@ -34,11 +34,15 @@ from loregarden.services.capacity_blocks import (
 )
 from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
+from loregarden.services.closed_ticket_cards import CLOSED_TICKETS_HOLD_NO_PENDING_CARDS
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.codex_pin_invariant import NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
 from loregarden.services.diff_artifact_repair import DIFFS_SHOW_NO_DELETED_FILE_HEADER
-from loregarden.services.done_ticket_blocks import DONE_TICKETS_CARRY_NO_BLOCK
+from loregarden.services.done_ticket_blocks import (
+    DONE_TICKETS_CARRY_NO_BLOCK,
+    WONT_DO_TICKETS_CARRY_NO_BLOCK,
+)
 from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
@@ -68,6 +72,7 @@ from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_liv
 from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
 from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
+from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.parallel_queue import (
     last_lane_entry,
@@ -1333,7 +1338,10 @@ INVARIANTS: tuple[Invariant, ...] = (
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     DONE_TICKETS_CARRY_NO_BLOCK,
+    WONT_DO_TICKETS_CARRY_NO_BLOCK,
+    CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     AWAITING_STAGES_ARE_ASKED,
+    ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
     HELD_TICKETS_RESUME,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     FINDINGS_OUTLIVE_THEIR_SOURCE,

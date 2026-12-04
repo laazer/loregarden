@@ -24,12 +24,12 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import criterion_split_creator  # noqa: F401 — installs the creator
-from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
-from loregarden.services.block_classification import (
+from loregarden.models.domain.block_kinds import (
     BLOCKING_POINTER_PHRASE,
     LEGACY_BLOCKING_POINTER_PHRASE,
 )
+from loregarden.services import criterion_split_creator  # noqa: F401 — installs the creator
+from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.criterion_ledger import settlements_of
 from loregarden.services.rework_feedback import (

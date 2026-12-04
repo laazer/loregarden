@@ -22,12 +22,21 @@ that finished keeps its status. Without the reverse half a reopened ticket
 would have every stage resolved, derive `done` again on its next read, and
 have nothing left to run.
 
-`blocking_issues` is cleared on a `done` ticket, with its `block_kind`: the
-block was about work the ticket no longer owes, and a done card still saying
-"'verify' was not started: missing diff" (lg-carry-product-887, closed by hand
-over its block) reads as a live problem. It is deliberately left alone on a
-`wont_do` ticket, where it holds the supersession reason: information, not a
-stale block.
+A closed ticket carries no block. On a `done` ticket `blocking_issues` is
+cleared with its `block_kind`: the block was about work the ticket no longer
+owes, and a done card still saying "'verify' was not started: missing diff"
+(lg-carry-product-887, closed by hand over its block) reads as a live problem.
+On a `wont_do` ticket `block_kind` is cleared too, but `blocking_issues` holds
+the supersession reason ("Superseded by …"), which is information, so it is
+kept unless it is a block's pointer to its error ("hit a blocking issue — see
+the Timeline tab"), which says nothing once the ticket is closed.
+
+A ticket that closes also closes its pending stage cards (a park, a decision,
+an operator's question): their answers re-run a stage, which a closed ticket
+refuses, so a card left open is an inbox item nobody can act on but Ignore.
+lg-carry-product-887's verify decision sat pending for hours after it was
+closed by hand over it. They are ignored with a reason, as Ignore would; on a
+closed ticket that answers no waiter (`approval_ignore.ignore_effect`).
 
 Registered on the session rather than at the writers, as `workflow_pin_guard`
 is on the mapper: there are a dozen writers of `tickets.state` and of
@@ -41,7 +50,17 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from loregarden.models.domain import StageStatus, Ticket, TicketState, WorkflowInstance
+from loregarden.models.domain import (
+    STAGE_RERUNNING_APPROVAL_KINDS,
+    Approval,
+    ApprovalStatus,
+    StageStatus,
+    Ticket,
+    TicketState,
+    WorkflowInstance,
+)
+from loregarden.models.domain.block_kinds import is_block_pointer
+from loregarden.models.domain.enums import utcnow
 from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import UOWTransaction
@@ -58,6 +77,9 @@ OPEN_STAGE_STATUSES = frozenset(
 #: How a note written here begins. Reopening restores the stages carrying it,
 #: and only them.
 CLOSED_WITH_TICKET = "Closed with the ticket"
+
+#: `resolved_by` on a card this guard closed with its ticket.
+CARD_CLOSED_WITH_TICKET = "closed-with-ticket"
 
 #: Separates the closing note from the note the stage carried before, which a
 #: reopen puts back.
@@ -146,15 +168,64 @@ def settle_closed_workflow(ticket: Ticket, instance: WorkflowInstance) -> tuple[
     return change.keys
 
 
-def clear_done_block(ticket: Ticket) -> bool:
-    """A done ticket carries no block. True when one was cleared. Mutates only."""
-    if ticket.state is not TicketState.DONE:
+def stale_block_text(ticket: Ticket) -> bool:
+    """Whether a closed ticket's `blocking_issues` is a leftover block, not a reason."""
+    if not ticket.blocking_issues:
         return False
-    if not ticket.blocking_issues and ticket.block_kind is None:
+    return ticket.state is TicketState.DONE or is_block_pointer(ticket.blocking_issues)
+
+
+def clear_closed_block(ticket: Ticket) -> bool:
+    """A closed ticket carries no block. True when one was cleared. Mutates only.
+
+    `done` loses both fields; `wont_do` loses its `block_kind` and keeps a
+    supersession reason, losing only a pointer to an error.
+    """
+    if ticket.state not in CLOSED_STATES:
         return False
-    ticket.blocking_issues = ""
+    clear_text = stale_block_text(ticket)
+    if not clear_text and ticket.block_kind is None:
+        return False
+    if clear_text:
+        ticket.blocking_issues = ""
     ticket.block_kind = None
     return True
+
+
+def close_stale_card(approval: Approval, ticket: Ticket) -> bool:
+    """Ignore a pending card of a closed ticket that no answer can act on.
+
+    True when it was closed. Mutates only. Reads the card's own status, not the
+    query that found it, so a card being answered in this same unit of work
+    (whose answer is what closed the ticket) is left as answered.
+    """
+    if ticket.state not in CLOSED_STATES:
+        return False
+    if approval.status != ApprovalStatus.PENDING:
+        return False
+    if approval.kind not in STAGE_RERUNNING_APPROVAL_KINDS:
+        return False
+    approval.status = ApprovalStatus.IGNORED
+    approval.resolved_at = utcnow()
+    approval.resolved_by = CARD_CLOSED_WITH_TICKET
+    reason = (
+        f"Closed with the ticket: {ticket.external_id} is {ticket.state.value}, "
+        f"so an answer can no longer re-run '{approval.stage_key}'."
+    )
+    approval.response_json = json.dumps({"ignored_reason": reason})
+    return True
+
+
+def pending_stage_cards(session: OrmSession, ticket_id: str) -> list[Approval]:
+    """A ticket's pending cards whose answer would re-run a stage."""
+    return list(
+        session.scalars(
+            select(Approval)
+            .where(Approval.ticket_id == ticket_id)
+            .where(Approval.status == ApprovalStatus.PENDING)
+            .where(Approval.kind.in_(STAGE_RERUNNING_APPROVAL_KINDS))
+        ).all()
+    )
 
 
 def _instance_for(
@@ -175,7 +246,7 @@ def _state_changed(ticket: Ticket) -> bool:
 @event.listens_for(OrmSession, "before_flush")
 def _settle_closed_workflows(session: OrmSession, _flush: UOWTransaction, _objects: object) -> None:
     """Close the workflow of every closed ticket this flush touches, either side,
-    and clear the block of every done one.
+    and clear its block; on the flush that closes it, close its stage cards.
 
     A closed ticket is settled whenever it is flushed; an open one only when
     its state changed, since that is the only way it can carry closed-with-the-
@@ -199,7 +270,10 @@ def _settle_closed_workflows(session: OrmSession, _flush: UOWTransaction, _objec
             settled.add(ticket.id)
             if ticket.state not in CLOSED_STATES and not _state_changed(ticket):
                 continue
-            clear_done_block(ticket)
+            clear_closed_block(ticket)
+            if ticket.state in CLOSED_STATES and _state_changed(ticket):
+                for card in pending_stage_cards(session, ticket.id):
+                    close_stale_card(card, ticket)
             instance = _instance_for(session, ticket.id, instances)
             if instance is not None:
                 settle_closed_workflow(ticket, instance)
