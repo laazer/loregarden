@@ -444,17 +444,20 @@ def latest_visual_qa_result(session: Session, ticket: Ticket) -> VisualQaResult 
         ) from exc
 
 
-def workspace_declarations(session: Session, workspace: Workspace) -> tuple[list[str], list[str]]:
-    """What ``workspace`` declares for a visual review, and what it is missing.
+def workspace_declarations(
+    session: Session, workspace: Workspace, ticket: Ticket
+) -> tuple[list[str], list[str]]:
+    """What ``workspace`` declares for a visual review of ``ticket``, and what it is missing.
 
     Two files, both the workspace's own: `.loregarden/instances.yaml` (the
-    instance the lane drives) and `.loregarden/review.yaml` (the runner it
-    launches). Returned as (declared, missing) so the lane's hold can say which
-    of them to commit rather than "no record".
+    instance the lane drives, read from the ticket's own tree first) and
+    `.loregarden/review.yaml` (the runner it launches). Returned as (declared,
+    missing) so the lane's hold can say which of them to commit rather than
+    "no record".
     """
     declared: list[str] = []
     missing: list[str] = []
-    templates = get_template_source().for_workspace(session, workspace)
+    templates = get_template_source().for_workspace(session, workspace, ticket)
     names = [entry.qualified_name for entry in templates.launchable()]
     if names:
         declared.append(f"{TEMPLATE_FILE} ({', '.join(sorted(names))})")
@@ -467,9 +470,16 @@ def workspace_declarations(session: Session, workspace: Workspace) -> tuple[list
     return declared, missing
 
 
-def resolves_for_workspace(session: Session, workspace: Workspace, template: str) -> bool:
-    """Whether ``template`` is a launchable instance template of ``workspace``."""
-    found = get_template_source().for_workspace(session, workspace)
+def resolves_for_workspace(
+    session: Session, workspace: Workspace, template: str, ticket: Ticket
+) -> bool:
+    """Whether ``template`` is a launchable instance template of ``workspace`` for ``ticket``.
+
+    Read from the ticket's own tree first: the lane launched the instance from
+    that tree's file, so judging it against the primary checkout's would refuse
+    a template the launch itself resolved.
+    """
+    found = get_template_source().for_workspace(session, workspace, ticket)
     return any(entry.qualified_name == template for entry in found.launchable())
 
 
@@ -488,7 +498,7 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
     try:
         result = latest_visual_qa_result(session, ticket)
     except ValueError as exc:
-        return _hold(str(exc), session, workspace)
+        return _hold(str(exc), session, workspace, ticket)
     if result is None:
         try:
             no_surface = _no_user_facing_surface(session, ticket)
@@ -507,7 +517,7 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
         if no_surface:
             return ""
         return _hold(
-            f"No visual QA result is recorded for {ticket.external_id}", session, workspace
+            f"No visual QA result is recorded for {ticket.external_id}", session, workspace, ticket
         )
     if not result.captured:
         return _hold(
@@ -516,15 +526,17 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
             f"{', '.join(result.not_captured.missing)}",
             session,
             workspace,
+            ticket,
         )
     if workspace is not None and not resolves_for_workspace(
-        session, workspace, result.instance_template
+        session, workspace, result.instance_template, ticket
     ):
         return _hold(
             f"{ticket.external_id}'s visual QA result names instance template "
             f"{result.instance_template!r}, which does not resolve for {workspace.slug}",
             session,
             workspace,
+            ticket,
         )
     return ""
 
@@ -561,11 +573,11 @@ def _no_user_facing_surface(session: Session, ticket: Ticket) -> bool:
     return answers is not None and bool(answers.no_change_reason)
 
 
-def _hold(problem: str, session: Session, workspace: Workspace | None) -> str:
-    """``problem``, plus what the workspace declares and the tool that answers it."""
+def _hold(problem: str, session: Session, workspace: Workspace | None, ticket: Ticket) -> str:
+    """``problem``, plus what the workspace declares for ``ticket`` and the tool that answers it."""
     where = ""
     if workspace is not None:
-        declared, missing = workspace_declarations(session, workspace)
+        declared, missing = workspace_declarations(session, workspace, ticket)
         where = (
             f" {workspace.slug} declares "
             + (", ".join(declared) if declared else "nothing for a visual review")
