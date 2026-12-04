@@ -66,6 +66,9 @@ class OperationId(StrEnum):
     PATHS_CLAIM = "paths_claim"
     TICKET_SIBLING_CLAIMS = "ticket_sibling_claims"
     HANDOFF_FEED = "handoff_feed"
+    #: A piece's conceptual flag, set or cleared (`conceptual.py`): the
+    #: recorded "resolved" moment, which is why it is not part of the patch.
+    PIECE_CONCEPTUAL_SET = "piece_conceptual_set"
     #: The edges between tickets (`ticket_links.py`).
     TICKET_DEPENDENCY_ADD = "ticket_dependency_add"
     TICKET_DEPENDENCY_REMOVE = "ticket_dependency_remove"

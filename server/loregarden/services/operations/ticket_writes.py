@@ -302,9 +302,10 @@ class TicketUpdateArgs(BaseModel):
     git_automation: dict[str, bool | int | str] | None = None
     kind: str | None = Field(default=None, json_schema_extra=one_of(WorkKind))
     """New kind: what the work is for, independent of its type."""
-    is_conceptual: bool | None = None
-    """Mark the ticket an unknown region. The edit is refused unless the result carries an
-    estimate range and all three risk parts."""
+    # `is_conceptual` is NOT here. Clearing it is the recorded "resolved" moment and
+    # earns a validation reference, a baseline and an event, so it belongs to
+    # `OperationId.PIECE_CONCEPTUAL_SET` (`operations/conceptual.py`) alone; a patch
+    # naming it is refused by `UpdateTicketRequest`'s forbidden extras.
     estimate_low_cycles: int | None = None
     """New low end of the estimate range, in whole cycles. Both bounds stay set or both null."""
     estimate_high_cycles: int | None = None
@@ -341,7 +342,6 @@ _AS_SENT = frozenset(
         "stage_updates",
         "compatibility_posture",
         "git_automation",
-        "is_conceptual",
         "estimate_low_cycles",
         "estimate_high_cycles",
         "risk_cause",

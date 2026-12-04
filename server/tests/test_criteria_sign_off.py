@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from loregarden.db.started_brick_children_guard import scope_control_refinement
 from loregarden.models.domain import (
     Approval,
     ApprovalStatus,
@@ -194,11 +195,19 @@ def test_a_commit_after_the_check_hands_the_gate_back_to_a_person(
 def test_a_decision_taken_in_a_persons_place_keeps_the_gate_and_is_named_on_it(
     db_session: Session, ticket: Ticket, head: Path, decision: OrchestratorDecision
 ) -> None:
+    # The child models a criterion split's output, so it is built through the
+    # same seam the split uses: `started_brick_children_guard` refuses an
+    # ordinary writer adding a child to a ticket whose stages have run
+    # (lg-work-model-2853 AC4), and scope control is the sanctioned exception.
+    # The admission names the parent it is for, exactly as
+    # `criterion_split_creator` does — it admits that brick's own children and
+    # leaves every other parent write in the flush judged.
     child = make_workspace_ticket(db_session, "cg-child")
     child.work_item_type = WorkItemType.TASK
     child.parent_ticket_id = ticket.id
     db_session.add(child)
-    db_session.commit()
+    with scope_control_refinement(ticket.id):
+        db_session.commit()
     record_orchestrator_decision(
         db_session, child, decision=decision, stage_key="verify", reason="moved AC9 to a sibling"
     )

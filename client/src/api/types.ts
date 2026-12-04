@@ -28,6 +28,39 @@ export type TicketActivity = "running" | "awaiting" | "queued" | "idle";
 export type StageStatus = "pending" | "running" | "blocked" | "awaiting" | "done" | "wont_do";
 export type WorkItemType = "initiative" | "milestone" | "feature" | "capability" | "task" | "bug";
 
+/**
+ * Why a leaf piece will not be dispatched, and the one action that clears it.
+ *
+ * Runnable is derived, never stored: a leaf (no owned children) runs when it is
+ * not conceptual and has success criteria. A piece that fails either test gets
+ * a named start hold instead of silently never being picked. A hold is a
+ * refusal plus a history record — it is never a block, a `BlockKind` or a
+ * `WaitingOnRef` — so no surface renders it in the tone of a failure.
+ *
+ * Null for a runnable piece, and for every non-leaf: an assembly's own hold is
+ * `subtree_start_hold`, which is a different fact with a different owner.
+ */
+export type StartHoldCode = "conceptual" | "no_criteria";
+/** The single control offered: resolve_conceptual wins when both codes hold. */
+export type StartHoldClearAction = "resolve_conceptual" | "add_criteria";
+
+export interface StartHold {
+  /** Ordered `conceptual` then `no_criteria`; never empty on a real hold. */
+  codes: StartHoldCode[];
+  /** One short sentence per held code. */
+  reasons: Partial<Record<StartHoldCode, string>>;
+  clear_action: StartHoldClearAction;
+}
+
+/**
+ * What a piece points at to show its approach was tried or built, not only
+ * reasoned — required before its conceptual flag can be cleared. Discriminated,
+ * because the server refuses any other shape; empty means unset.
+ */
+export type ValidationReference =
+  | { kind: "ticket"; ticket_id: string }
+  | { kind: "artifact"; artifact_id: string };
+
 export interface TicketSummary {
   id: string;
   external_id: string;
@@ -67,6 +100,8 @@ export interface TicketSummary {
   /** The bottom of each unmet-prerequisite chain under it: what has to move
    *  first. Equal to the direct prerequisites when no chain is deeper than one. */
   root_blockers?: WaitingOnRef[];
+  /** Why this leaf will not be dispatched; null when it is runnable or is not a leaf. */
+  start_hold?: StartHold | null;
 }
 
 /** Board-wide counts: tickets per state, and how many are actually moving. */
@@ -180,6 +215,21 @@ export interface TicketDetail extends TicketSummary {
   checked_acceptance_criteria: string[];
   /** What the spec ruled out of scope, each entry with its reason. */
   out_of_scope?: string[];
+  /**
+   * Work-model fields (design 2.1); the server has sent these since the
+   * work-model migration — see services/piece_model.py.
+   *
+   * `is_conceptual` plus an empty `acceptance_criteria` are what `start_hold`
+   * is derived from, and the estimate bounds are the range a baseline must sit
+   * inside. They are optional here because a fixture need not name them.
+   */
+  is_conceptual?: boolean;
+  estimate_low_cycles?: number | null;
+  estimate_high_cycles?: number | null;
+  /** Snapshotted when the conceptual flag was cleared; actual cycles are compared against it. */
+  baseline_estimate_cycles?: number | null;
+  /** What showed the approach was tried or built; null while unset. */
+  validation_reference?: ValidationReference | null;
   /** Tickets this one waits for (its prerequisites). */
   dependencies?: TicketDependencyRef[];
   /** Tickets waiting on this one. */

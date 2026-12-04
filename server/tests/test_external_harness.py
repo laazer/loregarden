@@ -53,6 +53,7 @@ from loregarden.services.run_service import (
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.testing.factories import findings_fragment
+from sqlalchemy import update
 from sqlmodel import Session, select
 
 TICKET_SLUG = "03-wire-cli-agent-runner"
@@ -1103,10 +1104,16 @@ def test_a_parent_whose_children_are_done_finalizes_instead_of_serving_a_stage(
         external_id="harness-child-done",
         title="Done child",
         work_item_type=WorkItemType.TASK,
-        parent_ticket_id=ticket.id,
         state=TicketState.DONE,
     )
     db_session.add(child)
+    db_session.commit()
+    # The parent edge is planted with a Core UPDATE, outside the ORM flush
+    # `started_brick_children_guard` listens on: `_ticket` has already walked the
+    # parent's stage map, so this reconstructs a child that was refined before
+    # anything ran rather than adding one to a running brick, which AC4 refuses
+    # (proven in test_started_brick_children.py).
+    db_session.exec(update(Ticket).where(Ticket.id == child.id).values(parent_ticket_id=ticket.id))
     db_session.commit()
     orch_run = start_external_orchestration(db_session, ticket, harness=ExternalHarness.CLAUDE_CODE)
 

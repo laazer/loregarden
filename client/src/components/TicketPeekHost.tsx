@@ -11,6 +11,9 @@ import { TicketDetailsModal } from "./TicketDetailsModal";
  * dashboard, with "Open ticket" to go on to its page. Mounted once, in
  * `AppLayout`. Any route change closes it, so a peek never outlives the page
  * it was opened over.
+ *
+ * `peekTicketToEdit` opens the same dialog already editing, which is what a
+ * control naming a field it exists to fill needs — see `TicketPeek.edit`.
  */
 export function TicketPeekHost() {
   const peek = useTicketPeekStore((s) => s.peek);
@@ -35,6 +38,7 @@ export function TicketPeekHost() {
     <TicketDetailsModal
       ticket={details.ticket}
       isOpen={peek !== null}
+      openInEditMode={peek?.edit === true}
       onClose={dismiss}
       isLoading={details.isLoading}
       error={details.loadError}

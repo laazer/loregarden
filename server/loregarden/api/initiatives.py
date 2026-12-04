@@ -25,6 +25,7 @@ from loregarden.models.domain import (
     InitiativeSuggestionSet,
     InitiativeView,
     PlannerTurnMode,
+    StartWorkOutcome,
     SuggestedItem,
     SuggestionApply,
     SuggestionApplyResult,
@@ -260,11 +261,16 @@ def update_autopilot_endpoint(
     )
 
 
-@router.post("/{initiative_id}/work", response_model=dict[str, str])
+@router.post("/{initiative_id}/work", response_model=dict[str, StartWorkOutcome])
 def start_work_endpoint(
     initiative_id: str, body: TicketSelection, session: Session = Depends(get_session)
-) -> dict[str, str]:
-    """Queue named tickets if the plan says they are ready; returns id -> outcome."""
+) -> dict[str, StartWorkOutcome]:
+    """Queue named tickets if the plan says they are ready; returns id -> outcome.
+
+    `dict[str, str]` here used to stringify the outcome on the way out, so the
+    client received `"status='refused' ..."` and the Start-now toast had nothing
+    to read. The hold has to survive the response model to reach the operator.
+    """
     return run_rest_operation(
         session,
         OperationId.INITIATIVE_WORK_START,

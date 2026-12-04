@@ -31,6 +31,7 @@ from loregarden.services.orchestration_profile import resolve_orchestration_prof
 from loregarden.services.queue_admission import QueueAdmissionService, Reservation
 from loregarden.services.queue_waiting import place_in_line
 from loregarden.services.run_concurrency import OrchestrationAlreadyRunning
+from loregarden.services.runnable_readiness import refuse_held_start
 from loregarden.services.start_keys import run_for_key, waiting_entry_for_key
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel, ConfigDict
@@ -192,6 +193,13 @@ def start_orchestration_admitted(
     caller renders the result.
     """
     ticket = svc.resolve_ticket(ticket_id=start.ticket_id)
+
+    # Before the reservation, so a refused start takes no slot: refusing after it
+    # idles a lane for work that will never run, which is the symptom
+    # `subtree_start_hold` was written to stop (lg-work-model-2853 AC1). A single
+    # STAGE start is deliberately not held, so the stage that would add the
+    # missing criteria stays reachable.
+    refuse_held_start(session, ticket, driver="start_orchestration")
 
     # Before anything is spent: a caller retrying an ambiguous failure gets the
     # run its first attempt may or may not have created. Two writes failed this

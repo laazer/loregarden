@@ -333,7 +333,10 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
             payload["priority"] = 3
         payload.update(
             normalize_work_model_args(
-                args, coerce_int=_coerce_optional_int, coerce_bool=_coerce_optional_bool
+                args,
+                coerce_int=_coerce_optional_int,
+                coerce_bool=_coerce_optional_bool,
+                creating=True,
             )
         )
         return payload
@@ -500,6 +503,19 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "acceptance criteria, tags, parent). Supply at least one field besides ticket_id. "
             "Acceptance criteria belong here — never append them to the description. "
             "Naming a state pins it; pass auto_state to hand it back to the workflow."
+        ),
+    },
+    {
+        "name": McpTool.SET_TICKET_CONCEPTUAL,
+        "description": (
+            "Set or clear a piece's conceptual flag. Clearing it is the recorded "
+            '"resolved" moment and is refused unless the piece has acceptance criteria '
+            "and you pass a validation_reference showing the approach was tried or built "
+            "- {kind: ticket, ticket_id: <a DONE ticket>} or {kind: artifact, artifact_id: "
+            "<an artifact on this piece>} - plus a baseline_estimate_cycles inside the "
+            "piece's own estimate range, which is then kept as its baseline. Re-setting it "
+            "(is_conceptual true) needs a written reason instead. Each transition is one "
+            "event on the ticket's history; a refusal names the condition that failed."
         ),
     },
     {

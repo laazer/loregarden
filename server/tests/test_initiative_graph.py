@@ -22,6 +22,7 @@ from loregarden.models.domain import (
     ScheduleMode,
     ScheduleStatus,
     ScheduleTargetInput,
+    StartWorkStatus,
     Ticket,
     TicketDependency,
     TicketState,
@@ -129,6 +130,12 @@ def _item(
     lane: str | None = None,
     tags: tuple[str, ...] = (),
     state: TicketState | None = None,
+    #: Work items here are runnable by default. A leaf with no acceptance
+    #: criteria is held at every work driver (lg-work-model-2853 AC1), so a
+    #: criteria-less default would make every autopilot test in the suite
+    #: assert the hold rather than the scheduling it is about. Tests ABOUT the
+    #: hold pass `acceptance_criteria=[]` and say so.
+    acceptance_criteria: list[str] | None = None,
 ) -> Ticket:
     ticket = make_ticket(
         session,
@@ -139,6 +146,9 @@ def _item(
         work_item_type=WorkItemType.FEATURE,
         state=state,
         resolved_at=NOW - timedelta(days=1) if state == TicketState.DONE else None,
+        acceptance_criteria=(
+            ["It does what the plan says"] if acceptance_criteria is None else acceptance_criteria
+        ),
     )
     all_tags = [*tags, *([f"tcg-lane-{lane}"] if lane else [])]
     if all_tags:
@@ -570,9 +580,14 @@ def test_starting_named_work_refuses_what_is_not_ready(db_session, workspaces, q
 
     outcome = start_ready_work(db_session, initiative.id, [ready.id, waiting.id, "nope"], actor="t")
 
-    assert outcome[ready.id] == "queued"
-    assert outcome[waiting.id].startswith("not ready: waiting (waiting on ready)")
-    assert outcome["nope"] == "not part of this initiative's plan"
+    # `StartWorkOutcome`, not the `dict[str, str]` this used to read: the status
+    # is the machine-readable half and `detail` the operator's sentence
+    # (lg-work-model-2853 AC1). Same three oracles, on the structured answer.
+    assert outcome[ready.id].status is StartWorkStatus.QUEUED
+    assert outcome[waiting.id].status is StartWorkStatus.NOT_READY
+    assert outcome[waiting.id].detail.startswith("not ready: waiting (waiting on ready)")
+    assert outcome["nope"].status is StartWorkStatus.NOT_IN_PLAN
+    assert outcome["nope"].detail == "not part of this initiative's plan"
     assert _queued(lanes) == [ready.id]
 
 
@@ -671,7 +686,9 @@ def test_a_sandbox_never_starts_runs(db_session, workspaces, queue):
         outcome = start_ready_work(db_session, initiative.id, [item.id], actor="t")
 
     assert lanes.add_to_lane.call_count == 0
-    assert outcome[item.id].startswith("refused")
+    assert outcome[item.id].status is StartWorkStatus.REFUSED
+    # A sandbox refusal is not a start hold: nothing on this ticket clears it.
+    assert outcome[item.id].start_hold is None
 
 
 @pytest.mark.parametrize(

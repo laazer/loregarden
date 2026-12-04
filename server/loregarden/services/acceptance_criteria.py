@@ -90,9 +90,12 @@ def guard_criteria_growth(before: Iterable[str] | None, after: Iterable[str] | N
 def load_criteria(raw: str | None) -> list[str]:
     """Read a ticket's stored ``acceptance_criteria_json``.
 
-    Tolerates the empty/NULL column that predates the field having a default.
+    Tolerates the empty/NULL column that predates the field having a default, and
+    a whitespace-only one, which `json.loads` raises on. Blank is unambiguously
+    "no criteria"; anything else that will not parse still raises, because that
+    is a corrupt value and not an absent one.
     """
-    if not raw:
+    if not raw or not raw.strip():
         return []
     parsed = json.loads(raw)
     return normalize_criteria(parsed) if isinstance(parsed, list) else []
