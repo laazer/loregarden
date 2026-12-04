@@ -18,7 +18,14 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus, StageStatus, Ticket
+from loregarden.models.domain import (
+    STAGE_RERUNNING_APPROVAL_KINDS,
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
+    StageStatus,
+    Ticket,
+)
 from loregarden.services.sibling_overlap_resolution import (
     WAIT_REFUSED_PREFIX,
     is_sibling_overlap_park,
@@ -42,19 +49,6 @@ if TYPE_CHECKING:
     from loregarden.services.orchestration import OrchestrationService
 
 logger = logging.getLogger(__name__)
-
-#: The kinds whose answer re-runs a stage (`ApprovalService._apply_ticket_resolution`
-#: dispatches each): a park re-dispatches it, a decision or an operator's
-#: override requeues it. A gate or rework pause is not here: answering a stale one
-#: on a closed ticket marks or routes a stage and moves nothing, and operators do
-#: clear them that way.
-STAGE_RERUNNING_APPROVAL_KINDS = frozenset(
-    {
-        ApprovalKind.STAGE_PARK,
-        ApprovalKind.BLOCK_DECISION,
-        ApprovalKind.OPERATOR_QUESTION,
-    }
-)
 
 
 def refuse_rerunning_a_closed_ticket(session: Session, approval: Approval) -> None:

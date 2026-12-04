@@ -21,12 +21,12 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE
 from loregarden.services.artifact_content_bound import (
     bound_feed_content,
     feed_content_bytes,
 )
 from loregarden.services.artifact_records import is_system_record
-from loregarden.services.block_classification import BLOCKING_POINTER_PHRASE
 from loregarden.services.block_settlement import settle_block
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.log_storage import read_log_lines

@@ -78,6 +78,7 @@ from loregarden.config import settings
 from loregarden.console_logging import configure_console_logging
 from loregarden.core.auth import TokenAuthMiddleware
 from loregarden.core.open_file_limit import raise_open_file_limit
+from loregarden.core.process_boot import mark_booted
 from loregarden.db.retired_tables import drop_retired_tables
 from loregarden.db.session import engine, init_db
 from loregarden.services import reload_hold
@@ -238,6 +239,7 @@ def _prepare_database_and_recover() -> None:
                 "this database is a snapshot and its runs belong to another server"
             )
         else:
+            mark_booted()
             _recover_previous_boot(session)
     # A sandbox never follows main, but still answers "which build is this?".
     remember_running_build()
