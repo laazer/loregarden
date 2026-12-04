@@ -28,6 +28,7 @@ class McpTool(StrEnum):
     ATTACH_ARTIFACT = "loregarden_attach_artifact"
     RECORD_UX_ANSWERS = "loregarden_record_ux_answers"
     CLAIM_PATHS = "loregarden_claim_paths"
+    RECORD_VISUAL_QA_RESULT = "loregarden_record_visual_qa_result"
     RECORD_FIX_COVERAGE = "loregarden_record_fix_coverage"
     ASK_OPERATOR = "loregarden_ask_operator"
     LIST_OPERATOR_QUESTIONS = "loregarden_list_operator_questions"
@@ -201,6 +202,9 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     # whichever stage settles them (ui-design, or the implementer that built the
     # surface) needs to be able to record them.
     McpTool.RECORD_UX_ANSWERS,
+    # The visual review lane cannot pass without a conforming record, so every
+    # stage that can run that lane needs the tool that writes one.
+    McpTool.RECORD_VISUAL_QA_RESULT,
     # Declares the files a run is about to change, for its siblings' prompts.
     McpTool.CLAIM_PATHS,
     # A bug ticket's spec stage cannot pass without its fix coverage record.
@@ -350,6 +354,7 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.UPSERT_BLOG_POST,
         McpTool.ATTACH_ARTIFACT,
         McpTool.RECORD_UX_ANSWERS,
+        McpTool.RECORD_VISUAL_QA_RESULT,
         McpTool.RECORD_FIX_COVERAGE,
         # A warning to siblings about the run's own ticket; it moves nothing.
         McpTool.CLAIM_PATHS,
@@ -595,6 +600,7 @@ TICKET_SCOPED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.BLOCK_TICKET,
         McpTool.ATTACH_ARTIFACT,
         McpTool.RECORD_UX_ANSWERS,
+        McpTool.RECORD_VISUAL_QA_RESULT,
         McpTool.RECORD_FIX_COVERAGE,
         McpTool.ASK_OPERATOR,
         McpTool.LIST_OPERATOR_QUESTIONS,

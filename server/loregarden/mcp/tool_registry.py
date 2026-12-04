@@ -46,6 +46,7 @@ from loregarden.mcp.survey_tools import HANDLERS as SURVEY_HANDLERS
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.ui_action_tools import HANDLERS as UI_ACTION_HANDLERS
 from loregarden.mcp.ux_answers_tools import HANDLERS as UX_ANSWERS_HANDLERS
+from loregarden.mcp.visual_qa_tools import HANDLERS as VISUAL_QA_HANDLERS
 from loregarden.services.prior_work import search_prior_work
 from loregarden.services.retrieval_basis import envelope_partial
 
@@ -100,6 +101,7 @@ EXTENDED_TOOLS: dict[str, ToolHandler] = {
     **UI_ACTION_HANDLERS,
     **DOCUMENT_HANDLERS,
     **UX_ANSWERS_HANDLERS,
+    **VISUAL_QA_HANDLERS,
     **FIX_COVERAGE_HANDLERS,
     **SURVEY_HANDLERS,
     **RESEARCH_HANDLERS,

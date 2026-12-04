@@ -1,0 +1,581 @@
+"""What a `visual_qa` lane must have recorded before its claimed pass means anything.
+
+The lane reviews a ticket in a browser, on an instance of the TICKET'S OWN
+workspace, and reports. Its report is the whole of its value, and a report is
+only worth reading if it cannot lie by omission — so the rules live in a
+validated record rather than in the role's prose. A role file can ask for a
+dimensions line; only a model can refuse a verdict that has none.
+
+Five honesty rules, each one a field plus a validator, and each one taken from a
+report shape that already works elsewhere:
+
+- **What was compared, at what size.** Both captures carry their size in device
+  pixels and their `density` (`window.devicePixelRatio` at capture time, not a
+  CSS ratio and not an unlabelled scale). A full-page fidelity claim is refused
+  when the two sizes or the two densities differ — at different scales the
+  honest claim is narrower, and `bounded_regions` with the regions named is how
+  it is made.
+- **An explicit empty at each severity** (PilotDeck's "P0/P1/P2 remaining:
+  none."). A severity with neither a count nor an explicit none is not a report;
+  `count=0` and "nobody looked" are different claims and must not collapse.
+- **The baseline separated** (brocrew). Three inherited test failures and none
+  new is a pass; none inherited and three new is not, and one total cannot say
+  which.
+- **Evidence by id, never by a path.** `review_kit.ingest_review_kit` already
+  copies a screenshot into the control plane's own store and replaces the path
+  with a capture_id, so this record references those ids. A path reaching here
+  means the bytes live on one machine and nobody else can open them. There is no
+  second store.
+- **A third outcome.** An accepted limit the lane reached is reported
+  `accepted`; one it never reached is `not_reached`, which is neither a finding
+  nor a pass, because calling it accepted would be a claim about something the
+  lane never looked at. A hold is `outstanding` and has no other value: a lane
+  cannot discharge a hold that exists because no automated check can reach the
+  fact.
+
+And the non-capture. A workspace that declares neither an instance template nor
+a runner cannot be reviewed in a browser at all; the record says so as
+`not_captured`, carrying the slug and what was missing, and
+`missing_visual_qa_result` holds the lane's pass. That is the difference between
+"we looked and it is fine" and "nothing looked", which is the whole reason this
+module exists.
+
+And the ticket with nothing to look at. AC10 settles what a UI ticket is — a
+design output that does NOT carry `no_change_reason` — so an output that DOES
+carry one says nobody can see a change, and the lane is owed no capture. The
+hold stands aside there (`_no_user_facing_surface`), because the alternative is
+not a stricter lane but a jammed one: a `not_captured` is false wherever the
+workspace declares an instance template, and a captured verdict is refused for
+citing copy the design stage never decided, so every backend-only ticket's
+review stage came back NEEDS_REWORK on every round with no record it could
+honestly write. A hold with no honest way out is not a standard; it is an outage.
+"""
+
+from __future__ import annotations
+
+import json
+from enum import StrEnum
+
+from loregarden.agents.registry import VISUAL_QA_AGENT_ID
+from loregarden.models.domain import Artifact, ArtifactKind, Ticket, Workspace
+from loregarden.services.local_instances import get_template_source
+from loregarden.services.review_config import CONFIG_FILE, readable_config
+from loregarden.services.review_kit import is_capture_id
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.ux_answers import latest_ux_answers
+from loregarden.services.workspace_instance_templates import (
+    SEPARATOR,
+    TEMPLATE_FILE,
+)
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from sqlmodel import Session, col, select
+
+RECORD_TOOL = "loregarden_record_visual_qa_result"
+
+#: AC5's two widths, in CSS pixels: a desktop and a phone, as numbers rather
+#: than as a judgement. 1280 is the narrowest desktop the product targets and
+#: 430 the widest phone; both bounds are inclusive.
+DESKTOP_MIN_CSS_PX = 1280
+PHONE_MAX_CSS_PX = 430
+
+
+class VisualQaOutcome(StrEnum):
+    PASS = "pass"
+    FINDINGS = "findings"
+    #: Nothing was looked at. Never a pass; see `missing_visual_qa_result`.
+    NOT_CAPTURED = "not_captured"
+
+
+class FidelityClaim(StrEnum):
+    FULL_PAGE = "full_page"
+    BOUNDED_REGIONS = "bounded_regions"
+    #: No fidelity claim at all, which a non-capture makes.
+    NOT_CLAIMED = "not_claimed"
+
+
+class VisualQaSeverity(StrEnum):
+    P0 = "p0"
+    P1 = "p1"
+    P2 = "p2"
+
+
+class AcceptedLimitOutcome(StrEnum):
+    #: The lane reached this boundary and reports it as the design's accepted one.
+    ACCEPTED = "accepted"
+    #: The lane never reached it. Neither a finding nor a pass.
+    NOT_REACHED = "not_reached"
+
+
+class HoldStatus(StrEnum):
+    #: The only value. A hold exists because no automated check can establish
+    #: the fact, so the lane that cannot establish it cannot discharge it.
+    OUTSTANDING = "outstanding"
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Viewport(_Record):
+    label: str
+    width_css_px: int
+    height_css_px: int
+
+
+class Capture(_Record):
+    """One side of the comparison, with the size it was actually taken at."""
+
+    capture_id: str
+    width_device_px: int
+    height_device_px: int
+    #: `window.devicePixelRatio` at capture time.
+    density: float
+
+    @model_validator(mode="after")
+    def _measured_and_stored(self) -> Capture:
+        if not is_capture_id(self.capture_id):
+            raise ValueError(
+                f"capture_id {self.capture_id!r} is not an id this control plane stored: "
+                "attach the screenshot through a review kit, which replaces the path with a "
+                "capture_id, and reference that id here"
+            )
+        if self.width_device_px <= 0 or self.height_device_px <= 0:
+            raise ValueError("a capture's dimensions in device pixels must both be positive")
+        if self.density <= 0:
+            raise ValueError(
+                f"density {self.density!r} is not a devicePixelRatio: record "
+                "`window.devicePixelRatio` at capture time, not a scale factor"
+            )
+        return self
+
+    @property
+    def size(self) -> tuple[int, int]:
+        return (self.width_device_px, self.height_device_px)
+
+
+class SeverityReport(_Record):
+    """One severity's line. Either a count, or an explicit none — never neither."""
+
+    severity: VisualQaSeverity
+    count: int | None = None
+    none_found: bool = False
+
+    @model_validator(mode="after")
+    def _one_claim_only(self) -> SeverityReport:
+        if self.count is None and not self.none_found:
+            raise ValueError(
+                f"severity {self.severity.value} carries neither a count nor an explicit none: "
+                "say how many were found, or say none_found"
+            )
+        if self.count is not None and self.none_found:
+            raise ValueError(
+                f"severity {self.severity.value} claims both a count and none_found; "
+                "one or the other is a report"
+            )
+        if self.count is not None and self.count < 0:
+            raise ValueError(f"severity {self.severity.value} cannot have a negative count")
+        return self
+
+
+class AcceptedDifference(_Record):
+    region: str
+    reason: str
+
+    @model_validator(mode="after")
+    def _named_and_reasoned(self) -> AcceptedDifference:
+        if not self.region or not self.reason:
+            raise ValueError(
+                "an accepted difference names its region and the reason it is accepted"
+            )
+        return self
+
+
+class Baseline(_Record):
+    """Pre-existing failures kept apart from new ones, as brocrew separates them."""
+
+    pre_existing_test_failures: int
+    pre_existing_typecheck_failures: int
+    new_test_failures: int
+    new_typecheck_failures: int
+
+    @model_validator(mode="after")
+    def _counts_are_counts(self) -> Baseline:
+        counts = (
+            self.pre_existing_test_failures,
+            self.pre_existing_typecheck_failures,
+            self.new_test_failures,
+            self.new_typecheck_failures,
+        )
+        if any(count < 0 for count in counts):
+            raise ValueError("a baseline failure count cannot be negative")
+        return self
+
+
+class LimitReport(_Record):
+    """An accepted limit of the design, and what the lane did about it."""
+
+    limit: str
+    #: Required, and three-valued by design: a defaulted field would report
+    #: every unexamined boundary as accepted.
+    outcome: AcceptedLimitOutcome
+
+    @model_validator(mode="after")
+    def _named(self) -> LimitReport:
+        if not self.limit:
+            raise ValueError("an accepted limit names the boundary it is about")
+        return self
+
+
+class Hold(_Record):
+    """A release hold the automated check cannot reach: who, what act, and why."""
+
+    hold: str
+    person: str
+    act: str
+    reason: str
+    status: HoldStatus = HoldStatus.OUTSTANDING
+
+    @model_validator(mode="after")
+    def _owned(self) -> Hold:
+        named = (
+            ("hold", self.hold),
+            ("person", self.person),
+            ("act", self.act),
+            ("reason", self.reason),
+        )
+        for name, value in named:
+            if not value:
+                raise ValueError(
+                    f"a hold names the person, the act and the reason; {name} is empty"
+                )
+        return self
+
+
+class NotCaptured(_Record):
+    """Why nothing was looked at, in the workspace's own terms."""
+
+    workspace_slug: str
+    missing: list[str]
+
+    @model_validator(mode="after")
+    def _says_what_was_missing(self) -> NotCaptured:
+        if not self.workspace_slug:
+            raise ValueError("a non-capture names the workspace it could not capture")
+        if not [item for item in self.missing if item]:
+            raise ValueError(
+                "a non-capture names what the workspace is missing (an instance template, a "
+                "runner); an empty reason is the silent green this outcome exists to prevent"
+            )
+        return self
+
+
+class VisualQaResult(_Record):
+    """One `visual_qa` lane's verdict, in the shape its pass is judged against."""
+
+    #: The ticket's workspace. `instance_template` must be qualified with it.
+    workspace_slug: str
+    #: `<workspace>/<name>`, as `workspace_instance_templates` names them. Empty
+    #: only for a non-capture, where there was no instance to drive.
+    instance_template: str
+    outcome: VisualQaOutcome
+    #: Empty defaults everywhere below, and they are not a way out: the
+    #: validators refuse an empty one wherever the verdict needs it — two
+    #: viewports in the two width bands, a severity line, a baseline, both
+    #: captures measured, a compared region, a capture_id. Absent and empty mean
+    #: the same thing for these, and the honesty is in the refusal rather than
+    #: in forcing the lane to spell out a null.
+    viewports: list[Viewport] = Field(default_factory=list)
+    reference: Capture | None = None
+    implementation: Capture | None = None
+    fidelity: FidelityClaim = FidelityClaim.NOT_CLAIMED
+    compared_regions: list[str] = Field(default_factory=list)
+    severities: list[SeverityReport] = Field(default_factory=list)
+    accepted_differences: list[AcceptedDifference] = Field(default_factory=list)
+    #: The one field with NO default, and the exception proves the rule above: no
+    #: validator can tell "the console was clean" from "nobody read the console",
+    #: so a `[]` default would collapse the two. Absent is refused;
+    #: empty-and-present is the clean answer.
+    console_errors: list[str]
+    baseline: Baseline | None = None
+    #: The literal copy the design stage decided, which this lane compared against.
+    decided_copy_compared: list[str] = Field(default_factory=list)
+    accepted_limits: list[LimitReport] = Field(default_factory=list)
+    holds: list[Hold] = Field(default_factory=list)
+    evidence_capture_ids: list[str] = Field(default_factory=list)
+    not_captured: NotCaptured | None = None
+
+    @property
+    def captured(self) -> bool:
+        return self.outcome is not VisualQaOutcome.NOT_CAPTURED
+
+    @model_validator(mode="after")
+    def _as_the_lane_is_judged(self) -> VisualQaResult:
+        self._check_non_capture()
+        self._check_evidence()
+        if not self.captured:
+            return self
+        self._check_instance()
+        self._check_viewports()
+        self._check_fidelity()
+        self._check_findings()
+        return self
+
+    def _check_non_capture(self) -> None:
+        if self.captured and self.not_captured is not None:
+            raise ValueError(
+                f"outcome {self.outcome.value} carries a not_captured block: a lane that could "
+                "not capture cannot also report a verdict on what it saw"
+            )
+        if not self.captured and self.not_captured is None:
+            raise ValueError(
+                "an outcome of not_captured needs a not_captured block naming the workspace "
+                "and what it is missing"
+            )
+
+    def _check_evidence(self) -> None:
+        for capture_id in self.evidence_capture_ids:
+            if not is_capture_id(capture_id):
+                raise ValueError(
+                    f"evidence {capture_id!r} is a filesystem path, not a capture_id: the bytes "
+                    "must reach the control plane's own store (a review kit replaces the path "
+                    "with an id) and be referenced by that id"
+                )
+        if self.captured and not self.evidence_capture_ids:
+            raise ValueError(
+                "a visual verdict with no evidence at all is unreviewable: reference the "
+                "capture_ids the review kit stored"
+            )
+
+    def _check_instance(self) -> None:
+        if not self.instance_template:
+            raise ValueError(
+                "the record must name the instance template it drove, qualified as "
+                f"<workspace>{SEPARATOR}<name>"
+            )
+        workspace, separator, _name = self.instance_template.partition(SEPARATOR)
+        if not separator:
+            raise ValueError(
+                f"instance template {self.instance_template!r} is unqualified: templates are "
+                f"named <workspace>{SEPARATOR}<name>, and a bare name belongs to no workspace"
+            )
+        if workspace != self.workspace_slug:
+            raise ValueError(
+                f"instance template {self.instance_template!r} belongs to {workspace!r}, and "
+                f"this ticket is {self.workspace_slug!r}: a lane that drove {workspace!r}'s own "
+                f"instance reviewed the wrong product. Name a {self.workspace_slug!r} template."
+            )
+
+    def _check_viewports(self) -> None:
+        widths = [viewport.width_css_px for viewport in self.viewports]
+        if len(self.viewports) < 2:
+            raise ValueError(
+                "record at least two viewports: one desktop width "
+                f"(>= {DESKTOP_MIN_CSS_PX} CSS px) and one phone width (<= {PHONE_MAX_CSS_PX})"
+            )
+        if not any(width >= DESKTOP_MIN_CSS_PX for width in widths):
+            raise ValueError(
+                f"no viewport is a desktop width (>= {DESKTOP_MIN_CSS_PX} CSS px): {widths}"
+            )
+        if not any(width <= PHONE_MAX_CSS_PX for width in widths):
+            raise ValueError(
+                f"no viewport is a phone width (<= {PHONE_MAX_CSS_PX} CSS px): {widths}"
+            )
+
+    def _check_fidelity(self) -> None:
+        if self.fidelity is FidelityClaim.NOT_CLAIMED:
+            return
+        if self.reference is None or self.implementation is None:
+            raise ValueError(
+                f"a fidelity verdict of {self.fidelity.value} needs both captures measured: "
+                "record each side's dimensions in device pixels and its density"
+            )
+        if not self.compared_regions:
+            raise ValueError(
+                f"a fidelity verdict of {self.fidelity.value} must name what it compared"
+            )
+        same_scale = (
+            self.reference.size == self.implementation.size
+            and self.reference.density == self.implementation.density
+        )
+        if self.fidelity is FidelityClaim.FULL_PAGE and not same_scale:
+            raise ValueError(
+                "full-page fidelity cannot be claimed when the two captures are at different "
+                f"scales (reference {self.reference.size} at {self.reference.density}x, "
+                f"implementation {self.implementation.size} at {self.implementation.density}x): "
+                "claim bounded_regions and name the bounded regions compared"
+            )
+
+    def _check_findings(self) -> None:
+        if not self.severities:
+            raise ValueError("report every severity checked, each with a count or an explicit none")
+        if self.baseline is None:
+            raise ValueError(
+                "record the baseline: pre-existing test and typecheck failures kept apart from "
+                "new ones, because one total cannot say which"
+            )
+        if not [copy for copy in self.decided_copy_compared if copy]:
+            raise ValueError(
+                "cite the decided copy this lane compared against: the design stage settled each "
+                "state's literal copy, and a lane that names none did not check the decision"
+            )
+
+
+def latest_visual_qa_result(session: Session, ticket: Ticket) -> VisualQaResult | None:
+    """The result last recorded for ``ticket``, or None when it has none.
+
+    A recorded artifact that no longer validates raises ``ValueError`` naming
+    it, as `latest_ux_answers` does: this module wrote it, so a row that fails
+    is a dishonest report rather than an absent one, and those two must not
+    collapse into one answer.
+    """
+    artifact = session.exec(
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.VISUAL_QA_RESULT)
+        .order_by(col(Artifact.created_at).desc())
+    ).first()
+    if artifact is None:
+        return None
+    try:
+        return VisualQaResult.model_validate(json.loads(artifact.content_json or "{}"))
+    except (ValidationError, ValueError) as exc:
+        raise ValueError(
+            f"{ticket.external_id}'s recorded visual QA result ({artifact.id}) no longer "
+            f"validates: {exc}"
+        ) from exc
+
+
+def workspace_declarations(session: Session, workspace: Workspace) -> tuple[list[str], list[str]]:
+    """What ``workspace`` declares for a visual review, and what it is missing.
+
+    Two files, both the workspace's own: `.loregarden/instances.yaml` (the
+    instance the lane drives) and `.loregarden/review.yaml` (the runner it
+    launches). Returned as (declared, missing) so the lane's hold can say which
+    of them to commit rather than "no record".
+    """
+    declared: list[str] = []
+    missing: list[str] = []
+    templates = get_template_source().for_workspace(session, workspace)
+    names = [entry.qualified_name for entry in templates.launchable()]
+    if names:
+        declared.append(f"{TEMPLATE_FILE} ({', '.join(sorted(names))})")
+    else:
+        missing.append(str(TEMPLATE_FILE))
+    if readable_config(workspace) is None:
+        missing.append(str(CONFIG_FILE))
+    else:
+        declared.append(str(CONFIG_FILE))
+    return declared, missing
+
+
+def resolves_for_workspace(session: Session, workspace: Workspace, template: str) -> bool:
+    """Whether ``template`` is a launchable instance template of ``workspace``."""
+    found = get_template_source().for_workspace(session, workspace)
+    return any(entry.qualified_name == template for entry in found.launchable())
+
+
+def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str) -> str:
+    """Why a passing run of ``agent_id`` cannot pass ``ticket`` yet, or "".
+
+    Agent-scoped, and that is load-bearing: `parallel_stage.member_result` calls
+    `collect_signals` with the LANE's agent id, so this fires for `visual_qa`
+    alone. The other three review lanes start no browser, and charging them with
+    owing a capture would turn three honest passes into three rework rounds on
+    every review stage in every product workspace.
+    """
+    if agent_id != VISUAL_QA_AGENT_ID:
+        return ""
+    workspace = workspace_for_ticket(session, ticket)
+    try:
+        result = latest_visual_qa_result(session, ticket)
+    except ValueError as exc:
+        return _hold(str(exc), session, workspace)
+    if result is None:
+        try:
+            no_surface = _no_user_facing_surface(session, ticket)
+        except ValueError as exc:
+            # The design output exists and no longer validates, so whether this
+            # ticket has a surface at all is UNKNOWN rather than False. The lane
+            # keeps owing its capture — an unreadable record is not a claim that
+            # nothing is visible — and says which record it could not read, so
+            # the held agent is told the real cause instead of being asked for a
+            # capture nobody could have known was owed.
+            return (
+                f"{exc}, so whether {ticket.external_id} has a user-facing surface cannot be "
+                "read, and this lane does not pass on an unreadable design output: re-record "
+                "the design answers, then report pass again."
+            )
+        if no_surface:
+            return ""
+        return _hold(
+            f"No visual QA result is recorded for {ticket.external_id}", session, workspace
+        )
+    if not result.captured:
+        return _hold(
+            f"{ticket.external_id}'s visual QA result reports not_captured for "
+            f"{result.not_captured.workspace_slug}, which is missing "
+            f"{', '.join(result.not_captured.missing)}",
+            session,
+            workspace,
+        )
+    if workspace is not None and not resolves_for_workspace(
+        session, workspace, result.instance_template
+    ):
+        return _hold(
+            f"{ticket.external_id}'s visual QA result names instance template "
+            f"{result.instance_template!r}, which does not resolve for {workspace.slug}",
+            session,
+            workspace,
+        )
+    return ""
+
+
+def _no_user_facing_surface(session: Session, ticket: Ticket) -> bool:
+    """Whether the design stage said nobody can see a change in this ticket.
+
+    AC10 settles what a UI ticket is, and settles it as the design output's own
+    claim about itself rather than as a guess from changed paths: an output
+    carrying `no_change_reason` names no surface, so there is nothing for the
+    lane to drive and no capture it is owed.
+
+    `missing_ux_answers._undecided` already returns [] on exactly this record,
+    and the lane must give the same answer or the two disagree about the same
+    ticket. Without it every backend-only ticket's review stage was held on
+    every round with no record it could honestly write — a `not_captured` is
+    false wherever the workspace DOES declare an instance template, and a
+    captured verdict is refused by `_check_findings` for citing no
+    `decided_copy_compared`, copy a `no_change_reason` output never decided. The
+    blast radius was not only the product workspaces: loregarden's own v3 review
+    stage has carried this lane since migration 0123.
+
+    Checked only where NO result is recorded. A lane that did record one is
+    still judged on it, so a dishonest record on a no-surface ticket is caught
+    rather than excused.
+
+    Raises ``ValueError`` from `latest_ux_answers` when the recorded output no
+    longer validates, and does NOT turn that into False: "nobody can see a
+    change" and "nobody can read the record" are different claims, and
+    collapsing them would let a corrupt row excuse the lane. The caller folds
+    the raise into a hold that names the record.
+    """
+    answers = latest_ux_answers(session, ticket)
+    return answers is not None and bool(answers.no_change_reason)
+
+
+def _hold(problem: str, session: Session, workspace: Workspace | None) -> str:
+    """``problem``, plus what the workspace declares and the tool that answers it."""
+    where = ""
+    if workspace is not None:
+        declared, missing = workspace_declarations(session, workspace)
+        where = (
+            f" {workspace.slug} declares "
+            + (", ".join(declared) if declared else "nothing for a visual review")
+            + (f" and is missing {', '.join(missing)}." if missing else ".")
+        )
+    return (
+        f"{problem}, and this lane cannot pass without one: a claimed pass with no conforming "
+        f"record is a surface nobody looked at.{where} Call `{RECORD_TOOL}` with the viewports, "
+        "both captures' dimensions and densities, a count or an explicit none at each severity, "
+        "the baseline, console_errors and the capture_ids of the screenshots a review kit "
+        "stored — or with outcome=not_captured naming what the workspace is missing — then "
+        "report pass again."
+    )

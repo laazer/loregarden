@@ -81,6 +81,17 @@ _CAPTURE_ID = re.compile(r"^[0-9a-f]{32}\.(png|jpg|gif|webp)$")
 _TICKET_ID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 
 
+def is_capture_id(value: str) -> bool:
+    """Whether `value` is an id THIS store wrote, rather than a path on a machine.
+
+    Public because a second reader needs the same answer: the visual lane's
+    record references captures by id and must refuse a path
+    (`services.visual_qa_result`). Two copies of the pattern would be two
+    answers to the same question, and the laxer one wins the day it drifts.
+    """
+    return bool(_CAPTURE_ID.match(value))
+
+
 class ReviewKitError(ValueError):
     """The kit cannot be accepted; the message names what to fix."""
 

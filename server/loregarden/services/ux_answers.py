@@ -12,16 +12,38 @@ someone wrote the section by hand (2026-10-15).
 The answers are recorded as a `ux_answers` artifact, validated by the check's
 own rules when they are written: a bad answer is refused then, not discovered
 in CI. `tree_ux_section` assembles a tree's PR section from them.
+
+**The record also carries what the design stage DECIDED**, which the three
+answers never did: each of the five states' literal copy and the controls that
+stay live in it, the error state's four assertable properties, and the numbers
+the design argued — every threshold with the alternative it rejected and why,
+every tie-break with the asymmetry that decided it, the boundaries it does not
+claim, and the release holds no automated check can reach.
+
+**Those sections are OPTIONAL ON THIS MODEL and REQUIRED BY `missing_ux_answers`,
+and the split is not tidiness.** 194 `ux_answers` artifacts are already
+recorded, this model is `extra="forbid"`, and `latest_ux_answers` RAISES on a
+stored record that no longer validates. Making the new sections required would
+turn every one of those rows into a raise — a NEEDS_REWORK on every `ui-design`
+stage of every ticket — and would jam `publish_tree` → `tree_ux_section`, which
+reads the record and cannot re-record. The design stage can at least record
+again; the publisher cannot. So the model keeps accepting every shape it ever
+wrote, and the stage-pass check is where a UI ticket's output is held.
+
+A UI ticket, for that check, is a design output that does NOT carry
+`no_change_reason` — the output's own claim about itself, not a guess from
+changed paths, which is not knowable when the design stage runs.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from enum import StrEnum
 
 from loregarden.agents.registry import UI_DESIGN_AGENT_ID
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlmodel import Session, col, select
 
 # Mirrors `.github/scripts/pr_ux_section_check.py`, which cannot be imported from
@@ -31,6 +53,34 @@ SURFACE_DIRS = ("client/src/pages/", "client/src/components/")
 SURFACE_SUFFIXES = (".tsx", ".css")
 MIN_ANSWER = 10
 MIN_WAIVER = 20
+
+
+#: CLAUDE.md's five states, in the order it names them. Every one of them must
+#: be decided for a UI ticket: a ticket that names none of them ships the
+#: default, and the default is a blank pane.
+class UxState(StrEnum):
+    LOADING = "loading"
+    EMPTY = "empty"
+    ERROR = "error"
+    IN_FLIGHT = "in_flight"
+    KEYBOARD = "keyboard"
+
+
+#: A proper name, a path or a URL — what an "exact destination" looks like when
+#: it is one. A capitalised word that is not the sentence's first is the signal:
+#: "the Instances page for this workspace" names somewhere, "somewhere useful"
+#: names nothing, and only the first of those is a control an operator can
+#: follow.
+# ceiling: 1 lower-case word with no path reads as a placeholder — upgrade: match it against
+# the app's own route table, which `ui_action_catalog` already holds.
+_NAMED = re.compile(r"[/`]|https?://")
+
+
+def _names_a_destination(value: str) -> bool:
+    if len(value) < MIN_ANSWER:
+        return False
+    words = value.split()
+    return any(word[:1].isupper() for word in words[1:]) or bool(_NAMED.search(value))
 
 
 def is_surface(path: str) -> bool:
@@ -44,6 +94,74 @@ def _answered(value: str, minimum: int) -> bool:
     return len(value) >= minimum and not value.startswith("<")
 
 
+class _Section(BaseModel):
+    """A decided section of a design output.
+
+    No validator raises here, deliberately: every refusal belongs to
+    `missing_ux_answers`. A model that refused a half-filled section would stop
+    the recording tool storing it, and a design output the stage cannot store is
+    one the stage cannot be told what is wrong with.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, populate_by_name=True)
+
+
+class StateCopy(_Section):
+    """One state's literal copy, and what stays usable while it is on screen."""
+
+    state: UxState
+    #: The words on screen, verbatim — not a description of them. Recorded under
+    #: the key `copy`, which is what it is; the attribute is spelled out because
+    #: `copy` on a Pydantic model is already its (deprecated) clone method, and a
+    #: field that shadows one is a warning on every import.
+    literal_copy: str = Field(default="", alias="copy")
+    #: "Cancel remains available". A state where nothing stays live is a real
+    #: answer and must be sayable, so this is explicit rather than inferred from
+    #: an empty list.
+    live_controls: list[str] = Field(default_factory=list)
+
+
+class ErrorState(_Section):
+    """The error state's four assertable properties."""
+
+    draft_survives: bool = False
+    retry_offered: bool = False
+    dismissible: bool = False
+    #: Where the control goes when the cause has a known recovery.
+    recovery_destination: str = ""
+
+
+class Threshold(_Section):
+    """An argued number: what it is, and the alternative it beat."""
+
+    name: str = ""
+    value: str = ""
+    rejected_alternative: str = ""
+    why: str = ""
+
+
+class TieBreak(_Section):
+    """A choice between two defensible options, and the asymmetry that decided it."""
+
+    choice: str = ""
+    asymmetry: str = ""
+
+
+class AcceptedLimit(_Section):
+    """A boundary the design does not claim, and why it does not."""
+
+    boundary: str = ""
+    reason: str = ""
+
+
+class DesignHold(_Section):
+    """A fact no automated check can establish: who, what act, and why."""
+
+    person: str = ""
+    act: str = ""
+    reason: str = ""
+
+
 class UxAnswers(BaseModel):
     """The three answers, or the reason there are none. One line each: the check
     reads a field to the end of its line."""
@@ -54,6 +172,16 @@ class UxAnswers(BaseModel):
     action: str = ""
     real_data: str = ""
     no_change_reason: str = ""
+
+    #: Decided sections. Every one defaults to empty, and nothing here is
+    #: required on the model — see the module docstring for why that is the
+    #: whole design rather than an oversight.
+    state_copy: list[StateCopy] = Field(default_factory=list)
+    error_state: ErrorState | None = None
+    thresholds: list[Threshold] = Field(default_factory=list)
+    tie_breaks: list[TieBreak] = Field(default_factory=list)
+    accepted_limits: list[AcceptedLimit] = Field(default_factory=list)
+    holds: list[DesignHold] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _as_the_check_reads_them(self) -> UxAnswers:
@@ -109,21 +237,125 @@ def missing_ux_answers(session: Session, ticket: Ticket, *, agent_id: str) -> st
     The design stage is the one that decides the answers, and it runs only on a
     ticket whose plan names UI paths. A pass that recorded none left the PR to
     find out in CI; it is sent back to the stage instead, with this as the reason.
+
+    A record that gives the three answers rather than `no_change_reason` is a UI
+    ticket's design output, and is held until it also carries what the
+    implementer and the visual lane are held to: each state's literal copy and
+    live controls, the error state's four properties, and an argument for every
+    number. The refusals are HERE and never on the model — see the module
+    docstring.
     """
     if agent_id != UI_DESIGN_AGENT_ID:
         return ""
     try:
-        if latest_ux_answers(session, ticket) is not None:
-            return ""
-        problem = f"No UX answers are recorded for {ticket.external_id}"
+        answers = latest_ux_answers(session, ticket)
     except ValueError as exc:
-        problem = str(exc)
+        return _sent_back(str(exc))
+    if answers is None:
+        return _sent_back(f"No UX answers are recorded for {ticket.external_id}")
+    undecided = _undecided(answers)
+    if undecided:
+        return _sent_back(
+            f"{ticket.external_id}'s design output gives the three answers, so it is a UI "
+            "ticket's output, and it has not decided: " + "; ".join(undecided)
+        )
+    return ""
+
+
+def _sent_back(problem: str) -> str:
     return (
         f"{problem}, and this stage cannot pass without them: the ticket's PR builds its "
-        "'User-facing surfaces' section from them. Call `loregarden_record_ux_answers` with "
-        "question, action and real_data, or with no_change_reason when nobody can see the "
-        "change, then report pass again."
+        "'User-facing surfaces' section from them, the implementer is held to the copy and "
+        "controls decided here, and the visual review lane cites them. Call "
+        "`loregarden_record_ux_answers` with question, action and real_data (plus state_copy "
+        "for each of the five states, error_state, and an argued threshold wherever the design "
+        "picked a number), or with no_change_reason when nobody can see the change, then "
+        "report pass again."
     )
+
+
+def _undecided(answers: UxAnswers) -> list[str]:
+    """What a UI ticket's design output still owes, each named so it can be fixed.
+
+    Empty for an output carrying `no_change_reason`: there is no surface, so
+    there are no states to decide. Empty too for an output that argues no
+    number, claims every boundary and needs nobody's hands — that is a real
+    design, and requiring the lists non-empty would turn the record into a form
+    everyone fills with placeholders, which is how the three free-text answers
+    failed in the first place.
+    """
+    if answers.no_change_reason:
+        return []
+    return [
+        *_states_undecided(answers.state_copy),
+        *_error_state_undecided(answers.error_state),
+        *_argument_undecided(answers),
+    ]
+
+
+def _states_undecided(decided: list[StateCopy]) -> list[str]:
+    owed: list[str] = []
+    named = {entry.state for entry in decided}
+    for state in UxState:
+        if state not in named:
+            owed.append(f"the {state.value} state's literal copy and live controls")
+    for entry in decided:
+        if not entry.literal_copy:
+            owed.append(f"the {entry.state.value} state's literal copy (the words, verbatim)")
+        if not [control for control in entry.live_controls if control]:
+            owed.append(
+                f"which controls stay live in the {entry.state.value} state "
+                '(say so explicitly, as in "nothing is interactive while loading")'
+            )
+    return owed
+
+
+def _error_state_undecided(error_state: ErrorState | None) -> list[str]:
+    if error_state is None:
+        return [
+            "the error state's four properties (error_state: draft_survives, retry_offered, "
+            "dismissible, and the destination a known recovery opens)"
+        ]
+    claimed = (
+        ("draft_survives", error_state.draft_survives),
+        ("retry_offered", error_state.retry_offered),
+        ("dismissible", error_state.dismissible),
+    )
+    owed = [
+        f"error_state.{name}, which this design does not claim"
+        for name, is_claimed in claimed
+        if not is_claimed
+    ]
+    if not _names_a_destination(error_state.recovery_destination):
+        owed.append(
+            "error_state.recovery_destination: name the exact destination the control opens "
+            f"(a page, a tab, a path), not {error_state.recovery_destination!r}"
+        )
+    return owed
+
+
+def _argument_undecided(answers: UxAnswers) -> list[str]:
+    owed: list[str] = []
+    for threshold in answers.thresholds:
+        named = threshold.name or threshold.value or "an unnamed threshold"
+        if not threshold.rejected_alternative:
+            owed.append(f"the alternative {named} rejected")
+        elif not threshold.why:
+            owed.append(f"why {named} rejected {threshold.rejected_alternative}")
+    for tie_break in answers.tie_breaks:
+        if not tie_break.asymmetry:
+            owed.append(f"the asymmetry that decided {tie_break.choice or 'an unnamed tie-break'}")
+    for limit in answers.accepted_limits:
+        if not limit.reason:
+            owed.append(f"why the design does not claim {limit.boundary or 'a named boundary'}")
+    for hold in answers.holds:
+        named = (("person", hold.person), ("act", hold.act), ("reason", hold.reason))
+        owed.extend(
+            f"a release hold's {name}; a hold with none is one nobody owns"
+            for name, value in named
+            if not value
+        )
+    return owed
 
 
 def latest_ux_answers(session: Session, ticket: Ticket) -> UxAnswers | None:
