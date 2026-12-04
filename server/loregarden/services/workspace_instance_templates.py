@@ -4,7 +4,9 @@
   which snapshot the database and boot sandboxed. Only the `loregarden`
   workspace has these.
 - **file** — the workspace's committed `.loregarden/instances.yaml`, read from
-  its primary checkout.
+  its primary checkout — or, asked on a ticket's behalf, from the ticket's own
+  tree first (`ticket_template_file`), since a file committed by a tree still
+  in flight is not on the primary checkout's branch yet.
 - **stored** — rows a person created on the Instances page.
 
 Templates are named `<workspace>/<name>` so two workspaces' `api` do not
@@ -37,19 +39,22 @@ from lore_eden.instances import (
     TemplateSpec,
     UnknownTemplateError,
     list_worktrees,
-    load_template_file,
     validate_spec,
 )
 from loregarden.db import session as db
-from loregarden.models.domain import InstanceTemplateRecord, Workspace
+from loregarden.models.domain import InstanceTemplateRecord, Ticket, Workspace
 from loregarden.services.active_workspaces import active_workspaces
+from loregarden.services.ticket_template_file import (
+    TEMPLATE_FILE,
+    TemplateFileCopy,
+    primary_copy,
+    ticket_copy,
+)
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
 
-#: Where a workspace commits its templates, relative to its repo root.
-TEMPLATE_FILE = Path(".loregarden") / "instances.yaml"
 SEPARATOR = "/"
 
 
@@ -87,6 +92,9 @@ class WorkspaceTemplates:
     template_file: Path
     #: Whether the file exists — an empty one declares no templates but is there.
     file_exists: bool = False
+    #: Where the file entries were read: `template_file`, or the ticket's own
+    #: copy (a worktree path, or `<branch>:<file>`) when asked for a ticket.
+    file_source: str = ""
     #: Why the file could not be read or parsed; empty when fine or absent.
     file_error: str = ""
     #: File entries ignored because code already took the name.
@@ -163,10 +171,12 @@ def _code_entries(templates: list[InstanceTemplate]) -> list[TemplateEntry]:
 
 
 def _add_file_entries(
-    found: WorkspaceTemplates, make: Callable[[TemplateSpec], InstanceTemplate]
+    found: WorkspaceTemplates,
+    make: Callable[[TemplateSpec], InstanceTemplate],
+    copy: TemplateFileCopy,
 ) -> None:
     try:
-        specs = load_template_file(found.template_file)
+        specs = copy.specs()
     except TemplateFileError as exc:
         logger.warning("instance template file for %s is unusable: %s", found.slug, exc)
         found.file_error = str(exc)
@@ -194,19 +204,29 @@ def collect_one(
     workspace: Workspace,
     registry: FileInstanceRegistry,
     code: list[InstanceTemplate],
+    ticket: Ticket | None = None,
 ) -> WorkspaceTemplates:
-    """One workspace's templates, with what is wrong with any of them."""
+    """One workspace's templates, with what is wrong with any of them.
+
+    With ``ticket`` (one of this workspace's), the file is read from the
+    ticket's own tree when that tree commits one, and from the primary
+    checkout otherwise.
+    """
     root = resolve_workspace_root(workspace)
+    primary = primary_copy(root)
+    own = ticket_copy(session, ticket, root) if ticket is not None else None
+    copy = own or primary
     found = WorkspaceTemplates(
         slug=workspace.slug,
         name=workspace.name,
         repo_root=root,
         template_file=root / TEMPLATE_FILE,
-        file_exists=(root / TEMPLATE_FILE).is_file(),
+        file_exists=own is not None or (root / TEMPLATE_FILE).is_file(),
+        file_source=copy.location,
     )
     make = _spec_maker(workspace.slug, root, registry)
     found.entries.extend(_code_entries(code))
-    _add_file_entries(found, make)
+    _add_file_entries(found, make, copy)
     taken = {entry.name: entry.origin for entry in found.entries}
     for entry in _stored_entries(session, workspace, make):
         if entry.name in taken:
@@ -216,41 +236,90 @@ def collect_one(
     return found
 
 
+def _own_ticket(workspace: Workspace, ticket: Ticket | None) -> Ticket | None:
+    """``ticket`` when it belongs to ``workspace``: another workspace's tree is not this one's."""
+    if ticket is not None and ticket.workspace_id == workspace.id:
+        return ticket
+    return None
+
+
 def collect(
-    session: Session, registry: FileInstanceRegistry, code_templates: CodeTemplates
+    session: Session,
+    registry: FileInstanceRegistry,
+    code_templates: CodeTemplates,
+    ticket: Ticket | None = None,
 ) -> list[WorkspaceTemplates]:
-    """Every workspace's templates, with what is wrong with any of them."""
+    """Every workspace's templates, ``ticket``'s own workspace read from its tree."""
     code = code_templates()
     return [
-        collect_one(session, workspace, registry, code.get(workspace.slug, []))
+        collect_one(
+            session,
+            workspace,
+            registry,
+            code.get(workspace.slug, []),
+            _own_ticket(workspace, ticket),
+        )
         for workspace in sorted(active_workspaces(session), key=lambda ws: ws.name)
     ]
 
 
 class WorkspaceTemplateSource:
-    """A lore-eden `TemplateSource` over every workspace, read fresh per call."""
+    """A lore-eden `TemplateSource` over every workspace, read fresh per call.
 
-    def __init__(self, registry: FileInstanceRegistry, code_templates: CodeTemplates) -> None:
+    `for_ticket` returns one scoped to a ticket, whose own workspace's file is
+    read from the ticket's tree — what a run's launch and listing must see.
+    """
+
+    def __init__(
+        self,
+        registry: FileInstanceRegistry,
+        code_templates: CodeTemplates,
+        ticket_id: str | None = None,
+    ) -> None:
         self._registry = registry
         self._code_templates = code_templates
+        self._ticket_id = ticket_id
+
+    def for_ticket(self, ticket_id: str) -> WorkspaceTemplateSource:
+        """This source, with ``ticket_id``'s workspace read from that ticket's tree."""
+        return WorkspaceTemplateSource(self._registry, self._code_templates, ticket_id)
+
+    def _ticket(self, session: Session) -> Ticket | None:
+        if self._ticket_id is None:
+            return None
+        ticket = session.get(Ticket, self._ticket_id)
+        if ticket is None:
+            logger.warning(
+                "instance templates were asked for ticket %s, which no longer exists; "
+                "reading every workspace's primary checkout",
+                self._ticket_id,
+            )
+        return ticket
 
     def collect(self, session: Session | None = None) -> list[WorkspaceTemplates]:
         """Every workspace's templates; in ``session`` when a request has one."""
         if session is not None:
-            return collect(session, self._registry, self._code_templates)
+            return collect(session, self._registry, self._code_templates, self._ticket(session))
         with Session(db.engine) as own:
-            return collect(own, self._registry, self._code_templates)
+            return collect(own, self._registry, self._code_templates, self._ticket(own))
 
-    def for_workspace(self, session: Session, workspace: Workspace) -> WorkspaceTemplates:
+    def for_workspace(
+        self, session: Session, workspace: Workspace, ticket: Ticket | None = None
+    ) -> WorkspaceTemplates:
         """One workspace's templates, read fresh, without touching the others.
 
         Separate from `collect` because the callers that ask about a single
         workspace — the review lane asking whether the instance it named
         resolves — would otherwise read every other workspace's
-        `.loregarden/instances.yaml` off disk to answer one question.
+        `.loregarden/instances.yaml` off disk to answer one question. With
+        ``ticket``, the file comes from that ticket's tree when it has one.
         """
         return collect_one(
-            session, workspace, self._registry, self._code_templates().get(workspace.slug, [])
+            session,
+            workspace,
+            self._registry,
+            self._code_templates().get(workspace.slug, []),
+            _own_ticket(workspace, ticket),
         )
 
     def get(self, name: str) -> InstanceTemplate:

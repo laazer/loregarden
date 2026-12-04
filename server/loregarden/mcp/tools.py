@@ -42,7 +42,7 @@ from loregarden.mcp.intervention_metric_tool import (
     TOOL_DEFINITION as INTERVENTION_METRIC_TOOL_DEFINITION,
 )
 from loregarden.mcp.local_instance_tools import TOOL_DEFINITIONS as LOCAL_INSTANCE_TOOL_DEFINITIONS
-from loregarden.mcp.local_instance_tools import launch_for_run
+from loregarden.mcp.local_instance_tools import launch_for_run, list_for_run
 from loregarden.mcp.memory_tool_args import normalize_memory_tool_args
 from loregarden.mcp.memory_tools import execute_memory_tool
 from loregarden.mcp.merge_queue_tools import TOOL_DEFINITIONS as MERGE_QUEUE_TOOL_DEFINITIONS
@@ -852,12 +852,13 @@ def _settle_criterion(
 
 
 #: Tools whose answer depends on which run is calling: whether the caller is the
-#: stage that may decide a finding or settle a criterion, and which run owns an
-#: instance it launches.
+#: stage that may decide a finding or settle a criterion, which run owns an
+#: instance it launches, and which ticket's tree its instance templates come from.
 _RUN_AWARE_HANDLERS = {
     McpTool.DECIDE_FINDING.value: _decide_finding,
     McpTool.SETTLE_CRITERION.value: _settle_criterion,
     McpTool.LAUNCH_INSTANCE.value: launch_for_run,
+    McpTool.LIST_INSTANCES.value: list_for_run,
 }
 
 
