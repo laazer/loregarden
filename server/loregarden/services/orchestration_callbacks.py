@@ -940,7 +940,7 @@ class OrchestrationCallbackService:
             ticket_id=ticket.id,
             workspace_id=ticket.workspace_id,
             kind=ApprovalKind.HUMAN_ACTION,
-            title=f"Human action — {ticket.title}",
+            title=f"{HUMAN_ACTION_TITLE_PREFIX}{ticket.title}",
             level="medium",
             stage_key=stage_key,
             impact=message,
@@ -1148,6 +1148,9 @@ class OrchestrationCallbackService:
 
 
 logger = logging.getLogger(__name__)
+
+#: The title of the generic human-action card (`record_human_action`).
+HUMAN_ACTION_TITLE_PREFIX = "Human action — "
 
 
 def _release_execution_lane_impl(session, orch_run) -> None:

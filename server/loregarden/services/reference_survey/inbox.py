@@ -68,11 +68,15 @@ class _StoredKey(BaseModel):
     survey_card: SurveyCardKey
 
 
+#: How the feeder titles a clone failure and a licence refusal.
+CLONE_FAILED_TITLE_PREFIX = "Survey clone failed: "
+LICENCE_REFUSED_TITLE_PREFIX = "Survey source refused by licence: "
+
 #: Cards filed before keys existed, recognised by title once so they can be
 #: closed like any other. Nothing new is filed without a key.
 _LEGACY_TITLE_PREFIXES: tuple[tuple[str, SurveyCardKind], ...] = (
-    ("Survey clone failed: ", SurveyCardKind.CLONE_FAILED),
-    ("Survey source refused by licence: ", SurveyCardKind.LICENCE_REFUSED),
+    (CLONE_FAILED_TITLE_PREFIX, SurveyCardKind.CLONE_FAILED),
+    (LICENCE_REFUSED_TITLE_PREFIX, SurveyCardKind.LICENCE_REFUSED),
     ("Licence disagreement: ", SurveyCardKind.LICENCE_DISAGREEMENT),
 )
 _LEGACY_NO_CARRIER_TITLE = "Reference survey has no carrier parent"

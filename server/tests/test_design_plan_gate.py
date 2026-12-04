@@ -330,6 +330,10 @@ def test_the_post_run_gate_follows_the_flag(db_session, gated, flag):
     expected = ApprovalStatus.APPROVED if flag else ApprovalStatus.PENDING
     assert gate.status is expected
     assert decision_kinds(db_session, ticket.id) == (["approved_design_plan"] if flag else [])
+    # The run signed it, so the row says so: an unnamed resolver reads as a
+    # person in the inbox, and the intervention metric would count it as one.
+    assert gate.resolved_by == ("automation" if flag else "")
+    assert gate.resolving_orchestration_run_id == (parent.id if flag else None)
 
 
 def _live_shapes() -> list[dict]:

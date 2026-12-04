@@ -38,6 +38,9 @@ from loregarden.mcp.initiative_membership_tools import (
 from loregarden.mcp.initiative_plan_tools import (
     TOOL_DEFINITIONS as INITIATIVE_PLAN_TOOL_DEFINITIONS,
 )
+from loregarden.mcp.intervention_metric_tool import (
+    TOOL_DEFINITION as INTERVENTION_METRIC_TOOL_DEFINITION,
+)
 from loregarden.mcp.local_instance_tools import TOOL_DEFINITIONS as LOCAL_INSTANCE_TOOL_DEFINITIONS
 from loregarden.mcp.local_instance_tools import launch_for_run
 from loregarden.mcp.memory_tool_args import normalize_memory_tool_args
@@ -798,6 +801,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 TOOL_DEFINITIONS.append(ORGANIZATION_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DOCTOR_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DISK_USAGE_TOOL_DEFINITION)
+TOOL_DEFINITIONS.append(INTERVENTION_METRIC_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(BRANCH_MOVES_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DEFER_TICKET_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(GITHUB_ISSUE_TOOL_DEFINITION)
