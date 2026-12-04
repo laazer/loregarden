@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Callable
 
 from loregarden.models.domain import WorkItemType
-from loregarden.models.domain.schemas import HierarchyWorkItem
+from loregarden.models.domain.ticket_studio_schemas import HierarchyWorkItem
 from loregarden.services.proposal_validator import ProposalValidator
 from loregarden.services.ticket_studio_service import extract_json_block
 from pydantic import BaseModel, Field
