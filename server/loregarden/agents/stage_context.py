@@ -7,6 +7,7 @@ from loregarden.models.domain import AgentRun, StageReportStatus, Ticket, Workfl
 from loregarden.services.chat_beside_stage import chat_during_previous_run_lines
 from loregarden.services.compatibility_posture import ResolvedPosture
 from loregarden.services.gate_prep import gate_prep_target
+from loregarden.services.handoff_pairs import handoff_pair_lines
 from loregarden.services.person_judgment import PersonJudgment
 from loregarden.services.recheck_round import recheck_context_lines
 from loregarden.services.repair_brief import gate_fix_brief_for, repair_brief_for
@@ -73,6 +74,8 @@ def build_orchestration_context(
             ", ".join(f"`{key}`" for key in upstream),
         ]
 
+    if stage_def is not None:
+        lines += handoff_pair_lines(stages or [], stage_def, run_agent_id=run.agent_id)
     lines += _reroute_agent_lines(stages or [], stage_key)
 
     # An affordance nothing mentions is one no agent uses: skip_stage exists,

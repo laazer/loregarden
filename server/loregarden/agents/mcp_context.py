@@ -907,8 +907,9 @@ def _handoff_section_lines(
         f"{tool_reference('loregarden_write_handoff', transport)} "
         "(structured `checklist`, not hand-written YAML). It renders canonical schema, computes the "
         "counters, validates against the workspace handoff gate, and returns violations on FAIL so you "
-        "fix and retry before the orchestrator runs the blocking transition gate. Use the exact "
-        "`item_key`/`item` labels from the frozen catalog for your `(from_agent → to_agent)` pair.",
+        "fix and retry before the orchestrator runs the blocking transition gate. Write the "
+        "`(from_agent → to_agent)` pair the run context names under *Your handoff pair*, with the "
+        "frozen catalog's exact `item_key`/`item` labels when it has an entry for that pair.",
     ]
 
 
