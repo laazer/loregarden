@@ -100,6 +100,7 @@ from loregarden.services.invariant_registry import (
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
     ORPHANED_SYMBOL_MAP_PARTITION,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
+    PARENTS_RUN_THEIR_OWED_GATE,
     PARKED_STARTS_KEEP_THEIR_KEY,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
     PUBLISH_CARDS_CLOSE,
@@ -287,6 +288,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # already refused is the state its guard exists to prevent (2284).
     _invariant(REFUSED_LANDINGS_WAIT_FOR_A_CHANGE, at_startup=False),
     SweepStep("reconcile_all_parents", reconcile_all_parents),
+    # After the parents settle, so a parent whose last child resolved this pass is
+    # held in progress, and its owed gate started, in the same pass (2980).
+    _invariant(PARENTS_RUN_THEIR_OWED_GATE),
     # After the parents settle, so a feature ticket finished this pass is read
     # as done: its chat loop marks the round met and starts the queued one.
     SweepStep("advance_feature_loops", advance_feature_loops),
