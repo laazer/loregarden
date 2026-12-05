@@ -342,6 +342,18 @@ def _chat_keep_reason(session: Session, worktree: Worktree) -> KeepReason | None
     return checkout_loss(Path(worktree.worktree_path))
 
 
+def canary_keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
+    """`_keep_reason` for a passed nightly canary's checkout: a live claimant only.
+
+    The canary's work is throwaway by design (`nightly_canary`): it never lands,
+    so the receipt would refuse every one, and its commits, dirt and HEAD are
+    discarded with it on purpose. What still holds the tree is another process
+    working in it, which is not this decision to overrule.
+    """
+    del session  # the seam's signature; this variant asks the row only
+    return _claim_refusal(_claim_state(worktree))
+
+
 def checkout_loss(path: Path) -> KeepReason | None:
     """What removing the checkout at `path` would destroy, or None when nothing.
 

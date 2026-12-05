@@ -49,6 +49,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.canary_findings import check_nightly_canary
 from loregarden.services.doctor_dev_server import (
     check_dev_server_reload,
     check_native_git,
@@ -762,6 +763,7 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.MEMORY_GRAPHS_READABLE: check_memory_graphs_readable,
     DoctorCheck.WORKSPACE_READINESS: check_workspace_readiness,
     DoctorCheck.UNRUN_GATES: check_unrun_gates,
+    DoctorCheck.NIGHTLY_CANARY: check_nightly_canary,
 }
 
 

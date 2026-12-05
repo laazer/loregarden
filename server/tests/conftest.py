@@ -446,6 +446,18 @@ def no_installed_docker(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_nightly_canary(monkeypatch):
+    """The nightly canary (`nightly_canary.start_due_canaries`) is off; its own
+    tests turn it back on.
+
+    It runs inside every reconciliation pass and starts only inside its nightly
+    window, so a test that calls `reconcile_once` would create canary tickets
+    in its workspaces, or not, depending on the hour the suite ran.
+    """
+    monkeypatch.setattr(settings, "nightly_canary_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def _no_workspace_preflight(request, monkeypatch):
     """The workspace readiness hold (`readiness_gate._hold_for_workspace`) is off
     unless a test asks for it with `@pytest.mark.workspace_preflight`.

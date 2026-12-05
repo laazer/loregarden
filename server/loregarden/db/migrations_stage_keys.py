@@ -66,6 +66,9 @@ STAGE_KEY_COLUMNS: tuple[tuple[str, str], ...] = (
     ("agent_runs", "covered_stage_keys_json"),
     ("stage_fanout_groups", "stage_key"),
     ("stage_fanout_groups", "pre_fanout_workflow_stage_key"),
+    # The stage a nightly canary stopped at (`nightly_canary.fail`). Added after
+    # this migration shipped; guarded like the waiver above.
+    ("workspace_canary_runs", "failed_stage"),
 )
 
 

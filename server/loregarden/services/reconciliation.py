@@ -138,6 +138,7 @@ from loregarden.services.invariant_registry import (
 )
 from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
+from loregarden.services.nightly_canary import settle_canaries, start_due_canaries
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
@@ -221,6 +222,12 @@ def _reconcile_lanes(session: Session) -> object:
 #: renew, the second assumes every in-flight row is an orphan of a process that
 #: just died. Only the first can be told the truth by a run that is still working.
 PERIODIC_STEPS: tuple[SweepStep, ...] = (
+    # First, so a canary that reached done since the last pass is purged before
+    # the done-ticket invariants below read it as a ticket that never landed
+    # (lg-tickets-reach-2987); they also skip canaries, for one finishing mid-pass.
+    # Settling before starting means a canary still running is never stacked
+    # under the next night's.
+    SweepStep("settle_nightly_canaries", settle_canaries, at_startup=False),
     SweepStep("settle_expired_agent_runs", settle_expired_agent_runs),
     SweepStep("settle_orphaned_agent_runs", settle_orphaned_agent_runs),
     # Before the lease sweep, which would fail an orphan and leave its ticket
@@ -521,6 +528,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # walked around one (lg-milestone-that-2250). Report-only — only a person
     # decides what a too-large ticket splits into.
     _invariant(TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS),
+    # The nightly canary starts here, after the settle at the head of the pass;
+    # see that step. Not at startup: the timer's first tick is a minute away.
+    SweepStep("start_nightly_canaries", start_due_canaries, at_startup=False),
     # Last of the invariants: the two that reach the network, so a slow or
     # unreachable GitHub delays nothing else in the pass.
     SweepStep(
