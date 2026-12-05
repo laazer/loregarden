@@ -82,6 +82,7 @@ from loregarden.services.parallel_queue import (
     record_ghost_reclaim,
     release_slot,
 )
+from loregarden.services.parent_gate_dispatch import PARENTS_RUN_THEIR_OWED_GATE
 from loregarden.services.parked_stage_resume import rerun_unasked_awaits, resume_stranded_stages
 from loregarden.services.proven_evidence_ledger import PROVEN_EVIDENCE_IS_NOT_HELD_OPEN
 from loregarden.services.queue_invariants import (
@@ -1378,6 +1379,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     CAPACITY_WAITS_ARE_NOT_WORK,
     CAPACITY_BLOCKS_RESUME,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
+    PARENTS_RUN_THEIR_OWED_GATE,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     RUN_FILINGS_ARE_FINDINGS,

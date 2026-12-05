@@ -274,6 +274,7 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/exit_action_approvals.py": "assigns",
     "services/external_harness.py": "reads it into a result model; stores nothing",
     "services/gate_parked_sweep.py": "assigns",
+    "services/parent_gate_budget.py": "assigns",
     "services/gate_recovery.py": "passes on to the stage router",
     "services/operations/run_callbacks.py": "passes on: complete_stage, which assigns",
     "services/orchestration.py": "assigns",

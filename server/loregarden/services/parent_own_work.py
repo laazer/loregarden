@@ -26,8 +26,10 @@ then spent a week blocked on a conflict nobody was going to deliver past.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from loregarden.agents.registry import SPEC_AGENT_ID
+from loregarden.core.workflow_terminal import is_terminal_stage
 from loregarden.models.domain import StageStatus, Ticket, WorkItemType
 from loregarden.models.domain.stage_types import StageType
 from loregarden.services.branch_names import resolve_ticket_branch
@@ -50,6 +52,56 @@ _REVIEWED = (StageType.PARALLEL, StageType.VERIFY)
 _SETTLED = (StageStatus.DONE, StageStatus.WONT_DO)
 
 
+@dataclass(frozen=True)
+class OwedStage:
+    """A gate or terminal stage a reviewed ticket has not settled, at its recorded status."""
+
+    key: str
+    is_gate: bool
+    status: StageStatus | None
+
+
+def owed_own_stages(session: Session, ticket: Ticket) -> list[OwedStage]:
+    """The gate and terminal stages ``ticket`` ran its own work up to and has not settled.
+
+    In stage order; [] when it never reached review after its spec. Those stages
+    check and land the work its own run wrote, so a parent whose children have
+    resolved runs them rather than closing as their summary, or waiting on a
+    person to start them (lg-tickets-reach-2980).
+    """
+    instance = workflow_instance_for(session, ticket.id)
+    if instance is None:
+        return []
+    _, stages = resolve_ticket_stages(session, ticket)
+    spec = next((s.order for s in stages if s.agent_id == SPEC_AGENT_ID), None)
+    if spec is None:
+        return []
+    stage_map = parse_stage_map(instance, stages)
+    # After the spec: a template's plan stage may fan out too (`parallel` in V3),
+    # and a parent that only planned before it split is a summary.
+    reviewed = any(
+        s.stage_type in _REVIEWED and s.order > spec and stage_map.get(s.key) is StageStatus.DONE
+        for s in stages
+    )
+    if not reviewed:
+        return []
+    return [
+        OwedStage(s.key, s.stage_type == StageType.GATE, stage_map.get(s.key))
+        for s in sorted(stages, key=lambda stage: stage.order)
+        if (s.stage_type == StageType.GATE or is_terminal_stage(s))
+        and stage_map.get(s.key) not in _SETTLED
+    ]
+
+
+def owes_own_stages(session: Session, ticket: Ticket) -> bool:
+    """Whether ``ticket`` carries on through its own gate and landing once its children resolve.
+
+    Not once a landing is on record: its work is held already, and the closing
+    checks (`unlanded_own_work`) answer for it as before.
+    """
+    return not ticket.landed_sha and bool(owed_own_stages(session, ticket))
+
+
 def own_gate_pending(session: Session, ticket: Ticket) -> str:
     """Why ``ticket``'s own stages must not be forced shut, or "".
 
@@ -58,26 +110,8 @@ def own_gate_pending(session: Session, ticket: Ticket) -> str:
     finding filed under it made it a parent, and the aggregator would have
     retired its gate unrun (lg-milestone-that-2604).
     """
-    instance = workflow_instance_for(session, ticket.id)
-    if instance is None:
-        return ""
-    _, stages = resolve_ticket_stages(session, ticket)
-    spec = next((s.order for s in stages if s.agent_id == SPEC_AGENT_ID), None)
-    if spec is None:
-        return ""
-    stage_map = parse_stage_map(instance, stages)
-    # After the spec: a template's plan stage may fan out too (`parallel` in V3),
-    # and a parent that only planned before it split is a summary.
-    reviewed = any(
-        s.stage_type in _REVIEWED and s.order > spec and stage_map.get(s.key) is StageStatus.DONE
-        for s in stages
-    )
-    pending = [
-        s.key
-        for s in stages
-        if s.stage_type == StageType.GATE and stage_map.get(s.key) not in _SETTLED
-    ]
-    if not (reviewed and pending):
+    pending = [stage.key for stage in owed_own_stages(session, ticket) if stage.is_gate]
+    if not pending:
         return ""
     return (
         f"Its children are resolved, but it ran its own stages through review and its "

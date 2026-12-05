@@ -59,6 +59,7 @@ from loregarden.services.parallel_stage import (
     prepare_tree_for_parallel_stage,
     reconcile_parallel_stage,
 )
+from loregarden.services.parent_own_work import owes_own_stages
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.reload_yield import (
     RELOAD_YIELD_MESSAGE,
@@ -379,7 +380,9 @@ class BuiltinOrchestrator:
         # happens in Ticket Studio, before orchestration, not in a stage
         # agent. Reaching here means every child is complete
         # (the pause above returns otherwise), so finalize the parent and stop.
-        if self._has_child_tickets(ticket):
+        # Unless it ran its own stages through review before they were filed:
+        # then its own gate and landing check that work, and run next.
+        if self._has_child_tickets(ticket) and not owes_own_stages(self.session, ticket):
             return self._finalize_aggregator_parent(orch_run, ticket)
         # A stage that finished with no driver left to gate it is gated now, before
         # anything below sends the ticket elsewhere or the loop picks the next one.
