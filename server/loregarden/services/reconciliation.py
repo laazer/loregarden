@@ -52,6 +52,7 @@ from loregarden.services.done_ticket_ship import (
     retract_resolved_ships,
 )
 from loregarden.services.integration_branch_health import check_integration_branches
+from loregarden.services.intervention_review import run_weekly_reviews
 from loregarden.services.invariant_registry import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     AWAITING_STAGES_ARE_ASKED,
@@ -310,6 +311,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # It rides the existing timer rather than adding a loop, and the wrapper
     # above means a bad scan cannot take the repair sweeps down with it.
     SweepStep("scan_workflow_monitor", monitor_sweep),
+    # Report-only like the monitor scan, and weekly: due at most once a week per
+    # workspace (sooner only after a failed filing), so most ticks it reads one
+    # row per workspace and returns (lg-tickets-reach-2988).
+    SweepStep("review_interventions_weekly", run_weekly_reviews, at_startup=False),
     # Blocks, and settles, the tickets an exhausted gate parked before its
     # writer blocked them (lg-milestone-that-1432).
     _invariant(EXHAUSTED_GATES_BLOCK),
