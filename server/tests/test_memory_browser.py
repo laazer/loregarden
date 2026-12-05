@@ -3,11 +3,24 @@
 from __future__ import annotations
 
 import json
+import logging
+from collections.abc import Sequence
 from unittest.mock import patch
 
 import pytest
-from loregarden.models.domain import MemoryOriginKind, MemoryRelationType
+from loregarden.models.domain import (
+    AgentRun,
+    MemoryOriginKind,
+    MemoryRelationType,
+    RunStatus,
+    WorkItemType,
+)
+from loregarden.services.memory_browser import MemoryNodeRecord, NodeVersion, node_record
+from loregarden.services.memory_history import ChangeAttribution
 from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.ticket_service import TicketService
+from sqlalchemy import event
+from sqlmodel import Session
 from tests.memory_helpers import frozen_clock
 
 WS = "kb"
@@ -220,3 +233,178 @@ def test_discredited_nodes_are_in_the_graph_only_when_asked_for(client, memory, 
     assert included["include_discredited"] is True
     assert included["counts"]["links"] == 2
     assert [n["id"] for n in searched["nodes"]] == [three_nodes["mid"]]
+
+
+# ---------------------------------------------------------------------------
+# Who changed a version (lg-verdict-outcome-138): AC5, AC6, AC7
+# ---------------------------------------------------------------------------
+
+#: A uuid4 shaped like a run id that names no `agent_runs` row.
+GONE_RUN = "11111111-2222-3333-4444-555555555555"
+
+
+def _run(session: Session, *, run_code: str, agent_id: str) -> AgentRun:
+    ticket = TicketService(session).create_ticket(
+        workspace_slug="loregarden", title=run_code, work_item_type=WorkItemType.MILESTONE
+    )
+    row = AgentRun(
+        run_code=run_code,
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id=agent_id,
+        stage_key="implement",
+        status=RunStatus.RUNNING,
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+def _node_with_writers(memory: AgentMemoryService, writers: Sequence[str | None]) -> str:
+    """A node whose retained versions carry `writers`, oldest first.
+
+    A version records the content it *held* stamped with the attribution of the
+    write that replaced it, so writing N+1 bodies leaves N versions carrying the
+    N attributions passed after the first write.
+    """
+    graph = memory.require_graph(WS)
+    node_id = memory.upsert_memory(title="Lesson", body="v0", workspace_slug=WS)["graph"]["id"]
+    for index, writer in enumerate(writers):
+        graph.upsert_node(
+            node_id=node_id,
+            title="Lesson",
+            body=f"v{index + 1}",
+            workspace_slug=WS,
+            attribution=ChangeAttribution(writer=writer),
+        )
+    return node_id
+
+
+def _record(session: Session, memory: AgentMemoryService, node_id: str) -> MemoryNodeRecord:
+    return node_record(session, memory.node_detail(node_id=node_id, workspace_slug=WS))
+
+
+def test_a_versions_writer_fields_are_required_not_optional(client, memory, db_session):
+    """AC5/AC8: `writer_label` and `writer_run_id` are part of the model, so a
+    response missing one is a server error rather than a client rendering
+    `undefined`. Required is the whole point — an optional field is what lets a
+    dual render path and a client-side fallback to the raw id survive."""
+    assert NodeVersion.model_fields["writer_label"].is_required()
+    assert NodeVersion.model_fields["writer_run_id"].is_required()
+    # The stored column keeps its field and its raw value: resolution is
+    # presentation, not storage.
+    assert "superseded_by" in NodeVersion.model_fields
+
+
+def test_writer_label_resolves_each_stored_form(client, memory, db_session, caplog):
+    """AC6: exactly three forms, matched in the order the criterion fixes.
+
+    The literal is matched BEFORE any `agent_runs` lookup, which is why this
+    asserts nothing was logged: `"operator"` is not a uuid, so a lookup-first
+    implementation misses it, falls into AC7's degrade branch, and warns on every
+    operator write — turning AC7's genuine signal into noise that is never read.
+    """
+    agent_run = _run(db_session, run_code="run_cfb833", agent_id="test_designer")
+    # An `agent_id` is nullable in practice on older rows; the label is then the
+    # run code alone rather than a leading separator with nothing before it.
+    nameless = _run(db_session, run_code="run_bare01", agent_id="")
+    node_id = _node_with_writers(memory, ["operator", None, agent_run.id, nameless.id])
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="loregarden"):
+        record = _record(db_session, memory, node_id)
+
+    assert [(v.writer_label, v.writer_run_id) for v in record.versions] == [
+        ("an operator", None),
+        ("an unrecorded writer", None),
+        (f"test_designer · {agent_run.run_code}", agent_run.id),
+        (nameless.run_code, nameless.id),
+    ]
+    assert [r.getMessage() for r in caplog.records] == []
+    # The raw value is still there for anything that needs the id itself.
+    assert [v.superseded_by for v in record.versions] == [
+        "operator",
+        None,
+        agent_run.id,
+        nameless.id,
+    ]
+
+
+def test_unknown_run_degrades_to_the_unrecorded_form(client, memory, db_session, caplog):
+    """AC7: a writer naming a run that no longer exists is not a writer.
+
+    The same contract as `mcp/memory_tools._write_origin`: a reference to a run
+    that does not exist would send the operator looking for it. It must not
+    raise, must not blank the section — the versions either side still resolve —
+    and must not invent a label from the id it was handed.
+    """
+    agent_run = _run(db_session, run_code="run_live01", agent_id="verifier")
+    node_id = _node_with_writers(memory, [agent_run.id, GONE_RUN, "operator"])
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="loregarden"):
+        record = _record(db_session, memory, node_id)
+
+    assert [(v.writer_label, v.writer_run_id) for v in record.versions] == [
+        (f"verifier · {agent_run.run_code}", agent_run.id),
+        ("an unrecorded writer", None),
+        ("an operator", None),
+    ]
+    # Once, at warning level: the operator gets told the reference is dangling
+    # without it being repeated per version or swallowed entirely.
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelno == logging.WARNING
+    # Degraded in presentation only — the stored value is untouched, because
+    # overwriting it would destroy the evidence that something referenced it.
+    assert record.versions[1].superseded_by == GONE_RUN
+
+
+def test_a_writer_that_is_neither_operator_nor_a_run_degrades_the_same_way(
+    client, memory, db_session, caplog
+):
+    """AC6/AC7: there is no fourth form, including for values already in the wild.
+
+    Rows written before this change hold free-text writers — the literal "agent"
+    AC3 removes, and the short operator strings the earlier API passed. None of
+    them names a run, so each reads as "nobody said" rather than being echoed to
+    the screen as if it were an identity the operator could look up.
+    """
+    node_id = _node_with_writers(memory, ["agent", "op"])
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="loregarden"):
+        record = _record(db_session, memory, node_id)
+
+    assert [(v.writer_label, v.writer_run_id) for v in record.versions] == [
+        ("an unrecorded writer", None),
+        ("an unrecorded writer", None),
+    ]
+    assert all(r.levelno == logging.WARNING for r in caplog.records)
+
+
+def test_every_version_is_resolved_without_a_query_per_version(client, memory, db_session):
+    """AC5: one lookup for the node's runs, not one per version.
+
+    The surface renders one version today, but the response carries up to
+    `HISTORY_KEEP_PER_NODE`, and the obvious implementation — resolve inside the
+    list comprehension — is indistinguishable from a correct one by label alone.
+    Counting the statements is what separates them.
+    """
+    runs = [_run(db_session, run_code=f"run_n{i}", agent_id="planner") for i in range(4)]
+    node_id = _node_with_writers(memory, [r.id for r in runs])
+
+    statements: list[str] = []
+
+    def record_statement(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record_statement)
+    try:
+        record = _record(db_session, memory, node_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_statement)
+
+    assert [v.writer_label for v in record.versions] == [f"planner · {r.run_code}" for r in runs]
+    assert len([s for s in statements if "agent_runs" in s]) == 1
