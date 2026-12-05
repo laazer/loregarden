@@ -39,7 +39,7 @@ from loregarden.services.orchestration_recovery import (
 from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
 from loregarden.services.stage_transient_retry import (
     count_transient_retries,
-    record_transient_retry,
+    recharge_after_requeue,
 )
 from loregarden.services.unasked_awaits import (
     UNASKED_POINTER,
@@ -156,18 +156,17 @@ def _plan_rerun(
     # budget above never filled. Re-charge what was spent, plus this re-run if
     # one starts (none does for an outside harness, which gets the stage back).
     charged = spent + (1 if plan is not None else 0)
-    for attempt in range(count_transient_retries(session, ticket.id, stage_key), charged):
-        record_transient_retry(
-            session,
-            ticket.id,
-            stage_key,
-            run_id="",
-            reason=cause.marker,
-            message=(
-                f"'{stage_key}' {cause.what}; re-run automatically "
-                f"(retry {attempt + 1} of {config.max_transient_retries})."
-            ),
-        )
+    recharge_after_requeue(
+        session,
+        ticket.id,
+        stage_key,
+        charged=charged,
+        reason=cause.marker,
+        message=lambda attempt: (
+            f"'{stage_key}' {cause.what}; re-run automatically "
+            f"(retry {attempt} of {config.max_transient_retries})."
+        ),
+    )
     return plan
 
 
