@@ -34,6 +34,7 @@ from loregarden.models.domain.initiative_tables import *  # noqa: F401,F403
 from loregarden.models.domain.instance_template_tables import *  # noqa: F401,F403
 from loregarden.models.domain.intervention_enums import *  # noqa: F401,F403
 from loregarden.models.domain.intervention_guard_tables import *  # noqa: F401,F403
+from loregarden.models.domain.intervention_review_tables import *  # noqa: F401,F403
 from loregarden.models.domain.invariant_enums import *  # noqa: F401,F403
 from loregarden.models.domain.landing_enums import *  # noqa: F401,F403
 from loregarden.models.domain.living_map_tables import *  # noqa: F401,F403

@@ -384,10 +384,24 @@ def _resolve_workspace(session: Session, slug: str) -> Workspace | None:
     return workspace
 
 
-def intervention_report(
-    session: Session, *, workspace_slug: str = "", days: int = 30, top: int = 10
-) -> InterventionReport:
-    """Interventions per finished ticket over the last ``days``, for one workspace or all."""
+@dataclass(frozen=True)
+class InterventionWindow:
+    """Every intervention counted over one window, with what the report derives from them."""
+
+    since: datetime
+    until: datetime
+    interventions: list[Intervention]
+    finished: list[Ticket]
+    #: Every ticket an approval or a state change in the window names, by id.
+    tickets: dict[str, Ticket]
+    automatic_excluded: int
+    blocks_self_repaired: int
+
+
+def interventions_in_window(
+    session: Session, *, workspace_slug: str = "", days: int = 30
+) -> InterventionWindow:
+    """The interventions of the last ``days``, for one workspace or all, as the report counts them."""
     if days < 1:
         raise ValueError("days must be at least 1")
     workspace = _resolve_workspace(session, workspace_slug)
@@ -422,19 +436,34 @@ def intervention_report(
     from_blocks, self_repaired = _block_interventions(
         session, workspace_id, since, until, approvals, tickets
     )
-    interventions = from_approvals + from_blocks
+    return InterventionWindow(
+        since=since,
+        until=until,
+        interventions=from_approvals + from_blocks,
+        finished=finished,
+        tickets=tickets,
+        automatic_excluded=automatic,
+        blocks_self_repaired=self_repaired,
+    )
 
+
+def intervention_report(
+    session: Session, *, workspace_slug: str = "", days: int = 30, top: int = 10
+) -> InterventionReport:
+    """Interventions per finished ticket over the last ``days``, for one workspace or all."""
+    window = interventions_in_window(session, workspace_slug=workspace_slug, days=days)
+    interventions, finished, tickets = window.interventions, window.finished, window.tickets
     return InterventionReport(
         workspace_slug=workspace_slug,
         days=days,
-        since=since,
-        until=until,
+        since=window.since,
+        until=window.until,
         finished_tickets=len(finished),
         interventions=len(interventions),
         per_finished_ticket=round(len(interventions) / len(finished), 2) if finished else None,
         by_cause=_counts(interventions),
-        automatic_excluded=automatic,
-        blocks_self_repaired=self_repaired,
+        automatic_excluded=window.automatic_excluded,
+        blocks_self_repaired=window.blocks_self_repaired,
         daily=_daily(interventions, finished),
         top_tickets=_top_tickets(interventions, tickets, top),
         unclassified=[
