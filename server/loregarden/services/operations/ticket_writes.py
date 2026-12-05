@@ -39,6 +39,11 @@ from loregarden.services.agent_ticket_filing import (
     record_filing,
 )
 from loregarden.services.discovered_work import record_discovery
+from loregarden.services.intervention_guard import (
+    BlockSnapshot,
+    guard_cleared_block,
+    snapshot_block,
+)
 from loregarden.services.operations.advertised import one_of, one_of_values
 from loregarden.services.operations.spec import (
     Caller,
@@ -410,6 +415,18 @@ def collect_update_fields(ticket: Ticket, args: TicketUpdateArgs) -> dict[str, A
     return fields
 
 
+def _guard_if_unblocked(
+    session: Session, ticket: Ticket, blocked: BlockSnapshot | None, caller: Caller
+) -> None:
+    """A person moved the ticket out of its block, so its cause ends in its guard.
+
+    A person is a caller outside a supervised run: the page's manual update, or
+    the operator's own session.
+    """
+    if blocked is not None and ticket.state is not TicketState.BLOCKED and not caller.orchestrated:
+        guard_cleared_block(session, ticket, blocked)
+
+
 def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
     resolver = OrchestrationCallbackService(session)
     ticket = resolver.resolve_ticket(ticket_id=args.ticket_id)
@@ -434,7 +451,9 @@ def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
         guard_ticket_revision(
             session, ticket_id=ticket.id, expected_revision=args.expected_revision
         )
+    blocked = snapshot_block(ticket)
     OrchestrationService(session).update_ticket_manual(ticket, UpdateTicketRequest(**fields))
+    _guard_if_unblocked(session, ticket, blocked, caller)
     return ticket
 
 
@@ -459,7 +478,7 @@ class TicketWorkflowArgs(BaseModel):
     """
 
 
-def _set_workflow(session: Session, args: TicketWorkflowArgs, _caller: Caller) -> Ticket:
+def _set_workflow(session: Session, args: TicketWorkflowArgs, caller: Caller) -> Ticket:
     """Both halves go through `update_ticket_manual`, so a stage reset gets the
     retry-budget refresh and state reconciliation the panel's own edit gets."""
     ticket = OrchestrationCallbackService(session).resolve_ticket(ticket_id=args.ticket_id)
@@ -479,7 +498,9 @@ def _set_workflow(session: Session, args: TicketWorkflowArgs, _caller: Caller) -
 
     if not fields:
         raise ValueError("Nothing to change — supply workflow_template_slug, stage_key, or both.")
+    blocked = snapshot_block(ticket)
     OrchestrationService(session).update_ticket_manual(ticket, UpdateTicketRequest(**fields))
+    _guard_if_unblocked(session, ticket, blocked, caller)
     return ticket
 
 

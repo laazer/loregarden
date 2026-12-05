@@ -36,6 +36,7 @@ from loregarden.models.domain import (
     BranchTriageMessage,
     TriageMessage,
 )
+from loregarden.services.intervention_guard import guard_resolved_approval
 from loregarden.services.operator_relay_record import (
     RELAY_KEY,
     RESOLVED_BY_RELAY,
@@ -116,7 +117,7 @@ def relay_operator_answer(session: Session, request: RelayRequest) -> Approval:
         relayed_by=request.relayed_by.strip() or "an agent",
         message_id=message_id,
     )
-    return ApprovalService(session).resolve(
+    resolved = ApprovalService(session).resolve(
         approval.id,
         approved=request.approve,
         answers=request.answers,
@@ -125,3 +126,6 @@ def relay_operator_answer(session: Session, request: RelayRequest) -> Approval:
         resolved_by=RESOLVED_BY_RELAY,
         response_extra={RELAY_KEY: record.model_dump(mode="json")},
     )
+    # The operator's own answer, so a control-plane cause ends in its guard.
+    guard_resolved_approval(session, resolved)
+    return resolved
