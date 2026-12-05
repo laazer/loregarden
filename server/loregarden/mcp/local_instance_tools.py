@@ -29,6 +29,7 @@ from sqlmodel import Session
 
 from loregarden.mcp.tool_ids import LOCAL_INSTANCE_MCP_TOOLS, McpTool
 from loregarden.models.domain import AgentRun
+from loregarden.services.instance_launch_record import record_launch_outcome
 from loregarden.services.local_instances import get_instance_manager, get_template_source
 
 _PREFIX = "loregarden_"
@@ -74,9 +75,15 @@ def launch_for_run(
     The idle sweep (`services/instance_idle.py`) never stops an instance whose
     owning run is still live. A call with no run (a person's terminal, the
     CLI) launches with no owner, and the instance is judged on use alone.
+
+    The reply is kept against the run's ticket, so a lane that could not
+    capture because the machine refused the launch is told apart from one
+    that did not try (`services.instance_launch_record`).
     """
     del orchestrated  # who may call is decided upstream; ownership needs only the run
-    return launch_instance(_manager_for_run(session, run_id), arguments, owner=run_id or None)
+    reply = launch_instance(_manager_for_run(session, run_id), arguments, owner=run_id or None)
+    record_launch_outcome(session, run_id, str(arguments["template"]), reply)
+    return reply
 
 
 def list_for_run(

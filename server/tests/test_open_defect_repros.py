@@ -55,7 +55,6 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.agents.registry import VISUAL_QA_AGENT_ID
 from loregarden.config import settings
 from loregarden.main import app
 from loregarden.models.domain import (
@@ -65,13 +64,12 @@ from loregarden.models.domain import (
     BlockKind,
     ProcessState,
     RunStatus,
-    StageReportStatus,
     Ticket,
     TicketState,
     WorkItemType,
     Workspace,
 )
-from loregarden.services import parallel_stage, run_resupervise
+from loregarden.services import run_resupervise
 from loregarden.services.artifact_service import list_ticket_artifacts
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.gate_runner import _run_command
@@ -80,7 +78,6 @@ from loregarden.services.run_output_files import paths_for
 from loregarden.services.ticket_service import TicketService
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
-from tests import test_gate_honest_pass as honest_pass
 from tests.repo_paths import REPO_ROOT
 
 _SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
@@ -1024,59 +1021,3 @@ def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
     fixture, warnings = oneshot_recorder_raises
     assert fixture.run.status is RunStatus.SUCCEEDED
     assert any("boom" in w or "usage" in w.lower() for w in warnings)
-
-
-# ---- lg-tickets-reach-2993: the visual lane's declared instance will not start --------
-
-
-class _VisualLaneCase(NamedTuple):
-    session: Session
-    ticket: Ticket
-    unit: honest_pass.JudgedUnit
-
-
-@pytest.fixture
-def visual_lane_whose_instance_will_not_start(db_session: Session, tmp_path: Path):
-    """Both declarations committed, the instance does not come up, and the lane
-    records the one true thing it can: `not_captured`, naming the launch failure.
-
-    In a fixture, not the test body, because `xfail` absorbs call-phase
-    failures: a case that failed to build would look like the open defect.
-    """
-    unit = next(
-        unit
-        for unit in honest_pass.judged_units(db_session)
-        if unit.agent_id == VISUAL_QA_AGENT_ID and unit.parallel
-    )
-    state = honest_pass.LaneState(
-        honest_pass.Surface.NAMED,
-        frozenset(honest_pass.DECLARATIONS),
-        honest_pass.Runnable.INSTANCE_WONT_START,
-        honest_pass.Question.NONE,
-    )
-    factory = honest_pass.CaseFactory(db_session, tmp_path)
-    ticket = factory.ticket(unit, state)
-    factory.record(ticket, honest_pass.Record.NOT_CAPTURED, state)
-    return _VisualLaneCase(db_session, ticket, unit)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-tickets-reach-2993 — open: a not_captured on a fully declared workspace is "
-    "reworked even when the instance could not start",
-)
-def test_a_visual_lane_whose_declared_instance_will_not_start_is_held_not_reworked(
-    visual_lane_whose_instance_will_not_start: _VisualLaneCase,
-) -> None:
-    case = visual_lane_whose_instance_will_not_start
-    result = parallel_stage.member_result(
-        case.unit.agent_id,
-        status=RunStatus.SUCCEEDED,
-        stdout=honest_pass._stage_report(StageReportStatus.PASS),
-        stderr="",
-        session=case.session,
-        ticket=case.ticket,
-        stage_def=case.unit.stage,
-    )
-
-    assert honest_pass._lane_outcome(result) is not honest_pass.Outcome.REWORK, result.failure
