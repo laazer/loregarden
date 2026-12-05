@@ -325,3 +325,107 @@ describe("the states around the last change", () => {
     expect(screen.queryByRole("heading", { name: "Last change" })).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// The adversarial edges of the same three forms (test-break)
+// ---------------------------------------------------------------------------
+
+describe("the edges of the writer line", () => {
+  /**
+   * AC8 gives the client two fields and AC10 asks for an accessible name
+   * carrying the run code, so the code is derived from the label: the segment
+   * after `" · "`, or the whole label when AC6's empty-`agent_id` form leaves no
+   * separator. The derivation is only visible on that second form — a naive
+   * `split(" · ")[1]` yields `undefined` there and the button loses its name.
+   */
+  it("names the run even when the label carries no agent", async () => {
+    mockApi.memoryNode.mockResolvedValue(
+      detail({
+        versions: [
+          version({
+            superseded_by: RUN_ID,
+            writer_label: "run_bare01",
+            writer_run_id: RUN_ID,
+          }),
+        ],
+      }),
+    );
+    renderDetail();
+
+    const button = within(await lastChangeLine()).getByRole("button");
+    expect(button).toHaveAccessibleName("Open run log for run_bare01");
+  });
+
+  /**
+   * AC8: "a raw 36-character UUID never reaches the screen". `textContent` is
+   * not the whole screen — a `title` or an `aria-label` built from the id is
+   * read out loud and shown on hover, which is the same dead end in a tooltip.
+   */
+  it("keeps the raw run id out of every attribute a person is shown", async () => {
+    mockApi.memoryNode.mockResolvedValue(detail({ versions: [AGENT_WRITER] }));
+    renderDetail();
+
+    const line = await lastChangeLine();
+    for (const element of [line, ...Array.from(line.querySelectorAll("*"))]) {
+      expect(element.getAttribute("title") ?? "").not.toContain(RUN_ID);
+      expect(element.getAttribute("aria-label") ?? "").not.toContain(RUN_ID);
+    }
+  });
+
+  /**
+   * AC10: nothing is disabled and no double-submit guard is added, so the
+   * button has to keep working. A modal mounted once and left in the tree, or
+   * an `aria-expanded` that never returns to false, makes the second click a
+   * dead control — and the operator's first instinct after closing a log is to
+   * open it again.
+   */
+  it("opens the run log again after it has been closed", async () => {
+    mockApi.memoryNode.mockResolvedValue(detail({ versions: [AGENT_WRITER] }));
+    renderDetail();
+    const button = within(await lastChangeLine()).getByRole("button");
+
+    await userEvent.click(button);
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await userEvent.click(button);
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(button).toHaveAttribute("aria-expanded", "true");
+  });
+
+  /**
+   * AC10 / the keyboard state: the writer is reached and operated without a
+   * mouse. An `onClick` on something that only looks like a button satisfies
+   * every assertion above and cannot be pressed with the keyboard at all.
+   */
+  it("opens the run log from the keyboard", async () => {
+    mockApi.memoryNode.mockResolvedValue(detail({ versions: [AGENT_WRITER] }));
+    renderDetail();
+    const button = within(await lastChangeLine()).getByRole("button");
+
+    button.focus();
+    expect(button).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  /**
+   * AC11: the why is optional and the who is not. Most changes carry no
+   * `change_note`, so the common agent-written line is this one, and a template
+   * that appends the separator unconditionally leaves a sentence ending in a
+   * dangling em dash.
+   */
+  it("names the writer when the change carried no reason", async () => {
+    mockApi.memoryNode.mockResolvedValue(
+      detail({ versions: [{ ...AGENT_WRITER, change_note: null }] }),
+    );
+    renderDetail();
+
+    const line = await lastChangeLine();
+    expect(line).toHaveTextContent(`backend_implementer · ${RUN_CODE}`);
+    expect(line.textContent?.trimEnd().endsWith("—")).toBe(false);
+  });
+});

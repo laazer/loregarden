@@ -16,7 +16,7 @@ from loregarden.models.domain import (
     WorkItemType,
 )
 from loregarden.services.memory_browser import MemoryNodeRecord, NodeVersion, node_record
-from loregarden.services.memory_history import ChangeAttribution
+from loregarden.services.memory_history import HISTORY_KEEP_PER_NODE, ChangeAttribution
 from loregarden.services.memory_store import AgentMemoryService
 from loregarden.services.ticket_service import TicketService
 from sqlalchemy import event
@@ -408,3 +408,133 @@ def test_every_version_is_resolved_without_a_query_per_version(client, memory, d
 
     assert [v.writer_label for v in record.versions] == [f"planner · {r.run_code}" for r in runs]
     assert len([s for s in statements if "agent_runs" in s]) == 1
+
+
+# ---------------------------------------------------------------------------
+# The resolution at volume, repeated, and over values nobody meant to store
+# ---------------------------------------------------------------------------
+
+
+def test_a_full_history_of_mixed_writers_resolves_in_one_lookup(client, memory, db_session):
+    """AC5 at the largest volume the response can carry.
+
+    `HISTORY_KEEP_PER_NODE` is 20, so that is the ceiling on versions in one
+    response, and the forms arrive interleaved rather than grouped. Counting the
+    statements at four versions (above) leaves room for an implementation that
+    batches per contiguous run of ids, or that falls back to a per-version
+    lookup once a value it cannot classify appears in the middle.
+    """
+    live = [_run(db_session, run_code=f"run_v{i}", agent_id="implementer") for i in range(2)]
+    cycle = [live[0].id, "operator", None, GONE_RUN, live[1].id]
+    writers = (cycle * 4)[:HISTORY_KEEP_PER_NODE]
+    node_id = _node_with_writers(memory, writers)
+
+    statements: list[str] = []
+
+    def record_statement(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record_statement)
+    try:
+        record = _record(db_session, memory, node_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_statement)
+
+    expected = {
+        live[0].id: (f"implementer · {live[0].run_code}", live[0].id),
+        live[1].id: (f"implementer · {live[1].run_code}", live[1].id),
+        "operator": ("an operator", None),
+        None: ("an unrecorded writer", None),
+        GONE_RUN: ("an unrecorded writer", None),
+    }
+    assert len(record.versions) == HISTORY_KEEP_PER_NODE
+    assert [(v.writer_label, v.writer_run_id) for v in record.versions] == [
+        expected[w] for w in writers
+    ]
+    assert len([s for s in statements if "agent_runs" in s]) == 1
+
+
+def test_a_node_no_run_ever_wrote_does_not_ask_who_the_runs_are(client, memory, db_session):
+    """AC5/AC6: the literal and NULL are answered without the control plane.
+
+    Every live node is in this state today, and the operator form is the one the
+    page's own writes produce. A lookup issued anyway is the shape AC6 forbids —
+    matching before looking — showing up as a query rather than as a label.
+    """
+    node_id = _node_with_writers(memory, ["operator", None, "operator"])
+
+    statements: list[str] = []
+
+    def record_statement(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record_statement)
+    try:
+        record = _record(db_session, memory, node_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_statement)
+
+    assert [v.writer_label for v in record.versions] == [
+        "an operator",
+        "an unrecorded writer",
+        "an operator",
+    ]
+    assert [s for s in statements if "agent_runs" in s] == []
+
+
+def test_a_dangling_writer_is_reported_on_every_response_not_only_the_first(
+    client, memory, db_session, caplog
+):
+    """AC7: the warning is about this response, not about this process.
+
+    "Logs once" is the easiest thing in this change to over-satisfy: a module
+    level set of ids already complained about makes the count assertion above
+    pass and silences every later reader. The operator who opens the node
+    tomorrow then gets no warning at all, which is the silent failure the
+    degrade exists to avoid.
+    """
+    node_id = _node_with_writers(memory, [GONE_RUN])
+
+    seen = []
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="loregarden"):
+            record = _record(db_session, memory, node_id)
+        assert [v.writer_label for v in record.versions] == ["an unrecorded writer"]
+        seen.append([r for r in caplog.records if r.levelno == logging.WARNING])
+
+    assert all(len(records) >= 1 for records in seen), seen
+
+
+def test_writer_values_nobody_meant_to_store_degrade_without_raising(
+    client, memory, db_session, caplog
+):
+    """AC6/AC7: there is no fourth form, and no input that gets a fifth.
+
+    `superseded_by` is free text in the shard, so the resolution is a parser of
+    untrusted strings. Each of these must reach the same "nobody said" answer:
+    a raise blanks the whole detail response, and echoing the value puts it on
+    the screen as if it were an identity. The cased literal is here because
+    matching it with a `lower()` would be defensive normalization of a value
+    this codebase writes itself.
+    """
+    hostile = {
+        "a sql fragment": "' OR 1=1 --",
+        "an empty string the column should never hold": "",
+        "a very long value": "x" * 5000,
+        "the literal in another case": "OPERATOR",
+        "the literal with a space in it": "ope rator",
+    }
+    node_id = _node_with_writers(memory, list(hostile.values()))
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="loregarden"):
+        record = _record(db_session, memory, node_id)
+
+    assert [(v.writer_label, v.writer_run_id) for v in record.versions] == [
+        ("an unrecorded writer", None)
+    ] * len(hostile)
+    # Whatever is logged is a warning: nothing here is a normal read.
+    assert all(r.levelno >= logging.WARNING for r in caplog.records)

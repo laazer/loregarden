@@ -229,6 +229,26 @@ def run(db_session: Session) -> AgentRun:
     return row
 
 
+@pytest.fixture
+def other_run(db_session: Session) -> AgentRun:
+    """A second real run, so an attribution can be shown to follow the call."""
+    ticket = TicketService(db_session).create_ticket(
+        workspace_slug="loregarden", title="attribution-two", work_item_type=WorkItemType.MILESTONE
+    )
+    row = AgentRun(
+        run_code="run_a90d12",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id="test_breaker",
+        stage_key="test-break",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(row)
+    db_session.commit()
+    db_session.refresh(row)
+    return row
+
+
 def _mcp_upsert(
     client,
     *,
@@ -523,3 +543,114 @@ def test_writer_vocabulary_is_closed_across_every_writer(client, run, db_session
     # And all three kinds really occurred, so none of the three branches is
     # passing by never being taken.
     assert {None, "operator", run.id} <= set(stored)
+
+
+# ---------------------------------------------------------------------------
+# AC1 — an attribution is not itself a reason to write a version row
+# ---------------------------------------------------------------------------
+
+
+def test_a_create_with_an_attribution_writes_no_version_row(graph):
+    """AC1: a create replaces nothing, even when the caller says who it is.
+
+    Once `upsert_memory` starts forwarding an attribution, every create carries
+    one too. An implementation that keys the version row off "an attribution
+    arrived" rather than off "a prior row existed" writes a version claiming the
+    node was replaced by its own creation.
+    """
+    _write(graph, "first", attribution=ChangeAttribution(writer=UNKNOWN_RUN, note="made it"))
+
+    assert graph.node_versions("n1") == []
+
+
+def test_a_no_change_upsert_with_an_attribution_writes_no_version_row(graph):
+    """AC1: rewriting identical content supersedes no information, and naming a
+    writer does not change that.
+
+    `record_superseded` returns early on `before == incoming`. The cheapest way
+    to thread an attribution through is to write the row before that comparison,
+    which breaks only here: every re-save of an unchanged learning would then
+    spend a slot of the node's twenty on a change nobody made.
+    """
+    _write(graph, "same")
+    _write(graph, "same", attribution=ChangeAttribution(writer="operator", note="re-saved"))
+
+    assert graph.node_versions("n1") == []
+
+
+# ---------------------------------------------------------------------------
+# AC2 — a value that merely looks like a run is not a run
+# ---------------------------------------------------------------------------
+
+
+def test_a_value_that_merely_looks_like_a_run_is_not_a_writer(client, run):
+    """AC2: "never the `run_code`, never a fabricated id", enumerated.
+
+    Each of these arrives on the same header a real run id arrives on, and each
+    names no `agent_runs` row. The `run_code` case is the one the criterion
+    calls out and the one an implementation threading the raw header through —
+    rather than the id `_write_origin` validated — gets wrong: `run_cfb833` is
+    what the agent CLI prints, so it is the plausible value to reach for, and it
+    resolves to no run log on the surface that renders it.
+    """
+    node = _mcp_upsert(client, node_id="", body="start", run_id=run.id)
+
+    look_alikes = {
+        "the run code the CLI prints": run.run_code,
+        "the id in another case": run.id.upper(),
+        "the id with the whitespace a shell leaves": f"  {run.id}  ",
+        "the ticket the run is working on": run.ticket_id,
+        "the agent that ran it": run.agent_id,
+    }
+    for index, (label, value) in enumerate(look_alikes.items()):
+        assert value != run.id, label
+        _mcp_upsert(client, node_id=node["id"], body=f"body {index}", run_id=value)
+        assert _versions(node["id"])[-1]["superseded_by"] is None, label
+
+
+def test_the_writer_recorded_is_the_run_that_made_that_change(client, run, other_run):
+    """AC2: attribution is per write, not per process.
+
+    Two runs writing two nodes alternately. A writer held in a module-level
+    variable, or resolved once per request and reused, passes every
+    single-run test above and still stamps both nodes with whichever run
+    happened to be last.
+    """
+    first = _mcp_upsert(client, node_id="", body="a0", run_id=run.id)
+    second = _mcp_upsert(client, node_id="", body="b0", run_id=other_run.id)
+    _mcp_upsert(client, node_id=first["id"], body="a1", run_id=other_run.id)
+    _mcp_upsert(client, node_id=second["id"], body="b1", run_id=run.id)
+
+    assert [v["superseded_by"] for v in _versions(first["id"])] == [other_run.id]
+    assert [v["superseded_by"] for v in _versions(second["id"])] == [run.id]
+
+
+# ---------------------------------------------------------------------------
+# AC3 — the enumeration cannot be escaped by writing in a new place
+# ---------------------------------------------------------------------------
+
+
+def test_no_module_outside_the_enumerated_set_constructs_an_attribution():
+    """AC3: the frozen site list above reads only the modules it already names,
+    and only inside function bodies, so a `ChangeAttribution` built in a new
+    module — or at module scope in an old one — would be a fourth kind of writer
+    that the enumeration never sees.
+
+    Scanned over the whole package, and over constructions rather than `writer=`
+    keywords, because `writer=` elsewhere in the tree names a branch move
+    (`land_ticket`, `publish_tree`) and not a memory version.
+    """
+    root = Path(inspect.getfile(loregarden)).parent
+    found: set[str] = set()
+    for path in sorted(root.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            constructs = (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "ChangeAttribution"
+            )
+            if constructs:
+                found.add(path.relative_to(root).as_posix())
+
+    assert found == {"services/memory_store.py", "services/memory_curation.py"}
+    assert found <= set(_WRITER_MODULES)
