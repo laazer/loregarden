@@ -20,8 +20,11 @@ run completes; the `queued_overrides_apply` invariant catches a run that ended
 without passing through completion.
 
 Whether a question stops the stage is the agent's call with a floor under it
-(`block_reasons`): low confidence, an irreversible default, or an answer that
-would change criteria, scope or tests block whatever the agent said. A
+(`block_reasons`): an irreversible default, a default that writes outside the
+ticket's branch, or an answer that would change criteria, scope or tests block
+whatever the agent said. Low confidence blocks only when the agent did not show
+its default stays on the ticket's branch (`question_default_scope`); when it
+did, the default is taken as a recorded assumption the gate waits on. A
 blocking question is not a new mechanism: it is the decision block that
 already exists (`block_classification`), whose answer requeues the stage.
 
@@ -50,6 +53,7 @@ from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
     BlockKind,
+    DefaultScope,
     EventType,
     QuestionBlockReason,
     QuestionConfidence,
@@ -70,6 +74,11 @@ from loregarden.services.decision_fold import (
     pending_decision_restated,
 )
 from loregarden.services.operator_relay_record import relay_record
+from loregarden.services.question_default_scope import (
+    DefaultChanges,
+    DefaultCheck,
+    check_default,
+)
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.rework_feedback import (
     MAX_REWORK_REROUTES,
@@ -123,6 +132,10 @@ class OperatorQuestionMeta(BaseModel):
     #: Options that mean nothing without the operator's own words, such as
     #: "Reject — say what is wrong". An answer picking one is refused without them.
     needs_words: list[str] = []
+    #: What the default writes, as the agent stated it; None when it did not say.
+    default_changes: DefaultChanges | None = None
+    #: Where that is, checked against the ticket before the question was offered.
+    default_scope: DefaultScope = DefaultScope.UNDECLARED
 
 
 class _StoredQuestion(BaseModel):
@@ -160,6 +173,8 @@ class AskRequest:
     context: str = ""
     #: Options the operator must explain in their own words to pick.
     needs_words: tuple[str, ...] = ()
+    #: What taking the default writes; None when the agent did not say.
+    default_changes: DefaultChanges | None = None
     #: The stage asking; the run's stage, else the ticket's cursor.
     stage_key: str = ""
     run_id: str = ""
@@ -219,21 +234,28 @@ def block_reasons(
     *,
     affects_upstream: bool,
     affects_requirements: bool,
+    default_scope: DefaultScope,
 ) -> tuple[QuestionBlockReason, ...]:
     """Why this question must stop the stage, empty when it may carry on.
 
-    The agent's own `blocking` is one reason among four; the other three are
-    the floor it cannot talk its way under.
+    The agent's own `blocking` is one reason among five; the others are the
+    floor it cannot talk its way under. Low confidence in a default checked to
+    stay on the ticket's branch is not one: it is an assumption the gate holds.
     """
     reasons: list[QuestionBlockReason] = []
     if request.blocking:
         reasons.append(QuestionBlockReason.AGENT_ASKED)
-    if request.confidence is QuestionConfidence.LOW:
+    if (
+        request.confidence is QuestionConfidence.LOW
+        and default_scope is not DefaultScope.TICKET_BRANCH
+    ):
         reasons.append(QuestionBlockReason.LOW_CONFIDENCE)
     if request.reversibility is QuestionReversibility.IRREVERSIBLE:
         reasons.append(QuestionBlockReason.IRREVERSIBLE)
     if affects_upstream and affects_requirements:
         reasons.append(QuestionBlockReason.CHANGES_REQUIREMENTS)
+    if default_scope is DefaultScope.OUTSIDE_BRANCH:
+        reasons.append(QuestionBlockReason.WRITES_OUTSIDE_BRANCH)
     return tuple(reasons)
 
 
@@ -323,7 +345,9 @@ def _annotation(approval: Approval) -> OperatorQuestionMeta | None:
     return _MaybeAnnotated.model_validate_json(approval.tool_input_json or "{}").operator_question
 
 
-def _payload(request: AskRequest, options: list[str], meta: OperatorQuestionMeta) -> str:
+def _payload(
+    request: AskRequest, options: list[str], meta: OperatorQuestionMeta, check: DefaultCheck
+) -> str:
     return json.dumps(
         {
             "questions": [
@@ -333,7 +357,11 @@ def _payload(request: AskRequest, options: list[str], meta: OperatorQuestionMeta
                     "options": [
                         {
                             "label": option,
-                            "description": "The agent's default" if option == meta.default else "",
+                            "description": (
+                                f"The agent's default. {check.summary()}"
+                                if option == meta.default
+                                else ""
+                            ),
                         }
                         for option in options
                     ],
@@ -366,10 +394,12 @@ def ask_operator(session: Session, ticket: Ticket, request: AskRequest) -> AskRe
         )
     _, stages = resolve_ticket_stages(session, ticket)
     distance, affects_stage = _stage_positions(stages, asking=asking, affects=request.affects)
+    check = check_default(session, ticket, request.default_changes)
     reasons = block_reasons(
         request,
         affects_upstream=distance > 0,
         affects_requirements=bool(_stage_agent_ids(affects_stage) & REQUIREMENT_AGENT_IDS),
+        default_scope=check.scope,
     )
     meta = OperatorQuestionMeta(
         default=request.default.strip(),
@@ -381,6 +411,8 @@ def ask_operator(session: Session, ticket: Ticket, request: AskRequest) -> AskRe
         context=request.context.strip(),
         question=question,
         needs_words=[option for option in options if option in set(request.needs_words)],
+        default_changes=request.default_changes,
+        default_scope=check.scope,
     )
     if reasons:
         open_decision = _open_decision(session, ticket, asking)
@@ -396,7 +428,8 @@ def ask_operator(session: Session, ticket: Ticket, request: AskRequest) -> AskRe
             )
         message = (
             f"{question}\n\nThe agent's default: '{meta.default}' "
-            f"(confidence {meta.confidence.value}; its work affects '{meta.affects}')."
+            f"(confidence {meta.confidence.value}; its work affects '{meta.affects}').\n\n"
+            f"{check.summary()}"
         )
         if meta.context:
             message = f"{message}\n\n{meta.context}"
@@ -415,7 +448,9 @@ def ask_operator(session: Session, ticket: Ticket, request: AskRequest) -> AskRe
         return AskResult(approval=duplicate, blocking=False, reasons=(), existing=True)
     restated = pending_decision_restated(session, ticket, asking, options)
     if restated is not None:
-        folded = fold_question_onto_decision(session, restated, meta.model_dump(mode="json"))
+        folded = fold_question_onto_decision(
+            session, restated, meta.model_dump(mode="json"), shown=check.summary()
+        )
         return AskResult(approval=folded, blocking=True, reasons=(), existing=True, folded=True)
     approval = Approval(
         ticket_id=ticket.id,
@@ -424,8 +459,8 @@ def ask_operator(session: Session, ticket: Ticket, request: AskRequest) -> AskRe
         title=f"Assumed — {ticket.title}",
         level="medium" if meta.confidence is QuestionConfidence.HIGH else "high",
         stage_key=asking,
-        impact=f"Proceeding with '{meta.default}'. {question}",
-        tool_input_json=_payload(request, options, meta),
+        impact=f"Proceeding with '{meta.default}'. {check.summary()} {question}",
+        tool_input_json=_payload(request, options, meta, check),
         status=ApprovalStatus.PENDING,
     )
     session.add(approval)

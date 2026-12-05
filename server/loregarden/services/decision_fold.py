@@ -168,11 +168,20 @@ def fold_question_into_decision(session: Session, question: Approval, message: s
 
 
 def fold_question_onto_decision(
-    session: Session, decision: Approval, annotation: dict[str, object]
+    session: Session, decision: Approval, annotation: dict[str, object], shown: str
 ) -> Approval:
-    """Carry the question's default on the pending decision, filing no second row."""
+    """Carry the question's default on the pending decision, filing no second row.
+
+    `shown` is what the operator must read beside that default (where it
+    writes, `question_default_scope`); it is added to the decision's own words.
+    """
     payload = json.loads(decision.tool_input_json or "{}")
     payload[QUESTION_ANNOTATION_KEY] = annotation
+    said = shown.strip()
+    if said and said not in decision.impact:
+        decision.impact = f"{decision.impact}\n\n{said}"
+        for question in payload.get("questions", [])[:1]:
+            question["question"] = f"{question.get('question', '')}\n\n{said}"
     decision.tool_input_json = json.dumps(payload)
     session.add(decision)
     session.commit()
