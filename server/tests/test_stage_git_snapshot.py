@@ -361,7 +361,9 @@ def test_a_tree_changed_after_the_snapshot_is_recorded_as_changed(
 
     with (
         mock.patch.object(stage_turn, "run_print_mode", side_effect=agent),
-        mock.patch.object(cli_module, "record_run_evidence", side_effect=evidence_then_change),
+        mock.patch.object(
+            cli_module, "record_finished_run_evidence", side_effect=evidence_then_change
+        ),
     ):
         CliAgentExecutor(db_session).execute(run, ticket)
 

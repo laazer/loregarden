@@ -10,6 +10,8 @@ author had in mind would reproduce exactly that mistake.
 from __future__ import annotations
 
 import json
+import logging
+from unittest.mock import MagicMock, patch
 
 import pytest
 from loregarden.agents.executors.read_paths import (
@@ -17,6 +19,7 @@ from loregarden.agents.executors.read_paths import (
     extract_read_paths,
     record_read_paths,
 )
+from loregarden.agents.executors.run_evidence import record_finished_run_evidence
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_workspace_ticket
 
@@ -233,3 +236,34 @@ def test_shell_tokens_that_are_not_files_in_the_repo_are_dropped(repo):
     )
 
     assert extract_read_paths(stdout, repo) == ["server/loregarden/a.py"]
+
+
+def test_an_argument_too_long_to_be_a_file_name_is_dropped_not_raised(repo):
+    """lg-verdict-outcome-137: a plan lens echoed a paragraph of prose, over the
+    255-byte name limit; `is_file` raised ENAMETOOLONG and failed the run."""
+    (repo / "server/loregarden/a.py").write_text("x")
+    # The live prose carried a "/" ("1155/1184"), so it read as a path, and its
+    # first component was over the limit.
+    prose = "Scope collision with the siblings " * 10 + "1155/1184 are nearly this gap"
+    stdout = _claude("Bash", command=f'cat "{prose}" server/loregarden/a.py')
+
+    assert extract_read_paths(stdout, repo) == ["server/loregarden/a.py"]
+
+
+def test_evidence_that_cannot_be_read_does_not_fail_a_finished_run(
+    db_session: Session, repo, caplog
+):
+    """The run had already finished: an OSError while recording its evidence
+    used to reach the spawn handler and complete it as FAILED."""
+    ticket = make_workspace_ticket(db_session, "rp-oserror")
+    run = make_agent_run(db_session, workspace_id=ticket.workspace_id, ticket_id=ticket.id)
+    with patch(
+        "loregarden.agents.executors.run_evidence.record_run_evidence",
+        side_effect=OSError(63, "File name too long"),
+    ):
+        record_finished_run_evidence(
+            db_session, run, repo_root=repo, paths_before=set(), stdout="", invocation=MagicMock()
+        )
+
+    assert run.read_paths_recorded_at is None, "nobody looked, and it says so"
+    assert any(record.levelno >= logging.ERROR for record in caplog.records)
