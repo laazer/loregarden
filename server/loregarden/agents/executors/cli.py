@@ -20,6 +20,7 @@ from loregarden.agents.executors.pre_dispatch_checks import park_unless_fit_to_r
 from loregarden.agents.executors.prompt_size import record_prompt_size
 from loregarden.agents.executors.rework_round import prepare_round, run_round
 from loregarden.agents.executors.run_evidence import (
+    record_finished_run_evidence,
     record_run_evidence,
     run_context_artifacts,
     run_paths_before,
@@ -428,7 +429,7 @@ class CliAgentExecutor:
                 stdout, stderr, status = turn.stdout, turn.stderr, turn.status
 
                 streamer.finalize(status=status, stderr=stderr)
-                record_run_evidence(
+                record_finished_run_evidence(
                     self.session,
                     run,
                     repo_root=repo_root,

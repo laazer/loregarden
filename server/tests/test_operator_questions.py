@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
     BlockKind,
+    DefaultScope,
     OrchestrationRun,
     OrchestrationRunStatus,
     QuestionBlockReason,
@@ -192,7 +193,7 @@ def _approvals(session: Session, ticket: Ticket, kind: ApprovalKind) -> list[App
 
 
 @pytest.mark.parametrize(
-    ("blocking", "confidence", "reversibility", "upstream", "requirements"),
+    ("blocking", "confidence", "reversibility", "upstream", "requirements", "scope"),
     list(
         itertools.product(
             [False, True],
@@ -200,26 +201,32 @@ def _approvals(session: Session, ticket: Ticket, kind: ApprovalKind) -> list[App
             list(QuestionReversibility),
             [False, True],
             [False, True],
+            list(DefaultScope),
         )
     ),
 )
 def test_every_combination_blocks_exactly_when_the_floor_or_the_agent_says(
-    blocking, confidence, reversibility, upstream, requirements
+    blocking, confidence, reversibility, upstream, requirements, scope
 ):
     reasons = block_reasons(
         _request(blocking=blocking, confidence=confidence, reversibility=reversibility),
         affects_upstream=upstream,
         affects_requirements=requirements,
+        default_scope=scope,
     )
     expected = set()
     if blocking:
         expected.add(QuestionBlockReason.AGENT_ASKED)
-    if confidence is QuestionConfidence.LOW:
+    # Low confidence in a default checked to stay on the ticket's branch is an
+    # assumption the gate holds, not a stop (lg-tickets-reach-2973).
+    if confidence is QuestionConfidence.LOW and scope is not DefaultScope.TICKET_BRANCH:
         expected.add(QuestionBlockReason.LOW_CONFIDENCE)
     if reversibility is QuestionReversibility.IRREVERSIBLE:
         expected.add(QuestionBlockReason.IRREVERSIBLE)
     if upstream and requirements:
         expected.add(QuestionBlockReason.CHANGES_REQUIREMENTS)
+    if scope is DefaultScope.OUTSIDE_BRANCH:
+        expected.add(QuestionBlockReason.WRITES_OUTSIDE_BRANCH)
     assert set(reasons) == expected
 
 
@@ -795,6 +802,7 @@ def test_asking_over_mcp_and_listing_it_back(db_session, ticket):
                 "question": QUESTION,
                 "options": OPTIONS,
                 "default": OPTIONS[0],
+                "default_changes": {"files": ["server/x.py"]},
                 "confidence": "medium",
                 "reversibility": "costly",
                 "affects": IMPLEMENT,

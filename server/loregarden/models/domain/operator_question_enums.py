@@ -36,12 +36,27 @@ class QuestionBlockReason(StrEnum):
 
     #: The agent said so.
     AGENT_ASKED = "agent_asked"
-    #: The agent is not confident enough in its default to build on it.
+    #: The agent is not confident enough in its default to build on it, and did
+    #: not show that the default stays on the ticket's own branch.
     LOW_CONFIDENCE = "low_confidence"
     #: The default cannot be undone by re-running a stage.
     IRREVERSIBLE = "irreversible"
     #: The answer changes what an earlier stage settled: criteria, scope or tests.
     CHANGES_REQUIREMENTS = "changes_requirements"
+    #: The default writes outside the ticket's branch: another branch, or another
+    #: workspace's repository. It is never applied without the operator's answer.
+    WRITES_OUTSIDE_BRANCH = "writes_outside_branch"
+
+
+class DefaultScope(StrEnum):
+    """Where a question's default writes, as checked against the ticket (`question_default_scope`)."""
+
+    #: Only this ticket's own branch, in its own workspace's repository.
+    TICKET_BRANCH = "ticket_branch"
+    #: Another branch or another workspace's repository.
+    OUTSIDE_BRANCH = "outside_branch"
+    #: The agent did not say what the default changes, so nothing was checked.
+    UNDECLARED = "undeclared"
 
 
 class QuestionOutcome(StrEnum):

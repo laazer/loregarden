@@ -45,6 +45,7 @@ from loregarden.services.workflow_state import (
 )
 from loregarden.testing.factories import COMPLETE_BLOCKING_FINDING, findings_fragment
 from sqlmodel import Session, select
+from tests.test_block_text_guard import _store_raw
 
 # A finding longer than record_blocking_issue's 200-char inline cap — the exact
 # case that used to be discarded down to a pointer.
@@ -151,8 +152,9 @@ def test_stage_context_uses_full_ledger_over_truncated_blocking_issues(
     record_rework_feedback(
         db_session, ticket, target_stage="implement", from_stage="verify", context=LONG_FINDING
     )
-    # Simulate the UI field having only the short pointer it keeps for long input.
-    ticket.blocking_issues = f"Stage 'verify' {phrase} for details."
+    # Simulate the UI field having only the short pointer it kept for long input,
+    # stored past the ORM as those rows were: the guard refuses it now.
+    _store_raw(db_session, ticket, f"Stage 'verify' {phrase} for details.")
 
     run = AgentRun(
         run_code="r",

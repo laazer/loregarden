@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.block_cause import BLOCK_REASONS_NAME_A_CAUSE
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
 from loregarden.services.capacity_block_resume import (
@@ -81,6 +82,8 @@ from loregarden.services.parallel_queue import (
     record_ghost_reclaim,
     release_slot,
 )
+from loregarden.services.parent_gate_dispatch import PARENTS_RUN_THEIR_OWED_GATE
+from loregarden.services.parked_stage_resume import rerun_unasked_awaits, resume_stranded_stages
 from loregarden.services.proven_evidence_ledger import PROVEN_EVIDENCE_IS_NOT_HELD_OPEN
 from loregarden.services.queue_invariants import (
     HELD_REPAIRS_READ_IN_PROGRESS,
@@ -101,6 +104,7 @@ from loregarden.services.run_ending_invariants import (
     RUNS_COMPLETE_ONCE,
 )
 from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
+from loregarden.services.run_service import settle_stranded_stages
 from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 from loregarden.services.scope_invariants import (
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
@@ -111,6 +115,7 @@ from loregarden.services.sibling_overlap_strands import (
     tickets_stranded_by_a_refused_overlap_wait,
 )
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
+from loregarden.services.stage_liveness import stranded_running_tickets
 from loregarden.services.stale_park_invariant import STALE_PARKS_ARE_CLOSED
 from loregarden.services.start_key_invariants import (
     PARKED_STARTS_KEEP_THEIR_KEY,
@@ -139,7 +144,7 @@ from loregarden.services.tree_publish_scheduler import (
     close_held_cards,
     published_cards_held,
 )
-from loregarden.services.unasked_awaits import block_unasked_awaits, unasked_awaits
+from loregarden.services.unasked_awaits import unasked_awaits
 from loregarden.services.unavailable_gate_blocks import (
     refile_as_harness,
     work_blocks_from_unavailable_gates,
@@ -154,6 +159,7 @@ from loregarden.services.unresolved_ledger import (
 from loregarden.services.unresolved_ledger import (
     repair_unaudited_open_shrink as _repair_open_shrink_findings,
 )
+from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
 from loregarden.services.worktree_invariants import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
@@ -648,6 +654,54 @@ EVERY_BUSY_LANE_HAS_AN_OCCUPANT = Invariant(
 )
 
 
+def _stranded_running(session: Session) -> list[Violation]:
+    """`entered_at` is the ticket's `updated_at`: a stage row has no timestamp of its own."""
+    return [
+        Violation(
+            subject_id=ticket.id,
+            ticket_id=ticket.id,
+            entered_at=ticket.updated_at,
+            detail=f"{ticket.external_id} reads running at '{ticket.workflow_stage_key}' "
+            "with no agent run, orchestration or fan-out behind it",
+        )
+        for ticket in stranded_running_tickets(session)
+    ]
+
+
+def _rerun_stranded(session: Session, violations: Sequence[Violation]) -> int:
+    """Settle each as stranded (re-checked there), then re-run it on its retry budget.
+
+    A stage past its budget, or one an outside harness or a person's stop owns,
+    stays blocked with its settlement saying why.
+    """
+    settled = [
+        ticket.id
+        for violation in violations
+        for ticket in settle_stranded_stages(session, ticket_id=violation.subject_id)
+    ]
+    if settled:
+        resume_stranded_stages(session, ticket_ids=settled)
+    return len(settled)
+
+
+RUNNING_STAGES_HAVE_A_LIVE_RUN = Invariant(
+    name="running_stages_have_a_live_run",
+    ticket="lg-tickets-reach-2975",
+    statement=(
+        "no ticket's stage reads running without a live agent run, a live orchestration "
+        "or an open fan-out behind it"
+    ),
+    detect=_stranded_running,
+    repair=_rerun_stranded,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 5),
+    prevented_by=(
+        "server/tests/test_stage_liveness.py"
+        "::test_every_writer_of_running_leaves_something_live_behind"
+    ),
+)
+
+
 def _twinned(session: Session) -> list[Violation]:
     return [
         Violation(
@@ -975,9 +1029,9 @@ def _unasked_awaits(session: Session) -> list[Violation]:
     ]
 
 
-def _block_unasked_awaits(session: Session, violations: Sequence[Violation]) -> int:
+def _rerun_unasked_awaits(session: Session, violations: Sequence[Violation]) -> int:
     wanted = {v.subject_id for v in violations}
-    return block_unasked_awaits(
+    return rerun_unasked_awaits(
         session, [item for item in unasked_awaits(session) if item.ticket.id in wanted]
     )
 
@@ -990,7 +1044,9 @@ AWAITING_STAGES_ARE_ASKED = Invariant(
         "stage asking them"
     ),
     detect=_unasked_awaits,
-    repair=_block_unasked_awaits,
+    # Re-run, so the stage's own gate files the approval; blocked only when it
+    # cannot be re-run (lg-tickets-reach-2975).
+    repair=_rerun_unasked_awaits,
     reentry=InvariantReentry.DEFECT,
     since=date(2026, 10, 27),
     prevented_by=(
@@ -1313,6 +1369,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
     EXTERNAL_RUNS_RECORD_THEIR_START,
     QUEUED_OVERRIDES_APPLY,
+    RUNNING_STAGES_HAVE_A_LIVE_RUN,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     HELD_REPAIRS_READ_IN_PROGRESS,
@@ -1322,7 +1379,9 @@ INVARIANTS: tuple[Invariant, ...] = (
     UNAVAILABLE_GATES_ARE_NOT_WORK,
     CAPACITY_WAITS_ARE_NOT_WORK,
     CAPACITY_BLOCKS_RESUME,
+    UNRUN_GATES_RETRY,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
+    PARENTS_RUN_THEIR_OWED_GATE,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     RUN_FILINGS_ARE_FINDINGS,
@@ -1344,6 +1403,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
+    BLOCK_REASONS_NAME_A_CAUSE,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,

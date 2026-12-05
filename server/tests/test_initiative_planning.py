@@ -641,6 +641,7 @@ def test_stage_only_tools_called_from_the_planner_chat_say_to_use_the_reply(db_s
                 "question": "How many hazmat bodies?",
                 "options": ["2", "3"],
                 "default": "2",
+                "default_changes": {},
                 "confidence": "medium",
                 "reversibility": "easy",
                 "affects": "",
