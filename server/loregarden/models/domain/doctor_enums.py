@@ -113,3 +113,8 @@ class DoctorCheck(str, Enum):
     #: minutes the ticket-database copy takes. Reported before that is spent;
     #: see `services.doctor_memory_graphs`.
     MEMORY_GRAPHS_READABLE = "memory_graphs_readable"
+    #: Whether the workspace can run a ticket at all: its repo path is a git
+    #: repository and its gate commands start, plus the visual declarations its
+    #: visual lane needs. The same checks hold a ticket before its first stage;
+    #: see `services.workspace_readiness`.
+    WORKSPACE_READINESS = "workspace_readiness"

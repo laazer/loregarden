@@ -27,6 +27,7 @@ from loregarden.services import (
     local_instances,
     opencode_discovery,
     orchestration_profile,
+    readiness_gate,
     reference_cache,
     transcript_token_index,
     usage_service,
@@ -442,6 +443,21 @@ def no_installed_docker(monkeypatch, tmp_path):
     """
     for name, value in _machine_independent_settings(tmp_path).items():
         monkeypatch.setattr(settings, name, value)
+
+
+@pytest.fixture(autouse=True)
+def _no_workspace_preflight(request, monkeypatch):
+    """The workspace readiness hold (`readiness_gate._hold_for_workspace`) is off
+    unless a test asks for it with `@pytest.mark.workspace_preflight`.
+
+    Orchestrator tests mock the agent dispatch and point their workspaces at
+    paths chosen NOT to be a repository (`/nonexistent/...`, a bare
+    `tmp_path`), so nothing they drive touches git. The hold would rightly
+    refuse every one of them before its first stage, and the test would assert
+    against a block it is not about. The hold's own tests opt in.
+    """
+    if request.node.get_closest_marker("workspace_preflight") is None:
+        monkeypatch.setattr(readiness_gate, "ticket_gaps", lambda *_args, **_kwargs: [])
 
 
 @pytest.fixture(autouse=True)
