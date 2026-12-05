@@ -123,8 +123,12 @@ MIN_FILES_SCANNED = 500
 #: 34 at `22ebddf8` on main (2026-11-27): one site added, `mcp/memory_tools.py:171`,
 #: an `AgentRun` receiver (`workspace_id: str`, `models/domain/tables.py:373`, not
 #: nullable). Package growth, not reach.
+#: 37 on `claude/intervention-ends-in-guard` (2026-12-05): one site added,
+#: `services/intervention_guard.py` `_file_guard`, a `_Resolved` receiver
+#: (`workspace_id: str`, not nullable): the workspace a guard bug is filed in.
+#: The other 36 sites unchanged, so this is package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 36
+NON_NULLABLE_RECEIVER_LOOKUPS = 37
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and
@@ -1774,8 +1778,8 @@ def test_the_non_nullable_receiver_denominator_is_unchanged(package_scan):
     ]
     assert len(out_of_scope) == NON_NULLABLE_RECEIVER_LOOKUPS, (
         f"{len(out_of_scope)} lookups resolved to a receiver whose `workspace_id` is not "
-        f"nullable, not the {NON_NULLABLE_RECEIVER_LOOKUPS} measured at HEAD 22ebddf8 "
-        "(34 of 34 resolved lookups, 0 nullable-keyed). Widening the ban does not move "
+        f"nullable, not the {NON_NULLABLE_RECEIVER_LOOKUPS} measured on "
+        "claude/intervention-ends-in-guard (0 nullable-keyed). Widening the ban does not move "
         "this number, so a change here is one of two things, and they need different "
         "answers: the package gained or lost a lookup on a non-nullable receiver (re-pin, "
         "naming the site and its receiver class), or the walk's reach moved and it is now "
