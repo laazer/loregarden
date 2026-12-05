@@ -112,6 +112,7 @@ from loregarden.services.invariant_registry import (
     REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
     RUN_FILINGS_ARE_FINDINGS,
     RUN_PARENTS_END_WITH_THEIR_RUN,
+    RUNNING_STAGES_HAVE_A_LIVE_RUN,
     RUNS_COMPLETE_ONCE,
     SETTLED_HOLDS_READ_BLOCKED,
     STALE_PARKS_ARE_CLOSED,
@@ -225,6 +226,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # ticket queued to carry on from the stage its surviving agent finished.
     _invariant(ORCHESTRATIONS_OUTLIVE_NO_DRIVER),
     SweepStep("settle_expired_orchestration_leases", _settle_leases),
+    # Before the sweep that settles the same state, so a re-entry is detected
+    # rather than repaired quietly (lg-tickets-reach-2975).
+    _invariant(RUNNING_STAGES_HAVE_A_LIVE_RUN),
     SweepStep("settle_stranded_stages", settle_stranded_stages),
     # Before `reconcile_lanes`, and that order is the whole point. The lane
     # sweep *repairs* a ghost lane already — quietly, as backlog — so running
@@ -397,8 +401,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # options on one stage are folded by their writers (lg-tickets-reach-2972).
     _invariant(QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM),
     # After closed tickets close: a stage awaiting a person with no approval
-    # waits on nobody (lg-workflow-integrity-1625). It is blocked and settled,
-    # so the operator sees why and a requeue runs it.
+    # waits on nobody (lg-workflow-integrity-1625). It is re-run so its own gate
+    # asks, and blocked only when it cannot be (lg-tickets-reach-2975).
     _invariant(AWAITING_STAGES_ARE_ASKED),
     # A ticket held on prerequisites, or parked on them by a person, waits for
     # them to land, and nothing else reads a landing (lg-milestone-that-1315).

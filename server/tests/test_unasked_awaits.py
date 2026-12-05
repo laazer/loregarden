@@ -39,6 +39,12 @@ from loregarden.services import unasked_awaits as unasked_awaits_module
 from loregarden.services.invariant_registry import AWAITING_STAGES_ARE_ASKED
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.parked_stage_resume import resume_stranded_stages
+from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
+from loregarden.services.stage_transient_retry import (
+    count_transient_retries,
+    record_transient_retry,
+)
 from loregarden.services.unasked_awaits import (
     UNASKED_POINTER,
     UnaskedAwait,
@@ -50,6 +56,8 @@ from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
 from tests.factories import make_task_in_tree, make_ticket, make_workspace
 from tests.source_ast import parse_source
+
+SCHEDULE = "loregarden.services.parked_stage_resume.schedule_interrupted_resumes"
 
 
 def _instance(session: Session, ticket: Ticket) -> WorkflowInstance:
@@ -223,7 +231,8 @@ def _park_unasked(session: Session, ticket: Ticket, key: str) -> None:
     session.commit()
 
 
-def test_the_invariant_blocks_an_unasked_await_and_leaves_an_asked_one(db_session: Session):
+def test_the_invariant_re_runs_an_unasked_await_and_leaves_an_asked_one(db_session: Session):
+    """Re-run, so the stage's own gate files its approval (lg-tickets-reach-2975)."""
     unasked = make_task_in_tree(db_session, "parked by hand")
     asked = make_task_in_tree(db_session, "parked by a gate")
     for ticket in (unasked, asked):
@@ -238,17 +247,59 @@ def test_the_invariant_blocks_an_unasked_await_and_leaves_an_asked_one(db_sessio
     found = [(item.ticket.id, item.stage_key) for item in unasked_awaits(db_session)]
     assert found == [(unasked.id, key)]
 
-    check = run_invariant(db_session, AWAITING_STAGES_ARE_ASKED)
+    with mock.patch(SCHEDULE) as schedule:
+        check = run_invariant(db_session, AWAITING_STAGES_ARE_ASKED)
     db_session.refresh(unasked)
     db_session.refresh(asked)
 
     assert check.repaired == 1
-    assert unasked.state == TicketState.BLOCKED
-    assert unasked.workflow_stage_status == StageStatus.BLOCKED
-    assert _statuses(db_session, unasked)[key] == StageStatus.BLOCKED.value
-    assert unasked.blocking_issues == UNASKED_POINTER.format(stage=key)
+    [[requests], _] = schedule.call_args
+    assert [request.ticket_id for request in requests] == [unasked.id]
+    assert unasked.state != TicketState.BLOCKED
+    assert _statuses(db_session, unasked)[key] == StageStatus.PENDING.value
+    assert unasked.blocking_issues == ""
+    assert count_transient_retries(db_session, unasked.id, key) == 1
     assert asked.workflow_stage_status == StageStatus.AWAITING
     assert unasked_awaits(db_session) == []
+
+
+def test_an_unasked_await_past_its_retry_budget_is_blocked(db_session: Session, ticket: Ticket):
+    key = _second_stage(db_session, ticket)
+    _park_unasked(db_session, ticket, key)
+    budget = resolve_stage_retry_budget(db_session, ticket).max_transient_retries
+    for _ in range(budget):
+        record_transient_retry(
+            db_session, ticket.id, key, run_id="", reason="unasked_await", message="x"
+        )
+
+    with mock.patch(SCHEDULE) as schedule:
+        check = run_invariant(db_session, AWAITING_STAGES_ARE_ASKED)
+    db_session.refresh(ticket)
+
+    assert check.repaired == 1
+    assert all(not call.args[0] for call in schedule.call_args_list), "nothing re-runs"
+    assert ticket.state == TicketState.BLOCKED
+    assert _statuses(db_session, ticket)[key] == StageStatus.BLOCKED.value
+    assert ticket.blocking_issues == UNASKED_POINTER.format(stage=key)
+    assert unasked_awaits(db_session) == []
+
+
+def test_a_ticket_left_in_the_old_unasked_block_is_re_run(db_session: Session, ticket: Ticket):
+    """blob-mesh-surface-152/153/154: blocked by the old repair, waiting on nobody."""
+    key = _second_stage(db_session, ticket)
+    _park_unasked(db_session, ticket, key)
+    block_unasked_awaits(db_session, unasked_awaits(db_session))
+    db_session.refresh(ticket)
+    assert ticket.blocking_issues == UNASKED_POINTER.format(stage=key), "the fixture's premise"
+
+    with mock.patch(SCHEDULE) as schedule:
+        assert resume_stranded_stages(db_session) == [ticket.id]
+    db_session.refresh(ticket)
+
+    schedule.assert_called_once()
+    assert ticket.state != TicketState.BLOCKED
+    assert _statuses(db_session, ticket)[key] == StageStatus.PENDING.value
+    assert count_transient_retries(db_session, ticket.id, key) == 1
 
 
 def test_blocking_commits_the_block_its_cursor_and_its_settlement(
@@ -343,6 +394,10 @@ AWAITING_WRITERS: dict[str, str] = {
     ),
     "services/orchestration.py:enter_human_gate": (
         "after: _ensure_exit_action_gate_approval, and DONE when it raised none"
+    ),
+    "services/ticket_manual_edit.py:update_ticket_manual": (
+        "refuses awaiting before any write unless the stage has its pending approval "
+        "(refuse_unasked_awaits)"
     ),
     "testing/prod_shape_tree.py:_park": (
         "same commit: the scenario adds the pending gate approval beside the cursor"
