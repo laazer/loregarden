@@ -73,6 +73,7 @@ from loregarden.services.run_concurrency import (
 from loregarden.services.run_interruption import (
     blocked_by_interruption,
 )
+from loregarden.services.sibling_overlap_order import order_on_claim
 from loregarden.services.stage_report import Finding
 from loregarden.services.stage_retry_budget import (
     DispatchOrigin,
@@ -1052,6 +1053,10 @@ class OrchestrationCallbackService:
             artifact_id=artifact.id,
             payload={"kind": kind},
         )
+        if kind == ArtifactKind.PLAN:
+            # Its files are claimed now, so an in-flight sibling claiming the
+            # same ones is ordered ahead of it before either writes.
+            order_on_claim(self.session, ticket)
         return artifact
 
     def request_approval(
