@@ -445,6 +445,11 @@ def build_stage_views(
     return _views_from(stage_map=stage_map, stages=stages, note_by_key=note_by_key)
 
 
+def stage_agent_ids(stage: WorkflowStageDef) -> list[str]:
+    """The agents this stage lists in the ticket view: its routes, members or own agent."""
+    return [ref.agent_id for ref in _stage_agent_refs(stage)]
+
+
 def _stage_agent_refs(stage: WorkflowStageDef) -> list[ParallelAgentSpec]:
     refs: list[ParallelAgentSpec] = []
     if stage.stage_type == "parallel" and stage.parallel_agents:
