@@ -153,6 +153,7 @@ from loregarden.services.unresolved_ledger import (
 from loregarden.services.unresolved_ledger import (
     repair_unaudited_open_shrink as _repair_open_shrink_findings,
 )
+from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
 from loregarden.services.worktree_invariants import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     CHECKOUTS_KEEP_THEIR_BRANCH,
@@ -1342,6 +1343,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
+    USAGE_LIMIT_BLOCKS_ARE_PARKED,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     AWAITING_STAGES_ARE_ASKED,
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,

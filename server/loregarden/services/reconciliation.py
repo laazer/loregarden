@@ -126,6 +126,7 @@ from loregarden.services.invariant_registry import (
     UNJUDGED_GATES_CLOSE,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
+    USAGE_LIMIT_BLOCKS_ARE_PARKED,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
@@ -313,6 +314,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # usage limit whose reset time has passed, and a stranded stage nothing ever
     # judged. After the settlers, so a stage stranded in this very pass is
     # resumed in it; the stranded one is charged to the transient-retry budget.
+    # Before the resume: a usage-limit block with a known reset and no wait
+    # marker (one from before #618, or a writer that skipped it) is parked
+    # here, so the resume below can take it in the same pass.
+    _invariant(USAGE_LIMIT_BLOCKS_ARE_PARKED),
     SweepStep("resume_usage_limit_waits", resume_usage_limit_waits),
     SweepStep("resume_stranded_stages", resume_stranded_stages),
     # Report-only, like the monitor scan: it previews each live tree's refresh
