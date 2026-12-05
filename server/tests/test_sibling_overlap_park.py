@@ -1,7 +1,9 @@
-"""Parking a stage that is about to write files an in-flight sibling claims.
+"""Ordering, or failing that parking, a stage about to write files an in-flight sibling claims.
 
-Run anyway (approve) arms the waiver like any park; Wait (reject) links the
-ticket to wait for the sibling instead of blocking it.
+An overlap is ordered at dispatch: the ticket waits for the sibling and the
+stage is held. Only a sibling whose edge is refused parks: Run anyway (approve)
+arms the waiver like any park; Wait (reject) links the ticket to wait for the
+sibling instead of blocking it.
 """
 
 from __future__ import annotations
@@ -18,6 +20,9 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    DomainEvent,
+    EventType,
+    OrchestratorDecision,
     RunStatus,
     StageStatus,
     Ticket,
@@ -31,10 +36,8 @@ from loregarden.models.domain.path_claim_enums import StageParkReason
 from loregarden.services.approval_resolution import apply_park_resolution
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.preflight_ledger import PreflightLedger
-from loregarden.services.sibling_overlap_park import (
-    overlaps_to_park_on,
-    park_for_sibling_overlap,
-)
+from loregarden.services.sibling_overlap_order import RefusedOrder, unordered_overlaps
+from loregarden.services.sibling_overlap_park import park_for_sibling_overlap
 from loregarden.services.sibling_overlap_resolution import (
     WAIT_REFUSED_PREFIX,
     SiblingOverlapPark,
@@ -43,6 +46,7 @@ from loregarden.services.sibling_overlap_strands import (
     tickets_stranded_by_a_refused_overlap_wait,
 )
 from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.workflow_state import set_stage_status
 from loregarden.services.worktree_snapshot import read_tree
 from loregarden.testing.factories import make_artifact, make_ticket
 from sqlmodel import Session, select
@@ -83,7 +87,7 @@ def pair_fixture(db_session: Session):
 
 @pytest.fixture(name="parked")
 def parked_fixture(db_session: Session, pair):
-    """The ticket's first stage parked on its overlap with the sibling."""
+    """The ticket's first stage parked on its overlap with the sibling, as if refused."""
     ticket, sibling = pair
     orch = OrchestrationService(db_session)
     orch.ensure_workflow_instance(ticket)
@@ -93,9 +97,11 @@ def parked_fixture(db_session: Session, pair):
     db_session.add(ticket)
     db_session.commit()
     run = _run(db_session, ticket, stages[0].key)
-    approval = park_for_sibling_overlap(
-        db_session, run=run, ticket=ticket, overlaps=overlaps_to_park_on(db_session, ticket)
-    )
+    refused = [
+        RefusedOrder(overlap=overlap, reason="refused for the test")
+        for overlap in unordered_overlaps(db_session, ticket)
+    ]
+    approval = park_for_sibling_overlap(db_session, run=run, ticket=ticket, refused=refused)
     db_session.refresh(ticket)
     return ticket, sibling, approval
 
@@ -157,7 +163,7 @@ def _edges(session: Session, ticket: Ticket) -> set[str]:
 def test_a_ticket_about_to_write_beside_an_in_flight_sibling_is_asked(db_session, pair):
     ticket, sibling = pair
 
-    [overlap] = overlaps_to_park_on(db_session, ticket)
+    [overlap] = unordered_overlaps(db_session, ticket)
 
     assert overlap.sibling.id == sibling.id
     assert [c.path for c in overlap.shared] == [LAND]
@@ -170,7 +176,7 @@ def test_a_sibling_still_in_the_backlog_is_not_asked_about(db_session, pair):
     db_session.add(sibling)
     db_session.commit()
 
-    assert overlaps_to_park_on(db_session, ticket) == []
+    assert unordered_overlaps(db_session, ticket) == []
 
 
 def test_a_ticket_that_has_already_written_is_not_asked(db_session, pair):
@@ -178,7 +184,7 @@ def test_a_ticket_that_has_already_written_is_not_asked(db_session, pair):
     ticket, _ = pair
     _changed(db_session, ticket, "server/elsewhere.py")
 
-    assert overlaps_to_park_on(db_session, ticket) == []
+    assert unordered_overlaps(db_session, ticket) == []
 
 
 @pytest.mark.parametrize("direction", ["ticket_waits", "sibling_waits"])
@@ -187,7 +193,7 @@ def test_tickets_already_ordered_either_way_are_not_asked(db_session, pair, dire
     later, earlier = (ticket, sibling) if direction == "ticket_waits" else (sibling, ticket)
     TicketDependencyService(db_session).add_dependency(later.id, earlier.id)
 
-    assert overlaps_to_park_on(db_session, ticket) == []
+    assert unordered_overlaps(db_session, ticket) == []
 
 
 def test_a_sibling_answered_run_anyway_is_not_asked_about_again(db_session, parked):
@@ -195,7 +201,7 @@ def test_a_sibling_answered_run_anyway_is_not_asked_about_again(db_session, park
     with mock.patch("loregarden.services.orchestration_resume.schedule_orchestration"):
         ApprovalService(db_session).resolve(approval.id, approved=True)
 
-    assert overlaps_to_park_on(db_session, ticket) == []
+    assert unordered_overlaps(db_session, ticket) == []
 
 
 # -- the park ---------------------------------------------------------------
@@ -210,6 +216,7 @@ def test_the_park_says_why_and_whom_rejecting_would_wait_for(parked):
     assert payload.sibling_ids == [sibling.id]
     assert payload.sibling_external_ids == [sibling.external_id]
     assert LAND in approval.impact
+    assert "refused for the test" in approval.impact
     assert ticket.workflow_stage_status == StageStatus.AWAITING
 
 
@@ -363,32 +370,89 @@ def dispatch_fixture(db_session: Session, pair, tmp_path):
     return ticket, check
 
 
-def test_dispatch_parks_and_cancels_the_run_on_an_overlap(db_session, dispatch):
+def test_dispatch_orders_the_ticket_after_the_sibling_and_holds_it(db_session, dispatch):
+    """Not parked: the ticket waits for the in-flight sibling, its stage held PENDING."""
+    ticket, check = dispatch
+    sibling = db_session.exec(select(Ticket).where(Ticket.external_id == "sib-overlap")).one()
+    _stage_running(db_session, ticket)
+
+    held = check()
+
+    assert held is not None and held.status is RunStatus.CANCELLED
+    assert _edges(db_session, ticket) == {sibling.id}
+    assert _parks(db_session, ticket) == []
+    db_session.refresh(ticket)
+    assert ticket.workflow_stage_status == StageStatus.PENDING
+    assert _decisions(db_session, ticket) >= {
+        OrchestratorDecision.ORDERED_AFTER_OVERLAPPING_SIBLING.value,
+        OrchestratorDecision.HELD_ON_PREREQUISITES.value,
+    }
+
+
+def test_dispatch_parks_a_sibling_whose_edge_is_refused(db_session, dispatch):
     ticket, check = dispatch
 
-    parked = check()
+    with mock.patch.object(
+        TicketDependencyService, "add_dependency", side_effect=ValueError("no edge here")
+    ):
+        parked = check()
 
     assert parked is not None and parked.status is RunStatus.CANCELLED
-    approval = db_session.exec(select(Approval).where(Approval.ticket_id == ticket.id)).all()
-    assert [a.tool_name for a in approval if a.kind is ApprovalKind.STAGE_PARK] == [
-        StageParkReason.SIBLING_OVERLAP
-    ]
+    [approval] = _parks(db_session, ticket)
+    assert approval.tool_name == StageParkReason.SIBLING_OVERLAP
+    assert "no edge here" in approval.impact
 
 
-def test_a_waived_dispatch_is_not_parked_on_an_overlap(dispatch):
-    _, check = dispatch
+def test_a_waived_dispatch_is_neither_ordered_nor_parked(db_session, dispatch):
+    ticket, check = dispatch
 
     assert check(waiver="appr-run-anyway") is None
+    assert _edges(db_session, ticket) == set()
 
 
 def test_a_failing_overlap_check_lets_the_stage_run_and_logs(dispatch, caplog):
     _, check = dispatch
 
     with mock.patch(
-        "loregarden.agents.executors.pre_dispatch_checks.overlaps_to_park_on",
+        "loregarden.agents.executors.pre_dispatch_checks.order_after_overlapping_siblings",
         side_effect=RuntimeError("boom"),
     ):
         assert check() is None
 
     # Logged with its traceback, so the skipped check is visible.
     assert any(r.levelname == "ERROR" and r.exc_info for r in caplog.records)
+
+
+def _stage_running(session: Session, ticket: Ticket) -> None:
+    """Where `start_run` leaves a dispatched stage, so the hold has a status to move."""
+    orch = OrchestrationService(session)
+    orch.ensure_workflow_instance(ticket)
+    instance, stages = orch._resolve_stages(ticket)
+    # The key the `dispatch` fixture's runs carry: it read an empty cursor.
+    stage_key = "implement"
+    ticket.workflow_stage_key = stage_key
+    set_stage_status(ticket, instance, stages, stage_key, StageStatus.RUNNING)
+    session.add(instance)
+    session.add(ticket)
+    session.commit()
+    assert ticket.workflow_stage_status == StageStatus.RUNNING
+
+
+def _parks(session: Session, ticket: Ticket) -> list[Approval]:
+    return list(
+        session.exec(
+            select(Approval).where(
+                Approval.ticket_id == ticket.id, Approval.kind == ApprovalKind.STAGE_PARK
+            )
+        ).all()
+    )
+
+
+def _decisions(session: Session, ticket: Ticket) -> set[str]:
+    rows = session.exec(
+        select(DomainEvent).where(
+            DomainEvent.ticket_id == ticket.id,
+            DomainEvent.type == EventType.ORCHESTRATOR_DECISION,
+        )
+    ).all()
+    return {json.loads(row.payload_json)["decision"] for row in rows}
