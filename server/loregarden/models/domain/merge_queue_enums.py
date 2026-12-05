@@ -76,6 +76,8 @@ class MergeQueueAdmission(StrEnum):
     NO_PULL_REQUEST = "no_pull_request"
     DUPLICATE_HEAD = "duplicate_head"
     NO_TICKET = "no_ticket"
+    #: The ticket is a nightly canary, which never lands (`canary_guard`).
+    CANARY = "canary"
 
 
 class MergeQueueAction(StrEnum):

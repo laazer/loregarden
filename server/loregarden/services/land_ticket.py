@@ -28,6 +28,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.branch_names import resolve_ticket_branch
+from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.git_automation_config import base_branch
 from loregarden.services.git_merge_noco import (
     describe_signing,
@@ -178,6 +179,21 @@ def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandR
     anything and `landing` blocks the terminal stage with the verification's own
     words (lg-milestone-that-1238).
     """
+    # Before the receipt's writer: a canary is refused before anything is
+    # attempted, so there is no landing for a receipt to record.
+    refused = canary_refusal(session, ticket, writer="land_ticket")
+    if refused is not None:
+        return LandResult(
+            ok=False,
+            branch=resolve_ticket_branch(ticket),
+            target=target_branch_name(session, ticket, workspace),
+            detail=refused,
+        )
+    return _land(session, ticket, workspace)
+
+
+def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
+    """`land_ticket` for a ticket that may land."""
     repo_root = resolve_workspace_root(workspace)
     branch = resolve_ticket_branch(ticket)
     base = base_branch(workspace)

@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from loregarden.models.domain.process_enums import AgentTransport
@@ -50,6 +50,18 @@ class Settings(BaseSettings):
     #: to notice; 0 or less turns the timer off and leaves repair to startup,
     #: which is the cadence this replaced.
     reconcile_interval_seconds: float = 30.0
+    #: The nightly workspace canary (`services.nightly_canary`), started by the
+    #: reconciliation pass. Off here turns it off everywhere; a workspace's
+    #: profile (`canary.enabled`) turns it off for that workspace alone.
+    nightly_canary_enabled: bool = True
+    #: The UTC hour a night's canaries may start from (7 is 02:00 US Eastern),
+    #: and how many hours after it they still may. A server down for the whole
+    #: window skips that night rather than starting one mid-day.
+    nightly_canary_utc_hour: int = Field(default=7, ge=0, le=23)
+    nightly_canary_window_hours: int = Field(default=4, ge=1, le=24)
+    #: A canary still unfinished this long after it started is failed, naming
+    #: the stage it was on.
+    nightly_canary_timeout_hours: float = Field(default=8.0, gt=0)
     #: Host the network-wait probe connects to (port 443) to decide whether a
     #: ticket parked on an unreachable provider can resume. Empty disables
     #: network waits: an unreachable provider then spends its transient retries.

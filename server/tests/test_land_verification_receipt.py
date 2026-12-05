@@ -111,8 +111,9 @@ def session_fixture(isolated_db):
 
 #: The functions in `land_ticket` that may record a landing. A `_record` call in
 #: any other function is a landing path this file does not exercise, and
-#: therefore one the receipt may silently skip.
-RECORDING_FUNCTIONS = frozenset({"land_ticket", "_held_without_shared_history"})
+#: therefore one the receipt may silently skip. `_land` is `land_ticket`'s body,
+#: behind its canary guard; the scenarios below reach it through `land_ticket`.
+RECORDING_FUNCTIONS = frozenset({"_land", "_held_without_shared_history"})
 
 
 def _record_call_sites(source: Path) -> dict[str, int]:
@@ -954,7 +955,8 @@ def test_no_verdict_word_is_filtered_out_of_the_outputs_tab(status):
 LANDED_SHA_WRITERS = frozenset(
     {
         ("loregarden/services/land_ticket.py", "_record"),
-        ("loregarden/services/publish_tree.py", "publish_tree"),
+        # `publish_tree`'s body, behind its canary guard.
+        ("loregarden/services/publish_tree.py", "_publish"),
         ("loregarden/testing/prod_shape.py", "_add_landings"),
     }
 )
