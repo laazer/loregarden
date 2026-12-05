@@ -696,9 +696,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "back and the violations returned, so you can fix and retry in the same turn. "
             "Where the workspace has no handoff gate, or its gate cannot run, the handoff is "
             "stored with status `stored_unvalidated` and a reason: nothing checked it, which "
-            "is not the same as it passing, and an error artifact says so on the ticket. Use "
-            "the exact item_key/item labels from the frozen catalog for the "
-            "(from_agent → to_agent) pair (see mandatory_workflow_gates_v1.md)."
+            "is not the same as it passing, and an error artifact says so on the ticket. Write "
+            "the (from_agent → to_agent) pair your stage prompt names from the ticket's "
+            "workflow, with the frozen catalog's exact item_key/item labels when the catalog "
+            "has that pair (see mandatory_workflow_gates_v1.md). A pair the workflow runs is "
+            "stored even when the gate's pair table does not know it."
         ),
         "inputSchema": _tool_schema(
             properties={

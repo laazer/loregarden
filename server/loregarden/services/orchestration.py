@@ -996,10 +996,10 @@ class OrchestrationService:
             set_stage_status(ticket, instance, target.stages, target_key, StageStatus.RUNNING)
         self.session.add(ticket)
         self.session.add(instance)
-        self.session.commit()
-        close_stale_parks(
-            self.session, ticket, target_key, why="Closed when the stage was dispatched again"
-        )
+        # Not committed here: the stage reads RUNNING in the same commit that
+        # writes its run (`commit_keyed_run` below). Committed apart, anything
+        # raising in between left a stage running with no run behind it
+        # (lg-tickets-reach-2975).
 
         # Pin the agent-definition version this run executes under, for
         # reproducibility (which definition produced this run's behavior).
@@ -1031,6 +1031,9 @@ class OrchestrationService:
         ) is not run:
             return kept  # another dispatch of this lane committed first
         self.session.refresh(run)
+        close_stale_parks(
+            self.session, ticket, target_key, why="Closed when the stage was dispatched again"
+        )
 
         event_bus.publish(
             self.session,

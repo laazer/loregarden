@@ -22,7 +22,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE
+from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE, names_a_cause
 from loregarden.services.artifact_content_bound import (
     bound_feed_content,
     feed_content_bytes,
@@ -940,9 +940,25 @@ def record_blocking_issue(
             "command": "",
         },
     )
+    return inline_block_reason(message, stage_key)
+
+
+def inline_block_reason(message: str, stage_key: str) -> str:
+    """``message`` as it fits `blocking_issues`: whole, or its opening and a pointer.
+
+    The caller files the whole message where the Timeline tab reads it. An
+    opening with no words (a message that is all frame and symbols) still says
+    so, since the pointer alone is refused (`db.block_text_guard`).
+    """
+    message = strip_ansi(message or "")
+    if len(message) <= BLOCKING_ISSUE_INLINE_LIMIT:
+        return message
     pointer = f"Stage '{stage_key}'" if stage_key else "This stage"
     tail = f" … ({pointer} {BLOCKING_POINTER_PHRASE} for the rest.)"
-    return _opening(message, BLOCKING_ISSUE_INLINE_LIMIT - len(tail)) + tail
+    opening = _opening(message, BLOCKING_ISSUE_INLINE_LIMIT - len(tail))
+    if not names_a_cause(opening):
+        opening = "The failure printed no words, only symbols"
+    return opening + tail
 
 
 #: Box-drawing and block characters: a CLI's banner and frames, which carry no

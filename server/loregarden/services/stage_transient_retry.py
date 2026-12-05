@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 
 from loregarden.models.domain import (
     AgentRun,
@@ -219,6 +220,29 @@ def record_transient_retry(
         )
     )
     session.commit()
+
+
+def recharge_after_requeue(
+    session: Session,
+    ticket_id: str,
+    stage_key: str,
+    *,
+    charged: int,
+    reason: str,
+    message: Callable[[int], str],
+) -> None:
+    """Bring the stage's markers back up to ``charged`` after a requeue cleared them.
+
+    `requeue_stage` gives the stage a fresh budget (`refresh_stage_retry_budget`
+    → `clear_transient_retries`), so a caller that counts what was spent, requeues,
+    then records one more re-run leaves one marker every time and its budget never
+    fills. ``charged`` is what was spent before the requeue plus this re-run;
+    ``message(attempt)`` words the marker for the 1-based attempt it records.
+    """
+    for attempt in range(count_transient_retries(session, ticket_id, stage_key), charged):
+        record_transient_retry(
+            session, ticket_id, stage_key, run_id="", reason=reason, message=message(attempt + 1)
+        )
 
 
 def armed_for_run(session: Session, ticket_id: str, stage_key: str, run_id: str) -> bool:

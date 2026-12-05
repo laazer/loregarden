@@ -353,6 +353,7 @@ def _args_for(
             "question": "Smoke: keep the default?",
             "options": ["Yes", "No"],
             "default": "Yes",
+            "default_changes": {},
             "confidence": "high",
             "reversibility": "easy",
             "affects": stage_key,
