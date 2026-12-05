@@ -123,7 +123,7 @@ def test_gate_failure_keeps_blocking_issues_short_and_files_full_output_as_error
 
     ticket, profile = _setup_ticket_at_test_break(db_session, tmp_path)
     # Opt out of the inline agent-fix retry so this exercises the terminal
-    # pause-for-human path, where blocking_issues is deliberately a short pointer.
+    # pause-for-human path, where blocking_issues is deliberately short.
     profile.gates.autofix_agent_fallback = False
 
     def fake_execute(self, run: AgentRun, worker_ticket: Ticket, **kwargs):
@@ -140,9 +140,10 @@ def test_gate_failure_keeps_blocking_issues_short_and_files_full_output_as_error
     builtin.execute(ticket, profile, max_stages=1)
 
     db_session.refresh(ticket)
+    # Short, and the gate's own words rather than a pointer to them alone
+    # (lg-tickets-reach-2976); a long dump is cut and points at the rest.
     assert len(ticket.blocking_issues) < 200
-    assert "Timeline tab" in ticket.blocking_issues
-    assert "(command:" not in ticket.blocking_issues
+    assert ticket.blocking_issues.startswith("Transition gate failed at 'test-break': exit code 1")
 
     error_artifacts = db_session.exec(
         select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == "error")
@@ -268,7 +269,7 @@ def test_autofix_agent_fallback_retries_inline_then_pauses_after_max_attempts(
     assert ticket.workflow_stage_key == "test-break"
     assert ticket.workflow_stage_status == StageStatus.BLOCKED
     assert ticket.block_kind is not None
-    assert "Timeline tab" in ticket.blocking_issues
+    assert "exit code 1" in ticket.blocking_issues
     assert len(ticket.blocking_issues) < 200
     [orch_run] = db_session.exec(
         select(OrchestrationRun).where(OrchestrationRun.ticket_id == ticket.id)
@@ -342,7 +343,7 @@ def test_autofix_agent_fallback_budget_persists_across_separate_orchestration_ru
     assert ticket.state == TicketState.BLOCKED
     assert ticket.workflow_stage_key == "test-break"
     assert ticket.workflow_stage_status == StageStatus.BLOCKED
-    assert "Timeline tab" in ticket.blocking_issues
+    assert "exit code 1" in ticket.blocking_issues
 
 
 def test_autofix_commits_a_file_the_fixer_creates_in_a_real_repo(

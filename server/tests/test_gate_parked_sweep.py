@@ -7,12 +7,15 @@ gate failed at '<stage>'; rerouted for rework", and nothing behind it.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from loregarden.core.workflow_loader import get_template_stages, sync_workflow_templates
 from loregarden.models.domain import (
+    Artifact,
+    ArtifactKind,
     OrchestrationRun,
     OrchestrationRunStatus,
     StageStatus,
@@ -25,7 +28,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.gate_parked_sweep import (
     PARKED_MESSAGE,
-    PARKED_POINTER,
+    PARKED_REASON,
     block_parked,
     parked_by_gate,
 )
@@ -34,6 +37,7 @@ from loregarden.services.invariants import run_invariant
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import parse_stage_map, stages_up_to_done_json
 from sqlmodel import Session, select
+from tests.test_block_text_guard import _store_raw
 
 STAGE = "test-break"
 T0 = datetime(2026, 10, 23, 12, 26, tzinfo=timezone.utc)
@@ -76,10 +80,15 @@ def parked_fixture(db_session: Session, tmp_path: Path) -> Ticket:
         work_item_type=WorkItemType.TASK,
         workflow_stage_key=STAGE,
         workflow_stage_status=StageStatus.PENDING,
-        blocking_issues=f"Transition gate failed at '{STAGE}' — see the Timeline tab for details.",
     )
     db_session.add(ticket)
     db_session.commit()
+    # Past the ORM, as the old writer's rows are: the guard refuses this text now.
+    _store_raw(
+        db_session,
+        ticket,
+        f"Transition gate failed at '{STAGE}' — see the Timeline tab for details.",
+    )
     db_session.refresh(ticket)
     db_session.add(
         WorkflowInstance(
@@ -106,15 +115,40 @@ def test_a_parked_ticket_is_found(db_session: Session, parked: Ticket):
     assert [item.ticket.id for item in parked_by_gate(db_session)] == [parked.id]
 
 
-def test_blocking_it_blocks_ticket_and_stage_with_the_pointer(db_session: Session, parked: Ticket):
+def test_blocking_it_blocks_ticket_and_stage_and_says_the_output_was_not_kept(
+    db_session: Session, parked: Ticket
+):
     assert block_parked(db_session, parked_by_gate(db_session)) == 1
 
     db_session.refresh(parked)
     assert parked.state == TicketState.BLOCKED
     assert _stage_status(db_session, parked) == StageStatus.BLOCKED
-    assert parked.blocking_issues == PARKED_POINTER.format(stage=STAGE)
+    assert parked.blocking_issues == PARKED_REASON.format(stage=STAGE)
     assert parked.block_kind is not None, "the block is settled, not left for a later sweep"
     assert parked_by_gate(db_session) == [], "a blocked ticket is no longer parked"
+
+
+def test_blocking_it_names_the_gates_own_words_when_they_were_kept(
+    db_session: Session, parked: Ticket
+):
+    """blob-mesh-surface-92's gate said "todo_validation_check FAIL"; the pointer
+    it was blocked with said only where to look (lg-tickets-reach-2976)."""
+    db_session.add(
+        Artifact(
+            ticket_id=parked.id,
+            kind=ArtifactKind.ERROR,
+            title=f"Transition gate failed — {STAGE}",
+            content_json=json.dumps(
+                {"message": "--- todo_validation_check FAIL ---", "stage_key": STAGE}
+            ),
+        )
+    )
+    db_session.commit()
+
+    block_parked(db_session, parked_by_gate(db_session))
+
+    db_session.refresh(parked)
+    assert parked.blocking_issues == "--- todo_validation_check FAIL ---"
 
 
 def test_a_ticket_restarted_since_is_not_parked(db_session: Session, parked: Ticket):
