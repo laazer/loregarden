@@ -159,6 +159,7 @@ from loregarden.services.unresolved_ledger import (
 from loregarden.services.unresolved_ledger import (
     repair_unaudited_open_shrink as _repair_open_shrink_findings,
 )
+from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
 from loregarden.services.worktree_invariants import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
@@ -1378,6 +1379,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     UNAVAILABLE_GATES_ARE_NOT_WORK,
     CAPACITY_WAITS_ARE_NOT_WORK,
     CAPACITY_BLOCKS_RESUME,
+    UNRUN_GATES_RETRY,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
     PARENTS_RUN_THEIR_OWED_GATE,
     NO_WAIT_LOOP_THROUGH_A_PARENT,

@@ -235,7 +235,7 @@ def test_the_retry_is_on_the_gate_evaluation_event(db_session, monkeypatch, tmp_
 # ---- who it goes to --------------------------------------------------------
 
 
-def test_a_timeout_blocks_for_a_person_as_harness_not_for_the_agent(db_session):
+def test_a_timeout_parks_for_a_retry_as_harness_not_for_the_agent(db_session):
     ticket = _unavailable_gate_blocks(
         db_session,
         "Gate command timed out after 5s (load average 30.1 on 10 CPUs), on its retry too",
@@ -245,7 +245,7 @@ def test_a_timeout_blocks_for_a_person_as_harness_not_for_the_agent(db_session):
     assert ticket.state is TicketState.BLOCKED
     assert ticket.block_kind is BlockKind.HARNESS
     assert "timed out twice" in ticket.blocking_issues
-    assert "Raise its timeout" in ticket.blocking_issues
+    assert "re-runs by itself, with no agent run" in ticket.blocking_issues
 
 
 def test_a_timed_out_gate_filed_as_work_is_refiled_as_harness(db_session):

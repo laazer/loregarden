@@ -129,6 +129,7 @@ from loregarden.services.invariant_registry import (
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     UNJUDGED_GATES_CLOSE,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
+    UNRUN_GATES_RETRY,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
@@ -316,6 +317,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After the re-filing above, so a capacity block it just re-filed as harness
     # is resumed in the same pass once the line is clear (lg-machine-resource-2621).
     _invariant(CAPACITY_BLOCKS_RESUME),
+    _invariant(UNRUN_GATES_RETRY),
     # Periodic by the same rule: it acts only on tickets still blocked on the
     # stage a network wait parked, with no orchestration behind them, and only
     # once the provider answers. It probes nothing when nothing is waiting.
