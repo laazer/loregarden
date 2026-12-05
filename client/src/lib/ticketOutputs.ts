@@ -1,5 +1,5 @@
 import type { TicketArtifactItem } from "../api/types";
-import { openReader, type ReaderBadge } from "../state/readerStore";
+import { openReader, type ReaderBadge, type ReaderPartial } from "../state/readerStore";
 import { isRecord } from "./structuredContent";
 import { isErrorOutput, reportVerdict } from "./ticketTimeline";
 import { formatLocalTimestamp, parseTimestamp } from "./timestamps";
@@ -36,14 +36,18 @@ export function verdictTone(status: string): ReaderBadge["tone"] {
   return PASSING.has(status) ? "good" : FAILING.has(status) ? "bad" : "warn";
 }
 
-/** A handoff's checklist score: `required_items_met` of `total_required_items`. */
+/** A handoff's checklist score: the required items whose claim still stands, of
+ * `total_required_items`. `required_items_met` is the workspace gate's looser count
+ * (complete with evidence), and was the strict one on handoffs written before
+ * `required_items_proven` existed. */
 function handoffScore(content: unknown): ReaderBadge | null {
   const handoff = isRecord(content) && isRecord(content.handoff) ? content.handoff : null;
   if (!handoff) return null;
-  const met = handoff.required_items_met;
+  const proven = handoff.required_items_proven;
+  const met = typeof proven === "number" ? proven : handoff.required_items_met;
   const total = handoff.total_required_items;
   if (typeof met !== "number" || typeof total !== "number" || total === 0) return null;
-  return { text: `${met}/${total} required met`, tone: met === total ? "good" : "warn" };
+  return { text: `${met}/${total} required proven`, tone: met === total ? "good" : "warn" };
 }
 
 /** What an output concluded, when it says: the reader shows it beside the title. */
@@ -58,22 +62,65 @@ export function outputBadge(item: TicketArtifactItem): ReaderBadge | null {
 }
 
 /**
+ * Where the rest of a shortened row lives, so the reader can fill itself in.
+ *
+ * `undefined` for a row the feed returned whole, which is every row under the
+ * feed's per-row bound — `openReader` then has nothing to fetch.
+ */
+function partialOf(item: TicketArtifactItem, ticketId: string): ReaderPartial | undefined {
+  if (!item.content_truncated) return undefined;
+  return {
+    ticketId,
+    artifactId: item.id,
+    shownBytes: item.content_shown_bytes,
+    totalBytes: item.content_bytes,
+  };
+}
+
+/**
+ * The `partial` tag's accessible name, in the operator's own question: am I
+ * looking at the whole of this output, or only its beginning?
+ *
+ * The per-row size belongs here and not in a toolbar note, because two
+ * shortened rows show different amounts of themselves.
+ */
+export function partialTagLabel(item: TicketArtifactItem): string {
+  const whole = `open the row to read all ${formatBytes(item.content_bytes)}`;
+  const shown =
+    typeof item.content_shown_bytes === "number"
+      ? `only the first ${formatBytes(item.content_shown_bytes)} is in this table`
+      : "only the beginning of it is in this table";
+  return `partial — ${shown}; ${whole}`;
+}
+
+/**
  * Open an output in the reader, placed: what kind it is, which stage it came
  * from, when, against which commit. `stage` is where the caller placed it on
  * the timeline, when that is more than the row itself records.
+ *
+ * Synchronous, deliberately: the row already carries the head of its content,
+ * which is where a reader starts, so the pane opens on this call and the rest
+ * (when the feed shortened the row) arrives behind it. `ticketId` is the
+ * address the reader completes the document from.
  */
-export function openOutput(item: TicketArtifactItem, stage?: string): void {
+export function openOutput(
+  item: TicketArtifactItem,
+  options: { ticketId: string; stage?: string },
+): void {
   const place = [
     item.kind,
-    stage || item.stage_key,
+    options.stage || item.stage_key,
     formatLocalTimestamp(item.created_at),
     item.commit_sha ? `commit ${item.commit_sha.slice(0, 8)}` : "",
     formatBytes(item.content_bytes),
   ].filter(Boolean);
   openReader({
+    id: item.id,
     title: outputTitle(item),
     subtitle: place.join(" · "),
     badge: outputBadge(item) ?? undefined,
     content: item.content,
+    ticketId: options.ticketId,
+    partial: partialOf(item, options.ticketId),
   });
 }

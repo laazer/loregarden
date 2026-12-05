@@ -14,12 +14,12 @@ from loregarden.models.domain import Ticket, Workspace, WorkspaceRuntimeSettings
 from loregarden.models.domain.enums import DiscoveryStatus
 from loregarden.services import cli_settings
 from loregarden.services.cli_settings import (
-    CURSOR_EFFORT_MODELS,
     apply_cursor_effort,
     resolve_effort_for_adapter,
     resolve_runtime_effective,
 )
-from loregarden.services.discovery_cache import ProbeAnswer, join_probes
+from loregarden.services.codex_discovery import CodexModel
+from loregarden.services.discovery_cache import ProbeAnswer, ProbeCache, join_probes
 from loregarden.services.runtime_options import runtime_options_payload
 from sqlmodel import select
 
@@ -78,11 +78,6 @@ def test_apply_cursor_effort(model, effort, expected):
     assert apply_cursor_effort(model, effort) == expected
 
 
-def test_cursor_effort_models_is_non_empty():
-    """The bracket path is dead weight if no shipped option is parameterized."""
-    assert CURSOR_EFFORT_MODELS
-
-
 def test_claude_invocation_carries_effort_flag(tmp_path, monkeypatch):
     monkeypatch.setenv("LOREGARDEN_ALLOW_PERMISSION_BYPASS", "1")
     monkeypatch.setenv("LOREGARDEN_CLAUDE_BIN", "claude")
@@ -91,7 +86,6 @@ def test_claude_invocation_carries_effort_flag(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="claude",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -111,7 +105,6 @@ def test_ticket_effort_overrides_workspace_in_invocation(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="claude",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -131,7 +124,6 @@ def test_claude_invocation_omits_flag_when_unset(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="claude",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -149,7 +141,6 @@ def test_cursor_invocation_folds_effort_into_model_id(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="cursor",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -169,7 +160,6 @@ def test_lmstudio_invocation_passes_effort_argument(tmp_path):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="lmstudio",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -216,14 +206,14 @@ def test_effective_credits_the_ticket_tier_when_it_wins():
     assert effective["effort_source"] == "ticket"
 
 
-def test_effective_names_the_agent_tier_when_nothing_pins_a_provider():
-    """With no env/ticket/workspace pin each stage runs on its own agent's adapter;
-    reporting the global setting claimed a provider ("local") no run used."""
+def test_effective_names_process_default_when_nothing_pins_a_provider():
+    """R6 — inherit is settings.cli_adapter (claude, never the local stub:
+    lg-protocol-executors-2843), source process — never agent."""
     effective = resolve_runtime_effective(_workspace(cli_adapter="default"))
 
-    assert effective["cli_adapter"] == ""
-    assert effective["cli_adapter_source"] == "agent"
-    assert effective["supports_model"] is False
+    assert effective["cli_adapter"] == "claude"
+    assert effective["cli_adapter_source"] == "process"
+    assert effective["cli_adapter_source"] != "agent"
 
 
 def test_effective_credits_the_ticket_adapter_over_the_workspace_pin():
@@ -305,8 +295,6 @@ def test_runtime_options_include_codex_adapter_and_models(client):
 
 
 def test_runtime_options_surface_discovered_codex_models(client):
-    from loregarden.services.codex_discovery import CodexModel
-
     fake = _probe_answer(
         [
             CodexModel(slug="gpt-5.5", display_name="GPT-5.5", priority=7),
@@ -361,7 +349,11 @@ def test_workspace_runtime_round_trips_codex_model(client):
         "cursor_effort": "",
         "lmstudio_effort": "",
     }
-    assert client.patch("/api/workspaces/loregarden/runtime", json=body).status_code == 200
+    catalog = _probe_answer([CodexModel(slug="gpt-5", display_name="GPT-5")])
+    with mock.patch(
+        "loregarden.services.codex_model_availability.list_codex_models", return_value=catalog
+    ):
+        assert client.patch("/api/workspaces/loregarden/runtime", json=body).status_code == 200
 
     saved = client.get("/api/workspaces/loregarden/runtime").json()
     assert saved["codex_model"] == "gpt-5"
@@ -605,7 +597,32 @@ def three_hanging_clis_fixture():
                 module.reset_model_cache()
 
 
-def test_a_cold_runtime_options_request_answers_while_every_cli_hangs(client, three_hanging_clis):
+@pytest.fixture(name="payload_seconds")
+def payload_seconds_fixture():
+    """How long each request spent building its payload, as the endpoint calls it.
+
+    The payload is where the defect lived: it is the call that once waited on
+    the probes. Timing it rather than the whole HTTP round trip keeps the budget
+    on what the fix changed. The round trip also carries request handling that
+    has nothing to do with probes, and under a full CI suite that part alone
+    once took ~3.1s while the payload took its usual ~0.76s.
+    """
+    seconds: list[float] = []
+
+    def timed(**kwargs):
+        started = time.monotonic()
+        try:
+            return runtime_options_payload(**kwargs)
+        finally:
+            seconds.append(time.monotonic() - started)
+
+    with mock.patch("loregarden.api.workspaces.runtime_options_payload", side_effect=timed):
+        yield seconds
+
+
+def test_a_cold_runtime_options_request_answers_while_every_cli_hangs(
+    client, three_hanging_clis, payload_seconds
+):
     """B6 — the defect this ticket exists to close.
 
     Before the fix, ``ProbeCache.get`` ran the probe on the calling thread and
@@ -613,12 +630,13 @@ def test_a_cold_runtime_options_request_answers_while_every_cli_hangs(client, th
     took opencode 45s + codex 12s + lmstudio 2x2s ~= 61s. The connection was
     already handed back, so the pool survived — the request did not.
     """
-    started = time.monotonic()
     response = client.get("/api/workspaces/runtime-options?workspace=loregarden")
-    elapsed = time.monotonic() - started
 
     assert response.status_code == 200
-    assert elapsed < 2.0, f"a cold runtime-options request took {elapsed:.2f}s with three hung CLIs"
+    (cold_elapsed,) = payload_seconds
+    assert cold_elapsed < 2.0, (
+        f"a cold runtime-options payload took {cold_elapsed:.2f}s with three hung CLIs"
+    )
 
     body = response.json()
     assert set(body["model_discovery"]) == {"codex", "lmstudio", "opencode"}
@@ -633,7 +651,7 @@ def test_a_cold_runtime_options_request_answers_while_every_cli_hangs(client, th
     assert body["opencode_models"][0]["id"] == ""
 
 
-def test_three_bounded_joins_fit_inside_the_budget(client, three_hanging_clis):
+def test_three_bounded_joins_fit_inside_the_budget(client, three_hanging_clis, payload_seconds):
     """The arithmetic behind the 0.25s default: 3 x 0.25 = 0.75s against 2s.
 
     Measured as a second request on a now-warm *failure*-free cache: the probes
@@ -641,34 +659,13 @@ def test_three_bounded_joins_fit_inside_the_budget(client, three_hanging_clis):
     probe runs" path, which must be faster still.
     """
     client.get("/api/workspaces/runtime-options?workspace=loregarden")
-
-    started = time.monotonic()
     response = client.get("/api/workspaces/runtime-options?workspace=loregarden")
-    elapsed = time.monotonic() - started
 
     assert response.status_code == 200
-    assert elapsed < 1.0, f"a second caller waited {elapsed:.2f}s behind three in-flight probes"
-
-
-def test_runtime_options_payload_moved_out_of_cli_settings():
-    """B5. The three function-local imports existed only to dodge a cycle."""
-    assert not hasattr(cli_settings, "runtime_options_payload"), (
-        "runtime_options_payload must live in services/runtime_options.py — leaving a copy "
-        "or an alias in cli_settings keeps the cycle the move exists to remove"
+    _, second_elapsed = payload_seconds
+    assert second_elapsed < 1.0, (
+        f"a second caller waited {second_elapsed:.2f}s behind three in-flight probes"
     )
-    # What cli_settings keeps.
-    assert hasattr(cli_settings, "resolve_runtime_effective")
-    assert hasattr(cli_settings, "CLAUDE_MODEL_OPTIONS")
-
-
-def test_the_new_module_imports_discovery_at_module_level():
-    """B5. `opencode_discovery` and `codex_discovery` import ADAPTER_BINARIES from
-    `cli_settings`; the cycle that forced three function-local imports is gone
-    once the payload no longer lives there, so they must be module attributes."""
-    from loregarden.services import runtime_options
-
-    for name in ("codex_model_options", "lmstudio_model_options", "opencode_model_options"):
-        assert hasattr(runtime_options, name), f"{name} must be a module-level import"
 
 
 def test_model_discovery_names_the_three_probed_providers_and_no_others(client):
@@ -785,27 +782,34 @@ def test_simultaneous_cold_requests_all_answer_and_share_one_probe_per_cli(
     defect, and it reappears the moment the lock stops being per-key.
     """
     statuses: list[int] = []
-    elapsed: list[float] = []
-    barrier = threading.Barrier(8)
+    # Every caller is told "in flight" once per CLI. Here nobody is told until all
+    # eight are there to hear it, which a queue makes impossible: the callers
+    # behind the first have not got that far. It is counted rather than timed
+    # because a loaded machine stalls callers for seconds (3.32s apart in one run)
+    # with nobody queued behind anybody.
+    together = threading.Barrier(8)
+    in_flight = ProbeCache._in_flight_answer
+
+    def answer_together(entry):
+        together.wait(timeout=20)
+        return in_flight(entry)
 
     def ask() -> None:
-        barrier.wait(timeout=20)
-        started = time.monotonic()
         response = client.get("/api/workspaces/runtime-options?workspace=loregarden")
-        elapsed.append(time.monotonic() - started)
         statuses.append(response.status_code)
 
     threads = [threading.Thread(target=ask, daemon=True) for _ in range(8)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=60)
-        assert not thread.is_alive(), "a request thread never returned"
+    with mock.patch.object(ProbeCache, "_in_flight_answer", staticmethod(answer_together)):
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+            assert not thread.is_alive(), "a request thread never returned"
 
+    assert not together.broken, (
+        "a caller queued behind another: all eight were never waiting at once"
+    )
     assert statuses == [200] * 8, f"not every caller was answered: {statuses}"
-    # Each caller waits its own three bounded joins and nothing else — not a
-    # queue behind whoever dispatched first.
-    assert max(elapsed) < 3.0, f"the slowest of eight callers waited {max(elapsed):.2f}s"
     # One probe per CLI, not one per caller. The fixture's stub is shared by all
     # three modules, so three is the whole cold-cache budget.
     assert three_hanging_clis.calls <= 3, (

@@ -16,8 +16,9 @@ from pathlib import Path
 
 import pytest
 from loregarden.services.git_subprocess import scrubbed_git_env
+from tests.repo_paths import REPO_ROOT
 
-_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = REPO_ROOT
 _HOOK = _ROOT / ".claude" / "hooks" / "pr_duplicate_work_precheck.py"
 _spec = importlib.util.spec_from_file_location("pr_duplicate_work_precheck", _HOOK)
 hook = importlib.util.module_from_spec(_spec)
@@ -95,6 +96,14 @@ def test_an_unknown_branch_passes_with_a_note_not_silently(repo):
     verdict = _decide("gh pr create --head nope --title t --body b", repo)
     assert verdict is not None and verdict[0] is None
     assert "did not run" in verdict[1]
+
+
+def test_a_repository_with_no_integration_branch_is_left_alone(tmp_path):
+    """No tree has landed anything, so nothing can be duplicated, and the plugin says nothing."""
+    repo = tmp_path / "plain"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    assert _decide("gh pr create --head nope --title t --body b", repo) is None
 
 
 def test_the_script_speaks_the_hook_protocol(repo):

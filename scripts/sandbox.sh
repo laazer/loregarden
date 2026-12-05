@@ -34,6 +34,23 @@ for arg in "$@"; do
   esac
 done
 
+# Before anything starts Vite: under a Node older than client/package.json
+# engines.node, Vite dies on syntax it cannot parse and the process still exits
+# 0, so the client simply never appears. Refused here, above the snapshot, so a
+# bad node costs one line instead of a ~2.5 GB copy. Same wording as
+# scripts/dev-client.sh, so the two launchers never describe one machine
+# differently; the checker owns the version found and the range required.
+if ! command -v node >/dev/null 2>&1; then
+  echo "sandbox: node not found — install a Node matching client/package.json engines.node (\`nvm use\` in the repo root reads .nvmrc)" >&2
+  exit 1
+fi
+# any non-zero, not just 1: the checker's exit 2 ("cannot check the Node
+# version") is no evidence the bad state was avoided.
+if ! node_problem="$(node "$ROOT/client/scripts/check-node-version.cjs" 2>&1)"; then
+  echo "sandbox: $node_problem — run \`nvm use\` in the repo root (reads .nvmrc), or install a supported Node" >&2
+  exit 1
+fi
+
 # shellcheck source=lib/primary-checkout.sh
 source "$ROOT/scripts/lib/primary-checkout.sh"
 if [[ "$seeded" == 0 ]] && ! resolve_primary_checkout >/dev/null; then
@@ -42,6 +59,19 @@ if [[ "$seeded" == 0 ]] && ! resolve_primary_checkout >/dev/null; then
 fi
 
 ENV_FILE="$SNAP/env.sh"
+
+# Installed ABOVE the redirects that create "$ENV_FILE.tmp", not after them: a
+# failed snapshot used to leave a zero-byte env.sh.tmp behind, so a failure cost
+# the disk of a success and a retry needed manual cleanup. The server kill stays
+# here too, since one trap is simpler than two.
+server_pid=""
+cleanup() {
+  [[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null
+  rm -f "$ENV_FILE.tmp"
+  return 0
+}
+trap cleanup EXIT INT TERM
+
 if [[ "$keep" == 1 && -f "$ENV_FILE" ]]; then
   echo "sandbox: reusing the snapshot in $SNAP"
 elif [[ "$seeded" == 1 ]]; then
@@ -74,10 +104,6 @@ export LOREGARDEN_DEV_PORT="$SERVER_PORT"
 # server then proves it on boot (services/sandbox_endpoint.py) before any agent runs.
 export LOREGARDEN_API_URL="http://127.0.0.1:$SERVER_PORT"
 export LOREGARDEN_MCP_URL="$LOREGARDEN_API_URL/mcp"
-
-server_pid=""
-cleanup() { [[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null || true; }
-trap cleanup EXIT INT TERM
 
 # Both halves register as branch instances (sandbox-server, sandbox-client): the
 # server's own registration stands down in a sandbox, so it never claims main.

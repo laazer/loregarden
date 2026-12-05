@@ -40,6 +40,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.ci_autofix_dispatch import block_for_ci, dispatch_ci_fix
 from loregarden.services.ci_checks import (
     OpenPullRequest,
@@ -48,12 +49,16 @@ from loregarden.services.ci_checks import (
     failure_logs,
     rollup,
 )
-from loregarden.services.git_branch import resolve_ticket_branch
 from loregarden.services.git_merge_noco import rev
 from loregarden.services.publish_tree import published_branch
 from loregarden.services.root_integration_sync import take_integration_branch
-from loregarden.services.target_branch import TargetBranchError, integration_branch_for
+from loregarden.services.target_branch import (
+    TargetBranchError,
+    integration_branch_for,
+    subtree_root,
+)
 from loregarden.services.ticket_ids import resolve as resolve_external_id
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
@@ -156,6 +161,15 @@ class CIService:
             )
         ).first()
 
+    def _is_latest(self, ticket_id: str, result: CIRunResult) -> bool:
+        """Whether ``result`` is what `latest_result` reports for the ticket.
+
+        A head pushed back to an older commit re-observes that commit's row,
+        which must be touched again to become the latest.
+        """
+        latest = self.latest_result(ticket_id)
+        return latest is not None and latest.id == result.id
+
     def _last_pass_at(self, ticket_id: str) -> datetime | None:
         row = self.session.exec(
             select(CIRunResult)
@@ -221,7 +235,10 @@ class CIService:
     def _record(
         self, ticket: Ticket, workspace: Workspace, pr: OpenPullRequest, repo_root: Path
     ) -> CIRunResult:
-        result = self._result_for(ticket.id, pr.head_sha) or CIRunResult(
+        existing = self._result_for(ticket.id, pr.head_sha)
+        # Read before anything is mutated, so this query flushes nothing.
+        was_latest = existing is not None and self._is_latest(ticket.id, existing)
+        result = existing or CIRunResult(
             workspace_id=workspace.id,
             ticket_id=ticket.id,
             provider=GITHUB_PROVIDER,
@@ -229,6 +246,7 @@ class CIService:
             pr_number=pr.number,
             logs_url=pr.url,
         )
+        before = (result.status, result.failure_summary)
         status = rollup(pr.checks)
         # A person skipped CI for this commit (`skip_ci_check`); the checks
         # GitHub still reports do not overrule them. A new commit is a new row.
@@ -236,6 +254,14 @@ class CIService:
             result.status = status
         if result.status is CIStatus.FAILING and result.failure_summary is None:
             self._attach_failure(result, pr, repo_root)
+        if was_latest and (result.status, result.failure_summary) == before:
+            # Nothing new: no write, so no database lock. Touching `updated_at`
+            # on every tick for every open PR was a write per PR every two
+            # minutes, each one a chance to queue behind another writer and
+            # fail with "database is locked". `updated_at` means the last
+            # change, which is what `latest_result`, `_last_pass_at` and
+            # `prune_logs` read it as.
+            return result
         result.updated_at = _now()
         self.session.add(result)
         self.session.commit()
@@ -403,7 +429,7 @@ class CIService:
                 f"{settings.ci_retry_limit} fix attempt(s) ({result.failure_summary}). "
                 "Fix it on the branch and requeue.",
             )
-        reachable = _reachable_branches(ticket)
+        reachable = _reachable_branches(self.session, ticket)
         if branch not in reachable:
             return (
                 AutoFixRefusal.UNREACHABLE_BRANCH,
@@ -468,7 +494,7 @@ class CIService:
         result = self.latest_result(ticket.id)
         if result is None:
             return AutoFixOutcome(None, AutoFixRefusal.NOT_FAILING, "no CI result for this ticket")
-        workspace = self.session.get(Workspace, ticket.workspace_id)
+        workspace = workspace_for_ticket(self.session, ticket)
         if workspace is None:
             return AutoFixOutcome(
                 None, AutoFixRefusal.DISPATCH_FAILED, "the ticket has no workspace"
@@ -510,12 +536,20 @@ class CIService:
         return len(rows)
 
 
-def _reachable_branches(ticket: Ticket) -> tuple[str, ...]:
-    """The PR branches a repair turn on ``ticket`` can commit to: its own, and the
-    integration branch named after it when it roots a tree."""
+def _reachable_branches(session: Session, ticket: Ticket) -> tuple[str, ...]:
+    """The PR branches a repair turn on ``ticket`` can commit to: its own, and
+    its tree's integration branch.
+
+    This asks for ``subtree_root``'s integration branch directly rather than
+    going through ``landing_target``, and deliberately skips its
+    ``root.id == ticket.id`` check: a root ticket's repair turn may still
+    commit to its own tree's integration branch (its children's work lands
+    there before the root's own branch takes it), so the root case is not the
+    base-branch case `landing_target` treats it as for PR duplication.
+    """
     own = resolve_ticket_branch(ticket)
     try:
-        return own, integration_branch_for(ticket)
+        return own, integration_branch_for(subtree_root(session, ticket))
     except TargetBranchError:
         return (own,)
 

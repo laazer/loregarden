@@ -34,6 +34,41 @@ does. Only the second is evidence.
    command and its result, the response body, the failing assertion. The commit
    it applies to is stamped for you.
 
+## Settle every acceptance criterion
+
+The ticket's acceptance criteria are what "done" means, and the workflow checks
+them before the gate: a ticket cannot enter it with a criterion nobody answered
+for. Answering for them is your job. For **each** criterion, by its exact text:
+
+- **Met:** you ran the tests that prove it and they passed. Record it with
+  `loregarden_settle_criterion`, `disposition: "met"`, naming those tests
+  repo-relative (`server/tests/test_x.py::test_name`, or
+  `client/src/.../x.test.ts::"exact test name"`) and a reason saying how they
+  prove it. They are rerun at HEAD before the gate, so name tests that exist and
+  pass, and that actually exercise the criterion. A test named after it that
+  does not reach it is not proof. For a criterion only a real surface can show,
+  attach the evidence first and pass `evidence_artifact_id` instead.
+- **Earlier rejects' tests count.** If the rework brief lists "Tests that show
+  the defect", run them first: a criterion an earlier reject named is not met
+  until its tests pass, and the check before the gate reruns them with whatever
+  you name.
+- **A person's judgment:** feel, look, sound, whether it makes sense to someone
+  new, or a choice that is the owner's. `disposition: "person"` with `judges` and
+  `ask`, one plain question they can answer by looking or using it at normal
+  speed. Prove any measurable part first and name that proof in `reason`. It is
+  never for a fact nobody has tested: that is unmet, and the test is owed. The
+  wording is checked, and a fact is refused.
+- **Not met:** do not record it. Refute (`needs_rework`) and name it in
+  `unmet_criteria`, word for word, with a blocking finding whose `test` fails
+  now (see `findings` in the stage-report contract). Past the ticket's rework budget, criteria
+  named unmet move to their own ticket and this one goes on without them, so
+  name every one that is unmet and nothing that is not.
+
+If your prompt opens with a list of criteria "not answered for", the check
+before the gate sent the ticket back to you: settle those, or refute naming
+them. Delegating a criterion to another ticket is the spec stage's call, not
+yours.
+
 ## Choosing which tests to run
 
 Read `agent_context/agents/common_assets/test_selection_v1.md` and follow it: the

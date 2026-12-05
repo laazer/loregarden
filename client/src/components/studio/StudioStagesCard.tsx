@@ -13,9 +13,8 @@
  * `removeParallelAgent`) had no other caller, so they belong here rather than
  * being passed down as four props. `stageTypeClass` and the two option lists
  * are likewise used nowhere else. What stayed shared — `emptyStage` and
- * `modelOptionsForAdapter`, which the page still calls — moved to
- * `studioWorkflowHelpers`, because importing them back out of the page would be
- * a cycle.
+ * `claudePinModelOptions` — moved to `studioWorkflowHelpers`, because importing
+ * them back out of the page would be a cycle.
  *
  * ## What did not change
  *
@@ -24,13 +23,12 @@
  * change smuggled into a split is the thing a split is least able to show.
  */
 
-import { useId, type Dispatch, type SetStateAction } from "react";
+import { useId, useState, type Dispatch, type SetStateAction } from "react";
 
 import type {
   ClassifyRoute,
   ParallelAgentSpec,
   RuntimeOptions,
-  StudioAgent,
   StudioExitAction,
   StudioExitActionRequirementCatalog,
   StudioExitActionRequirement,
@@ -43,9 +41,11 @@ import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { SkillSelect } from "./SkillSelect";
 import {
+  claudePinModelOptions,
   emptyStage,
   exitActionKeyFromLabel,
-  modelOptionsForAdapter,
+  STAGE_MODEL_EMPTY_LABEL,
+  STAGE_MODEL_HINT,
   type StudioWorkflowDraft,
 } from "./studioWorkflowHelpers";
 
@@ -64,7 +64,6 @@ export interface StudioStagesCardProps {
   setWorkflowDraft: Dispatch<SetStateAction<StudioWorkflowDraft>>;
   isWorkflowReadOnly: boolean;
   agentOptions: { id: string; label: string }[];
-  agents: StudioAgent[];
   /** Skill names, as `/api/agents/skills` returns them. */
   skills: string[];
   exitActionRequirements: StudioExitActionRequirementCatalog | undefined;
@@ -85,7 +84,6 @@ export function StudioStagesCard({
   setWorkflowDraft,
   isWorkflowReadOnly,
   agentOptions,
-  agents,
   skills,
   exitActionRequirements,
   runtimeOptions,
@@ -93,6 +91,20 @@ export function StudioStagesCard({
   selectedWorkflow,
 }: StudioStagesCardProps) {
   const fieldId = useId();
+  // Every stage folds to its header row by default: twelve open forms were the
+  // page. Kept by position, so a stage moved up or down trades open state with
+  // its neighbour; a stage just added opens.
+  const [openStages, setOpenStages] = useState<ReadonlySet<number>>(() => new Set());
+  const toggleStage = (index: number) =>
+    setOpenStages((open) => {
+      const next = new Set(open);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  const allOpen = workflowDraft.stages.length > 0 && openStages.size >= workflowDraft.stages.length;
+  const agentName = (agentId: string) =>
+    agentId ? agentOptions.find((option) => option.id === agentId)?.label ?? agentId : "Human";
   const updateStage = (index: number, patch: Partial<StudioWorkflowStage>) => {
     setWorkflowDraft((draft) => ({
       ...draft,
@@ -147,22 +159,32 @@ export function StudioStagesCard({
               <span className="studio-card-title">Stages</span>
               <span className="studio-stage-count">{workflowDraft.stages.length}</span>
               <div style={{ flex: 1 }} />
+              <Button
+                variant="plain"
+                className="studio-stage-expand-all"
+                onClick={() =>
+                  setOpenStages(allOpen ? new Set() : new Set(workflowDraft.stages.map((_, index) => index)))
+                }
+              >
+                {allOpen ? "Collapse all" : "Expand all"}
+              </Button>
               {!isWorkflowReadOnly && (
-                <button
-                  type="button"
+                <Button
+                  variant="plain"
                   className="studio-add-stage-btn"
-                  onClick={() =>
+                  onClick={() => {
+                    setOpenStages((open) => new Set(open).add(workflowDraft.stages.length));
                     setWorkflowDraft((draft) => ({
                       ...draft,
                       stages: [...draft.stages, emptyStage(draft.stages.length + 1)],
-                    }))
-                  }
+                    }));
+                  }}
                 >
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
                     <path d="M12 5v14M5 12h14" />
                   </svg>
                   Add stage
-                </button>
+                </Button>
               )}
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -177,13 +199,29 @@ export function StudioStagesCard({
                         ? "Parallel"
                         : "Agent";
                 return (
-                  <div key={`${stage.key}-${index}`} className={`studio-stage-card ${typeClass}`}>
+                  <div
+                    key={`${stage.key}-${index}`}
+                    className={`studio-stage-card ${typeClass}${openStages.has(index) ? "" : " is-collapsed"}`}
+                  >
                     <div className="studio-stage-header">
                       <span className="studio-stage-num">{index + 1}</span>
-                      <span style={{ fontFamily: "var(--ui)", fontSize: "var(--fs-body)", fontWeight: 600, color: "var(--tx)" }}>
-                        {stage.name || `Stage ${index + 1}`}
-                      </span>
-                      <span className={`studio-stage-type-badge ${typeClass}`}>{typeLabel}</span>
+                      <Button
+                        variant="plain"
+                        className="studio-stage-toggle"
+                        aria-expanded={openStages.has(index)}
+                        onClick={() => toggleStage(index)}
+                      >
+                        <span className="studio-stage-name">{stage.name || `Stage ${index + 1}`}</span>
+                        <span className={`studio-stage-type-badge ${typeClass}`}>{typeLabel}</span>
+                        {openStages.has(index) ? null : (
+                          <span className="studio-stage-summary">
+                            {stage.stage_type === "parallel"
+                              ? stage.parallel_agents.map((member) => agentName(member.agent_id)).join(", ") ||
+                                "no agents"
+                              : agentName(stage.agent_id)}
+                          </span>
+                        )}
+                      </Button>
                       <div style={{ flex: 1 }} />
                       {!isWorkflowReadOnly && (
                         <>
@@ -590,43 +628,30 @@ export function StudioStagesCard({
                         </div>
                         <div>
                           <label htmlFor={`${fieldId}-${index}-model`} className="studio-stage-field-label">Model override</label>
-                          {(() => {
-                            const stageAgent = agents?.find((a) => a.slug === stage.agent_id);
-                            const modelOptions = modelOptionsForAdapter(
-                              stageAgent?.adapter ?? "claude",
+                          <Select
+                            id={`${fieldId}-${index}-model`}
+                            className="studio-stage-select mono"
+                            value={stage.model}
+                            disabled={isWorkflowReadOnly}
+                            aria-describedby={`${fieldId}-${index}-model-hint`}
+                            onChange={(e) => updateStage(index, { model: e.target.value })}
+                          >
+                            {claudePinModelOptions(
                               runtimeOptions,
-                            );
-                            if (modelOptions) {
-                              return (
-                                <Select
-                                  id={`${fieldId}-${index}-model`}
-                                  className="studio-stage-select mono"
-                                  value={stage.model}
-                                  disabled={isWorkflowReadOnly}
-                                  onChange={(e) => updateStage(index, { model: e.target.value })}
-                                >
-                                  <option value="">— Agent default —</option>
-                                  {modelOptions
-                                    .filter((opt) => opt.id)
-                                    .map((opt) => (
-                                      <option key={opt.id} value={opt.id}>
-                                        {opt.label}
-                                      </option>
-                                    ))}
-                                </Select>
-                              );
-                            }
-                            return (
-                              <Input
-                                id={`${fieldId}-${index}-model`}
-                                className="studio-stage-select mono"
-                                placeholder="Model id"
-                                value={stage.model}
-                                readOnly={isWorkflowReadOnly}
-                                onChange={(e) => updateStage(index, { model: e.target.value })}
-                              />
-                            );
-                          })()}
+                              stage.model,
+                              STAGE_MODEL_EMPTY_LABEL,
+                            ).map((opt) => (
+                              <option key={opt.id || "default"} value={opt.id}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </Select>
+                          <div
+                            id={`${fieldId}-${index}-model-hint`}
+                            style={{ marginTop: 4, fontSize: "var(--fs-micro)", color: "var(--txl)" }}
+                          >
+                            {STAGE_MODEL_HINT}
+                          </div>
                         </div>
                       </div>
                     )}

@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
+from enum import Enum
 
 import httpx
 from fastapi import FastAPI, Request
@@ -23,33 +25,43 @@ from loregarden.api import (
     composer_notes,
     diff_review,
     docker_capacity,
+    done_ticket_ship,
     editor,
     events,
     gate_presets,
     github_issues,
+    handoffs,
     inbox,
     initiatives,
     instance_templates,
+    living_map,
     local_instances,
     machine_disk,
     mcp,
     mcp_servers,
     memory,
+    merge_queue,
     orchestration,
     parallel,
     queue_events,
     queue_lanes,
     queue_management,
     queue_review,
+    reference_areas,
     reference_library,
     reference_repos,
+    reference_research,
+    review,
     runs,
     stage_fanout,
     studio,
     system,
     terminal,
     ticket_autopilot,
+    ticket_claims,
+    ticket_conversation,
     ticket_handoff,
+    ticket_landing,
     ticket_pull_request,
     ticket_studio,
     tickets,
@@ -65,23 +77,32 @@ from loregarden.api import (
 from loregarden.config import settings
 from loregarden.console_logging import configure_console_logging
 from loregarden.core.auth import TokenAuthMiddleware
+from loregarden.core.open_file_limit import raise_open_file_limit
+from loregarden.core.process_boot import mark_booted
+from loregarden.db.retired_tables import drop_retired_tables
 from loregarden.db.session import engine, init_db
+from loregarden.services import reload_hold
+from loregarden.services.autopilot_schedule import start_autopilot_loop
 from loregarden.services.baxter_chat_run_service import fail_interrupted_baxter_chat_turns
 from loregarden.services.branch_triage_run_service import fail_interrupted_branch_triage_turns
 from loregarden.services.btw_run_service import fail_interrupted_asides
 from loregarden.services.chat_branch_sweep import sweep_all_chat_branches
 from loregarden.services.chat_thinking import clear_orphaned_chat_turn_thinking
-from loregarden.services.ci_poll_scheduler import start_ci_poll_loop
+from loregarden.services.chat_wait_watch import resume_chat_waits
+from loregarden.services.ci_poll_scheduler import start_ci_poll_loop, start_merge_queue_fast_loop
 from loregarden.services.drain import begin_drain, end_drain, wait_for_quiescence
+from loregarden.services.follow_main import remember_running_build
 from loregarden.services.github_push_on_edit import start_push_worker
 from loregarden.services.github_sync_scheduler import start_github_sync_loop
-from loregarden.services.initiative_autopilot import start_autopilot_loop
 from loregarden.services.initiative_planner_service import fail_interrupted_planner_turns
+from loregarden.services.instance_idle import start_instance_idle_loop
+from loregarden.services.integration_branch_moves import enable_ref_logs_in_workspaces
 from loregarden.services.local_instances import register_main
 from loregarden.services.orchestration_recovery import resume_interrupted_orchestrations
 from loregarden.services.reconcile_timer import start_reconcile_loop
 from loregarden.services.reconciliation import reconcile_once
 from loregarden.services.reference_survey.feeder import start_survey_loop
+from loregarden.services.reference_survey.research_scheduler import start_research_schedule_loop
 from loregarden.services.run_reattach import reattach_surviving_runs
 from loregarden.services.run_service import (
     fail_interrupted_orchestration_runs,
@@ -118,6 +139,10 @@ def _recover_previous_boot(session: Session) -> None:
     fail_interrupted_planner_turns(session)
     # An aside has no run row of its own, so nothing above would ever reach it.
     fail_interrupted_asides(session)
+    # After the chat reapers: origin turns that were RUNNING are now settled, so
+    # a GONE child can continue without double-inflight. UNKNOWN at boot writes
+    # the Boot UNKNOWN system message; ALIVE keeps watching.
+    resume_chat_waits(session)
     # The turns those four just settled are exactly the ones whose live
     # thinking rows outlived them; nothing is left watching for that text.
     clear_orphaned_chat_turn_thinking(session)
@@ -134,13 +159,16 @@ def _recover_previous_boot(session: Session) -> None:
     # no ticket whose state could say it is finished — and removes only the
     # branches whose content is already in base, where the ref was keeping
     # nothing reachable. Opt-in per workspace; see `chat_branch_sweep`.
+    # Before anything below moves or deletes a branch: git then keeps a
+    # reflog for every ref, so a move is recorded twice (the ledger is the other).
+    enable_ref_logs_in_workspaces(session)
     sweep_all_chat_branches(session)
     # Lanes and parents, from the same pass the timer runs. After the reaps,
     # so the runs they just failed count as finished and the slots they held
     # come back rather than staying claimed by a run this process will never
     # hear from again — and so every child has reached the state it will
     # actually be in before its parents are summarised from it.
-    reconcile_once(session)
+    reconcile_once(session, at_startup=True)
     # Resume only after every orphan row and stranded stage has been made
     # durable. Recovery adds a fresh run; the failed rows remain the audit trail.
     resume_interrupted_orchestrations(session)
@@ -186,25 +214,20 @@ def _start_background_loops() -> list[asyncio.Task]:
         start_push_worker(),
         start_autopilot_loop(),
         start_ci_poll_loop(),
+        start_merge_queue_fast_loop(),
         start_survey_loop(),
+        start_research_schedule_loop(),
+        # A sandbox shares main's instance registry; two sweeps would race, and
+        # the sandbox's snapshot cannot say which runs are live.
+        start_instance_idle_loop(),
     ]
     return [task for task in started if task is not None]
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    configure_console_logging()
-    if not settings.api_token:
-        logger.warning(
-            "LOREGARDEN_API_TOKEN is not set — the API (which writes files and "
-            "runs agents) is reachable by any local process. Set a token to "
-            "require authentication on shared machines."
-        )
-    # A fresh app is never draining. Matters because a test process builds and
-    # tears down many apps in one interpreter, and the flag below outlives the
-    # app that set it.
-    end_drain()
+def _prepare_database_and_recover() -> None:
+    """Migrate, seed, settle what the last process left, and note the build now running."""
     init_db()
+    drop_retired_tables(engine)
     with Session(engine) as session:
         seed_database(session)
         if settings.sandbox:
@@ -216,8 +239,60 @@ async def lifespan(app: FastAPI):
                 "this database is a snapshot and its runs belong to another server"
             )
         else:
+            mark_booted()
             _recover_previous_boot(session)
+    # A sandbox never follows main, but still answers "which build is this?".
+    remember_running_build()
 
+
+class BootMode(Enum):
+    """How much of the boot sequence the lifespan runs. Read from ``app.state.boot_mode``.
+
+    ``FULL`` is the only mode a server runs in. ``PREPARED_TEST_DATABASE`` is the
+    test suite's: the caller hands over a database that is already migrated and
+    seeded (`tests/db_templates.py`), and no previous process exists to recover
+    from, so migrating, seeding, crash recovery and build discovery are skipped.
+    That was about 1.5s and five or more git launches per `client` test. Tests
+    whose subject is boot use the ``booted_client`` fixture, which runs ``FULL``.
+    """
+
+    FULL = "full"
+    PREPARED_TEST_DATABASE = "prepared_test_database"
+
+
+#: pytest sets this for every test phase; no server process has it.
+_PYTEST_PHASE_ENV = "PYTEST_CURRENT_TEST"
+
+
+def _boot_mode(app: FastAPI) -> BootMode:
+    mode: BootMode = app.state.boot_mode
+    if mode is not BootMode.FULL and _PYTEST_PHASE_ENV not in os.environ:
+        # A server that skipped recovery would leave dead runs RUNNING and their
+        # lanes claimed forever. Only a test may ask for it.
+        raise RuntimeError(
+            f"boot mode {mode.value!r} is for the test suite only; refusing to start"
+        )
+    return mode
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    boot_mode = _boot_mode(app)
+    configure_console_logging()
+    raise_open_file_limit()
+    if not settings.api_token:
+        logger.warning(
+            "LOREGARDEN_API_TOKEN is not set — the API (which writes files and "
+            "runs agents) is reachable by any local process. Set a token to "
+            "require authentication on shared machines."
+        )
+    # A fresh app is never draining. Matters because a test process builds and
+    # tears down many apps in one interpreter, and the flag below outlives the
+    # app that set it.
+    end_drain()
+    reload_hold.reset()
+    if boot_mode is BootMode.FULL:
+        _prepare_database_and_recover()
     background_loops = _start_background_loops()
     # After boot, so nothing finds this server before it can answer.
     advertised = register_main()
@@ -249,6 +324,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Loregarden Control Plane", version="0.1.0", lifespan=lifespan)
+app.state.boot_mode = BootMode.FULL
 
 # Order matters: the last-added middleware is outermost. CORS is added last so it
 # wraps auth — it answers preflight and attaches CORS headers even to 401s. Auth
@@ -295,10 +371,15 @@ async def validation_error_response(request: Request, exc: RequestValidationErro
 
 
 app.include_router(tickets.router, prefix="/api")
+app.include_router(ticket_conversation.router, prefix="/api")
 app.include_router(ticket_pull_request.router, prefix="/api")
+app.include_router(ticket_landing.router, prefix="/api")
+app.include_router(ticket_claims.router, prefix="/api")
 app.include_router(ticket_autopilot.router, prefix="/api")
 app.include_router(ticket_handoff.router, prefix="/api")
+app.include_router(handoffs.router, prefix="/api")
 app.include_router(initiatives.router, prefix="/api")
+app.include_router(living_map.router, prefix="/api")
 app.include_router(diff_review.router, prefix="/api")
 app.include_router(workspaces.router, prefix="/api")
 app.include_router(workspace_dashboard.router, prefix="/api")
@@ -311,6 +392,7 @@ app.include_router(composer_notes.router, prefix="/api")
 app.include_router(views.router, prefix="/api")
 app.include_router(system.router, prefix="/api")
 app.include_router(inbox.router, prefix="/api")
+app.include_router(review.router, prefix="/api")
 app.include_router(events.router, prefix="/api")
 app.include_router(docker_capacity.router, prefix="/api")
 app.include_router(machine_disk.router, prefix="/api")
@@ -330,11 +412,15 @@ app.include_router(ticket_studio.router, prefix="/api")
 app.include_router(reference_repos.router, prefix="/api")
 app.include_router(memory.router, prefix="/api")
 app.include_router(reference_library.router, prefix="/api")
+app.include_router(reference_areas.router, prefix="/api")
+app.include_router(reference_research.router, prefix="/api")
 app.include_router(usage.router, prefix="/api")
 app.include_router(ci.router, prefix="/api")
+app.include_router(done_ticket_ship.router, prefix="/api")
 app.include_router(github_issues.router, prefix="/api")
 app.include_router(parallel.router)
 app.include_router(queue_lanes.router)
+app.include_router(merge_queue.router)
 app.include_router(queue_management.router)
 app.include_router(bulk_queue_operations.router)
 app.include_router(queue_review.router)

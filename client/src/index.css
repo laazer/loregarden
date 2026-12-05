@@ -1,4 +1,29 @@
 :root {
+  /* One 44px row on every page. The rail's brand block and its cut-out beside
+     the topbar are sized from the same token, so their edges stay one line. */
+  --topbar-h: 44px;
+  /* The leaf: round on two opposite corners, nearly square on the others. One
+     value for every primary action and every send, so Run and the send arrow
+     are visibly the same control. */
+  --leaf: 18px 3px 18px 3px;
+  /* A drawn leaf, for a mask over a 2:1 box: a stem, a round base, widest a
+     third of the way along, a tip drawn out to a point and lifted a little,
+     and a midrib cut out of the blade. Two rounded corners on a box
+     (0 100% 0 100%) make a pea pod, pointed at both ends with no stem, which
+     is what this replaced. The first has its stem on the left; the second is
+     its mirror, stem on the right. The paths are drawn in the default fill:
+     only a mask's alpha counts. */
+  --leaf-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 14'%3E%3Cpath d='M0 6.55 H4.6 V7.45 H0 Z M4 7 C 4 2.8, 7.6 1.1, 11.6 1.3 C 17.6 1.6, 23 4.4, 28 5.9 C 23 8.6, 17.6 12.2, 11.6 12.6 C 7.6 12.9, 4 11.2, 4 7 Z M5.2 7.35 Q 15 6.75, 25.2 5.95 Q 15 6.1, 5.2 6.75 Z'/%3E%3C/svg%3E");
+  --leaf-mask-mirrored: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 14'%3E%3Cpath transform='matrix(-1 0 0 1 28 0)' d='M0 6.55 H4.6 V7.45 H0 Z M4 7 C 4 2.8, 7.6 1.1, 11.6 1.3 C 17.6 1.6, 23 4.4, 28 5.9 C 23 8.6, 17.6 12.2, 11.6 12.6 C 7.6 12.9, 4 11.2, 4 7 Z M5.2 7.35 Q 15 6.75, 25.2 5.95 Q 15 6.1, 5.2 6.75 Z'/%3E%3C/svg%3E");
+  /* The night ground first drawn behind Baxter's garden on /chat: a little of
+     the accent at the top, fading into the page. The app's backdrop
+     (.app-ambient) and any pane that must paint its own (the sidebar chat)
+     lay it over --bg0. */
+  --garden-ground: radial-gradient(70% 40% at 50% 0%, color-mix(in srgb, var(--ac) 7%, transparent), transparent 70%);
+  /* A sticky header over a pane that shows the ground: opaque enough to read
+     over what scrolls under it, sheer enough not to cut a band out of the sky.
+     Pair it with a backdrop blur. */
+  --garden-veil: color-mix(in srgb, var(--bg0) 86%, transparent);
   /* Native control parts the CSS cannot reach — a <select>'s open list, a
      checkbox, a date picker, a scrollbar — follow this, not the OS. Without it
      a light-mode OS draws them light inside the dark app. A light theme sets
@@ -35,6 +60,8 @@
   --aml: #f5c95a;
   --vio: #9d8cff;
   --vil: #c3b8ff;
+  /* A stage done on an earlier pass that the run will visit again. */
+  --rerun: var(--amb);
   /* Type scale. Six steps, named for what the text is, so a value can move
      without its name lying. Nothing goes below micro (11px): tertiary text at
      8-10px failed to read at all. Sizes above display are hero numbers and the
@@ -110,6 +137,19 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/* An anchor with no class of its own is painted by the browser: link blue,
+   visited purple, neither readable on the dark ground. Give every one the
+   accent token; a component class still wins where it sets its own colour. */
+a {
+  color: var(--ac2);
+  text-decoration: none;
+}
+
+a:hover,
+a:focus-visible {
+  text-decoration: underline;
+}
+
 ::selection {
   background: rgba(111, 174, 143, 0.26);
 }
@@ -162,6 +202,36 @@ body {
 .pane-hide-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* Shared with every surface that offers a copy control — the toast's, the run
+   log's, the ticket modal's. These rules lived in TicketDetailsModal.css, so
+   they reached a component only when that modal happened to have been loaded:
+   the same button rendered unstyled anywhere else. */
+.copy-value-btn {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--txl);
+  cursor: pointer;
+}
+
+.copy-value-btn:hover:not(:disabled),
+.copy-value-btn:focus-visible {
+  background: var(--bg3);
+  border-color: var(--bd);
+  color: var(--tx);
+}
+
+.copy-value-btn.is-copied {
+  color: var(--grn);
 }
 
 button {
@@ -249,9 +319,10 @@ textarea::placeholder {
   inset: 0;
   pointer-events: none;
   z-index: -1;
-  background:
-    radial-gradient(680px 420px at 12% -6%, rgba(111, 174, 143, 0.06), transparent 60%),
-    radial-gradient(720px 480px at 92% 108%, rgba(75, 155, 255, 0.05), transparent 60%);
+  /* The /chat ground and its stars (GardenSky) behind every screen. A screen
+     shows it by painting no background of its own; panels and cards keep
+     theirs. */
+  background: var(--garden-ground);
 }
 
 /*
@@ -345,7 +416,7 @@ textarea::placeholder {
 }
 
 .topbar {
-  height: 44px;
+  height: var(--topbar-h);
   flex: none;
   display: flex;
   align-items: center;
@@ -361,11 +432,13 @@ textarea::placeholder {
 
 /*
  * Where you are: the rail page, then the page's own title when it adds
- * something. The last step is the page's h1, and it gives up width (truncating)
- * before the search box does.
+ * something. The last step is the page's h1. It keeps its width up to the cap,
+ * where a long one truncates: the hints and controls after it shrink first, or a
+ * crowded row names the page "M..".
  */
 .topbar-crumbs {
-  flex: 0 1 auto;
+  flex: none;
+  max-width: 30%;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -425,6 +498,11 @@ textarea::placeholder {
   color: var(--tx);
   font-size: var(--fs-body);
   outline: none;
+}
+
+/* The input is borderless inside the pill, so the pill shows where focus is. */
+.topbar-search:focus-within {
+  border-color: var(--ac);
 }
 
 .topbar-search input::placeholder {
@@ -591,15 +669,9 @@ textarea::placeholder {
     display: none;
   }
 
-  /* Icon-only; each keeps its name in `aria-label`. */
-  .topbar-action-btn--collapsible .topbar-action-label {
-    display: none;
+  .topbar-search {
+    min-width: 120px;
   }
-}
-
-/* The chat's picker holds its width; it has nothing to give back. */
-.topbar-workspace-picker--fixed {
-  flex: none;
 }
 
 .topbar-workspace-picker-select.btn-secondary {
@@ -657,6 +729,13 @@ textarea::placeholder {
   text-overflow: ellipsis;
 }
 
+/* A hint, and by here a few letters of one: the controls need its room. */
+@media (max-width: 1100px) {
+  .topbar-page-note {
+    display: none;
+  }
+}
+
 .topbar-page-btn.btn-primary {
   height: 30px;
   padding: 0 14px;
@@ -668,8 +747,24 @@ textarea::placeholder {
    page title, search and the workspace picker stay. */
 @media (max-width: 640px) {
   .topbar {
-    gap: 8px;
-    padding: 0 10px;
+    height: auto;
+    min-height: var(--topbar-h);
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 6px 10px;
+  }
+
+  /* The page's own controls take a second row: beside the title, search and the
+     inbox they overlapped or were cut off. */
+  .topbar-page:not(:empty) {
+    order: 1;
+    flex: 1 0 100%;
+  }
+
+  .topbar-page-actions {
+    flex: 1;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .topbar-wordmark,
@@ -679,6 +774,7 @@ textarea::placeholder {
   }
 
   .topbar-crumbs {
+    max-width: 55%;
     padding-left: 0;
     border-left: none;
   }
@@ -699,21 +795,9 @@ textarea::placeholder {
     border-left: none;
   }
 
-  /* Icon-only buttons go square. */
-  .topbar-action-btn--collapsible.btn-secondary {
-    padding: 0 9px;
-  }
-
   /* With search on the row, it is what fills the space — not the spacer. */
   .app-topbar:has(.topbar-search) .topbar-spacer {
     display: none;
-  }
-
-  /* The picker is the one control here that can give width back: it shrinks
-     (truncating the name) before anything is pushed off the edge. */
-  .topbar-workspace-picker--fixed {
-    flex: 0 1 130px;
-    min-width: 72px;
   }
 
   .topbar-workspace-picker-select.btn-secondary {
@@ -768,44 +852,17 @@ textarea::placeholder {
   height: 100%;
   display: flex;
   min-height: 0;
+  container: studio / inline-size;
 }
 
-.studio-layout-toggle {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  padding: 3px;
-  background: var(--bg2);
-  border: 1px solid var(--bd);
-  border-radius: 10px;
-}
-
-.studio-layout-toggle button {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-micro);
-  font-weight: 600;
-  padding: 5px 11px;
-  border: none;
-  border-radius: 7px;
-  cursor: pointer;
-  background: transparent;
-  color: var(--txm);
-}
-
-.studio-layout-toggle button.active {
-  background: var(--bg3);
-  color: var(--tx);
-}
-
+/* Ticket and Gate Studio's left list: plain rows on the night ground, not a
+   stack of bordered cards, so the selected one is what stands out. */
 .studio-library-rail {
-  width: 248px;
+  width: 232px;
   flex: none;
   overflow-y: auto;
-  padding: 18px 14px;
+  padding: 16px 10px;
   border-right: 1px solid var(--bd);
-  background: var(--bg1);
 }
 
 .studio-library-cta {
@@ -852,7 +909,7 @@ textarea::placeholder {
   text-transform: uppercase;
   color: var(--txl);
   font-weight: 600;
-  margin: 0 4px 10px;
+  margin: 0 10px 6px;
 }
 
 .studio-library-item {
@@ -860,24 +917,22 @@ textarea::placeholder {
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--bd);
-  background: var(--bg2);
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: 8px;
   width: 100%;
   min-width: 0;
   font-family: inherit;
   color: inherit;
+  text-decoration: none;
 }
 
 .studio-library-item:hover {
-  border-color: var(--bd2);
+  background: color-mix(in srgb, var(--tx) 5%, transparent);
 }
 
 .studio-library-item.active {
-  border-color: var(--ac);
-  background: rgba(111, 174, 143, 0.06);
+  background: color-mix(in srgb, var(--ac) 14%, transparent);
 }
 
 .studio-library-item-name {
@@ -950,51 +1005,8 @@ textarea::placeholder {
 .studio-library-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.studio-focus-chips {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow-x: auto;
-  padding-bottom: 6px;
-}
-
-.studio-focus-chip {
-  flex: none;
-  font-size: var(--fs-small);
-  font-weight: 500;
-  padding: 7px 12px;
-  border-radius: 9px;
-  cursor: pointer;
-  border: 1px solid var(--bd);
-  background: var(--bg2);
-  color: var(--tx);
-}
-
-.studio-focus-chip.active {
-  border-color: var(--ac);
-  background: rgba(111, 174, 143, 0.06);
-}
-
-.studio-focus-chip-new {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-small);
-  font-weight: 600;
-  color: var(--onac);
-  background: var(--ac);
-  border: none;
-  border-radius: 9px;
-  padding: 7px 12px;
-  cursor: pointer;
-}
-
-.studio-focus-chip-new:hover {
-  background: var(--ac2);
+  gap: 1px;
+  margin-bottom: 14px;
 }
 
 .studio-editor {
@@ -1009,14 +1021,6 @@ textarea::placeholder {
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.studio-editor-inner--agent {
-  max-width: 760px;
-}
-
-.studio-editor-inner--workflow {
-  max-width: 820px;
 }
 
 .studio-card {
@@ -1146,6 +1150,30 @@ textarea::placeholder {
 .studio-drift-notice ul {
   margin: 6px 0 0;
   padding-left: 18px;
+}
+
+/* Help text under a field, naming what it cannot do and what to do instead. */
+.studio-field-help {
+  font-size: 11px;
+  color: var(--txl);
+  margin-top: 6px;
+  line-height: 1.45;
+}
+
+/* An identifier inside the agent-delete refusal notice: a control where the
+   operator can be sent to it, plain text where they cannot. */
+.studio-reference-link {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ac);
+  text-decoration: underline;
+  padding: 0 2px;
+}
+
+.studio-reference-id {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--txm);
 }
 
 .studio-field-row {
@@ -1302,17 +1330,6 @@ textarea::placeholder {
   white-space: pre-wrap;
 }
 
-.studio-describe-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-  background: var(--bg1);
-  border: 1px solid var(--bd);
-  border-radius: 13px;
-}
-
 .studio-describe-input {
   flex: 1;
   min-width: 220px;
@@ -1329,18 +1346,6 @@ textarea::placeholder {
 
 .studio-describe-input:disabled {
   opacity: 0.65;
-}
-
-.studio-describe-generate {
-  flex: none;
-}
-
-.studio-describe-error {
-  flex: 1 1 100%;
-  margin: 0;
-  font-size: var(--fs-small);
-  color: var(--rdl);
-  line-height: 1.45;
 }
 
 .studio-stage-card {
@@ -1371,6 +1376,59 @@ textarea::placeholder {
   align-items: center;
   gap: 9px;
   margin-bottom: 13px;
+}
+
+/* A folded stage is its header row: number, name, type, who runs it. */
+.studio-stage-card.is-collapsed {
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
+.studio-stage-card.is-collapsed > .studio-stage-header {
+  margin-bottom: 0;
+}
+
+/* !important: several of a stage's rows set `display` inline (style={{display:
+   "flex"}}), which a class rule cannot otherwise beat. */
+.studio-stage-card.is-collapsed > :not(.studio-stage-header) {
+  display: none !important;
+}
+
+.studio-stage-toggle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+
+.studio-stage-name {
+  font-family: var(--ui);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.studio-stage-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+.studio-stage-expand-all {
+  margin-right: 8px;
+  font-size: var(--fs-small);
+  color: var(--txl);
+}
+
+.studio-stage-expand-all:hover,
+.studio-stage-expand-all:focus-visible {
+  color: var(--tx);
 }
 
 .studio-stage-num {
@@ -1514,49 +1572,97 @@ label:is(
   pointer-events: none;
 }
 
-.studio-mcp-tool-row {
+/* The agent page's MCP tool picker: a switch, then a folded two-column list
+   of one-line rows (name, description cut to the row). */
+.studio-mcp-switch {
   display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  padding: 11px 13px;
-  border-radius: 11px;
-  border: 1px solid var(--bd);
-  background: var(--bg2);
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-body);
+  color: var(--txm);
   cursor: pointer;
 }
 
-.studio-mcp-tool-row:hover {
-  border-color: var(--bd2);
+.studio-mcp-picker > summary {
+  cursor: pointer;
+  width: fit-content;
+  font-size: var(--fs-small);
+  color: var(--txl);
+}
+
+.studio-mcp-picker > summary:hover,
+.studio-mcp-picker > summary:focus-visible {
+  color: var(--tx);
+}
+
+.studio-mcp-picker[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.studio-mcp-filter {
+  max-width: 260px;
+}
+
+.studio-mcp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 0 18px;
+}
+
+.studio-mcp-grid.is-dim {
+  opacity: 0.8;
+}
+
+.studio-mcp-tool-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 2px;
+  border-bottom: 1px solid var(--bd);
+  cursor: pointer;
+  min-width: 0;
 }
 
 .studio-mcp-tool-row input {
-  margin-top: 2px;
-  width: 15px;
-  height: 15px;
-  accent-color: var(--ac);
   flex: none;
+  accent-color: var(--ac);
   cursor: pointer;
+}
+
+.studio-mcp-tool-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .studio-mcp-tool-name {
   font-family: var(--mono);
   font-size: var(--fs-small);
   color: var(--tx);
-  margin-bottom: 3px;
 }
 
 .studio-mcp-tool-desc {
   font-size: var(--fs-micro);
-  color: var(--txm);
+  color: var(--txl);
   line-height: 1.45;
+}
+
+/* In the tool picker a description is cut to its row; Tool access's posture
+   hints (same row class) wrap, since each is the whole explanation. */
+.studio-mcp-tool-text .studio-mcp-tool-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .studio-tool-count-badge {
   font-family: var(--mono);
   font-size: var(--fs-micro);
   color: var(--ac2);
-  background: rgba(111, 174, 143, 0.1);
-  border: 1px solid rgba(111, 174, 143, 0.22);
+  background: color-mix(in srgb, var(--ac) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ac) 22%, transparent);
   padding: 1px 8px;
   border-radius: 6px;
 }
@@ -1567,10 +1673,6 @@ label:is(
   border-left: 1px solid var(--bd);
   background: linear-gradient(180deg, var(--bg1), var(--bg0));
   padding: 20px 20px 40px;
-}
-
-.studio-preview--agent {
-  width: 388px;
 }
 
 .studio-preview--workflow {
@@ -1608,40 +1710,6 @@ label:is(
 
 .studio-preview-hint--inline {
   margin: 0;
-}
-
-.studio-preview-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 5px;
-}
-
-.studio-preview-expand-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  font-size: var(--fs-micro);
-  font-weight: 500;
-  color: var(--txm);
-  background: var(--bg2);
-  border: 1px solid var(--bd);
-  border-radius: 8px;
-  padding: 6px 10px;
-  cursor: pointer;
-}
-
-.studio-preview-expand-btn:hover:not(:disabled) {
-  color: var(--tx);
-  border-color: var(--bd2);
-  background: var(--bg3);
-}
-
-.studio-preview-expand-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 .studio-preview-chips {
@@ -1691,11 +1759,6 @@ label:is(
 
 .studio-preview-card-body {
   padding: 18px 17px;
-}
-
-.studio-preview-card-body--compact {
-  max-height: min(62vh, 720px);
-  overflow-y: auto;
 }
 
 .studio-preview-identity {
@@ -1799,23 +1862,6 @@ label:is(
 .studio-preview-doc code {
   font-family: var(--mono);
   font-size: var(--fs-micro);
-}
-
-.studio-preview-modal-scroll {
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  padding: 16px 20px 20px;
-}
-
-.studio-preview-modal-scroll .studio-preview-hint {
-  margin-top: 0;
-}
-
-.studio-preview-modal-scroll .studio-preview-card-body {
-  max-height: none;
-  overflow: visible;
 }
 
 .studio-pipeline-title {
@@ -1938,12 +1984,11 @@ label:is(
 }
 
 .ticket-studio-rail {
-  width: 248px;
-  flex: none;
+  flex: 0 1 232px;
+  min-width: 200px;
   overflow-y: auto;
-  padding: 18px 14px;
+  padding: 16px 10px;
   border-right: 1px solid var(--bd);
-  background: var(--bg1);
 }
 
 .studio-workspace-card {
@@ -1956,6 +2001,11 @@ label:is(
   border: 1px solid var(--bd);
   border-radius: 10px;
   margin-bottom: 18px;
+}
+
+/* The <select> fills the card with no box of its own, so the card shows focus. */
+.studio-workspace-card:focus-within {
+  border-color: var(--ac);
 }
 
 .studio-workspace-mark {
@@ -2008,31 +2058,34 @@ label:is(
 .ticket-studio-session-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 1px;
 }
 
 .ticket-studio-session-item {
   text-align: left;
   cursor: pointer;
   width: 100%;
-  border: 1px solid var(--bd);
-  background: var(--bg2);
-  border-radius: 11px;
-  padding: 12px 13px;
+  border: 0;
+  background: none;
+  border-radius: 8px;
+  padding: 7px 10px;
   font-family: inherit;
   color: inherit;
 }
 
+.ticket-studio-session-item:hover {
+  background: color-mix(in srgb, var(--tx) 5%, transparent);
+}
+
 .ticket-studio-session-item.active {
-  border-color: var(--ac);
-  background: rgba(111, 174, 143, 0.06);
+  background: color-mix(in srgb, var(--ac) 14%, transparent);
 }
 
 .ticket-studio-session-title {
   font-size: var(--fs-body);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--tx);
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .ticket-studio-session-meta {
@@ -2055,16 +2108,14 @@ label:is(
 }
 
 .ticket-studio-chat {
-  flex: 1;
+  /* The chat grows into spare width; when there is none, the rail and the drafts
+     give up theirs first. They were fixed, and left it 196px of a 1024px window. */
+  flex: 1 0 320px;
   min-width: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
   border-right: 1px solid var(--bd);
-  background:
-    radial-gradient(900px 420px at 50% -20%, rgba(111, 174, 143, 0.07), transparent 55%),
-    radial-gradient(720px 380px at 12% 18%, rgba(75, 155, 255, 0.05), transparent 50%),
-    var(--bg0);
 }
 
 .ticket-studio-chat-header {
@@ -2275,6 +2326,11 @@ label:is(
   padding: 1px 5px;
 }
 
+.workflow-stage-optional--rerun {
+  color: var(--rerun);
+  border-color: color-mix(in srgb, var(--rerun) 45%, transparent);
+}
+
 /* Why a stage ended up where it did — chiefly why a run pruned it to won't-do.
    Without it a skipped stage reads as an unexplained gap in the timeline. */
 .workflow-stage-note {
@@ -2406,12 +2462,54 @@ label:is(
   outline-offset: 2px;
 }
 
+/* The shared ring for a bounded `overflow: auto|scroll` region that carries a
+   `tabIndex={0}` so the keyboard can scroll it at all (lg-milestone-that-2215).
+   The offset is INSET, unlike the button ring above: an outset ring on a
+   clipping box is drawn under its neighbours, which is why both of the
+   hand-written rules this replaced had already chosen `-2px`. */
+.scroll-focus-ring:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: -2px;
+}
+
 .ticket-studio-drafts {
-  width: 400px;
-  flex: none;
+  flex: 0 1 400px;
+  min-width: 280px;
   overflow-y: auto;
   background: linear-gradient(180deg, var(--bg1), var(--bg0));
   padding: 20px 18px 40px;
+}
+
+/* Too narrow for three columns at their floors (200 + 320 + 280): one column
+   that scrolls, in the same order. */
+@container studio (max-width: 799px) {
+  .ticket-studio-shell {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .ticket-studio-rail,
+  .ticket-studio-chat,
+  .ticket-studio-drafts {
+    flex: none;
+    min-width: 0;
+    border-right: 0;
+  }
+
+  .ticket-studio-rail {
+    max-height: 260px;
+    border-bottom: 1px solid var(--bd);
+  }
+
+  .ticket-studio-chat {
+    height: min(100%, 560px);
+    min-height: 440px;
+  }
+
+  .ticket-studio-drafts {
+    overflow-y: visible;
+    border-top: 1px solid var(--bd);
+  }
 }
 
 .ticket-studio-drafts-header {
@@ -2558,6 +2656,47 @@ label:is(
   /* Docked right the column is taller than its contents, and a bar floating at
      the top of the empty space reads as a header for nothing. */
   margin-top: auto;
+  /* The thread's ground (CopilotDock.css), so the composer sits in the
+     conversation as it does on the chat page, not on a strip of its own. */
+  border-top: none;
+  background: var(--bg0);
+}
+
+/*
+ * Docked right, the composer is the chat page's (.lg-chat-composer): the
+ * input, Send and the sheet in one rounded card at the head of the bar, the
+ * bar's other controls on a row beneath it. Docked bottom it stays one row,
+ * which is the point of the bar there.
+ */
+.app-utility-dock--right .app-action-bar-compose {
+  order: -1;
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  /* The chat page's card at the bar's own sizes: a sidebar is a column of
+     ~380px, and the page's 34px field at --fs-lead made the card the bulkiest
+     thing in it. The field and Send keep the bar's 28px. */
+  padding: 5px 5px 5px 12px;
+  border: 1px solid var(--bd2);
+  border-radius: 12px;
+  background: var(--bg1);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--shadow) 18%, transparent);
+}
+
+.app-utility-dock--right .app-action-bar-compose .lg-composer-commands--bar {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* Under the input inside the card, the way the chat page's toolbar is. */
+.app-utility-dock--right .app-action-bar-sheet {
+  order: 1;
+  padding: 6px 0 1px;
+  border-bottom: none;
+  border-top: 1px solid var(--bd);
 }
 
 .app-action-bar-baxter {
@@ -2593,6 +2732,13 @@ label:is(
   font-size: var(--fs-body);
 }
 
+/* Its wrapper is the whole bar, buttons included, so the field marks its own focus. */
+.app-action-bar-input:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
 .app-action-bar-input:disabled {
   color: var(--txl);
 }
@@ -2601,8 +2747,10 @@ label:is(
   /* Whole or wrapped, never shrunk: a chip cut to "Wh…" is not a suggestion. */
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
+  max-width: 100%;
 }
 
 .app-action-bar-quick-btn {
@@ -2769,7 +2917,8 @@ label:is(
  * it is not a send.
  */
 button.send-leaf {
-  border-radius: 999px 3px 999px 3px;
+  /* Run's shape: the same corners, and wider than tall where it is icon-only. */
+  border-radius: var(--leaf);
   background: linear-gradient(135deg, var(--ac), color-mix(in srgb, var(--ac) 70%, var(--bg0)));
   color: var(--onac);
   box-shadow:
@@ -2790,7 +2939,7 @@ button.send-leaf:hover:not(:disabled) {
 
 .app-action-bar-send {
   flex: none;
-  width: 28px;
+  width: 40px;
   height: 28px;
   display: flex;
   align-items: center;
@@ -2956,7 +3105,6 @@ button.send-leaf:hover:not(:disabled) {
 
 .tickets-pane.console-tickets {
   min-width: 0;
-  background: var(--bg0);
 }
 
 .workspaces-pane {
@@ -3254,6 +3402,18 @@ button.send-leaf:hover:not(:disabled) {
 
 .tree-child-count {
   flex-shrink: 0;
+}
+
+/* A split ticket's row says how far its parts are; a part's row says which it is. */
+.tree-parts-tag {
+  flex-shrink: 0;
+  color: var(--ac2);
+  border-color: color-mix(in srgb, var(--ac) 40%, transparent);
+}
+
+.tree-part-of {
+  flex-shrink: 0;
+  color: var(--txl);
 }
 
 .tree-row-trail {
@@ -3818,7 +3978,6 @@ button.send-leaf:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--bd);
-  background: var(--bg0);
   min-height: 0;
 }
 
@@ -3851,6 +4010,43 @@ button.send-leaf:hover:not(:disabled) {
   color: var(--txl);
   margin-bottom: 7px;
   font-weight: 600;
+}
+
+.ticket-out-of-scope {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: var(--fs-small);
+  color: var(--tx);
+}
+
+.auto-decisions {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--fs-small);
+  color: var(--tx);
+}
+
+.auto-decisions-reason {
+  margin: 2px 0 0;
+  color: var(--txm);
+}
+
+.auto-decisions-age {
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.auto-decisions-empty,
+.auto-decisions-more,
+.auto-decisions-error {
+  margin: 4px 0 0;
+  font-size: var(--fs-small);
+  color: var(--txm);
 }
 
 .stage-row {
@@ -3976,7 +4172,7 @@ button.send-leaf:hover:not(:disabled) {
    so the one action a surface offers reads as the garden's. Every size and
    placement keeps it: no rule further in sets a primary's corners. */
 .btn-primary {
-  border-radius: 18px 3px 18px 3px;
+  border-radius: var(--leaf);
   transition: background-color var(--t-fast) var(--ease-out);
 }
 
@@ -4054,6 +4250,12 @@ button.send-leaf:hover:not(:disabled) {
   color: var(--bg0);
 }
 
+/* The chip's shape, so failed and waiting differ without their colour. */
+.approvals-badge-glyph {
+  margin-right: 3px;
+  font-size: 0.8em;
+}
+
 .usage-btn-warning {
   border-color: rgba(240, 180, 41, 0.85);
   box-shadow: 0 0 0 1px rgba(240, 180, 41, 0.2);
@@ -4082,6 +4284,15 @@ button.send-leaf:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+/* The loading, error and nothing-reported pane that stands in the report's
+   place (lg-milestone-that-2215 AC8). One line, so no section gap, and it
+   carries no tab stop: a labelled box over a single sentence is the dead stop
+   that criterion forbids. */
+.usage-modal-empty {
+  gap: 0;
+  color: var(--txm);
 }
 
 .usage-warning-banner {
@@ -4141,6 +4352,16 @@ button.send-leaf:hover:not(:disabled) {
   font-size: var(--fs-small);
   max-width: 240px;
   text-align: right;
+}
+
+/* The modal-level refresh error. Not .usage-provider-error: that one is a span in a
+   provider row's flex column (240px, right-aligned), and this is a direct child of
+   .modal-panel, which declares no padding of its own. */
+.usage-modal-error {
+  margin: 0;
+  padding: 0 20px;
+  color: var(--amb);
+  font-size: var(--fs-small);
 }
 
 .usage-provider-cached {
@@ -4479,19 +4700,6 @@ button.send-leaf:hover:not(:disabled) {
   min-height: 0;
 }
 
-.modal-panel.studio-preview-modal {
-  width: min(1120px, calc(100vw - 24px));
-  height: min(92vh, 980px);
-  max-height: min(92vh, 980px);
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  overflow: hidden;
-}
-
-.modal-panel.studio-preview-modal .modal-header {
-  min-height: 0;
-}
-
 .parent-ticket-selector-trigger {
   width: 100%;
   box-sizing: border-box;
@@ -4783,63 +4991,29 @@ button.send-leaf:hover:not(:disabled) {
   line-height: 1.55;
 }
 
-.chat-message {
-  max-width: 92%;
-  padding: 10px 12px;
-  border-radius: 10px;
-}
-
-.chat-message-user {
-  align-self: flex-end;
-  background: rgba(96, 165, 250, 0.12);
-  border: 1px solid rgba(96, 165, 250, 0.25);
-}
-
-.chat-message-assistant {
-  align-self: flex-start;
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-}
-
-.chat-message-meta {
-  font-size: var(--fs-micro);
-  color: var(--txl);
-  margin-bottom: 4px;
-}
-
-.chat-message-body {
-  font-size: var(--fs-small);
-  line-height: 1.6;
-}
-
 /* Compact markdown, shared by every surface that renders agent prose inline:
-   chat bubbles, approval impact text, and the plan body on a plan approval. */
-.chat-message-body.markdown-preview > :first-child,
+   approval impact text, and the plan body on a plan approval. */
 .approval-impact.markdown-preview > :first-child,
 .permission-details-markdown.markdown-preview > :first-child {
   margin-top: 0;
 }
 
-.chat-message-body.markdown-preview > :last-child,
 .approval-impact.markdown-preview > :last-child,
 .permission-details-markdown.markdown-preview > :last-child {
   margin-bottom: 0;
 }
 
-.chat-message-body.markdown-preview :is(h1, h2, h3, h4),
 .approval-impact.markdown-preview :is(h1, h2, h3, h4),
 .permission-details-markdown.markdown-preview :is(h1, h2, h3, h4) {
   margin-top: 0.65em;
   margin-bottom: 0.35em;
 }
 
-.chat-message-body.markdown-preview :is(p, ul, ol),
 .approval-impact.markdown-preview :is(p, ul, ol),
 .permission-details-markdown.markdown-preview :is(p, ul, ol) {
   margin: 0.35em 0;
 }
 
-.chat-message-body.markdown-preview pre,
 .approval-impact.markdown-preview pre,
 .permission-details-markdown.markdown-preview pre {
   margin: 0.45em 0;
@@ -4937,6 +5111,14 @@ button.send-leaf:hover:not(:disabled) {
   flex-direction: column;
 }
 
+.inbox-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* No top padding: a stuck section heading would sit below it, with cards showing above. */
+  padding: 0 16px 16px;
+}
+
 .inbox-section {
   margin-bottom: 20px;
 }
@@ -4949,11 +5131,26 @@ button.send-leaf:hover:not(:disabled) {
 }
 
 .inbox-section-title {
+  /* Applied to an <h3> in the grouped approvals drawer; everywhere else it is
+     a <span>, which has no UA margin to cancel. */
+  margin: 0;
   font-size: var(--fs-micro);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--txm);
+}
+
+/* A read or a write that failed, said where the content would have been. Both
+   approval-list failures use it, so the tint is defined once and in tokens. */
+.inbox-error-line {
+  font-size: var(--fs-micro);
+  color: var(--rdl);
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--rdl) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rdl) 25%, transparent);
 }
 
 .inbox-empty-hint {
@@ -5238,6 +5435,15 @@ button.send-leaf:hover:not(:disabled) {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+/* Shrinks before the title does: the words are one hover away, the title is the row's name. */
+.approval-history-relay {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .approval-history-meta {
@@ -5669,8 +5875,10 @@ button.send-leaf:hover:not(:disabled) {
    page title and the global actions. */
 .git-ref-switcher-label {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .git-ref-switcher-label > span {
@@ -5681,10 +5889,12 @@ button.send-leaf:hover:not(:disabled) {
 }
 
 .git-ref-select.btn-secondary {
-  min-width: 130px;
+  flex: 1 1 180px;
+  min-width: 96px;
   max-width: 180px;
-  height: 34px;
-  padding: 0 10px;
+  height: 30px;
+  padding: 0 28px 0 10px;
+  text-overflow: ellipsis;
   font-size: var(--fs-small);
   font-weight: 500;
   border-radius: 9px;
@@ -5706,6 +5916,46 @@ button.send-leaf:hover:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The Editor's row holds three pickers. What a picker already says goes first
+   (the active worktree, then, on a phone, the labels: each select is still named for a
+   screen reader); shrinking the pickers instead ran the labels over them. */
+@media (max-width: 1500px) {
+  .git-ref-current,
+  .topbar-workspace-picker:has(+ .git-ref-switcher) .topbar-workspace-picker-label {
+    display: none;
+  }
+}
+
+@media (max-width: 1200px) {
+  .topbar:has(.git-ref-switcher) {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding-block: 6px;
+  }
+
+  .topbar:has(.git-ref-switcher) .topbar-page {
+    order: 1;
+    flex: 1 0 100%;
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .git-ref-switcher-label > span {
+    display: none;
+  }
+}
+
+.topbar-workspace-picker:has(+ .git-ref-switcher) {
+  flex: none;
+}
+
+.git-ref-switcher {
+  flex: 0 1 auto;
 }
 
 .git-ref-error,
@@ -5732,6 +5982,29 @@ button.send-leaf:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+/* Beside a 280px tree a phone has no width left to read a file in. */
+@media (max-width: 640px) {
+  .editor-layout {
+    flex-direction: column;
+  }
+
+  .editor-sidebar {
+    width: auto;
+    max-height: 40%;
+    border-right: 0;
+    border-bottom: 1px solid var(--bd);
+  }
+
+  .git-ref-switcher,
+  .topbar-workspace-picker:has(+ .git-ref-switcher) {
+    flex: 1 1 100%;
+  }
+
+  .git-ref-switcher-label {
+    flex: 1 1 0;
+  }
 }
 
 .editor-sidebar-title {
@@ -5788,10 +6061,22 @@ button.send-leaf:hover:not(:disabled) {
   min-width: 0;
 }
 
+/* One chip tall and wrapping: a chip that does not fit leaves whole, rather than
+   as a label with its number cut off. The rail below repeats all three. */
 .queue-topbar-metrics {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  height: 30px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 1100px) {
+  .queue-topbar-metrics {
+    display: none;
+  }
 }
 
 /* `align-items: baseline` left the label/value pair sitting high in the pill —
@@ -5801,6 +6086,7 @@ button.send-leaf:hover:not(:disabled) {
 .queue-topbar-metric {
   display: inline-flex;
   align-items: center;
+  flex: none;
   gap: 7px;
   height: 30px;
   padding: 0 11px;

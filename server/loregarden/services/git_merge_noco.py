@@ -13,11 +13,69 @@ integration branch up to the base branch before a ticket is cut from it
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+import re
+import subprocess
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
+from typing import Protocol
 
 from loregarden.services.git_subprocess import run_git
+
+logger = logging.getLogger(__name__)
+
+
+class VerifyVerdict(Protocol):
+    """What a `merge_tips` verifier answers about a candidate merge commit.
+
+    A structural type rather than an import of the verifier's own class: this
+    module is git plumbing and a leaf, and the land verification that supplies
+    the real verdict reaches the capacity ledger and the gate conventions.
+    """
+
+    @property
+    def ok(self) -> bool: ...
+
+    @property
+    def detail(self) -> str:
+        """Why it was refused, in the words the operator will be blocked with."""
+        ...
+
+
+#: Called with the candidate merge commit between `commit-tree` and `update-ref`.
+Verify = Callable[[str], VerifyVerdict]
+
+#: Moves a branch from ``old`` to ``new`` (``branch, new, old``) and returns ""
+#: on success or why it could not. `integration_branch_moves.mover` supplies the
+#: real one; an integration branch is refused without it (`_move`).
+MoveRef = Callable[[str, str, str], str]
+
+#: Kept here rather than imported from `publish_ref`, which is not a leaf.
+_INTEGRATION_PREFIX = "integration/"
+
+
+def _move(repo_root: Path, branch: str, new: str, old: str, move: MoveRef | None) -> str:
+    """Compare-and-swap ``branch`` from ``old`` to ``new``; "" or git's words.
+
+    An integration branch moves only through its owner, which guards its
+    landings and records the move: a caller that passes no ``move`` for one is
+    a bug, and is refused before anything is touched.
+    """
+    if move is not None:
+        return move(branch, new, old)
+    if branch.startswith(_INTEGRATION_PREFIX):
+        raise ValueError(
+            f"{branch} is an integration branch: move it with "
+            "integration_branch_moves.mover(...), not a bare update-ref"
+        )
+    # py-org: allow-ref-write - never an integration branch (refused just above); a ticket or
+    # root branch, whose moves are compare-and-swap and only ever forward
+    moved = _git(repo_root, "update-ref", f"refs/heads/{branch}", new, old)
+    if moved.returncode != 0:
+        return (moved.stderr or moved.stdout or "git update-ref refused").strip()
+    return ""
 
 
 @dataclass(frozen=True)
@@ -93,15 +151,111 @@ def rev(repo_root: Path, ref: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+#: A full object id (SHA-1 or SHA-256), as opposed to a ref name or an abbreviation.
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+#: How many commit pairs each memo below keeps per process.
+_COMMIT_PAIR_MEMO = 8192
+
+
+def _both_commits(one: str, other: str) -> bool:
+    """Whether both names are full object ids, so git's answer about them is fixed.
+
+    A commit's id covers its whole ancestry, so whether one commit is an
+    ancestor of another, and their merge base, never change; a ref name can
+    move between two asks, so its answers are never remembered. Only a
+    definitive answer is kept: git failing (a commit this repository does not
+    have yet) raises out of the memo, and `lru_cache` keeps no raise, so a
+    later fetch is seen. The same reasoning `work_landed.landing_commit` uses.
+    """
+    return bool(_OBJECT_ID.fullmatch(one) and _OBJECT_ID.fullmatch(other))
+
+
+class _AncestryUndecided(Exception):
+    """`merge-base --is-ancestor` exited with neither yes (0) nor no (1)."""
+
+
 def is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
+    """Whether ``ancestor`` is ``descendant`` or in its history.
+
+    False when git cannot answer as well as when the answer is no, as it has
+    always been; a caller that must tell the two apart proves a False with a
+    call that raises (`work_landed.landing_commit`).
+    """
     if not ancestor or not descendant:
         return False
+    if _both_commits(ancestor, descendant):
+        try:
+            return _commit_is_ancestor(str(repo_root), ancestor, descendant)
+        except _AncestryUndecided:  # silent-ok: the uncached path below reads the same failure as False too; it is not remembered, and callers that must tell it from "no" prove it with raising calls
+            return False
     return _git(repo_root, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
 
 
+@lru_cache(maxsize=_COMMIT_PAIR_MEMO)
+def _commit_is_ancestor(repo: str, ancestor: str, descendant: str) -> bool:
+    code = _git(Path(repo), "merge-base", "--is-ancestor", ancestor, descendant).returncode
+    if code not in (0, 1):
+        raise _AncestryUndecided(code)
+    return code == 0
+
+
+def first_containing(repo_root: Path, commit: str, ref: str) -> str:
+    """The first commit on ``ref`` that contains ``commit``, or "" when git cannot say.
+
+    The git question behind what `landed_sha` means (928): the oldest commit
+    reachable from ``ref`` that has ``commit`` as an ancestor. That is the
+    merge commit when a merge brought the work in, and ``commit`` itself when
+    ``ref`` fast-forwarded to it or ``ref`` *is* it.
+
+    `rev-list --ancestry-path commit..ref` lists exactly the commits on a path
+    from ``commit`` to ``ref``, oldest last. An empty list means one of three
+    things, and they are not the same answer: ``commit`` is the tip of ``ref``,
+    ``ref`` reached it with no descendant on the path, or ``ref`` does not
+    contain it at all. The first two are answers; the third is a failure, and
+    returning ``commit`` for it would record a landing at the branch tip — the
+    defect this function exists to stop — with nothing saying so. So every
+    route to "" logs at warning, and ``commit`` is never a fallback.
+    """
+    if not commit:
+        # An empty left side makes `..ref` a valid range meaning `HEAD..ref`,
+        # so git would answer plausibly for a commit nobody named.
+        logger.warning("cannot say which commit on %s first contained an unnamed commit", ref)
+        return ""
+    listed = _git(repo_root, "rev-list", "--ancestry-path", f"{commit}..{ref}")
+    if listed.returncode != 0:
+        logger.warning(
+            "git rev-list could not say which commit on %s first contained %s: %s",
+            ref,
+            commit,
+            (listed.stderr or listed.stdout or "git rev-list failed").strip(),
+        )
+        return ""
+    lines = listed.stdout.split()
+    if lines:
+        return lines[-1]
+    if not is_ancestor(repo_root, commit, ref):
+        logger.warning("%s does not contain %s, so no commit on it first contained it", ref, commit)
+        return ""
+    return rev(repo_root, commit)
+
+
 def merge_base(repo_root: Path, one: str, other: str) -> str:
-    """The best common ancestor, or "" for unrelated histories. Raises when git fails."""
-    found = _git(repo_root, "merge-base", one, other)
+    """The best common ancestor, or "" for unrelated histories. Raises when git fails.
+
+    Remembered per process for a pair of commit ids (`_both_commits`).
+    """
+    if _both_commits(one, other):
+        return _commit_merge_base(str(repo_root), one, other)
+    return _merge_base_answer(_git(repo_root, "merge-base", one, other))
+
+
+@lru_cache(maxsize=_COMMIT_PAIR_MEMO)
+def _commit_merge_base(repo: str, one: str, other: str) -> str:
+    return _merge_base_answer(_git(Path(repo), "merge-base", one, other))
+
+
+def _merge_base_answer(found: subprocess.CompletedProcess[str]) -> str:
     if found.returncode == 1:
         return ""
     if found.returncode != 0:
@@ -135,14 +289,20 @@ def describe_signing(signed: bool | None) -> str:
     return "no commit written"
 
 
-def _merge_tree(repo_root: Path, target: str, source: str) -> tuple[str, tuple[str, ...], str]:
+def _merge_tree(
+    repo_root: Path, target: str, source: str, *, base: str = ""
+) -> tuple[str, tuple[str, ...], str]:
     """The merged tree, the conflicted paths (empty when clean), and git's own words.
 
+    ``base`` replaces the merge base git would find (`landed_prefix`).
     Exit 0: the tree on the first line. Exit 1: the tree, then the conflicted
     paths up to a blank line. Higher: git could not merge at all — reported as
     a failure with no tree, never as "no conflicts".
     """
-    result = _git(repo_root, "merge-tree", "--write-tree", "--name-only", target, source)
+    chosen_base = [f"--merge-base={base}"] if base else []
+    result = _git(
+        repo_root, "merge-tree", "--write-tree", "--name-only", *chosen_base, target, source
+    )
     lines = result.stdout.splitlines()
     if result.returncode == 0:
         return lines[0].strip() if lines else "", (), ""
@@ -156,7 +316,9 @@ def _merge_tree(repo_root: Path, target: str, source: str) -> tuple[str, tuple[s
     return "", (), (result.stderr or result.stdout or "git merge-tree failed").strip()
 
 
-def squash_onto(repo_root: Path, base_sha: str, tip_sha: str, *, message: str) -> MergeOutcome:
+def squash_onto(
+    repo_root: Path, base_sha: str, tip_sha: str, *, message: str, replay_from: str = ""
+) -> MergeOutcome:
     """One commit on ``base_sha`` holding ``tip_sha`` merged into it. No ref moves.
 
     What a tree publishes (958): the integration branch's net change as a single
@@ -166,8 +328,11 @@ def squash_onto(repo_root: Path, base_sha: str, tip_sha: str, *, message: str) -
     merge of the two tips, not the branch's own tree, so a branch behind the
     base does not revert what the base gained since; a conflict is refused, for
     the integration sweep's merge turn to resolve on the branch first.
+
+    ``replay_from`` merges only what the tip adds after that commit
+    (`landed_prefix`): a stacked branch whose parent already landed.
     """
-    tree, conflicts, words = _merge_tree(repo_root, base_sha, tip_sha)
+    tree, conflicts, words = _merge_tree(repo_root, base_sha, tip_sha, base=replay_from)
     if conflicts:
         return MergeOutcome(ok=False, detail=words, conflicted_files=conflicts)
     if not tree:
@@ -179,6 +344,31 @@ def squash_onto(repo_root: Path, base_sha: str, tip_sha: str, *, message: str) -
         detail = (committed.stderr or committed.stdout or "git commit-tree failed").strip()
         return MergeOutcome(ok=False, detail=detail)
     return MergeOutcome(ok=True, sha=committed.stdout.strip(), signed=signing)
+
+
+def restack_onto(
+    repo_root: Path, base_sha: str, tip_sha: str, *, message: str
+) -> tuple[MergeOutcome, str]:
+    """`squash_onto`, replaying from `landed_prefix` when the plain merge conflicts.
+
+    Returns the outcome and the merge base it replayed from ("" for git's own),
+    which a preservation check of the result must measure from too. A replay
+    that still conflicts reports the plain merge's conflict. Raises when git
+    cannot say which commits landed.
+    """
+    outcome = squash_onto(repo_root, base_sha, tip_sha, message=message)
+    if not outcome.conflicted_files:
+        return outcome, ""
+    landed = landed_prefix(repo_root, base_sha, tip_sha)
+    if not landed:
+        return outcome, ""
+    replayed = squash_onto(repo_root, base_sha, tip_sha, message=message, replay_from=landed)
+    if not replayed.ok:
+        return outcome, ""
+    logger.info(
+        "restacked %s onto %s, replaying after %s", tip_sha[:12], base_sha[:12], landed[:12]
+    )
+    return replayed, landed
 
 
 def merge_preview(repo_root: Path, target_sha: str, source_sha: str) -> MergeOutcome:
@@ -215,12 +405,48 @@ def adds_nothing(repo_root: Path, base_sha: str, branch_sha: str) -> bool:
     return tree == _tree_of(repo_root, base_sha)
 
 
+#: How many of a branch's own commits `landed_prefix` tries, newest first.
+LANDED_SCAN_LIMIT = 50
+
+
+def landed_prefix(repo_root: Path, base_sha: str, tip_sha: str) -> str:
+    """The newest commit behind ``tip_sha`` whose changes ``base_sha`` already
+    holds, or "" when there is none.
+
+    A branch stacked on another carries the parent's commits. Once the parent
+    lands as a squash, the base shares none of them, and merging the stacked
+    tip conflicts wherever it re-edited a line the parent added: the base's
+    side is the parent's version, the tip's side its own, both measured from
+    a merge base that has neither. The parent's tip is the right merge base.
+    Its changes are already in the base, so replaying what came after it
+    loses nothing. Found by content, not records: the newest of the tip's
+    first-parent ancestors that `adds_nothing` to the base. Raises when git
+    cannot answer.
+    """
+    listed = _git(
+        repo_root,
+        "rev-list",
+        "--first-parent",
+        f"--max-count={LANDED_SCAN_LIMIT}",
+        tip_sha,
+        f"^{base_sha}",
+    )
+    if listed.returncode != 0:
+        raise RuntimeError(f"git rev-list failed: {(listed.stderr or listed.stdout).strip()}")
+    for candidate in listed.stdout.split():
+        if adds_nothing(repo_root, base_sha, candidate):
+            return candidate
+    return ""
+
+
 #: How many base commits `superseding_commit` tries before giving up. Each try
 #: is one `merge-tree`; past this the conflict is reported as it always was.
 SUPERSEDE_SCAN_LIMIT = 200
 
 
-def superseding_commit(repo_root: Path, branch_sha: str, base_sha: str) -> str:
+def superseding_commit(
+    repo_root: Path, branch_sha: str, base_sha: str, *, fork: str | None = None
+) -> str:
     """A commit on ``base_sha``'s history that already holds everything
     ``branch_sha`` adds, or "" when there is none.
 
@@ -235,17 +461,15 @@ def superseding_commit(repo_root: Path, branch_sha: str, base_sha: str) -> str:
 
     Only base commits the branch lacks and that touch a path the branch
     changed can answer yes, so those are the ones tried, oldest first.
+
+    ``fork`` is `merge_base` of the two, when the caller already asked it
+    (`work_landed` needs it again afterwards); "" means unrelated histories.
     """
-    merge_base = _git(repo_root, "merge-base", base_sha, branch_sha)
-    if merge_base.returncode == 1:
+    if fork is None:
+        fork = merge_base(repo_root, base_sha, branch_sha)
+    if not fork:
         return ""  # unrelated histories: nothing shared, so nothing superseded
-    if merge_base.returncode != 0:
-        raise RuntimeError(
-            f"git merge-base failed: {(merge_base.stderr or merge_base.stdout).strip()}"
-        )
-    changed = _git(
-        repo_root, "diff", "--name-only", "--no-renames", merge_base.stdout.strip(), branch_sha
-    )
+    changed = _git(repo_root, "diff", "--name-only", "--no-renames", fork, branch_sha)
     if changed.returncode != 0:
         raise RuntimeError(f"git diff failed: {(changed.stderr or changed.stdout).strip()}")
     paths = [line for line in changed.stdout.splitlines() if line]
@@ -316,7 +540,13 @@ def _trees(repo_root: Path, tip: str, exclude: str) -> list[tuple[str, str]]:
 
 
 def record_merged(
-    repo_root: Path, *, branch: str, branch_sha: str, merged_sha: str, subject: str
+    repo_root: Path,
+    *,
+    branch: str,
+    branch_sha: str,
+    merged_sha: str,
+    subject: str,
+    move: MoveRef | None = None,
 ) -> MergeOutcome:
     """Record ``merged_sha`` as merged into ``branch`` without changing a file.
 
@@ -334,10 +564,9 @@ def record_merged(
         detail = (committed.stderr or committed.stdout or "git commit-tree failed").strip()
         return MergeOutcome(ok=False, detail=detail)
     merge_sha = committed.stdout.strip()
-    moved = _git(repo_root, "update-ref", f"refs/heads/{branch}", merge_sha, branch_sha)
-    if moved.returncode != 0:
-        detail = (moved.stderr or moved.stdout or "git update-ref refused").strip()
-        return MergeOutcome(ok=False, detail=detail)
+    refused = _move(repo_root, branch, merge_sha, branch_sha, move)
+    if refused:
+        return MergeOutcome(ok=False, detail=refused)
     return MergeOutcome(ok=True, sha=merge_sha, signed=signing)
 
 
@@ -349,7 +578,13 @@ def _tree_of(repo_root: Path, commit: str) -> str:
 
 
 def merge_without_checkout(
-    repo_root: Path, *, target: str, source: str, subject: str
+    repo_root: Path,
+    *,
+    target: str,
+    source: str,
+    subject: str,
+    verify: Verify | None = None,
+    move: MoveRef | None = None,
 ) -> MergeOutcome:
     """Merge ``source`` into ``target`` (both local branch names) and move ``target``."""
     return merge_tips(
@@ -358,11 +593,20 @@ def merge_without_checkout(
         target=target,
         source=source,
         subject=subject,
+        verify=verify,
+        move=move,
     )
 
 
 def merge_tips(
-    repo_root: Path, tips: BranchTips, *, target: str, source: str, subject: str
+    repo_root: Path,
+    tips: BranchTips,
+    *,
+    target: str,
+    source: str,
+    subject: str,
+    verify: Verify | None = None,
+    move: MoveRef | None = None,
 ) -> MergeOutcome:
     """`merge_without_checkout` from tips the caller has just read.
 
@@ -370,6 +614,21 @@ def merge_tips(
     all, so the merge does not ask git for them again. The final `update-ref`
     compares against ``tips``' target, so a target that moved after the reading
     is reported rather than overwritten.
+
+    ``verify`` is called with the candidate merge commit, between the
+    `commit-tree` that writes it and the compare-and-swap `update-ref` that
+    publishes it, and a non-ok verdict refuses the merge. That gap is the whole
+    point of the keyword: "do not publish a tree that fails" then holds by
+    construction rather than by ordering discipline somewhere further out —
+    the ref never moves, so no published branch ever holds the refused tree and
+    nothing downstream has a window to stamp it. The candidate exists as a git
+    object, so a verifier can cut a worktree at it.
+
+    It is not consulted where there is nothing to publish: a source the target
+    already contains writes no commit, and a conflict never reaches one.
+    Omitted, this behaves exactly as it did before the keyword existed, which is
+    what keeps `advance_tips`, `squash_onto` and `publish_tree` out of it
+    (lg-milestone-that-1238 AC5).
     """
     source_sha = tips.of(source)
     target_sha = tips.of(target)
@@ -401,18 +660,30 @@ def merge_tips(
         return MergeOutcome(ok=False, detail=detail)
     merge_sha = committed.stdout.strip()
 
-    moved = _git(repo_root, "update-ref", f"refs/heads/{target}", merge_sha, target_sha)
-    if moved.returncode != 0:
+    if verify is not None:
+        verdict = verify(merge_sha)
+        if not verdict.ok:
+            # The candidate stays an unreferenced object for git to garbage
+            # collect. Nothing points at it, so there is nothing to undo.
+            return MergeOutcome(ok=False, detail=verdict.detail)
+
+    refused = _move(repo_root, target, merge_sha, target_sha, move)
+    if refused:
         # The old value did not match: something else moved the target since
         # we read it. Nothing was written; the caller re-reads and retries.
-        detail = (moved.stderr or moved.stdout or "git update-ref refused").strip()
-        return MergeOutcome(ok=False, detail=detail)
+        return MergeOutcome(ok=False, detail=refused)
     # Only here, past the ref move: before it, no landing exists to describe.
     return MergeOutcome(ok=True, sha=merge_sha, signed=signing)
 
 
 def advance_tips(
-    repo_root: Path, tips: BranchTips, *, target: str, source: str, subject: str
+    repo_root: Path,
+    tips: BranchTips,
+    *,
+    target: str,
+    source: str,
+    subject: str,
+    move: MoveRef | None = None,
 ) -> MergeOutcome:
     """`merge_tips`, except a target ``source`` already contains is fast-forwarded.
 
@@ -423,11 +694,10 @@ def advance_tips(
     source_sha = tips.of(source)
     target_sha = tips.of(target)
     if not (source_sha and target_sha) or not is_ancestor(repo_root, target_sha, source_sha):
-        return merge_tips(repo_root, tips, target=target, source=source, subject=subject)
+        return merge_tips(repo_root, tips, target=target, source=source, subject=subject, move=move)
     if source_sha == target_sha:
         return MergeOutcome(ok=True, sha=source_sha, already_contained=True)
-    moved = _git(repo_root, "update-ref", f"refs/heads/{target}", source_sha, target_sha)
-    if moved.returncode != 0:
-        detail = (moved.stderr or moved.stdout or "git update-ref refused").strip()
-        return MergeOutcome(ok=False, detail=detail)
+    refused = _move(repo_root, target, source_sha, target_sha, move)
+    if refused:
+        return MergeOutcome(ok=False, detail=refused)
     return MergeOutcome(ok=True, sha=source_sha)

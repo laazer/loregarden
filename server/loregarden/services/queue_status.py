@@ -26,11 +26,13 @@ from loregarden.services.parallel_queue import (
 from loregarden.services.queue_history import LaneAttentionCard, QueueHistoryService
 from loregarden.services.run_duration_stats import (
     DurationStats,
-    load_duration_stats,
+    cached_duration_stats,
     project_clear_time,
     project_lane_waits,
 )
+from loregarden.services.run_latest_activity import latest_activity
 from loregarden.services.ticket_activity import classify_ticket_activity
+from loregarden.services.ticket_stage_progress import stage_progress
 from loregarden.services.ticket_tree_estimate import TicketTreeEstimator
 from sqlmodel import Session, col, select
 
@@ -112,6 +114,33 @@ def _live_work_ticket_ids(session: Session) -> set[str]:
         ).all()
     )
     return {ticket_id for ticket_id in live if ticket_id}
+
+
+def _attach_stage_progress(session: Session, active_runs: list[dict[str, Any]]) -> None:
+    """Each slot holder's stages settled out of total, for the sidebar's progress ring.
+
+    Active runs only: there are at most as many as the pool has slots, so a read
+    per run is a handful, where the queued list can run to dozens on a 5s timer.
+    """
+    for run in active_runs:
+        ticket = session.get(Ticket, run["ticket_id"]) if run.get("ticket_id") else None
+        progress = stage_progress(session, ticket) if ticket else None
+        run["stages_done"] = progress.done if progress else None
+        run["stages_total"] = progress.total if progress else None
+        run["stages_rerun"] = progress.rerun if progress else None
+
+
+def _attach_activity(session: Session, active_runs: list[dict[str, Any]]) -> None:
+    """Each slot holder's latest log line and how long it has been quiet.
+
+    Active runs only, like stage progress: two indexed reads per occupied slot.
+    A card with no run behind it yet (a lane between stages) gets empty values,
+    and the card then shows only its elapsed time, as before.
+    """
+    for run in active_runs:
+        activity = latest_activity(session, run["run_id"]) if run.get("run_id") else None
+        run["activity_text"] = activity.text if activity else ""
+        run["activity_quiet_seconds"] = activity.quiet_seconds if activity else None
 
 
 def _label_runs(session: Session, runs: list[dict[str, Any]]) -> None:
@@ -228,7 +257,7 @@ def _build_lanes(
     attention_by_slot = QueueHistoryService(session).lane_attention()
 
     lanes: list[dict[str, Any]] = []
-    for slot_number in lanes_service.lane_numbers():
+    for slot_number in lanes_service.visible_lane_numbers():
         attention, attention_total = attention_by_slot.get(slot_number, ([], 0))
         lanes.append(
             {
@@ -329,12 +358,14 @@ def build_queue_status(session: Session) -> dict[str, Any]:
 
     _label_runs(session, active_runs)
     _label_runs(session, queued_runs)
+    _attach_stage_progress(session, active_runs)
+    _attach_activity(session, active_runs)
 
     # Empty when nothing has ever completed, which makes every estimate below
     # None. The dashboard renders that as "unknown" rather than substituting a
     # constant — see run_duration_stats. Drawn from every workspace, because
     # they all contend for the same slots.
-    duration_stats = load_duration_stats(session)
+    duration_stats = cached_duration_stats(session)
     max_concurrent = stats.get("max_concurrent", queue_service.max_concurrent)
     _attach_estimates(session, active_runs, queued_runs, duration_stats, max_concurrent)
 

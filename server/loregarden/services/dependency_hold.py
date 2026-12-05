@@ -36,7 +36,6 @@ from loregarden.models.domain import (
     OrchestratorDecision,
     Ticket,
     TicketDependency,
-    Workspace,
 )
 from loregarden.services.dependency_readiness import (
     UnmetPrerequisite,
@@ -48,6 +47,7 @@ from loregarden.services.ticket_dependencies import (
     TicketDependencyService,
     resolve_prerequisites,
 )
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 
@@ -139,7 +139,7 @@ def _edge_times(session: Session, ticket_id: str) -> dict[str, datetime]:
 def unmet_prerequisites(session: Session, ticket: Ticket) -> list[UnmetPrerequisite]:
     """What holds ``ticket``, before any override: landed-readiness where there is
     a repository to ask, state alone where there is not (an initiative)."""
-    workspace = session.get(Workspace, ticket.workspace_id) if ticket.workspace_id else None
+    workspace = workspace_for_ticket(session, ticket)
     if workspace is not None:
         return unmet_prerequisites_for_start(session, ticket, workspace)
     return [
@@ -152,7 +152,16 @@ def holding_prerequisites(session: Session, ticket: Ticket) -> list[UnmetPrerequ
     """The unmet prerequisites that still hold ``ticket``: those a person has not
     started it past. An override covers the edges that existed when it was
     made; an edge re-added since holds again."""
-    unmet = unmet_prerequisites(session, ticket)
+    return still_holding(session, ticket, unmet_prerequisites(session, ticket))
+
+
+def still_holding(
+    session: Session, ticket: Ticket, unmet: list[UnmetPrerequisite]
+) -> list[UnmetPrerequisite]:
+    """Which of ``unmet`` (from `unmet_prerequisites`) no override covers.
+
+    For a caller that needs both lists: working out ``unmet`` asks git about
+    every done prerequisite, and asking twice doubled that."""
     if not unmet:
         return []
     overrides = _decision_events(session, ticket.id, OrchestratorDecision.PREREQUISITES_OVERRIDDEN)

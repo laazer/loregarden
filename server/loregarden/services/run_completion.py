@@ -37,21 +37,20 @@ from loregarden.models.domain import (
     TicketState,
     WorkflowInstance,
     WorkflowStageDef,
-    Workspace,
 )
+from loregarden.services.agent_group_runs import judged_stage_def
 from loregarden.services.artifact_service import (
     record_blocking_issue,
     refresh_execution_artifacts,
 )
 from loregarden.services.autopilot_sign_off import (
-    auto_approve_may_sign_off,
-    autopilot_may_sign_off,
-    record_auto_approve_sign_off,
-    record_autopilot_sign_off,
+    record_sign_off,
+    signer_for_gate,
 )
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.block_repair import conflict_refusal, record_repair_outcome
 from loregarden.services.block_settlement import BlockSettlement, settle_block
+from loregarden.services.criterion_split import split_instead_of_pausing
 from loregarden.services.dependency_hold import (
     holding_prerequisites,
     link_reported_prerequisites,
@@ -66,6 +65,7 @@ from loregarden.services.exit_action_ledger import (
     outstanding_exit_actions,
 )
 from loregarden.services.exit_actions import attest_assigned_actions
+from loregarden.services.finding_bar import admit_run_report
 from loregarden.services.gate_approvals import create_workflow_gate_approval
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.network_wait import (
@@ -80,13 +80,21 @@ from loregarden.services.operation_criteria import (
     operation_criteria_message,
     pending_operation_criteria,
 )
+from loregarden.services.operator_questions import apply_queued_overrides
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
+from loregarden.services.orchestration_resume import resume_orchestration
+from loregarden.services.read_evidence import record_read_evidence
+from loregarden.services.recheck_round import prior_findings
+from loregarden.services.rework_brief import rework_context
 from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
     rework_reroute_count,
 )
 from loregarden.services.rework_pause import file_rework_pause
+from loregarden.services.rework_routing import handoff_target, owner_of_finding
 from loregarden.services.run_log_stream import finalize_run_log_artifact
+from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.spec_snapshot import record_spec_drift
 from loregarden.services.stage_report import (
     StageReport,
     final_agent_message,
@@ -102,19 +110,19 @@ from loregarden.services.stage_transient_retry import (
     transient_failure_reason,
 )
 from loregarden.services.stage_verdict import (
-    StageVerdict,
     collect_signals,
     derive_verdict,
     handoff_expected_for,
     report_with_verdict,
 )
 from loregarden.services.ticket_state_service import choose
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
 from loregarden.services.usage_limits import (
     UsageLimit,
-    detect_usage_limit,
     format_usage_limit_hint,
+    run_usage_limit,
     usage_limit_blocking_issue,
 )
 from loregarden.services.workflow_routing import apply_stage_route, reject_fallback_key
@@ -157,25 +165,6 @@ def _rework_target(stages, from_key: str, reroute_to_stage: str, reroute_to_agen
     return reject_fallback_key(stages, from_key, reroute_to_agent) or ""
 
 
-def _rework_context(report: StageReport, stderr: str) -> str:
-    """What the rerouted agent is told, reason and grounds together.
-
-    The contract asks a rejecting stage to name the acceptance criteria its
-    finding makes false, and nothing read them — the complaint reached the
-    target stage without the evidence behind it, which is the half of
-    lg-workflow-integrity-205 that was never delivered.
-
-    Appended rather than replacing the prose: `reroute_context` is written for
-    the agent that has to act, and the criteria say what "done" would mean.
-    """
-    context = report.reroute_context or stderr[:2000] or "Agent run failed"
-    criteria = report.unmet_criteria
-    if not criteria:
-        return context
-    listed = "\n".join(f"- {item}" for item in criteria)
-    return f"{context}\n\nAcceptance criteria reported unmet:\n{listed}"
-
-
 def _reroute_or_block_for_rework(
     orch: OrchestrationService,
     ticket: Ticket,
@@ -190,9 +179,23 @@ def _reroute_or_block_for_rework(
     either reroute upstream or — if this target has already been rerouted to the
     loop cap — block for a human instead of bouncing the work yet again.
     """
-    full_context = _rework_context(report, stderr)
+    full_context = rework_context([("", report)], stderr[:2000])
     target_stage = _rework_target(
         stages, run.stage_key, report.reroute_to_stage or "", report.reroute_to_agent or ""
+    )
+    by_key = {stage.key: stage for stage in stages}
+    handoff_to = handoff_target(
+        by_key.get(run.stage_key),
+        agent_id=run.agent_id,
+        target_stage=target_stage,
+        reroute_to_agent=report.reroute_to_agent or "",
+    )
+    # A reject that names no agent goes to the implementer owning the files it
+    # cites, rather than back through keyword routing (`rework_routing`).
+    next_agent = report.reroute_to_agent or (
+        owner_of_finding(by_key.get(target_stage), full_context)
+        if target_stage != run.stage_key
+        else ""
     )
     exhausted = record_reroute_exhausts_budget(
         orch.session,
@@ -201,8 +204,19 @@ def _reroute_or_block_for_rework(
         from_stage=run.stage_key,
         context=full_context,
         run_id=run.id,
+        handoff_to=handoff_to,
     )
     if exhausted is not ReworkStopReason.NONE:
+        split = split_instead_of_pausing(
+            orch.session,
+            ticket,
+            instance,
+            stages,
+            stage_key=run.stage_key,
+            unmet=report.unmet_criteria,
+        )
+        if split.split:
+            return
         count = rework_reroute_count(orch.session, ticket, target_stage)
         if exhausted is ReworkStopReason.STUCK:
             reason = (
@@ -218,6 +232,8 @@ def _reroute_or_block_for_rework(
                 f"'{run.stage_key}'. Paused for a human — see the accumulated rework feedback "
                 f"before re-running."
             )
+        if split.refusal:
+            reason = f"{reason} {split.refusal}"
         ticket.blocking_issues = _blocking_issue(orch.session, ticket, run, reason)
         set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
         choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
@@ -252,7 +268,7 @@ def _reroute_or_block_for_rework(
             next_stage_key=report.reroute_to_stage or "",
             # The same channel `loregarden_complete_stage(next_agent=...)` uses,
             # so a reject reported either way dispatches the same agent next.
-            next_agent=report.reroute_to_agent or "",
+            next_agent=next_agent,
             blocking_issues=_blocking_issue(orch.session, ticket, run, full_context),
         )
     except ValueError:
@@ -362,11 +378,12 @@ def _sign_off_gate_if_permitted(
 ) -> None:
     """The post-run gate, signed off unattended when something may sign it.
 
-    Three may: the parent orchestration, for a design-plan stage when it was
+    Four may: the parent orchestration, for a design-plan stage when it was
     started with `approve_design_plans` (746); the initiative autopilot, for a
-    legacy stage sign-off on a ticket it started; and a parent run started with
-    `auto_approve`, for a legacy stage sign-off and nothing else
-    (`autopilot_sign_off`). Otherwise the gate waits for a person. Recorded in
+    legacy stage sign-off on a ticket it started; a parent run started with
+    `auto_approve`, for a legacy stage sign-off and nothing else; and the
+    ticket's criteria check, for the legacy sign-off on its gate
+    (`autopilot_sign_off.signer_for_gate`). Otherwise the gate waits for a person. Recorded in
     the history either way.
     """
     parent = (
@@ -380,11 +397,8 @@ def _sign_off_gate_if_permitted(
         and stage_def is not None
         and orchestrator_may_sign_off(parent, stage_def, auto_approve=False)
     )
-    autopilot = None if design_plan else autopilot_may_sign_off(orch.session, ticket, gate_approval)
-    by_run = (
-        not design_plan and autopilot is None and auto_approve_may_sign_off(parent, gate_approval)
-    )
-    if not design_plan and autopilot is None and not by_run:
+    signer = None if design_plan else signer_for_gate(orch.session, ticket, parent, gate_approval)
+    if not design_plan and signer is None:
         return
     # A sign-off answers operator judgment and nothing else: a grant or a
     # recheck is a person's to make, and the gate stays in the inbox for them.
@@ -402,14 +416,12 @@ def _sign_off_gate_if_permitted(
             exc_info=True,
         )
         return
-    if autopilot is not None:
+    if signer is not None:
         orch.session.refresh(gate_approval)
-        record_autopilot_sign_off(orch.session, ticket, autopilot, gate_approval)
-    elif by_run and parent is not None:
-        orch.session.refresh(gate_approval)
-        record_auto_approve_sign_off(orch.session, ticket, parent, gate_approval)
+        record_sign_off(orch.session, ticket, parent, gate_approval, signer)
     elif parent is not None:
-        record_design_plan_sign_off(orch.session, ticket, parent, run.stage_key)
+        orch.session.refresh(gate_approval)
+        record_design_plan_sign_off(orch.session, ticket, parent, gate_approval)
 
 
 def complete_run_tail(
@@ -427,7 +439,17 @@ def complete_run_tail(
     if not ticket:
         return run
 
-    report = parse_stage_report(stdout)
+    # A judging stage's reject stands only on a finding that shows its defect.
+    report = admit_run_report(
+        orch.session,
+        ticket,
+        run,
+        parse_stage_report(stdout),
+        priors=prior_findings(orch.session, ticket, run),
+    )
+    if report is not None and report.notes_for_next_stage:
+        run.next_stage_notes = report.notes_for_next_stage
+        orch.session.add(run)
     if report is not None and run.verdict_channel is StageVerdictChannel.UNKNOWN:
         # Only when the tool did not already claim it: an agent that called
         # `complete_stage` and also printed the sentinel used the typed channel,
@@ -435,6 +457,15 @@ def complete_run_tail(
         # (lg-workflow-integrity-95).
         run.verdict_channel = StageVerdictChannel.SENTINEL
         orch.session.add(run)
+    if (
+        status is RunStatus.SUCCEEDED
+        and report is not None
+        and report.status == StageReportStatus.PASS
+    ):
+        record_read_evidence(orch.session, ticket, run)
+    if status is RunStatus.SUCCEEDED:
+        # Before the verdict, which holds a pass on criteria the run was not given.
+        record_spec_drift(orch.session, ticket, run)
     if advance_workflow:
         derived = advance_stage_after_run(orch, ticket, run, report, status, stderr, stdout=stdout)
         if derived is not None:
@@ -451,7 +482,8 @@ def complete_run_tail(
         payload={"status": status.value},
     )
     if advance_workflow:
-        workspace = orch.session.get(Workspace, ticket.workspace_id)
+        _apply_overrides_queued_behind(orch, ticket)
+        workspace = workspace_for_ticket(orch.session, ticket)
         if workspace:
             refresh_execution_artifacts(
                 orch.session,
@@ -461,6 +493,12 @@ def complete_run_tail(
             )
     finalize_run_log_artifact(run, status=status, stderr=stderr)
     return run
+
+
+def _apply_overrides_queued_behind(orch: OrchestrationService, ticket: Ticket) -> None:
+    """The operator answered while this run held the ticket; their override waited for now."""
+    if apply_queued_overrides(orch.session, orch, ticket):
+        resume_orchestration(orch.session, ticket)
 
 
 def release_execution_slot(orch: OrchestrationService, run: AgentRun) -> None:
@@ -561,26 +599,6 @@ def _missing_report_evidence(run: AgentRun) -> str:
     )
 
 
-def run_usage_limit(status: RunStatus, stdout: str, stderr: str) -> UsageLimit | None:
-    """The provider limit that ended this run, or None.
-
-    stderr is trusted on any non-success: nothing an agent writes reaches it, so a
-    limit phrase there came from the CLI. stdout is the agent's own transcript —
-    an agent working on quota handling will say "usage limit" in prose — so it is
-    only read when the CLI also stated a reset window, which prose does not.
-    """
-    if status == RunStatus.CANCELLED:
-        return None
-    if status != RunStatus.SUCCEEDED:
-        from_stderr = detect_usage_limit(stderr)
-        if from_stderr:
-            return from_stderr
-    limit = detect_usage_limit(stdout)
-    if limit and limit.reset_text:
-        return limit
-    return None
-
-
 def _block_for_usage_limit(
     orch: OrchestrationService,
     ticket: Ticket,
@@ -599,7 +617,7 @@ def _block_for_usage_limit(
     quota-killed exit-0 run used to land in.
     """
     ticket.blocking_issues = _blocking_issue(
-        orch.session, ticket, run, usage_limit_blocking_issue(limit)
+        orch.session, ticket, run, usage_limit_blocking_issue(limit, resumes=True)
     )
     set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
     if status == RunStatus.SUCCEEDED:
@@ -652,6 +670,15 @@ def _advance_clean_exit(
         _settle_block(orch, ticket, run, instance, stages, message=_missing_report_evidence(run))
         return None
 
+    # Commit the files land would refuse before this stage is marked done.
+    # A git failure blocks *this* stage; skip and success fall through.
+    commit = commit_succeeded_run_worktree(orch.session, ticket, run)
+    if commit.error:
+        ticket.blocking_issues = _blocking_issue(orch.session, ticket, run, commit.error)
+        set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
+        _settle_block(orch, ticket, run, instance, stages, message=commit.error)
+        return None
+
     # The stage produced a verdict, so whatever infrastructure trouble it had on
     # the way is behind it. A rework round or a re-run months later must not
     # inherit retries spent on a server reload that had nothing to do with it.
@@ -660,9 +687,8 @@ def _advance_clean_exit(
     gate_approval: Approval | None = None
     stage_status = StageStatus.DONE
     stage_def = next((s for s in stages if s.key == run.stage_key), None)
-    if report is not None:
-        attest_assigned_actions(run, report_status=report.status)
-        orch.session.add(run)
+    attest_assigned_actions(run, report_status=report.status)
+    orch.session.add(run)
     if stage_def and is_terminal_stage(stage_def):
         # A terminal stage's DONE is `_finish_workflow`'s to write, and only
         # after the landing: `set_stage_status` on the terminal stage derives
@@ -758,7 +784,7 @@ def _pass_held(
             ticket,
             report=report,
             tool_outcome=None,
-            stage_def=stage_def,
+            stage_def=judged_stage_def(stages, stage_def, run=run),
             handoff_expected=handoff_expected_for(stage_def),
             agent_id=run.agent_id,
         )
@@ -772,13 +798,7 @@ def _pass_held(
         current_stage_key=run.stage_key,
         run_id=run.id,
     )
-    if remaining:
-        status = (
-            StageReportStatus.NEEDS_REWORK
-            if verdict.status is StageReportStatus.PASS
-            else verdict.status
-        )
-        verdict = StageVerdict(status=status, unresolved=remaining)
+    verdict = verdict.after_settle(remaining)
     if verdict.status is StageReportStatus.PASS:
         return None
     derived = report_with_verdict(report, verdict, current_stage=run.stage_key)
@@ -821,7 +841,7 @@ def _rearmed_for_transient_retry(
     if not reason:
         return False
 
-    workspace = orch.session.get(Workspace, ticket.workspace_id)
+    workspace = workspace_for_ticket(orch.session, ticket)
     if workspace is None:
         # No workspace, no profile, no budget to read. Fall through to the
         # ordinary failure branches rather than retrying against a guess.
@@ -1054,7 +1074,7 @@ def advance_stage_after_run(
     instance, stages = orch._resolve_stages(ticket)
     if not instance or not stages or _outside_the_workflow(ticket, run, stages):
         return report
-    stop, report = _stop_if_already_settled(orch, ticket, run, report, instance, stages)
+    stop, report = _stop_if_already_settled(orch, ticket, run, report, instance, stages, status)
     if stop:
         return report
 
@@ -1132,8 +1152,18 @@ def _stop_if_already_settled(
     report: StageReport | None,
     instance: WorkflowInstance,
     stages: list[WorkflowStageDef],
+    status: RunStatus,
 ) -> tuple[bool, StageReport | None]:
-    """Skip a second settlement when the tool path already finished this stage."""
+    """Skip a second settlement when the tool path already finished this stage.
+
+    Only a verdict can be settled twice, so this guards a run that reached one:
+    one that emitted a report, or one that exited cleanly. A run that *died*
+    reported nothing for the tool path to have already settled, and blocking its
+    stage is the only way the operator learns it died — the guard used to swallow
+    that too, leaving an unknown-agent failure reading as work still moving.
+    """
+    if report is None and status is not RunStatus.SUCCEEDED:
+        return False, report
     stage_map = parse_stage_map(instance, stages)
     if stage_map.get(run.stage_key) not in _FINISHED_STAGE_STATUSES:
         return False, report
@@ -1162,7 +1192,7 @@ def _settled_pessimistic_report(
                 ticket,
                 report=report,
                 tool_outcome=None,
-                stage_def=stage_def,
+                stage_def=judged_stage_def(stages, stage_def, run=run),
                 handoff_expected=handoff_expected_for(stage_def),
                 agent_id=run.agent_id,
             )
@@ -1203,7 +1233,7 @@ def _stamp_derived_report(
             ticket,
             report=report,
             tool_outcome=None,
-            stage_def=stage_def,
+            stage_def=judged_stage_def(stages, stage_def, run=run),
             handoff_expected=handoff_expected_for(stage_def),
             agent_id=run.agent_id,
         )
@@ -1217,13 +1247,7 @@ def _stamp_derived_report(
         current_stage_key=run.stage_key,
         run_id=run.id,
     )
-    if remaining:
-        status = (
-            StageReportStatus.NEEDS_REWORK
-            if verdict.status is StageReportStatus.PASS
-            else verdict.status
-        )
-        verdict = StageVerdict(status=status, unresolved=remaining)
+    verdict = verdict.after_settle(remaining)
     return report_with_verdict(report, verdict, current_stage=run.stage_key)
 
 

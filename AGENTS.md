@@ -56,12 +56,14 @@ loregarden/
 | Approvals / permissions | `agents/executors/permission_bridge.py`, `agents/executors/tool_auto_approve.py`, `mcp/tool_ids.py` | `AUTO_APPROVED_MCP_TOOLS`, agent scope check, auto_approve |
 | MCP tools | `mcp/tools.py`, `mcp/tool_ids.py` | `McpTool` names every tool; `TOOL_DEFINITIONS` holds the schemas, some appended from a tool's own `mcp/*_tool.py` module |
 | Agent → role file map | `agents/registry.py` | `role_file` is resolved against the workspace's `agent_context/` |
+| Believed without proof (the debt class) | `services/asserted_not_proven/schemas.py`, `services/asserted_not_proven/record.py`, `services/asserted_not_proven/listing.py`, `mcp/asserted_not_proven_tools.py` | `parse_claim` refuses an owed artifact that is not a resolvable pointer; `register_claim` / `amend_claim` / `close_claim` are idempotent on (ticket, claim) and `amend_claim` RAISES on an unanswered dependent document; `open_claims` is the only operator-readable surface, merging recorded claims with `ceiling:` markers scanned out of the tree. A ceiling is not a waiver — `.lefthook/scripts/py_ceiling_marker_check.py` validates the markers |
 | Migrations | `db/versions/` | One module per migration: `@migration("YYYYMMDD_name", after="<newest id on main>")`. There is no shared list. `FROZEN_MIGRATIONS` and `SHIPPED_MIGRATION_IDS` are closed at 0151. If another branch merged with the same `after`, the suite reports a fork: repoint yours, never rename an id |
 | Schema/stage defs | `models/domain/schemas.py`, `core/state_machine.py` | `WorkflowStageDef`, `ClassifyRoute` |
-| Docker + host capacity | `services/docker_leases.py`, `services/docker_ledger.py`, `services/host_capacity.py`, `services/capacity_run.py`, `services/capacity_children.py`, `services/run_capacity.py`, `services/gate_capacity.py` | `reserve` → bind → `release_lease`, shaped after queue admission. `drain_waiters` is the only granter: book capacity, then compare-and-set the row. Two nested pools: a docker claim is charged to the docker and host pools in one transaction, a host claim to the host pool only (`CHARGED_POOLS`). `capacity run` holds a host lease around a command; pre-push wraps its suites in it via `.lefthook/scripts/capacity-run.sh`. A child lease (`reserve_child`) draws on its parent's grant and never waits: excess is booked now or refused, so nesting cannot deadlock. Every agent run holds a slotless host lease sized by runtime (`RUNTIME_WEIGHTS`), nested under its stage's docker lease when it has one. A transition's gate commands hold a top-level host lease sized by `gates.capacity_footprint` |
+| Docker + host capacity | `services/docker_leases.py`, `services/docker_ledger.py`, `services/host_capacity.py`, `services/capacity_run.py`, `services/capacity_children.py`, `services/run_capacity.py`, `services/gate_capacity.py` | `reserve` → bind → `release_lease`, shaped after queue admission. `drain_waiters` is the only granter: book capacity, then compare-and-set the row. Head-of-line; `capacity_passing.py` lets an agent's small standing claim pass a blocked head when that cannot delay it. Two nested pools: a docker claim is charged to the docker and host pools in one transaction, a host claim to the host pool only (`CHARGED_POOLS`). `capacity run` holds a host lease around a command; pre-push wraps its suites in it via `.lefthook/scripts/capacity-run.sh`. A child lease (`reserve_child`) draws on its parent's grant and never waits: excess is booked now or refused, so nesting cannot deadlock. Every agent run holds a slotless host lease sized by runtime (`RUNTIME_WEIGHTS`), nested under its stage's docker lease when it has one. A transition's gate commands hold a top-level host lease sized by `gates.capacity_footprint` |
 | Docker reaping / probes | `services/docker_reaper.py`, `services/docker_probe.py` | `reap_docker_leases` never frees what `probe_lease_liveness` could not verify, because docker ps prints nothing both when nothing matched and when it could not ask |
-| Docker waits / throttling | `services/docker_wait_estimate.py`, `services/docker_poll_guard.py` | `estimate_waits` separates a forecast from a TTL bound; `note_poll` refuses a fast poll without stamping the clock |
+| Docker waits / throttling | `services/docker_wait_estimate.py`, `services/hold_history.py`, `services/docker_poll_guard.py` | `estimate_waits` separates a forecast from a TTL bound and gives a range; holds are predicted from like-labelled work (`HoldStats`); `note_poll` refuses a fast poll without stamping the clock |
 | Is the ledger being used? | `services/docker_unaccounted.py` | `unaccounted_containers` is the only signal distinguishing an adopted ledger from an ignored one. Both otherwise read as capacity-free with nothing reaped |
+| Human gates / review | `services/gate_approvals.py`, `services/gate_checklist.py`, `services/approval_views.py`, `services/review_queue.py`, `services/review_config.py`, `services/review_launcher.py`, `services/review_kit.py`; client `hooks/useApprovalResolution.ts`, `hooks/useScreenTicket.ts`, `components/ApprovalCard.tsx`, `pages/ReviewPage.tsx`, `lib/homeNeedsYou.ts` | `create_workflow_gate_approval` raises a stage's workflow-gate approval; approving it marks the stage done. `expand_gate_checklist_for_ticket` fills the checklist (scenes from the landing merge). `approval_to_view` is what the inbox and Review page render; `useApprovalResolution` resolves one. `build_review_queue` groups pending gates by `Ticket.landed_branch`, set when a tree member lands on its root's integration branch (services/land_ticket.py). `.loregarden/review.yaml` names what a workspace can run and the paths each target shows; `services/review_config.py` offers a ticket the targets its changed files match, and `ReviewLauncher` runs one. `useScreenTicket` is the ticket the chat and terminal bars bind to, on a ticket page or the Review page; the attach-evidence MCP tool stores the review kit |
 | Local instances (branch servers/clients) | `services/local_instances.py`, `api/local_instances.py` | Templates only; launching, the registry (`~/.lore-eden/instances`) and the router are `lore_eden.instances`. A branch server boots with `LOREGARDEN_SANDBOX=1` on a DB snapshot (see `Settings.sandbox`). `python -m lore_eden.instances --project loregarden url main` finds main |
 
 ## THE DATABASE IS THE SOURCE OF TRUTH
@@ -91,7 +93,7 @@ task server                    # backend only
 task client                    # frontend only
 
 # Backend edits are NOT picked up automatically:
-touch server/.self-improve-restart     # reload the backend
+./scripts/reload-backend.sh            # reload the backend; exit 1 + traceback if refused
 
 # Tests
 server/.venv/bin/python -m pytest server/tests/ -q          # backend
@@ -156,6 +158,29 @@ task cli -- mcp call loregarden_get_ticket ticket_id=lg-verdict-outcome-137  # e
     2. In your module, set `after=` to the id that merged first (the other side of the fork).
     3. Run `uv run pytest tests/test_migration_registry.py`; it should pass with no fork.
   - Change only `after`, never either id. The live database records ids, so a renamed id runs again, and `test_no_merged_id_has_been_renamed_or_removed` rejects it. If the fork reached main, repoint whichever of the two merged later.
+
+## ADDING ONE OF THESE? IT IS REGISTERED SOMEWHERE ELSE TOO
+
+Several rules here have the shape "a new X must also appear in Y", and Y is
+not next to X. Each is held by a test that walks the tree (a *registry check*),
+which runs on pre-commit (`registry-checks` in `lefthook.yml`) whenever a
+staged file is under `server/loregarden`, `server/tests` or `client/src`.
+
+| You add | Also | Held by |
+|---|---|---|
+| A REST route in `api/*.py` | Run it through `run_rest_operation` with an `Operation` (`services/operations/`, id in `spec.py`, tuple in `call.py`). A request body is an `OperationBody` cut from the args model. A refusal of a new kind gets its status in `api/operation_routes.py` `_STATUSES`. The route ledger only shrinks | `test_operations.py`, `test_operation_route_bodies.py` |
+| An MCP tool | `McpTool` in `mcp/tool_ids.py`, backed by an operation (the tool ledger only shrinks) | `test_operations.py` |
+| A UI action (`useAgentAction`) | An entry in `services/ui_action_catalog.py` | `test_ui_actions.py` |
+| An app page | The `AppPage` union, `PAGE_PATHS` and `pageFromPath` in `lib/appNavigation.ts`; the route in `App.tsx`; `lib/visualQaRoutes.json`; `UiPage` in `services/ui_action_catalog.py`; a `SIDEBAR_PAGES` entry if it belongs in the rail | `tsc -b` for `PAGE_PATHS` (a `Record<AppPage, …>`); `lib/__tests__/pageRegistry.test.ts` for `pageFromPath`, the route and `visualQaRoutes.json`; `test_ui_actions.py` for `UiPage`; sidebar tests read `SIDEBAR_PAGES` |
+| A CSS rule with `overflow: auto/scroll` and a bound height | An entry in `test/scrollRegionsBaseline.ts` with its measured reason. If nothing in it can take focus: `tabIndex={0}`, `scroll-focus-ring`, a role and a name on the element, and a keyboard test and an empty-state test in that component's own test file | `scrollRegions*.test.ts` |
+| A `className` | A rule that defines it | `classNamesResolve.test.ts` |
+| A `useQuery` with `refetchInterval` | `usePolledReadFailure` (+ `StaleReadNotice`) instead of branching on `isError` | `polledReadFailurePosture.test.ts` |
+| A dialog | `ModalShell`, or `useDialogFocusTrap` + `useDialogDismiss` | `dialogsTrapFocus.test.ts` |
+
+**Writing a new whole-tree test?** Opt it in where it is written, so the
+pre-commit step finds it without a list to keep: `pytestmark =
+pytest.mark.registry` in a pytest module, or a `// @registry-check` line in a
+jest file. Opt in only fast tests (seconds, no network, no full-volume DB).
 
 ## ANTI-PATTERNS (THIS PROJECT)
 

@@ -25,15 +25,16 @@ from loregarden.agents.registry import DEBUGGER_AGENT_ID
 from loregarden.models.domain import (
     AgentRun,
     ArtifactKind,
+    BlockKind,
     BlockOrigin,
     GateFaultAttribution,
     GateFixTier,
     GateOutcome,
     OrchestrationRun,
+    ReworkStopReason,
     Ticket,
     WorkflowInstance,
     WorkflowStageDef,
-    Workspace,
 )
 from loregarden.services.artifact_service import looks_like_test_output
 from loregarden.services.autofix_commit import (
@@ -42,6 +43,7 @@ from loregarden.services.autofix_commit import (
     commit_fixer_changes,
     take_fixer_footprint,
 )
+from loregarden.services.block_repair import repair_pinned
 from loregarden.services.block_settlement import RepairPolicy
 from loregarden.services.evidence import has_evidence, resolve_head_sha
 from loregarden.services.gate_attribution import (
@@ -58,17 +60,60 @@ from loregarden.services.gate_runner import run_gate_autofix, run_transition_gat
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import OrchestrationProfile
+from loregarden.services.repair_brief import record_gate_fix_brief
+from loregarden.services.rework_feedback import (
+    record_reroute_exhausts_budget,
+    rework_reroute_count,
+)
 from loregarden.services.stage_retry_budget import (
     count_gate_fix_attempts,
     foreign_gate_failure_artifact_title,
     gate_failure_artifact_title,
 )
-from loregarden.services.studio_routing import took_light_route
+from loregarden.services.studio_routing import is_parallel_stage, took_light_route
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ticket_worktree import resolve_ticket_root
 from loregarden.services.workflow_routing import apply_stage_route
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
+
+
+#: What every agent sent to clear a gate failure is allowed to do. A gate asks
+#: for structural changes a stage's role does not usually cover (a test designer
+#: told to split a file over its size limit), and an agent that reads its role as
+#: forbidding the fix re-checks its own work and reports `pass` against a gate
+#: that will fail again (lg-reference-sources-1912, three rounds).
+GATE_FIX_AUTHORITY = (
+    "Making the change the gate asks for is part of this stage's work, whatever your role "
+    "usually covers: in any file the gate names you may split a file that is over its size "
+    "limit, extract or move code, and rename, as long as behaviour is unchanged and the tests "
+    "still pass. Do not waive, skip or weaken the gate itself."
+)
+
+#: Why a gate that never ran gets no repair turn: there was nothing to repair.
+GATE_DID_NOT_RUN_REASON = (
+    "the gate never ran, so it found nothing in the work; its cause is the machine "
+    "(capacity, a missing tool), which no agent turn can fix"
+)
+
+
+def gate_did_not_run_summary(
+    from_stage: str, outcome: GateOutcome = GateOutcome.UNAVAILABLE
+) -> str:
+    """The block's pointer for a gate that examined nothing, or never finished."""
+    if outcome is GateOutcome.TIMEOUT:
+        # Kept under BLOCKING_ISSUE_INLINE_LIMIT, or it is replaced by the
+        # generic pointer; the timeout, load and output are on the Timeline tab.
+        return (
+            f"Gate at '{from_stage}' timed out twice; no verdict, not a finding in this "
+            "code. Raise its timeout or wait out the load (Timeline tab), then requeue."
+        )
+    return (
+        f"Gate at '{from_stage}' could not run, so nothing was checked; not a "
+        "finding in this ticket's code. Fix the environment it reported (Timeline "
+        "tab), then requeue."
+    )
 
 
 class GateDecision(Enum):
@@ -146,6 +191,7 @@ class GateRecovery:
         *,
         from_stage: str,
         to_stage: str,
+        group_head: str = "",
     ) -> GateDecision:
         """Run the transition gate for a just-completed stage and, if it fails,
         try to fix it automatically before pulling in a human.
@@ -155,11 +201,20 @@ class GateRecovery:
         back to the stage's own agent for a bounded number of inline retries.
         Only once those are exhausted do we fall back to today's behaviour —
         reroute for rework and pause for a human.
+
+        `group_head` names the first step of an agent group whose combined
+        end-of-group gate this is (`agent_group_dispatch.settle_group`):
+        `stage_def` is then the union of the group's gates, missing union
+        evidence fails the gate too, and a failure sends the whole group back
+        from its head as one rework round (`_reroute_group`).
         """
-        workspace = self.session.get(Workspace, ticket.workspace_id)
+        workspace = workspace_for_ticket(self.session, ticket)
         if not workspace:
             # Can't run gates without a workspace; don't wedge the pipeline over it.
             return GateDecision.PASS
+        group_evidence = (
+            self._missing_evidence_detail(ticket, stage_def, stages) if group_head else ""
+        )
 
         # Missing required evidence is a collect_signals input (stage_verdict),
         # settled by the write-path derive before DONE. It is not an independent
@@ -172,6 +227,9 @@ class GateRecovery:
             from_stage=from_stage,
             to_stage=to_stage,
             stage_def=stage_def,
+            # How the run's parent capacity lease reaches the gate: one trip to
+            # the line per run, a child of it per transition.
+            orch_run=orch_run,
         )
         # A stage that has already been rerouted for a gate fix is being
         # re-evaluated after an agent had a go at it. `count_gate_fix_attempts`
@@ -192,19 +250,28 @@ class GateRecovery:
             ),
         )
         if not result.ok:
-            if result.outcome is GateOutcome.UNAVAILABLE:
+            if result.outcome is not None and result.outcome.reached_no_verdict:
                 # The gate could not run — a hung command, a binary not on
-                # PATH. That is a fact about the machine, and handing it to
-                # the stage's own agent buys a full CLI run that cannot
-                # possibly fix it, then re-runs a stage that already passed.
-                # Straight to a human.
+                # PATH, a capacity line that stopped moving. That is a fact
+                # about the machine, and handing it to the stage's own agent
+                # buys a full CLI run that cannot possibly fix it, then re-runs
+                # a stage that already passed. Straight to a human, as a
+                # harness block that says so: the default pointer read "gate
+                # failed", which classified as WORK and escalated as if the
+                # code were wrong (lg-machine-resource-2112).
                 self._block_after_gate_failure(
-                    ticket, orch_run, from_stage, clean_gate_detail(result)
+                    ticket,
+                    orch_run,
+                    from_stage,
+                    clean_gate_detail(result),
+                    blocking_summary=gate_did_not_run_summary(from_stage, result.outcome),
+                    harness=True,
                 )
                 return GateDecision.BLOCKED
             detail = clean_gate_detail(result)
         else:
             detail = ""
+        detail = _joined_detail(detail, group_evidence)
         if not detail:
             return GateDecision.PASS
 
@@ -240,15 +307,15 @@ class GateRecovery:
                     to_stage=to_stage,
                     fix_tier=GateFixTier.MECHANICAL,
                 )
-                if not residual:
+                if not residual and not group_evidence:
                     self._commit_autofix(
                         ticket, from_stage, autofix.output, repo_root=repo_root, before=footprint
                     )
                     return GateDecision.PASS
-                detail = residual
+                detail = _joined_detail(residual, group_evidence)
 
         return self._decide_unfixed_gate_failure(
-            ticket, instance, stages, orch_run, profile, from_stage, detail
+            ticket, instance, stages, orch_run, profile, from_stage, detail, group_head=group_head
         )
 
     def _decide_unfixed_gate_failure(
@@ -260,6 +327,8 @@ class GateRecovery:
         profile: OrchestrationProfile,
         from_stage: str,
         detail: str,
+        *,
+        group_head: str = "",
     ) -> GateDecision:
         """Who should look at a gate failure the fixers could not clear.
 
@@ -280,11 +349,8 @@ class GateRecovery:
                 orch_run,
                 from_stage,
                 detail,
-                blocking_summary=(
-                    f"Gate at '{from_stage}' could not run, so nothing was checked; not a "
-                    "finding in this ticket's code. Fix the environment it reported (Timeline "
-                    "tab), then requeue."
-                ),
+                blocking_summary=gate_did_not_run_summary(from_stage),
+                harness=True,
             )
             return GateDecision.BLOCKED
 
@@ -320,6 +386,19 @@ class GateRecovery:
             )
             detail = partition.in_scope_detail or detail
 
+        if group_head:
+            # A combined end-of-group gate: the group goes back as one unit,
+            # charged once to the rework cap and never to a member's gate-fix budget.
+            return self._reroute_group(
+                ticket,
+                instance,
+                stages,
+                orch_run,
+                head=group_head,
+                from_stage=from_stage,
+                detail=detail,
+            )
+
         # Route back to the stage's own agent with the gate errors in context,
         # up to a bounded number of tries — counted durably (see
         # count_gate_fix_attempts) so the budget can't be refreshed just by
@@ -332,9 +411,72 @@ class GateRecovery:
             self._reroute_for_agent_fix(ticket, instance, stages, orch_run, from_stage, detail)
             return GateDecision.REROUTED
 
-        # Out of automatic options — reroute for rework and pause for a human.
-        self._block_after_gate_failure(ticket, orch_run, from_stage, detail)
-        return GateDecision.BLOCKED
+        # The retries are spent: the repair agent gets its one turn on the gate
+        # failure, and a person after that.
+        self._block_after_gate_failure(
+            ticket,
+            orch_run,
+            from_stage,
+            detail,
+            agent_passes=profile.gates.autofix_agent_fallback,
+        )
+        return GateDecision.REROUTED if repair_pinned(ticket, from_stage) else GateDecision.BLOCKED
+
+    def _reroute_group(
+        self,
+        ticket: Ticket,
+        instance: WorkflowInstance,
+        stages: list[WorkflowStageDef],
+        orch_run: OrchestrationRun,
+        *,
+        head: str,
+        from_stage: str,
+        detail: str,
+    ) -> GateDecision:
+        """Send an agent group back from its head after its combined gate failed.
+
+        One rework feedback row, addressed to the head, counted once against
+        `MAX_REWORK_REROUTES`; at the cap (or when the finding repeats) the
+        ticket blocks and a REWORK_PAUSE is filed. No per-step gate-failure
+        artifact is written, so no member's gate-fix budget is charged; the
+        evaluation itself is already on the Timeline (`record_gate_evaluation`).
+        """
+        stop = record_reroute_exhausts_budget(
+            self.session,
+            ticket,
+            target_stage=head,
+            from_stage=from_stage,
+            context=(
+                f"The combined end-of-group gate after '{from_stage}' failed; the group from "
+                f"'{head}' is sent back as one unit.\n\n{detail}"
+            ),
+        )
+        if stop is not ReworkStopReason.NONE:
+            reason = _group_pause_reason(
+                stop, head, rework_reroute_count(self.session, ticket, head)
+            )
+            self.callbacks.pause_for_rework_decision(
+                orch_run, ticket, stage_key=from_stage, target_stage=head, message=reason
+            )
+            return GateDecision.BLOCKED
+        apply_stage_route(
+            ticket,
+            instance,
+            stages,
+            self.orch._resolve_transitions(ticket),
+            from_key=from_stage,
+            outcome="reject",
+            next_stage_key=head,
+            blocking_issues=(
+                f"The combined gate for the group from '{head}' failed. Fix these issues across "
+                f"the group's steps and report `pass`:\n\n{detail}"
+            ),
+            orch_run=orch_run,
+        )
+        self.session.add(ticket)
+        self.session.add(instance)
+        self.session.commit()
+        return GateDecision.REROUTED
 
     def _ticket_changed_paths(self, ticket: Ticket) -> list[str]:
         """Every path this ticket's runs have touched.
@@ -457,15 +599,16 @@ class GateRecovery:
             },
         )
 
-    def _gate_failure_agent(self, detail: str) -> str:
+    def _gate_failure_agent(self, detail: str, *, parallel: bool = False) -> str:
         """Who should take a failing gate: "" for the stage's own agent.
 
         A lint or format failure is the stage's own mess and it can clear it. A
         failing test is a different job — the agent that just declared success is
         the one whose model of the code is wrong, and asking it again tends to
-        produce the nearest change that makes the red go away.
+        produce the nearest change that makes the red go away. A parallel stage
+        keeps its members: its driver fans out unless the repair agent is pinned.
         """
-        return DEBUGGER_AGENT_ID if looks_like_test_output(detail) else ""
+        return DEBUGGER_AGENT_ID if looks_like_test_output(detail) and not parallel else ""
 
     def _reroute_for_agent_fix(
         self,
@@ -495,18 +638,22 @@ class GateRecovery:
                 "command": "",
             },
         )
-        handoff_agent = self._gate_failure_agent(detail)
+        stage = next((s for s in stages if s.key == from_stage), None)
+        handoff_agent = self._gate_failure_agent(
+            detail, parallel=stage is not None and is_parallel_stage(stage)
+        )
         if handoff_agent:
             blocking = (
                 f"The '{from_stage}' stage reported success, then its tests failed. Find the "
                 f"root cause from observed runtime state and fix that — do not delete, skip, "
-                f"or loosen a test to get a pass. Report `pass` once it is green:\n\n{detail}"
+                f"or loosen a test to get a pass. {GATE_FIX_AUTHORITY} Report `pass` once it is "
+                f"green:\n\n{detail}"
             )
         else:
             blocking = (
                 f"The '{from_stage}' stage passed its agent but failed the static-analysis gate "
                 f"on the way to the next stage, and automatic fixers couldn't resolve it. "
-                f"Fix these issues and report `pass`:\n\n{detail}"
+                f"{GATE_FIX_AUTHORITY} Fix these issues and report `pass`:\n\n{detail}"
             )
         apply_stage_route(
             ticket,
@@ -520,6 +667,9 @@ class GateRecovery:
             blocking_issues=blocking,
             orch_run=orch_run,
         )
+        # `blocking_issues` is blanked when the retry is dispatched, before its
+        # prompt is rendered; this copy is the one the retry reads.
+        record_gate_fix_brief(self.session, ticket, stage_key=from_stage, brief=blocking)
         self.session.add(ticket)
         self.session.add(instance)
         self.session.commit()
@@ -577,8 +727,16 @@ class GateRecovery:
         from_stage: str,
         detail: str,
         blocking_summary: str = "",
+        *,
+        harness: bool = False,
+        agent_passes: bool = False,
     ) -> None:
-        """Automatic fixes are exhausted: block the ticket for a person.
+        """Automatic fixes are exhausted: block the ticket, offering its repair turn.
+
+        A gate that ran and found a defect gives the repair agent its one turn,
+        briefed with the gate's output, when the profile allows agent passes on a
+        failing gate (`agent_passes`); the caller sees `repair_pinned` and re-runs
+        the stage. One that could not run (`harness`) goes to a person.
 
         The raw gate output goes to the Timeline tab; blocking_issues, rendered
         directly in the workflow pane, stays a short pointer rather than a wall
@@ -596,6 +754,9 @@ class GateRecovery:
         not the one this text describes. The gate that could not run is the case
         it was added for: "the gate failed" reads as "your code is wrong", and
         the operator would go looking for a violation that was never found.
+
+        `harness` is that same case's kind and reason: the gate never ran, so no
+        fix tier was tried and none was spent, and the block is the machine's.
         """
         self.callbacks.attach_artifact(
             ticket,
@@ -613,12 +774,52 @@ class GateRecovery:
             orch_run,
             ticket,
             origin=BlockOrigin.CONTROL_PLANE,
-            repair=RepairPolicy.withheld(
-                "the gate's automatic fixes, and any agent passes it allows, are spent"
+            repair=_gate_repair_policy(
+                from_stage, detail, harness=harness, agent_passes=agent_passes
             ),
             stage_key=from_stage,
             message=(
                 blocking_summary
                 or f"Transition gate failed at '{from_stage}' — see the Timeline tab for details."
             ),
+            # The gate found a defect in the work; the pointer alone reads as no kind.
+            declared=BlockKind.HARNESS if harness else BlockKind.WORK,
         )
+
+
+def _gate_repair_policy(
+    from_stage: str, detail: str, *, harness: bool, agent_passes: bool
+) -> RepairPolicy:
+    """Whether a gate failure that blocked gets the repair agent's turn, briefed."""
+    if harness:
+        return RepairPolicy.withheld(GATE_DID_NOT_RUN_REASON)
+    if not agent_passes:
+        return RepairPolicy.withheld(
+            "agent passes on a failing gate are turned off for this workspace "
+            "(gates.autofix_agent_fallback), so the block goes to a person"
+        )
+    return RepairPolicy.offer(
+        brief=(
+            f"The transition gate out of '{from_stage}' still fails after its automatic "
+            f"fixes and agent retries. {GATE_FIX_AUTHORITY}\n\n{detail}"
+        )
+    )
+
+
+def _joined_detail(*parts: str) -> str:
+    """The non-empty failure details, one paragraph each."""
+    return "\n\n".join(part for part in parts if part)
+
+
+def _group_pause_reason(stop: ReworkStopReason, head: str, count: int) -> str:
+    """Why a group's rework loop stopped for a person."""
+    if stop is ReworkStopReason.STUCK:
+        return (
+            f"Rework loop: agent group from '{head}' is not converging: the same combined-gate "
+            "finding against the same commit twice running. Paused for a human — see the "
+            "accumulated rework feedback."
+        )
+    return (
+        f"Rework loop: agent group from '{head}' has been rerouted {count}× without passing "
+        "its combined gate. Paused for a human — see the accumulated rework feedback."
+    )

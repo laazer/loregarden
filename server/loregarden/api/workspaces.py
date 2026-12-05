@@ -17,7 +17,9 @@ from loregarden.services.cli_settings import (
     validated_effort_pins,
     workspace_cli_settings,
 )
+from loregarden.services.codex_model_availability import require_available_codex_model
 from loregarden.services.runtime_options import runtime_options_payload
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import WorkflowService, resolve_workspace_stages
 from loregarden.services.workspace_paths import (
     resolve_workspace_root,
@@ -141,7 +143,7 @@ def get_runtime_options(
         ticket_row = session.get(Ticket, ticket)
         if not ticket_row:
             raise HTTPException(404, "Ticket not found")
-        ws = session.get(Workspace, ticket_row.workspace_id)
+        ws = workspace_for_ticket(session, ticket_row)
         ticket_runtime = get_ticket_orchestration_runtime(ticket_row)
     elif workspace.strip():
         ws = session.exec(select(Workspace).where(Workspace.slug == workspace.strip())).first()
@@ -150,13 +152,11 @@ def get_runtime_options(
 
     # Hand the connection back before discovery. Everything below shells out to
     # CLIs and calls a local HTTP server, and none of it reads the database: the
-    # payload is built from ``ws`` plus environment and settings. The pool is
-    # sixty connections for the whole process (20 + 40 overflow, raised from
-    # SQLAlchemy's default 5 + 10 in PR #324) — every request, every
-    # ``/ws/queue`` snapshot, the reconciliation timer — and a probe can spend
-    # its entire budget before answering, 45s in OpenCode's case. Holding one
-    # across that is how every endpoint, ``/health`` included, began failing
-    # with ``QueuePool limit of size 5 overflow 10 reached``.
+    # payload is built from ``ws`` plus environment and settings. A probe can
+    # spend its entire budget before answering, 45s in OpenCode's case, and a
+    # connection held across that is one more open for nothing. While the pool
+    # had a ceiling, that is how every endpoint, ``/health`` included, began
+    # failing with ``QueuePool limit of size 5 overflow 10 reached``.
     #
     # ``ws`` is detached from here on, which is safe to read: ``Workspace`` has
     # no relationships, so every attribute was loaded by the select above and
@@ -191,12 +191,13 @@ def update_workspace_runtime(
         raise HTTPException(400, f"Invalid cli_adapter: {body.cli_adapter}")
     try:
         efforts = validated_effort_pins(body)
+        codex_model = require_available_codex_model(body.codex_model)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     ws.cli_adapter = body.cli_adapter
     ws.claude_model = body.claude_model.strip()
     ws.cursor_model = body.cursor_model.strip()
-    ws.codex_model = body.codex_model.strip()
+    ws.codex_model = codex_model
     ws.lmstudio_base_url = body.lmstudio_base_url.strip()
     ws.lmstudio_model = body.lmstudio_model.strip()
     ws.opencode_model = body.opencode_model.strip()

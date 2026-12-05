@@ -29,22 +29,29 @@ from loregarden.models.domain import (
     DockerLease,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import docker_leases
+from loregarden.services import capacity_progress, docker_leases
 from loregarden.services.capacity_progress import (
     PROGRESS_ENV,
     LeaseProgress,
     ProgressSync,
     describe_progress,
     format_seconds,
+    record_progress,
 )
 from loregarden.services.capacity_run import CapacityRequest, acquire, run_holding
 from loregarden.services.docker_board import capacity_status
 from loregarden.services.docker_ledger import load_pool
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
+from tests.repo_paths import REPO_ROOT
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
+
+#: This module spawns pytest with the pre-push plugin loaded. Under
+#: server-tests.sh this names the OUTER run's count file, so every nested run
+#: here drops it rather than recording its own count over the push's.
+COUNT_ENV = "LOREGARDEN_TEST_COUNT_FILE"
 
 
 @pytest.fixture(name="session")
@@ -151,6 +158,57 @@ def test_a_malformed_report_is_said_and_the_lease_keeps_the_last_good_one(
     assert len([line for line in lines if "malformed progress" in line]) == 1
 
 
+def test_a_report_the_database_refused_is_said_and_copied_on_the_next_tick(
+    isolated_db, session, host, tmp_path
+) -> None:
+    claim = docker_leases.reserve(
+        session,
+        holder_label="p",
+        footprint=DockerFootprint.CUSTOM,
+        cpus=1.0,
+        memory_mb=512,
+        pool=CapacityPool.HOST,
+    )
+    progress = tmp_path / "progress.json"
+    progress.write_text(json.dumps({"step": "pytest (3/9)"}))
+    sessions = iter([OperationalError("UPDATE", {}, Exception("database is locked"))])
+
+    def open_session() -> Session:
+        refused = next(sessions, None)
+        if refused is not None:
+            raise refused
+        return Session(isolated_db)
+
+    lines: list[str] = []
+    sync = ProgressSync(open_session, claim.lease_id, progress, lines.append)
+    sync.sync()
+    assert any("database is locked" in line for line in lines)
+
+    sync.sync()  # the file has not changed; the copy it owes is made now
+    session.expire_all()
+    assert session.get(DockerLease, claim.lease_id).progress_step == "pytest (3/9)"
+
+
+def test_an_unchanged_report_is_copied_once(isolated_db, session, host, tmp_path) -> None:
+    claim = docker_leases.reserve(
+        session,
+        holder_label="p",
+        footprint=DockerFootprint.CUSTOM,
+        cpus=1.0,
+        memory_mb=512,
+        pool=CapacityPool.HOST,
+    )
+    progress = tmp_path / "progress.json"
+    progress.write_text(json.dumps({"step": "pytest (3/9)"}))
+    sync = ProgressSync(lambda: Session(isolated_db), claim.lease_id, progress, print)
+
+    with mock.patch.object(capacity_progress, "record_progress", wraps=record_progress) as copy:
+        sync.sync()
+        sync.sync()
+
+    assert copy.call_count == 1
+
+
 def test_no_report_yet_leaves_the_lease_without_progress(isolated_db, session, host, tmp_path):
     claim = docker_leases.reserve(
         session,
@@ -182,12 +240,49 @@ def test_a_report_with_no_step_is_rejected() -> None:
         ("tsc -b (2/3)", None, None, "tsc -b (2/3)"),
         ("pytest", 412, 1830, "pytest · 412/1830 (22%)"),
         ("pytest", 7, None, "pytest · 7 done"),
+        # B-1: a RECORDED zero is an absence of collected tests, not progress. One
+        # live lease holds (done=0, total=0) and reads today as
+        # "jest, changed since push base (3/3) · 0 done" — the same shape as a run
+        # that has only just begun.
+        (
+            "jest, changed since push base (3/3)",
+            0,
+            0,
+            "jest, changed since push base (3/3) · collected nothing",
+        ),
+        # The two neighbours that must NOT change with it (R-6): work done against
+        # a late or absent total, and a run that has not finished collecting yet.
         ("pytest", 9, 0, "pytest · 9 done"),
+        ("pytest", 0, None, "pytest · 0 done"),
         ("pytest", 5, 4, "pytest · 5/4 (100%)"),  # a late collection never reads over 100
     ],
 )
 def test_describe_progress(step, done, total, expected) -> None:
     assert describe_progress(step, done, total) == expected
+
+
+def test_a_recorded_zero_is_not_rendered_as_progress_on_the_board(session, host) -> None:
+    """B-1 on the surface a waiter reads: the board's summary for the measured
+    lease says the run collected nothing, instead of looking freshly started."""
+    holder = docker_leases.reserve(
+        session,
+        holder_label="pre-push client-tests · b",
+        footprint=DockerFootprint.CUSTOM,
+        cpus=1.0,
+        memory_mb=512,
+        pool=CapacityPool.HOST,
+    )
+    row = session.get(DockerLease, holder.lease_id)
+    row.progress_step = "jest, changed since push base (3/3)"
+    row.progress_done, row.progress_total = 0, 0
+    row.progress_at = utcnow()
+    session.add(row)
+    session.commit()
+
+    (payload,) = capacity_status(session, measure_if_unknown=False)["holders"]
+
+    assert payload["progress"]["summary"].endswith("collected nothing")
+    assert "0 done" not in payload["progress"]["summary"]
 
 
 @pytest.mark.parametrize(
@@ -312,7 +407,11 @@ def test_the_pytest_plugin_counts_every_test(tiny_suite, tmp_path, workers) -> N
         "PUSH_PROGRESS_STEP": "pytest on 1 file(s) (5/5)",
         "PYTHONPATH": str(SCRIPTS),
     }
-    env.pop("PYTEST_XDIST_WORKER", None)
+    # This nested run loads the same plugin, and the suite that spawns it may
+    # itself be a pre-push run whose count file it would otherwise write over —
+    # or a run narrowed by a `-k` that would deselect the whole inner suite.
+    for inherited in ("PYTEST_XDIST_WORKER", "PYTEST_ADDOPTS", COUNT_ENV):
+        env.pop(inherited, None)
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "pytest_push_progress", "-n", workers,
          "-p", "no:cacheprovider", str(tiny_suite)],
@@ -328,7 +427,9 @@ def test_the_pytest_plugin_counts_every_test(tiny_suite, tmp_path, workers) -> N
 
 
 def test_the_pytest_plugin_is_inert_without_a_progress_file(tiny_suite, tmp_path) -> None:
-    env = {k: v for k, v in os.environ.items() if k != PROGRESS_ENV}
+    env = {
+        k: v for k, v in os.environ.items() if k not in (PROGRESS_ENV, COUNT_ENV, "PYTEST_ADDOPTS")
+    }
     env["PYTHONPATH"] = str(SCRIPTS)
     with mock.patch.dict(os.environ, env, clear=True):
         result = subprocess.run(

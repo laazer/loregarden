@@ -48,6 +48,13 @@ from loregarden.services.acceptance_criteria import (
 )
 from loregarden.services.hierarchy_service import validate_parent_assignment
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.reference_survey.adoption_home import (
+    adoption_parent,
+    adoption_type,
+    area_tag,
+    tag_ticket,
+)
+from loregarden.services.reference_survey.areas import area_label, finding_area
 from loregarden.services.reference_survey.errors import (
     SurveyError,
     SurveyNotFound,
@@ -59,6 +66,7 @@ from loregarden.services.reference_survey.queue import target_workspaces
 from loregarden.services.reference_survey.record import finding_evidence, render_finding
 from loregarden.services.reference_survey.schemas import NewTicketIn, TicketWriteIn
 from loregarden.services.ticket_documents import write_document
+from loregarden.services.ticket_growth_guard import would_grow_past
 from loregarden.services.ticket_ids import TicketNotFound, resolve_one
 from loregarden.services.ticket_relations import TicketRelationService
 from loregarden.services.ticket_service import TicketService
@@ -269,9 +277,26 @@ def _relate(session: Session, a: Ticket, b: Ticket) -> None:
 
 
 def _create(
-    session: Session, workspace: Workspace, spec: NewTicketIn, criteria: list[str]
+    session: Session,
+    workspace: Workspace,
+    spec: NewTicketIn,
+    criteria: list[str],
+    source: SurveySource | None = None,
 ) -> Ticket:
-    parent = resolve_one(session, spec.parent, workspace_id=workspace.id)
+    area = finding_area(session, source.id, workspace, spec.area) if source is not None else None
+    if spec.parent:
+        parent = resolve_one(session, spec.parent, workspace_id=workspace.id)
+    elif source is not None:
+        # Nothing covers its premise and the pass named no parent: it is something
+        # to adopt, filed with what else this source offered (`adoption_home`),
+        # under its project area's home when that area has one.
+        area_home = (
+            session.get(Ticket, area.home_ticket_id) if area and area.home_ticket_id else None
+        )
+        parent = adoption_parent(session, workspace, source, area_home)
+        spec = spec.model_copy(update={"work_item_type": adoption_type(spec.work_item_type)})
+    else:
+        raise SurveyError("A ticket filed here needs a parent: name one in create.parent.")
     try:
         validate_parent_assignment(spec.work_item_type, parent.work_item_type)
     except ValueError as exc:
@@ -279,7 +304,7 @@ def _create(
             f"A {spec.work_item_type.value} cannot sit under {parent.external_id} "
             f"(a {parent.work_item_type.value}): {exc}. Resolve the parent before creating."
         ) from exc
-    return TicketService(session).create_ticket(
+    created = TicketService(session).create_ticket(
         workspace_slug=workspace.slug,
         title=spec.title,
         work_item_type=spec.work_item_type,
@@ -289,6 +314,9 @@ def _create(
         priority=spec.priority,
         created_by="reference-survey",
     )
+    if area is not None:
+        created = tag_ticket(session, created, area_tag(area_label(workspace.slug, area.slug)))
+    return created
 
 
 def _overflow_spec(
@@ -396,7 +424,7 @@ def _choose_target(
                 f"created beside {', '.join(t.external_id for t in similar)}: {body.force_new_reason}"
             )
         action = SurveyTicketAction.SELF_DEFECT if body.self_defect else SurveyTicketAction.CREATED
-        return _create(session, workspace, body.create, []), action, None, notes
+        return _create(session, workspace, body.create, [], source), action, None, notes
     target = _resolve_across(session, body.ticket or "", targets)
     workspace = next(w for w in targets if w.id == target.workspace_id)
     if target.state in _CLOSED and body.criteria:
@@ -410,7 +438,9 @@ def _choose_target(
         return new, SurveyTicketAction.ROUTED_FROM_DONE, target, notes
     stored = load_criteria(target.acceptance_criteria_json)
     merged = merge_criteria(stored, body.criteria, "append")
-    if len(merged) > MAX_ACCEPTANCE_CRITERIA and len(merged) > len(stored):
+    # The guard's own predicate, so the overflow route opens on exactly the
+    # writes `update_ticket_manual` would refuse — never one more, never one less.
+    if would_grow_past(len(stored), len(merged), MAX_ACCEPTANCE_CRITERIA):
         spec = _overflow_spec(
             session,
             target,

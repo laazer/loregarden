@@ -1,5 +1,6 @@
 import type { ChatMessageView } from "../components/chat/chatUtils";
 import type { ChatMode } from "../api/client";
+import type { ChatWait } from "./chatWait";
 
 export type ChatSessionKind =
   | "ticket-triage"
@@ -85,6 +86,13 @@ export interface ChatSession {
    */
   stop: () => Promise<unknown>;
   isStopping: boolean;
+  /**
+   * Snapshot `run_status`. `waiting` is busy (composer locked, Stop stays) but
+   * is not an in-flight turn — see `isChatThinking`.
+   */
+  runStatus?: string | null;
+  /** Outstanding background wait, when `runStatus` is `waiting`. */
+  wait?: ChatWait | null;
 }
 
 export interface ChatSendOptions {
@@ -102,6 +110,12 @@ export interface ChatSendOptions {
    * `skill`: the other threads have no attachments endpoint.
    */
   files?: File[];
+  /**
+   * The assistant message whose question card this turn answers. The server
+   * refuses the turn when that card is already answered, so a second click or
+   * a second tab cannot answer the same question twice.
+   */
+  answersQuestion?: string;
 }
 
 /**
@@ -112,4 +126,56 @@ export interface ChatSendOptions {
  */
 export function isRunStatusBusy(runStatus: string | undefined | null): boolean {
   return runStatus ? runStatus !== "idle" : false;
+}
+
+/**
+ * Whether a run status means the agent is in an in-flight turn.
+ *
+ * Waiting and awaiting_input are busy, but they are not thinking: no walker,
+ * no "looking…" line, no rocking Baxter head.
+ */
+export function isChatThinking(runStatus: string | undefined | null): boolean {
+  return runStatus === "running";
+}
+
+/**
+ * Walker / "working…" chrome: a busy thread that is not a wait or an operator ask.
+ *
+ * `isBusy` covers the POST gap before `run_status` flips to `running`; waiting
+ * and awaiting_input stay excluded the way Home already excluded the latter.
+ */
+export function showsChatWalker(
+  isBusy: boolean,
+  runStatus: string | undefined | null,
+): boolean {
+  if (isChatThinking(runStatus)) return true;
+  return isBusy && runStatus !== "waiting" && runStatus !== "awaiting_input";
+}
+
+/**
+ * Send a card's answer into `session`, or reject with the reason it cannot go.
+ *
+ * The composer's own send quietly does nothing while the agent is working,
+ * which is right for a text box (its draft stays put). A card that did the
+ * same would flip to "sent" over an answer that never left, so every refusal
+ * here is a rejection the card turns into a toast and keeps its options for.
+ */
+export function sendCardAnswer(
+  session: Pick<ChatSession, "isBusy" | "loadError" | "send"> | null | undefined,
+  content: string,
+  answersQuestion: string | undefined,
+  { agentName, blocked }: { agentName: string; blocked?: string | null },
+): Promise<unknown> {
+  if (!session || session.loadError) {
+    return Promise.reject(
+      new Error("This conversation could not be loaded, so the answer was not sent. Reload and try again."),
+    );
+  }
+  if (blocked) return Promise.reject(new Error(blocked));
+  if (session.isBusy) {
+    return Promise.reject(
+      new Error(`${agentName} is still working on this conversation. Wait for the reply, then answer.`),
+    );
+  }
+  return session.send(content, { autoApprove: false, answersQuestion });
 }

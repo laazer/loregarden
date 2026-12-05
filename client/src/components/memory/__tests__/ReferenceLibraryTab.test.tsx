@@ -5,6 +5,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { ApiError } from "../../../api/http";
 import { api } from "../../../api/client";
 import type { LibraryDetail, LibraryList, LibraryRow, QueueSchedule, TopicView } from "../../../api/referenceLibraryApi";
+import { memoryAddReferencePath } from "../../../lib/appNavigation";
 import { findUsabilityProblems } from "../../../lib/usabilityCheck";
 import { MemoryPage } from "../../../pages/MemoryPage";
 import { useToastStore } from "../../../state/toastStore";
@@ -33,10 +34,19 @@ const INITIATIVE = {
   milestones: [],
   progress: { resolved: 0, total: 0 },
   workspaces: ["loregarden"],
+  autopilot: false,
+  agents_running: 0,
+  active_tickets: [],
 } as Awaited<ReturnType<typeof api.initiatives>>[number];
 
 function Path() {
-  return <span data-testid="path">{useLocation().pathname}</span>;
+  const location = useLocation();
+  return (
+    <>
+      <span data-testid="path">{location.pathname}</span>
+      <span data-testid="search">{location.search}</span>
+    </>
+  );
 }
 
 function renderAt(path: string) {
@@ -96,6 +106,7 @@ beforeEach(() => {
   mockApi.referenceLibrary.mockResolvedValue(LIBRARY);
   mockApi.referenceSource.mockResolvedValue(DEEP);
   mockApi.initiatives.mockResolvedValue([INITIATIVE]);
+  mockApi.referenceAreas.mockResolvedValue([]);
   mockApi.referenceTopics.mockResolvedValue(TOPICS);
 });
 
@@ -511,7 +522,7 @@ describe("adding a reference", () => {
     await waitFor(() =>
       expect(mockApi.addReferenceSource).toHaveBeenCalledWith({
         workspace_slugs: ["loregarden"], kind: "repo", url: "https://github.com/acme/retry-kit",
-        question: "How do they retry?", queued_reason: "A retry ledger", initiative_ids: [],
+        question: "How do they retry?", queued_reason: "A retry ledger", initiative_ids: [], areas: [],
       }),
     );  // prettier-ignore
     await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/memory/library/new1"));
@@ -531,6 +542,16 @@ describe("adding a reference", () => {
     expect(await within(form).findByRole("alert")).toHaveTextContent(/Not added: .*Not a repository URL/);
     fireEvent.keyDown(within(form).getByRole("textbox", { name: "URL" }), { key: "Escape" });
     expect(screen.queryByRole("form", { name: "Add a reference" })).not.toBeInTheDocument();
+  });
+
+  it("opens the add form when a quick action links in, and drops the request from the URL", async () => {
+    renderAt(memoryAddReferencePath());
+    const form = await screen.findByRole("form", { name: "Add a reference" });
+    // One-shot: once open, the URL no longer asks for it, so closing it sticks.
+    await waitFor(() => expect(screen.getByTestId("search")).toHaveTextContent(/^$/));
+    fireEvent.keyDown(within(form).getByRole("textbox", { name: "URL" }), { key: "Escape" });
+    expect(screen.queryByRole("form", { name: "Add a reference" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add a reference" })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("names a source already refused briefly and links to it", async () => {
@@ -640,7 +661,9 @@ describe("who a review is for", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add a reference" }));
     const form = screen.getByRole("form", { name: "Add a reference" });
     const readFor = within(form).getByRole("group", { name: "Read it for" });
-    expect(await within(readFor).findByRole("checkbox", { name: /loregarden/ })).toBeDisabled();
+    const home = await within(readFor).findByRole("checkbox", { name: /loregarden/ });
+    expect(home).toBeChecked();
+    expect(home).toBeEnabled();
     expect(within(readFor).queryByRole("checkbox", { name: /old-one/ })).not.toBeInTheDocument();
     fireEvent.click(within(readFor).getByRole("checkbox", { name: "blobert" }));
     const feed = within(form).getByRole("group", { name: "Feed its tickets into" });
@@ -652,7 +675,7 @@ describe("who a review is for", () => {
     await waitFor(() =>
       expect(mockApi.addReferenceSource).toHaveBeenCalledWith({
         workspace_slugs: ["loregarden", "blobert"], kind: "repo", url: "https://github.com/acme/retry-kit",
-        question: "q", queued_reason: "r", initiative_ids: [INITIATIVE.id],
+        question: "q", queued_reason: "r", initiative_ids: [INITIATIVE.id], areas: [],
       }),
     );  // prettier-ignore
   });
@@ -682,6 +705,48 @@ describe("who a review is for", () => {
         /it now reads for blobert too; init-survey-1 now follow it\./,
       ),
     );
+  });
+
+  it("adds a reference for another project alone, and needs one workspace ticked", async () => {
+    mockApi.addReferenceSource.mockResolvedValue({
+      source: row({ id: "new2", name: "retry-kit", state: "queued", approval_id: null }),
+      attached: ["blobert"], scoped_pass: null, initiatives_linked: [],
+    });  // prettier-ignore
+    renderAt("/memory/library?view=queue");
+    fireEvent.click(await screen.findByRole("button", { name: "Add a reference" }));
+    const form = screen.getByRole("form", { name: "Add a reference" });
+    const readFor = within(form).getByRole("group", { name: "Read it for" });
+    fireEvent.change(within(form).getByRole("textbox", { name: "URL" }), { target: { value: "https://github.com/acme/retry-kit" } });
+    fireEvent.click(await within(readFor).findByRole("checkbox", { name: /loregarden/ }));
+    expect(within(readFor).getByRole("status")).toHaveTextContent("Tick at least one workspace");
+    expect(within(form).getByRole("button", { name: "Add to queue" })).toBeDisabled();
+    fireEvent.click(within(readFor).getByRole("checkbox", { name: "blobert" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Add to queue" }));
+    await waitFor(() =>
+      expect(mockApi.addReferenceSource).toHaveBeenCalledWith({
+        workspace_slugs: ["blobert"], kind: "repo", url: "https://github.com/acme/retry-kit",
+        question: "", queued_reason: "", initiative_ids: [], areas: [],
+      }),
+    );  // prettier-ignore
+  });
+
+  it("reviews a source for another project alone, leaving out a workspace it serves", async () => {
+    mockApi.reviewSourceNow.mockResolvedValue({
+      started: true, ordinal: 26, carrier: "lg-survey-11", waiting: "", refused: "",
+      workspaces_added: ["blobert"], initiatives_linked: [],
+    });  // prettier-ignore
+    renderAt(`/memory/library/${DEEP.source.id}`);
+    fireEvent.click(await screen.findByRole("button", { name: "Review again now…" }));
+    const form = screen.getByRole("form", { name: `Review ${DEEP.source.name} now` });
+    fireEvent.click(await within(form).findByRole("checkbox", { name: /loregarden/ }));
+    expect(within(form).getByRole("button", { name: "Review now" })).toBeDisabled();
+    fireEvent.click(within(form).getByRole("checkbox", { name: "blobert" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Review now" }));
+    await waitFor(() =>
+      expect(mockApi.reviewSourceNow).toHaveBeenCalledWith(DEEP.source.id, {
+        question: DEEP.source.question, workspace_slugs: ["blobert"], initiative_ids: [], only_for: ["blobert"],
+      }),
+    );  // prettier-ignore
   });
 
   it("says when workspaces could not be listed instead of offering none", async () => {
@@ -808,6 +873,24 @@ describe("quick-add topics and finding sources", () => {
     fireEvent.click(memory);
     expect(question).toHaveValue("My own question");
     expect(within(form).getByRole("textbox", { name: /Why this one\?/ })).toHaveValue("");
+  });
+
+  it("takes several topics at once, one line each, and unpicking one removes only its line", async () => {
+    renderAt("/memory/library?view=queue");
+    fireEvent.click(await screen.findByRole("button", { name: "Add a reference" }));
+    const form = screen.getByRole("form", { name: "Add a reference" });
+    const topics = await within(form).findByRole("group", { name: "What to look for" });
+    const memory = within(topics).getByRole("button", { name: "Improved memory layer" });
+    const ux = within(topics).getByRole("button", { name: "UI/UX improvements and inspiration" });
+    fireEvent.click(memory);
+    fireEvent.click(ux);
+    expect(memory).toHaveAttribute("aria-pressed", "true");
+    expect(ux).toHaveAttribute("aria-pressed", "true");
+    const question = within(form).getByRole("textbox", { name: /What should the survey answer from it\?/ });
+    expect(question).toHaveValue(`${TOPICS[0].question}\n${TOPICS[1].question}`);
+    fireEvent.click(memory);
+    expect(question).toHaveValue(TOPICS[1].question);
+    expect(within(form).getByRole("textbox", { name: /Why this one\?/ })).toHaveValue(TOPICS[1].why);
   });
 
   it("starts a search for a topic, narrowed and sized, for more workspaces", async () => {

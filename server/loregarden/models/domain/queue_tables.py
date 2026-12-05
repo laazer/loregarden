@@ -22,6 +22,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import uuid4
 
+from loregarden.models.domain.block_kinds import BlockKind
 from loregarden.models.domain.enums import (
     QueueEntryKind,
     QueuePosition,
@@ -97,6 +98,9 @@ class QueuedRun(SQLModel, table=True):
     max_stages: int | None = None
     #: Max seconds each agent run in this orchestration may take. Null = agent default.
     timeout_seconds: int | None = None
+    #: The start's key while there is no run to carry it. Kept afterwards as the
+    #: record of what was asked (`services.start_keys`).
+    idempotency_key: str = ""
     #: Spend one dispatch past an exhausted stage retry budget when this entry
     #: starts. Carried for the same reason the overrides above are: the decision
     #: was made when the request was filed, and a lane reaching the entry hours
@@ -124,6 +128,13 @@ class QueuedRun(SQLModel, table=True):
     #: wall-clock cap is measured from here, so it starts fresh for each hold
     #: rather than aging across the run that the last repair bought.
     repairing_since: datetime | None = None
+    #: The kind of block the current hold re-armed, or null. Re-arming clears
+    #: `Ticket.block_kind` (the stage is no longer blocked), so a hold that ends
+    #: without its repair restores the kind from here (`queue_repair_settle`).
+    held_block_kind: BlockKind | None = Field(
+        default=None,
+        sa_column=str_enum_column(BlockKind, None, nullable=True),
+    )
     estimated_start_at: datetime | None = None
     promoted_at: datetime | None = None
     started_at: datetime | None = None

@@ -195,6 +195,13 @@
   margin-top: 6px;
 }
 
+.tl-own-heading {
+  margin: 18px 0 6px;
+  color: var(--txm);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+
 .tl-summary {
   display: flex;
   flex-wrap: wrap;
@@ -212,88 +219,26 @@
   color: var(--aml);
 }
 
+/* How much of this ticket was queueing rather than working, beside how much was
+   working. A link, because the holders of the line are on another page. */
+.tl-summary-wait {
+  color: var(--txl);
+}
+
+/* One quiet line under a stage name: the wait that visit sat through before it
+   started. Quiet on purpose — it is context for the stage, not an event of it. */
+.tl-visit-wait {
+  padding: 0 10px 4px 24px;
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
 .tl-feed-note {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
   font-size: var(--fs-small);
-  color: var(--txl);
-}
-
-/* A parent's timeline: the tickets under it, grouped by state. */
-.tl-children {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.tl-children-group > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  font-size: var(--fs-small);
-  font-weight: 600;
-}
-
-.tl-children-count {
-  color: var(--txl);
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-}
-
-.tl-children-list {
-  list-style: none;
-  margin: 6px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tl-children-list > li {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
-.tl-children-link {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-  padding: 4px 6px;
-  border-radius: 6px;
-  text-align: left;
-  font-size: var(--fs-small);
-  color: var(--tx);
-}
-
-.tl-children-link:hover,
-.tl-children-link:focus-visible {
-  background: var(--bg2);
-}
-
-.tl-children-id {
-  flex: none;
-  font-family: var(--mono);
-  font-size: var(--fs-micro);
-  color: var(--txl);
-}
-
-.tl-children-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tl-children-stage {
-  flex: none;
-  font-size: var(--fs-micro);
   color: var(--txl);
 }
 
@@ -662,6 +607,21 @@
   background: color-mix(in srgb, var(--amb) 12%, transparent);
 }
 
+/*
+ * "Only the beginning of this output is in this table." Lives in the Size
+ * column, beside the FULL stored size, in the KindTag/VerdictPill style.
+ */
+.out-partial {
+  margin-left: 6px;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  color: var(--aml);
+  background: color-mix(in srgb, var(--amb) 12%, transparent);
+}
+
 /* ── Outputs ───────────────────────────────────────────────── */
 
 .out {
@@ -789,6 +749,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The cell must hold formatBytes plus the `partial` tag whole: `.out-table td`
+   clips and ellipsizes, and `table-layout: fixed` means the declared width is
+   the only width. Measured in Chromium, the widest size text plus the tag is
+   133px, so 140px leaves the full stored size readable beside the marker. The
+   extra width is taken only when a visible row is actually shortened, so an
+   unshortened feed keeps it for the title. */
+.out-table--partial .out-col-size {
+  width: 140px;
+}
+
 .out-title {
   width: 100%;
   display: flex;
@@ -858,6 +828,12 @@
     text-align: right;
   }
 
+  /* The grid sizes this cell from its content; the fixed-table width above
+     would overflow its column here. */
+  .out-table--partial .out-col-size {
+    width: auto;
+  }
+
   .tl-attempt-row {
     grid-template-columns: minmax(0, 1fr) auto auto;
   }
@@ -865,4 +841,10 @@
   .tl-attempt-time {
     display: none;
   }
+}
+
+/* The ticket's living map, given the pane's breathing room. */
+.artifact-map-pane {
+  padding: 14px 18px 18px;
+  overflow: auto;
 }

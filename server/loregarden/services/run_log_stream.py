@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import Any, Literal, get_args
 
@@ -44,6 +44,11 @@ from loregarden.services.log_storage import (
 )
 from loregarden.services.sqlite_retry import sqlite_write_retry
 from loregarden.services.tool_body import command_outcome, with_tool_output
+from loregarden.services.tool_call_line import (
+    TOOL_RESULT_BLOCK,
+    tool_call_lines,
+    tool_result_line,
+)
 from sqlmodel import Session, select
 
 
@@ -103,13 +108,25 @@ _OPENCODE_EVENT_TYPES = frozenset(get_args(OpencodeEvent))
 #: block inside a `user` message. Named here for the same reason `OpencodeEvent`
 #: is a `Literal`: the vocabulary is the adapter's, and an enum would imply
 #: Loregarden gets a say in when it changes.
-TOOL_RESULT_BLOCK = "tool_result"  # py-org: allow-string - adapter vocabulary
+#: `TOOL_RESULT_BLOCK` is re-exported from `tool_call_line`, which owns both halves of the
+#: exchange: the call line and the result line are written from the same vocabulary.
 TOOL_USE_BLOCK = "tool_use"  # py-org: allow-string - adapter vocabulary
 TOOL_CALL_EVENT = "tool_call"  # py-org: allow-string - adapter vocabulary
 _TOOL_EXCHANGE_EVENTS = frozenset({TOOL_USE_BLOCK, TOOL_RESULT_BLOCK})
 #: Every event that ends a partial-output message. Built once: `append_stream_line`
 #: tests it against every line of the stream.
 _TOOL_TURN_EVENTS = _TOOL_EXCHANGE_EVENTS | {TOOL_CALL_EVENT}
+
+#: Cursor's flag for token-by-token output. Each delta arrives as its own event, so a
+#: streamer must know the flag was given to coalesce them; one that does not writes a
+#: log line per word. The executor reads it off the argv it launches, and a run
+#: re-supervised after a restart off the command stored from that same argv.
+PARTIAL_OUTPUT_FLAG = "--stream-partial-output"  # py-org: allow-string - Cursor CLI flag
+
+
+def streams_partial_output(argv: Iterable[str]) -> bool:
+    """Whether an agent launched with ``argv`` streams token deltas."""
+    return PARTIAL_OUTPUT_FLAG in argv
 
 
 def _format_opencode_stream_payload(
@@ -140,22 +157,6 @@ def _format_opencode_stream_payload(
     return None
 
 
-def _tool_result_text(content: object) -> str:
-    """The text a tool handed back, from either shape the CLIs send it in."""
-    if isinstance(content, str):  # py-org: allow-isinstance - third-party CLI payload
-        return content
-    if not isinstance(content, list):  # py-org: allow-isinstance - third-party CLI payload
-        return ""
-    parts: list[str] = []
-    for block in content:
-        if not isinstance(block, dict):  # py-org: allow-isinstance - third-party CLI payload
-            continue
-        text = block.get("text") or block.get("tool_name")
-        if text:
-            parts.append(str(text))
-    return "\n".join(parts)
-
-
 def _format_user_event(payload: dict[str, Any]) -> LogLine | None:
     """A `user` event is what went *into* the agent, not what came out of it.
 
@@ -169,6 +170,9 @@ def _format_user_event(payload: dict[str, Any]) -> LogLine | None:
     because the Claude adapter logs no body for a tool call. The opening prompt
     is the run's input, reconstructible from the ticket and the stage, so it is
     recorded by size rather than stored again.
+
+    The result line itself — including whether the call failed, which this
+    function used to drop — is `tool_call_line.tool_result_line`.
     """
     message = payload.get("message") or {}
     content = message.get("content")
@@ -176,18 +180,15 @@ def _format_user_event(payload: dict[str, Any]) -> LogLine | None:
         return SYS / "prompt" / size(len(content))
     if not isinstance(content, list):  # py-org: allow-isinstance - third-party CLI payload
         return None
-    results: list[str] = []
+    result = tool_result_line(content)
+    if result is not None:
+        return result
     prompt_chars = 0
     for block in content:
         if not isinstance(block, dict):  # py-org: allow-isinstance - third-party CLI payload
             continue
-        if block.get("type") == TOOL_RESULT_BLOCK:
-            results.append(_tool_result_text(block.get("content")))
-        elif block.get("text"):
+        if block.get("type") != TOOL_RESULT_BLOCK and block.get("text"):
             prompt_chars += len(str(block["text"]))
-    body = "\n".join(part for part in results if part.strip())
-    if body.strip():
-        return (TOOL / "result").with_body(body)
     if prompt_chars:
         return SYS / "prompt" / size(prompt_chars)
     return None
@@ -231,6 +232,9 @@ def _format_assistant_message(payload: dict[str, Any]) -> LogLine | None:
         return OUT / " ".join(text_parts)
     if thinking_parts:
         return THINK / " ".join(thinking_parts)
+    calls = tool_call_lines(message.get("content"))
+    if calls:
+        return calls[0]
     return _untyped_stream_payload(payload)
 
 
@@ -372,6 +376,9 @@ class RunLogStreamer:
         #: Absolute sequence number of the last line written to `run_log_lines`.
         #: Lines are appended, so a flush writes only what is past this mark.
         self._persisted_seq = 0
+        #: The artifact's ``(content_json, title)`` as last written or read back,
+        #: so a flush with no new line and no changed tail can skip the write.
+        self._persisted_artifact: tuple[str, str] | None = None
         #: How many lines the in-memory window has dropped off the front, so
         #: `seq` keeps counting from the run's start after MAX_LINES trimming.
         self._dropped_lines = 0
@@ -414,6 +421,7 @@ class RunLogStreamer:
             if not artifact:
                 return
             self.artifact_id = artifact.id
+            self._persisted_artifact = (artifact.content_json, artifact.title)
             content = json.loads(artifact.content_json or "{}")
             self._lines = list(read_log_lines(session, self.run_id, content))
             self._live = content.get("live") or ""
@@ -605,8 +613,15 @@ class RunLogStreamer:
             # written straight out under their own tag.
             self._switch_channel(THINK.name)
             self.append_line(THINK / " ".join(thinking), force=True)
-        if not parts:
-            return
+        if parts:
+            self._append_assistant_text(parts)
+        calls = tool_call_lines(message.get("content"))
+        if calls:
+            self._switch_channel(TOOL.name)
+            for call in calls:
+                self.append_line(call, force=True)
+
+    def _append_assistant_text(self, parts: list[str]) -> None:
         self._switch_channel(OUT.name)
         if self.partial_output:
             chunk_text = "".join(parts)
@@ -758,6 +773,58 @@ class RunLogStreamer:
         self._live = ""
         self._persist()
 
+    def _has_unwritten_lines(self) -> bool:
+        """Whether any line still needs a row written or rewritten."""
+        return any(
+            seq is None or written != str(line.get("text") or "")
+            for line, seq, written in zip(
+                self._lines, self._line_seq, self._line_written, strict=True
+            )
+        )
+
+    def _write_lines(self, session: Session) -> tuple[int, int]:
+        """Add rows for unwritten lines and rewrite edited ones, in ``session``.
+
+        Returns the last sequence number used and the bytes written. The caller
+        commits; the bookkeeping here is only trusted once it has.
+        """
+        seq = self._persisted_seq
+        written_bytes = 0
+        for index, line in enumerate(self._lines):
+            text_now = str(line.get("text") or "")
+            assigned = self._line_seq[index]
+            if assigned is None:
+                seq += 1
+                session.add(
+                    RunLogLine(
+                        run_id=self.run_id,
+                        seq=seq,
+                        time=str(line.get("time") or ""),
+                        tag=str(line.get("tag") or ""),
+                        text=text_now,
+                    )
+                )
+                self._line_seq[index] = seq
+                self._line_written[index] = text_now
+                written_bytes += len(text_now)
+            elif self._line_written[index] != text_now:
+                # An in-place edit, which `start()` performs on the CMD
+                # line when a queued run is reattached with its real
+                # command. Rare and bounded — not a second write path for
+                # ordinary output.
+                row = session.exec(
+                    select(RunLogLine).where(
+                        RunLogLine.run_id == self.run_id,
+                        RunLogLine.seq == assigned,
+                    )
+                ).first()
+                if row:
+                    row.text = text_now
+                    session.add(row)
+                self._line_written[index] = text_now
+                written_bytes += len(text_now)
+        return seq, written_bytes
+
     def _persist(self) -> None:
         """Append what is new and rewrite only the small tail.
 
@@ -775,6 +842,17 @@ class RunLogStreamer:
             "tail_offset": self.tail_offset,
         }
         payload = json.dumps(content)
+        title = run_log_artifact_title(self.run_code)
+        if (
+            self.artifact_id
+            and not self._has_unwritten_lines()
+            and (self._persisted_artifact == (payload, title))
+        ):
+            # Nothing new: no write, so no database lock. `touch()` heartbeats
+            # every two seconds while an agent is silent, and each of those used
+            # to rewrite an identical artifact and take SQLite's whole-file lock.
+            self._last_persist = time.time()
+            return
 
         def write() -> None:
             with Session(engine) as session:
@@ -790,7 +868,7 @@ class RunLogStreamer:
                     ).first()
                 if artifact:
                     artifact.content_json = payload
-                    artifact.title = run_log_artifact_title(self.run_code)
+                    artifact.title = title
                     session.add(artifact)
                     self.artifact_id = artifact.id
                 else:
@@ -798,55 +876,25 @@ class RunLogStreamer:
                         ticket_id=self.ticket_id,
                         run_id=self.run_id,
                         kind=ArtifactKind.LOG,
-                        title=run_log_artifact_title(self.run_code),
+                        title=title,
                         content_json=payload,
                     )
                     session.add(artifact)
                     session.flush()
                     self.artifact_id = artifact.id
 
-                seq = self._persisted_seq
-                written_bytes = 0
-                for index, line in enumerate(self._lines):
-                    text_now = str(line.get("text") or "")
-                    assigned = self._line_seq[index]
-                    if assigned is None:
-                        seq += 1
-                        session.add(
-                            RunLogLine(
-                                run_id=self.run_id,
-                                seq=seq,
-                                time=str(line.get("time") or ""),
-                                tag=str(line.get("tag") or ""),
-                                text=text_now,
-                            )
-                        )
-                        self._line_seq[index] = seq
-                        self._line_written[index] = text_now
-                        written_bytes += len(text_now)
-                    elif self._line_written[index] != text_now:
-                        # An in-place edit, which `start()` performs on the CMD
-                        # line when a queued run is reattached with its real
-                        # command. Rare and bounded — not a second write path for
-                        # ordinary output.
-                        row = session.exec(
-                            select(RunLogLine).where(
-                                RunLogLine.run_id == self.run_id,
-                                RunLogLine.seq == assigned,
-                            )
-                        ).first()
-                        if row:
-                            row.text = text_now
-                            session.add(row)
-                        self._line_written[index] = text_now
-                        written_bytes += len(text_now)
+                seq, written_bytes = self._write_lines(session)
 
+                # Activity, not an edit: `updated_at` moves, `revision` does not.
+                # Log output is not a change to the ticket, and bumping its
+                # revision on every flush made a person's `expected_revision`
+                # edit conflict with whatever the agent happened to print.
                 ticket = session.get(Ticket, self.ticket_id)
                 if ticket:
-                    ticket.revision += 1
                     ticket.updated_at = utcnow()
                     session.add(ticket)
                 session.commit()
+                self._persisted_artifact = (payload, title)
                 self._persisted_seq = seq
                 self._written_bytes = written_bytes
 

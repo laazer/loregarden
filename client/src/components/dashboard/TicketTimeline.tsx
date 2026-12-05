@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { TicketDetail } from "../../api/client";
-import type { LedgerAttempt, TicketArtifactItem, TicketTreeNode, TransientRetryNotice } from "../../api/types";
+import type { CapacityWait, LedgerAttempt, TicketArtifactItem, TicketTreeNode, TransientRetryNotice } from "../../api/types";
+import { machinePath } from "../../lib/appNavigation";
 import { duration } from "../../lib/duration";
 import { ACTIVE_LEDGER_STATUSES } from "../../lib/ledgerStatus";
 import { attemptRows, ticketFailure, type AttemptRow as AttemptRowModel } from "../../lib/ticketFailure";
@@ -13,7 +15,7 @@ import { navigateToTicketTab } from "../../lib/useAppNavigation";
 import { describeError } from "../../state/toastStore";
 import { LaneLogView } from "../logs/LaneLogView";
 import { StageFanoutPanel } from "../StageFanoutPanel";
-import { TicketChildrenRollup } from "./TicketChildrenRollup";
+import { ChildStageBoard } from "./ChildStageBoard";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { formatShortTime, openOutput, outputTitle } from "../../lib/ticketOutputs";
@@ -21,6 +23,64 @@ import { KindTag, VerdictPill } from "./outputParts";
 import "./ArtifactPane.css";
 
 const STDERR_PREVIEW_LINES = 8;
+
+/**
+ * Below this a wait is not worth a line. Measured, not chosen: one of
+ * lg-reference-sources-1912's five gate leases was granted in 0.1s, and "waited
+ * 0s for machine capacity" says nothing a reader can use. The server already
+ * applies the same floor per visit; the ticket's total has to be judged here,
+ * because `total_seconds` can legitimately be 0.1 with `capacity_wait` present.
+ */
+const CAPACITY_WAIT_FLOOR_SECONDS = 5;
+
+/**
+ * How much of this ticket's wall-clock was queueing rather than working.
+ *
+ * On lg-reference-sources-1912, 29 of 57 minutes was spent waiting for machine
+ * capacity against 8 minutes of agent work — and until this clause existed the
+ * summary stated only the 8, so nobody could make the comparison. The figure is
+ * also the action: a Link to Machine → Capacity, where the holders of the line
+ * are, because a wait a reader cannot act on ends at the text.
+ *
+ * Absent is not zero. A null (or missing) `capacity_wait` means the ledger is
+ * switched off or this ticket predates it, so the clause is omitted entirely
+ * rather than rendered as a measurement nobody made.
+ *
+ * The link names where it goes rather than ending at the figure, so a reader
+ * on a keyboard hears the destination and not just the number.
+ */
+function CapacityWaitClause({ wait }: { wait: CapacityWait | null | undefined }) {
+  if (!wait) return null;
+  if (wait.total_seconds < CAPACITY_WAIT_FLOOR_SECONDS) {
+    return <span className="tl-summary-wait">· no capacity wait</span>;
+  }
+  return (
+    <Link className="tl-summary-wait" to={machinePath("capacity")}>
+      · {duration(wait.total_seconds)} waiting for machine capacity — open the capacity
+      board
+    </Link>
+  );
+}
+
+/**
+ * The wait a stage visit sat through before it started, as one quiet line under
+ * the stage name. A re-acquire is worded differently because it is a different
+ * event: the parent lease was given back for a park a person had to resolve,
+ * and this ticket paid the line a second time. That cost is legible nowhere else.
+ *
+ * Null (or missing) means the visit's attributed waits were under the server's
+ * 5-second floor, so there is no line — not a line saying zero.
+ */
+function VisitWait({ seconds, afterPark }: { seconds: number | null | undefined; afterPark: boolean }) {
+  if (seconds === null || seconds === undefined) return null;
+  return (
+    <div className="tl-visit-wait">
+      {afterPark
+        ? `re-acquired after ${duration(seconds)}`
+        : `waited ${duration(seconds)} for machine capacity`}
+    </div>
+  );
+}
 
 /**
  * "What happened to this ticket, and where is it now?"
@@ -119,10 +179,16 @@ export function TicketTimeline({
 
       {onlyChildren ? (
         <>
-          <TicketChildrenRollup tickets={childTickets} childCount={ticket.child_count} onOpenTicket={onOpenTicket} />
+          <ChildStageBoard
+            parentId={ticket.id}
+            parentStages={ticket.stages}
+            childNodes={childTickets}
+            onOpenTicket={onOpenTicket}
+            onOpenRunLog={onOpenRunLog}
+          />
           {timeline.beforeFirstRun.length > 0 ? (
             <ol className="tl-list">
-              <BeforeFirstRun outputs={timeline.beforeFirstRun} />
+              <BeforeFirstRun outputs={timeline.beforeFirstRun} ticketId={ticket.id} />
             </ol>
           ) : null}
         </>
@@ -135,6 +201,20 @@ export function TicketTimeline({
         </div>
       ) : (
         <>
+          {ticket.child_count > 0 ? (
+            // A ticket that ran stages and then got children (a split) shows
+            // where the children are first; its own stages follow.
+            <>
+              <ChildStageBoard
+                parentId={ticket.id}
+                parentStages={ticket.stages}
+                childNodes={childTickets}
+                onOpenTicket={onOpenTicket}
+                onOpenRunLog={onOpenRunLog}
+              />
+              <h3 className="tl-own-heading">This ticket&rsquo;s own stages</h3>
+            </>
+          ) : null}
           <div className="tl-summary">
             {current ? (
               <span className="tl-summary-now">
@@ -145,6 +225,7 @@ export function TicketTimeline({
               {data.total_runs} run{data.total_runs === 1 ? "" : "s"}
               {data.total_seconds > 0 ? ` · ${duration(data.total_seconds)} of agent time` : ""}
             </span>
+            <CapacityWaitClause wait={data.capacity_wait} />
             {data.reworked_stages.length > 0 ? (
               <span className="tl-summary-warn">Went back to: {data.reworked_stages.join(", ")}</span>
             ) : null}
@@ -156,12 +237,13 @@ export function TicketTimeline({
                 key={visit.key}
                 visit={visit}
                 stageName={stageNames.get(visit.visit.stage_key) ?? visit.visit.stage_key}
+                ticketId={ticket.id}
                 isLatest={index === 0}
                 shownAbove={shownAbove}
                 onOpenRunLog={onOpenRunLog}
               />
             ))}
-            <BeforeFirstRun outputs={timeline.beforeFirstRun} />
+            <BeforeFirstRun outputs={timeline.beforeFirstRun} ticketId={ticket.id} />
           </ol>
         </>
       )}
@@ -180,7 +262,13 @@ export function TicketTimeline({
 }
 
 /** Outputs attached before any stage ran: an import's context, an integration diff. */
-function BeforeFirstRun({ outputs }: { outputs: readonly TicketArtifactItem[] }) {
+function BeforeFirstRun({
+  outputs,
+  ticketId,
+}: {
+  outputs: readonly TicketArtifactItem[];
+  ticketId: string;
+}) {
   if (outputs.length === 0) return null;
   return (
     <li className="tl-visit tl-visit--quiet">
@@ -191,7 +279,7 @@ function BeforeFirstRun({ outputs }: { outputs: readonly TicketArtifactItem[] })
           {outputs.length} output{outputs.length === 1 ? "" : "s"}
         </span>
       </div>
-      <OutputList outputs={outputs} />
+      <OutputList outputs={outputs} ticketId={ticketId} />
     </li>
   );
 }
@@ -226,12 +314,14 @@ function ordinal(n: number): string {
 function VisitItem({
   visit,
   stageName,
+  ticketId,
   isLatest,
   shownAbove,
   onOpenRunLog,
 }: {
   visit: TimelineVisit;
   stageName: string;
+  ticketId: string;
   isLatest: boolean;
   shownAbove: string | null;
   onOpenRunLog: (runId: string) => void;
@@ -294,6 +384,11 @@ function VisitItem({
         </span>
       </Button>
 
+      <VisitWait
+        seconds={visit.visit.capacity_wait_seconds}
+        afterPark={visit.visit.capacity_wait_after_park ?? false}
+      />
+
       {open ? (
         <div id={bodyId} className="tl-visit-body">
           <ul className="tl-attempts">
@@ -313,7 +408,7 @@ function VisitItem({
             )}
           </ul>
           {visit.outputs.length > 0 ? (
-            <OutputList outputs={visit.outputs} stageName={stageName} />
+            <OutputList outputs={visit.outputs} ticketId={ticketId} stageName={stageName} />
           ) : (
             <div className="tl-none">No outputs recorded while this stage ran.</div>
           )}
@@ -365,7 +460,16 @@ function AttemptRow({
           Log
         </Button>
       </div>
-      {excerpt ? <pre className="tl-stderr">{excerpt}</pre> : null}
+      {excerpt ? (
+        <pre
+          className="tl-stderr scroll-focus-ring"
+          role="group"
+          aria-label="Attempt error output"
+          tabIndex={0}
+        >
+          {excerpt}
+        </pre>
+      ) : null}
       {running && showLiveLog ? (
         <div className="tl-live-log">
           <LaneLogView runId={attempt.run_id} />
@@ -414,7 +518,16 @@ function FailedRunRow({
       </Button>
       {open ? (
         <div id={bodyId}>
-          {sharedError ? <pre className="tl-stderr">{sharedError}</pre> : null}
+          {sharedError ? (
+            <pre
+              className="tl-stderr scroll-focus-ring"
+              role="group"
+              aria-label="Stage error output"
+              tabIndex={0}
+            >
+              {sharedError}
+            </pre>
+          ) : null}
           <ul className="tl-attempts tl-attempts--nested">
             {row.attempts.map((attempt) => (
               <AttemptRow
@@ -433,7 +546,16 @@ function FailedRunRow({
   );
 }
 
-function OutputList({ outputs, stageName }: { outputs: readonly TicketArtifactItem[]; stageName?: string }) {
+function OutputList({
+  outputs,
+  ticketId,
+  stageName,
+}: {
+  outputs: readonly TicketArtifactItem[];
+  /** The address the reader fills a shortened row in from. */
+  ticketId: string;
+  stageName?: string;
+}) {
   return (
     <ul className="tl-outputs">
       {outputs.map((item) => (
@@ -441,7 +563,7 @@ function OutputList({ outputs, stageName }: { outputs: readonly TicketArtifactIt
           <Button
             variant="plain"
             className={`tl-output${isErrorOutput(item) ? " tl-output--error" : ""}`}
-            onClick={() => openOutput(item, stageName)}
+            onClick={() => openOutput(item, { ticketId, stage: stageName })}
           >
             <KindTag item={item} />
             <span className="tl-output-title">{outputTitle(item)}</span>

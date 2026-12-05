@@ -48,15 +48,26 @@ def head_branch(path: Path | str) -> str:
     return git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
 
 
-def make_ticket(session, workspace, external_id: str = "LG-1", title: str = "Add the thing"):
-    """A ticket on its own branch, which is all these tests need one for."""
+def make_ticket(
+    session,
+    workspace,
+    external_id: str = "LG-1",
+    title: str = "Add the thing",
+    branch: str = "",
+):
+    """A ticket on its own branch, which is all these tests need one for.
+
+    `branch` is explicit for the callers that read the branch name back — the
+    removal and receipt tests cut a real ref with it — because the default
+    spelling folds the title in and those tests want the id alone.
+    """
     from loregarden.models.domain import Ticket
 
     ticket = Ticket(
         external_id=external_id,
         workspace_id=workspace.id,
         title=title,
-        branch=f"loregarden/{external_id.lower()}-{title.lower().replace(' ', '-')}",
+        branch=branch or f"loregarden/{external_id.lower()}-{title.lower().replace(' ', '-')}",
     )
     session.add(ticket)
     session.commit()
@@ -64,15 +75,36 @@ def make_ticket(session, workspace, external_id: str = "LG-1", title: str = "Add
     return ticket
 
 
-def make_run(session, workspace, ticket, code: str):
-    """A running implementer run on `ticket`, which is what a worktree hangs off."""
+def make_ticket_on_id_branch(session, workspace, external_id: str = "LG-1"):
+    """A ticket whose branch is its id alone: `loregarden/lg-1`.
+
+    The spelling the removal and receipt suites share. One definition rather
+    than one per module, because a receipt is matched on the branch NAME
+    (AC2), so two suites disagreeing about how a test ticket spells its branch
+    is two suites testing slightly different things.
+    """
+    return make_ticket(
+        session,
+        workspace,
+        external_id=external_id,
+        branch=f"loregarden/{external_id.lower()}",
+    )
+
+
+def make_run(session, workspace, ticket, code: str, agent_id: str = "backend_implementer"):
+    """A running implementer run on `ticket`, which is what a worktree hangs off.
+
+    `ticket` may be None: a Home chat thread's run carries no ticket, and the
+    receipt suites need one of those to reach the chat owner arm. One
+    definition rather than a near-copy per module — the DRY gate counts them.
+    """
     from loregarden.models.domain import AgentRun, RunStatus
 
     run = AgentRun(
         run_code=code,
-        ticket_id=ticket.id,
+        ticket_id=ticket.id if ticket else None,
         workspace_id=workspace.id,
-        agent_id="backend_implementer",
+        agent_id=agent_id,
         status=RunStatus.RUNNING,
     )
     session.add(run)
@@ -82,21 +114,41 @@ def make_run(session, workspace, ticket, code: str):
 
 
 def make_tree_ticket(session, workspace, external_id, *, parent=None, kind=None, **fields):
-    """An in-progress ticket with a branch named after it, for publish and landing tests."""
+    """An in-progress ticket with a branch named after it, for publish and landing tests.
+
+    ``workspace`` may be None, which is the only way to build an initiative:
+    ``ck_tickets_workspace_binding`` holds ``workspace_id IS NULL`` iff the work
+    item is an initiative.
+    """
     from loregarden.models.domain import Ticket, TicketState, WorkItemType
+    from loregarden.services.acceptance_criteria import serialize_criteria
+    from sqlalchemy import update
+    from tests.factories import DEFAULT_CRITERIA
 
     ticket = Ticket(
         external_id=external_id,
-        workspace_id=workspace.id,
+        workspace_id=workspace.id if workspace else None,
         title=f"Ticket {external_id}",
         branch=f"loregarden/{external_id}",
-        parent_ticket_id=parent.id if parent else None,
         state=TicketState.IN_PROGRESS,
         work_item_type=kind or WorkItemType.TASK,
+        acceptance_criteria_json=serialize_criteria(DEFAULT_CRITERIA),
         **fields,
     )
     session.add(ticket)
     session.commit()
+    if parent is not None:
+        # The parent edge is planted with a Core UPDATE, which does not go through
+        # the ORM flush and so is not judged by `started_brick_children_guard`.
+        # Deliberate: these are publish and landing tests, whose trees were refined
+        # BEFORE anything ran and are reconstructed here in the opposite order —
+        # the parent fixtures are already done or in flight. Reconstructing history
+        # is not the same act as refining a running brick, which AC4 refuses, and
+        # `test_started_brick_children.py` is where that refusal is proven.
+        session.exec(
+            update(Ticket).where(Ticket.id == ticket.id).values(parent_ticket_id=parent.id)
+        )
+        session.commit()
     session.refresh(ticket)
     return ticket
 
@@ -104,22 +156,63 @@ def make_tree_ticket(session, workspace, external_id, *, parent=None, kind=None,
 def commit_on(repo: Path, branch: str, filename: str, content: str) -> str:
     """One commit adding `filename` to `branch`, without disturbing the checkout.
 
-    Goes through a throwaway worktree, or straight into the repository when
-    `branch` is what it has checked out (git refuses a second checkout of it).
+    Straight into the repository when `branch` is what it has checked out;
+    otherwise written onto the branch by `git fast-import`, with no checkout.
     Returns the new commit.
     """
+    message = f"{filename} on {branch}"
     if branch == git(repo, "branch", "--show-current").stdout.strip():
         (repo / filename).parent.mkdir(parents=True, exist_ok=True)
         (repo / filename).write_text(content)
         git(repo, "add", "-A")
-        git(repo, "commit", "-q", "-m", f"{filename} on {branch}")
+        git(repo, "commit", "-q", "-m", message)
         return git(repo, "rev-parse", "HEAD").stdout.strip()
-    tree = repo.parent / f"tmp-{branch.replace('/', '-')}"
+    return _import_commit(repo, branch, filename, content.encode(), message)
+
+
+def _import_commit(repo: Path, branch: str, filename: str, data: bytes, message: str) -> str:
+    """One commit on `branch` setting `filename` to `data`, as a regular file.
+
+    A throwaway worktree did the same with a full checkout, an add, a commit
+    and a removal: 250-500ms on a loaded machine against about 90ms here, and
+    `commit_on` runs in a couple of hundred tests. Author and committer are
+    the repository's own (`git var`), as a commit there would record them.
+    """
+    idents = dict(
+        line.split("=", 1)
+        for line in git(repo, "var", "-l").stdout.splitlines()
+        if line.startswith(("GIT_AUTHOR_IDENT=", "GIT_COMMITTER_IDENT="))
+    )
+    body = message.encode()
+    stream = b"".join(
+        [
+            f"commit refs/heads/{branch}\nmark :1\n".encode(),
+            f"author {idents['GIT_AUTHOR_IDENT']}\n".encode(),
+            f"committer {idents['GIT_COMMITTER_IDENT']}\n".encode(),
+            f"data {len(body)}\n".encode(),
+            body,
+            f"\nfrom refs/heads/{branch}^0\nM 100644 inline {filename}\n".encode(),
+            f"data {len(data)}\n".encode(),
+            data,
+            b"\n\nget-mark :1\n",
+        ]
+    )
+    imported = subprocess.run(
+        ["git", "fast-import", "--quiet", "--cat-blob-fd=1"],
+        cwd=repo,
+        input=stream,
+        check=True,
+        capture_output=True,
+    )
+    return imported.stdout.decode().strip()
+
+
+def delete_on(repo: Path, branch: str, filename: str) -> str:
+    """One commit deleting `filename` from `branch` (not checked out), as a merge resolution might."""
+    tree = repo.parent / f"tmp-del-{branch.replace('/', '-')}"
     git(repo, "worktree", "add", "-q", str(tree), branch)
-    (tree / filename).parent.mkdir(parents=True, exist_ok=True)
-    (tree / filename).write_text(content)
-    git(tree, "add", "-A")
-    git(tree, "commit", "-q", "-m", f"{filename} on {branch}")
+    git(tree, "rm", "-q", filename)
+    git(tree, "commit", "-q", "-m", f"drop {filename} on {branch}")
     sha = git(tree, "rev-parse", "HEAD").stdout.strip()
     git(repo, "worktree", "remove", "--force", str(tree))
     return sha
@@ -322,3 +415,50 @@ def cut_ticket_worktree(session, workspace, ticket, repo):
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "stage one")
     return root
+
+
+# ---------------------------------------------------------------------------
+# Receipts (lg-external-harness-1026)
+#
+# The receipt gate makes "the work this checkout held actually finished" a
+# premise of removing it, and the receipt is the landing record we already
+# write: `tickets.landed_sha` / `landed_branch`, re-verified in git. So every
+# test that wants a worktree *removed* now has to give the tree one, and these
+# are the two ways of doing it honestly — by actually merging the branch into
+# its target, never by writing a sha into the column and hoping.
+# ---------------------------------------------------------------------------
+
+
+def land_branch_onto(repo: Path, branch: str, target: str = "main") -> str:
+    """Merge `branch` into `target` for real. Returns the commit on `target`.
+
+    A real merge rather than a hand-written sha, because that is exactly what
+    the gate re-verifies: the returned commit must contain the branch tip and
+    must itself be reachable from `refs/heads/<target>`. A fixture that fakes
+    this proves nothing about the premise it is standing in for.
+    """
+    held = git(repo, "branch", "--show-current").stdout.strip()
+    if held == target:
+        git(repo, "merge", "-q", "--no-ff", "-m", f"Land {branch} on {target}", branch)
+        return git(repo, "rev-parse", "HEAD").stdout.strip()
+    tree = repo.parent / f"tmp-land-{target.replace('/', '-')}"
+    git(repo, "worktree", "add", "-q", str(tree), target)
+    git(tree, "merge", "-q", "--no-ff", "-m", f"Land {branch} on {target}", branch)
+    sha = git(tree, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "worktree", "remove", "--force", str(tree))
+    return sha
+
+
+def grant_receipt(session, ticket, repo: Path, *, branch: str = "", target: str = "main") -> str:
+    """Land the ticket's branch and record the landing, as `land_ticket` would.
+
+    The one call a test makes when its subject is "the checkout goes", not "the
+    receipt gate". Returns the recorded `landed_sha`.
+    """
+    sha = land_branch_onto(repo, branch or ticket.branch, target)
+    ticket.landed_sha = sha
+    ticket.landed_branch = target
+    session.add(ticket)
+    session.commit()
+    session.refresh(ticket)
+    return sha

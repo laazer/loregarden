@@ -18,6 +18,7 @@ from collections.abc import Callable
 
 import pytest
 from loregarden.db.closed_workflow_guard import (
+    CARD_CLOSED_WITH_TICKET,
     CLOSED_WITH_TICKET,
     close_stage_rows,
     open_stage_keys,
@@ -25,11 +26,22 @@ from loregarden.db.closed_workflow_guard import (
 )
 from loregarden.db.versions.closed_tickets_close_workflows import m_closed_tickets_close_workflows
 from loregarden.models.domain import (
+    STAGE_RERUNNING_APPROVAL_KINDS,
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
+    BlockKind,
     StageStatus,
     Ticket,
     TicketState,
     UpdateTicketRequest,
     WorkflowInstance,
+)
+from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE
+from loregarden.services.closed_ticket_cards import CLOSED_TICKETS_HOLD_NO_PENDING_CARDS
+from loregarden.services.done_ticket_blocks import (
+    DONE_TICKETS_CARRY_NO_BLOCK,
+    WONT_DO_TICKETS_CARRY_NO_BLOCK,
 )
 from loregarden.services.invariant_registry import CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS
 from loregarden.services.invariants import run_invariant
@@ -279,3 +291,201 @@ def test_the_invariant_repairs_a_row_written_past_the_guard(db_session: Session,
     assert second.found == 0
     db_session.refresh(stuck)
     assert stuck.workflow_stage_status == StageStatus.WONT_DO
+
+
+# ---- a done ticket carries no block (lg-carry-product-2918) ------------------
+
+
+def _block_written_after_close(session: Session, ticket: Ticket) -> None:
+    """A writer that records a block on a ticket that is already done."""
+    _operator_closes(session, ticket)
+    ticket.blocking_issues = "'verify' was not started: missing diff. The history says what to do."
+    ticket.block_kind = BlockKind.DECISION
+    session.add(ticket)
+    session.commit()
+
+
+DONE_WRITERS: dict[str, Callable[[Session, Ticket], None]] = {
+    **{name: writer for name, writer in WRITERS.items() if writer is not _superseded},
+    "a block is written after the close": _block_written_after_close,
+}
+
+
+@pytest.mark.parametrize("writer", DONE_WRITERS.values(), ids=DONE_WRITERS.keys())
+def test_every_writer_that_closes_a_ticket_done_clears_its_block(
+    db_session: Session, stuck: Ticket, writer: Callable[[Session, Ticket], None]
+):
+    """lg-carry-product-887 was closed by hand over its readiness block and kept the words."""
+    stuck.block_kind = BlockKind.DECISION
+    db_session.add(stuck)
+    db_session.commit()
+
+    writer(db_session, stuck)
+    db_session.refresh(stuck)
+
+    assert stuck.state == TicketState.DONE
+    assert (stuck.blocking_issues, stuck.block_kind) == ("", None)
+
+
+def test_the_block_invariant_repairs_a_row_written_past_the_guard(
+    db_session: Session, stuck: Ticket
+):
+    """Raw SQL stands in for the backlog: done tickets closed before the guard."""
+    _operator_closes(db_session, stuck)
+    db_session.execute(
+        text("UPDATE tickets SET blocking_issues='stale', block_kind='decision' WHERE id=:t"),
+        {"t": stuck.id},
+    )
+    db_session.commit()
+    db_session.expire_all()
+
+    first = run_invariant(db_session, DONE_TICKETS_CARRY_NO_BLOCK)
+    second = run_invariant(db_session, DONE_TICKETS_CARRY_NO_BLOCK)
+
+    assert (first.found, first.repaired) == (1, 1)
+    assert second.found == 0
+    db_session.refresh(stuck)
+    assert (stuck.blocking_issues, stuck.block_kind) == ("", None)
+
+
+# ---- a wont_do ticket keeps its reason, not its block -------------------------
+
+
+def _pointer_written_after_supersession(session: Session, ticket: Ticket) -> None:
+    """A late run records a block, pointer and all, on a ticket already superseded."""
+    _superseded(session, ticket)
+    ticket.blocking_issues = f"Stage 'verify' {BLOCKING_POINTER_PHRASE} for the rest."
+    ticket.block_kind = BlockKind.WORK
+    session.add(ticket)
+    session.commit()
+
+
+WONT_DO_WRITERS: dict[str, Callable[[Session, Ticket], None]] = {
+    "superseded": _superseded,
+    "a pointer is written after the supersession": _pointer_written_after_supersession,
+}
+
+
+@pytest.mark.parametrize("writer", WONT_DO_WRITERS.values(), ids=WONT_DO_WRITERS.keys())
+def test_every_writer_that_closes_a_ticket_wont_do_clears_its_block_and_keeps_its_reason(
+    db_session: Session, stuck: Ticket, writer: Callable[[Session, Ticket], None]
+):
+    """lg-hive-workplace-77 was superseded and kept `work` on its card."""
+    stuck.block_kind = BlockKind.WORK
+    db_session.add(stuck)
+    db_session.commit()
+
+    writer(db_session, stuck)
+    db_session.refresh(stuck)
+
+    assert stuck.state == TicketState.WONT_DO
+    assert stuck.block_kind is None
+    assert BLOCKING_POINTER_PHRASE not in stuck.blocking_issues
+    expected = "Superseded by lg-probe-2" if writer is _superseded else ""
+    assert stuck.blocking_issues == expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "kept"),
+    [
+        ("Superseded by lg-probe-2", "Superseded by lg-probe-2"),
+        (f"Stage 'implement' {BLOCKING_POINTER_PHRASE} for the rest.", ""),
+    ],
+    ids=["a reason is kept", "a pointer is cleared"],
+)
+def test_the_wont_do_invariant_repairs_a_row_written_past_the_guard(
+    db_session: Session, stuck: Ticket, stored: str, kept: str
+):
+    """Raw SQL stands in for the backlog: lg-milestone-that-2596 and three more."""
+    _superseded(db_session, stuck)
+    db_session.execute(
+        text("UPDATE tickets SET blocking_issues=:b, block_kind='work' WHERE id=:t"),
+        {"t": stuck.id, "b": stored},
+    )
+    db_session.commit()
+    db_session.expire_all()
+
+    first = run_invariant(db_session, WONT_DO_TICKETS_CARRY_NO_BLOCK)
+    second = run_invariant(db_session, WONT_DO_TICKETS_CARRY_NO_BLOCK)
+
+    assert (first.found, first.repaired) == (1, 1)
+    assert second.found == 0
+    db_session.refresh(stuck)
+    assert (stuck.blocking_issues, stuck.block_kind) == (kept, None)
+
+
+def test_a_superseded_tickets_reason_is_not_a_violation(db_session: Session, stuck: Ticket):
+    _superseded(db_session, stuck)
+
+    assert run_invariant(db_session, WONT_DO_TICKETS_CARRY_NO_BLOCK).found == 0
+
+
+# ---- a closed ticket's stage cards close with it -----------------------------
+
+
+def _card(session: Session, ticket: Ticket, kind: ApprovalKind) -> Approval:
+    approval = Approval(
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        kind=kind,
+        title="decide",
+        stage_key=ticket.workflow_stage_key,
+    )
+    session.add(approval)
+    session.commit()
+    return approval
+
+
+@pytest.mark.parametrize("writer", WRITERS.values(), ids=WRITERS.keys())
+def test_every_writer_that_closes_a_ticket_closes_its_pending_stage_cards(
+    db_session: Session, stuck: Ticket, writer: Callable[[Session, Ticket], None]
+):
+    """lg-carry-product-887 was closed over its verify decision, which stayed in the inbox."""
+    cards = [_card(db_session, stuck, kind) for kind in STAGE_RERUNNING_APPROVAL_KINDS]
+
+    writer(db_session, stuck)
+
+    for card in cards:
+        db_session.refresh(card)
+        assert card.status == ApprovalStatus.IGNORED, card.kind
+        assert card.resolved_by == CARD_CLOSED_WITH_TICKET
+        assert stuck.external_id in json.loads(card.response_json)["ignored_reason"]
+
+
+def test_a_card_answered_in_the_same_commit_stays_answered(db_session: Session, stuck: Ticket):
+    """Answering "close it as done" closes the ticket in the unit of work that records it."""
+    card = _card(db_session, stuck, ApprovalKind.BLOCK_DECISION)
+    card.status = ApprovalStatus.APPROVED
+    db_session.add(card)
+
+    _operator_closes(db_session, stuck)
+
+    db_session.refresh(card)
+    assert card.status == ApprovalStatus.APPROVED
+
+
+def test_a_card_no_answer_reruns_is_left_for_the_operator(db_session: Session, stuck: Ticket):
+    """A stale gate can still be answered on a closed ticket, and operators clear them so."""
+    card = _card(db_session, stuck, ApprovalKind.WORKFLOW_GATE)
+
+    _operator_closes(db_session, stuck)
+
+    db_session.refresh(card)
+    assert card.status == ApprovalStatus.PENDING
+
+
+def test_the_card_invariant_repairs_a_card_raised_after_the_close(
+    db_session: Session, stuck: Ticket
+):
+    """A run that outlived its ticket raises its decision on a ticket already done."""
+    _operator_closes(db_session, stuck)
+    card = _card(db_session, stuck, ApprovalKind.BLOCK_DECISION)
+    db_session.expire_all()
+
+    first = run_invariant(db_session, CLOSED_TICKETS_HOLD_NO_PENDING_CARDS)
+    second = run_invariant(db_session, CLOSED_TICKETS_HOLD_NO_PENDING_CARDS)
+
+    assert (first.found, first.repaired) == (1, 1)
+    assert second.found == 0
+    db_session.refresh(card)
+    assert card.status == ApprovalStatus.IGNORED

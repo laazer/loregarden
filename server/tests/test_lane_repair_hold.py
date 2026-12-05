@@ -7,7 +7,9 @@ the driver that spends it, and the two caps that end it — and the one thing th
 must not change: a block with no repair route still settles immediately.
 """
 
+import ast
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from loregarden.models.domain import (
@@ -25,7 +27,9 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.services import queue_repair
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
+from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.parallel_queue import ParallelQueueService
@@ -36,7 +40,10 @@ from loregarden.services.queue_repair import (
     resolve_repair_route,
 )
 from loregarden.services.run_interruption import INTERRUPTED_RUN_MESSAGE
+from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
+from tests.factories import make_runnable
+from tests.source_ast import parse_path
 from tests.test_block_repair import (  # noqa: F401 - fixtures are used by name
     REVIEWER,
     WORKER,
@@ -68,6 +75,10 @@ def _ticket(session: Session, workspace_id: str, code: str) -> Ticket:
     session.add(ticket)
     session.commit()
     session.refresh(ticket)
+    # A leaf with no acceptance criteria is held at every work driver
+    # (lg-work-model-2853 AC1), and this suite is about lane dispatch, not
+    # about the hold, so its tickets say they are runnable work.
+    make_runnable(session, ticket)
     return ticket
 
 
@@ -96,6 +107,7 @@ class _Dispatcher:
         timeout_seconds=None,
         approve_design_plans=True,
         auto_repair=True,
+        idempotency_key="",
     ):
         if self.refuse:
             return None
@@ -458,3 +470,90 @@ def test_a_held_block_with_no_workflow_to_re_run_settles_and_says_why(
     assert entry.repair_attempts == 0
     # Settled out loud, naming the ticket, rather than spending attempts on nothing.
     assert ticket.external_id in entry.failure_reason
+
+
+def test_a_held_stage_retry_reads_in_progress_while_its_lane_waits(db_session, ticket, monkeypatch):
+    """Between the failed run and the sweep that re-dispatches it, the ticket used
+    to read blocked: the hold left its stage BLOCKED until the sweep re-armed it,
+    so every surface showed a retry as a final block for up to a sweep."""
+    _script(monkeypatch, {WORKER: (RunStatus.FAILED, "", "Error: something broke")})
+    lanes = QueueLaneService(
+        db_session, max_concurrent=3, dispatcher=_ClaimingDispatcher(db_session)
+    )
+    lanes.add_to_lane(ticket_id=ticket.id, slot_number=1, auto_repair=False)
+
+    BuiltinOrchestrator(db_session).execute(
+        ticket, OrchestrationProfile(slug="hold-test"), max_stages=10, auto_repair=False
+    )
+
+    entry = db_session.exec(select(QueuedRun).where(QueuedRun.ticket_id == ticket.id)).one()
+    db_session.refresh(ticket)
+    assert entry.status == QueuePosition.REPAIRING
+    assert entry.repair_attempts == 0, "no sweep has run: this is the moment the lane is held"
+    assert ticket.state is TicketState.IN_PROGRESS
+    assert ticket.workflow_stage_status is StageStatus.PENDING
+
+
+def _callers(tree: ast.Module, name: str) -> list[str]:
+    """The innermost def around each call to `name`, `<module>` at top level."""
+    found = []
+    stack: list[tuple[str, ast.AST]] = [("<module>", tree)]
+    while stack:
+        owner, node = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            if type(child) in (ast.FunctionDef, ast.AsyncFunctionDef):
+                stack.append((child.name, child))
+                continue
+            if (
+                type(child) is ast.Call
+                and getattr(child.func, "id", getattr(child.func, "attr", "")) == name
+            ):
+                found.append(owner)
+            stack.append((owner, child))
+    return found
+
+
+def test_every_lane_hold_re_arms_its_stage():
+    """The writers of a hold, enumerated: `begin_repair` (the entry write) is
+    called only by `hold_for_repair`, which re-arms the stage first. A new hold
+    site that called it directly would bring the blocked-while-held window back.
+
+    A call by that name has the name in its file's text, so only those files are
+    parsed: walking every function of every service module took 0.65s of a 5s
+    ceiling, and grew with the package."""
+    services = Path(queue_repair.__file__).parent
+    callers = sorted(
+        f"{path.relative_to(services)}::{owner}"
+        for path in services.rglob("*.py")
+        if "begin_repair" in path.read_text(encoding="utf-8")
+        for owner in _callers(parse_path(path), "begin_repair")
+    )
+    assert callers == ["queue_repair.py::hold_for_repair"], callers
+
+
+def test_a_hold_left_reading_blocked_is_found_and_re_armed(db_session, ticket, monkeypatch):
+    """The invariant's half: a held ticket some writer left blocked is detected
+    and re-armed, so it reads in progress again before the lane re-dispatches."""
+    _script(monkeypatch, {WORKER: (RunStatus.FAILED, "", "Error: something broke")})
+    lanes = QueueLaneService(
+        db_session, max_concurrent=3, dispatcher=_ClaimingDispatcher(db_session)
+    )
+    lanes.add_to_lane(ticket_id=ticket.id, slot_number=1, auto_repair=False)
+    BuiltinOrchestrator(db_session).execute(
+        ticket, OrchestrationProfile(slug="hold-test"), max_stages=10, auto_repair=False
+    )
+    db_session.refresh(ticket)
+    orch = OrchestrationService(db_session)
+    instance, stages = orch._resolve_stages(ticket)
+    set_stage_status(ticket, instance, stages, ticket.workflow_stage_key, StageStatus.BLOCKED)
+    db_session.add_all([instance, ticket])
+    db_session.commit()
+    assert ticket.state is TicketState.BLOCKED
+
+    held = queue_repair.held_but_blocked(db_session)
+    assert [t.id for _, t in held] == [ticket.id]
+    assert queue_repair.rearm_held(db_session, [t for _, t in held]) == 1
+
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.IN_PROGRESS
+    assert queue_repair.held_but_blocked(db_session) == []

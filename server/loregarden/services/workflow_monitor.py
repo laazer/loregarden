@@ -49,11 +49,9 @@ from loregarden.models.domain import (
     TicketState,
     WorkflowInstance,
     WorkflowTemplate,
-    Workspace,
 )
 from loregarden.models.domain.workflow_monitor import MonitorFinding, MonitorFindingView
 from loregarden.services.active_workspaces import active_workspaces
-from loregarden.services.builtin_orchestrator import STAGE_TIMEOUT_BUDGETS
 from loregarden.services.interruption_messages import CONTROL_PLANE_DEATH_MESSAGES
 from loregarden.services.monitor_escalation import escalate_recurring_findings
 from loregarden.services.monitor_harness_cluster import detect_harness_failure_clusters
@@ -65,11 +63,13 @@ from loregarden.services.orchestration_profile import (
 from loregarden.services.run_duration_stats import (
     MIN_SAMPLES,
     DurationStats,
-    load_duration_stats,
+    cached_duration_stats,
     load_stage_duration_profiles,
 )
+from loregarden.services.stage_timeouts import STAGE_TIMEOUT_BUDGETS
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.studio_routing import SKIP_CONDITIONS
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlalchemy.orm import load_only
@@ -161,13 +161,18 @@ def _runs(session: Session, ticket_id: str | None) -> list[AgentRun]:
 
 
 def _detect_stage_thrash(runs: list[AgentRun], stats: DurationStats) -> list[MonitorFinding]:
-    """A (orchestration run, stage) pair attempted far more than the baseline."""
+    """One agent attempted one stage of one orchestration run far more than the baseline.
+
+    Counted per agent: a parallel stage dispatches each of its lanes once in the
+    same second, and counting the lanes together called four reviewers running
+    once each "Stage 'review' ran 4 times".
+    """
     threshold = max(THRASH_FLOOR, round(stats.attempts_per_stage * 2))
-    attempts: dict[tuple[str, str, str], int] = defaultdict(int)
+    attempts: dict[tuple[str, str, str, str], int] = defaultdict(int)
     for run in runs:
         if not run.orchestration_run_id or not run.stage_key:
             continue
-        attempts[(run.ticket_id, run.orchestration_run_id, run.stage_key)] += 1
+        attempts[(run.ticket_id, run.orchestration_run_id, run.stage_key, run.agent_id)] += 1
 
     return [
         MonitorFinding(
@@ -175,7 +180,7 @@ def _detect_stage_thrash(runs: list[AgentRun], stats: DurationStats) -> list[Mon
             ticket_id=ticket_id,
             stage_key=stage_key,
             summary=(
-                f"Stage '{stage_key}' ran {count} times in one orchestration run "
+                f"Stage '{stage_key}' ran {agent_id} {count} times in one orchestration run "
                 f"(baseline {stats.attempts_per_stage:.2f} attempts per stage)."
             ),
             evidence={
@@ -183,9 +188,10 @@ def _detect_stage_thrash(runs: list[AgentRun], stats: DurationStats) -> list[Mon
                 "threshold": str(threshold),
                 "baseline_attempts_per_stage": f"{stats.attempts_per_stage:.2f}",
                 "orchestration_run_id": orch_id,
+                "agent_id": agent_id,
             },
         )
-        for (ticket_id, orch_id, stage_key), count in sorted(attempts.items())
+        for (ticket_id, orch_id, stage_key, agent_id), count in sorted(attempts.items())
         if count >= threshold
     ]
 
@@ -284,13 +290,17 @@ def _detect_stalled_runs(runs: list[AgentRun], stats: DurationStats) -> list[Mon
                 condition=MonitorCondition.STALLED_RUN,
                 ticket_id=run.ticket_id,
                 stage_key=run.stage_key or "",
+                # Stated as the start, not the elapsed time. Text that grows on
+                # every sweep rewrote the finding and its escalation Bug's
+                # description every 30s for as long as the run stayed stalled;
+                # the page already shows how long the finding has stood.
                 summary=(
-                    f"Run has been RUNNING for {elapsed.total_seconds() / 3600:.1f}h, "
+                    f"Run started {started:%Y-%m-%d %H:%M} UTC is still RUNNING, "
                     f"past the {bound.total_seconds() / 3600:.1f}h bound for this stage."
                 ),
                 evidence={
                     "run_id": run.id,
-                    "elapsed_seconds": str(int(elapsed.total_seconds())),
+                    "started_at": started.isoformat(),
                     "bound_seconds": str(int(bound.total_seconds())),
                     "basis": "stage median" if median else "fallback",
                 },
@@ -603,7 +613,7 @@ def scan(session: Session, *, ticket_id: str | None = None) -> list[MonitorFindi
     ticket that did not cause them.
     """
     runs = _runs(session, ticket_id)
-    stats = load_duration_stats(session)
+    stats = cached_duration_stats(session)
 
     findings = [
         *_detect_stage_thrash(runs, stats),
@@ -635,6 +645,22 @@ WORKSPACE_SCOPED = frozenset(
         MonitorCondition.SKIP_CONDITION_ROT,
         MonitorCondition.TIMEOUT_FLOOR_STALE,
         MonitorCondition.HARNESS_FAILURE_CLUSTER,
+    }
+)
+
+
+#: The ticket-scoped conditions `scan` itself detects, so a full sweep is the
+#: authority on whether each still holds. Invariant findings are written by
+#: `services.invariants` and escalate over their whole history; they are not ours
+#: to clear.
+SWEPT_TICKET_CONDITIONS = frozenset(
+    {
+        MonitorCondition.STAGE_THRASH,
+        MonitorCondition.UNBUDGETED_REPEAT,
+        MonitorCondition.STALLED_RUN,
+        MonitorCondition.STALE_CURSOR,
+        MonitorCondition.EMPTIED_GROUP,
+        MonitorCondition.UNSETTLED_STAGE,
     }
 )
 
@@ -698,6 +724,35 @@ def record_findings(session: Session, findings: list[MonitorFinding]) -> int:
     return touched
 
 
+def clear_resolved_findings(session: Session, findings: list[MonitorFinding]) -> int:
+    """Delete swept findings this scan no longer reproduces. Returns how many.
+
+    A finding is "needs attention" on the ticket page. Kept after its condition
+    cleared, a run that stalled once at 21:13 still read "stalled run" the next
+    day on a ticket that had long since moved on. The record survives the sweep
+    that saw it (and any repair that sweep made); it goes on the next one.
+    """
+    current = {
+        (finding.ticket_id, _finding_title(finding))
+        for finding in findings
+        if finding.condition in SWEPT_TICKET_CONDITIONS and finding.ticket_id
+    }
+    swept_prefixes = tuple(f"{condition.value}:" for condition in SWEPT_TICKET_CONDITIONS)
+    rows = session.exec(
+        select(Artifact).where(col(Artifact.kind) == MonitorArtifactKind.FINDING.value)
+    ).all()
+    cleared = 0
+    for row in rows:
+        title = row.title or ""
+        if not title.startswith(swept_prefixes) or (row.ticket_id, title) in current:
+            continue
+        session.delete(row)
+        cleared += 1
+    if cleared:
+        session.commit()
+    return cleared
+
+
 def sweep(session: Session) -> int:
     """Scan, persist, escalate recurring titles, then repair whatever the config allows.
 
@@ -716,6 +771,7 @@ def sweep(session: Session) -> int:
     touched = record_findings(session, findings)
     escalate_recurring_findings(session, sweep_started_at=sweep_started_at)
     apply_autofixes(session, findings)
+    clear_resolved_findings(session, findings)
     return touched
 
 
@@ -778,7 +834,7 @@ def resolve_monitor_mode(
     creation. Null there means the run made no choice, so the workspace profile
     decides — which is not the same as choosing `report`.
     """
-    workspace = session.get(Workspace, ticket.workspace_id)
+    workspace = workspace_for_ticket(session, ticket)
     profile = resolve_orchestration_profile(workspace) if workspace else None
     config = profile.monitor if profile else None
 

@@ -11,7 +11,15 @@ from __future__ import annotations
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from loregarden.models.domain import AgentRun, OrchestrationRun, OrchestrationRunStatus, RunStatus
+from loregarden.models.domain import (
+    AgentRun,
+    BaxterChatMessage,
+    OrchestrationRun,
+    OrchestrationRunStatus,
+    RunStatus,
+    Ticket,
+)
+from loregarden.services import hierarchy_service
 from sqlmodel import Session, col, select
 
 IN_FLIGHT_STATUSES = [RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]
@@ -46,6 +54,60 @@ def find_active_workspace_chat_run(
             col(AgentRun.ticket_id).is_(None),
             AgentRun.workspace_id == workspace_id,
             AgentRun.stage_key == stage_key,
+            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+        )
+    ).first()
+
+
+def find_active_chat_thread_run(session: Session, chat_session_id: str) -> AgentRun | None:
+    """In-flight run of one chat thread: the run its pending assistant row is stamped with."""
+    return session.exec(
+        select(AgentRun)
+        .join(BaxterChatMessage, col(BaxterChatMessage.run_id) == AgentRun.id)
+        .where(
+            BaxterChatMessage.session_id == chat_session_id,
+            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+        )
+    ).first()
+
+
+def find_unclaimed_chat_run(
+    session: Session, workspace_id: str, *, stage_key: str
+) -> AgentRun | None:
+    """In-flight run of the channel that no thread's message is stamped with: one
+    that died before `_bind_home_turn_run`, which only a workspace-wide Stop reaches."""
+    claimed = select(BaxterChatMessage.run_id).where(col(BaxterChatMessage.run_id).is_not(None))
+    return session.exec(
+        select(AgentRun).where(
+            col(AgentRun.ticket_id).is_(None),
+            AgentRun.workspace_id == workspace_id,
+            AgentRun.stage_key == stage_key,
+            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+            col(AgentRun.id).not_in(claimed),
+        )
+    ).first()
+
+
+def find_blocking_chat_run(
+    session: Session, workspace_id: str, *, stage_key: str, chat_session_id: str
+) -> AgentRun | None:
+    """What stops a new turn in this chat thread: its own in-flight run, or any
+    run of the channel not isolated in a worktree.
+
+    Threads run in parallel because an acting turn executes in its thread's own
+    worktree. A run with no `worktree_id` is, or may yet be, in the shared
+    checkout: a read-only turn, one whose tree could not be cut, or one whose
+    tree is not stamped yet. Those still hold the checkout for the workspace.
+    """
+    own = find_active_chat_thread_run(session, chat_session_id)
+    if own is not None:
+        return own
+    return session.exec(
+        select(AgentRun).where(
+            col(AgentRun.ticket_id).is_(None),
+            AgentRun.workspace_id == workspace_id,
+            AgentRun.stage_key == stage_key,
+            col(AgentRun.worktree_id).is_(None),
             col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
         )
     ).first()
@@ -103,6 +165,25 @@ def find_active_stage_run(session: Session, ticket_id: str) -> AgentRun | None:
     ).first()
 
 
+def find_stage_run_beside_chat(session: Session, ticket_id: str) -> AgentRun | None:
+    """The in-flight stage run a ticket chat turn would collide with, if any.
+
+    ``find_active_stage_run`` less the runs that chat checked out itself
+    (`AgentRun.checked_out_by_run_id`): the chat is the writer behind those, so
+    they are not something it could collide with. Every in-flight run counts,
+    not only the first, so a chat-held member of a parallel stage cannot hide a
+    real agent running beside it.
+    """
+    return session.exec(
+        select(AgentRun).where(
+            AgentRun.ticket_id == ticket_id,
+            AgentRun.stage_key != TRIAGE_STAGE_KEY,
+            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+            AgentRun.checked_out_by_run_id == "",
+        )
+    ).first()
+
+
 def find_active_orchestration_run(session: Session, ticket_id: str) -> OrchestrationRun | None:
     """The orchestration in flight for this ticket, claimed or executing.
 
@@ -123,12 +204,80 @@ def find_active_orchestration_run(session: Session, ticket_id: str) -> Orchestra
     ).first()
 
 
+#: How a start refused for a live run begins; also how the block it left reads.
+ALREADY_RUNNING_PREFIX = "Orchestration already running: "
+
+
+class OrchestrationAlreadyRunning(ValueError):
+    """A start refused because the ticket already has an orchestration executing.
+
+    A ``ValueError`` so every caller that already reports a refused start keeps
+    doing so; typed so the one caller that can *wait* for that run instead (a
+    parent's child fanout) can tell it from every other refusal.
+    """
+
+    def __init__(self, run: OrchestrationRun) -> None:
+        super().__init__(f"{ALREADY_RUNNING_PREFIX}{run.run_code}")
+        self.run_code = run.run_code
+
+
+def find_driving_ancestor(session: Session, ticket: Ticket) -> Ticket | None:
+    """The nearest ancestor with its own orchestration active, if any.
+
+    An ancestor's drive works through its children (`_orchestrate_incomplete_children`),
+    so a ticket under one is that drive's to start. A second dispatcher starting
+    it too races the parent to the same start, and the loser's refusal used to
+    block the parent for a person (lg-milestone-that-1216, 2026-11-07).
+    A cycle stops the walk.
+    """
+    seen = {ticket.id}
+    parent_id = ticket.parent_ticket_id
+    while parent_id and parent_id not in seen:
+        seen.add(parent_id)
+        if find_active_orchestration_run(session, parent_id) is not None:
+            return session.get(Ticket, parent_id)
+        parent = session.get(Ticket, parent_id)
+        parent_id = parent.parent_ticket_id if parent else None
+    return None
+
+
 #: How long an orchestration may go without a single control-plane write before
 #: its lane is reclaimable. Renewed by `OrchestrationCallbackService.touch_lease`
 #: on every stage start, completion, skip and block — reached by the MCP callbacks,
 #: the external harness, and `BuiltinOrchestrator._renew_lease` — so a session doing
 #: real work renews many times over; only one that has stopped talking to us expires.
 ORCHESTRATION_LEASE = timedelta(minutes=30)
+
+
+def subtree_orchestration_ids(session: Session, run: OrchestrationRun) -> list[str]:
+    """Every orchestration beneath this one, found through its ticket subtree.
+
+    `OrchestrationRun` records no parent run, but the nesting is already in the
+    data: the driver picks its children by `Ticket.parent_ticket_id`
+    (`_orchestrate_incomplete_children`) and recurses, so the ticket tree *is*
+    the orchestration tree. `hierarchy_service.descendants_by_root` walks it one
+    query per level and refuses to revisit a node, so a parent cycle — a data
+    bug — cannot spin the reconcile thread here.
+
+    No status filter. A child orchestration this very sweep marked FAILED on an
+    earlier pass can still have a live, renewing agent run under it (775's
+    shape one level down), and filtering it out would reap the parent for
+    exactly the reason this function exists.
+
+    The subject run's own id is excluded: run 5 of a ticket is not work
+    *beneath* run 4 of it, and counting a ticket's other attempts as nested
+    work would let a re-run vouch for the attempt it replaced.
+    """
+    descendants = hierarchy_service.descendants_by_root(session, [run.ticket_id])[run.ticket_id]
+    if not descendants:
+        return []
+    return list(
+        session.exec(
+            select(OrchestrationRun.id)
+            .where(col(OrchestrationRun.ticket_id).in_([t.id for t in descendants]))
+            .where(OrchestrationRun.id != run.id)
+        ).all()
+    )
 
 
 def orchestration_lease_expired(
@@ -153,22 +302,36 @@ def orchestration_lease_expired(
     written before the lease existed — or a claim whose driver died before it
     did anything — is reclaimable on the first sweep rather than needing a
     backfill.
+
+    "Beneath this orchestration" means its ticket subtree, not just its own
+    `orchestration_run_id`. A parent with child tickets runs no stages of its
+    own: its driver blocks inside each child's `execute()` and renews nothing
+    while it waits, so its work *is* its children's agent runs. Scoped to the
+    run's own id, this predicate read a healthy parent waiting on a healthy
+    child as a dead one and reaped it mid-run, lane and all — orch_2b5b48,
+    2026-09-21, whose nested child's verifier was renewing at the time. The
+    scope is descendant *orchestration* ids and never descendant ticket ids:
+    a ticket-id scope would let a Baxter triage turn on a child ticket (see
+    `TRIAGE_STAGE_KEY`) vouch for a driver that is genuinely gone.
     """
+    orchestration_ids = [run.id, *subtree_orchestration_ids(session, run)]
     live_agent_run = session.exec(
         select(AgentRun.id)
-        .where(AgentRun.orchestration_run_id == run.id)
+        .where(col(AgentRun.orchestration_run_id).in_(orchestration_ids))
         .where(col(AgentRun.status).in_(IN_FLIGHT_STATUSES + [RunStatus.QUEUED]))
     ).first()
     if live_agent_run:
         return False
 
-    stamp = _latest_activity(session, run)
+    stamp = _latest_activity(session, run, orchestration_ids)
     if stamp is None:
         return False
     return datetime.now(timezone.utc) - stamp > lease
 
 
-def _latest_activity(session: Session, run: OrchestrationRun) -> datetime | None:
+def _latest_activity(
+    session: Session, run: OrchestrationRun, orchestration_ids: list[str]
+) -> datetime | None:
     """The most recent moment this orchestration is known to have been alive.
 
     The lease stamp alone answers for the driver's own writes. A child agent
@@ -179,10 +342,17 @@ def _latest_activity(session: Session, run: OrchestrationRun) -> datetime | None
     orchestration mid-stride — which is how orch_749069 died 345ms after its
     last reviewer passed, with every stage green. A just-finished child is
     activity, so it counts as one.
+
+    Reads the same `orchestration_ids` the in-flight veto was scoped by, rather
+    than recomputing them, so the two halves of the predicate cannot drift. The
+    window they cover is the same one level down: a parent dispatches every
+    runnable child inside one call and renews only at the top of its outer
+    loop, so between child A finishing and child B's first run starting there
+    is no in-flight descendant run and no parent renewal either.
     """
     latest_child_finish = session.exec(
         select(AgentRun.finished_at)
-        .where(AgentRun.orchestration_run_id == run.id)
+        .where(col(AgentRun.orchestration_run_id).in_(orchestration_ids))
         .where(col(AgentRun.finished_at).is_not(None))
         .order_by(col(AgentRun.finished_at).desc())
         .limit(1)

@@ -35,15 +35,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from loregarden.models.domain import Ticket
-from loregarden.services.git_branch import resolve_ticket_branch
+from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.git_merge_noco import (
     MergeOutcome,
+    MoveRef,
     advance_tips,
     is_ancestor,
     read_branch_tips,
     rev,
 )
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.own_tree_files import excluding_own_files
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +94,9 @@ def _checkout_holding(repo_root: Path, branch: str) -> Path | None:
 
 
 def _merge_in_checkout(checkout: Path, own: str, integration: str) -> SyncOutcome:
-    status = _git(checkout, "status", "--porcelain", "--untracked-files=all")
+    status = _git(
+        checkout, "status", "--porcelain", "--untracked-files=all", *excluding_own_files(checkout)
+    )
     if status.returncode != 0:
         return SyncOutcome(False, f"cannot read {checkout}: {_words(status, 'git status failed')}")
     if status.stdout.strip():
@@ -153,7 +157,9 @@ def _take(repo_root: Path, *, own: str, integration: str) -> SyncOutcome:
     return SyncOutcome(False, f"{own} cannot take {integration}: {outcome.detail}")
 
 
-def fold_root_branch(repo_root: Path, root: Ticket, integration: str) -> MergeOutcome | None:
+def fold_root_branch(
+    repo_root: Path, root: Ticket, integration: str, *, move: MoveRef
+) -> MergeOutcome | None:
     """Move ``integration`` onto the commits a turn made on the root's branch.
 
     None when there is nothing to fold: no turn took ``integration`` into the
@@ -177,6 +183,7 @@ def fold_root_branch(repo_root: Path, root: Ticket, integration: str) -> MergeOu
         target=integration,
         source=own,
         subject=f"Fold {own} into {integration}",
+        move=move,
     )
     if outcome.ok:
         _forget(repo_root, own)

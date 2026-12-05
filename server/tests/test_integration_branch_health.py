@@ -8,6 +8,7 @@ card, no block, and nothing else on record.
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import threading
 from unittest import mock
@@ -24,15 +25,27 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import integration_branch_health, integration_merge_agent
-from loregarden.services.github_pr_service import create_ticket_pull_request
+from loregarden.services import (
+    github_pr_service,
+    integration_branch_health,
+    integration_merge_agent,
+)
+from loregarden.services.git_merge_noco import MergeOutcome
+from loregarden.services.github_pr_service import _refuse_tree_member, create_ticket_pull_request
 from loregarden.services.integration_branch_health import check_integration_branches
 from loregarden.services.integration_conflict_card import (
     conflict_card_title,
     report_integration_conflict,
 )
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
-from loregarden.services.target_branch import IntegrationConflictError, resolve_target_branch
+from loregarden.services.orchestration import ApprovalService
+from loregarden.services.target_branch import (
+    IntegrationConflictError,
+    TargetBranchError,
+    landing_target,
+    resolve_target_branch,
+    subtree_root,
+)
 from loregarden.services.ticket_worktree import resolve_execution_root
 from sqlmodel import Session, select
 from tests.worktree_helpers import commit_on, git, head_branch, make_repo
@@ -83,6 +96,35 @@ def _ticket(session, workspace, external_id, *, parent=None, kind=WorkItemType.T
     session.commit()
     session.refresh(ticket)
     return ticket
+
+
+def _without_branch(message: str, branch: str) -> str:
+    """``message`` with the landing branch removed.
+
+    The branch embeds the root's slug, so a bare substring test for the root's
+    external id is satisfied by the branch name alone — it would pass for a
+    refusal that never names the root. Removing the branch first makes the
+    assertion about the root and nothing else.
+    """
+    assert branch in message
+    return message.replace(branch, "")
+
+
+def _initiative(session, external_id):
+    """An initiative, which is cross-workspace (no `workspace_id`) and roots no
+    landing tree of its own."""
+    initiative = Ticket(
+        external_id=external_id,
+        workspace_id=None,
+        title=external_id,
+        branch="",
+        state=TicketState.IN_PROGRESS,
+        work_item_type=WorkItemType.INITIATIVE,
+    )
+    session.add(initiative)
+    session.commit()
+    session.refresh(initiative)
+    return initiative
 
 
 @pytest.fixture(name="tree")
@@ -160,6 +202,86 @@ def test_a_clean_tree_and_a_finished_tree_raise_nothing(session, repo, tree):
     assert _cards(session, ms) == []
 
 
+def test_a_workspace_with_no_repository_is_not_checked(session, tmp_path):
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    ws = Workspace(slug="plain", name="plain", repo_path=str(plain))
+    session.add(ws)
+    session.commit()
+
+    with mock.patch.object(integration_branch_health, "run_git") as git_call:
+        assert integration_branch_health.check_workspace(session, ws) == []
+    git_call.assert_not_called()
+
+
+def test_a_repository_with_no_trees_reports_nothing(session, workspace, repo):
+    assert integration_branch_health.check_workspace(session, workspace) == []
+
+
+def test_a_base_the_repository_lacks_previews_nothing(session, workspace, repo, tree, caplog):
+    _conflict(repo)
+    with (
+        mock.patch.object(integration_branch_health, "base_branch", return_value="no-such-base"),
+        mock.patch.object(integration_branch_health, "merge_preview") as preview,
+        caplog.at_level(logging.WARNING, logger=integration_branch_health.logger.name),
+    ):
+        assert integration_branch_health.check_workspace(session, workspace) == []
+    preview.assert_not_called()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_a_conflict_a_merge_turn_may_take_gets_a_turn_and_no_card(session, workspace, repo, tree):
+    ms, _ = tree
+    _conflict(repo)
+    with (
+        mock.patch.object(integration_branch_health, "merge_turn_refusal", return_value=""),
+        mock.patch.object(integration_branch_health, "schedule_merge_turn") as schedule,
+    ):
+        report = integration_branch_health.check_workspace(session, workspace)
+
+    assert [(r.branch, r.conflicted_files) for r in report] == [(BRANCH, ("shared.txt",))]
+    (turn,) = schedule.call_args.args
+    assert (turn.root_id, turn.branch, turn.files) == (ms.id, BRANCH, ("shared.txt",))
+    assert _cards(session, ms) == []
+
+
+def test_a_conflict_no_merge_turn_may_take_goes_to_a_person(session, workspace, repo, tree):
+    ms, _ = tree
+    _conflict(repo)
+    with (
+        mock.patch.object(
+            integration_branch_health, "merge_turn_refusal", return_value="merge turns are off"
+        ),
+        mock.patch.object(integration_branch_health, "schedule_merge_turn") as schedule,
+    ):
+        integration_branch_health.check_workspace(session, workspace)
+
+    schedule.assert_not_called()
+    assert len(_cards(session, ms)) == 1
+
+
+def test_a_preview_git_could_not_run_is_logged_and_left_out(session, workspace, repo, tree, caplog):
+    ms, _ = tree
+    _conflict(repo)
+    check_integration_branches(session)
+    assert len(_cards(session, ms)) == 1
+    integration_branch_health._PREVIEWS.clear()
+
+    failed = MergeOutcome(ok=False, detail="git could not merge")
+    with (
+        mock.patch.object(integration_branch_health, "merge_preview", return_value=failed),
+        caplog.at_level(logging.WARNING, logger=integration_branch_health.logger.name),
+    ):
+        assert integration_branch_health.check_workspace(session, workspace) == []
+
+    assert len(_cards(session, ms)) == 1, "a failed preview closes nothing"
+    assert [
+        r
+        for r in caplog.records
+        if r.name == integration_branch_health.logger.name and r.levelno >= logging.WARNING
+    ]
+
+
 def test_the_sweep_closes_the_card_once_main_holds_the_branch_squashed(session, repo, tree):
     """lg-durable-remote-335: the branch's commit reached main as a squash, then
     main edited the file it added. Nothing is missing from main, so the card the
@@ -225,9 +347,117 @@ def test_a_chat_turn_runs_on_the_stale_branch_instead_of_failing(session, worksp
 
 
 def test_open_pr_refuses_a_ticket_that_ships_in_its_trees_pr(session, workspace, tree):
-    _, child = tree
-    with pytest.raises(ValueError, match="integration/ms"):
+    ms, child = tree
+    with pytest.raises(ValueError, match="integration/ms") as refusal:
         create_ticket_pull_request(session, child)
+
+    # A branch name alone cannot be resolved back to a ticket
+    # (`integration_branch_for` slugs a root with no external id to eight hex
+    # characters), so the refusal has to name the root itself. The branch is
+    # removed first because it embeds the root's slug, and an occurrence inside
+    # it is not the root being named.
+    assert ms.external_id in _without_branch(str(refusal.value), BRANCH)
+
+
+def test_open_pr_refuses_a_grandchild_naming_its_trees_root_not_its_parent(session, workspace):
+    """The refusal is keyed on the tree root, which for a grandchild is neither
+    its parent nor itself — the one shape where "the root" and "the parent"
+    differ for a ticket that is not a direct member. The ids here are distinct
+    multi-word slugs so that neither name can match the message by accident.
+    """
+    root = _ticket(session, workspace, "ms-deep", kind=WorkItemType.MILESTONE)
+    member = _ticket(session, workspace, "member-deep", parent=root)
+    grandchild = _ticket(session, workspace, "leaf-deep", parent=member)
+
+    with pytest.raises(ValueError) as refusal:
+        _refuse_tree_member(session, grandchild, workspace)
+
+    message = str(refusal.value)
+    assert "integration/ms-deep" in message
+    assert root.external_id in _without_branch(message, "integration/ms-deep")
+    assert member.external_id not in message
+
+
+def test_open_pr_lets_an_unroutable_landing_target_propagate(session, workspace):
+    """C4: `TargetBranchError` out of the landing walk is not caught and
+    re-dressed as a refusal. An initiative roots no tree, so it has no landing
+    branch to report at all, and that is a different answer from "your work
+    ships elsewhere"."""
+    initiative = _initiative(session, "init-unroutable")
+
+    with pytest.raises(TargetBranchError):
+        _refuse_tree_member(session, initiative, workspace)
+
+
+def test_a_milestone_under_an_initiative_is_its_own_root_despite_having_a_parent(
+    session, workspace
+):
+    """`subtree_root` stops below an initiative, so a milestone under one is its
+    own landing root — the base-branch case — even though `parent_ticket_id` is
+    set. Only `root.id == ticket.id` tells this apart from `parent_ticket_id is
+    None`; a check that used the latter would wrongly refuse this milestone a
+    PR of its own."""
+    initiative = _initiative(session, "init-cross")
+    milestone = _ticket(
+        session, workspace, "ms-under-init", parent=initiative, kind=WorkItemType.MILESTONE
+    )
+
+    # Without these two the test passes under either predicate: it would prove
+    # the shape is handled, not that the shape is the divergent one.
+    assert milestone.parent_ticket_id == initiative.id
+    assert subtree_root(session, milestone).id == milestone.id
+
+    _refuse_tree_member(session, milestone, workspace)
+
+
+def test_the_refusal_reads_the_landing_walk_once_for_a_member_and_for_a_root(
+    session, workspace, tree
+):
+    """One walk, which no assertion about the outcome can see.
+
+    A body that asked twice — once for the branch, once for the root — raises
+    the same message with the same two names in it, and returns silently for
+    the same tickets, so every other test in this section is green for it. The
+    call count is the only observable difference, so it is asserted directly.
+    Both arms are counted: the early return is the arm where a second walk is
+    easiest to reintroduce, because the value it returns is discarded.
+    """
+    # Control: the name this test patches is the one the function body reads.
+    # A body calling `target_branch.landing_target` through the module would
+    # leave the patch unused and the count at zero, which the asserts below
+    # would read as "fewer walks", not as a test that measured nothing.
+    assert github_pr_service.landing_target is landing_target
+
+    ms, child = tree
+
+    with mock.patch.object(github_pr_service, "landing_target", wraps=landing_target) as walk:
+        with pytest.raises(ValueError):
+            _refuse_tree_member(session, child, workspace)
+    assert walk.call_count == 1, "a tree member's refusal walks the tree once"
+
+    with mock.patch.object(github_pr_service, "landing_target", wraps=landing_target) as walk:
+        _refuse_tree_member(session, ms, workspace)
+    assert walk.call_count == 1, "the silent return for a root walks the tree once"
+
+
+def test_a_refused_member_reaches_neither_git_nor_gh(session, workspace, tree):
+    """The refusal comes before any side effect, which is the whole point of
+    refusing: a member's branch pushed to `origin` is published whether or not
+    the PR is then opened, and nothing in the refusal path undoes it. Ordering
+    is invisible to the refusal's message, so the subprocess helpers are made
+    to fail on contact.
+    """
+    _ms, child = tree
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError(f"the refusal must come first, before {args!r}")
+
+    with (
+        mock.patch.object(github_pr_service, "run_git", _forbidden),
+        mock.patch.object(github_pr_service, "run_gh", _forbidden),
+    ):
+        with pytest.raises(ValueError, match="integration/ms"):
+            create_ticket_pull_request(session, child)
 
 
 # --- 5. the sweep gives a conflict the agent's merge turn ---------------------------
@@ -276,6 +506,31 @@ def test_an_open_conflict_card_gets_a_merge_turn_and_closes(session, repo, tree)
     assert [run.status for run in _merge_runs(session, ms)] == [RunStatus.SUCCEEDED]
     assert _is_ancestor(repo, "main", BRANCH)
     assert _cards(session, ms) == []
+
+
+def _keep_both_sides_but_drop_the_landing(*args, tree, **kwargs) -> str:
+    _keep_both_sides(*args, tree=tree, **kwargs)
+    git(tree, "rm", "-q", "landed.txt")
+    return "Kept both sides of shared.txt; landed.txt went with main's design."
+
+
+def test_a_turn_that_deletes_a_file_only_the_branch_added_is_refused(session, repo, tree):
+    """8ee19bc68 dropped lg-milestone-that-1316's six files resolving a conflict."""
+    ms, _ = tree
+    commit_on(repo, BRANCH, "landed.txt", "a landed ticket's work\n")
+    _conflict(repo)
+    before = git(repo, "rev-parse", BRANCH).stdout.strip()
+
+    with mock.patch.object(
+        integration_merge_agent, "_run_agent", side_effect=_keep_both_sides_but_drop_the_landing
+    ):
+        check_integration_branches(session)
+
+    assert git(repo, "rev-parse", BRANCH).stdout.strip() == before
+    [run] = _merge_runs(session, ms)
+    assert run.status == RunStatus.FAILED
+    [card] = _cards(session, ms)
+    assert "landed.txt" in card.impact
 
 
 def test_a_turn_that_does_not_resolve_it_leaves_the_card_saying_why(session, repo, tree):
@@ -363,3 +618,61 @@ def test_a_turn_that_crashes_is_recorded_on_the_card(session, repo, tree):
     [card] = _cards(session, ms)
     assert "the merge turn crashed: boom" in card.impact
     assert integration_branch_health._IN_FLIGHT == set()
+
+
+# --- closing the card by hand -------------------------------------------------------
+
+
+def _resolve_by_merge(repo):
+    tree_dir = repo.parent / "resolve"
+    git(repo, "worktree", "add", "-q", str(tree_dir), BRANCH)
+    git(tree_dir, "merge", "-q", "-X", "theirs", "main", "-m", "resolve")
+
+
+CLOSES = {
+    "approve": lambda svc, card: svc.resolve(card.id, approved=True),
+    "reject": lambda svc, card: svc.resolve(card.id, approved=False),
+    "ignore": lambda svc, card: svc.ignore(card.id, reason="looked at it"),
+}
+
+
+@pytest.mark.parametrize("close", CLOSES.values(), ids=CLOSES.keys())
+def test_a_card_whose_conflict_remains_cannot_be_closed_by_hand(session, repo, tree, close):
+    """lor-shared-groundwork-52's card was closed six times with the conflict still there."""
+    ms, _ = tree
+    _conflict(repo)
+    check_integration_branches(session)
+    [card] = _cards(session, ms)
+
+    with pytest.raises(ValueError, match="still cannot take"):
+        close(ApprovalService(session), card)
+
+    session.refresh(card)
+    assert card.status is ApprovalStatus.PENDING
+
+
+def test_a_card_whose_conflict_is_resolved_closes_by_hand(session, repo, tree):
+    ms, _ = tree
+    _conflict(repo)
+    check_integration_branches(session)
+    [card] = _cards(session, ms)
+    _resolve_by_merge(repo)
+
+    ApprovalService(session).resolve(card.id, approved=True)
+
+    session.refresh(card)
+    assert card.status is ApprovalStatus.APPROVED
+
+
+def test_a_card_whose_branch_was_deleted_closes_by_hand(session, repo, tree):
+    """Deleting the integration branch is how a tree is abandoned on purpose."""
+    ms, _ = tree
+    _conflict(repo)
+    check_integration_branches(session)
+    [card] = _cards(session, ms)
+    git(repo, "branch", "-D", BRANCH)
+
+    ApprovalService(session).ignore(card.id, reason="abandoned the tree")
+
+    session.refresh(card)
+    assert card.status is not ApprovalStatus.PENDING

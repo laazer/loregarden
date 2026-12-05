@@ -12,6 +12,7 @@ import { PageTopbar } from "../components/TopbarPageSlot";
 import { ActiveTicketsSection } from "../components/workspaceDashboard/ActiveTicketsSection";
 import { ActivitySection } from "../components/workspaceDashboard/ActivitySection";
 import { InstancesSection } from "../components/workspaceDashboard/InstancesSection";
+import { MergeQueueSection } from "../components/workspaceDashboard/MergeQueueSection";
 import { MilestonesSection } from "../components/workspaceDashboard/MilestonesSection";
 import { NeedsYouSection } from "../components/workspaceDashboard/NeedsYouSection";
 import { PullRequestsSection } from "../components/workspaceDashboard/PullRequestsSection";
@@ -35,6 +36,7 @@ const PAGE_KEYS = [
   "ticket-status-summary",
   "ticket-tree",
   "approvals",
+  "merge-queue",
   INSTANCES_KEY[0],
 ];
 
@@ -104,6 +106,9 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
   });
   // The inbox's own query and cadence; filtered here rather than asked per workspace.
   const approvals = useQuery({
+    // One `meta` per query key, last observer to set options winning: every
+    // observer of ["approvals"] has to name the same thing as having failed.
+    meta: { errorTitle: "Load approvals" },
     queryKey: ["approvals"],
     queryFn: () => api.approvals(),
     refetchInterval: 5000,
@@ -188,6 +193,7 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
           />
         </div>
         <PullRequestsSection query={pullRequests} now={now} />
+        <MergeQueueSection workspaceSlug={workspaceSlug} now={now} />
         <div className="wsd-columns">
           <ActiveTicketsSection query={active} />
           <div className="wsd-column">

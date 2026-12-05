@@ -1,6 +1,12 @@
 import type { ChatMessageView } from "../components/chat/chatUtils";
 import { request } from "./http";
-import type { TicketDetail, TicketState, WorkItemType, WorkspaceRuntimeSettings } from "./types";
+import type {
+  StartHold,
+  TicketDetail,
+  TicketState,
+  WorkItemType,
+  WorkspaceRuntimeSettings,
+} from "./types";
 
 /** A ticket an initiative view lists, tagged with the workspace it lives in. */
 export interface InitiativeItem {
@@ -89,6 +95,12 @@ export interface InitiativeView {
   /** `resolved` counts done and wont_do milestones — the rollup's own rule. */
   progress: { resolved: number; total: number };
   workspaces: string[];
+  /** The initiative's own plan has its autopilot on. */
+  autopilot: boolean;
+  /** Running orchestrations anywhere the initiative covers. */
+  agents_running: number;
+  /** The tickets those runs work, longest-running first, each once. */
+  active_tickets: AutopilotTicketRef[];
 }
 
 export type ScheduleMode = "fixed" | "rolling" | "pace";
@@ -130,6 +142,24 @@ export interface MilestoneSchedule {
 export type NodeStatus = "done" | "running" | "ready" | "waiting" | "needs_person" | "blocked";
 
 /** One ticket in the plan's dependency graph. */
+/**
+ * What a Start-now ask did to one ticket.
+ *
+ * It replaced a `Record<string, string>` whose every refusal read "refused —
+ * see the autopilot log": the reason the operator needs was built server-side
+ * and thrown away before it reached them. `start_hold` is set only for a
+ * not-runnable refusal, so the board can tell "nothing clears this from here"
+ * (a prerequisite still running) from "this control clears it".
+ */
+export type StartWorkStatus = "queued" | "refused" | "not_ready" | "not_in_plan";
+
+export interface StartWorkOutcome {
+  status: StartWorkStatus;
+  /** One sentence for the operator; the status alone does not name the cause. */
+  detail: string;
+  start_hold: StartHold | null;
+}
+
 export interface PlanNode {
   id: string;
   external_id: string;
@@ -161,7 +191,53 @@ export type AutopilotAction =
   | "signed_off"
   | "held"
   | "released"
-  | "retried";
+  | "retried"
+  | "stopped"
+  | "sweep"
+  | "swept"
+  | "sweep_end"
+  | "idle";
+
+/** Stop at a fixed instant ("run until 07:00"); spent once it fires. */
+export interface DeadlineStop {
+  kind: "deadline";
+  /** ISO instant with a zone. */
+  at: string;
+}
+
+/** Stop once it has been on this long, counted from each switch-on. */
+export interface RunForStop {
+  kind: "run_for";
+  minutes: number;
+}
+
+/** What ends an autopilot run on its own. Spend-based kinds join this union later. */
+export type AutopilotStop = DeadlineStop | RunForStop;
+
+/** A weekly window: on when it opens, off when it closes (if it opened the run). */
+export interface AutopilotWindow {
+  /** Weekdays it opens on, 0 = Monday. */
+  days: number[];
+  /** Wall-clock "HH:MM" (the server answers "HH:MM:SS") in `timezone`; an end at or before the start closes the next day. */
+  start: string;
+  end: string;
+  /** IANA zone, e.g. "Europe/Berlin". */
+  timezone: string;
+}
+
+export interface AutopilotSchedule {
+  /** Turn on once at this ISO instant; cleared once it has. */
+  start_at?: string | null;
+  window?: AutopilotWindow | null;
+}
+
+/** A change to the autopilot; omitted fields stay as they are. `stops: []` and `schedule: {}` clear. */
+export interface AutopilotChange {
+  enabled?: boolean;
+  max_parallel?: number;
+  stops?: AutopilotStop[];
+  schedule?: AutopilotSchedule;
+}
 
 export interface AutopilotView {
   enabled: boolean;
@@ -173,6 +249,12 @@ export interface AutopilotView {
   next_up: string[];
   /** False on a sandbox server, where the loop never runs. */
   available: boolean;
+  stops: AutopilotStop[];
+  schedule: AutopilotSchedule;
+  /** While on: when a time stop or its scheduled window ends it. */
+  stops_at: string | null;
+  /** While off: when its schedule next turns it on. */
+  next_start: string | null;
   recent: {
     action: AutopilotAction;
     ticket_id: string | null;
@@ -330,21 +412,21 @@ export const initiativeApi = {
     request<InitiativePlan>(`/api/initiatives/${id}/plan/proposals/${proposalId}/${action}`, {
       method: "POST",
     }),
-  setAutopilot: (id: string, body: { enabled?: boolean; max_parallel?: number }) =>
+  setAutopilot: (id: string, body: AutopilotChange) =>
     request<InitiativePlan>(`/api/initiatives/${id}/autopilot`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
   /** The autopilot of a milestone or parent ticket (an initiative's is on its plan). */
   ticketAutopilot: (id: string) => request<SubtreeAutopilot>(`/api/tickets/${id}/autopilot`),
-  setTicketAutopilot: (id: string, body: { enabled?: boolean; max_parallel?: number }) =>
+  setTicketAutopilot: (id: string, body: AutopilotChange) =>
     request<SubtreeAutopilot>(`/api/tickets/${id}/autopilot`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
   /** Queue named tickets if the plan says they are ready; returns id -> outcome. */
   startInitiativeWork: (id: string, ticketIds: string[]) =>
-    request<Record<string, string>>(`/api/initiatives/${id}/work`, {
+    request<Record<string, StartWorkOutcome>>(`/api/initiatives/${id}/work`, {
       method: "POST",
       body: JSON.stringify({ ticket_ids: ticketIds }),
     }),

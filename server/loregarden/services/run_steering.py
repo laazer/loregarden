@@ -20,8 +20,13 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from loregarden.agents.registry import get_agent
-from loregarden.models.domain import AgentRun, RunMessage, RunStatus
+from loregarden.models.domain import AgentRun, RunMessage, RunStatus, Ticket, Workspace
+from loregarden.services.cli_settings import (
+    get_ticket_orchestration_runtime,
+    resolve_effective_adapter,
+)
+from loregarden.services.exit_action_ledger import stored_run_adapter
+from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -29,6 +34,16 @@ logger = logging.getLogger(__name__)
 #: Adapters whose CLI accepts further input on stdin mid-run.
 STEERABLE_ADAPTERS = frozenset({"claude"})
 MAX_MESSAGE_CHARS = 2000
+#: What a run that is not RUNNING has done, as the refusal says it. Keyed by
+#: status rather than built from the enum's value, which read "Run is
+#: succeeded" to an operator.
+_NOT_RUNNING_PHRASE: dict[RunStatus, str] = {
+    RunStatus.QUEUED: "has not started yet",
+    RunStatus.AWAITING_PERMISSION: "is waiting on a permission decision",
+    RunStatus.SUCCEEDED: "has finished",
+    RunStatus.FAILED: "has failed",
+    RunStatus.CANCELLED: "was cancelled",
+}
 #: How often the bridge checks for new messages. Each check is a fresh session,
 #: so it is a real query; the run loop spins fast enough that polling every
 #: iteration would swamp the DB for a channel used a few times an hour.
@@ -43,7 +58,7 @@ def steer_refusal(run: AgentRun | None) -> str:
     if run is None:
         return "Run not found."
     if run.status != RunStatus.RUNNING:
-        return f"Run is {run.status.value.lower()}, so there is nothing to steer."
+        return f"This run {_NOT_RUNNING_PHRASE[run.status]}, so there is nothing to steer."
     if run.cancel_requested_at is not None:
         # A stop already in flight outranks anything queued behind it. The
         # bridge polls the cancel before it drains messages, so a steer accepted
@@ -68,13 +83,29 @@ def steer_refusal(run: AgentRun | None) -> str:
             f"This run is detached on {run.agent_transport.value}, which has no stdin "
             "to write into, so it cannot be steered."
         )
-    adapter = (get_agent(run.agent_id) or {}).get("adapter", "")
+    adapter = _selected_adapter(run)
     if adapter not in STEERABLE_ADAPTERS:
         return (
             f"The {run.agent_id} agent runs on the {adapter or 'local'} adapter, "
             "which cannot receive input once started."
         )
     return ""
+
+
+def _selected_adapter(run: AgentRun) -> str:
+    """The harness this run used: dispatch snapshot, else re-resolved."""
+    recorded = stored_run_adapter(run)
+    if recorded:
+        return recorded
+    session = object_session(run)
+    workspace = session.get(Workspace, run.workspace_id) if session and run.workspace_id else None
+    ticket = session.get(Ticket, run.ticket_id) if session and run.ticket_id else None
+    ticket_adapter = (
+        get_ticket_orchestration_runtime(ticket).cli_adapter if ticket is not None else "default"
+    )
+    return resolve_effective_adapter(
+        workspace=workspace, ticket_adapter=ticket_adapter, agent_id=run.agent_id
+    )
 
 
 def queue_message(session: Session, run: AgentRun, content: str) -> RunMessage:

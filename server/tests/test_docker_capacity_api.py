@@ -118,7 +118,9 @@ def test_the_line_is_numbered_by_place_and_the_head_says_what_it_lacks(
 
     assert [row["position"] for row in payload["waiting"]] == [1, 2]
     docker_gaps = [gap for gap in payload["head_shortfall"] if gap["pool"] == "docker"]
-    assert docker_gaps == [{"pool": "docker", "resource": "cpus", "needed": 2.0, "free": 1.0}]
+    assert docker_gaps == [
+        {"pool": "docker", "resource": "cpus", "needed": 2.0, "free": 1.0, "outside_load": 0.0}
+    ]
 
 
 def test_with_nobody_waiting_there_is_no_head_to_explain(client, ceiling) -> None:
@@ -258,3 +260,18 @@ def test_release_names_an_unknown_lease_and_requires_a_reason(client, ceiling) -
     assert missing.status_code == 404
     blank = client.post("/api/docker/capacity/leases/nope/release", json={"reason": ""})
     assert blank.status_code == 422
+
+
+def test_a_reason_of_only_whitespace_is_refused_and_the_lease_kept(
+    client, isolated_db, ceiling
+) -> None:
+    """As an agent's call is: a reason nobody can read later is no reason."""
+    holder_id, _ = _hold_and_queue(isolated_db)
+
+    response = client.post(
+        f"/api/docker/capacity/leases/{holder_id}/release", json={"reason": "   "}
+    )
+
+    assert response.status_code == 422
+    with Session(isolated_db) as session:
+        assert session.get(DockerLease, holder_id).status is DockerLeaseStatus.HELD

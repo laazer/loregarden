@@ -15,7 +15,7 @@ unchanged.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loregarden.core.event_bus import EventType, event_bus
 from loregarden.models.domain import (
@@ -37,6 +37,8 @@ from loregarden.services.acceptance_criteria import (
 from loregarden.services.compatibility_posture import apply_compatibility_posture
 from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.hierarchy_service import reparent_ticket
+from loregarden.services.piece_model import PIECE_FIELD_NAMES, piece_fields_of, resolve_piece_edit
+from loregarden.services.ticket_growth_guard import guard_description_growth
 from loregarden.services.ticket_rollup import reconcile_ancestors, reconcile_lineage
 from loregarden.services.ticket_state_service import choose
 from loregarden.services.ticket_tags import serialize_tags
@@ -54,7 +56,7 @@ if TYPE_CHECKING:
     from loregarden.services.orchestration import OrchestrationService
 
 
-def _content_fields(ticket: Ticket) -> tuple[str, str, str, str]:
+def _content_fields(ticket: Ticket) -> tuple[str, str, str, str, str, str]:
     """The stored form of every field a content edit can touch.
 
     Snapshotting once before and once after is what lets each field below be a
@@ -65,14 +67,17 @@ def _content_fields(ticket: Ticket) -> tuple[str, str, str, str]:
         ticket.title,
         ticket.description,
         ticket.acceptance_criteria_json,
+        ticket.out_of_scope_json,
+        ticket.no_diff_reason,
         ticket.tags_json,
     )
 
 
 CRITERIA_FROZEN_MESSAGE = (
     "Acceptance criteria are frozen on a done ticket: they are the record of what "
-    "was delivered. Link follow-up work with a relation or dependency instead, or "
-    "reopen the ticket to change what it asks for."
+    "was delivered. Reopen the ticket to change what it asks for. To add follow-up "
+    "work now, file a sibling under the same parent with loregarden_create_ticket "
+    "and depends_on set to this ticket."
 )
 
 
@@ -106,24 +111,52 @@ def _guard_frozen_criteria(ticket: Ticket, body: UpdateTicketRequest) -> None:
 
 
 def _apply_content_edits(ticket: Ticket, body: UpdateTicketRequest) -> bool:
-    """The fields whose change earns a revision bump. Returns whether any did."""
+    """The fields whose change earns a revision bump. Returns whether any did.
+
+    **Guard, then mutate**, and the order is the fix rather than a tidying.
+    Every refusal this edit can earn runs against the incoming body first, and
+    nothing is assigned until all of them have passed: `ticket.description =
+    body.description` used to run two statements *above* the criteria guard, so
+    a refused criteria write had already mutated the ORM object, and whether
+    that reached the row depended on who committed next.
+
+    The guards stay in this function rather than in a `_guard_content_edits`
+    helper on purpose: the ticket-content census
+    (`test_ticket_size_guard.py::test_every_ticket_content_writer_is_a_guarded_seam_or_a_named_exception`)
+    reads which guards the writing function itself calls, so a guard one frame
+    away reads to it — and to a reviewer — as no guard at all.
+    """
     _guard_frozen_criteria(ticket, body)
+
+    title = body.title.strip() if body.title is not None else ""
+    if body.title is not None and not title:
+        raise ValueError("Title cannot be empty")
+
+    if body.description is not None:
+        guard_description_growth(ticket.description, body.description)
+
+    if body.acceptance_criteria is not None:
+        guard_criteria_growth(
+            load_criteria(ticket.acceptance_criteria_json), body.acceptance_criteria
+        )
+
     before = _content_fields(ticket)
 
     if body.title is not None:
-        title = body.title.strip()
-        if not title:
-            raise ValueError("Title cannot be empty")
         ticket.title = title
 
     if body.description is not None:
         ticket.description = body.description
 
     if body.acceptance_criteria is not None:
-        guard_criteria_growth(
-            load_criteria(ticket.acceptance_criteria_json), body.acceptance_criteria
-        )
         ticket.acceptance_criteria_json = serialize_criteria(body.acceptance_criteria)
+
+    if body.out_of_scope is not None:
+        # Same shape as the criteria, so the same normalizer.
+        ticket.out_of_scope_json = serialize_criteria(body.out_of_scope)
+
+    if body.no_diff_reason is not None:
+        ticket.no_diff_reason = body.no_diff_reason.strip()
 
     if body.tags is not None:
         ticket.tags_json = serialize_tags(body.tags)
@@ -147,13 +180,48 @@ def _apply_criteria_checks(ticket: Ticket, body: UpdateTicketRequest) -> None:
     ticket.checked_criteria_json = serialize_checked(checked, criteria)
 
 
+def _work_model_after(ticket: Ticket, body: UpdateTicketRequest) -> dict[str, Any] | None:
+    """The work-model fields this edit leaves, refused unless whole; None when it names none.
+
+    `exclude_unset`, so an estimate bound sent as None (a clear) is told from one not sent.
+    """
+    sent = body.model_dump(include=set(PIECE_FIELD_NAMES), exclude_unset=True)
+    return resolve_piece_edit(ticket, sent) if sent else None
+
+
+def _apply_work_model(ticket: Ticket, after: dict[str, Any] | None) -> bool:
+    """Assign the validated work-model state; whether it changed a value.
+
+    `is_conceptual` is not assigned here, and `UpdateTicketRequest` does not carry
+    it: the flag's only writer is `conceptual_transitions.set_conceptual`, so this
+    patch cannot resolve a piece without the evidence, the baseline or the event.
+    The resolved state still *reads* the stored flag, so blanking a risk part on a
+    conceptual piece is refused by `resolve_piece_edit` as before.
+    """
+    if after is None:
+        return False
+    before = piece_fields_of(ticket)
+    ticket.kind = after["kind"]
+    ticket.estimate_low_cycles = after["estimate_low_cycles"]
+    ticket.estimate_high_cycles = after["estimate_high_cycles"]
+    ticket.risk_cause = after["risk_cause"]
+    ticket.risk_effect = after["risk_effect"]
+    ticket.risk_impact = after["risk_impact"]
+    ticket.is_integration_point = after["is_integration_point"]
+    ticket.is_theme = after["is_theme"]
+    return piece_fields_of(ticket) != before
+
+
 def _apply_operator_edits(ticket: Ticket, body: UpdateTicketRequest) -> None:
     """Apply the fields a human edits directly (title, description, criteria, posture).
 
     Module-level rather than another branch inside update_ticket_manual, which is
     already well past its statement budget.
     """
+    # Refused before anything is assigned, like the content guards.
+    work_model = _work_model_after(ticket, body)
     content_updated = _apply_content_edits(ticket, body)
+    content_updated |= _apply_work_model(ticket, work_model)
     _apply_criteria_checks(ticket, body)
 
     if body.priority is not None:

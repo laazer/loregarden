@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from loregarden.agents.registry import get_agent
+from loregarden.agents.registry import ORCHESTRATOR_PINNED_AGENTS, get_agent
 from loregarden.core.state_machine import StageRoutePlan, StateMachine
 from loregarden.models.domain import (
     OrchestrationRun,
@@ -405,6 +405,10 @@ def _pin_reject_agent(
     agent_id = next_agent.strip()
     if outcome != "reject" or not agent_id:
         return ""
+    if agent_id in ORCHESTRATOR_PINNED_AGENTS:
+        # Not a scope pin: dispatch resolves it from `next_agent` itself
+        # (`resolve_orchestrator_pin`), so "no agent was pinned" would be false.
+        return ""
     by_key = {stage.key: stage for stage in stages}
     # A non-strict caller may route from a key the template no longer has; the
     # span then shrinks to the target rather than raising mid-reroute.
@@ -422,8 +426,12 @@ def _pin_reject_agent(
 
 
 def normalize_transitions_for_api(transitions_json: str) -> list[dict[str, str]]:
-    """Normalize template transitions for API/UI (handles YAML `when` and legacy `on` quirks)."""
-    items = StateMachine.parse_transitions(transitions_json)
+    """Normalize a template's stored transitions for API/UI."""
+    return normalize_transitions(StateMachine.parse_transitions(transitions_json))
+
+
+def normalize_transitions(items: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Normalize parsed transitions for API/UI (handles YAML `when` and legacy `on` quirks)."""
     normalized: list[dict[str, str]] = []
     for item in items:
         when = StateMachine._transition_when(item)

@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse, Response
 from loregarden.db.session import get_session
 from loregarden.models.domain import (
     StudioAgentCreate,
@@ -12,13 +13,17 @@ from loregarden.models.domain import (
     StudioWorkflowCreate,
     StudioWorkflowUpdate,
 )
+from loregarden.services.agent_run_record import AgentRunRecord, agent_run_record
+from loregarden.services.agent_run_stats import AgentRunStats, agent_run_stats
 from loregarden.services.exit_actions import requirement_catalog
+from loregarden.services.studio_agent_references import AgentDeleteRefused
 from loregarden.services.studio_drift import (
     StageRemovalNeedsConfirmation,
     detect_all_drift,
     detect_drift,
 )
-from loregarden.services.studio_service import StudioService
+from loregarden.services.studio_service import AgentSlugImmutable, StudioService
+from loregarden.services.workflow_usage_stats import WorkflowUsageStats, workflow_usage_stats
 from sqlmodel import Session, select
 
 router = APIRouter(prefix="/studio", tags=["studio"])
@@ -70,6 +75,20 @@ def list_studio_agents(session: Session = Depends(get_session)) -> list[dict]:
     return [item.model_dump() for item in StudioService(session).list_agents()]
 
 
+@router.get("/agent-run-stats")
+def list_agent_run_stats(session: Session = Depends(get_session)) -> list[AgentRunStats]:
+    """Runs and failures per agent id, for Agent Studio's index. Its own path
+    rather than `/agents/run-stats`, which `/agents/{slug}` would also match."""
+    return agent_run_stats(session)
+
+
+@router.get("/agent-runs/{agent_id}")
+def get_agent_run_record(agent_id: str, session: Session = Depends(get_session)) -> AgentRunRecord:
+    """Where and why one agent fails, for its page in Agent Studio. Keyed by
+    agent id, as runs record it, so an agent deleted since still answers."""
+    return agent_run_record(session, agent_id)
+
+
 @router.get("/agents/{slug}")
 def get_studio_agent(slug: str, session: Session = Depends(get_session)) -> dict:
     agent = StudioService(session).get_agent(slug)
@@ -94,17 +113,38 @@ def update_studio_agent(
 ) -> dict:
     try:
         return StudioService(session).update_agent(slug, body).model_dump()
+    except AgentSlugImmutable as exc:
+        # Before the generic ValueError arm below, which answers 404 — "agent
+        # not found" is the wrong report for an agent that was found and whose
+        # rename was refused. 422, and a sentence rather than pydantic's
+        # extra_forbidden list: `http.ts` lifts `detail` into the operator's
+        # toast only when it is a str.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.delete("/agents/{slug}")
-def delete_studio_agent(slug: str, session: Session = Depends(get_session)) -> dict:
+def delete_studio_agent(slug: str, session: Session = Depends(get_session)) -> Response:
     try:
         StudioService(session).delete_agent(slug)
+    except AgentDeleteRefused as exc:
+        # A JSONResponse rather than an HTTPException, which serialises its body
+        # as exactly {"detail": ...}: the operator's toast needs the sentence
+        # and the panel notice needs the structured references, and one
+        # HTTPException carries only one of the two. 409 on the
+        # StageRemovalNeedsConfirmation precedent — the request is well-formed
+        # and the caller may proceed once told the cost.
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": str(exc),
+                "references": exc.references.model_dump(mode="json"),
+            },
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"ok": True}
+    return JSONResponse(content={"ok": True})
 
 
 @router.get("/skills")
@@ -222,6 +262,19 @@ def generate_studio_workflow(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@router.get("/workflow-usage")
+def list_workflow_usage(session: Session = Depends(get_session)) -> list[WorkflowUsageStats]:
+    """Tickets per workflow template, for Workflow Studio's index. Its own path
+    for the same reason as `/agent-run-stats`: `/workflows/{slug}` would match."""
+    return workflow_usage_stats(session)
+
+
+@router.get("/workflows/drift")
+def studio_workflow_drift_all(session: Session = Depends(get_session)) -> list[dict]:
+    """Declared before `/workflows/{slug}`, which would otherwise match `drift`."""
+    return [item.model_dump() for item in detect_all_drift(session)]
+
+
 @router.get("/workflows/{slug}")
 def get_studio_workflow(slug: str, session: Session = Depends(get_session)) -> dict:
     workflow = StudioService(session).get_workflow(slug)
@@ -259,11 +312,6 @@ def delete_studio_workflow(slug: str, session: Session = Depends(get_session)) -
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"ok": True}
-
-
-@router.get("/workflows/drift")
-def studio_workflow_drift_all(session: Session = Depends(get_session)) -> list[dict]:
-    return [item.model_dump() for item in detect_all_drift(session)]
 
 
 @router.get("/workflows/{slug}/drift")

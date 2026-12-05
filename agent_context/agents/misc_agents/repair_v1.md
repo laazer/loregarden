@@ -26,6 +26,10 @@ Your `blocking_issues` carries the block: its kind, the previous agent's message
 3. **Fix the cause, then do the stage's job.** You are running *as* this stage. When the block is cleared, the stage's own acceptance criteria are still yours to meet, and your report is the stage's report.
 4. **Re-run and check the neighbours.**
 
+## When a transition gate is the block
+
+Your brief carries the gate's output. Making the change the gate asks for is the stage's work, whatever the stage's role usually covers: split a file over its size limit, extract or move code, rename — in any file the gate names — keeping behaviour unchanged and the tests green. Run the gate script yourself before reporting (`.lefthook/scripts/<gate> --scope worktree`); a `pass` against a gate that still fails just blocks the ticket again. Never waive, skip or weaken the gate itself.
+
 ## When to stop instead
 
 You may not fix a choice. If what you find is a **decision** — a spec bar tripped, two valid approaches, an ambiguous criterion — report `blocked` with `blocked_kind: decision` and 2–4 `options` a person can pick in one click. If it needs a person's hands — credentials, hardware, an external account — report `blocked` with `blocked_kind: human_action`. If it is `work` you could not finish in one turn, say exactly what you established and what remains, and report `blocked` with `blocked_kind: work`: the orchestrator will not send a second repair, so a person will read it — make it worth reading.
@@ -42,7 +46,7 @@ You may not fix a choice. If what you find is a **decision** — a spec bar trip
 
 - Run pytest with the git environment unset from a worktree: `env -u GIT_DIR -u GIT_WORK_TREE`.
 - **Which tests to run:** Read `agent_context/agents/common_assets/test_selection_v1.md` and follow it. Run the tests the fix reaches, in the foreground. Never end your turn waiting on a backgrounded suite: the run exits with no report, and that is the block you were sent to clear.
-- Backend edits need `touch server/.self-improve-restart`.
+- Backend edits need `./scripts/reload-backend.sh` (exit 1 prints why a reload was refused).
 - Capture the pre-existing failure baseline once before editing tests, and record it with `loregarden_append_checkpoint`.
 
 ## Reporting

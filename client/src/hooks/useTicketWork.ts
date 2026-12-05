@@ -61,7 +61,7 @@ export function useTicketWork(ticketId: string | null) {
     },
   });
 
-  const hasActiveRun =
+  const hasActiveAgentRun =
     ticketRuns.data?.some((r) => r.status === "running" || r.status === "awaiting_permission") ?? false;
 
   const detail = useQuery({
@@ -69,11 +69,17 @@ export function useTicketWork(ticketId: string | null) {
     queryFn: () => api.ticket(ticketId!),
     enabled: !!ticketId,
     refetchInterval: (query) => {
-      const status = query.state.data?.workflow_stage_status;
-      return hasActiveRun || status === "running" || status === "awaiting" ? 1000 : 3000;
+      const data = query.state.data;
+      const status = data?.workflow_stage_status;
+      const live = hasActiveAgentRun || Boolean(data?.active_orchestration);
+      return live || status === "running" || status === "awaiting" ? 1000 : 3000;
     },
   });
   const sel = detail.data;
+  // An orchestration is a run even between agents: landing runs the tree's
+  // verify suite with no agent at all, and read as idle ("Continue Run",
+  // "Complete ticket") for the minutes it took.
+  const hasActiveRun = hasActiveAgentRun || Boolean(sel?.active_orchestration);
 
   const artifactsFeed = useQuery({
     queryKey: ["ticket-artifacts", ticketId],
@@ -107,10 +113,14 @@ export function useTicketWork(ticketId: string | null) {
   const activeWorkspaceRecord = workspaces.data?.find((w) => w.slug === activeWorkspaceSlug);
   const activeWorkspaceRuntime = runtimeFromWorkspace(activeWorkspaceRecord);
 
-  // A child list describes the ticket, so it reads the unfiltered tree of its workspace.
+  // A child list describes the ticket, so it reads the ticket's own subtree,
+  // unfiltered. It used to fetch the whole workspace's tree (thousands of
+  // tickets) every one to five seconds to find these children, and polled at
+  // 1s whenever anything anywhere in the workspace was running.
   const workspaceTree = useQuery({
-    queryKey: ["ticket-tree", activeWorkspaceSlug, "unfiltered"],
-    queryFn: () => api.ticketTree({ workspace: activeWorkspaceSlug, include_members: true }),
+    queryKey: ["ticket-tree", activeWorkspaceSlug, "subtree", ticketId],
+    queryFn: () =>
+      api.ticketTree({ workspace: activeWorkspaceSlug, include_members: true, ancestor_ticket_id: ticketId ?? undefined }),
     enabled: Boolean(ticketId) && Boolean(sel),
     refetchInterval: (query) => (treeHasRunningWorkflow(query.state.data ?? []) ? 1000 : 5000),
   });
@@ -401,6 +411,10 @@ export function useTicketWork(ticketId: string | null) {
     activeWorkspaceRuntime,
     children,
     workspaceTree: workspaceTree.data ?? NO_NODES,
+    /** The tree the children come from: still loading, or failed (and how to try again). */
+    treeLoading: workspaceTree.isPending,
+    treeError: workspaceTree.error,
+    refetchTree: () => void workspaceTree.refetch(),
     workspaceWorkflow,
     copyTerminalStageKey,
     setCopyTerminalStageKey,

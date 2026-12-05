@@ -1,28 +1,34 @@
 """Background execution for Home Baxter chat turns.
 
-Mirrors ``branch_triage_run_service.py``. Home chat cannot reuse ``AgentRun``
-either — it is ticket-scoped through a non-nullable FK, and a Home conversation
-has no ticket — so the turn's lifecycle lives on the assistant
-``BaxterChatMessage`` row itself (``status``). That keeps it durable: an
-interrupted turn is settled at startup instead of leaving the composer stuck
-behind a promise that will never resolve.
+Mirrors ``branch_triage_run_service.py``. Origin turns still key the composer
+on the pending assistant row; acting turns mint a workspace-scoped ``AgentRun``
+(null ``ticket_id``, ``stage_key=home-chat``) through the turn runner. A wait
+continuation mints that run up front and binds ``BaxterChatMessage.run_id``.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
 from collections.abc import Sequence
+from datetime import datetime, timezone
 
 from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.db.session import engine
 from loregarden.models.domain import (
+    AgentRun,
     BaxterChatMessage,
     BaxterChatScope,
     BaxterChatSession,
+    ChatSurface,
+    ChatWait,
+    RunStatus,
     Workspace,
 )
+from loregarden.models.domain.chat_primitives import PrCyclePart
 from loregarden.services.baxter_chat_service import (
     BAXTER_CHAT_CLI_PROFILE,
     UNTITLED_SESSION_TITLE,
@@ -38,14 +44,29 @@ from loregarden.services.chat_attachments import (
     dump_attachments_json,
     load_attachments_json,
 )
-from loregarden.services.chat_primitives import EMPTY_PARTS_JSON, cli_card_corrector, settle_reply
+from loregarden.services.chat_primitives import (
+    EMPTY_PARTS_JSON,
+    cli_card_corrector,
+    parts_to_jsonable,
+    settle_reply,
+)
 from loregarden.services.chat_publish import publish_chat_turn
+from loregarden.services.chat_question_answer import ensure_home_question_open
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
+from loregarden.services.chat_wait import (
+    attach_continuation_run,
+    cancel_wait,
+    continuation_blocks,
+    outstanding_for,
+    take_continuation,
+)
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import apply_runtime_overrides
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.triage_service import TRIAGE_AGENT_NAME
+from loregarden.services.run_concurrency import new_run_code
+from loregarden.services.run_failure import set_run_status
+from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from loregarden.skills.registry import list_skills
 from sqlmodel import Session, col, select
 
@@ -65,6 +86,7 @@ def start_baxter_chat_turn(
     *,
     skill_name: str = "",
     attachments: Sequence[ChatAttachment] = (),
+    answers_question: str | None = None,
 ) -> tuple[BaxterChatMessage, BaxterChatMessage]:
     """Persist the user message and a pending assistant row, then return.
 
@@ -74,6 +96,8 @@ def start_baxter_chat_turn(
     the user row so the background worker reads it from the same place it reads
     the message — the request thread is long gone by then. ``attachments``
     ride there for the same reason; a turn may be files alone, with no text.
+    ``answers_question`` names the question card this turn answers, which must
+    still be open (see ``chat_question_answer``).
     """
     text = content.strip()
     if not text and not attachments:
@@ -87,6 +111,13 @@ def start_baxter_chat_turn(
             f"{TRIAGE_AGENT_NAME} is still working on this conversation — wait for the "
             "current turn to finish."
         )
+    if outstanding_for(session, ChatSurface.HOME, chat_session.id) is not None:
+        raise BaxterChatConflictError(
+            f"{TRIAGE_AGENT_NAME} is still working on this conversation — wait for the "
+            "current turn to finish."
+        )
+    if answers_question:
+        ensure_home_question_open(session, chat_session.id, answers_question)
 
     user_message = BaxterChatMessage(
         session_id=chat_session.id,
@@ -116,6 +147,38 @@ def start_baxter_chat_turn(
     return user_message, assistant_message
 
 
+def start_baxter_chat_continuation(
+    session: Session, chat_session: BaxterChatSession, *, origin: AgentRun, wait: ChatWait
+) -> AgentRun:
+    """Mint a Home continuation run and pending assistant. No user row."""
+    run = AgentRun(
+        run_code=new_run_code(),
+        ticket_id=None,
+        workspace_id=chat_session.workspace_id,
+        agent_id=TRIAGE_AGENT_ID,
+        stage_key=HOME_CHAT_STAGE_KEY,
+        status=RunStatus.QUEUED,
+        auto_approve=origin.auto_approve,
+        worktree_id=origin.worktree_id,
+    )
+    assistant = BaxterChatMessage(
+        session_id=chat_session.id,
+        role="assistant",
+        content="",
+        status="pending",
+        run_id=run.id,
+    )
+    session.add(run)
+    session.add(assistant)
+    session.commit()
+    session.refresh(run)
+    session.refresh(assistant)
+    attach_continuation_run(session, wait, run.id)
+    if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
+        schedule_baxter_chat_turn(assistant.id)
+    return run
+
+
 def _settle(
     session: Session,
     assistant_id: str,
@@ -137,8 +200,22 @@ def _settle(
         return assistant
     assistant.content = content
     assistant.status = status
-    assistant.parts_json = with_thinking_part(parts_json, thinking)
+    assistant.parts_json = with_thinking_part(parts_json, thinking, content=content)
     session.add(assistant)
+    if assistant.run_id:
+        run = session.get(AgentRun, assistant.run_id)
+        if run:
+            failed = status != "complete"
+            ensure_terminal_usage_status(session, run)
+            set_run_status(
+                run,
+                RunStatus.FAILED if failed else RunStatus.SUCCEEDED,
+                failure_text=content,
+            )
+            if failed:
+                run.stderr = content[:4000]
+            run.finished_at = datetime.now(timezone.utc)
+            session.add(run)
     session.commit()
     chat_session = session.get(BaxterChatSession, assistant.session_id)
     if chat_session:
@@ -182,6 +259,24 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
             # Settled rows only, so the pending assistant row is not fed back as history.
             history = list_chat_messages(session, chat_session.id)
             try:
+                if assistant.run_id:
+                    run = session.get(AgentRun, assistant.run_id)
+                    if run:
+                        run.status = RunStatus.RUNNING
+                        run.started_at = datetime.now(timezone.utc)
+                        session.add(run)
+                        session.commit()
+                payload = take_continuation(session, assistant.run_id) if assistant.run_id else None
+                extra = (
+                    continuation_blocks(
+                        payload.exit_code,
+                        payload.log_tail,
+                        payload.command,
+                        payload.log_path,
+                    )
+                    if payload is not None
+                    else ()
+                )
                 outcome = invoke_baxter_chat_model(
                     session,
                     effective_workspace,
@@ -193,6 +288,8 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
                     attachments=(
                         load_attachments_json(latest_user.attachments_json) if latest_user else []
                     ),
+                    extra_sections=extra,
+                    run_id=assistant.run_id or "",
                 )
             except Exception as exc:
                 logger.exception("Baxter chat turn failed: %s", assistant_id)
@@ -265,9 +362,21 @@ def fail_interrupted_baxter_chat_turns(
     ).all()
     settled: list[BaxterChatMessage] = []
     for assistant in orphaned:
+        # The live row outlives the process; fold it in before startup clears
+        # it, so a plan that was checking off steps keeps the ones it finished.
+        thinking = finish_chat_turn_thinking(session, assistant.id)
         assistant.content = message
         assistant.status = "failed"
+        assistant.parts_json = with_thinking_part(assistant.parts_json, thinking, content=message)
         session.add(assistant)
+        if assistant.run_id:
+            run = session.get(AgentRun, assistant.run_id)
+            if run:
+                ensure_terminal_usage_status(session, run, interrupted=True)
+                set_run_status(run, RunStatus.FAILED, failure_text=message)
+                run.stderr = message[:4000]
+                run.finished_at = datetime.now(timezone.utc)
+                session.add(run)
         settled.append(assistant)
     if settled:
         session.commit()
@@ -284,12 +393,18 @@ def cancel_baxter_chat_turn(
 
     Settles the pending assistant row first (that is what ``run_status`` and the
     composer busy flag key on). Then asks any matching workspace ``AgentRun`` to
-    stop cooperatively so an interactive Claude turn does not keep burning tokens.
+    stop cooperatively (this thread's run only) so an interactive Claude turn does not keep burning tokens.
     """
-    request_chat_run_cancel(session, chat_session.workspace_id, stage_key=HOME_CHAT_STAGE_KEY)
+    request_chat_run_cancel(
+        session,
+        chat_session.workspace_id,
+        stage_key=HOME_CHAT_STAGE_KEY,
+        chat_session_id=chat_session.id,
+    )
 
     pending = latest_pending_turn(session, chat_session.id)
     if not pending:
+        cancel_wait(session, ChatSurface.HOME, chat_session.id)
         return None
 
     settled = _settle(session, pending.id, content=message, status="failed")
@@ -311,12 +426,18 @@ def _publish_lock(chat_session_id: str) -> threading.Lock:
         return _PUBLISH_LOCKS.setdefault(chat_session_id, threading.Lock())
 
 
-def _record_publish_outcome(session: Session, chat_session_id: str, summary: str) -> None:
+def _record_publish_outcome(
+    session: Session,
+    chat_session_id: str,
+    summary: str,
+    cycle: PrCyclePart | None = None,
+) -> None:
     """Put the publish result in the thread, as a message of its own.
 
     It cannot ride on the reply any more — the reply settled before publishing
     started, which is the point. A `system` row rather than an `assistant` one
-    because Baxter did not say this; the control plane did.
+    because Baxter did not say this; the control plane did. A publish that
+    pushed carries a `pr_cycle` card, which follows the branch from there.
     """
     if not summary:
         return
@@ -326,6 +447,7 @@ def _record_publish_outcome(session: Session, chat_session_id: str, summary: str
             role="system",
             content=summary,
             status="complete",
+            parts_json=json.dumps(parts_to_jsonable([cycle])) if cycle else EMPTY_PARTS_JSON,
         )
     )
     session.commit()
@@ -356,7 +478,12 @@ def execute_chat_publish_background(chat_session_id: str, run_id: str) -> None:
                 )
                 return
             if outcome is not None:
-                _record_publish_outcome(session, chat_session_id, outcome.summary())
+                _record_publish_outcome(
+                    session,
+                    chat_session_id,
+                    outcome.summary(),
+                    outcome.cycle_part(workspace.slug),
+                )
     except Exception:
         # The reply has already settled, so nothing here can wedge the composer.
         # It can still lose the only record of where an operator's work went,

@@ -39,6 +39,7 @@ from loregarden.models.domain.studio_drift import (
     StrandedInstances,
     WorkflowDrift,
 )
+from loregarden.services.studio_gate_coverage import edges, gate_coverage
 from sqlmodel import Session, col, select
 
 #: Fields excluded from the per-stage comparison. `order` is derived from list
@@ -152,6 +153,7 @@ def detect_drift(session: Session, workflow: StudioWorkflow) -> WorkflowDrift:
     }
     draft_transitions = len(json.loads(workflow.transitions_json or "[]"))
     template_transitions = len(json.loads(template.transitions_json or "[]"))
+    ungated, unreadable = gate_coverage(session, template, edges(workflow.transitions_json))
 
     return WorkflowDrift(
         slug=workflow.slug,
@@ -165,6 +167,8 @@ def detect_drift(session: Session, workflow: StudioWorkflow) -> WorkflowDrift:
         template_transition_count=template_transitions,
         template_version=template.version,
         stranded=stranded_instances(session, template, removed),
+        ungated_edges=ungated,
+        unreadable_profiles=unreadable,
     )
 
 

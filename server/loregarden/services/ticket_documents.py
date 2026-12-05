@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from loregarden.core.event_bus import event_bus
-from loregarden.models.domain import Artifact, EventType, Ticket, Workspace
+from loregarden.models.domain import Artifact, EventType, Ticket
+from loregarden.services.artifact_kind_owners import refuse_if_writer_owned
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select
 
@@ -66,6 +68,11 @@ def write_document(
     """Store a new version of the (ticket, kind, title) document."""
     title = title.strip()
     kind = kind.strip() or DEFAULT_DOCUMENT_KIND
+    # Asked AFTER the normalization above, not before it: the guard decides on
+    # the value the ROW will carry, and this writer strips its kind. Guarded as
+    # the literal first statement, `" land_verification"` is refused by nobody
+    # and filed as `"land_verification"` (lg-milestone-that-1423).
+    refuse_if_writer_owned(kind)
     if not title:
         raise ValueError("A document needs a title; it is the key later versions are filed under.")
     if not body.strip():
@@ -180,7 +187,7 @@ def _is_document(artifact: Artifact, fields: _DocumentFields) -> bool:
 
 
 def _ticket_label(session: Session, ticket: Ticket) -> dict[str, str]:
-    workspace = session.get(Workspace, ticket.workspace_id) if ticket.workspace_id else None
+    workspace = workspace_for_ticket(session, ticket)
     return {
         "ticket_id": ticket.id,
         "external_id": ticket.external_id,
@@ -188,6 +195,11 @@ def _ticket_label(session: Session, ticket: Ticket) -> dict[str, str]:
         "work_item_type": ticket.work_item_type.value,
         "ticket_title": ticket.title,
     }
+
+
+#: Cap on one artifact listing. Documents sit on a handful of ancestors; a ticket
+#: with hundreds of run artifacts should be narrowed with `kind`, not paged.
+MAX_ARTIFACT_LIST_LIMIT = 200
 
 
 def list_artifacts(

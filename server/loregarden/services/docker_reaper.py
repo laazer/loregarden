@@ -49,18 +49,27 @@ from loregarden.models.domain import (
 from loregarden.services.docker_capacity import DockerInvoke
 from loregarden.services.docker_leases import (
     drain_waiters,
+    holder_gone,
     refresh_ceiling,
     release_lease,
     repair_pool,
 )
-from loregarden.services.docker_ledger import OCCUPYING, as_utc, container_names, last_seen_at
+from loregarden.services.docker_ledger import (
+    OCCUPYING,
+    as_utc,
+    container_names,
+    last_seen_at,
+    load_pool,
+    pool_ceiling,
+)
 from loregarden.services.docker_probe import DockerLiveness, probe_lease_liveness
 from loregarden.services.docker_subprocess import run_docker
 from loregarden.services.parallel_queue import (
     LIVE_ORCHESTRATION_STATUSES,
     LIVE_RUN_STATUSES,
 )
-from loregarden.services.run_lease import agent_run_lease_expired, pid_alive
+from loregarden.services.run_concurrency import orchestration_lease_expired
+from loregarden.services.run_lease import agent_run_lease_expired
 from sqlmodel import Session, func, select
 
 logger = logging.getLogger(__name__)
@@ -112,7 +121,15 @@ def _run_is_live(session: Session, lease: DockerLease) -> bool:
         return run.status in LIVE_RUN_STATUSES and not agent_run_lease_expired(session, run)
     if lease.orchestration_run_id:
         orchestration = session.get(OrchestrationRun, lease.orchestration_run_id)
-        return orchestration is not None and orchestration.status in LIVE_ORCHESTRATION_STATUSES
+        if orchestration is None or orchestration.status not in LIVE_ORCHESTRATION_STATUSES:
+            return False
+        # Mirrors the agent branch above, and for the realistic leak rather than
+        # the decisive one. A run-scoped parent lease's `holder_pid` is the
+        # *server's*, because the driver runs in a thread of it — so the pid
+        # outlives a dead driver thread by hours, and `status` alone (which only
+        # the owner ever moves) vouched for a run nobody was driving, extending
+        # its lease on every sweep, forever (lg-machine-resource-1923).
+        return not orchestration_lease_expired(session, orchestration)
     return False
 
 
@@ -142,6 +159,21 @@ def _expired(lease: DockerLease, *, now: datetime) -> bool:
     return expiry is not None and expiry <= now
 
 
+def _measure_unmeasured(session: Session, *, invoke: DockerInvoke) -> None:
+    """Measure a pool whose ceiling is not known, before the idle return.
+
+    The page's board is a read and measures nothing, so this is what keeps a
+    fresh install's first view from showing the `unknown` default's zeroes: the
+    sweep runs at startup. It is the test the board used to make on each view
+    (behind the probe cache, so a failing probe costs one `docker info` every
+    few minutes, not one per sweep). Once a pool is known, the re-measure below
+    keeps it current while there is work.
+    """
+    for pool_name in (CapacityPool.HOST, CapacityPool.DOCKER):
+        if not pool_ceiling(load_pool(session, pool_name)).known:
+            refresh_ceiling(session, pool_name=pool_name, invoke=invoke)
+
+
 def reap_docker_leases(
     session: Session,
     *,
@@ -160,6 +192,7 @@ def reap_docker_leases(
     if not settings.docker_capacity_enabled:
         return report
 
+    _measure_unmeasured(session, invoke=invoke)
     leases = list(session.exec(select(DockerLease).where(DockerLease.status.in_(OCCUPYING))).all())
     waiting_count = session.exec(
         select(func.count())
@@ -227,7 +260,7 @@ def _judge(
 ) -> DockerLeaseEndReason | None:
     """The end reason for this lease, or None to leave it alone."""
     # 1. A pid that is gone settles it outright, with no waiting and no docker.
-    if lease.holder_pid is not None and not pid_alive(lease.holder_pid):
+    if holder_gone(lease):
         return DockerLeaseEndReason.PID_GONE
 
     # A child is alive exactly while its parent is: it runs inside the parent's
@@ -315,7 +348,7 @@ def _drop_abandoned_waiters(session: Session, *, now: datetime, report: ReapRepo
         # A waiter whose process is gone will never poll again, and at the head
         # of the line it blocks everyone behind it for the whole cutoff. Killed
         # while queued is the ordinary case — a push stopped by a tool timeout.
-        if lease.holder_pid is not None and not pid_alive(lease.holder_pid):
+        if holder_gone(lease):
             release_lease(session, lease.id, reason=DockerLeaseEndReason.PID_GONE, drain=False)
             report.reclaimed.append(lease.id)
             continue

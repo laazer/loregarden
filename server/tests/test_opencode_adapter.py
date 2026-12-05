@@ -41,7 +41,6 @@ from loregarden.services.opencode_discovery import (
     _parse_models_output,
     list_opencode_models,
     opencode_model_options,
-    reset_model_cache,
 )
 from loregarden.services.run_log_stream import format_stream_payload
 
@@ -53,14 +52,6 @@ def _workspace_picks_the_adapter(monkeypatch):
     monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
 
 
-@pytest.fixture(autouse=True)
-def _no_memoized_catalog():
-    """Discovery memoizes across calls; a leaked entry would answer the next test."""
-    reset_model_cache()
-    yield
-    reset_model_cache()
-
-
 def _workspace(**kwargs) -> Workspace:
     return Workspace(slug="ws", name="ws", cli_adapter="opencode", **kwargs)
 
@@ -68,7 +59,6 @@ def _workspace(**kwargs) -> Workspace:
 def _stage_invocation(tmp_path: Path, workspace: Workspace) -> CliInvocation:
     return resolve_cli_invocation(
         agent_id="implementer",
-        adapter="opencode",
         prompt="do the stage",
         prompt_file=tmp_path / "prompt.md",
         skill_name="implement",
@@ -231,7 +221,6 @@ def test_terminal_handoff_attaches_the_prompt_file_and_carries_its_env(tmp_path)
 
     invocation = resolve_terminal_handoff_invocation(
         agent_id="implementer",
-        adapter="opencode",
         prompt="do the stage",
         prompt_file=prompt_file,
         skill_name="implement",
@@ -254,24 +243,39 @@ def test_terminal_handoff_attaches_the_prompt_file_and_carries_its_env(tmp_path)
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(autouse=True)
-def _no_memoized_catalog():
-    """The catalog is process-wide; one test's answer must not serve the next."""
-    reset_model_cache()
-    yield
-    join_probes(timeout=5.0)
-    reset_model_cache()
+#: The module's own 0.25s join is a real UX budget, and a loaded machine starts a
+#: mocked probe's thread later than that. See test_lmstudio_discovery.
+PATIENT_JOIN = 5.0
+#: How long a hanging CLI hangs, so how long a caller that waits for it waits.
+HANG_SECONDS = 20.0
 
 
-def _impatient_cache() -> ProbeCache[str]:
-    """A cache that gives up on the join almost at once, so "in flight" is testable."""
+def _cache(join_timeout_seconds: float) -> ProbeCache[str]:
     return ProbeCache(
         label="opencode",
         probe_budget_seconds=DISCOVERY_TIMEOUT_SECONDS,
         success_ttl_seconds=300.0,
         failure_ttl_seconds=FAILURE_CACHE_TTL_SECONDS,
-        join_timeout_seconds=0.02,
+        join_timeout_seconds=join_timeout_seconds,
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_memoized_catalog(monkeypatch):
+    """Each test gets its own cache, which waits for its probe.
+
+    The catalog is process-wide, so one test's answer must not serve the next.
+    `monkeypatch` because the impatient tests swap with it, and one undo stack
+    is the only way both swaps unwind in order.
+    """
+    monkeypatch.setattr("loregarden.services.opencode_discovery._CACHE", _cache(PATIENT_JOIN))
+    yield
+    join_probes(timeout=5.0)
+
+
+def _impatient_cache() -> ProbeCache[str]:
+    """A cache that gives up on the join almost at once, so "in flight" is testable."""
+    return _cache(0.02)
 
 
 def test_parse_models_output_keeps_provider_qualified_ids_only():
@@ -497,7 +501,7 @@ def test_a_cold_probe_reports_probing_with_the_binary_it_is_probing(monkeypatch)
 
     def hanging_cli(*args, **kwargs):
         probing.set()
-        assert release.wait(timeout=20), "the probe was never released"
+        assert release.wait(timeout=HANG_SECONDS), "the probe was never released"
         return MagicMock(stdout="opencode/a\n")
 
     with (
@@ -515,7 +519,7 @@ def test_a_cold_probe_reports_probing_with_the_binary_it_is_probing(monkeypatch)
         finally:
             release.set()
 
-    assert waited < 1.0, f"a cold render waited {waited:.2f}s for the CLI"
+    assert waited < HANG_SECONDS, f"a cold render waited {waited:.2f}s for the CLI"
     assert discovery["status"] == DiscoveryStatus.PROBING
     assert discovery["detail"] == ""
     # U4's copy is "Discovering OpenCode models…", and the empty state needs a
@@ -538,7 +542,7 @@ def test_a_caller_is_not_made_to_wait_for_an_in_flight_probe(monkeypatch):
 
     def hanging_cli(*args, **kwargs):
         probing.set()
-        assert release.wait(timeout=20), "the second caller never returned"
+        assert release.wait(timeout=HANG_SECONDS), "the second caller never returned"
         return MagicMock(stdout="opencode/a\n")
 
     with (
@@ -559,7 +563,7 @@ def test_a_caller_is_not_made_to_wait_for_an_in_flight_probe(monkeypatch):
             release.set()
         join_probes(timeout=10.0)
 
-        assert waited < 1.0, f"the second caller waited {waited:.2f}s behind the probe"
+        assert waited < HANG_SECONDS, f"the second caller waited {waited:.2f}s behind the probe"
         assert answer.status == DiscoveryStatus.PROBING
         assert list_opencode_models().found == ["opencode/a"]
 

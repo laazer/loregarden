@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+from uuid import uuid4
 
 import pytest
 from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.models.domain import (
+    OrchestrationRunStatus,
     StageStatus,
     Ticket,
     TicketState,
@@ -29,6 +31,7 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.target_branch import resolve_target_branch
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session
+from tests.factories import make_orchestration_run
 from tests.history_helpers import decision_kinds
 from tests.worktree_helpers import at_terminal_stage, blocking_text, commit_on, git, make_repo
 
@@ -94,14 +97,31 @@ def conflicted_fixture(session, workspace, repo, milestone):
     return ticket
 
 
-def _land(session, ticket):
+def _land(session, ticket, *, in_orchestration: bool = True):
+    """Land as the loop does: from inside a RUNNING orchestration
+    (`_handle_agentless_stage`), which then ends, so a test that starts its own
+    orchestration afterwards is not refused as a second one."""
+    live = None
+    if in_orchestration:
+        live = make_orchestration_run(
+            session,
+            workspace_id=ticket.workspace_id,
+            ticket_id=ticket.id,
+            run_code=f"ORCH-{uuid4().hex[:8]}",
+        )
+        live.status = OrchestrationRunStatus.RUNNING
+        session.add(live)
+        session.commit()
     orch = OrchestrationService(session)
     instance, stages = orch._resolve_stages(ticket)
-    return (
-        land_before_done(session, ticket, instance, stages, stage_key=ticket.workflow_stage_key),
-        instance,
-        stages,
+    derived = land_before_done(
+        session, ticket, instance, stages, stage_key=ticket.workflow_stage_key
     )
+    if live is not None:
+        live.status = OrchestrationRunStatus.SUCCEEDED
+        session.add(live)
+        session.commit()
+    return derived, instance, stages
 
 
 def test_a_conflict_arms_the_resolver_instead_of_blocking(session, conflicted):
@@ -503,3 +523,61 @@ def test_relanding_keeps_the_commit_that_landed_it(session, conflicted, workspac
 
     session.refresh(conflicted)
     assert conflicted.landed_sha == first.landed_sha
+
+
+def test_a_resolver_that_resolves_lands_in_the_same_orchestration(
+    session, conflicted, workspace, repo, monkeypatch
+):
+    """The whole point of arming the resolver: its resolution lands the ticket.
+
+    Every other test whose fake resolver reports `pass` commits nothing, so a
+    retried landing would conflict again — none of them proves the chain from a
+    real resolution to a landing. 782's run instead called the landing tool it
+    is refused and blocked for a person (lg-milestone-that-929).
+    """
+    from loregarden.agents.executors.cli import CliAgentExecutor
+    from loregarden.models.domain import (
+        AgentRun,
+        Approval,
+        OrchestrationRunStatus,
+        RunStatus,
+    )
+    from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
+    from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
+    from sqlmodel import select
+
+    target = resolve_target_branch(session, conflicted, workspace, repo_root=repo)
+    tip_before = git(repo, "rev-parse", conflicted.branch).stdout.strip()
+    dispatched: list[tuple[str, str]] = []
+
+    def fake_execute(self, run: AgentRun, worker_ticket: Ticket, **kwargs):
+        dispatched.append((run.agent_id, run.stage_key))
+        _resolve_by_hand(repo, worker_ticket, target)
+        return self.orchestration.complete_run(
+            run,
+            status=RunStatus.SUCCEEDED,
+            stdout=(
+                "<<<LOREGARDEN_STAGE_REPORT>>>\n"
+                + json.dumps({"status": "pass", "confidence": 0.9})
+                + "\n<<<END_STAGE_REPORT>>>\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(CliAgentExecutor, "execute", fake_execute)
+    profile = OrchestrationProfile(slug="resolver", gates=GatesConfig(enabled=False))
+
+    orch_run = BuiltinOrchestrator(session).execute(conflicted, profile, max_stages=5)
+
+    session.refresh(conflicted)
+    # (a) one resolution turn, on the terminal stage, under the repair agent.
+    assert dispatched == [(REPAIR_AGENT_ID, "done")]
+    # (b) and (c) are the oracle: only a second landing that actually merged can
+    # produce them, so a broken retry chain fails here and not on (a).
+    assert conflicted.landed_sha, "the same orchestration retried the landing"
+    assert conflicted.landed_sha != tip_before, "and landed the resolution, not the old tip"
+    assert conflicted.state is TicketState.DONE
+    assert git(repo, "merge-base", "--is-ancestor", conflicted.branch, target).returncode == 0
+    # (d) nobody was asked: the run succeeded and no approval was raised.
+    assert orch_run.status is OrchestrationRunStatus.SUCCEEDED
+    assert session.exec(select(Approval).where(Approval.ticket_id == conflicted.id)).all() == []

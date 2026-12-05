@@ -13,8 +13,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from loregarden.api.operation_inputs import OperationQuery
+from loregarden.api.operation_routes import run_rest_operation
 from loregarden.db.session import get_session
 from loregarden.models.domain import DiskScanRoot
 from loregarden.services.disk_usage.cleanup import (
@@ -26,47 +29,31 @@ from loregarden.services.disk_usage.cleanup import (
     preview,
     recent_events,
 )
+from loregarden.services.disk_usage.docker_reclaim import (
+    DockerOutputUnreadable,
+    DockerReclaimPreview,
+    DockerReclaimRequest,
+    DockerReclaimResult,
+    DockerUnavailable,
+)
+from loregarden.services.disk_usage.docker_reclaim import preview as docker_preview
+from loregarden.services.disk_usage.docker_reclaim import reclaim as docker_reclaim
+from loregarden.services.disk_usage.local_models import (
+    LocalModelList,
+    ModelDeleteResult,
+    ModelNotFound,
+    delete_model,
+    list_models,
+)
 from loregarden.services.disk_usage.roots import added_roots
 from loregarden.services.disk_usage.scanner import DiskNode
-from loregarden.services.disk_usage.store import (
-    RootSummary,
-    ScanStatus,
-    VolumeUsage,
-    find_node,
-    latest_result,
-    scan_status,
-    start_scan,
-    trimmed,
-    volume_usage,
-)
-from pydantic import BaseModel, Field, ValidationError
+from loregarden.services.disk_usage.store import ScanStatus
+from loregarden.services.operations import OperationId
+from loregarden.services.operations.disk_operations import DiskOverview
+from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 router = APIRouter(prefix="/machine/disk", tags=["machine-disk"])
-
-MAX_DEPTH = 4
-MAX_LIMIT = 200
-
-
-class ScanSummary(BaseModel):
-    started_at: datetime
-    finished_at: datetime
-    entries: int
-    unreadable: int
-    unreadable_samples: list[str]
-    truncated: bool
-    unreadable_workspaces: list[str]
-    missing_added: list[str]
-    total_bytes: int
-    roots: list[RootSummary]
-
-
-class DiskOverview(BaseModel):
-    volume: VolumeUsage
-    status: ScanStatus
-    #: The last finished scan, or None when there has never been one.
-    scan: ScanSummary | None
-    added_roots: list[str]
 
 
 class AddRootRequest(BaseModel):
@@ -82,6 +69,10 @@ class ExecuteRequest(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=MAX_PATHS)
 
 
+class DeleteModelRequest(BaseModel):
+    id: str = Field(min_length=1)
+
+
 class CleanupEventOut(BaseModel):
     path: str
     size_bytes: int
@@ -92,60 +83,25 @@ class CleanupEventOut(BaseModel):
     created_at: datetime
 
 
-def _latest_or_500():
-    try:
-        return latest_result()
-    except (OSError, ValidationError) as exc:
-        raise HTTPException(
-            500, f"The stored disk scan could not be read: {exc}. Scan again."
-        ) from exc
-
-
 @router.get("")
 def disk_overview(session: Session = Depends(get_session)) -> DiskOverview:
-    result = _latest_or_500()
-    summary = None
-    if result is not None:
-        summary = ScanSummary(
-            started_at=result.started_at,
-            finished_at=result.finished_at,
-            entries=result.entries,
-            unreadable=result.unreadable,
-            unreadable_samples=result.unreadable_samples,
-            truncated=result.truncated,
-            unreadable_workspaces=result.unreadable_workspaces,
-            missing_added=result.missing_added,
-            total_bytes=sum(node.size_bytes for node in result.tree),
-            roots=result.roots,
-        )
-    return DiskOverview(
-        volume=volume_usage(),
-        status=scan_status(),
-        scan=summary,
-        added_roots=[root.path for root in added_roots(session)],
-    )
+    return run_rest_operation(session, OperationId.DISK_OVERVIEW, {})
 
 
 @router.post("/scan", status_code=202)
 def disk_scan(session: Session = Depends(get_session)) -> ScanStatus:
-    return start_scan(session)
+    return run_rest_operation(session, OperationId.DISK_SCAN, {})
+
+
+class DiskTreeQuery(OperationQuery, operation=OperationId.DISK_TREE):
+    """Which part of the disk tree to read, and how much of it."""
 
 
 @router.get("/tree")
 def disk_tree(
-    path: str = Query("", description="A node's path; empty for every root."),
-    depth: int = Query(2, ge=1, le=MAX_DEPTH),
-    limit: int = Query(80, ge=1, le=MAX_LIMIT),
+    query: Annotated[DiskTreeQuery, Query()], session: Session = Depends(get_session)
 ) -> list[DiskNode]:
-    result = _latest_or_500()
-    if result is None:
-        raise HTTPException(404, "There is no disk scan yet.")
-    if not path:
-        return [trimmed(root, depth, limit) for root in result.tree]
-    node = find_node(result, path)
-    if node is None:
-        raise HTTPException(404, f"The last scan has no detail for {path}.")
-    return [trimmed(node, depth, limit)]
+    return run_rest_operation(session, OperationId.DISK_TREE, query.model_dump())
 
 
 def _validated_root(raw: str) -> Path:
@@ -208,3 +164,43 @@ def cleanup_history(
         CleanupEventOut.model_validate(event, from_attributes=True)
         for event in recent_events(session, limit)
     ]
+
+
+@router.get("/docker")
+def docker_reclaimable() -> DockerReclaimPreview:
+    """What Docker holds that nothing uses. 503 when Docker cannot be asked."""
+    try:
+        return docker_preview()
+    except DockerUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except DockerOutputUnreadable as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@router.post("/docker/reclaim")
+def docker_reclaim_confirmed(
+    body: DockerReclaimRequest, session: Session = Depends(get_session)
+) -> DockerReclaimResult:
+    try:
+        return docker_reclaim(session, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except DockerUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except DockerOutputUnreadable as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@router.get("/models")
+def local_models() -> LocalModelList:
+    return list_models()
+
+
+@router.post("/models/delete")
+def delete_local_model(
+    body: DeleteModelRequest, session: Session = Depends(get_session)
+) -> ModelDeleteResult:
+    try:
+        return delete_model(session, body.id)
+    except ModelNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc

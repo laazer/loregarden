@@ -33,9 +33,11 @@ from enum import StrEnum
 from pathlib import Path, PurePath
 
 from loregarden.core.timestamps import as_utc
-from loregarden.models.domain import AgentRun, CliAdapter, OrchestrationRun, Ticket, Workspace
+from loregarden.models.domain import AgentRun, CliAdapter, OrchestrationRun, Ticket
 from loregarden.services.gate_eval_classify import canonical_stage
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.own_tree_files import excluding_own_files
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ticket_worktree import resolve_ticket_root
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
@@ -177,7 +179,7 @@ def snapshot_worktree(repo_root: Path) -> WorktreeSnapshot:
         scratch = Path(tmp) / "index"
         if real_index.is_file():
             shutil.copyfile(real_index, scratch)
-        added = _git(["add", "-A"], repo_root, index_file=scratch)
+        added = _git(["add", "-A", *excluding_own_files(repo_root)], repo_root, index_file=scratch)
         if added.returncode != 0:
             return WorktreeSnapshot(head_sha, error=f"add -A: {added.stderr.strip()}")
         tree = _git(["write-tree"], repo_root, index_file=scratch)
@@ -231,7 +233,7 @@ def gate_producer_payload(
 
 
 def _snapshot_for(session: Session, ticket: Ticket) -> WorktreeSnapshot:
-    workspace = session.get(Workspace, ticket.workspace_id)
+    workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         return WorktreeSnapshot(error="ticket has no workspace")
     repo_root = resolve_ticket_root(session, ticket, workspace)

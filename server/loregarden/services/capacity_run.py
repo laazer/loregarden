@@ -12,15 +12,30 @@ when the control-plane server, whose timer normally does that, is not running.
 
 **Holding is a heartbeat.** A background thread renews the lease well inside
 its TTL. The lease also names this process's pid, so a SIGKILL that skips the
-`finally` still frees the capacity on the next sweep rather than at TTL.
+`finally` still frees the capacity on the next sweep rather than at TTL. The
+heartbeat vouches for this process, not for the command, so `capacity_activity`
+samples the command's CPU beside it and a hung one is named to whoever waits.
 
 **Waiting has no deadline; a stalled line does.** Six heavy suites queued
 behind a seventh is an orderly line that takes hours to drain, and giving up the
 place in it because the clock ran out is a failure nobody caused. So the limit
 is on the line *not moving*: the clock restarts whenever a lease ahead of this
-one ends. Only a line where nothing ahead has finished for `stall_seconds` gives
-up — and it says so as `CapacityQueueStalled`, naming who is holding, so it is
-never mistaken for the ledger failing.
+one ends, or a holder ahead is seen working (`seconds_since_working`: its command
+used CPU, or reported progress). Only a line with neither for `stall_seconds`
+gives up — and it says so as `CapacityQueueStalled`, naming who is holding, so it
+is never mistaken for the ledger failing. On 2026-11-25 ends alone were counted,
+and a push at the head of the line lost its place after 3h50m behind a suite and
+a mutation run that were both working.
+
+A holder nothing measured (an older wrapper, the docker pool, a sampler that
+stopped) is neither working nor idle: it does not restart the clock, so the line
+behind it lasts `stall_seconds` from the last time something ahead ended. One
+working holder is enough, whatever the others are doing: a release of its grant
+is what the line waits for, and a hung one beside it is named on every line.
+
+**A holder that spins forever is bounded by its own age.** Its activity counts
+for the first four hours of its hold (`WORKING_HOLD_COUNTS_SECONDS`), so the line
+gives up `stall_seconds` after that, at five hours by default.
 
 **Failing to get capacity raises**, with the reason. Running the command
 anyway is the caller's decision to make — the pre-push wrapper asks the person
@@ -31,7 +46,9 @@ from __future__ import annotations
 
 import logging
 import os
+import resource
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -41,6 +58,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from loregarden.models.domain import (
+    CapacityClass,
     CapacityPool,
     DockerFootprint,
     DockerGrantState,
@@ -48,9 +66,33 @@ from loregarden.models.domain import (
     DockerLease,
     DockerLeaseEndReason,
     DockerLeaseStatus,
-    DockerWaitBasis,
+)
+from loregarden.models.domain.enums import utcnow
+from loregarden.services.capacity_activity import (
+    WORKING_HOLD_COUNTS_SECONDS,
+    CpuSync,
+    describe_hang,
+    lease_activity,
+    past_counting,
+    seconds_since_working,
 )
 from loregarden.services.capacity_children import reserve_child
+
+# `child_environment` and the variable names it writes moved to
+# `capacity_environment` so `gate_capacity` — and from lg-milestone-that-1238 the
+# land guard behind it — can hand a child its grant without importing the
+# queue-waiting machinery below, which reaches `docker_reaper` and from there the
+# orchestrator. Re-exported here because the environment a held command gets is
+# part of what "run this under a lease" means, and this module is where callers
+# ask for that.
+from loregarden.services.capacity_environment import (  # noqa: F401
+    CALLER_REPO_ROOT_ENV,
+    REPO_ROOT_ENV,
+    WORKERS_ENV,
+    child_environment,
+)
+from loregarden.services.capacity_label import parse_holder_label
+from loregarden.services.capacity_line import leases_ahead
 from loregarden.services.capacity_progress import (
     PROGRESS_ENV,
     ProgressSync,
@@ -81,34 +123,13 @@ from loregarden.services.docker_wait_estimate import (
     estimate_waits,
     poll_interval_for,
 )
+from loregarden.services.host_pressure import HostReading, sample_host
 from loregarden.services.signal_relay import SignalRelay, Terminated
+from loregarden.services.sweep_limit import sweep_holder
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import Session, col, func, or_, select
+from sqlmodel import Session, col, func, select
 
 logger = logging.getLogger(__name__)
-
-#: What the command learns about its grant. Workers is the cpus rounded down,
-#: never below one — what a test runner's `-n` / `--maxWorkers` should be.
-LEASE_ENV = "LOREGARDEN_CAPACITY_LEASE_ID"
-CPUS_ENV = "LOREGARDEN_CAPACITY_CPUS"
-WORKERS_ENV = "LOREGARDEN_CAPACITY_WORKERS"
-
-#: Where the caller stood before `scripts/loregarden-cli.sh` moved into
-#: `server/` to start uv. The held command runs there, so a relative path in it
-#: means what the caller meant. The command does not inherit it: a nested
-#: `loregarden` started some other way, from another directory, would otherwise
-#: run its own command where the outer caller stood.
-CALLER_CWD_ENV = "LOREGARDEN_CALLER_CWD"
-
-#: The repo root this process resolves its database through. The CLI defaults it
-#: to the primary checkout, which is right for the ledger and wrong for the held
-#: command: tests run from a worktree would read the primary's `agent_context/`.
-REPO_ROOT_ENV = "LOREGARDEN_REPO_ROOT"
-
-#: The caller's own `LOREGARDEN_REPO_ROOT` as `scripts/loregarden-cli.sh` found
-#: it, "" when it had none. The held command gets that back. Absent when the CLI
-#: was started some other way, and then the environment is left as it is.
-CALLER_REPO_ROOT_ENV = "LOREGARDEN_CALLER_REPO_ROOT"
 
 #: How often a waiting process runs a reap pass of its own. The server's timer
 #: does this every 30s when it is up; this is the floor when it is not.
@@ -127,10 +148,9 @@ Report = Callable[[str], None]
 SessionFactory = Callable[[], Session]
 
 
-#: How long the line may go without anything ahead finishing. Above the longest
-#: hold the ledger has seen for a pre-push suite (2765s for a full server run,
-#: measured 2026-10-03), so one legitimately slow suite does not strand the line
-#: behind it, while a holder that has hung is still noticed within the hour.
+#: How long the line may go with nothing ahead ending or being seen working. An
+#: unmeasured suite can legitimately take longer (16 to 121 minutes, 2026-11-25),
+#: but nothing tells it from a hung one, and a hung one is noticed within the hour.
 DEFAULT_STALL_SECONDS = 3600.0
 
 
@@ -139,7 +159,7 @@ class CapacityNotGranted(RuntimeError):
 
 
 class CapacityQueueStalled(CapacityNotGranted):
-    """Still in line, but nothing ahead has finished for `stall_seconds`.
+    """Still in line, but nothing ahead has ended or been seen working for `stall_seconds`.
 
     Not a ledger failure: the ledger answered every poll. A subclass so a caller
     that only knows "capacity was not granted" still stops, and one that can say
@@ -154,33 +174,26 @@ class CapacityRequest:
     footprint: DockerFootprint = DockerFootprint.CUSTOM
     cpus: float = 0.0
     memory_mb: int = 0
-    #: Give up the place in line when nothing ahead of it has ended for this
-    #: long. Time spent in a line that is moving never counts. Zero waits only
-    #: for an immediate grant.
+    #: Give up the place in line when nothing ahead of it has ended, or been
+    #: seen working, for this long. Time spent in a line that is moving never
+    #: counts. Zero waits only for an immediate grant.
     stall_seconds: float = DEFAULT_STALL_SECONDS
     ttl_seconds: int | None = None
     workspace_id: str | None = None
     #: Nest under this lease: draw on its grant first, never wait in line.
     parent_lease_id: str | None = None
+    #: A sweep waits for its repository's one sweep slot (`sweep_limit`).
+    capacity_class: CapacityClass = CapacityClass.ORDINARY
+    #: The repository's git common directory; required for a sweep.
+    repo_key: str = ""
+    #: Join the priority tier, ahead of every normal waiter, for this reason
+    #: (`capacity_priority`). Empty joins the normal line. A nested claim never
+    #: waits, so it has no use for one.
+    priority_reason: str = ""
 
-
-def worker_count(cpus: float) -> int:
-    return max(1, int(cpus))
-
-
-def child_environment(reservation: DockerReservation, base: Mapping[str, str]) -> dict[str, str]:
-    env = dict(base)
-    env.pop(CALLER_CWD_ENV, None)
-    if CALLER_REPO_ROOT_ENV in env:
-        caller_root = env.pop(CALLER_REPO_ROOT_ENV)
-        if caller_root:
-            env[REPO_ROOT_ENV] = caller_root
-        else:
-            env.pop(REPO_ROOT_ENV, None)
-    env[LEASE_ENV] = reservation.lease_id
-    env[CPUS_ENV] = f"{reservation.cpus:g}"
-    env[WORKERS_ENV] = str(worker_count(reservation.cpus))
-    return env
+    def __post_init__(self) -> None:
+        if self.capacity_class is CapacityClass.SWEEP and not self.repo_key:
+            raise ValueError("a sweep needs repo_key: the slot is one per repository")
 
 
 def fit_to_ceiling(session: Session, request: CapacityRequest, report: Report) -> tuple[float, int]:
@@ -251,6 +264,9 @@ def acquire(
         workspace_id=request.workspace_id,
         holder_pid=os.getpid(),
         pool=request.pool,
+        capacity_class=request.capacity_class,
+        repo_key=request.repo_key,
+        priority_reason=request.priority_reason,
     )
     if reservation.state is DockerGrantState.REJECTED:
         raise CapacityNotGranted(f"{reservation.error_kind}: {reservation.message}")
@@ -305,12 +321,16 @@ def _poll_until_granted(
             reservation.expires_at = as_utc(lease.expires_at)
             return reservation
 
-        front = _leases_ahead(session, lease)
+        front = leases_ahead(session, lease)
         if ahead_of_us - front.keys():
             # Something that stood between this lease and capacity has ended:
             # the line is moving, however long it still is.
             moved_at = clock()
         ahead_of_us = set(front)
+        working = seconds_since_working(front.values(), now=utcnow())
+        if working is not None:
+            # A holder at work is the line being alive, as of when it was last seen.
+            moved_at = max(moved_at, clock() - working)
         if clock() - moved_at >= request.stall_seconds:
             message = _stall_message(session, lease, front, stalled=clock() - moved_at)
             release_lease(session, lease.id, reason=DockerLeaseEndReason.ABANDONED)
@@ -323,7 +343,7 @@ def _poll_until_granted(
         drain_waiters(session)
 
         estimate = estimate_waits(session).get(lease.id, UNKNOWN_WAIT)
-        line = _queue_line(session, lease, estimate)
+        line = _sweep_line(session, lease) or _queue_line(session, lease, estimate)
         now = clock()
         if line != last_line or said_at is None or now - said_at >= _REPRINT_SECONDS:
             report(f"{line} · waited {format_seconds(now - joined_at)}")
@@ -336,56 +356,52 @@ def _poll_until_granted(
         sleep(max(1.0, min(poll_interval_for(estimate), stall_left)))
 
 
-def _leases_ahead(session: Session, lease: DockerLease) -> dict[str, DockerLease]:
-    """Every lease this one waits behind: those holding capacity, and waiters ahead.
-
-    A waiter ahead that is granted stays in the set — it moved, but nothing
-    freed up. Only a lease leaving the set means capacity came back.
-    """
-    rows = session.exec(
-        select(DockerLease).where(
-            or_(
-                col(DockerLease.status).in_(OCCUPYING),
-                (DockerLease.status == DockerLeaseStatus.WAITING)
-                & (col(DockerLease.position) < lease.position),
-            )
-        )
-    ).all()
-    return {row.id: row for row in rows}
-
-
 def _stall_message(
     session: Session, lease: DockerLease, front: Mapping[str, DockerLease], *, stalled: float
 ) -> str:
     ahead = sum(1 for other in front.values() if other.status is DockerLeaseStatus.WAITING)
     estimate = estimate_waits(session).get(lease.id, UNKNOWN_WAIT)
-    now = datetime.now(timezone.utc)
-    holders = sorted(
-        (other for other in front.values() if other.status in OCCUPYING),
-        key=lambda other: as_utc(other.granted_at) or now,
-    )
+    now = utcnow()
+    holders = _holders_suspect_first(front.values(), now=now)
     if holders:
-        oldest = holders[0]
-        granted = as_utc(oldest.granted_at)
+        suspect = holders[0]
+        granted = as_utc(suspect.granted_at)
         held = f" for {(now - granted).total_seconds():.0f}s" if granted else ""
-        holding = f"'{oldest.holder_label}' has held {oldest.cpus:g} cpus{held}"
+        holding = (
+            f"'{suspect.holder_label}' has held {suspect.cpus:g} cpus{held}, "
+            f"{_why_it_did_not_count(suspect, now=now)}"
+        )
     else:
         holding = "nothing is holding capacity"
     return (
         f"still queued for {lease.pool.value} capacity — {ahead} ahead, "
-        f"{_describe_wait(estimate)} — but nothing ahead has finished for {stalled:.0f}s "
-        f"({holding}); gave up the place in line. The ledger is answering: the line "
-        "stopped moving."
+        f"{estimate.describe()} — but nothing ahead has finished or been seen working "
+        f"for {stalled:.0f}s ({holding}); gave up the place in line. The ledger is answering: "
+        "the line stopped moving."
     )
 
 
-def _describe_wait(estimate: WaitEstimate) -> str:
-    if estimate.seconds is None:
-        return "no estimate yet"
-    if estimate.basis is DockerWaitBasis.TTL_BOUND:
-        # A bound from the holders' TTLs, which they almost always beat.
-        return f"at most {estimate.seconds}s"
-    return f"about {estimate.seconds}s"
+def _why_it_did_not_count(holder: DockerLease, *, now: datetime) -> str:
+    """What was known of the holder a line stalled behind, so nobody has to guess."""
+    activity = lease_activity(holder, now=now)
+    if activity is None:
+        return "whether it is working is not measured"
+    if past_counting(holder, now=now) and not activity.looks_hung:
+        return (
+            "still working, but past the "
+            f"{format_seconds(WORKING_HOLD_COUNTS_SECONDS)} its activity counts for"
+        )
+    return describe_hang(holder, now=now) or (
+        f"no CPU use or progress for {format_seconds(activity.idle_seconds)}"
+    )
+
+
+def _holders_suspect_first(front: Iterable[DockerLease], *, now: datetime) -> list[DockerLease]:
+    """Who is holding: any that looks hung first, as the likely reason, then the oldest."""
+    return sorted(
+        (lease for lease in front if lease.status in OCCUPYING),
+        key=lambda lease: (not describe_hang(lease, now=now), as_utc(lease.granted_at) or now),
+    )
 
 
 def _queue_line(session: Session, lease: DockerLease, estimate: WaitEstimate) -> str:
@@ -398,18 +414,29 @@ def _queue_line(session: Session, lease: DockerLease, estimate: WaitEstimate) ->
         )
     ).one()
     return (
-        f"capacity: waiting for {lease.pool.value} capacity — {ahead} ahead, "
-        f"{_describe_wait(estimate)}"
+        f"capacity: waiting for {lease.pool.value} capacity — {ahead} ahead, {estimate.describe()}"
+    )
+
+
+def _sweep_line(session: Session, lease: DockerLease) -> str | None:
+    """Why a sweep waits when the reason is another sweep, not room: who that is."""
+    holder = sweep_holder(session, lease)
+    if holder is None:
+        return None
+    label = parse_holder_label(holder.holder_label, pid=holder.holder_pid)
+    state = "holds" if holder.status in OCCUPYING else "is ahead in line for"
+    return (
+        f"capacity: sweep waiting — one sweep per repository, and '{label.what}' "
+        f"on {label.branch or label.worktree or 'an unnamed branch'} "
+        f"(pid {label.pid if label.pid is not None else 'unknown'}) {state} "
+        f"{Path(lease.repo_key).name or lease.repo_key}'s sweep slot"
     )
 
 
 def _holder_lines(front: Iterable[DockerLease]) -> list[str]:
-    """What the line is waiting on: the oldest holders, and how far each has got."""
+    """What the line is waiting on, and how far each holder has got."""
     now = datetime.now(timezone.utc)
-    holders = sorted(
-        (lease for lease in front if lease.status in OCCUPYING),
-        key=lambda lease: as_utc(lease.granted_at) or now,
-    )
+    holders = _holders_suspect_first(front, now=now)
     lines = []
     for holder in holders[:_HOLDERS_NAMED]:
         granted = as_utc(holder.granted_at)
@@ -417,9 +444,10 @@ def _holder_lines(front: Iterable[DockerLease]) -> list[str]:
         progress = describe_progress(
             holder.progress_step, holder.progress_done, holder.progress_total
         )
+        said = ", ".join(part for part in (progress, describe_hang(holder, now=now)) if part)
         lines.append(
             f"capacity:   ahead: '{holder.holder_label or 'unlabelled'}' {held}"
-            + (f" — {progress}" if progress else "")
+            + (f" — {said}" if said else "")
         )
     if len(holders) > _HOLDERS_NAMED:
         lines.append(f"capacity:   … and {len(holders) - _HOLDERS_NAMED} more holding")
@@ -475,6 +503,7 @@ def run_holding(
     environ: Mapping[str, str] | None = None,
     heartbeat_seconds: float | None = None,
     cwd: Path | None = None,
+    run_timeout: float | None = None,
 ) -> int:
     """Run `command` under a lease and return its exit status (128+N for signal N).
 
@@ -506,25 +535,65 @@ def run_holding(
         env[PROGRESS_ENV] = str(progress_file)
         code: int | None = None
         ran_from = time.monotonic()
+        used_before = _child_cpu_seconds()
         try:
             with (
                 _Heartbeat(session_factory, lease_id, interval, report),
                 ProgressSync(session_factory, lease_id, progress_file, report),
+                CpuSync(session_factory, lease_id, report),
             ):
                 if started_file is not None:
                     started_file.touch()
-                code = relay.run(command, env, cwd)
+                code = relay.run(command, env, cwd, timeout=run_timeout)
         except Terminated as stopped:
             code = 128 + stopped.signum
         finally:
-            _release(session_factory, lease_id, report, reason=_end_reason(code))
+            # Utilisation only decides a failed command's end; a pass skips the wait.
+            reading = sample_host(measure_cpu=code not in (0, None))
+            ending = classify_end(code, forwarded=relay.forwarded, reading=reading)
+            _release(session_factory, lease_id, report, ending=ending)
             # A temp dir left behind costs disk; a cleanup that raises would cost the run's status.
             shutil.rmtree(progress_dir, ignore_errors=True)
         report(
             f"capacity: '{request.label}' exited {code} after waiting {format_seconds(waited)}"
             f" and running {format_seconds(time.monotonic() - ran_from)}"
+            f"{_use_of_grant(used_before, ran_from, reservation.cpus)}"
         )
+        if relay.timed_out:
+            report(
+                f"capacity: '{request.label}' outlived its run timeout of "
+                f"{format_seconds(run_timeout or 0)} and was stopped (exit {code}); "
+                "time spent in line did not count against it"
+            )
+        if ending.reason is DockerLeaseEndReason.CAPACITY_KILLED:
+            report(
+                f"capacity: CAPACITY-KILLED — {ending.why} ({ending.reading.describe()}; lease "
+                f"{lease_id}). This red is the machine, not evidence about the code: rerun it "
+                "when the host has room."
+            )
+        elif ending.reading.error and code:
+            report(f"capacity: could not read the host as it ended ({ending.reading.error})")
     return code
+
+
+def _child_cpu_seconds() -> float:
+    """Cpu time of every descendant that has ended and been waited for."""
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def _use_of_grant(used_before: float, ran_from: float, granted_cpus: float) -> str:
+    """What the command used of its grant, and a smaller ask when that was under half.
+
+    A grant is what others queue behind. In 3 days 22 of 138 heavy holds ended
+    within two minutes, most of them another repo's push hooks or a docs-only push.
+    """
+    elapsed = time.monotonic() - ran_from
+    if elapsed < 1:
+        return ""
+    average = (_child_cpu_seconds() - used_before) / elapsed
+    said = f", on {average:.1f} of {granted_cpus:g} cpus"
+    return f"{said} (ask for fewer next time: --cpus)" if average < granted_cpus / 2 else said
 
 
 #: Exit statuses with which a shell reports it could not run the command at all:
@@ -532,18 +601,45 @@ def run_holding(
 _NOT_RUN_STATUSES = (126, 127)
 
 
-def _end_reason(code: int | None) -> DockerLeaseEndReason:
-    """How the lease ended, as far as the wait estimator should learn from it.
+#: Signals the host sends a process it is reclaiming room from: the memory
+#: killer's SIGKILL, and the SIGTERM a supervisor sends first. Counted only when
+#: this process did not relay them, so an operator's stop is not one.
+_HOST_KILL_SIGNALS = (signal.SIGKILL, signal.SIGTERM)
+
+
+@dataclass(frozen=True)
+class LeaseEnding:
+    reason: DockerLeaseEndReason
+    code: int | None
+    reading: HostReading
+    #: Why it is CAPACITY_KILLED, in words; empty otherwise.
+    why: str = ""
+
+
+def classify_end(code: int | None, *, forwarded: int | None, reading: HostReading) -> LeaseEnding:
+    """How the lease ended, for the board and for what the wait estimator learns.
 
     A command that never ran — the shell could not find it, or `Popen` raised
     before there was a status — releases within a second, and counting that as
     a clean hold teaches every waiter behind the next real run to expect it in
     seconds. A real run that happens to end 127 is lost as one sample, which is
     the cheap direction to be wrong in.
+
+    A command the host killed (a SIGKILL or SIGTERM nobody relayed), or one that
+    failed while the host was at its limit, is CAPACITY_KILLED: its status says
+    nothing about the code, and its hold time measures nothing. A failure with
+    the host readable and below its limit is an ordinary RELEASED red.
     """
     if code is None or code in _NOT_RUN_STATUSES:
-        return DockerLeaseEndReason.COMMAND_NOT_RUN
-    return DockerLeaseEndReason.RELEASED
+        return LeaseEnding(DockerLeaseEndReason.COMMAND_NOT_RUN, code, reading)
+    killed_by = code - 128 if code > 128 else None
+    if killed_by in _HOST_KILL_SIGNALS and forwarded is None:
+        why = f"the command died of {signal.Signals(killed_by).name}, which nothing here sent it"
+        return LeaseEnding(DockerLeaseEndReason.CAPACITY_KILLED, code, reading, why)
+    if code != 0 and forwarded is None and reading.at_limit:
+        why = f"the command failed (exit {code}) while the host was at its limit"
+        return LeaseEnding(DockerLeaseEndReason.CAPACITY_KILLED, code, reading, why)
+    return LeaseEnding(DockerLeaseEndReason.RELEASED, code, reading)
 
 
 def _release(
@@ -551,11 +647,18 @@ def _release(
     lease_id: str,
     report: Report,
     *,
-    reason: DockerLeaseEndReason,
+    ending: LeaseEnding,
 ) -> None:
     try:
         with session_factory() as session:
-            release_lease(session, lease_id, reason=reason)
+            lease = session.get(DockerLease, lease_id)
+            if lease is not None:
+                lease.exit_code = ending.code
+                lease.host_memory_available_pct = ending.reading.memory_available_pct
+                lease.host_load_per_cpu = ending.reading.load_per_cpu
+                session.add(lease)
+                session.commit()
+            release_lease(session, lease_id, reason=ending.reason)
     except SQLAlchemyError as exc:
         report(
             f"capacity: could not release lease {lease_id} ({exc}); it names pid {os.getpid()}, "

@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import type {
   ChatBranch,
   ChatFocus,
@@ -5,6 +7,7 @@ import type {
   FeatureLoopStartRequest,
 } from "../../api/chatWorkbenchTypes";
 import { useDialogDismiss } from "../../hooks/useDialogDismiss";
+import { LivingMap } from "../livingMap/LivingMap";
 import { Button } from "../ui/Button";
 import { ChatPromptRow } from "./ChatPromptRow";
 import { primitiveKindLabel, type PrimitiveHistoryEntry } from "./primitiveHistory";
@@ -21,6 +24,11 @@ export interface ChatWorkbenchState {
   /** The checkout turns run in; null until the thread exists. */
   hostSlug: string | null;
   feature: FeatureLoop | null;
+  /**
+   * The thread snapshot's first load. `feature` is null throughout it, so
+   * without this the Feature card cannot tell "no loop" from "not asked yet".
+   */
+  featureLoading: boolean;
   chatBranch: ChatBranch | null;
   /** Where a new feature ticket may live, and the one picked by default. */
   loopWorkspaces: string[];
@@ -40,9 +48,10 @@ export interface ChatWorkbenchState {
  *
  * Scope says what the chat is about and where it runs; Feature holds the
  * feature loop's criteria and what waits on the operator; Changes & runs is
- * the branch and the loop's agent runs; Suggestions is what to ask next; and
- * Cards indexes what the thread has produced, which was otherwise only
- * findable by scrolling back.
+ * the branch and the loop's agent runs; Map is the conversation's living map
+ * (what waits on you, what is open, what was settled); Suggestions is what to
+ * ask next; and Cards indexes what the thread has produced, which was
+ * otherwise only findable by scrolling back.
  *
  * The prompts live here only while the workbench is open; the page draws them
  * under the composer when it is closed.
@@ -56,7 +65,9 @@ export function ChatSideCard({
   onJumpTo,
   onOpenGallery,
   onCollapse,
+  controls,
   workbench,
+  sessionId,
 }: {
   /** A narrow window: the workbench covers the thread, so Escape and the scrim close it. */
   overlay: boolean;
@@ -68,7 +79,11 @@ export function ChatSideCard({
   onJumpTo: (messageId: string) => void;
   onOpenGallery: () => void;
   onCollapse: () => void;
+  /** History, New chat and the toggle that hides this card (ChatPanelControls). */
+  controls: ReactNode;
   workbench: ChatWorkbenchState;
+  /** The open chat, whose living map the Map card draws; "" before it has one. */
+  sessionId: string;
 }) {
   useDialogDismiss(overlay ? onCollapse : null);
   // Picking a card or a prompt closes the overlay, or what it leads to lands behind it.
@@ -94,17 +109,7 @@ export function ChatSideCard({
       <aside className="chat-side-card" aria-label="Workbench">
         <header className="chat-side-card-head">
           <h2>Workbench</h2>
-          <Button
-            variant="plain"
-            className="chat-side-card-icon-btn"
-            aria-label="Hide the workbench"
-            title="Hide the workbench"
-            onClick={onCollapse}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-              <path d="m9 18 6-6-6-6" />
-            </svg>
-          </Button>
+          {controls}
         </header>
 
         <ScopeCard
@@ -117,6 +122,7 @@ export function ChatSideCard({
 
         <FeatureCard
           feature={workbench.feature}
+          loading={workbench.featureLoading}
           workspaces={workbench.loopWorkspaces}
           defaultWorkspace={workbench.defaultLoopWorkspace}
           busy={workbench.decidingCriteria}
@@ -131,6 +137,16 @@ export function ChatSideCard({
           runs={workbench.feature?.runs ?? []}
           hasLoop={workbench.feature !== null}
         />
+
+        <WorkbenchCard title="Map">
+          {sessionId ? (
+            <LivingMap scope="chat" scopeRef={sessionId} />
+          ) : (
+            <p className="chat-side-card-empty">
+              Start the conversation, and its plans, questions and topics are mapped here as they happen.
+            </p>
+          )}
+        </WorkbenchCard>
 
         {prompts.length ? (
           <WorkbenchCard title="Suggestions">

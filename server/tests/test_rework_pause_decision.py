@@ -48,6 +48,7 @@ from loregarden.services.rework_feedback import (
     rework_reroute_count,
 )
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
+from loregarden.testing.factories import findings_fragment
 from sqlmodel import Session, select
 
 
@@ -56,7 +57,7 @@ def _report(status: str, confidence: float, **extra: str) -> str:
     return (
         "Narrative output.\n"
         "<<<LOREGARDEN_STAGE_REPORT>>>\n"
-        f'{{"status": "{status}", "confidence": {confidence}{fields}}}\n'
+        f'{{"status": "{status}", "confidence": {confidence}{fields}{findings_fragment(status)}}}\n'
         "<<<END_STAGE_REPORT>>>\n"
     )
 
@@ -464,15 +465,13 @@ def test_requeue_of_another_stage_moves_the_cursor(db_session: Session, review_t
     """`stage_key` + `stage_status` sets one stage's status and returns without
     touching the cursor, so requeuing `ac_gate` left the ticket pointing at the
     blocked `script_review` and the next start resumed exactly where it stuck."""
-    from loregarden.mcp.ticket_ops_tools import _requeue_ticket
-    from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+    from loregarden.mcp.tools import execute_tool
 
     ticket, _, _ = review_ticket
-    svc = OrchestrationCallbackService(db_session)
 
-    _requeue_ticket(
+    execute_tool(
         db_session,
-        svc,
+        "loregarden_requeue_ticket",
         {"ticket_id": ticket.id, "stage_key": "ac_gate", "reason": "script_review really passed"},
     )
     db_session.refresh(ticket)
@@ -485,7 +484,7 @@ def test_requeue_says_when_another_stage_still_holds_the_ticket(db_session: Sess
     is gone" unless the outcome says otherwise."""
     import json
 
-    from loregarden.mcp.ticket_ops_tools import _requeue_ticket
+    from loregarden.mcp.tools import execute_tool
     from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
     from loregarden.services.workflow_state import set_stage_status
 
@@ -497,12 +496,164 @@ def test_requeue_says_when_another_stage_still_holds_the_ticket(db_session: Sess
     db_session.commit()
 
     payload = json.loads(
-        _requeue_ticket(
+        execute_tool(
             db_session,
-            svc,
+            "loregarden_requeue_ticket",
             {"ticket_id": ticket.id, "stage_key": "ac_gate", "reason": "moving on"},
         )
     )
 
     assert payload["requeued"]["blocked_stages"] == ["script_review"]
     assert "stage 'script_review' still blocked" in payload["requeued"]["note"]
+
+
+def test_requeue_of_an_earlier_stage_clears_the_blocks_after_it(db_session: Session, review_ticket):
+    """A stage after the requeued one runs again anyway, so its block is cleared
+    with the requeue. Left BLOCKED, it held the ticket: requeuing `implement` on
+    a ticket blocked at `done` (lg-milestone-that-1423) reported the stage
+    pending and the ticket still not clear to run."""
+    import json
+
+    from loregarden.mcp.tools import execute_tool
+    from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+    from loregarden.services.workflow_state import set_stage_status
+
+    ticket, _, _ = review_ticket
+    svc = OrchestrationCallbackService(db_session)
+    instance, stages = svc.orch._resolve_stages(ticket)
+    set_stage_status(ticket, instance, stages, "script_review", StageStatus.BLOCKED)
+    db_session.add_all([ticket, instance])
+    db_session.commit()
+
+    payload = json.loads(
+        execute_tool(
+            db_session,
+            "loregarden_requeue_ticket",
+            {"ticket_id": ticket.id, "stage_key": "implement", "reason": "merge conflicts to fix"},
+        )
+    )
+
+    db_session.refresh(ticket)
+    instance, stages = svc.orch._resolve_stages(ticket)
+    statuses = parse_stage_map(instance, stages)
+    assert statuses["script_review"] is StageStatus.PENDING
+    assert statuses["implement"] is StageStatus.PENDING
+    assert ticket.workflow_stage_key == "implement"
+    assert "blocked_stages" not in payload["requeued"]
+
+
+# --------------------------------------------------------------------------- #
+# "Retry without waiving" gives the work stage its round, not the judge        #
+# --------------------------------------------------------------------------- #
+
+JUDGED_SHA = "a" * 40
+
+
+def _paused_with_open_items(db_session: Session, review_ticket) -> tuple[Ticket, Approval]:
+    """script_review rejected, the reroute to implement hit the cap, and an item is open.
+
+    lg-work-model-2853 (2026-12-03): approving its pause with no reason re-ran
+    the gatekeeper on the commit it had just rejected, which failed on the same
+    three tests before the work went back to implement.
+    """
+    from loregarden.services import unresolved_ledger as ledger
+    from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+    from loregarden.services.rework_pause import file_rework_pause
+    from loregarden.services.stage_verdict import UnresolvedItem
+    from loregarden.services.workflow_state import set_stage_status
+
+    ticket, _, _ = review_ticket
+    _fill_ledger_to_cap(db_session, ticket)
+    reviewer = ledger.LedgerActor(agent_id="gdscript_reviewer", stage_key="script_review")
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [
+            UnresolvedItem(
+                name="test:still_failing",
+                producer_agent_id="gdscript_reviewer",
+                producer_stage_key="script_review",
+            )
+        ],
+        reviewer,
+    )
+    instance, stages = OrchestrationCallbackService(db_session).orch._resolve_stages(ticket)
+    set_stage_status(ticket, instance, stages, "script_review", StageStatus.BLOCKED)
+    ticket.state = TicketState.BLOCKED
+    ticket.blocking_issues = "Rework loop paused"
+    db_session.add_all([ticket, instance])
+    db_session.commit()
+    pause = file_rework_pause(
+        db_session,
+        ticket,
+        stage_key="script_review",
+        target_stage="implement",
+        message="Rework loop: 'implement' has been rerouted 3×.",
+    )
+    return ticket, pause
+
+
+def _judged_at(db_session: Session, ticket: Ticket, sha: str) -> None:
+    from loregarden.models.domain.orchestrator_decisions import OrchestratorDecision
+    from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+
+    record_orchestrator_decision(
+        db_session,
+        ticket,
+        decision=OrchestratorDecision.REJECT_TESTS_RECORDED,
+        stage_key="script_review",
+        reason="reject stands on 1 test",
+        evidence={"tests": ["t"], "failing": ["t"], "commit_sha": sha},
+    )
+
+
+def _retry(db_session: Session, ticket: Ticket, pause: Approval, *, head: str) -> dict:
+    from unittest import mock
+
+    with (
+        mock.patch("loregarden.services.rework_pause.resolve_head_sha", return_value=head),
+        mock.patch("loregarden.services.orchestration.resume_orchestration") as resume,
+    ):
+        ApprovalService(db_session).resolve(pause.id, approved=True, response_text="")
+    db_session.refresh(ticket)
+    instance = db_session.exec(
+        select(WorkflowInstance).where(WorkflowInstance.ticket_id == ticket.id)
+    ).one()
+    _, stages = ApprovalService(db_session).orchestration._resolve_stages(ticket)
+    return {"statuses": parse_stage_map(instance, stages), "resumed": resume.called}
+
+
+@pytest.mark.parametrize(
+    "judged",
+    [JUDGED_SHA, ""],
+    ids=["judged this commit", "no recorded commit"],
+)
+def test_a_retried_pause_on_unchanged_code_reruns_the_work_stage_not_the_judge(
+    db_session: Session, review_ticket, judged: str
+):
+    ticket, pause = _paused_with_open_items(db_session, review_ticket)
+    if judged:
+        _judged_at(db_session, ticket, judged)
+
+    result = _retry(db_session, ticket, pause, head=JUDGED_SHA)
+
+    assert ticket.workflow_stage_key == "implement"
+    assert result["statuses"]["implement"] is StageStatus.PENDING
+    assert result["statuses"]["script_review"] is StageStatus.PENDING
+    assert ticket.state is not TicketState.BLOCKED
+    assert result["resumed"], "a retry carries on without a second click"
+    assert rework_reroute_count(db_session, ticket, "implement") == 0
+
+
+def test_a_retried_pause_rejudges_when_the_code_moved_since_the_verdict(
+    db_session: Session, review_ticket
+):
+    """Someone fixed it by hand: a fresh verdict is what the retry asks for."""
+    ticket, pause = _paused_with_open_items(db_session, review_ticket)
+    _judged_at(db_session, ticket, JUDGED_SHA)
+
+    result = _retry(db_session, ticket, pause, head="b" * 40)
+
+    assert ticket.workflow_stage_key == "script_review"
+    assert result["statuses"]["script_review"] is StageStatus.PENDING
+    assert result["resumed"]

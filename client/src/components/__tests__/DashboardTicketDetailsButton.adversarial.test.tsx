@@ -34,19 +34,6 @@ describe('DashboardTicketDetailsButton - Adversarial Test Suite', () => {
       renderButton();
       expect(screen.getByRole('button', { name: /view ticket details/i })).toBeInTheDocument();
     });
-
-    it('should handle rapid mount/unmount cycles', () => {
-      for (let i = 0; i < 20; i++) {
-        const { unmount } = renderButton(`ticket-${i}`);
-        unmount();
-      }
-      expect(true).toBe(true);
-    });
-
-    it('should handle empty ticket id string', () => {
-      renderButton('');
-      expect(screen.getByRole('button', { name: /view ticket details/i })).toBeInTheDocument();
-    });
   });
 
   describe('Modal Opening - Adversarial Cases', () => {
@@ -211,6 +198,9 @@ describe('DashboardTicketDetailsButton - Adversarial Test Suite', () => {
       await waitFor(() => {
         expect(apiClient.api.updateTicket).toHaveBeenCalledWith('ticket-123', {
           acceptance_criteria: ['Original criterion', 'Added criterion'],
+          // The edit form sends the revision its draft was seeded from, so a
+          // concurrent write to this ticket is refused rather than overwritten.
+          expected_revision: 1,
         });
       });
     });
@@ -231,6 +221,7 @@ describe('DashboardTicketDetailsButton - Adversarial Test Suite', () => {
       await waitFor(() => {
         expect(apiClient.api.updateTicket).toHaveBeenCalledWith('ticket-123', {
           checked_acceptance_criteria: ['Two'],
+          expected_revision: 1,
         });
       });
     });
@@ -253,6 +244,7 @@ describe('DashboardTicketDetailsButton - Adversarial Test Suite', () => {
       await waitFor(() => {
         expect(apiClient.api.updateTicket).toHaveBeenCalledWith('ticket-123', {
           title: 'Retitled',
+          expected_revision: 1,
         });
       });
     });

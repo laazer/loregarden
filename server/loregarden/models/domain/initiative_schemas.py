@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
+from loregarden.models.domain.autopilot_timing import AutopilotSchedule, AutopilotStop
 from loregarden.models.domain.enums import TicketState
 from loregarden.models.domain.plan_enums import (
     AutopilotAction,
@@ -20,7 +21,7 @@ from loregarden.models.domain.plan_enums import (
     ScheduleStatus,
 )
 from loregarden.models.domain.work_item_types import WorkItemType
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class InitiativeMilestoneView(BaseModel):
@@ -39,14 +40,16 @@ class InitiativeMilestoneView(BaseModel):
     home_milestone: str
 
 
-class InitiativeMemberAdd(BaseModel):
-    ticket_id: str
-
-
 class InitiativeProgress(BaseModel):
     #: Milestones in `done` or `wont_do` — the same resolution the rollup uses.
     resolved: int
     total: int
+
+
+class AutopilotTicketRef(BaseModel):
+    id: str
+    external_id: str
+    title: str
 
 
 class InitiativeView(BaseModel):
@@ -60,6 +63,12 @@ class InitiativeView(BaseModel):
     progress: InitiativeProgress
     #: Distinct workspaces the milestones live in, sorted.
     workspaces: list[str]
+    #: The initiative's own plan has its autopilot on (`InitiativePlan.autopilot`).
+    autopilot: bool
+    #: Running orchestrations anywhere it covers (`initiative_activity`).
+    agents_running: int
+    #: The tickets those runs work, longest-running first, each once.
+    active_tickets: list[AutopilotTicketRef]
 
 
 class WorkspacePace(BaseModel):
@@ -219,17 +228,27 @@ class AutopilotView(BaseModel):
     #: False on a sandbox server, where the loop never runs.
     available: bool
     recent: list[AutopilotEventView]
+    #: What ends a run on its own (`autopilot_timing`); empty runs until turned off.
+    stops: list[AutopilotStop] = Field(default_factory=list)
+    schedule: AutopilotSchedule = Field(default_factory=AutopilotSchedule)
+    #: While on: the earliest instant a time stop or its scheduled window ends it.
+    stops_at: datetime | None = None
+    #: While off: the next instant its schedule turns it on.
+    next_start: datetime | None = None
 
 
 class AutopilotUpdate(BaseModel):
+    """Omitted fields are left as they are. `stops=[]` clears the stops, and an
+    empty `schedule` clears the schedule."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
     enabled: bool | None = None
+    """On queues ready tickets now and every minute; off finishes what is running, then stops."""
     max_parallel: int | None = Field(default=None, ge=1, le=12)
-
-
-class AutopilotTicketRef(BaseModel):
-    id: str
-    external_id: str
-    title: str
+    """How many of its tickets may run at once (1-12)."""
+    stops: list[AutopilotStop] | None = None
+    schedule: AutopilotSchedule | None = None
 
 
 class SubtreeAutopilotView(BaseModel):
@@ -257,7 +276,6 @@ class SubtreeAutopilotView(BaseModel):
 
 __all__ = [
     "InitiativeMilestoneView",
-    "InitiativeMemberAdd",
     "InitiativeProgress",
     "InitiativeView",
     "WorkspacePace",

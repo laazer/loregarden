@@ -241,7 +241,7 @@
   cursor: pointer;
 }
 
-.initiative-create-picked ul {
+.initiative-create-picked-list {
   list-style: none;
   margin: 6px 0 0;
   padding: 0;
@@ -596,4 +596,247 @@ details[open] > .initiative-group-summary::before {
 .initiative-grouped-more {
   align-self: flex-start;
   font-size: var(--fs-small);
+}
+
+/* The overview: every initiative on one screen, the open one's card below it. */
+.initiative-table-wrap {
+  /* The page is a flex column; with overflow set, flex would shrink this to nothing. */
+  flex-shrink: 0;
+  overflow-x: auto;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  background: var(--bg1);
+}
+
+.initiative-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+
+.initiative-table th {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--bd);
+  font-weight: 500;
+  font-size: var(--fs-micro);
+  color: var(--txl);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.initiative-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--bd);
+  vertical-align: middle;
+}
+
+.initiative-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.initiative-table tr.is-open td {
+  background: color-mix(in srgb, var(--ac) 8%, transparent);
+}
+
+.initiative-table tr.is-open td:first-child {
+  box-shadow: inset 2px 0 0 var(--ac);
+}
+
+.initiative-table .initiative-num {
+  text-align: right;
+}
+
+.initiative-table td[data-label="State"],
+.initiative-table td[data-label="Needs you"],
+.initiative-table td[data-label="Autopilot"] {
+  white-space: nowrap;
+}
+
+.initiative-activity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+  font-size: var(--fs-small);
+}
+
+.initiative-activity > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.initiative-activity dt {
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+.initiative-activity dd {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+}
+
+.initiative-table-count {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.initiative-table-active {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 28ch;
+}
+
+.initiative-table-ticket {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tx);
+}
+
+.initiative-table-open {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  font-size: var(--fs-small);
+}
+
+.initiative-table-title {
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.initiative-table-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.initiative-table-progress .initiative-progress {
+  display: block;
+  width: 72px;
+}
+
+.initiative-table-progress .initiative-progress-fill {
+  display: block;
+}
+
+/* A list again at phone width: each row a card, each cell labelled. */
+@media (max-width: 640px) {
+  .initiative-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .initiative-table,
+  .initiative-table tbody,
+  .initiative-table tr,
+  .initiative-table td {
+    display: block;
+  }
+
+  .initiative-table tr {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--bd);
+  }
+
+  .initiative-table td {
+    display: flex;
+    gap: 8px;
+    padding: 2px 0;
+    border: 0;
+  }
+
+  .initiative-table td::before {
+    content: attr(data-label);
+    flex: 0 0 96px;
+    font-size: var(--fs-micro);
+    color: var(--txl);
+  }
+
+  .initiative-table .initiative-num {
+    text-align: left;
+  }
+
+  .initiative-table-active {
+    max-width: 100%;
+  }
+}
+
+/* The autopilot switch on an initiative card; the plan page has the rest of it. */
+.initiative-autopilot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg1);
+}
+
+.initiative-autopilot-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.initiative-autopilot-heading,
+.initiative-autopilot-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.initiative-autopilot-title {
+  margin: 0;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--txm);
+}
+
+.initiative-autopilot-status {
+  margin: 0;
+  max-width: 70ch;
+  color: var(--txl);
+  font-size: var(--fs-small);
+}
+
+.initiative-autopilot-alert {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: var(--fs-small);
+  color: var(--tx);
+  background: color-mix(in srgb, var(--red) 14%, var(--bg1));
+  border: 1px solid color-mix(in srgb, var(--red) 45%, var(--bd));
+}
+
+.initiative-autopilot-skeleton {
+  height: 14px;
+  width: min(360px, 80%);
+  border-radius: 4px;
+  background: var(--bg3);
+}
+
+.initiative-table-autopilot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }

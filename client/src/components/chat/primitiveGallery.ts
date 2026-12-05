@@ -393,6 +393,20 @@ export function primitiveGallerySections(
       title: "Latest commit",
     }),
     section(
+      "pr-cycle",
+      "Where is my change on its way to main?",
+      "Pre-push, PR checks, merge queue — and the one thing to do next.",
+      {
+        primitive: "pr_cycle",
+        workspace_slug: workspaceSlug,
+        branch,
+        pre_push: "failed",
+        pre_push_detail: "client-tests: 2 failed\n  ● ChatPanel › keeps the draft on a failed send",
+        title: "A push the pre-push suite refused",
+      },
+      { primitive: "pr_cycle", workspace_slug: workspaceSlug, branch, pre_push: "passed" },
+    ),
+    section(
       "qa",
       "Ask me whatever you still need to know.",
       "Two questions — answer them and I will pick the work back up.",
@@ -411,6 +425,23 @@ export function primitiveGallerySections(
             id: "done",
             question: "What evidence proves the work is complete?",
             answer: "",
+          },
+        ],
+      },
+      {
+        primitive: "qa",
+        title: "How should I unstick it?",
+        interactive: true,
+        items: [
+          {
+            id: "stuck",
+            question: "The gate run is stuck behind a dead lease. What should I do?",
+            options: [
+              { label: "Restart", description: "Re-run the stage from scratch" },
+              { label: "Skip", description: "Mark the stage passed and move on" },
+              { label: "Wait", description: "Check again in ten minutes" },
+            ],
+            allow_other: true,
           },
         ],
       },

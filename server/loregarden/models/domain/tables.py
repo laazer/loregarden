@@ -5,14 +5,13 @@ from datetime import datetime
 from uuid import uuid4
 
 from loregarden.models.domain.block_kinds import BlockKind
-from loregarden.models.domain.chat_enums import BaxterChatScope
+from loregarden.models.domain.chat_enums import BaxterChatScope, ChatThreadMode
 from loregarden.models.domain.enums import (
     DEFAULT_COMPATIBILITY_POSTURE,
     ApprovalKind,
     ApprovalStatus,
     BoundaryVerdict,
     BtwStatus,
-    CycleStatus,
     EventType,
     ExternalHarness,
     MemoryBriefingAssembly,
@@ -38,8 +37,10 @@ from loregarden.models.domain.enums import (
 )
 from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.models.domain.work_item_types import WorkItemType
-from sqlalchemy import CheckConstraint, Index, UniqueConstraint
-from sqlmodel import Field, SQLModel
+from loregarden.models.domain.work_kinds import WorkKind
+from sqlalchemy import CheckConstraint, Column, Index, UniqueConstraint
+from sqlalchemy.orm import deferred
+from sqlmodel import AutoString, Field, SQLModel
 
 logger = logging.getLogger(__name__)
 
@@ -83,20 +84,6 @@ class Workspace(SQLModel, table=True):
     # lists it apart from the active ones. Display only: its tickets, runs and
     # instances are untouched, and restoring clears it.
     archived_at: datetime | None = None
-
-
-class Cycle(SQLModel, table=True):
-    __tablename__ = "cycles"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    workspace_id: str = Field(foreign_key="workspaces.id", index=True)
-    name: str
-    status: CycleStatus = Field(
-        default=CycleStatus.PLANNED,
-        sa_column=str_enum_column(CycleStatus, CycleStatus.PLANNED),
-    )
-    goal: str = ""
-    created_at: datetime = Field(default_factory=utcnow)
 
 
 class WorkflowTemplate(SQLModel, table=True):
@@ -171,21 +158,59 @@ class Ticket(SQLModel, table=True):
     )
     priority: int = Field(default=3, ge=1, le=3)
     branch: str = ""
-    # Where this ticket's work landed: the commit on `landed_branch` that
-    # contains it, written by `land_ticket` at the terminal stage. Empty means
-    # not landed — which is not "done": a dependent's readiness reads this.
+    # Where this ticket's work landed: the first commit on `landed_branch`
+    # that contains it — the merge commit when a merge brought the branch in,
+    # the branch tip when `landed_branch` fast-forwarded to it. Written by
+    # `land_ticket` at the terminal stage. Empty means not landed — which is
+    # not "done": a dependent's readiness reads this.
     landed_sha: str = ""
     landed_branch: str = ""
+    # A commit on the base that holds this ticket's landed work, recorded by
+    # `base_delivery.record_base_holdings` the first time the base is seen
+    # holding it. Empty while it is not on the base, or before anything looked:
+    # `landed_sha` set and this empty is "landed, not on main".
+    on_base_sha: str = ""
     milestone: str = ""
     work_item_type: WorkItemType = Field(
         default=WorkItemType.TASK,
         sa_column=str_enum_column(WorkItemType, WorkItemType.TASK, index=True),
     )
     parent_ticket_id: str | None = Field(default=None, foreign_key="tickets.id", index=True)
-    cycle_id: str | None = Field(default=None, foreign_key="cycles.id", index=True)
+    # Work model (design 2.1): what the work is for, independent of depth.
+    kind: WorkKind = Field(
+        default=WorkKind.BUILD, sa_column=str_enum_column(WorkKind, WorkKind.BUILD, index=True)
+    )
+    # An unknown region: estimate range + risk record, no runnable work yet.
+    is_conceptual: bool = Field(default=False)
+    # Cycles, integer; both set or both null (services.piece_model).
+    estimate_low_cycles: int | None = None
+    estimate_high_cycles: int | None = None
+    #: The point estimate snapshotted when the conceptual flag was cleared, which
+    #: actual cycles are compared against. Null until the piece is resolved; the
+    #: range bounds above stay, so the original uncertainty remains auditable.
+    baseline_estimate_cycles: int | None = None
+    #: What showed the approach was tried or built, not only reasoned: a
+    #: `ValidationReference` as JSON (`models.domain.start_hold`). Blank means
+    #: unset; any shape other than the two discriminated ones is refused on clear.
+    validation_reference_json: str = ""
+    risk_cause: str = ""
+    risk_effect: str = ""
+    risk_impact: str = ""
+    # Descendants' work lands on this ticket's branch; its subtree sits in one workspace.
+    is_integration_point: bool = Field(default=False)
+    # A standing Inventory area: never completes, holds no blueprint.
+    is_theme: bool = Field(default=False)
     acceptance_criteria_json: str = "[]"
     #: The criteria an operator has ticked off, by text (services.acceptance_criteria).
     checked_criteria_json: str = "[]"
+    #: What the spec ruled out of this ticket's scope, each entry with its reason;
+    #: same shape as the criteria. Reviewers check findings against it (scope_round).
+    out_of_scope_json: str = "[]"
+    #: Why this ticket's own branch changes nothing by design (its deliverable
+    #: lands in another repository, say). Non-empty, the stages that declare the
+    #: diff as an input run without one (`stage_readiness`); empty, an empty
+    #: branch at such a stage blocks it.
+    no_diff_reason: str = ""
     #: Free-form labels, a JSON array of strings (see services.ticket_tags for the
     #: one place they are normalized). Not a table: tags carry no attributes of
     #: their own and are only ever read alongside the ticket that owns them.
@@ -227,6 +252,11 @@ class Ticket(SQLModel, table=True):
     is_integration_review: bool = Field(default=False)
     state_locked: bool = Field(default=False)
     workflow_disabled: bool = Field(default=False)
+    #: When a person deferred this blocked ticket so its dependents proceed
+    #: without it (`ticket_deferral`), and why. A deferral lasts until the
+    #: ticket is resolved or undeferred; the autopilot's sweeps retry it.
+    deferred_at: datetime | None = None
+    deferred_reason: str = ""
     # Per-ticket override of the workspace's git automation policy, as a JSON
     # object holding only the keys that differ (see GitAutomationConfig). Empty
     # means "inherit the profile" — which is not the same as "everything off",
@@ -332,8 +362,22 @@ class OrchestrationRun(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+#: `agent_runs.stdout` is a run's whole stream-json transcript, stored inline:
+#: 3.5 GB over 4,855 rows on the live database (~740 KB a run, 2026-11-05).
+#: Deferred at the mapper so a plain `select(AgentRun)` stops dragging it off
+#: disk. A reader inside a session still gets it, one extra query per row; a
+#: query that reads it over many rows asks for it with `undefer(AgentRun.stdout)`.
+#: Declared through `__mapper_args__` because SQLModel ignores
+#: `mapped_column(deferred=True)`. Two consequences for callers: reading it on a
+#: detached run raises `DetachedInstanceError`, and `model_dump()` on a run whose
+#: stdout was never loaded leaves the key out.
+#: `stderr` is left eager: its writers cap it at 4,000 characters.
+_AGENT_RUN_STDOUT = Column("stdout", AutoString, nullable=False, default="")
+
+
 class AgentRun(SQLModel, table=True):
     __tablename__ = "agent_runs"
+    __mapper_args__ = {"properties": {"stdout": deferred(_AGENT_RUN_STDOUT)}}
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     run_code: str = Field(index=True)
@@ -442,7 +486,7 @@ class AgentRun(SQLModel, table=True):
     # run that failed in a knowingly broken environment can be told apart from
     # one that failed on its own merits.
     dispatch_waiver_approval_id: str = ""
-    stdout: str = ""
+    stdout: str = Field(default="", sa_column=_AGENT_RUN_STDOUT)
     stderr: str = ""
     auto_approve: bool = Field(default=False)
     timeout_override_seconds: int | None = Field(default=None)
@@ -467,13 +511,46 @@ class AgentRun(SQLModel, table=True):
     )
     #: Why a failed run failed, in the block vocabulary: `HARNESS` when it never
     #: got to do the work (a CLI usage limit, auth, a spawn failure, loregarden's
-    #: own crash), `WORK` when it did and the result was refused. Written by the
-    #: integration merge turn, whose attempt budget counts only `WORK`
-    #: (lg-milestone-that-959). Null on success and on runs that do not record it.
+    #: own crash), `WORK` when it did and the result was refused, `CONFLICT` when
+    #: its checkout could not take its target. Written with the status by
+    #: `services.run_failure.set_run_status`, the only writer of FAILED; the
+    #: integration merge turn's attempt budget counts only `WORK`
+    #: (lg-milestone-that-959). Null on any other status.
     failure_kind: BlockKind | None = Field(
         default=None,
         sa_column=str_enum_column(BlockKind, nullable=True),
     )
+    #: The CLI session this run's turn ran in, read from its `result` envelope
+    #: (claude, cursor). "" when it reported none. A rework round may resume it.
+    cli_session_id: str = ""
+    #: Set on a rework round (`services/rework_resume`): the rework finding it
+    #: answers, and either the run whose session it resumed or why it ran fresh.
+    #: All three "" means the run was not a rework round. An ask (`asked_by_run_id`)
+    #: also sets `resumed_from_run_id`, to the earlier run it asked.
+    rework_feedback_id: str = ""
+    resumed_from_run_id: str = ""
+    resume_skip_reason: str = ""
+    #: The agent group this run dispatched; "" for an ungrouped run (`agent_run_groups`).
+    agent_group_key: str = ""
+    #: JSON list of the step keys this run was given, in order; "[]" when ungrouped.
+    covered_stage_keys_json: str = "[]"
+    #: What this run told the stages after it (its report's `notes_for_next_stage`):
+    #: files, symbols and gotchas they would otherwise rediscover (`stage_digest`).
+    next_stage_notes: str = ""
+    #: Set on an ask (`services/stage_ask`): the stage run that asked the earlier
+    #: stage whose session this run resumed (`resumed_from_run_id`). "" otherwise.
+    asked_by_run_id: str = ""
+    #: Set on an external-harness stage run a ticket chat checked out
+    #: (`begin_external_stage` called from a Baxter turn): that turn's run id.
+    #: The chat is the writer behind such a run, so it is not shut out of the
+    #: worktree by it (`triage_service.resolve_ticket_chat_mode`). "" otherwise.
+    checked_out_by_run_id: str = ""
+    #: Lane and attempt this dispatch was keyed by, and when it was first executed (`dispatch_key`).
+    dispatch_key: str = ""
+    execution_claimed_at: datetime | None = None
+    #: The spec this run was given, and its sha256; "" is no record (`spec_snapshot`).
+    spec_snapshot_json: str = ""
+    spec_hash: str = ""
     #: Renewed by the thread supervising this run; see services/run_lease.
     #: Null means never renewed, which reads as the run's start time.
     last_seen_at: datetime | None = None
@@ -602,101 +679,6 @@ class StageFanoutAttempt(SQLModel, table=True):
     finished_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
-
-
-class McpServer(SQLModel, table=True):
-    """A third-party MCP server this control plane knows about.
-
-    Agents reached exactly one server — loregarden's own, hardcoded into the
-    `--mcp-config` payload — so anything else an agent might need had to be
-    configured outside the control plane, where nothing could see or audit it.
-
-    Two departures from a naive "store the config" table:
-
-    `auth_env_var` holds the *name* of an environment variable, never a token.
-    This database is copied around freely — into scratch dirs for migration
-    dry-runs, into worktrees — and a secret at rest in it would travel with
-    every copy. The value is read from the environment when the server is used.
-
-    The health columns record what an actual `initialize` handshake found, and
-    were added only once something performed one. There is still no rate-limit
-    column: nothing enforces a limit, and a column no code reads is a claim the
-    UI would happily render as fact.
-    """
-
-    __tablename__ = "mcp_servers"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    #: Key under `mcpServers` in the CLI config, so it must be unique.
-    name: str = Field(index=True, unique=True)
-    description: str = ""
-    #: "http" (url) or "stdio" (command + args).
-    transport: str = "http"
-    url: str = ""
-    command: str = ""
-    args_json: str = "[]"
-    #: Name of the env var holding the credential — not the credential.
-    auth_env_var: str = ""
-    #: Disabled servers stay registered but are withheld from agents, so a
-    #: broken server can be parked without losing how it was configured.
-    enabled: bool = True
-    #: "prompt" (every call asks the operator) or "auto" (the server is trusted
-    #: and its tools run unattended). Server-level rather than per-tool: it
-    #: matches how an operator actually reasons about a third party, and a
-    #: per-tool allowlist would have to be maintained for every server added.
-    tool_policy: str = "prompt"
-    #: Calls per minute this server will accept before further calls are
-    #: refused. 0 means no ceiling, which is the default — a limit nobody set
-    #: should not start refusing work.
-    rate_limit_per_min: int = 0
-    #: Result of the last health check. `last_checked_at` empty means never
-    #: checked, which is a different thing from checked-and-failing and reads
-    #: differently in the UI.
-    last_checked_at: str = ""
-    last_health_ok: bool = False
-    last_health_latency_ms: int = 0
-    #: Why the last check failed, in terms an operator can act on. Empty when
-    #: the check passed.
-    last_health_error: str = ""
-    #: Tool names the server reported to `tools/list` during the last check.
-    #: Cached rather than fetched per request: listing means dialling the
-    #: server, which is not something a page render should do.
-    tools_json: str = "[]"
-    #: When that catalogue was collected. Empty means the tools were never
-    #: listed — a server can answer `initialize` and still refuse `tools/list`,
-    #: and "no tools" and "we never asked" are not the same answer.
-    tools_listed_at: str = ""
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
-
-
-class McpToolCall(SQLModel, table=True):
-    """One tool-permission decision, recorded as it is made.
-
-    The observation point is the permission bridge, which is what makes the
-    columns what they are: it sees the *request* and issues a *decision*, and
-    never sees the result. Tool execution latency and success are therefore not
-    recorded — the CLI runs the tool itself and reports nothing back. Storing
-    them as nullable columns would invite a UI to average over nulls.
-
-    `decision_ms` is how long the decision took, which for a prompted call is
-    how long the operator took to answer.
-    """
-
-    __tablename__ = "mcp_tool_calls"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    run_id: str = Field(index=True)
-    ticket_id: str = Field(index=True)
-    agent_id: str = ""
-    #: Full name as the CLI reported it, e.g. `mcp__github__create_issue`.
-    tool_name: str = ""
-    #: Parsed server, or "" for a non-MCP tool such as Bash.
-    server_name: str = Field(default="", index=True)
-    #: How the call was resolved — see services.tool_telemetry.DECISIONS.
-    decision: str = ""
-    decision_ms: int = 0
-    created_at: datetime = Field(default_factory=utcnow, index=True)
 
 
 class ReferencePage(SQLModel, table=True):
@@ -961,7 +943,6 @@ class StudioAgent(SQLModel, table=True):
     name: str
     description: str = ""
     role_body: str = ""
-    adapter: str = "claude"
     default_model: str = ""
     timeout: int = Field(default=600, ge=30)
     default_skill: str = ""
@@ -1209,6 +1190,9 @@ class BaxterChatSession(SQLModel, table=True):
     initiative_id: str | None = Field(default=None, foreign_key="tickets.id", index=True)
     # The ticket this thread's feature loop builds, or None when it runs none.
     feature_ticket_id: str | None = Field(default=None, foreign_key="tickets.id", index=True)
+    # What the thread is for; a research thread gets read-only tools (see
+    # `services.baxter_chat_research`).
+    mode: ChatThreadMode = Field(sa_column=str_enum_column(ChatThreadMode, ChatThreadMode.GENERAL))
     # Derived from the first operator message unless the operator renames it.
     title: str = ""
     runtime_json: str = "{}"
@@ -1238,6 +1222,10 @@ class BaxterChatMessage(SQLModel, table=True):
     skill_name: str = ""
     # Files uploaded with a user turn (see services.chat_attachments), as JSON.
     attachments_json: str = "[]"
+    # Set on assistant turns so a continuation can bind the Home row to the
+    # AgentRun the control plane minted for it. Origin acting turns stamp it
+    # in `_start_run` when that run is minted, before the CLI can register.
+    run_id: str | None = Field(default=None, foreign_key="agent_runs.id", index=True)
     created_at: datetime = Field(default_factory=utcnow)
 
 
