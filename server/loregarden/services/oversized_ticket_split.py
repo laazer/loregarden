@@ -40,7 +40,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.models.domain.schemas import HierarchyWorkItem
+from loregarden.models.domain.ticket_studio_schemas import HierarchyWorkItem
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.cli_agent_runner import (

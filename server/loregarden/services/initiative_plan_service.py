@@ -39,6 +39,7 @@ from loregarden.models.domain import (
     WorkspacePace,
     utcnow,
 )
+from loregarden.services.initiative_appetite import appetite_state
 from loregarden.services.initiative_autopilot import autopilot_view
 from loregarden.services.initiative_forecast import (
     WINDOW_DAYS,
@@ -200,6 +201,11 @@ def plan_view(
     target_date = own.target_date if own is not None else None
     resolved = initiative.state in RESOLVED_STATES
     pending = _pending_proposal(session, initiative.id)
+    # The Appetite band's four rows ride on this query rather than a second
+    # fetch (AC8.1), and every comparison in them is the server's: the client
+    # is forbidden from computing one of its own, so there is never a second
+    # answer to "is this inside the appetite".
+    appetite = appetite_state(session, initiative.id)
     return InitiativePlanView(
         id=initiative.id,
         external_id=initiative.external_id,
@@ -235,6 +241,10 @@ def plan_view(
         cyclic=ctx.graph.cyclic,
         lanes=ctx.graph.lanes,
         autopilot=autopilot_view(session, ctx, plan),
+        appetite=appetite.appetite,
+        cycles_spent=appetite.cycles_spent,
+        baseline=appetite.baseline,
+        baseline_preview=appetite.baseline_preview,
         generated_at=now,
     )
 

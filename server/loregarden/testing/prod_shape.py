@@ -51,6 +51,7 @@ from loregarden.testing.factories import (
     make_workspace,
 )
 from loregarden.testing.prod_shape_activity import add_activity
+from loregarden.testing.prod_shape_cycles import CycleSummary, add_cycle_history
 from loregarden.testing.prod_shape_findings import add_invariant_findings
 from loregarden.testing.prod_shape_handoffs import handoff_doc
 from loregarden.testing.prod_shape_initiatives import InitiativesSummary, add_initiatives
@@ -253,6 +254,9 @@ class ProdShapeSummary(BaseModel):
     survey_sources: int
     #: Merge queue entries on loregarden (`prod_shape_merge_queue`).
     merge_queue_entries: int
+    #: Attempt history for the finished pieces, which is what makes the cycle
+    #: unit measurable over the scenario (`prod_shape_cycles`).
+    cycles: CycleSummary
 
 
 #: The workspace the surfaces under test are read over: loregarden carries the
@@ -504,6 +508,15 @@ def build_prod_shape(
         prod_shape_id,
         scale=(len(all_tickets) + milestones) / TREE_CALIBRATION.tickets,
     )
+    # Its own stream too, and after the worked history so it does not reshuffle
+    # it: attempt history for every finished piece, which is what makes the
+    # cycle unit measurable over the scenario at all (`prod_shape_cycles`).
+    # After the nesting as well, and not only for the stream: pinning the
+    # instances starts every finished piece's stages, and
+    # `started_brick_children_guard` refuses a child hung under a started
+    # brick, so the scenario nests first and starts second, as the real thing
+    # does. Nothing between the two reads a run or an instance.
+    cycles = add_cycle_history(session, all_tickets, random.Random(_RNG_SEED + 4), prod_shape_id)
     memory = {}
     if graph_path is not None:
         for slug, count in CALIBRATION.memory.items():
@@ -545,6 +558,7 @@ def build_prod_shape(
         tree=tree,
         survey_sources=survey_sources,
         merge_queue_entries=merge_queue_entries,
+        cycles=cycles,
     )
 
 

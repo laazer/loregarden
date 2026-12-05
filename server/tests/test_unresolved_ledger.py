@@ -10,6 +10,8 @@ fails until the module exists, which is the intended RED for test-design.
 
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import logging
 from pathlib import Path
@@ -26,6 +28,7 @@ from loregarden.models.domain import (
     InvariantReentry,
     ParallelAgentSpec,
     RunStatus,
+    StageReportStatus,
     StageStatus,
     TicketState,
 )
@@ -50,6 +53,7 @@ from loregarden.services.rework_pause import ReworkPausePayload, file_rework_pau
 from loregarden.services.stage_dispatch_prep import consume_dispatch_waiver
 from loregarden.services.stage_report import StageReport
 from loregarden.services.stage_verdict import UnresolvedItem, collect_signals, derive_verdict
+from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, col, select
 from tests.test_stage_verdict import (
@@ -213,7 +217,7 @@ def test_first_persist_copies_producer_later_persist_does_not_overwrite(db_sessi
 
 
 def test_first_seen_run_id_is_not_overwritten(db_session, tmp_path):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     remaining = ledger.settle_unresolved(
         db_session,
         ticket,
@@ -221,6 +225,7 @@ def test_first_seen_run_id_is_not_overwritten(db_session, tmp_path):
         _spec(),
         current_stage_key="spec",
         run_id="run-1",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     ledger.settle_unresolved(
@@ -230,6 +235,7 @@ def test_first_seen_run_id_is_not_overwritten(db_session, tmp_path):
         _spec(),
         current_stage_key="spec",
         run_id="run-2",
+        stage_keys_in_order=[item.key for item in stages],
     )
     item = next(entry for entry in _newest_open(db_session, ticket).items if entry.name == DURABLE)
     assert item.first_seen_run_id == "run-1"
@@ -369,20 +375,124 @@ def test_human_cannot_clear_even_a_name_raised_as_human(db_session, tmp_path):
     assert DURABLE in _open_names(db_session, ticket)
 
 
-def test_empty_producer_stage_key_matches_agent_id_only(db_session, tmp_path):
-    """Handoff producer_stage_key is empty; the same agent may clear from a later stage."""
+def test_a_stored_row_with_no_producer_stage_key_is_owned_by_its_recorded_stage(
+    db_session, tmp_path
+):
+    """Rows written before the handoff signal carried a stage key record it on
+    `stage_key` instead (from the actor that first persisted the name). Reading
+    `producer_stage_key` alone leaves every such row on the agent rule, so the
+    same agent could clear it from any later stage and no other agent ever
+    could — the asymmetry this closes (lg-cycles-one-2852)."""
     ticket, stage, _ = _ticket(db_session, tmp_path)
     item = _named(DURABLE, agent_id="test_designer", stage_key="")
     ledger.persist_unresolved(db_session, ticket, [item], _designer())
-    later = ledger.LedgerActor(agent_id="test_designer", stage_key="implement")
-    assert ledger.clear(db_session, ticket, DURABLE, later, live=()) is True
+    stored = next(entry for entry in ledger.open_items(db_session, ticket) if entry.name == DURABLE)
+    assert stored.producer_stage_key == ""
+    assert stored.stage_key == "test-design"
+    elsewhere = ledger.LedgerActor(agent_id="test_designer", stage_key="implement")
+    assert ledger.clear(db_session, ticket, DURABLE, elsewhere, live=()) is False
+    assert DURABLE in _open_names(db_session, ticket)
+    assert ledger.clear(db_session, ticket, DURABLE, _designer(), live=()) is True
     assert DURABLE not in _open_names(db_session, ticket)
+
+
+def test_a_different_agent_running_the_producing_stage_clears_a_handoff_name(db_session, tmp_path):
+    """The fix itself. A `handoff:` name belongs to the stage whose transition
+    read the document, as an `evidence:` name already does: the agent that took
+    the stage over clears it, instead of it outliving every pass until the loop
+    cap blocks the ticket."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    item = _named(DURABLE, agent_id="backend_implementer", stage_key="test-design")
+    ledger.persist_unresolved(db_session, ticket, [item], _designer())
+    assert ledger.clear(db_session, ticket, DURABLE, _designer(), live=()) is True
+    assert DURABLE not in _open_names(db_session, ticket)
+
+
+def test_a_handoff_name_is_not_cleared_from_a_stage_that_did_not_raise_it(db_session, tmp_path):
+    """Dropping the stage comparison would clear any durable name from anywhere."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    item = _named(DURABLE, agent_id="backend_implementer", stage_key="implement")
+    ledger.persist_unresolved(db_session, ticket, [item], _designer())
+    assert ledger.clear(db_session, ticket, DURABLE, _designer(), live=()) is False
+    assert ledger.clear(db_session, ticket, DURABLE, _spec(), live=()) is False
+    at_owner = ledger.LedgerActor(agent_id="anyone_at_all", stage_key="implement")
+    assert ledger.clear(db_session, ticket, DURABLE, at_owner, live=()) is True
+
+
+def test_a_handoff_name_still_needs_live_to_be_gone(db_session, tmp_path):
+    """The stage rule replaces the producer check, not the live-gone check."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    live = [_named(DURABLE, agent_id="backend_implementer", stage_key="test-design")]
+    ledger.persist_unresolved(db_session, ticket, live, _designer())
+    assert ledger.clear(db_session, ticket, DURABLE, _designer(), live=live) is False
+    assert DURABLE in _open_names(db_session, ticket)
+
+
+# --------------------------------------------------------------------------- #
+# A name raised at a later stage cannot hold an earlier stage's pass
+# --------------------------------------------------------------------------- #
+
+
+def test_a_name_raised_at_a_later_stage_does_not_hold_an_earlier_stage_pass(db_session, tmp_path):
+    """Only the owning stage can clear a durable name, and rework never routes
+    forward, so holding `spec`'s pass on an `implement` name has no exit: the
+    pass becomes needs_rework and reroutes to `spec` every round until the cap
+    blocks the ticket. The name stays open and stays in the prompt."""
+    ticket, stage, stages = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE, agent_id="backend_implementer", stage_key="implement")],
+        ledger.LedgerActor(agent_id="backend_implementer", stage_key="implement"),
+    )
+    remaining = ledger.settle_unresolved(
+        db_session,
+        ticket,
+        (),
+        _spec(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
+    )
+    assert DURABLE not in [item.name for item in remaining]
+    assert DURABLE in _open_names(db_session, ticket)
+    assert DURABLE in _visible_names(
+        db_session, ticket, (), current_stage_key="spec", actor=_spec()
+    )
+
+
+def test_a_name_raised_at_an_earlier_stage_still_holds_a_later_stage_pass(db_session, tmp_path):
+    """Releasing every foreign name instead of only the unreachable ones would
+    let a ticket walk past a name a reject could still be routed to."""
+    ticket, stage, stages = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE, agent_id="planner", stage_key="plan")],
+        ledger.LedgerActor(agent_id="planner", stage_key="plan"),
+    )
+    remaining = ledger.settle_unresolved(
+        db_session,
+        ticket,
+        (),
+        _spec(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
+    )
+    assert DURABLE in [item.name for item in remaining]
+
+
+# The test that stood here asserted the opposite of AC6: that a caller naming no
+# stage order holds on every visible name. That silent default IS the defect —
+# `stage_keys_in_order` is required now, so no such caller exists to test. What
+# it wanted is covered by `test_settle_unresolved_has_no_silent_stage_order_default`
+# and by `test_a_pass_is_not_turned_back_by_a_name_only_a_later_stage_can_clear`,
+# which reaches this same ledger state through the ticket's real workflow order.
 
 
 def test_later_complete_handoff_from_a_different_agent_does_not_drop_recorded_name(
     db_session, tmp_path
 ):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
     live = _live(db_session, ticket, stage, agent_id="spec")
     ledger.persist_unresolved(db_session, ticket, live, _spec())
@@ -400,6 +510,7 @@ def test_later_complete_handoff_from_a_different_agent_does_not_drop_recorded_na
         later_live,
         _designer(),
         current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     assert DURABLE in _open_names(db_session, ticket)
@@ -407,7 +518,7 @@ def test_later_complete_handoff_from_a_different_agent_does_not_drop_recorded_na
 
 
 def test_same_producer_completing_their_own_item_clears_it(db_session, tmp_path):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
     ledger.persist_unresolved(
         db_session, ticket, _live(db_session, ticket, stage, agent_id="spec"), _spec()
@@ -421,6 +532,7 @@ def test_same_producer_completing_their_own_item_clears_it(db_session, tmp_path)
         _live(db_session, ticket, stage, agent_id="spec"),
         _spec(),
         current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE not in [item.name for item in remaining]
     assert DURABLE not in _open_names(db_session, ticket)
@@ -428,7 +540,7 @@ def test_same_producer_completing_their_own_item_clears_it(db_session, tmp_path)
 
 
 def test_missing_latest_handoff_doc_does_not_drop_recorded_names(db_session, tmp_path):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
     ledger.persist_unresolved(
         db_session, ticket, _live(db_session, ticket, stage, agent_id="spec"), _spec()
@@ -442,14 +554,19 @@ def test_missing_latest_handoff_doc_does_not_drop_recorded_names(db_session, tmp
     live = _live(db_session, ticket, stage, agent_id="spec")
     assert DURABLE not in [item.name for item in live]
     remaining = ledger.settle_unresolved(
-        db_session, ticket, live, _designer(), current_stage_key="spec"
+        db_session,
+        ticket,
+        live,
+        _designer(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     assert DURABLE in _open_names(db_session, ticket)
 
 
 def test_malformed_latest_envelope_does_not_drop_recorded_names(db_session, tmp_path):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
     ledger.persist_unresolved(
         db_session, ticket, _live(db_session, ticket, stage, agent_id="spec"), _spec()
@@ -466,7 +583,12 @@ def test_malformed_latest_envelope_does_not_drop_recorded_names(db_session, tmp_
     live = _live(db_session, ticket, stage, agent_id="spec")
     assert DURABLE not in [item.name for item in live]
     remaining = ledger.settle_unresolved(
-        db_session, ticket, live, _designer(), current_stage_key="spec"
+        db_session,
+        ticket,
+        live,
+        _designer(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     assert DURABLE in _open_names(db_session, ticket)
@@ -514,7 +636,7 @@ def test_waive_writes_audit_then_drops(db_session, tmp_path):
 def test_stage_report_waivers_from_later_agent_refused_producer_succeeds(db_session, tmp_path):
     from loregarden.services.stage_report import WaiverItem
 
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
     refused = ledger.settle_unresolved(
         db_session,
@@ -523,6 +645,7 @@ def test_stage_report_waivers_from_later_agent_refused_producer_succeeds(db_sess
         _designer(),
         waivers=[WaiverItem(name=DURABLE, reason=WAIVE_REASON)],
         current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in refused]
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
@@ -534,6 +657,7 @@ def test_stage_report_waivers_from_later_agent_refused_producer_succeeds(db_sess
         waivers=[WaiverItem(name=DURABLE, reason=WAIVE_REASON)],
         current_stage_key="spec",
         run_id="r-producer",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE not in [item.name for item in remaining]
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER)
@@ -555,16 +679,28 @@ def test_human_waive_actor_is_literal_human(db_session, tmp_path):
 
 
 def test_settle_does_not_drop_any_other_way(db_session, tmp_path):
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
     remaining = ledger.settle_unresolved(
-        db_session, ticket, (), _designer(), current_stage_key="spec"
+        db_session,
+        ticket,
+        (),
+        _designer(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     assert DURABLE in _open_names(db_session, ticket)
 
 
-def test_live_pass_with_carried_other_agent_name_is_needs_rework_not_done(db_session, tmp_path):
+def test_live_pass_at_the_producing_stage_clears_the_name_whoever_finishes_it(db_session, tmp_path):
+    """A durable name belongs to its stage, not to the agent that raised it: the
+    agent finishing that stage with the item complete clears it and the stage is
+    done. This is the `evidence:` rule extended to `handoff:` names
+    (lg-cycles-one-2852), and it is a deliberate loosening — before it, only
+    `from_agent` could clear, which stranded every name whose producer never ran
+    the stage again. The guard that remains is the stage: see
+    `test_live_pass_at_another_stage_does_not_clear_a_carried_name`."""
     ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
     _handoff(
@@ -585,8 +721,39 @@ def test_live_pass_with_carried_other_agent_name_is_needs_rework_not_done(db_ses
         run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
     )
     db_session.refresh(ticket)
-    assert _stage_status(db_session, ticket, stage.key) is not StageStatus.DONE
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+    assert DURABLE not in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR)
+
+
+def test_live_pass_at_another_stage_does_not_clear_a_carried_name(db_session, tmp_path):
+    """The stage is the whole guard once the agent check is gone: a run at a
+    stage that did not raise the name must leave it open, however complete its
+    own handoff is."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE, agent_id="planner", stage_key="plan")],
+        ledger.LedgerActor(agent_id="planner", stage_key="plan"),
+    )
+    _handoff(
+        db_session,
+        ticket,
+        [_item(status="complete", certainty="inferred")],
+        from_agent="spec",
+    )
+    remaining = ledger.settle_unresolved(
+        db_session,
+        ticket,
+        _live(db_session, ticket, stage, agent_id="spec"),
+        _spec(),
+        current_stage_key="spec",
+        stage_keys_in_order=["plan", "spec", "implement", "done"],
+    )
+    assert DURABLE in [item.name for item in remaining]
     assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
 
 
 def test_claimed_fail_first_persists_live_names(db_session, tmp_path):
@@ -1418,7 +1585,7 @@ def test_advance_stage_message_names_every_remaining_item(db_session, tmp_path):
 def test_settle_waiver_for_a_name_not_in_open_writes_no_row(db_session, tmp_path):
     from loregarden.services.stage_report import WaiverItem
 
-    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ticket, stage, stages = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
     remaining = ledger.settle_unresolved(
         db_session,
@@ -1427,6 +1594,7 @@ def test_settle_waiver_for_a_name_not_in_open_writes_no_row(db_session, tmp_path
         _spec(),
         waivers=[WaiverItem(name="handoff:ghost incomplete", reason=WAIVE_REASON)],
         current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in stages],
     )
     assert DURABLE in [item.name for item in remaining]
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
@@ -1470,7 +1638,12 @@ def test_missing_evidence_is_cleared_by_whoever_runs_its_stage(db_session, tmp_p
 
     live = _live(db_session, ticket, stage, agent_id="spec")
     remaining = ledger.settle_unresolved(
-        db_session, ticket, live, _spec(), current_stage_key="spec"
+        db_session,
+        ticket,
+        live,
+        _spec(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in resolve_ticket_stages(db_session, ticket)[1]],
     )
 
     assert EVIDENCE not in {item.name for item in live}
@@ -1483,7 +1656,12 @@ def test_missing_evidence_stays_open_until_the_evidence_is_attached(db_session, 
 
     live = _live(db_session, ticket, stage, agent_id="spec")
     remaining = ledger.settle_unresolved(
-        db_session, ticket, live, _spec(), current_stage_key="spec"
+        db_session,
+        ticket,
+        live,
+        _spec(),
+        current_stage_key="spec",
+        stage_keys_in_order=[item.key for item in resolve_ticket_stages(db_session, ticket)[1]],
     )
 
     assert EVIDENCE in {item.name for item in remaining}
@@ -1508,3 +1686,274 @@ def test_proven_evidence_held_open_is_detected_and_repaired(db_session, tmp_path
     assert PROVEN_EVIDENCE_IS_NOT_HELD_OPEN.repair(db_session, found) == 1
     assert EVIDENCE not in _open_names(db_session, ticket)
     assert proven_evidence_held_open(db_session) == []
+
+
+def test_a_pass_is_not_turned_back_by_a_name_only_a_later_stage_can_clear(db_session, tmp_path):
+    """The whole loop, through `complete_run` rather than the ledger alone
+    (lg-cycles-one-2852). A `handoff:` name raised at `implement` outlived four
+    `spec` passes: only `implement` can clear it (`_may_clear`), and a reject
+    never routes forward, so each pass became needs_rework and rerouted to
+    `spec` until the reroute budget was spent. The name stays open and is met at
+    its own stage."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE, agent_id="backend_implementer", stage_key="implement")],
+        ledger.LedgerActor(agent_id="backend_implementer", stage_key="implement"),
+    )
+    run = _agent_run(
+        db_session,
+        ticket,
+        orch,
+        agent_id="spec",
+        stage_key=stage.key,
+        status=RunStatus.RUNNING,
+    )
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
+
+
+def test_the_live_strand_shape_lets_the_pass_stand(db_session, tmp_path):
+    """The exact rows this ticket stranded on, end to end through `complete_run`.
+
+    Both names were persisted by a run at `implement` with no
+    `producer_stage_key` of their own — the shape every row written before
+    `_handoff_signals` carried a stage key has — so the owner is only readable
+    off `stage_key`. The cursor was then rerouted to an earlier stage, where
+    nothing could clear them and every pass was converted and rerouted back.
+    """
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    names = [
+        "handoff:implementation_complete incomplete",
+        "handoff:tests_passing incomplete",
+    ]
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(name, agent_id="backend_implementer", stage_key="") for name in names],
+        ledger.LedgerActor(agent_id="backend_implementer", stage_key="implement"),
+    )
+    stored = {item.name: item for item in ledger.open_items(db_session, ticket)}
+    assert [stored[name].producer_stage_key for name in names] == ["", ""]
+    assert [stored[name].stage_key for name in names] == ["implement", "implement"]
+    run = _agent_run(
+        db_session,
+        ticket,
+        orch,
+        agent_id="test_designer",
+        stage_key=stage.key,
+        status=RunStatus.RUNNING,
+    )
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+    assert set(names) <= set(_open_names(db_session, ticket))
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
+
+
+# ---------------------------------------------------------------------------
+# lg-cycles-one-2852 AC6 — every call site names the stage order, the parallel
+# review lane included, and the parameter carries no silent default.
+# ---------------------------------------------------------------------------
+
+
+def _call_name(node: ast.Call) -> str:
+    func = node.func
+    if isinstance(func, ast.Attribute):  # py-org: allow-isinstance - ast nodes
+        return func.attr
+    if isinstance(func, ast.Name):  # py-org: allow-isinstance - ast nodes
+        return func.id
+    return ""
+
+
+def _collect_settle_calls() -> list[tuple[str, int, tuple[str, ...]]]:
+    found: list[tuple[str, int, tuple[str, ...]]] = []
+    for path in sorted(_SOURCE_ROOT.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):  # py-org: allow-isinstance - ast nodes
+                continue
+            if _call_name(node) != "settle_unresolved":
+                continue
+            keywords = tuple(kw.arg or "**" for kw in node.keywords)
+            found.append((str(path.relative_to(_SOURCE_ROOT)), node.lineno, keywords))
+    return found
+
+
+#: Every module that calls `settle_unresolved`, with the line of the call, read
+#: off the source rather than listed by hand: a call site added later shows up
+#: here as a new parametrisation and fails until it names the order. Listing the
+#: four known sites by hand is the version of this test that cannot catch the
+#: fifth, which is how the parallel review lane stayed unnoticed.
+_SETTLE_CALLS = _collect_settle_calls()
+
+
+def test_the_source_walk_finds_every_known_settle_call_site():
+    """The instrument before the measurement.
+
+    Weakness this kills: a walk that matched nothing would make every
+    parametrised case below vacuous and the suite green with the bug intact.
+    The five sites are the four writers plus the parallel review lane; the
+    assertion is on the modules, not the count, so moving a call within a file
+    does not fail it.
+    """
+    modules = {module for module, _, _ in _SETTLE_CALLS}
+    assert modules == {
+        "services/orchestration_callbacks.py",
+        "services/parallel_stage.py",
+        "services/run_completion.py",
+    }
+    assert len(_SETTLE_CALLS) >= 5
+
+
+@pytest.mark.parametrize(
+    ("module", "lineno", "keywords"),
+    _SETTLE_CALLS,
+    ids=[f"{module}:{lineno}" for module, lineno, _ in _SETTLE_CALLS],
+)
+def test_every_settle_unresolved_call_site_supplies_the_stage_order(module, lineno, keywords):
+    """AC6, one case per call site, discovered from the source.
+
+    A pin is a claim about every path that runs the pinned thing: a caller that
+    passes fewer arguments does not get a weaker hold scope, it gets none, and
+    nothing reports the difference because the resolver answers the shorter
+    question successfully.
+    """
+    assert "stage_keys_in_order" in keywords, (
+        f"{module}:{lineno} calls settle_unresolved without stage_keys_in_order"
+    )
+
+
+def test_settle_unresolved_has_no_silent_stage_order_default():
+    """AC6. The parameter is required, so a new call site fails loudly.
+
+    Weakness this kills: a fix that only edits the parallel lane. With a `()`
+    default still in place, the next caller written without the argument is
+    silently back to "hold on every visible name" — the same defect under a new
+    call site.
+    """
+    parameter = inspect.signature(ledger.settle_unresolved).parameters["stage_keys_in_order"]
+    assert parameter.default is inspect.Parameter.empty
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_the_ledger_no_longer_claims_a_parallel_member_cannot_name_the_order():
+    """AC6. The docstring claim that licensed the gap is gone.
+
+    It is not decoration: it told the next reader that passing nothing was the
+    designed behaviour for a parallel member, which is why the lane was never
+    read as a defect.
+    """
+    source = (_SOURCE_ROOT / "services/unresolved_ledger.py").read_text(encoding="utf-8")
+    assert "cannot name the order" not in source
+    assert "holds on every visible name" not in source
+
+
+def _review_ticket(db_session, tmp_path, *, agent_id: str = "architecture_reviewer"):
+    """A parallel `review` stage whose workflow has `implement` AFTER it."""
+    spec_a = ParallelAgentSpec(agent_id=agent_id)
+    spec_b = ParallelAgentSpec(agent_id="static_qa")
+    return _running_ticket(
+        db_session,
+        tmp_path,
+        stage_key="review",
+        agent_id=agent_id,
+        stage_type="parallel",
+        parallel_agents=[spec_a, spec_b],
+    )
+
+
+def _member_report(db_session, ticket, orch, stage, agent_id: str):
+    run = _agent_run(
+        db_session,
+        ticket,
+        orch,
+        agent_id=agent_id,
+        stage_key=stage.key,
+        stdout=_pass_stdout(),
+        status=RunStatus.SUCCEEDED,
+    )
+    return member_result_from_run(run)
+
+
+def test_a_parallel_members_pass_is_not_held_by_a_name_only_a_later_stage_can_clear(
+    db_session, tmp_path
+):
+    """AC6. The loop this closes, through the lane rather than the ledger alone.
+
+    `implement` is order 3 and `review` is order 2 in this ticket's own
+    workflow, so a name raised at `implement` is unreachable from `review`:
+    holding the member's pass on it converts the pass to needs_rework and
+    reroutes to `review` again, every round, until the loop cap blocks the
+    ticket on a name no agent could ever clear from there.
+    """
+    ticket, orch, stage, _ = _review_ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE, agent_id="backend_implementer", stage_key="implement")],
+        ledger.LedgerActor(agent_id="backend_implementer", stage_key="implement"),
+    )
+
+    result = _member_report(db_session, ticket, orch, stage, "architecture_reviewer")
+
+    assert result.failure == ""
+    assert result.report is not None
+    assert result.report.status == StageReportStatus.PASS
+    # Not dropped, only unheld: it is still owed at its own stage.
+    assert DURABLE in _open_names(db_session, ticket)
+
+
+def test_a_parallel_member_is_still_held_by_a_name_an_earlier_stage_owns(db_session, tmp_path):
+    """AC6, the other side. Weakness this kills: a lane fixed by never holding.
+
+    Passing `stage_keys_in_order` but ignoring the scope — or returning an
+    empty tuple from `_can_hold` for a parallel member — satisfies the test
+    above and advances past a name someone can still act on. `plan` is order 1,
+    upstream of `review`, so a reject can be routed to it and the hold stands.
+    """
+    ticket, orch, stage, _ = _review_ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE, agent_id="planner", stage_key="plan")],
+        ledger.LedgerActor(agent_id="planner", stage_key="plan"),
+    )
+
+    result = _member_report(db_session, ticket, orch, stage, "architecture_reviewer")
+
+    assert result.report is not None
+    assert result.report.status is not StageReportStatus.PASS
+
+
+def test_the_parallel_lane_reads_the_order_off_the_tickets_own_workflow(db_session, tmp_path):
+    """AC6. Weakness this kills: a hardcoded stage list in the lane.
+
+    A literal `["plan", "review", "implement", "done"]` passes both behavioural
+    tests above and is wrong for every workspace with a workflow of its own —
+    and silently so, because an unknown key makes `_can_hold` return True and
+    the hold reappears. The order has to come from this ticket's resolved
+    workflow.
+    """
+    ticket, orch, stage, stages = _review_ticket(db_session, tmp_path)
+    expected = [stage_def.key for stage_def in resolve_ticket_stages(db_session, ticket)[1]]
+    seen: list[list[str]] = []
+    real = ledger.settle_unresolved
+
+    def record(*args, **kwargs):
+        seen.append(list(kwargs["stage_keys_in_order"]))
+        return real(*args, **kwargs)
+
+    with patch("loregarden.services.parallel_stage.settle_unresolved", side_effect=record):
+        _member_report(db_session, ticket, orch, stage, "architecture_reviewer")
+
+    assert seen == [expected]
+    assert "review" in expected and "implement" in expected

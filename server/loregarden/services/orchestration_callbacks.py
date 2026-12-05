@@ -597,6 +597,7 @@ class OrchestrationCallbackService:
             LedgerActor(agent_id=agent_id, stage_key=stage_key),
             waivers=tuple(report.waivers) if report else (),
             current_stage_key=stage_key,
+            stage_keys_in_order=[stage.key for stage in stages],
             run_id=run.id if run else "",
         )
         verdict = _verdict_after_settle(verdict, remaining)
