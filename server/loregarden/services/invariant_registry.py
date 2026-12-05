@@ -38,6 +38,7 @@ from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANS
 from loregarden.services.closed_ticket_cards import CLOSED_TICKETS_HOLD_NO_PENDING_CARDS
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.codex_pin_invariant import NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL
+from loregarden.services.decision_fold_invariant import QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
 from loregarden.services.diff_artifact_repair import DIFFS_SHOW_NO_DELETED_FILE_HEADER
 from loregarden.services.done_ticket_blocks import (
@@ -1345,6 +1346,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     AWAITING_STAGES_ARE_ASKED,
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
     HELD_TICKETS_RESUME,

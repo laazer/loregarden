@@ -102,6 +102,7 @@ from loregarden.services.invariant_registry import (
     PARKED_STARTS_KEEP_THEIR_KEY,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
     PUBLISH_CARDS_CLOSE,
+    QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
     QUEUED_OVERRIDES_APPLY,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
@@ -388,6 +389,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Its stage cards close with it: an answer to one would re-run a stage a
     # closed ticket refuses (lg-carry-product-887's verify decision).
     _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_CARDS),
+    # One choice is one inbox item: a question and a decision offering the same
+    # options on one stage are folded by their writers (lg-tickets-reach-2972).
+    _invariant(QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM),
     # After closed tickets close: a stage awaiting a person with no approval
     # waits on nobody (lg-workflow-integrity-1625). It is blocked and settled,
     # so the operator sees why and a requeue runs it.
