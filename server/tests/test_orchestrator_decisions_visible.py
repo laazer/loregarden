@@ -171,6 +171,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "held_on_prerequisites",
         "prerequisites_overridden",
         "released_on_prerequisites",
+        # Normal (client tone()): ordered after a sibling claiming the same files.
+        "ordered_after_overlapping_sibling",
         # Normal: the orchestrator shrinking the work (client tone()).
         "split_oversized_ticket",
         # Failed tone, the default: an oversized ticket running whole.

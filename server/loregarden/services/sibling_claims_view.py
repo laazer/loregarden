@@ -11,7 +11,7 @@ from __future__ import annotations
 from loregarden.models.domain import Ticket, TicketState
 from loregarden.models.domain.path_claim_enums import PathClaimSource
 from loregarden.services.path_claims import sibling_overlaps, ticket_claims
-from loregarden.services.sibling_overlap_park import already_ordered
+from loregarden.services.sibling_overlap_order import already_ordered
 from pydantic import BaseModel
 from sqlmodel import Session
 
