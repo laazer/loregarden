@@ -268,6 +268,7 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "mcp/ticket_ops_tools.py": "assigns",
     "services/approval_resolution.py": "assigns, and passes on to the stage router",
     "services/artifact_service.py": "assigns, through record_blocking_issue",
+    "services/block_cause.py": "assigns: a block reason rebuilt from its error artifact",
     "services/block_classification.py": "assigns",
     "services/builtin_orchestrator.py": "assigns",
     "services/exit_action_approvals.py": "assigns",

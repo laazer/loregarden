@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.block_cause import BLOCK_REASONS_NAME_A_CAUSE
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
 from loregarden.services.capacity_block_resume import (
@@ -1344,6 +1345,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
+    BLOCK_REASONS_NAME_A_CAUSE,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,

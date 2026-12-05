@@ -57,6 +57,7 @@ from loregarden.services.run_service import AGENT_LEASE_EXPIRED_MESSAGE
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds, decision_payloads
+from tests.test_block_text_guard import _store_raw
 
 IMPLEMENT = "implement"
 STAGES = [
@@ -328,9 +329,8 @@ def test_the_block_message_follows_either_pointer_wording(db_session, ticket, ph
     record_blocking_issue(
         db_session, ticket, run_id=None, stage_key=IMPLEMENT, message=long_message
     )
-    ticket.blocking_issues = f"Stage '{IMPLEMENT}' {phrase} for details."
-    db_session.add(ticket)
-    db_session.commit()
+    # A row from before the cause guard, stored past it as those rows were.
+    _store_raw(db_session, ticket, f"Stage '{IMPLEMENT}' {phrase} for details.")
 
     assert block_message_for(db_session, ticket) == long_message
 

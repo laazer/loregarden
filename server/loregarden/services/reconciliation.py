@@ -56,6 +56,7 @@ from loregarden.services.invariant_registry import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     AWAITING_STAGES_ARE_ASKED,
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
+    BLOCK_REASONS_NAME_A_CAUSE,
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
@@ -386,6 +387,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # parent's rollup repeated them (lg-tickets-reach-2982). The attribute
     # guard strips them now; this repairs the rows from before it.
     _invariant(BLOCK_REASONS_CARRY_NO_TERMINAL_CODES),
+    # After the escapes go: a reason that is only a pointer to the Timeline tab
+    # gets its failure's own words back from its error artifact (lg-tickets-reach-2976).
+    _invariant(BLOCK_REASONS_NAME_A_CAUSE),
     # Its stage cards close with it: an answer to one would re-run a stage a
     # closed ticket refuses (lg-carry-product-887's verify decision).
     _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_CARDS),

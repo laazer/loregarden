@@ -36,7 +36,7 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowStageDef,
 )
-from loregarden.services.artifact_service import looks_like_test_output
+from loregarden.services.artifact_service import inline_block_reason, looks_like_test_output
 from loregarden.services.autofix_commit import (
     AutofixCommit,
     FixerFootprint,
@@ -739,8 +739,8 @@ class GateRecovery:
         the stage. One that could not run (`harness`) goes to a person.
 
         The raw gate output goes to the Timeline tab; blocking_issues, rendered
-        directly in the workflow pane, stays a short pointer rather than a wall
-        of text.
+        directly in the workflow pane, keeps its opening words and points at the
+        rest rather than holding a wall of text.
 
         This used to reroute the stage back to itself and end the orchestration
         SUCCEEDED, which suits a failure another automatic pass will clear
@@ -778,9 +778,13 @@ class GateRecovery:
                 from_stage, detail, harness=harness, agent_passes=agent_passes
             ),
             stage_key=from_stage,
+            # The gate's own words lead: "the gate failed" alone sent the
+            # operator to the Timeline tab for every block (lg-tickets-reach-2976).
             message=(
                 blocking_summary
-                or f"Transition gate failed at '{from_stage}' — see the Timeline tab for details."
+                or inline_block_reason(
+                    f"Transition gate failed at '{from_stage}': {detail}", from_stage
+                )
             ),
             # The gate found a defect in the work; the pointer alone reads as no kind.
             declared=BlockKind.HARNESS if harness else BlockKind.WORK,
