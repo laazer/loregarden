@@ -16,6 +16,7 @@ from loregarden.models.domain import (
     ApprovalStatus,
     MergeQueueAdmission,
     MergeQueueState,
+    MergeQueueStopReason,
     Ticket,
     Workspace,
 )
@@ -70,7 +71,7 @@ def _stopped(session, workspace, ticket, head: str, *, pr: int = 7):
         session, entry, MergeQueueState.QUEUED, state=MergeQueueState.FAILED, detail="checks failed"
     )
     session.refresh(entry)
-    card = report_stopped(session, entry)
+    card = report_stopped(session, entry, MergeQueueStopReason.CHECKS_FAILED)
     assert card.status is ApprovalStatus.PENDING
     return entry, card
 

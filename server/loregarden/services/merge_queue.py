@@ -291,6 +291,7 @@ def _take_new_head(session: Session, entry: MergeQueueEntry, candidate: Candidat
         staged_tree="",
         staged_base_sha="",
         testing_started_at=None,
+        auto_retries=0,
         detail=f"new work {candidate.head_sha[:12]} replaced {previous[:12]}; staging again",
     )
     if not moved:
@@ -476,6 +477,8 @@ def retry(session: Session, entry_id: str) -> MergeQueueEntry:
                 staged_base_sha="",
                 testing_started_at=None,
                 artifact_ref="",
+                # A person's retry is a fresh judgment: the automatic budget is back.
+                auto_retries=0,
                 detail="retried; waiting its turn",
             )
         except IntegrityError:
