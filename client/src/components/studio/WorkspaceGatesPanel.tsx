@@ -10,6 +10,7 @@ import {
 import { describeError } from "../../state/toastStore";
 import { GateCommandList, type DraftCommand } from "./GateCommandList";
 import { GateStatusHeader } from "./GateStatusHeader";
+import { Button } from "../ui/Button";
 import { PLACEHOLDER_HELP, gateCommandLabel, hasUnbalancedQuotes, insertAt } from "./gateCommand";
 import "./WorkspaceGatesPanel.css";
 
@@ -213,21 +214,25 @@ export function WorkspaceGatesPanel({
                     <span className="gate-card-meta">run in order, stop at the first failure</span>
                   </div>
 
-                  <div className="gate-chips" role="group" aria-label="Insert a placeholder">
-                    <span className="gate-chips-label">Insert</span>
-                    {Object.keys(placeholders).map((name) => (
-                      <button
-                        key={name}
-                        type="button"
-                        className="gate-chip"
-                        title={`${PLACEHOLDER_HELP[name] ?? name} — e.g. ${placeholders[name]}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => insertPlaceholder(name)}
-                      >
-                        {`{${name}}`}
-                      </button>
-                    ))}
-                  </div>
+                  {/* Folded: eight chips over every check list read as part of
+                      each command. Open when writing one. */}
+                  <details className="gate-chips-disclosure">
+                    <summary>Insert a placeholder</summary>
+                    <div className="gate-chips" role="group" aria-label="Insert a placeholder">
+                      {Object.keys(placeholders).map((name) => (
+                        <Button
+                          variant="plain"
+                          key={name}
+                          className="gate-chip"
+                          title={`${PLACEHOLDER_HELP[name] ?? name} — e.g. ${placeholders[name]}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => insertPlaceholder(name)}
+                        >
+                          {`{${name}}`}
+                        </Button>
+                      ))}
+                    </div>
+                  </details>
 
                   <GateCommandList
                     noun="check"
@@ -446,18 +451,22 @@ function TestSummary({
       </button>
       <span className="gate-test-status" aria-live="polite">
         {pending
-          ? "Running each check against the shared checkout — this can take a minute."
+          ? "Running each check on a clean copy of the last commit — this can take a minute."
           : !report
-            ? "Runs the checks above, unsaved edits included, against the shared checkout with sample ticket values. Nothing is saved."
+            ? "Runs the checks above, unsaved edits included, on a clean copy of the workspace's last commit with sample ticket values. Nothing is saved, and your checkout is never touched."
             : stale
               ? "Checks changed since the last test — run it again."
               : [
                   counts?.passed && `${counts.passed} passed`,
                   counts?.failed && `${counts.failed} failed`,
                   counts?.unavailable && `${counts.unavailable} couldn't run`,
+                  counts?.timeout && `${counts.timeout} timed out`,
                 ]
                   .filter(Boolean)
-                  .join(" · ") + ` — in ${report.repo_root}`}
+                  .join(" · ") +
+                (report.head
+                  ? ` — on a clean copy of ${report.repo_root} at ${report.head.slice(0, 12)}`
+                  : ` — nothing ran in ${report.repo_root}`)}
       </span>
     </div>
   );

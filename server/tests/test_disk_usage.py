@@ -11,13 +11,15 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.mcp.disk_usage_tool import disk_usage_tool
 from loregarden.mcp.tool_ids import READ_ONLY_MCP_TOOLS, McpTool
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     DiskCleanupEvent,
     DiskCleanupMethod,
@@ -30,7 +32,12 @@ from loregarden.models.domain import (
 )
 from loregarden.services.disk_usage import cleanup, store
 from loregarden.services.disk_usage.roots import ScanPlan, ScanRoot, WorktreeRef, scan_plan
-from loregarden.services.disk_usage.safety import SafetyContext, assess
+from loregarden.services.disk_usage.safety import (
+    SafetyContext,
+    assess,
+    build_context,
+    list_process_cwds,
+)
 from loregarden.services.disk_usage.scanner import (
     MIN_NODE_BYTES,
     KindHints,
@@ -38,6 +45,7 @@ from loregarden.services.disk_usage.scanner import (
     scan_roots,
 )
 from loregarden.services.git_subprocess import run_git
+from pydantic import ValidationError
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_ticket, make_workspace
 
@@ -472,6 +480,51 @@ def test_preview_then_execute_moves_only_confirmed_allowed_paths(
     assert [e.outcome for e in events] == [DiskCleanupOutcome.TRASHED]
 
 
+def test_execute_commits_its_events_and_drops_only_trashed_paths_from_the_scan(
+    isolated_db, repo, linked, real_context, tmp_path
+) -> None:
+    deps = repo / "node_modules"
+    _write(deps / "x.js")
+    with Session(isolated_db) as session:
+        plan = cleanup.preview(session, [str(deps), str(linked)])
+        _write(linked / "new-work.py")  # dirty now: refused, kept in the scan
+        with (
+            mock.patch.object(cleanup, "send2trash", side_effect=_fake_trash(tmp_path / "trash")),
+            mock.patch.object(cleanup, "remove_from_result") as dropped,
+        ):
+            result = cleanup.execute(session, plan.plan_id, [str(deps), str(linked)])
+
+    assert (result.trashed_count, result.refused_count) == (1, 1)
+    dropped.assert_called_once_with([str(deps)])
+    with Session(isolated_db) as other:
+        assert len(other.exec(select(DiskCleanupEvent)).all()) == 2
+
+
+def test_execute_that_trashes_nothing_leaves_the_scan_alone(
+    isolated_db, repo, linked, real_context
+) -> None:
+    with Session(isolated_db) as session:
+        plan = cleanup.preview(session, [str(linked)])
+        _write(linked / "new-work.py")
+        with mock.patch.object(cleanup, "remove_from_result") as dropped:
+            result = cleanup.execute(session, plan.plan_id, [str(linked)])
+
+    assert result.refused_count == 1
+    dropped.assert_not_called()
+
+
+def test_execute_with_no_paths_is_refused(isolated_db, repo, real_context) -> None:
+    _write(repo / "node_modules" / "x.js")
+    with Session(isolated_db) as session:
+        plan = cleanup.preview(session, [str(repo / "node_modules")])
+        with (
+            mock.patch.object(cleanup, "send2trash") as trash_mock,
+            pytest.raises(ValueError),
+        ):
+            cleanup.execute(session, plan.plan_id, [])
+    trash_mock.assert_not_called()
+
+
 def test_execute_refuses_a_refused_path_and_a_reused_plan(isolated_db, repo, real_context) -> None:
     _write(repo / "node_modules" / "x.js")
     with Session(isolated_db) as session:
@@ -572,6 +625,25 @@ def test_a_corrupt_stored_scan_raises_rather_than_reading_as_never_scanned(scan_
         store.latest_result()
 
 
+def _stored(entries: int) -> store.ScanResult:
+    stamp = datetime(2026, 11, 26, tzinfo=timezone.utc)
+    return store.ScanResult(started_at=stamp, finished_at=stamp, roots=[], tree=[], entries=entries)
+
+
+def test_the_stored_scan_is_read_once_and_again_when_it_changes(scan_file) -> None:
+    assert store.latest_result() is None, "nothing stored is never scanned"
+    store._write_result(_stored(1))
+    first = store.latest_result()
+
+    with mock.patch.object(store.ScanResult, "model_validate_json") as reread:
+        assert store.latest_result() is first, "an unchanged file is served from memory"
+    reread.assert_not_called()
+
+    store._write_result(_stored(2))
+    os.utime(scan_file, (1, 1))  # a different mtime, however fast the two writes were
+    assert store.latest_result().entries == 2
+
+
 # --- MCP tool --------------------------------------------------------------------
 
 
@@ -587,7 +659,7 @@ def test_the_tool_is_read_only_and_returns_names_and_sizes_only(isolated_db, tmp
     )
 
     with Session(isolated_db) as session:
-        answer = json.loads(disk_usage_tool(session, {}))
+        answer = json.loads(execute_tool(session, McpTool.DISK_USAGE.value, {}))
 
     assert McpTool.DISK_USAGE in READ_ONLY_MCP_TOOLS
     assert answer["tree"][0]["children"][0]["name"] == "secret.txt"
@@ -595,8 +667,8 @@ def test_the_tool_is_read_only_and_returns_names_and_sizes_only(isolated_db, tmp
 
 
 def test_the_tool_rejects_unknown_arguments(isolated_db) -> None:
-    with Session(isolated_db) as session, pytest.raises(ValueError, match="invalid arguments"):
-        disk_usage_tool(session, {"delete": "/"})
+    with Session(isolated_db) as session, pytest.raises(ValidationError, match="delete"):
+        execute_tool(session, McpTool.DISK_USAGE.value, {"delete": "/"})
 
 
 # --- API -------------------------------------------------------------------------
@@ -634,3 +706,78 @@ def test_execute_with_an_unknown_plan_is_a_conflict(client) -> None:
         "/api/machine/disk/cleanup/execute", json={"plan_id": "nope", "paths": ["/x"]}
     )
     assert response.status_code == 409
+
+
+# --- which processes sit in which directory --------------------------------------
+
+
+def _lsof_printing(stdout: str, returncode: int = 0):
+    return mock.patch(
+        "loregarden.services.disk_usage.safety.subprocess.run",
+        return_value=subprocess.CompletedProcess([], returncode, stdout=stdout, stderr="denied"),
+    )
+
+
+def test_lsof_fields_become_pid_command_and_directory():
+    # 13 has no command field; 14's name is not a path (an unreadable cwd).
+    with _lsof_printing("p12\ncpython\nn/Users/x\np13\nn/tmp\np14\ncbash\nnunknown\n", 1):
+        assert list_process_cwds() == [
+            ("12", "python", Path("/Users/x")),
+            ("13", "", Path("/tmp")),
+        ]
+
+
+def test_lsof_that_lists_nothing_is_no_answer():
+    with _lsof_printing("  \n", 1):
+        assert list_process_cwds() is None
+
+
+@pytest.mark.parametrize(
+    "failure", [FileNotFoundError("lsof"), subprocess.TimeoutExpired(["lsof"], 20)]
+)
+def test_lsof_that_cannot_run_is_no_answer(failure):
+    with mock.patch("loregarden.services.disk_usage.safety.subprocess.run", side_effect=failure):
+        assert list_process_cwds() is None
+
+
+def test_the_real_lsof_lists_this_process_in_its_directory():
+    cwds = list_process_cwds()
+    assert cwds is not None
+    assert (str(os.getpid()), Path.cwd().resolve()) in {
+        (pid, path.resolve()) for pid, _, path in cwds
+    }
+
+
+def test_the_safety_context_reads_only_active_worktrees_with_a_path_and_their_tickets(
+    isolated_db, tmp_path
+) -> None:
+    """The rows a cleanup refusal names come from here: an active checkout is
+    keyed by its resolved path and carries its ticket's state; a merged one, or
+    one with no path, is not a reason to refuse anything."""
+    live, merged = tmp_path / "live", tmp_path / "merged"
+    with Session(isolated_db) as session:
+        workspace = make_workspace(session)
+        ticket = make_ticket(session, workspace_id=workspace.id, state=TicketState.IN_PROGRESS)
+        other = make_ticket(session, workspace_id=workspace.id, external_id="lg-other-2")
+        run = make_agent_run(session, workspace_id=workspace.id, ticket_id=ticket.id)
+        for path, state, owner in (
+            (live, WorktreeState.ACTIVE, ticket),
+            (merged, WorktreeState.MERGED, other),
+            ("", WorktreeState.ACTIVE, other),
+        ):
+            session.add(
+                Worktree(
+                    workspace_id=workspace.id,
+                    agent_run_id=run.id,
+                    ticket_id=owner.id,
+                    worktree_path=str(path),
+                    branch="b",
+                    state=state,
+                )
+            )
+        session.commit()
+        with mock.patch("loregarden.services.disk_usage.safety.list_process_cwds", return_value=[]):
+            context = build_context(session, _plan(tmp_path / "repo"))
+
+    assert list(context.worktree_rows) == [live.resolve()]
+    assert context.ticket_states == {ticket.id: TicketState.IN_PROGRESS}

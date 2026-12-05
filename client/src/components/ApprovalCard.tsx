@@ -2,18 +2,29 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { AgentQuestion, Approval } from "../api/client";
+import {
+  defaultAnswers,
+  isOverride,
+  operatorQuestionMeta,
+  optionsNeedingWords,
+  stagedAnswers,
+} from "../lib/operatorQuestions";
+import { parkRejectLabel } from "../utils/approvalCriteria";
 import { BringInChangesButton } from "./BringInChangesButton";
 import { CloseOnlyActions } from "./CloseOnlyActions";
 import { PreparedActionPanel } from "./PreparedActionPanel";
+import { ApprovalReviewShots } from "./ApprovalReviewShots";
 import { MarkdownContent } from "./chat/MarkdownContent";
 import { exitActionCategoryLabel } from "./exitActionCategories";
 import { IgnoreApprovalModal } from "./IgnoreApprovalModal";
+import { OperatorQuestionDetails } from "./OperatorQuestionDetails";
 import { PermissionDetails } from "./PermissionDetails";
 import { RejectApprovalModal } from "./RejectApprovalModal";
 import { WaiveUnresolvedModal } from "./WaiveUnresolvedModal";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
+import { OperatorWords } from "./OperatorWords";
 import { Textarea } from "./ui/Textarea";
 
 export type ApprovalResolvePayload = {
@@ -151,11 +162,14 @@ export function ApprovalCard({
   hasDuplicate = false,
   isSubmitting,
   compact = false,
+  showWorkspace = true,
   collapsible = false,
   clampBrief = false,
   inspectLabel = "Inspect",
   onExpand,
   impactText,
+  stagedAnswer,
+  onOpenReview,
 }: {
   approval: Approval;
   onApprove: (payload?: ApprovalResolvePayload) => void;
@@ -169,6 +183,13 @@ export function ApprovalCard({
   hasDuplicate?: boolean;
   isSubmitting?: boolean;
   compact?: boolean;
+  /**
+   * Whether the subtitle names the approval's workspace. `false` where a
+   * heading above the card already does — the grouped inbox drawer — so the
+   * slug is not repeated once per card. The reader overlay's subtitle is
+   * unaffected: no heading is on screen there.
+   */
+  showWorkspace?: boolean;
   /** Clamp an over-tall body and offer `onExpand` instead of scrolling the rail. */
   collapsible?: boolean;
   /** Clamp a long brief in place, with its own toggle — for full-width surfaces. */
@@ -177,10 +198,21 @@ export function ApprovalCard({
   onExpand?: () => void;
   /** Replaces the approval's own impact — for surfaces that show part of it themselves. */
   impactText?: string;
+  /** An answer the operator already stated (to Baxter), preselected for them to confirm. */
+  stagedAnswer?: string;
+  /**
+   * Open this gate on the review page. Omitted where there is no route to open
+   * it into (a container pane, the review page itself), which removes the button.
+   */
+  onOpenReview?: () => void;
 }) {
   // A decision block is asked the way an agent's question is — same payload
   // shape, same options, same answer — so it shares the whole question path.
-  const isQuestion = approval.kind === "cli_question" || approval.kind === "block_decision";
+  // An operator question is asked the same way, with the agent's default
+  // preselected: the answer is a confirm or an override, never a decline.
+  const isOperatorQuestion = approval.kind === "operator_question";
+  const isQuestion =
+    approval.kind === "cli_question" || approval.kind === "block_decision" || isOperatorQuestion;
   const isPermission = approval.kind === "cli_permission";
   // A rework pause resolves through the same routing a gate does — approve to
   // accept the stage, reject to send the work back to a stage you pick — so it
@@ -194,8 +226,17 @@ export function ApprovalCard({
   // (route back, bring in changes, acceptance checklist) mean anything here.
   const isPark = approval.kind === "stage_park";
   const questions = useMemo(() => (isQuestion ? questionList(approval) : []), [approval, isQuestion]);
-  const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
-  const [customText, setCustomText] = useState<Record<string, string>>({});
+  const assumption = useMemo(() => operatorQuestionMeta(approval), [approval]);
+  const [picked, setAnswers] = useState<Record<string, string | string[]>>({});
+  const staged = useMemo(() => stagedAnswers(questions[0], stagedAnswer), [questions, stagedAnswer]);
+  // An operator question starts on the agent's default, or on the answer the
+  // operator already gave in chat; a pick replaces either.
+  const answers = useMemo(
+    () => ({ ...defaultAnswers(approval, questions[0]?.question), ...staged.answers, ...picked }),
+    [approval, questions, staged, picked],
+  );
+  const [typedText, setCustomText] = useState<Record<string, string>>({});
+  const customText = useMemo(() => ({ ...staged.custom, ...typedText }), [staged, typedText]);
   const [freeformResponse, setFreeformResponse] = useState("");
   const [alwaysAllowWorkspace, setAlwaysAllowWorkspace] = useState(false);
   const [allowForTicket, setAllowForTicket] = useState(false);
@@ -239,11 +280,16 @@ export function ApprovalCard({
     setRejectModalOpen(false);
     setWaiveModalOpen(false);
     retryLock.current = false;
+    // The approval object is re-fetched every poll; reset only when it is a different card.
   }, [approval.id]);
 
   const reworkActive = reworkEnabled && !!reworkStageKey;
+  const needingWords = useMemo(() => optionsNeedingWords(approval), [approval]);
+  const pickedOption = questions[0] ? answers[questions[0].question] : undefined;
+  const pickNeedsWords = typeof pickedOption === "string" && needingWords.includes(pickedOption);
   const canSubmit =
     (!isQuestion || answersComplete(questions, answers, freeformResponse)) &&
+    !(pickNeedsWords && !freeformResponse.trim()) &&
     (!reworkEnabled || !!reworkStageKey);
 
   const resolvePayload = (): ApprovalResolvePayload => ({
@@ -360,8 +406,19 @@ export function ApprovalCard({
             <span> · {approval.cli_adapter} permission</span>
           )}
           {isQuestion && approval.cli_adapter && <span> · {approval.cli_adapter} question</span>}
-          {!compact && approval.workspace_slug && <span> · {approval.workspace_slug}</span>}
+          {showWorkspace && !compact && approval.workspace_slug && (
+            <span> · {approval.workspace_slug}</span>
+          )}
         </div>
+        {/* A stage gate is what the review page walks: there the build is one
+            click away, with the criteria and the agent's captures beside it. */}
+        {onOpenReview && approval.kind === "workflow_gate" && approval.ticket_id && (
+          <div style={{ marginBottom: 8 }}>
+            <Button variant="primary" compact onClick={onOpenReview}>
+              {approval.stage_key === "playtest" ? "Playtest" : "Open in Review"}
+            </Button>
+          </div>
+        )}
         {isExitActionGate ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 8 }}>
             {humanRequired.map((action) => (
@@ -388,10 +445,16 @@ export function ApprovalCard({
           />
         )}
 
+        {/* The server sends a kit only where a person judges the work: a gate,
+            a decision question, a handover. A permission prompt never has one. */}
+        <ApprovalReviewShots ticketId={approval.ticket_id} kit={approval.review_kit} />
+
         {!!checklist.length && (
           <div className="approval-checklist">
             <div style={{ fontSize: "var(--fs-micro)", fontWeight: 700, color: "var(--ac2)" }}>
-              Testing checklist (notes only, not required to approve)
+              {approval.review_kit?.steps.length
+                ? "What to judge, from the review (notes only, not required to approve)"
+                : "Testing checklist (notes only, not required to approve)"}
             </div>
             {checklist.map((item, idx) => (
               <label
@@ -522,6 +585,7 @@ export function ApprovalCard({
 
         {isQuestion && questions.length > 0 && (
           <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 14 }}>
+            {assumption && <OperatorQuestionDetails meta={assumption} />}
             {questions.map((q) => (
               <div
                 key={q.question}
@@ -610,24 +674,12 @@ export function ApprovalCard({
                 />
               </div>
             ))}
-            <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: "var(--fs-micro)", color: "var(--txm)" }}>
-              Optional freeform reply (instead of structured answers)
-              <Textarea
-                value={freeformResponse}
-                onChange={(e) => setFreeformResponse(e.target.value)}
-                rows={3}
-                style={{
-                  width: "100%",
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: "1px solid var(--bd)",
-                  background: "var(--bg2)",
-                  color: "var(--tx)",
-                  fontSize: "var(--fs-small)",
-                  resize: "vertical",
-                }}
-              />
-            </label>
+            <OperatorWords
+              value={freeformResponse}
+              onChange={setFreeformResponse}
+              required={pickNeedsWords}
+              sentWithChoice={approval.kind !== "cli_question"}
+            />
           </div>
         )}
 
@@ -719,15 +771,18 @@ export function ApprovalCard({
               Answer in full view
             </button>
           ) : (
-            <button
-              type="button"
-              className="btn-secondary"
+            <Button
+              variant="secondary"
               style={{ flex: 1, borderRadius: 0, color: "var(--grl)" }}
               disabled={!canSubmit || isSubmitting}
               onClick={submitAnswers}
             >
-              Submit answers
-            </button>
+              {assumption
+                ? isOverride(assumption, answers, customText, freeformResponse)
+                  ? "Override & send back"
+                  : "Confirm"
+                : "Submit answers"}
+            </Button>
           )
         ) : showRecheckPrimary ? (
           <button
@@ -766,15 +821,17 @@ export function ApprovalCard({
             Retry without waiving
           </Button>
         ) : null}
-        <button
-          type="button"
-          className="btn-secondary"
-          style={{ flex: 1, borderRadius: 0, color: "var(--rdl)" }}
-          disabled={isSubmitting}
-          onClick={isGate ? () => setRejectModalOpen(true) : () => onReject()}
-        >
-          {isQuestion ? "Decline" : isPermission ? "Deny" : isPark ? "Leave parked" : "Reject"}
-        </button>
+        {/* An operator question is confirmed or overridden; Ignore closes one unanswered. */}
+        {!isOperatorQuestion && (
+          <Button
+            variant="secondary"
+            style={{ flex: 1, borderRadius: 0, color: "var(--rdl)" }}
+            disabled={isSubmitting}
+            onClick={isGate ? () => setRejectModalOpen(true) : () => onReject()}
+          >
+            {isQuestion ? "Decline" : isPermission ? "Deny" : isPark ? parkRejectLabel(approval) : "Reject"}
+          </Button>
+        )}
         {onIgnore && (
           <Button
             variant="secondary"

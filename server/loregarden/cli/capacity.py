@@ -22,16 +22,21 @@ from pathlib import Path
 
 from loregarden.cli.errors import UsageError
 from loregarden.db import session as db_session
-from loregarden.models.domain import CapacityPool, DockerFootprint, Workspace
-from loregarden.services.capacity_run import (
+from loregarden.models.domain import CapacityClass, CapacityPool, DockerFootprint, Workspace
+from loregarden.services.capacity_environment import (
     CALLER_CWD_ENV,
-    DEFAULT_STALL_SECONDS,
+    INSTRUMENT_SELECT_ENV,
     LEASE_ENV,
+    instrument_environment,
+)
+from loregarden.services.capacity_run import (
+    DEFAULT_STALL_SECONDS,
     CapacityQueueStalled,
     CapacityRequest,
     run_holding,
 )
 from loregarden.services.docker_capacity import CLASS_WEIGHTS
+from loregarden.services.push_footprint import PushFootprintError, resolve_push_footprint
 from sqlmodel import Session, select
 
 #: Still queued when the line stopped moving — not a ledger failure. EX_TEMPFAIL
@@ -64,25 +69,76 @@ def _caller_cwd() -> Path:
     return caller
 
 
+def _size(args: argparse.Namespace) -> tuple[DockerFootprint, float, int, dict[str, str]]:
+    """The claim's size: the flags, or the workspace's recorded push footprint.
+
+    The last item is what the held command is told about its recorded instrument.
+    """
+    if not args.push_command:
+        footprint = DockerFootprint(args.footprint) if args.footprint else DockerFootprint.CUSTOM
+        return footprint, args.cpus, args.memory_mb, {}
+    with Session(db_session.engine) as session:
+        try:
+            resolved = resolve_push_footprint(session, args.workspace, args.push_command)
+        except PushFootprintError as exc:
+            raise UsageError(str(exc)) from exc
+    _report(f"capacity: footprint {resolved.footprint.value} from {resolved.source}")
+    if resolved.instrument:
+        _report(f"capacity:   instrument {resolved.instrument}, for {resolved.instrument_for}")
+        if resolved.instrument_select:
+            _report(
+                f"capacity:   over {resolved.instrument_select} "
+                f"(${INSTRUMENT_SELECT_ENV}; the rest runs without it)"
+            )
+        else:
+            _report(
+                "capacity:   no instrument_select recorded, so the command applies it where its "
+                "script does; record one with loregarden_set_push_footprint"
+            )
+    environment = instrument_environment(resolved.instrument, resolved.instrument_select)
+    return resolved.footprint, resolved.cpus, resolved.memory_mb, environment
+
+
 def _run(args: argparse.Namespace) -> str:
     command = args.held_command[1:] if args.held_command[:1] == ["--"] else args.held_command
     if not command:
         raise UsageError("give the command to run after `--`")
-    if not args.footprint and not (args.cpus and args.memory_mb):
+    if args.push_command:
+        if not args.workspace:
+            raise UsageError("--push-command needs --workspace: footprints are per workspace")
+        if args.footprint or args.cpus or args.memory_mb:
+            raise UsageError(
+                "--push-command reads the footprint from the database; drop --footprint/--cpus/"
+                "--memory-mb, or drop --push-command"
+            )
+    elif not args.footprint and not (args.cpus and args.memory_mb):
         raise UsageError("pass --footprint, or both --cpus and --memory-mb")
+    capacity_class = CapacityClass(args.capacity_class)
+    if capacity_class is CapacityClass.SWEEP and not args.repo:
+        raise UsageError("--class sweep needs --repo: the limit is one sweep per repository")
+    if args.run_timeout is not None and args.run_timeout <= 0:
+        raise UsageError("--run-timeout must be above 0 seconds")
+    if args.priority is not None and not args.priority.strip():
+        raise UsageError(
+            "--priority needs a reason; it is kept on the lease and shown on the board"
+        )
 
     cwd = _caller_cwd()
-    db_session.init_db()
+    db_session.open_db(_report)
+    footprint, cpus, memory_mb, instrument_env = _size(args)
     request = CapacityRequest(
         label=args.label,
         pool=CapacityPool(args.pool),
-        footprint=DockerFootprint(args.footprint) if args.footprint else DockerFootprint.CUSTOM,
-        cpus=args.cpus,
-        memory_mb=args.memory_mb,
+        footprint=footprint,
+        cpus=cpus,
+        memory_mb=memory_mb,
         stall_seconds=args.stall_timeout,
         ttl_seconds=args.ttl,
         workspace_id=_workspace_id(args.workspace),
         parent_lease_id=args.parent_lease or None,
+        capacity_class=capacity_class,
+        repo_key=args.repo or "",
+        priority_reason=args.priority or "",
     )
     try:
         code = run_holding(
@@ -92,6 +148,8 @@ def _run(args: argparse.Namespace) -> str:
             report=_report,
             started_file=cwd / args.started_file if args.started_file else None,
             cwd=cwd,
+            run_timeout=args.run_timeout,
+            environ={**os.environ, **instrument_env},
         )
     except CapacityQueueStalled as stalled:
         _report(f"capacity: {stalled}")
@@ -120,6 +178,27 @@ def register(sub: argparse._SubParsersAction) -> None:
     )
     run.add_argument("--workspace", help="Workspace slug the work belongs to.")
     run.add_argument(
+        "--push-command",
+        help=(
+            "A pre-push command of --workspace: reserve the footprint recorded for it "
+            "(services/push_footprint.py) instead of --footprint. Read at run time."
+        ),
+    )
+    run.add_argument(
+        "--class",
+        dest="capacity_class",
+        choices=[kind.value for kind in CapacityClass],
+        default=CapacityClass.ORDINARY.value,
+        help=(
+            "sweep for a timing or mutation sweep: at most one per repository holds "
+            "at a time. Pushes and landings are ordinary (default) and never wait on it."
+        ),
+    )
+    run.add_argument(
+        "--repo",
+        help="The repository's git common directory; required with --class sweep.",
+    )
+    run.add_argument(
         "--stall-timeout",
         # The old name, still accepted: a worktree's wrapper calls the PRIMARY
         # checkout's CLI, so older wrappers keep passing it after this lands.
@@ -128,8 +207,9 @@ def register(sub: argparse._SubParsersAction) -> None:
         type=float,
         default=DEFAULT_STALL_SECONDS,
         help=(
-            "Give up the place in line when nothing ahead has finished for this many "
-            f"seconds (default {DEFAULT_STALL_SECONDS:.0f}). Time in a moving line never counts."
+            "Give up the place in line when nothing ahead has finished or been seen "
+            f"working for this many seconds (default {DEFAULT_STALL_SECONDS:.0f}). "
+            "Time in a moving line never counts."
         ),
     )
     run.add_argument(
@@ -140,7 +220,24 @@ def register(sub: argparse._SubParsersAction) -> None:
             f"${LEASE_ENV}, so a capacity run inside another nests automatically."
         ),
     )
+    run.add_argument(
+        "--priority",
+        metavar="REASON",
+        help=(
+            "Join the line ahead of every normal waiter (behind earlier priority ones), "
+            "for this reason. Never preempts a holder. The reason is shown on the board."
+        ),
+    )
     run.add_argument("--ttl", type=int, help="Lease TTL in seconds; renewed every third of it.")
+    run.add_argument(
+        "--run-timeout",
+        type=float,
+        help=(
+            "Stop the command after it has run this many seconds (SIGTERM, then SIGKILL), "
+            "exiting 124. Counted from the grant: time in line never counts. A hook's own "
+            "timeout would count the wait, which is why the workspace installer moves it here."
+        ),
+    )
     run.add_argument("--started-file", help="Touched just before the command starts.")
     run.add_argument(
         "held_command",

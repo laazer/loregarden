@@ -7,9 +7,6 @@ import type { ChatMode } from "../api/client";
  * are both facts the operator wants before typing, and a badge that only
  * appears when something is wrong teaches people to read its absence as
  * "loading" rather than as "fine".
- *
- * An aside gets its own `btw` pill next door, so this renders nothing for it —
- * an aside is read-only by design and labelling it a limitation would be a lie.
  */
 
 /** Fixes the operator can apply from here. Only for causes marked remediable. */
@@ -24,6 +21,7 @@ function fixFor(mode: ChatMode): ChatModeFix | null {
   if (!mode.remediable) return null;
   if (mode.cause === "adapter_cannot_execute") return "runtime";
   if (mode.cause === "adapter_needs_permission_bypass") return "runtime";
+  if (mode.cause === "adapter_cannot_research") return "runtime";
   if (mode.cause === "branch_not_checked_out") return "checkout";
   return null;
 }
@@ -31,7 +29,6 @@ function fixFor(mode: ChatMode): ChatModeFix | null {
 export function ChatModePill({
   mode,
   canAct,
-  asideMode = false,
   onFix,
 }: {
   mode: ChatMode | undefined;
@@ -42,12 +39,9 @@ export function ChatModePill({
    * regression dressed as a redesign.
    */
   canAct?: boolean;
-  /** Suppressed during a BTW aside, which carries its own label. */
-  asideMode?: boolean;
   /** Omit to render the reason without an action. */
   onFix?: (fix: ChatModeFix) => void;
 }) {
-  if (asideMode) return null;
   const resolved: ChatMode | undefined =
     mode ??
     (canAct === undefined
@@ -80,7 +74,8 @@ export function ChatModePill({
       title={title}
     >
       <span className="app-action-bar-pill-dot" aria-hidden />
-      <span>{acting ? "can act" : "advisory"}</span>
+      {/* A research thread is read-only by design, so it says what it is doing. */}
+      <span>{acting ? "can act" : mode_.cause === "research_thread" ? "researching" : "advisory"}</span>
       {fix && onFix ? (
         <button
           type="button"

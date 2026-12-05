@@ -771,6 +771,48 @@
   border-radius: 999px;
 }
 
+/* The hold sits under the tile's own foot rather than in it: the foot is a
+   single row, and a reason sentence squeezed beside Select wraps into it. */
+.plan-tile-under {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* --amb's quiet tint, not the danger pair: a hold is a refusal and not a
+   failure, and 90 open tickets drawn in red read as 90 broken ones. */
+.plan-tile-hold {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--amb) 30%, transparent);
+  background: color-mix(in srgb, var(--amb) 8%, transparent);
+}
+
+.plan-tile-hold-row {
+  margin: 0;
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.plan-tile-hold-label {
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.plan-tile-hold-label::after {
+  content: " · ";
+  font-weight: 400;
+  color: var(--txl);
+}
+
+.plan-tile-hold-row:not(:has(.plan-tile-hold-reason)) .plan-tile-hold-label::after {
+  content: "";
+}
+
 .lg-primitive-ticket-tile:has(.plan-tile-select input:checked) {
   border-color: var(--ac);
 }

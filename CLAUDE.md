@@ -5,7 +5,7 @@ Repository-level operating manual for Claude Code and other coding agents workin
 
 ## General Guidelines
 
-1. **Ask, don't assume.** If something is unclear, ask before writing a line. When running unattended, pick the most reasonable interpretation, proceed, and record the assumption with `loregarden_append_checkpoint` rather than blocking.
+1. **Ask, don't assume.** If something is unclear, ask before writing a line. When running unattended, pick the most reasonable interpretation, proceed, and put the question to the operator with `loregarden_ask_operator` (naming that interpretation as the default) rather than blocking.
 2. **Simplest solution for simple problems**, better solutions for hard ones. Do not add flexibility nothing needs yet.
 3. **Don't touch unrelated code**, but do surface smells you find as a separate issue.
 4. **Flag uncertainty explicitly.** Confidence without certainty causes more damage than admitting a gap. A small, low-risk experiment beats a confident guess.
@@ -89,7 +89,9 @@ marker-delimited, and both take `--check` for a read-only report:
     task workspace:docs  -- [--check] (--all | [--slug <slug>] <workspace-root>)
     task workspace:check -- (--all | <workspace-root>)   # both blocks, writes nothing
 
-The first carries loregarden's rules into that repo's pre-commit. The second carries the
+The first carries loregarden's rules into that repo's pre-commit, and wraps each of its
+pre-push commands in `capacity-run.sh --push-command <name>`, which reserves the footprint
+recorded for that command (`loregarden_set_push_footprint`) at push time. The second carries the
 *tools*, the half that was missing, into that repo's `AGENTS.md`. Everything above is true in
 blobert and lore-eden too, but an agent working there reads their AGENTS.md and not this file,
 so it has no way to learn that the ticket it was handed lives in a database rather than a file
@@ -371,8 +373,9 @@ one hides a defect that will resurface on someone else's branch.
 ## Agent Checkpoints (Autopilot / Autonomous Agents)
 
 When you are running unattended and hit a decision a human would normally make (an ambiguous
-requirement, a missing asset, an assumption you had to pick), record it with
-`loregarden_append_checkpoint` and continue. Never write a checkpoint file. If the work is
+requirement, a missing asset, an assumption you had to pick), ask it with
+`loregarden_ask_operator`, naming the default you proceed on, and continue; the gate waits for
+the operator's answer. `loregarden_append_checkpoint` is for an assumption nobody needs to answer. Never write a checkpoint file. If the work is
 genuinely blocked (broken dependency, unresolvable conflict), call `loregarden_block_ticket`
 and stop rather than inventing a way around it.
 
@@ -417,6 +420,17 @@ Applies to `server/**/*.py`. Enforce, beyond the automated gates:
   type switch; dispatch polymorphically or through a `typing.Protocol`. Same gate, same
   scoping; `# py-org: allow-isinstance` waives a line for genuinely foreign objects
   (`__eq__`, a `TypeDecorator`, a third-party payload not yet modeled).
+- **A ceiling is not a waiver.** A code site that is knowingly insufficient says so where it
+  is, with `# ceiling: <quantity at which this stops holding> — upgrade: <the path>` on the
+  line or in the comment block directly above it. The difference from `silent-ok:` /
+  `py-org: allow` / `ux-ok:` matters: a waiver asserts a rule should not apply here, while a
+  ceiling asserts the code *is* knowingly insufficient and names the quantity that closes it.
+  That quantity is what lets the site be CLOSED later against a measurement, where "this is
+  simplified" can only accumulate. `.lefthook/scripts/py_ceiling_marker_check.py` enforces the
+  shape, diff-scoped, and refuses a waiver offered as a ceiling; the marked sites are
+  enumerable beside the recorded claims through `loregarden_open_claims`
+  (`services/asserted_not_proven/`). As with `silent-ok:`, the quantity is a claim a reviewer
+  checks, not a comment to read past.
 - Migrations append-only, each guarding its own changes; never rewrite an applied id.
 - Test isolation via `unittest.mock` over `monkeypatch`, unless mocking handles the case poorly.
 - No ticket IDs in filenames.
@@ -494,6 +508,19 @@ A waiver asserting a control is decorative, or that a parent renders the empty s
 
 Beyond the gate, review what it cannot see: does the empty state say something useful, does the
 error name the thing that failed, does the loading state match the length of the wait.
+
+The `ts-unreachable` gate (`ts_unreachable_check.cjs`, loregarden only) keeps unused code tied to
+the work it waits for. It walks imports from `client/index.html` over the whole tree, so it also
+catches a module stranded by an import you removed elsewhere. A module the app does not reach is
+wired in, deleted with its tests, or says which open ticket needs it, in its own comment:
+
+    // kept-for: lg-hive-workplace-72 - the Pixi floor its click criteria need
+
+The marker covers what that module imports. `loregarden_get_ticket` returns a ticket's marked
+modules as `kept_code`, and `loregarden_doctor` (`kept_code_tickets`) reports a marker whose ticket
+is over or unknown. When you wire the code in, the gate fails until you remove the marker.
+`used-by: <repo path> - <reason>` is for a module only a script or a registry test loads. **Before
+deleting code as unused, look for its marker, then search open tickets for its name.**
 
 The `ts-theme` gate (`ts_theme_check.cjs`, loregarden only) keeps surfaces on the theme. Colors
 are defined once, as tokens on `:root` in `index.css`, and a light theme will arrive as a second
@@ -668,8 +695,12 @@ A fix that leaves nothing persisted (a crash, a wrong label, a typo) says
   `0138` reached live two weeks before it merged and locked every main build out of writing.
   `db/shared_database_guard.py` now refuses a migration `origin/main` does not ship. If it
   refuses you, use the MCP tools or a checkout of main; never `--allow-stale` around it.
-- **Backend edits need a reload:** `touch server/.self-improve-restart`. The dev server ignores
-  `.py` changes otherwise, and you will test stale code and believe your fix failed.
+- **Backend edits need a reload:** `./scripts/reload-backend.sh`. The dev server ignores
+  `.py` changes otherwise, and you will test stale code and believe your fix failed. The script
+  touches `server/.self-improve-restart` and waits for the dev-server supervisor's answer: a
+  build that does not import is **refused** (exit 1, traceback printed) and the previous build
+  keeps serving. A bare `touch` reloads too but tells you nothing. The server's output is in
+  `data/dev-server/server.log`, and `loregarden_doctor` reports a refused or failed reload.
 - **Pushing from a worktree no longer breaks the pre-push suite.** Git exports an absolute
   `GIT_DIR` into hooks when you push from a worktree; tests that build throwaway repos in
   `tmp_path` inherited it (`GIT_DIR` beats `cwd`) and died with `git add .` exit-128.
@@ -677,13 +708,41 @@ A fix that leaves nothing persisted (a crash, a wrong label, a typo) says
   `env -u GIT_DIR -u GIT_WORK_TREE` workaround is no longer needed. Still scrub the env if you
   invoke pytest yourself from a context that already has `GIT_DIR` set (e.g. nested in a hook),
   because the server's own git helpers pass the ambient environment through.
-- **Pre-push runs only the tests your commits reach.** `select_pytest_targets.py` walks the
-  import graph (string constants included, so `import_module("loregarden.x")` counts) and pytest
-  runs that subset; jest runs `--changedSince`. Anything unmappable (`conftest.py`,
-  `pyproject.toml`, a non-Python file, anything outside `server/`/`client/`) falls back to the
-  full suite, as does selecting zero tests. CI still runs everything, so a green push *predicts*
-  CI rather than proving it. `LOREGARDEN_FULL_TESTS=1` forces the full run;
+- **Pre-push runs only the tests nearest your commits, closest first.** `select_pytest_targets.py`
+  walks the import graph (string constants included, so `import_module("loregarden.x")` counts)
+  and pytest runs the tests within two imports of a changed module, plus those that read the
+  package's source or name a changed file; jest runs `--changedSince`. A landing
+  (`LOREGARDEN_TESTS_BASE`) runs the same nearest tests, capped at `LOREGARDEN_LAND_TEST_FILES`
+  (default 300), since its tree's PR still runs CI's full suite in the merge queue. A hook or repo script (`.lefthook/scripts/`,
+  `scripts/`) selects the tests that name it, or name a script that runs or imports it. A push
+  never runs the full server suite: it runs at most `LOREGARDEN_PUSH_TEST_FILES` (default 40)
+  files, closest first, and a change it cannot map (`conftest.py`, `pyproject.toml`, anything
+  outside `server/`/`client/`) or that reaches nothing runs what the rest of the diff reaches, or
+  an even sample, and a landing does the same within its own cap. CI and the merge queue run
+  everything before anything lands, so a green push *predicts* CI rather than proving it. Each
+  push prints its time against `LOREGARDEN_PUSH_BUDGET_SECONDS` (default 300) and logs it, with
+  any full-suite reason; `.lefthook/scripts/push_run_log.py report --repo .` gives the 7-day
+  median and fallback count. Any hook pytest run, push or landing, is stopped at
+  `LOREGARDEN_TEST_WALL_LIMIT_SECONDS` (default 1800) and fails, naming the slowest files and
+  the tests still running (`wall_limit.py`). Test files that passed on the same committed tree in the last day,
+  by hand or in an earlier push, are not run again (`pass_receipt.py`), so commit before the run
+  you want to count. `LOREGARDEN_FULL_TESTS=1` forces the full run;
   `LOREGARDEN_TESTS_BASE=<ref>` asks what a given range would run.
+
+- **Land a PR through the merge queue, not `gh pr merge`.** `loregarden_enqueue_merge
+  pr_number=<n> workspace_slug=loregarden` merges it onto main's tip, waits for the required
+  checks on that result, refuses it if any other check fails there, and lands it, so nobody
+  updates a stale branch by hand. A `PreToolUse` hook
+  (`.claude/hooks/pr_merge_queue_precheck.py`) refuses `gh pr merge` and names the call.
+  The queue pushes its staged commit onto the PR's branch, and adopts any push you make there.
+  To wait for it, run `./scripts/loregarden-cli.sh merge-queue wait <entry-id>` in the
+  background: exit 0 merged, 1 stopped (reason printed), 75 no verdict (its deadline passed, or
+  the server that runs the queue stopped answering). Do not write a polling loop.
+  What lands, the dev server then runs: on each CI poll tick it fast-forwards its own checkout
+  onto main and reloads when `server/` changed, once no agent work is in flight
+  (`services/follow_main.py`). A checkout on another branch, with local commits on main, or
+  with uncommitted changes to a landed file is left alone and reported by `loregarden_doctor`
+  (`server_follows_main`). `LOREGARDEN_FOLLOW_MAIN=0` pins the server to what you checked out.
 
 - Use `task dev` / `task server` / `task client`. Do not start servers ad-hoc.
 
@@ -691,8 +750,11 @@ A fix that leaves nothing persisted (a crash, a wrong label, a typo) says
 
 The gates encode the standards this repo has decided on. Tripping one is not an obstacle between
 you and your change; it *is* part of your change. Fix the cause and move on; do not ask which
-gate to skip, and never reach for `--no-verify`, `LEFTHOOK=0`, or `LEFTHOOK_EXCLUDE` (a
-`PreToolUse` hook denies the first of these outright).
+gate to skip, and never reach for `--no-verify`, `LEFTHOOK=0`, or `LEFTHOOK_EXCLUDE`.
+`agents/hook_bypass_guard.py` denies all three, plus `git commit -n` and `git -c
+core.hooksPath=…`, as a `PreToolUse` hook in this repo's `.claude/settings.json`, the
+loregarden plugin, and every Claude or Cursor run the control plane spawns; the permission
+bridge gives the same answer. Codex and opencode runs get no such hook.
 
 This includes the case that feels unfair: **a file already over a limit before you touched it.**
 The size, complexity and organization gates run on the whole staged file, not on your diff, so

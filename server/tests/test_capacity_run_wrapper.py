@@ -22,8 +22,9 @@ from pathlib import Path
 
 import pytest
 from loregarden.services.git_subprocess import run_git
+from tests.repo_paths import REPO_ROOT
+from tests.worktree_helpers import commit_on, git, make_repo
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = REPO_ROOT / ".lefthook" / "scripts" / "capacity-run.sh"
 
 #: Fails while its counter is below FAKE_FAILURES; then touches the started file
@@ -36,6 +37,10 @@ count_file="$FAKE_STATE/calls"
 calls=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
 echo "$calls" > "$count_file"
 echo "$*" >> "$FAKE_STATE/args"
+if [ -n "${FAKE_USAGE:-}" ]; then
+  echo "no workspace with slug 'nope'" >&2
+  exit 2
+fi
 if [ "$calls" -le "${FAKE_STALLS:-0}" ]; then
   echo "capacity: still queued for host capacity — 3 ahead, about 1800s" >&2
   exit 75
@@ -308,3 +313,304 @@ def test_the_label_names_the_branch_once(tmp_path, fake_cli, worktree, branch, p
 
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "label").read_text() == f"pre-push test · {place}"
+
+
+def test_a_command_under_a_held_parent_reserves_as_a_child_or_not_at_all(
+    tmp_path, fake_cli
+) -> None:
+    """lg-machine-resource-1923 R8c. A command run inside a held lease nests.
+
+    `loregarden capacity run` defaults `--parent-lease` to
+    `$LOREGARDEN_CAPACITY_LEASE_ID`, which is how a gate command — whose
+    environment `capacity_environment.child_environment` has stamped with the
+    gate child's lease id — reserves as a grandchild rather than queueing behind
+    its own top-level claim. That only works if this wrapper passes the variable
+    through, and it strips or rewrites several `LOREGARDEN_*` names on the way.
+
+    This pins the hang seen on lg-external-harness-1026: with the parent held by
+    the same thread, a top-level claim from inside it waits for room that only
+    its own completion frees. A child never waits, so the nesting is not an
+    optimisation — it is what stops the deadlock.
+    """
+    env = _env(tmp_path, fake_cli, LOREGARDEN_CAPACITY_LEASE_ID="lease-parent-1")
+    reader = tmp_path / "seen-lease"
+
+    result = subprocess.run(
+        _wrap("sh", "-c", f'printf "%s" "$LOREGARDEN_CAPACITY_LEASE_ID" > {reader}'),
+        env=env,
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert reader.read_text() == "lease-parent-1", (
+        "the wrapper dropped the held lease; the CLI inside it would then take a "
+        "top-level claim and wait behind the very lease that is holding it"
+    )
+
+
+def test_a_sweep_is_keyed_by_the_repository_every_worktree_shares(tmp_path, fake_cli) -> None:
+    """`--class sweep` passes the git common directory, so two worktrees share one slot."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_git(["init", "-q", "-b", "main"], cwd=repo, check=True)
+    # CI runners have no global identity; a commit without one exits 128.
+    run_git(["config", "user.email", "test@example.com"], cwd=repo, check=True)
+    run_git(["config", "user.name", "Test"], cwd=repo, check=True)
+    run_git(["commit", "-q", "--allow-empty", "-m", "root"], cwd=repo, check=True)
+    worktree = tmp_path / "wt"
+    run_git(["worktree", "add", "-q", "-b", "claude/sweep", str(worktree)], cwd=repo, check=True)
+    seen = []
+    for place in (repo, worktree):
+        (tmp_path / "args").unlink(missing_ok=True)
+        result = subprocess.run(
+            ["bash", str(WRAPPER), "mutation sweep", "--class", "sweep", "--", "true"],
+            env=_env(tmp_path, fake_cli),
+            cwd=place,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        seen.append((tmp_path / "args").read_text())
+
+    common = str((repo / ".git").resolve())
+    assert all(f"--class sweep --repo {common} " in args for args in seen), seen
+
+
+def test_ordinary_work_names_no_repository(tmp_path, fake_cli) -> None:
+    result = _without_terminal(tmp_path, fake_cli, "true")
+
+    assert result.returncode == 0, result.stderr
+    assert "--repo" not in (tmp_path / "args").read_text()
+
+
+# ---- --priority ------------------------------------------------------------
+
+
+def _wrap_priority(tmp_path: Path, fake_cli: Path, *priority: str, **extra: str):
+    return subprocess.run(
+        ["bash", str(WRAPPER), "fix push", "--footprint", "heavy", *priority, "--", "true"],
+        env=_env(tmp_path, fake_cli, **extra),
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_a_priority_reason_is_passed_to_the_cli(tmp_path, fake_cli) -> None:
+    result = _wrap_priority(tmp_path, fake_cli, "--priority", "unblocks the queue")
+
+    assert result.returncode == 0, result.stderr
+    assert "--priority unblocks the queue " in (tmp_path / "args").read_text()
+
+
+@pytest.mark.parametrize(
+    "priority",
+    [pytest.param(("--priority", "  "), id="blank"), pytest.param(("--priority",), id="missing")],
+)
+def test_a_priority_with_no_reason_stops_before_the_ledger(tmp_path, fake_cli, priority) -> None:
+    """Refused here: a CLI refusal would be retried for an hour as a broken ledger."""
+    result = _wrap_priority(tmp_path, fake_cli, *priority)
+
+    assert result.returncode == 2
+    assert "--priority needs a reason" in result.stderr
+    assert _calls(tmp_path) == 0
+
+
+def test_arguments_the_cli_refuses_are_not_retried_as_a_broken_ledger(tmp_path, fake_cli) -> None:
+    """An unknown workspace cannot be fixed by waiting; an hour of retries would hide it."""
+    result = subprocess.run(
+        _wrap("true"),
+        env=_env(tmp_path, fake_cli, FAKE_USAGE="1"),
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 2
+    assert _calls(tmp_path) == 1
+    assert "refused its arguments" in result.stderr
+
+
+def _old_primary(tmp_path: Path, fake_cli: Path, cli_source: str) -> Path:
+    """A primary checkout whose capacity CLI has only `cli_source`; its wrapper's path."""
+    tree = tmp_path / "old-checkout"
+    scripts = tree / ".lefthook" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("capacity-run.sh", "hook-noninteractive.sh"):
+        (scripts / name).write_text((WRAPPER.parent / name).read_text())
+    lib = tree / "scripts" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "primary-checkout.sh").write_text(
+        (REPO_ROOT / "scripts" / "lib" / "primary-checkout.sh").read_text()
+    )
+    (tree / "scripts" / "loregarden-cli.sh").write_text(fake_cli.read_text())
+    (tree / "scripts" / "loregarden-cli.sh").chmod(0o755)
+    cli_module = tree / "server" / "loregarden" / "cli" / "capacity.py"
+    cli_module.parent.mkdir(parents=True)
+    cli_module.write_text(cli_source)
+    return scripts / "capacity-run.sh"
+
+
+def test_an_old_primary_reserves_heavy_for_a_push_command_and_runs_without_a_timeout(
+    tmp_path, fake_cli
+) -> None:
+    """A workspace hook installed from a newer checkout, run against an older primary:
+    the push still queues (at the fallback size) instead of failing on a flag."""
+    wrapper = _old_primary(
+        tmp_path, fake_cli, 'run.add_argument("--stall-timeout")\nrun.add_argument("--priority")\n'
+    )
+    env = _env(tmp_path, fake_cli)
+    del env["LOREGARDEN_CAPACITY_CLI"]
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(wrapper),
+            "pre-push py-tests",
+            "--workspace",
+            "blobert",
+            "--push-command",
+            "py-tests",
+            "--run-timeout",
+            "600",
+            "--",
+            "true",
+        ],
+        env=env,
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "predates --push-command" in result.stderr
+    assert "predates --run-timeout" in result.stderr
+    args = (tmp_path / "args").read_text()
+    assert "--push-command" not in args and "--run-timeout" not in args
+    assert "--workspace blobert" in args and "--footprint heavy" in args
+
+
+def test_an_old_primary_queues_normally_and_says_the_priority_was_dropped(
+    tmp_path, fake_cli
+) -> None:
+    """A primary checkout whose CLI predates --priority would refuse the flag, and
+    the refusal would be retried as a broken ledger. The wrapper drops it instead."""
+    tree = tmp_path / "old-checkout"
+    scripts = tree / ".lefthook" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("capacity-run.sh", "hook-noninteractive.sh"):
+        (scripts / name).write_text((WRAPPER.parent / name).read_text())
+    lib = tree / "scripts" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "primary-checkout.sh").write_text(
+        (REPO_ROOT / "scripts" / "lib" / "primary-checkout.sh").read_text()
+    )
+    (tree / "scripts" / "loregarden-cli.sh").write_text(fake_cli.read_text())
+    (tree / "scripts" / "loregarden-cli.sh").chmod(0o755)
+    cli_module = tree / "server" / "loregarden" / "cli" / "capacity.py"
+    cli_module.parent.mkdir(parents=True)
+    cli_module.write_text('run.add_argument("--stall-timeout")\n')
+    env = _env(tmp_path, fake_cli)
+    del env["LOREGARDEN_CAPACITY_CLI"]
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(scripts / "capacity-run.sh"),
+            "fix",
+            "--footprint",
+            "heavy",
+            "--priority",
+            "urgent",
+            "--",
+            "true",
+        ],
+        env=env,
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "predates --priority" in result.stderr
+    args = (tmp_path / "args").read_text()
+    assert "--priority" not in args and "--footprint heavy" in args
+
+
+@pytest.fixture(name="workspace")
+def workspace_fixture(tmp_path) -> Path:
+    """Another workspace's clone, with origin/main fetched and no loregarden scripts."""
+    repo = make_repo(tmp_path)
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "push", "-q", "-u", "origin", "main")
+    return repo
+
+
+def _push_command(workspace: Path, tmp_path: Path, fake_cli: Path, staged: str):
+    ran = tmp_path / "ran"
+    env = {k: v for k, v in _env(tmp_path, fake_cli).items() if not k.startswith("GIT_")}
+    env |= {"LOREGARDEN_PUSH_STAGED": staged, "LOREGARDEN_PUSH_STAGED_BASE": "main"}
+    result = subprocess.run(
+        [
+            "bash",
+            str(WRAPPER),
+            "pre-push py-tests",
+            "--workspace",
+            "blobert",
+            "--push-command",
+            "py-tests",
+            "--",
+            "touch",
+            str(ran),
+        ],
+        env=env,
+        cwd=workspace,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return result, ran.exists()
+
+
+def test_a_staging_push_skips_another_workspaces_push_command(
+    workspace, tmp_path, fake_cli
+) -> None:
+    """blobert#117: the queue's push ran blobert's suites on its dirty checkout and failed."""
+    git(workspace, "branch", "pr", "main")
+    staged = commit_on(workspace, "pr", "work.txt", "work\n")
+
+    result, ran = _push_command(workspace, tmp_path, fake_cli, staged)
+
+    assert result.returncode == 0, result.stderr
+    assert not ran
+    assert _calls(tmp_path) == 0, "a skipped command must not queue for capacity"
+    assert "py-tests skipped: merge-queue staging push" in result.stdout
+
+
+def test_an_ordinary_commit_naming_itself_staged_still_runs_the_command(
+    workspace, tmp_path, fake_cli
+) -> None:
+    tip = git(workspace, "rev-parse", "origin/main").stdout.strip()
+
+    result, ran = _push_command(workspace, tmp_path, fake_cli, tip)
+
+    assert result.returncode == 0, result.stderr
+    assert ran
+    assert _calls(tmp_path) == 1

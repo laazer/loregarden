@@ -58,9 +58,14 @@ def build_world(session: Session) -> SurveyWorld:
         session, workspace_id=ws.id, external_id="lg-survey-m-1", title="Survey milestone",
         work_item_type=WorkItemType.MILESTONE,
     )  # fmt: skip
+    # No criteria to start with: the survey suites assert the COUNT a landed
+    # finding leaves on this ticket (appended -> 1, split -> 2), so the factory's
+    # runnable-by-default criterion would shift every one of those oracles. These
+    # tickets are never dispatched here, so the start hold does not reach them.
     feature = make_ticket(
         session, workspace_id=ws.id, external_id="lg-survey-f-2", title="Typed reference sources",
         work_item_type=WorkItemType.FEATURE, parent_ticket_id=milestone.id,
+        acceptance_criteria=[],
     )  # fmt: skip
     carrier = make_ticket(
         session, workspace_id=ws.id, external_id="lg-survey-f-3", title="Survey passes",

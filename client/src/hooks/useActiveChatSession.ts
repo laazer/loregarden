@@ -2,14 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
 import { api, type Approval } from "../api/client";
-import type { TicketSummary, WorkspaceRuntimeSettings } from "../api/client";
+import type { TicketDetail, TicketSummary, WorkspaceRuntimeSettings } from "../api/client";
 import { initiativeIdFromPath, ticketUuidForRef } from "../lib/appNavigation";
 import { chatScopeInitiativeId, chatScopeWorkspaceSlug, initiativeChatScope } from "../lib/chatScope";
-import { useTicketIdFromPath } from "../lib/useAppNavigation";
 import type { ChatMessageView } from "../components/chat/chatUtils";
 import type { ChatSession } from "../lib/chatSession";
-import { INITIATIVE_PLANNING, INITIATIVE_TRIAGE } from "../lib/dockChatPrompts";
+import { INITIATIVE_PLANNING, INITIATIVE_TRIAGE, workspaceThreadPromptKind } from "../lib/dockChatPrompts";
 import { chatPath } from "../lib/homeBaxter";
+import { isLanding } from "../lib/workflowHelpers";
 import { useInitiativeAgentStore } from "../state/initiativeAgentStore";
 import { useTicketRefStore } from "../state/ticketRefStore";
 import { useUiStore } from "../state/uiStore";
@@ -18,6 +18,7 @@ import { useBranchChatSession } from "./useBranchChatSession";
 import { chatScopeLabel, useChatScopeKey } from "./useChatScope";
 import { useInitiativeBaxterSession } from "./useInitiativeBaxterSession";
 import { planQueryKey, useInitiativePlanner } from "./useInitiativePlanner";
+import { useScreenTicket } from "./useScreenTicket";
 import { useTicketChatSession } from "./useTicketChatSession";
 import { useTriageSession } from "./useTriageSession";
 
@@ -37,8 +38,11 @@ export interface ChatArchive {
   sessionId: string;
   openSession: (id: string) => void;
   startNewChat: () => void;
-  /** Create a fresh thread and send into it — what a note's "new chat" does. */
-  sendInNewChat: (content: string) => Promise<unknown>;
+  /**
+   * Create a fresh thread and send into it — what a note's "new chat" does, and
+   * what the Home hand-off does with the files it carries.
+   */
+  sendInNewChat: (content: string, options?: { files?: File[] }) => Promise<unknown>;
   /**
    * Branch the open thread into a copy. Optional `body` is sent as the first
    * new turn on the fork. No-op when there is no session id yet.
@@ -100,7 +104,9 @@ export interface ActiveChatSession {
    * The branch this conversation's work sits on, when it has one.
    *
    * Read so the surfaces can offer branch-only actions — shipping a change, for
-   * one — without each of them working out where the branch comes from.
+   * one — without each of them working out where the branch comes from. Null
+   * for a ticket whose work ships in its tree's PR: a PR of its own branch
+   * would carry the same commits twice.
    */
   branch: string | null;
   /** Past threads of this conversation, or null when it keeps none. */
@@ -163,6 +169,17 @@ export interface ChatAgents {
   select: (id: string) => void;
 }
 
+// A workspace thread's two modes: Baxter as usual, or researching other projects.
+// The same thread either way; the mode decides the tools its next turn gets.
+const THREAD_MODES: readonly ChatAgentOption[] = [
+  { id: "general", label: "Baxter", description: "Ask about and change this workspace's work" },
+  {
+    id: "research",
+    label: "Research",
+    description: "Find projects that do something, checked in their source; records to the reference library",
+  },
+];
+
 // Baxter's two modes on an initiative. Behind them sit two agents with their
 // own threads, but the operator talks to one assistant: the mode says what it
 // is doing, not who it is.
@@ -211,8 +228,9 @@ export interface ScreenPrompts {
  * branch — which is safe because each guards its queries on having an id, so
  * the inactive one issues no requests.
  *
- * The ticket id is read from the path rather than `useParams`: this runs above
- * `<Routes>`, where no route has matched and params are always empty.
+ * The ticket id is read from the location rather than `useParams`: this runs
+ * above `<Routes>`, where no route has matched and params are always empty. The
+ * review page counts as showing a ticket; `useScreenTicket` says which.
  *
  * A screen that owns no conversation of its own — Studio, Queue, the Console —
  * still gets one: the workspace's Baxter thread, the same thread `/chat` shows.
@@ -225,8 +243,8 @@ export function useActiveChatSession(): ActiveChatSession {
   const branch = useUiStore((s) => s.branchTriageBranch);
 
   const onBranchTriage = pathname.startsWith("/branch-triage");
-  const pathTicketId = useTicketIdFromPath();
-  const ticketId = onBranchTriage ? null : pathTicketId;
+  const screenTicket = useScreenTicket();
+  const ticketId = onBranchTriage ? null : screenTicket.ticketId;
   // `/chat` composes for this thread itself, and Home's hero is the way into
   // the same one; a second composer for the same conversation would only open
   // the dock on top of the page already showing it.
@@ -248,7 +266,7 @@ export function useActiveChatSession(): ActiveChatSession {
   // Bound on the chat page too, though the composer half stays hidden there: the
   // model picker lives in the bar on every screen, and it is the same thread.
   const baxterSession = useBaxterChatSession(
-    !onBranchTriage && !ticketId && !plannerOnScreen ? chatScope : "",
+    !onBranchTriage && !ticketId && !screenTicket.resolving && !plannerOnScreen ? chatScope : "",
   );
   const baxterArchive: ChatArchive | null = chatScope
     ? {
@@ -441,9 +459,12 @@ export function useActiveChatSession(): ActiveChatSession {
       label: ticketContext(ticket),
       ticketId,
       pendingApprovals: pending,
-      branch: ticket?.branch || null,
+      branch: ticket?.ships_with ? null : ticket?.branch || null,
       promptKind: ticketSession.kind,
     };
+  }
+  if (screenTicket.resolving) {
+    return { ...none, composerBlocked: "Finding the ticket under review…" };
   }
   if (!chatScope) return none;
   return {
@@ -454,7 +475,17 @@ export function useActiveChatSession(): ActiveChatSession {
     archive: baxterArchive,
     model: baxterModel,
     maximisePath: chatPath(),
-    promptKind: baxterSession.kind,
+    promptKind: workspaceThreadPromptKind(baxterSession.kind, baxterSession.mode),
+    agents: {
+      options: THREAD_MODES,
+      active: baxterSession.mode,
+      select: (id) => {
+        baxterSession.setMode(id === "research" ? "research" : "general").catch(() => {
+          // silent-ok: setMode is a mutation carrying meta.errorTitle, so the global
+          // MutationCache toast names the failure and the switch stays where it was.
+        });
+      },
+    },
   };
 }
 
@@ -463,9 +494,15 @@ export function useActiveChatSession(): ActiveChatSession {
  * things that say which run Baxter is reading. The id alone until it loads.
  */
 export function ticketContext(
-  ticket: Pick<TicketSummary, "external_id" | "workflow_stage_key"> | undefined,
+  ticket:
+    | (Pick<TicketSummary, "external_id" | "workflow_stage_key"> &
+        Partial<Pick<TicketDetail, "active_orchestration" | "stages">>)
+    | undefined,
 ): string {
   if (!ticket) return "";
+  // The terminal stage's key is "done", which read as the ticket being done
+  // while its work was still landing.
+  if (ticket.stages && isLanding({ ...ticket, stages: ticket.stages })) return `${ticket.external_id} · landing`;
   return ticket.workflow_stage_key
     ? `${ticket.external_id} · ${ticket.workflow_stage_key}`
     : ticket.external_id;

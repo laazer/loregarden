@@ -10,6 +10,7 @@ they never depend on the shape of seed data.
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.worktree_helpers import make_repo
 
 WORKSPACE = "tree-filter-fixture"
 
@@ -57,7 +58,7 @@ def _set_state(client: TestClient, ticket_id: str, state: str) -> None:
 
 
 @pytest.fixture
-def hierarchy(client: TestClient) -> dict[str, str]:
+def hierarchy(client: TestClient, tmp_path) -> dict[str, str]:
     """A full-depth tree, following VALID_HIERARCHY (milestone > feature > capability > task).
 
     milestone_root (milestone, backlog)
@@ -69,10 +70,17 @@ def hierarchy(client: TestClient) -> dict[str, str]:
 
     task_leaf sits three ancestors deep, so a filter matching only it exercises the whole
     upward walk rather than a single parent hop.
+
+    The workspace has its own throwaway repository. Without one its tickets resolve to
+    the real checkout, and each ticket created reads that checkout's diff.
     """
     resp = client.post(
         "/api/workspaces",
-        json={"slug": WORKSPACE, "name": "Tree Filter Fixture"},
+        json={
+            "slug": WORKSPACE,
+            "name": "Tree Filter Fixture",
+            "repo_path": str(make_repo(tmp_path)),
+        },
     )
     assert resp.status_code == 201, resp.text
 
@@ -202,3 +210,37 @@ class TestTreeIntegrity:
 
     def test_no_matches_returns_empty_list(self, client: TestClient, hierarchy):
         assert _tree(client, "state=wont_do") == []
+
+
+def test_the_flat_list_counts_direct_children_per_row(client: TestClient, hierarchy):
+    """`GET /api/tickets` counts children for the whole page in one query; each
+    row still reports its own direct children, and a leaf reports zero."""
+    resp = client.get(f"/api/tickets?workspace={WORKSPACE}")
+    assert resp.status_code == 200, resp.text
+    counts = {row["id"]: row["child_count"] for row in resp.json()}
+
+    assert counts[hierarchy["milestone_root"]] == 1
+    assert counts[hierarchy["feature_mid"]] == 2
+    assert counts[hierarchy["capability_mid"]] == 1
+    assert counts[hierarchy["task_leaf"]] == 0
+    assert counts[hierarchy["lonely_milestone"]] == 0
+
+
+def test_ancestor_filter_returns_only_the_subtree_anchored_under_it(client: TestClient, hierarchy):
+    """The Ticket page reads its children this way rather than building the whole
+    workspace's tree. The ticket is the anchor its subtree hangs from; tickets
+    outside it are absent."""
+    tree = _tree(client, f"ancestor_ticket_id={hierarchy['feature_mid']}")
+
+    feature = _find(tree, hierarchy["feature_mid"])
+    assert feature is not None
+    assert {child["id"] for child in feature["children"]} == {
+        hierarchy["capability_mid"],
+        hierarchy["bug_leaf"],
+    }
+    assert _find(tree, hierarchy["task_leaf"]) is not None
+    assert hierarchy["lonely_milestone"] not in _ids(tree)
+
+
+def test_ancestor_filter_on_a_leaf_is_empty(client: TestClient, hierarchy):
+    assert _tree(client, f"ancestor_ticket_id={hierarchy['task_leaf']}") == []

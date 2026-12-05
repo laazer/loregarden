@@ -14,7 +14,9 @@ import pathlib
 from unittest.mock import patch
 from uuid import uuid4
 
+import pytest
 from loregarden.core.state_machine import StateMachine
+from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -27,6 +29,7 @@ from loregarden.models.domain import (
     StageStatus,
     Ticket,
     TicketState,
+    UpdateTicketRequest,
     WorkflowInstance,
     WorkflowStageDef,
     WorkflowTemplate,
@@ -45,9 +48,12 @@ from loregarden.services.parallel_stage import (
 )
 from loregarden.services.rework_feedback import render_rework_feedback, rework_reroute_count
 from loregarden.services.stage_verdict import StageVerdict, routing_outcome
+from loregarden.services.superseded_report_blocks import blocked_on_a_superseded_report
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
+from loregarden.testing.factories import findings_fragment
 from sqlmodel import Session, select
+from tests.source_ast import parse_source
 
 _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
 
@@ -102,7 +108,7 @@ def _pass_stdout() -> str:
 def _fail_stdout() -> str:
     return (
         "Narrative.\n<<<LOREGARDEN_STAGE_REPORT>>>\n"
-        '{"status": "fail", "confidence": 0.9, "reroute_to_stage": "plan"}\n'
+        f'{{"status": "fail", "confidence": 0.9, "reroute_to_stage": "plan"{findings_fragment("fail")}}}\n'
         "<<<END_STAGE_REPORT>>>\n"
     )
 
@@ -442,9 +448,17 @@ def test_mcp_complete_stage_schema_stays_pass_reject():
 # --------------------------------------------------------------------------- #
 
 
+def _rework_rounds(session: Session, ticket: Ticket) -> dict[str, int]:
+    """Charged rework rounds by the stage they send work to, zero ones left out."""
+    counts = {
+        key: rework_reroute_count(session, ticket, key) for key in ("plan", "spec", "implement")
+    }
+    return {key: count for key, count in counts.items() if count}
+
+
 def test_tool_then_sentinel_does_not_upgrade_or_double_reroute(db_session, tmp_path):
     """R8.1. Tool pass vetoed by incomplete checklist, then sentinel pass for
-    the same run: stage is not DONE; rework budget is not incremented twice."""
+    the same run: stage is not DONE; one rework round, back to the same stage."""
     ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
     _incomplete_handoff(db_session, ticket)
     run = _agent_run(
@@ -453,15 +467,13 @@ def test_tool_then_sentinel_does_not_upgrade_or_double_reroute(db_session, tmp_p
     OrchestrationCallbackService(db_session).complete_stage(
         orch, ticket, stage_key=stage.key, outcome="pass"
     )
-    after_tool = rework_reroute_count(db_session, ticket, stage.key)
+    assert _rework_rounds(db_session, ticket) == {}
     OrchestrationService(db_session).complete_run(
         run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
     )
     db_session.refresh(ticket)
     assert _stage_status(db_session, ticket, stage.key) is not StageStatus.DONE
-    after_both = rework_reroute_count(db_session, ticket, stage.key)
-    assert after_both == after_tool or after_both == 1
-    assert after_both < 2 or after_tool == after_both
+    assert _rework_rounds(db_session, ticket) == {"spec": 1}
 
 
 def test_sentinel_then_tool_does_not_mark_done(db_session, tmp_path):
@@ -680,7 +692,7 @@ def _sources() -> dict[str, str]:
 
 @functools.cache
 def _tree(relative: str) -> ast.Module:
-    return ast.parse(_sources()[relative], filename=relative)
+    return parse_source(_sources()[relative], relative)
 
 
 def _called_names(node: ast.AST) -> set[str]:
@@ -764,6 +776,7 @@ def _discovered_claimed_pass_done_writers() -> dict[str, bool]:
     return found
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_agent_facing_done_on_claimed_pass_writer_goes_through_derive_verdict():
     """R11.1 / R12.17. A new path that can mark DONE on a claimed pass must say
     which it is, and `derives` entries must actually call derive_verdict."""
@@ -1087,7 +1100,8 @@ def test_agent_reroute_context_is_kept_above_unresolved_names(db_session, tmp_pa
 
 
 def test_tool_pass_then_sentinel_fail_does_not_upgrade_or_double_reroute(db_session, tmp_path):
-    """Breaker / R8. Tool pass vetoed, then sentinel fail: fail wins, one rework round."""
+    """Breaker / R8. Tool pass vetoed, then sentinel fail: fail wins, one rework
+    round, along the stage's reject route."""
     ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
     _incomplete_handoff(db_session, ticket)
     run = _agent_run(
@@ -1096,15 +1110,13 @@ def test_tool_pass_then_sentinel_fail_does_not_upgrade_or_double_reroute(db_sess
     OrchestrationCallbackService(db_session).complete_stage(
         orch, ticket, stage_key=stage.key, outcome="pass"
     )
-    after_tool = rework_reroute_count(db_session, ticket, stage.key)
+    assert _rework_rounds(db_session, ticket) == {}
     OrchestrationService(db_session).complete_run(
         run, status=RunStatus.SUCCEEDED, stdout=_fail_stdout()
     )
     db_session.refresh(ticket)
     assert _stage_status(db_session, ticket, stage.key) is not StageStatus.DONE
-    after_both = rework_reroute_count(db_session, ticket, stage.key)
-    assert after_both == after_tool or after_both == 1
-    assert after_both < 2 or after_tool == after_both
+    assert _rework_rounds(db_session, ticket) == {"plan": 1}
 
 
 def test_member_result_from_run_is_a_failure_when_derived_not_pass(db_session, tmp_path):
@@ -1147,3 +1159,209 @@ def test_parallel_drivers_and_hotspots_do_not_call_derive_verdict():
         called = _called_names(_tree(relative))
         assert "derive_verdict" not in called, relative
         assert "collect_signals" not in called, relative
+
+
+# --------------------------------------------------------------------------- #
+# A judging agent's reject through the tool meets the finding bar (finding_bar)
+# --------------------------------------------------------------------------- #
+
+_COMPLETE_FINDING = {
+    "summary": "verify passes on an empty diff",
+    "blocking": True,
+    "trigger": "a ticket whose implement run changed nothing",
+    "path": "services/verify.py:check -> no files -> pass",
+    "impact": "an unimplemented ticket reaches the gate",
+    "judgment": "a hand-written report with no checkout, so no test can show it",
+}
+
+
+def _tool_reject(session: Session, tmp_path, findings):
+    ticket, orch, stage, _ = _running_ticket(
+        session, tmp_path, stage_key="verify", agent_id="verifier", stage_type="verify"
+    )
+    _agent_run(
+        session, ticket, orch, agent_id="verifier", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+    from loregarden.mcp.tools import execute_tool
+
+    arguments = {"run_id": orch.id, "stage_key": stage.key, "outcome": "reject"}
+    if findings is not None:
+        arguments["findings"] = findings
+    execute_tool(session, "loregarden_complete_stage", arguments)
+    session.refresh(ticket)
+    return ticket
+
+
+def test_a_tool_reject_with_a_complete_blocking_finding_routes_back(db_session, tmp_path):
+    ticket = _tool_reject(db_session, tmp_path, [_COMPLETE_FINDING])
+    assert ticket.workflow_stage_key == "plan"
+
+
+def test_a_tool_reject_with_no_complete_finding_completes_as_passed(db_session, tmp_path):
+    from loregarden.services.orchestrator_decisions import decisions_of
+
+    ticket = _tool_reject(db_session, tmp_path, [{**_COMPLETE_FINDING, "trigger": ""}])
+    assert ticket.workflow_stage_key == "implement"
+    [payload] = [
+        payload
+        for _, payload in decisions_of(db_session, [ticket.id])
+        if payload["decision"] == "reject_not_admitted"
+    ]
+    assert "gives no trigger" in payload["reason"] and payload["claimed"] == "reject"
+
+
+def test_a_tool_reject_with_no_findings_argument_is_held_to_the_bar(db_session, tmp_path):
+    assert _tool_reject(db_session, tmp_path, None).workflow_stage_key == "implement"
+
+
+def test_an_internal_complete_stage_reject_is_not_held_to_the_bar(db_session, tmp_path):
+    """A person's inbox reject reaches complete_stage with no findings at all."""
+    ticket, orch, stage, _ = _running_ticket(
+        db_session, tmp_path, stage_key="verify", agent_id="verifier", stage_type="verify"
+    )
+    OrchestrationCallbackService(db_session).complete_stage(
+        orch, ticket, stage_key=stage.key, outcome="reject"
+    )
+    db_session.refresh(ticket)
+    assert ticket.workflow_stage_key == "plan"
+
+
+# --------------------------------------------------------------------------- #
+# A requeue supersedes the claim of a run that started before it
+# --------------------------------------------------------------------------- #
+
+
+def _blocked_stdout() -> str:
+    return (
+        "Narrative.\n<<<LOREGARDEN_STAGE_REPORT>>>\n"
+        '{"status": "blocked", "confidence": 0.9}\n<<<END_STAGE_REPORT>>>\n'
+    )
+
+
+def _tool(session: Session, name: str, arguments: dict) -> dict:
+    return json.loads(execute_tool(session, name, normalize_tool_arguments(name, arguments)))
+
+
+def _requeued_with_blocked_run(
+    session: Session, tmp_path, *, blocked_after_requeue: bool
+) -> tuple[Ticket, OrchestrationRun, WorkflowStageDef]:
+    """A stage requeued, with a run reporting `blocked` before or after the requeue."""
+    ticket, orch, stage, _ = _running_ticket(session, tmp_path)
+
+    def blocked_run() -> None:
+        _agent_run(
+            session, ticket, orch, agent_id="spec", stage_key=stage.key, stdout=_blocked_stdout()
+        )
+
+    if not blocked_after_requeue:
+        blocked_run()
+    _tool(
+        session,
+        "loregarden_requeue_ticket",
+        {"ticket_id": ticket.id, "stage_key": stage.key, "reason": "The environment is fixed."},
+    )
+    if blocked_after_requeue:
+        blocked_run()
+    return ticket, orch, stage
+
+
+def _requeue_then_pass(
+    session: Session, tmp_path, *, blocked_after_requeue: bool
+) -> tuple[Ticket, WorkflowStageDef, dict]:
+    """A stage blocked by its run's report, requeued, then passed by the orchestrator."""
+    ticket, orch, stage = _requeued_with_blocked_run(
+        session, tmp_path, blocked_after_requeue=blocked_after_requeue
+    )
+    reply = _tool(
+        session,
+        "loregarden_complete_stage",
+        {"run_id": orch.id, "stage_key": stage.key, "outcome": "pass", "findings": []},
+    )
+    session.refresh(ticket)
+    return ticket, stage, reply
+
+
+def test_a_requeue_supersedes_a_blocked_report_from_before_it(db_session, tmp_path):
+    """blob-sprite-studio-227: the requeued stage's pass re-blocked on the old report."""
+    ticket, stage, reply = _requeue_then_pass(db_session, tmp_path, blocked_after_requeue=False)
+
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+    assert ticket.state is not TicketState.BLOCKED
+    assert "report:blocked" not in (ticket.blocking_issues or "")
+    assert (reply["accepted"], reply["verdict"], reply["stage_status"]) == (True, "pass", "done")
+
+
+def test_a_requeue_upstream_supersedes_a_later_stages_blocked_report(db_session, tmp_path):
+    """`requeue_stage` resets the BLOCKED stages after the requeued one; their old runs go too."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    _agent_run(
+        db_session,
+        ticket,
+        orch,
+        agent_id="backend_implementer",
+        stage_key="implement",
+        stdout=_blocked_stdout(),
+    )
+    OrchestrationService(db_session).update_ticket_manual(
+        ticket, UpdateTicketRequest(stage_key="implement", stage_status=StageStatus.BLOCKED)
+    )
+    _tool(
+        db_session,
+        "loregarden_requeue_ticket",
+        {"ticket_id": ticket.id, "stage_key": stage.key, "reason": "The environment is fixed."},
+    )
+
+    for key in (stage.key, "implement"):
+        reply = _tool(
+            db_session,
+            "loregarden_complete_stage",
+            {"run_id": orch.id, "stage_key": key, "outcome": "pass", "findings": []},
+        )
+        assert reply["accepted"] is True, reply
+
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, "implement") is StageStatus.DONE
+    assert ticket.state is not TicketState.BLOCKED
+
+
+def test_a_blocked_report_from_after_the_requeue_still_blocks(db_session, tmp_path):
+    ticket, stage, reply = _requeue_then_pass(db_session, tmp_path, blocked_after_requeue=True)
+
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.BLOCKED
+    assert "report:blocked" in reply["unresolved"]
+    assert (reply["ok"], reply["accepted"], reply["verdict"]) == (True, False, "blocked")
+    assert "report:blocked" in reply["overruled"]
+
+
+def test_complete_stage_reply_names_what_overruled_a_pass(db_session, tmp_path):
+    """A vetoed pass used to answer a bare ok:true; the reply now says what beat it."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    _incomplete_handoff(db_session, ticket)
+
+    reply = _tool(
+        db_session,
+        "loregarden_complete_stage",
+        {"run_id": orch.id, "stage_key": stage.key, "outcome": "pass", "findings": []},
+    )
+
+    assert reply["accepted"] is False
+    assert reply["verdict"] != "pass" and reply["stage_status"] != "done"
+    assert reply["unresolved"] and all(name in reply["overruled"] for name in reply["unresolved"])
+
+
+@pytest.mark.parametrize("blocked_after_requeue", [False, True])
+def test_the_invariant_finds_a_block_standing_on_a_superseded_report(
+    db_session, tmp_path, blocked_after_requeue
+):
+    """The pre-fix shape: re-blocked on `report:blocked` from a run older than the requeue."""
+    ticket, _, _ = _requeued_with_blocked_run(
+        db_session, tmp_path, blocked_after_requeue=blocked_after_requeue
+    )
+    db_session.refresh(ticket)
+    ticket.state, ticket.blocking_issues = TicketState.BLOCKED, "report:blocked"
+    db_session.add(ticket)
+    db_session.commit()
+
+    found = [v.ticket_id for v in blocked_on_a_superseded_report(db_session)]
+
+    assert (ticket.id in found) is not blocked_after_requeue

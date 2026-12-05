@@ -190,13 +190,13 @@ class TestInitiativeResolveViaCreate:
         ws = _workspace(db_session)
         initiative = _create_initiative(db_session, title="Numbers Stay Workspace")
         bare = resolve(db_session, str(initiative.ticket_number), workspace_id=ws.id)
-        assert bare is None or bare.id != initiative.id
+        assert bare is not None and bare.workspace_id == ws.id
         trailing = resolve(
             db_session,
             f"{ws.ticket_prefix}-noise-{initiative.ticket_number}",
             workspace_id=ws.id,
         )
-        assert trailing is None or trailing.id != initiative.id
+        assert trailing is not None and trailing.id == bare.id
 
 
 # --- AC5 / R5 MCP get / create parent= / list parent_external_id -------------
@@ -317,9 +317,14 @@ class TestInitiativeJoinSites:
             work_item_type=WorkItemType.MILESTONE,
             parent_ticket_id=initiative.id,
         )
+        feature = TicketService(db_session).create_ticket(
+            workspace_slug="loregarden",
+            title="Subtree Scope Feature",
+            work_item_type=WorkItemType.FEATURE,
+            parent_ticket_id=milestone.id,
+        )
         scope = collect_ticket_scope_ids(db_session, initiative.id)
-        assert initiative.id in scope
-        assert milestone.id in scope
+        assert scope == [initiative.id, milestone.id, feature.id]
 
     def test_compact_and_tree_null_safe_workspace_slug(self, db_session: Session):
         initiative = _create_initiative(db_session, title="Compact Null Safe")

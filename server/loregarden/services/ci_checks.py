@@ -132,12 +132,53 @@ def rollup(checks: list[GhCheck]) -> CIStatus:
     return CIStatus.PASSING
 
 
+def required_checks(checks: list[GhCheck]) -> list[GhCheck]:
+    """The checks the base branch's protection requires, as far as the read knows.
+
+    `isRequired` needs a pull request number, so a repository-wide listing
+    cannot ask for it and every check comes back None. All-None therefore means
+    "nobody said", and the conservative reading of that is "all of them": it
+    over-reports a failing optional check rather than hiding a failing required
+    one. All-False is different — that is GitHub saying none is required.
+    """
+    # lg-verdict-outcome-1637: on the listing path this is always empty, because
+    # `isRequired` cannot be asked for there. The fallback below is why that is
+    # safe rather than silent.
+    flagged = [check for check in checks if check.is_required is True]
+    if flagged:
+        return flagged
+    if checks and all(check.is_required is None for check in checks):
+        return checks
+    return []
+
+
+def required_rollup(checks: list[GhCheck]) -> CIStatus:
+    """`rollup` over the required checks only.
+
+    No checks at all is PENDING, as in `rollup`: a commit nothing has judged
+    yet has not passed. Checks that exist but none of which is required is
+    PASSING, not the empty PENDING: no required check is failing or pending.
+    """
+    if not checks:
+        return rollup(checks)
+    required = required_checks(checks)
+    if not required:
+        return CIStatus.PASSING
+    return rollup(required)
+
+
 def failing_checks(checks: list[GhCheck]) -> list[GhCheck]:
     return [check for check in checks if check_outcome(check) is PullRequestCheckOutcome.FAILING]
 
 
 def check_name(check: GhCheck) -> str:
     return check.name or check.context or "unnamed check"
+
+
+def actions_job_id(url: str) -> str | None:
+    """The GitHub Actions job a check's URL names; None when it is not an Actions job."""
+    match = _ACTIONS_JOB_URL.search(url)
+    return match.group(1) if match else None
 
 
 def failure_logs(repo_root: Path, checks: list[GhCheck]) -> FailureLogs:
@@ -152,14 +193,14 @@ def failure_logs(repo_root: Path, checks: list[GhCheck]) -> FailureLogs:
     for check in failing_checks(checks):
         name = check_name(check)
         url = check.details_url or check.target_url
-        match = _ACTIONS_JOB_URL.search(url)
-        if match is None:
+        job_id = actions_job_id(url)
+        if job_id is None:
             errors.append(f"{name}: not a GitHub Actions job, no log to read ({url or 'no URL'})")
             continue
         try:
             log = read_gh(
                 repo_root,
-                ["run", "view", "--job", match.group(1), "--log-failed"],
+                ["run", "view", "--job", job_id, "--log-failed"],
                 GH_TIMEOUT_SECONDS,
             )
         except GitHubReadError as exc:

@@ -1,17 +1,22 @@
 
 import type { Approval } from "../../api/chatTypes";
+import type { TicketTreeNode } from "../../api/types";
 import { duration } from "../../lib/duration";
 import type { ActiveRun } from "../../lib/queueSocket";
 import { LIVE_RUN_STATUSES } from "../../lib/runningTickets";
-import { TICKET_STATE_COLORS, runStatusLabel, stageStatusColor } from "../../lib/ticketStates";
+import { STATUS_TONE_COLORS } from "../../lib/statusTone";
+import { runStatusLabel, stageStatusTextColor } from "../../lib/ticketStates";
+import { stuckTicketTone } from "../../utils/blockKinds";
 import {
   needsMeReason,
   stageText,
   stateText,
+  type ShipsByTicket,
   type WorkItemRow,
   type WorkItemsSort,
   type WorkItemsSortKey,
 } from "../../lib/workItemsTable";
+import { hasParts, partsTag } from "../../lib/ticketParts";
 import { PrioBars } from "../PrioBars";
 import { Button } from "../ui/Button";
 import { TicketLink } from "../TicketLink";
@@ -31,6 +36,41 @@ const COLUMNS: Column[] = [
   { key: "parent", label: "Parent" },
 ];
 
+function WhyCell({
+  node,
+  approvals,
+  ships,
+  onOpenApproval,
+}: {
+  node: TicketTreeNode;
+  approvals: ReadonlyMap<string, Approval>;
+  ships: ShipsByTicket;
+  onOpenApproval: (ticketId: string) => void;
+}) {
+  const reason = needsMeReason(node, approvals.get(node.id), ships);
+  const ship = ships.get(node.id);
+  if (approvals.has(node.id) && node.workflow_stage_status === "awaiting") {
+    return (
+      <Button
+        variant="plain"
+        className="wi-why-link"
+        title="Open this approval in the inbox"
+        onClick={() => onOpenApproval(node.id)}
+      >
+        {reason}
+      </Button>
+    );
+  }
+  if (ship && ship.reason !== "never_reached_remote" && ship.pr_url) {
+    return (
+      <a href={ship.pr_url} target="_blank" rel="noreferrer" className="wi-why-link">
+        {reason}
+      </a>
+    );
+  }
+  return reason;
+}
+
 /**
  * One row per ticket; the title opens it in the Console, the parent opens the
  * parent. `showWhy` adds the reason a ticket is the operator's, for the
@@ -44,6 +84,7 @@ export function WorkItemsTable({
   onSort,
   showWhy,
   approvals,
+  ships,
   onOpenApproval,
 }: {
   rows: WorkItemRow[];
@@ -53,6 +94,8 @@ export function WorkItemsTable({
   showWhy: boolean;
   /** Each ticket's pending approval, by ticket id; names what an awaiting row is asked. */
   approvals: ReadonlyMap<string, Approval>;
+  /** Done tickets whose ship is not green, by ticket id. */
+  ships: ShipsByTicket;
   /** Opens the inbox on that ticket's approval. */
   onOpenApproval: (ticketId: string) => void;
 }) {
@@ -88,7 +131,7 @@ export function WorkItemsTable({
         </tr>
       </thead>
       <tbody>
-        {rows.map(({ node, parent }) => {
+        {rows.map(({ node, parent, partLabel }) => {
           const run = runs.get(node.id);
           const live = run ? LIVE_RUN_STATUSES.has(run.status) : false;
           return (
@@ -102,12 +145,14 @@ export function WorkItemsTable({
               <TicketLink className="wi-title" ticketId={node.id} title={node.title}>
                 {node.title}
               </TicketLink>
+              {node.children.length > 0 && hasParts(node) ? <span className="wi-parts">{partsTag(node.children)}</span> : null}
+              {partLabel ? <span className="wi-parts wi-parts--of">{partLabel}</span> : null}
             </td>
             <td className="wi-col-state">
-              <span className="wi-dot" style={{ background: TICKET_STATE_COLORS[node.state] }} aria-hidden />
+              <span className="wi-dot" style={{ background: STATUS_TONE_COLORS[stuckTicketTone(node)] }} aria-hidden />
               {stateText(node)}
             </td>
-            <td className="wi-col-stage" style={{ color: stageStatusColor(node.workflow_stage_status) }}>
+            <td className="wi-col-stage" style={{ color: stageStatusTextColor(node.workflow_stage_status) }}>
               {stageText(node)}
               {run ? (
                 <span className="wi-run" title={`Slot ${run.slot_number}`}>
@@ -126,18 +171,7 @@ export function WorkItemsTable({
             </td>
             {showWhy ? (
               <td className="wi-col-why">
-                {approvals.has(node.id) && node.workflow_stage_status === "awaiting" ? (
-                  <Button
-                    variant="plain"
-                    className="wi-why-link"
-                    title="Open this approval in the inbox"
-                    onClick={() => onOpenApproval(node.id)}
-                  >
-                    {needsMeReason(node, approvals.get(node.id))}
-                  </Button>
-                ) : (
-                  needsMeReason(node)
-                )}
+                <WhyCell node={node} approvals={approvals} ships={ships} onOpenApproval={onOpenApproval} />
               </td>
             ) : null}
           </tr>

@@ -21,6 +21,15 @@ LM Studio HTTP runner), and a kind that renews in two of them is a kind whose
 runs get killed on the third. The renewer here wraps `executor.execute` instead,
 so it measures exactly what the lease is supposed to mean — the thread
 supervising this run is still alive — for every adapter that exists now or later.
+
+**Renewed while the run waits for capacity, too.** A run is committed `RUNNING`
+before it queues for its host and docker leases, and that wait may last
+`agent_run_capacity_wait_seconds` (30 minutes) — three times the lease. Renewing
+only once capacity was granted let the sweep reap a run that was waiting its
+turn, and the waiting thread then launched the agent on the settled row anyway
+(run_f4bf51, 2026-11-03: 23 minutes in line, reaped at 10, a CLI spawned at 23).
+`supervised` is the one shape for both: renew, then wait, then check the run is
+still in flight before anything executes it.
 """
 
 from __future__ import annotations
@@ -29,11 +38,12 @@ import logging
 import os
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 
 from loregarden.db.session import engine
 from loregarden.models.domain import AgentRun, ProcessState, RunStatus
+from loregarden.services.capacity_errors import CapacityWaitStopped
 from loregarden.services.process_identity import liveness
 from sqlmodel import Session
 
@@ -45,7 +55,10 @@ logger = logging.getLogger(__name__)
 AGENT_RUN_LEASE = timedelta(minutes=10)
 
 #: How often the supervising thread stamps the lease while a run executes.
-RENEWAL_INTERVAL_SECONDS = 30.0
+#: Five renewals per lease window: a missed one or two still never expires a
+#: live run, and each renewal is a SQLite write lock per running agent (it was
+#: every 30s, twenty per window).
+RENEWAL_INTERVAL_SECONDS = 120.0
 
 #: A run in one of these has not finished, so its liveness is still a question.
 IN_FLIGHT = (RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
@@ -215,3 +228,63 @@ def lease_renewal(
     finally:
         stop.set()
         thread.join(timeout=5)
+
+
+class RunSettledBeforeStart(RuntimeError):
+    """A run was settled while it waited to start, so nothing may execute it."""
+
+
+class RunStoppedBeforeStart(RuntimeError):
+    """An operator stopped a run while it waited to start, so nothing may execute it.
+
+    Unlike `RunSettledBeforeStart` the row is still in flight: no agent ran, so
+    no executor will settle it. The caller settles it CANCELLED, which this
+    module cannot do itself (`OrchestrationService` already imports it).
+    """
+
+
+def ensure_still_in_flight(run_id: str) -> None:
+    """Raise unless `run_id` is still in flight and nobody has asked it to stop.
+
+    Its own short-lived session, like `renew_agent_run_lease`: whatever settled
+    the run (a cancel, its orchestration ending) wrote on another connection,
+    and the session driving the run may not see it yet.
+
+    A stop that lands as capacity is granted is caught here rather than by the
+    agent's own cancel poll, which would spawn the agent only to kill it.
+    """
+    with Session(engine) as session:
+        run = session.get(AgentRun, run_id)
+        status = run.status if run is not None else None
+        stop_asked = run is not None and run.cancel_requested_at is not None
+    if status in IN_FLIGHT and stop_asked:
+        raise RunStoppedBeforeStart(
+            f"Run {run_id} was stopped while it waited for capacity; no agent was started."
+        )
+    if status in IN_FLIGHT:
+        return
+    raise RunSettledBeforeStart(
+        f"Run {run_id} was {status.value if status else 'deleted'} while it waited for "
+        "capacity; not starting its agent on a settled run."
+    )
+
+
+@contextmanager
+def supervised(run_id: str, capacity: AbstractContextManager[object]) -> Iterator[None]:
+    """Renew `run_id`'s lease, hold `capacity`, and refuse a run settled meanwhile.
+
+    The order is the point. The renewal wraps the capacity wait because the
+    thread waiting is the run's supervisor and is alive; the in-flight check
+    follows the wait because the run can be settled during it, and an agent
+    spawned on a settled row works for nobody.
+
+    Raises `RunStoppedBeforeStart` when the run was stopped in line or as its
+    grant landed; the caller settles it.
+    """
+    with lease_renewal(run_id), ExitStack() as held:
+        try:
+            held.enter_context(capacity)
+        except CapacityWaitStopped as exc:
+            raise RunStoppedBeforeStart(str(exc)) from exc
+        ensure_still_in_flight(run_id)
+        yield

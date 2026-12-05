@@ -13,7 +13,9 @@ from loregarden.models.domain import (
     RunMessage,
     RunStatus,
     Ticket,
+    Workspace,
 )
+from loregarden.services import cli_settings
 from loregarden.services.run_steering import (
     MAX_MESSAGE_CHARS,
     POLL_INTERVAL_SECONDS,
@@ -37,7 +39,14 @@ class _FakeClock:
         self.now += seconds
 
 
-def _run(session: Session, ticket: Ticket, *, agent_id="planner", status=RunStatus.RUNNING):
+def _run(
+    session: Session,
+    ticket: Ticket,
+    *,
+    agent_id="planner",
+    status=RunStatus.RUNNING,
+    adapter="claude",
+):
     run = AgentRun(
         run_code="run_steer",
         ticket_id=ticket.id,
@@ -45,6 +54,7 @@ def _run(session: Session, ticket: Ticket, *, agent_id="planner", status=RunStat
         agent_id=agent_id,
         stage_key="plan",
         status=status,
+        runtime_exit_action_snapshot_json=json.dumps({"adapter": adapter}) if adapter else "",
     )
     session.add(run)
     session.commit()
@@ -52,8 +62,13 @@ def _run(session: Session, ticket: Ticket, *, agent_id="planner", status=RunStat
     return run
 
 
-def test_a_running_claude_agent_accepts_a_message(db_session: Session):
+def test_a_running_claude_agent_accepts_a_message(db_session: Session, monkeypatch):
+    monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
     ticket = db_session.exec(select(Ticket)).first()
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    workspace.cli_adapter = "claude"
+    db_session.add(workspace)
+    db_session.commit()
     run = _run(db_session, ticket)
 
     assert steer_refusal(run) == ""
@@ -71,18 +86,48 @@ def test_a_finished_run_cannot_be_steered(db_session: Session):
         queue_message(db_session, run, "too late")
 
 
-def test_a_cursor_agent_is_refused_with_the_reason(db_session: Session):
-    """cursor-agent exposes stream-json output but no --input-format, so there
-    is no channel to write into a run it is executing. Saying so beats
-    accepting a message that would never arrive."""
+def test_a_cursor_selected_run_is_refused_with_the_reason(db_session: Session, monkeypatch):
+    """R7.2 — steerability follows the selected harness, not get_agent().adapter."""
+    monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
     ticket = db_session.exec(select(Ticket)).first()
-    run = _run(db_session, ticket, agent_id="backend_implementer")
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    workspace.cli_adapter = "cursor"
+    db_session.add(workspace)
+    db_session.commit()
+    run = _run(db_session, ticket, agent_id="planner", adapter="cursor")
 
     refusal = steer_refusal(run)
     assert "cursor" in refusal
     assert "cannot receive input" in refusal
     with pytest.raises(ValueError):
         queue_message(db_session, run, "stop touching that file")
+
+
+def test_a_claude_selected_run_stays_steerable(db_session: Session, monkeypatch):
+    monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
+    ticket = db_session.exec(select(Ticket)).first()
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    workspace.cli_adapter = "claude"
+    db_session.add(workspace)
+    db_session.commit()
+    run = _run(db_session, ticket, agent_id="planner")
+    assert steer_refusal(run) == ""
+
+
+def test_an_unpinned_inherit_run_is_unsteerable_as_local(db_session: Session, monkeypatch):
+    """R7.2 — an inherit run on a local process default is not in STEERABLE_ADAPTERS.
+    Not a leftover empty string. The shipped default is claude (2843); pin local here."""
+    monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
+    monkeypatch.setattr(cli_settings.settings, "cli_adapter", "local")
+    ticket = db_session.exec(select(Ticket)).first()
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    workspace.cli_adapter = "default"
+    db_session.add(workspace)
+    db_session.commit()
+    run = _run(db_session, ticket, agent_id="planner", adapter="")
+    refusal = steer_refusal(run)
+    assert "cannot receive input" in refusal
+    assert "local" in refusal
 
 
 def test_an_empty_message_is_rejected(db_session: Session):
@@ -222,7 +267,7 @@ def test_a_broken_stdin_does_not_kill_the_run(db_session: Session):
 
 def test_the_api_reports_why_a_run_cannot_be_steered(client, db_session: Session):
     ticket = db_session.exec(select(Ticket)).first()
-    run = _run(db_session, ticket, agent_id="backend_implementer")
+    run = _run(db_session, ticket, agent_id="backend_implementer", adapter="cursor")
 
     listing = client.get(f"/api/runs/{run.id}/messages")
     assert listing.status_code == 200
@@ -362,7 +407,17 @@ def test_a_detached_run_that_has_already_finished_still_says_so(db_session: Sess
     db_session.add(run)
     db_session.commit()
 
-    assert steer_refusal(run) == "Run is succeeded, so there is nothing to steer."
+    assert steer_refusal(run) == "This run has finished, so there is nothing to steer."
+
+
+@pytest.mark.parametrize("status", [s for s in RunStatus if s is not RunStatus.RUNNING])
+def test_every_settled_status_reads_as_a_sentence(db_session: Session, status: RunStatus):
+    """The refusal was built from the enum value: "Run is succeeded"."""
+    ticket = db_session.exec(select(Ticket)).first()
+    refusal = steer_refusal(_run(db_session, ticket, status=status))
+
+    assert refusal.startswith("This run ") and refusal.endswith(", so there is nothing to steer.")
+    assert f"is {status.value}" not in refusal
 
 
 def test_a_detached_chat_run_is_still_pointed_back_at_the_chat(db_session: Session):

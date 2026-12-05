@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shlex
 import subprocess
 import sys
@@ -12,19 +13,38 @@ from pathlib import Path
 
 from loregarden.config import settings
 from loregarden.core.terminal_text import strip_ansi
-from loregarden.models.domain import GateOutcome, Ticket, WorkflowStageDef, Workspace
+from loregarden.models.domain import (
+    DockerFootprint,
+    GateOutcome,
+    OrchestrationRun,
+    Ticket,
+    TransitionScriptVerdict,
+    WorkflowStageDef,
+    Workspace,
+)
+from loregarden.services import orchestration_capacity, verbatim_files
 from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.gate_dry_run_checkout import throwaway_checkout
+from loregarden.services.gate_tree_guard import fingerprint, rewrite_message, rewritten
 from loregarden.services.git_subprocess import scrubbed_git_env
 from loregarden.services.handoff_store import HANDOFF_SCRATCH_SUBDIR, export_for_gate
-from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
+from loregarden.services.orchestration_profile import (
+    DEFAULT_GATE_TIMEOUT_SECONDS,
+    GatesConfig,
+    OrchestrationProfile,
+)
 from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.verbatim_files import VerbatimUnreadable
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TRANSITION_SCRIPT = "ci/scripts/run_workflow_transition_gates.py"
-GATE_TIMEOUT_SECONDS = 300
+
+#: How much of a timed-out command's output is kept on its result: the end,
+#: where a hung command's last words are.
+TIMEOUT_OUTPUT_TAIL = 2048
 
 #: `sysexits.h` EX_UNAVAILABLE, as raised by `.lefthook/scripts/
 #: gate_python_guard.py` when the interpreter is too old to run the gate at all.
@@ -50,6 +70,13 @@ class GateRunResult:
     command: str = ""
     stdout: str = ""
     stderr: str = ""
+    #: Commands that timed out once and were run again (the retry is recorded
+    #: whether it then passed or not).
+    timeout_retries: tuple[str, ...] = ()
+    #: What the workspace transition script said about this edge. UNMODELED is
+    #: a pass in which none of the script's gates ran, so it rides on the
+    #: result to the gate evaluation record instead of stopping at a log line.
+    transition_script: TransitionScriptVerdict = TransitionScriptVerdict.NOT_CONFIGURED
 
 
 @dataclass(frozen=True)
@@ -92,16 +119,24 @@ SAMPLE_EXTERNAL_ID = "SAMPLE-1"
 
 
 def sample_gate_context(
-    workspace: Workspace, *, from_stage: str = "implement", to_stage: str = "verify"
+    workspace: Workspace,
+    *,
+    from_stage: str = "implement",
+    to_stage: str = "verify",
+    repo_root: Path | None = None,
 ) -> dict[str, str]:
-    """Every placeholder a gate command may reference, filled for no ticket."""
+    """Every placeholder a gate command may reference, filled for no ticket.
+
+    `repo_root` is the tree the commands will run in; the shared checkout when
+    omitted, which is right for showing placeholders and wrong for running them.
+    """
     return _gate_context(
         workspace=workspace,
         ticket_id=SAMPLE_TICKET_ID,
         external_id=SAMPLE_EXTERNAL_ID,
         from_stage=from_stage,
         to_stage=to_stage,
-        repo_root=resolve_workspace_root(workspace),
+        repo_root=repo_root or resolve_workspace_root(workspace),
     )
 
 
@@ -161,8 +196,33 @@ def resolved_transition_script(profile: OrchestrationProfile, workspace: Workspa
     return str(script.relative_to(repo_root)) if script is not None else ""
 
 
+def _host_load() -> str:
+    """The host's 1-minute load average against its CPU count, in words."""
+    try:
+        one_minute = os.getloadavg()[0]
+    except OSError:  # silent-ok: no load average on this platform; the message says so
+        return "host load unknown"
+    return f"load average {one_minute:.1f} on {os.cpu_count() or '?'} CPUs"
+
+
+def _tail(output: bytes | str | None) -> str:
+    """The last TIMEOUT_OUTPUT_TAIL characters of a killed command's partial output.
+
+    `subprocess` hands partial output back as bytes on a timeout even in text
+    mode, and a command killed mid-write can end inside a UTF-8 sequence.
+    """
+    if not output:
+        return ""
+    text = output if type(output) is str else output.decode("utf-8", errors="replace")
+    return text.strip()[-TIMEOUT_OUTPUT_TAIL:]
+
+
 def _run_command(
-    command: str, cwd: Path, *, extra_env: dict[str, str] | None = None
+    command: str,
+    cwd: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
+    timeout: int = DEFAULT_GATE_TIMEOUT_SECONDS,
 ) -> GateRunResult:
     # A single malformed or unrunnable command entry (a typo'd Studio gate, a
     # checked-in script missing its execute bit) must degrade to a normal
@@ -197,7 +257,7 @@ def _run_command(
             env={**scrubbed_git_env(), **(extra_env or {})},
             capture_output=True,
             text=True,
-            timeout=GATE_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
     except OSError as exc:
@@ -206,12 +266,17 @@ def _run_command(
         return GateRunResult(
             ok=False, outcome=GateOutcome.UNAVAILABLE, message=str(exc), command=command
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        # Not UNAVAILABLE: the tool exists and was working. Under load a probe
+        # that answers in 4ms idle blew a 5s budget, and "could not run" sent
+        # the operator looking for a broken install (lg-milestone-that-2487).
         return GateRunResult(
             ok=False,
-            outcome=GateOutcome.UNAVAILABLE,
-            message=f"Gate command timed out after {GATE_TIMEOUT_SECONDS}s",
+            outcome=GateOutcome.TIMEOUT,
+            message=f"Gate command timed out after {timeout}s ({_host_load()})",
             command=command,
+            stdout=_tail(exc.stdout),
+            stderr=_tail(exc.stderr),
         )
 
     stdout = (completed.stdout or "").strip()
@@ -298,14 +363,96 @@ def gates_can_run(profile: OrchestrationProfile, workspace: Workspace) -> bool:
 def _blocking(result: GateRunResult) -> GateRunResult:
     """Stamp a failed command with the outcome that decides who handles it.
 
-    A command that could not run keeps UNAVAILABLE; anything else that failed is
-    a real gate failure. Collapsing the two — which `replace(result,
-    outcome="failed")` did unconditionally — is what sent a hung `npx` to an
-    agent to "fix".
+    A command that could not run keeps UNAVAILABLE, and one that ran out of
+    time keeps TIMEOUT; anything else that failed is a real gate failure.
+    Collapsing them — which `replace(result, outcome="failed")` did
+    unconditionally — is what sent a hung `npx` to an agent to "fix".
     """
-    if result.outcome is GateOutcome.UNAVAILABLE:
+    if result.outcome is not None and result.outcome.reached_no_verdict:
         return result
     return replace(result, outcome=GateOutcome.FAILED)
+
+
+def _outer_parent_lease_id(session: Session, ticket: Ticket) -> str | None:
+    outer = orchestration_capacity.enclosing_parent_lease(session, ticket)
+    return outer.id if outer is not None else None
+
+
+@dataclass(frozen=True)
+class _ParentCapacity:
+    """The run's standing claim for this transition, or the refusal instead."""
+
+    lease_id: str | None = None
+    refusal: GateRunResult | None = None
+
+
+def _parent_lease_for_gates(
+    session: Session,
+    profile: OrchestrationProfile,
+    workspace: Workspace,
+    ticket: Ticket,
+    *,
+    orch_run: OrchestrationRun | None,
+) -> _ParentCapacity:
+    """Find or take this run's parent host lease before the gate claims a child.
+
+    A refusal is returned as UNAVAILABLE rather than raised or skipped: a gate
+    that cannot find out whether it has capacity must not report PASSED, and
+    `gate_recovery` routes UNAVAILABLE to a person because no agent can fix a
+    busy machine.
+
+    `parent_capacity_footprint: none` means this run takes no parent and its
+    gates claim top-level leases, as they did before 1923 — still metered, just
+    paying the line once per transition. It is NOT a way to run gate commands
+    holding nothing.
+    """
+    footprint = profile.gates.parent_capacity_footprint
+    if (
+        orch_run is None
+        or footprint is DockerFootprint.NONE
+        or profile.gates.capacity_footprint is DockerFootprint.NONE
+        or not settings.docker_capacity_enabled
+    ):
+        return _ParentCapacity()
+    try:
+        reservation = orchestration_capacity.acquire_or_find_parent(
+            session,
+            orch_run=orch_run,
+            ticket=ticket,
+            workspace=workspace,
+            footprint=footprint,
+            outer_parent_lease_id=_outer_parent_lease_id(session, ticket),
+        )
+    except Exception as exc:  # noqa: BLE001 - reported as UNAVAILABLE; see docstring
+        logger.exception("Could not read the capacity ledger for run %s", orch_run.run_code)
+        return _ParentCapacity(
+            refusal=GateRunResult(
+                ok=False,
+                outcome=GateOutcome.UNAVAILABLE,
+                message=(
+                    "Gates did not run: the capacity ledger could not be read, so whether "
+                    f"this run holds host capacity is unknown — {exc}"
+                ),
+            )
+        )
+    if not reservation.granted:
+        return _ParentCapacity(
+            refusal=GateRunResult(
+                ok=False,
+                outcome=GateOutcome.UNAVAILABLE,
+                message=f"Gates did not run: {reservation.message}",
+            )
+        )
+    # A child left behind by a killed transition would refuse every later gate
+    # on this run for the life of the run: `reserve_child` refuses rather than
+    # queues, and the reaper extends an expired child while its parent is held.
+    orchestration_capacity.release_leaked_gate_children(session, reservation.lease_id)
+    # Excess booking is the intended mode, not a mis-sizing: a 0.5-cpu parent
+    # lends what it can to a 1.0-cpu SERVICE child and books the rest ahead of
+    # the queue. A parent that fully covered its children is unaffordable on this
+    # machine, so the trade is deliberate and bounded — at most 0.5 standing plus
+    # 0.5 excess per in-flight ticket (lg-machine-resource-1923 R7/R8).
+    return _ParentCapacity(lease_id=reservation.lease_id)
 
 
 def run_transition_gates(
@@ -317,8 +464,18 @@ def run_transition_gates(
     from_stage: str,
     to_stage: str,
     stage_def: WorkflowStageDef | None = None,
+    orch_run: OrchestrationRun | None = None,
 ) -> GateRunResult:
-    """Run configured gate commands after *from_stage* completes and before *to_stage*."""
+    """Run configured gate commands after *from_stage* completes and before *to_stage*.
+
+    `orch_run` is how the run-scoped parent capacity lease arrives
+    (lg-machine-resource-1923). The parent is acquired *here*, lazily on the
+    first transition gate of the run, so a failure to acquire has a
+    `GateRunResult` to report through rather than being a silent skip; the
+    gate's own claim is then a child of it and never queues. With no run — a
+    land verification, a standalone transition — gates take a top-level claim
+    and wait in line exactly as they did before.
+    """
     if not profile.gates.enabled:
         return GateRunResult(ok=True, outcome=GateOutcome.DISABLED, message="gates disabled")
 
@@ -360,6 +517,9 @@ def run_transition_gates(
             ok=True, outcome=GateOutcome.SKIPPED, message="no gate commands configured"
         )
 
+    parent = _parent_lease_for_gates(session, profile, workspace, ticket, orch_run=orch_run)
+    if parent.refusal is not None:
+        return parent.refusal
     try:
         lease = acquire_gate_capacity(
             session,
@@ -367,18 +527,69 @@ def run_transition_gates(
             ticket=ticket,
             workspace=workspace,
             transition=context["transition"],
-            # Every command is bounded by GATE_TIMEOUT_SECONDS, so this covers
-            # the whole run without a heartbeat.
-            ttl_seconds=GATE_TIMEOUT_SECONDS * (len(templates) + 2),
+            # Every command is bounded by its timeout and retried at most once,
+            # so this covers the whole run without a heartbeat.
+            ttl_seconds=_lease_ttl(profile.gates, templates),
+            parent_lease_id=parent.lease_id,
+            orchestration_run_id=orch_run.id if orch_run is not None else None,
         )
     except GateCapacityUnavailable as exc:
         return GateRunResult(ok=False, outcome=GateOutcome.UNAVAILABLE, message=str(exc))
     try:
         return _run_gate_commands(
-            session, ticket, repo_root, context, script, templates, env=lease.env
+            session,
+            ticket,
+            repo_root,
+            context,
+            script,
+            templates,
+            env=lease.env,
+            gates=profile.gates,
         )
     finally:
         lease.release(session)
+
+
+def _lease_ttl(gates: GatesConfig, templates: list[str]) -> int:
+    """Seconds the gate lease must outlive: every command twice, plus the script twice."""
+    budget = sum(gates.timeout_for(template) for template in templates)
+    return 2 * (budget + DEFAULT_GATE_TIMEOUT_SECONDS) + DEFAULT_GATE_TIMEOUT_SECONDS
+
+
+def _run_once_more_on_timeout(
+    command: str, cwd: Path, *, env: dict[str, str], timeout: int
+) -> GateRunResult:
+    """Run a gate command, and once more if it timed out.
+
+    A timeout on a loaded host is often only slowness; a second attempt costs
+    one more budget and spares a person a block that clears by itself. A
+    command that could not run (UNAVAILABLE) or that failed is not retried:
+    neither will change on its own.
+    """
+    first = _run_command(command, cwd, extra_env=env, timeout=timeout)
+    if first.outcome is not GateOutcome.TIMEOUT:
+        return first
+    logger.warning("gate command timed out, retrying once: %s — %s", command, first.message)
+    second = _run_command(command, cwd, extra_env=env, timeout=timeout)
+    if second.outcome is GateOutcome.TIMEOUT:
+        second = replace(second, message=f"{second.message}, on its retry too")
+    return replace(second, timeout_retries=(command,))
+
+
+def _run_judging_an_unchanged_tree(
+    command: str, repo_root: Path, *, env: dict[str, str], timeout: int
+) -> GateRunResult:
+    """The command's verdict, unless it passed and rewrote an existing file (`gate_tree_guard`)."""
+    before = fingerprint(repo_root)
+    result = _run_once_more_on_timeout(command, repo_root, env=env, timeout=timeout)
+    if not result.ok or before is None:
+        return result
+    after = fingerprint(repo_root)
+    changed = rewritten(before, after) if after is not None else []
+    if not changed:
+        return result
+    logger.warning("gate %r passed but rewrote %s", result.command, ", ".join(changed))
+    return replace(result, ok=False, outcome=GateOutcome.FAILED, message=rewrite_message(changed))
 
 
 def _run_gate_commands(
@@ -390,9 +601,12 @@ def _run_gate_commands(
     templates: list[str],
     *,
     env: dict[str, str],
+    gates: GatesConfig,
 ) -> GateRunResult:
     """Run the transition script, then each configured command, stopping at the first failure."""
     ran = 0
+    retried: list[str] = []
+    script_verdict = TransitionScriptVerdict.NOT_CONFIGURED
 
     # The workspace transition-gate script runs first, and tolerates transitions
     # it doesn't model: the orchestrator emits one edge per stage advance, but a
@@ -412,35 +626,75 @@ def _run_gate_commands(
             f"--checkpoints-dir {HANDOFF_SCRATCH_SUBDIR}",
             context,
         )
-        result = _run_command(script_command, repo_root, extra_env=env)
+        result = _run_judging_an_unchanged_tree(
+            script_command, repo_root, env=env, timeout=DEFAULT_GATE_TIMEOUT_SECONDS
+        )
+        retried += result.timeout_retries
         if result.ok:
             ran += 1
+            script_verdict = TransitionScriptVerdict.MODELED
         elif _is_undefined_transition(result):
-            logger.info(
-                "workspace transition script does not model transition %r; "
-                "treating as no gate for this edge and continuing",
+            # Still a pass: a script may gate only some edges. But never a quiet
+            # one. A stage renamed in the builder makes every edge the script
+            # keys by name land here, and an `info` line is reported nowhere.
+            script_verdict = TransitionScriptVerdict.UNMODELED
+            logger.warning(
+                "workspace transition script does not model transition %r; none of "
+                "its gates ran for this edge",
                 context["transition"],
             )
         else:
-            return _blocking(result)
+            blocked = _blocking(result)
+            # A script that could not run said nothing about the edge either way.
+            heard = blocked.outcome is None or not blocked.outcome.reached_no_verdict
+            return replace(
+                blocked,
+                transition_script=(TransitionScriptVerdict.MODELED if heard else script_verdict),
+            )
 
     # Profile- and stage-configured gate commands (lint, static analysis, etc.)
     # are objective checks with no such notion of an "unmodeled" transition, so
     # any failure blocks.
     for template in templates:
         command = format_gate_command(template, context)
-        result = _run_command(command, repo_root, extra_env=env)
+        result = _run_judging_an_unchanged_tree(
+            command, repo_root, env=env, timeout=gates.timeout_for(template)
+        )
+        retried += result.timeout_retries
         if not result.ok:
-            return _blocking(result)
+            return replace(
+                _blocking(result),
+                timeout_retries=tuple(retried),
+                transition_script=script_verdict,
+            )
         ran += 1
 
+    unmodeled = (
+        f"the workspace transition script does not model {context['transition']}, so none "
+        "of its gates ran for this edge"
+        if script_verdict is TransitionScriptVerdict.UNMODELED
+        else ""
+    )
     if ran == 0:
         return GateRunResult(
-            ok=True, outcome=GateOutcome.SKIPPED, message="no gate commands configured"
+            ok=True,
+            outcome=GateOutcome.SKIPPED,
+            message=unmodeled or "no gate commands configured",
+            timeout_retries=tuple(retried),
+            transition_script=script_verdict,
         )
 
+    message = f"passed {ran} gate command(s)"
+    if retried:
+        message += f"; {len(retried)} passed only on a retry after timing out"
+    if unmodeled:
+        message += f"; {unmodeled}"
     return GateRunResult(
-        ok=True, outcome=GateOutcome.PASSED, message=f"passed {ran} gate command(s)"
+        ok=True,
+        outcome=GateOutcome.PASSED,
+        message=message,
+        timeout_retries=tuple(retried),
+        transition_script=script_verdict,
     )
 
 
@@ -478,6 +732,17 @@ def run_gate_autofix(
         repo_root=repo_root,
     )
 
+    # Byte-exact files (`.gitattributes` -text) are put back after the fixers.
+    # Without knowing which they are, a fixer may not run at all.
+    try:
+        verbatim = verbatim_files.snapshot(repo_root)
+    except VerbatimUnreadable as exc:
+        return GateAutofixResult(
+            ran=False,
+            commands=[],
+            output=f"Fixers not run: cannot tell which files are byte-exact ({exc})",
+        )
+
     commands: list[str] = []
     chunks: list[str] = []
     for template in profile.gates.autofix_commands:
@@ -490,6 +755,13 @@ def run_gate_autofix(
         if body:
             chunks.append(f"$ {command}\n{strip_ansi(body)}")
 
+    restored = verbatim_files.restore(verbatim)
+    if restored:
+        logger.warning("Gate fixers rewrote byte-exact files in %s: %s", repo_root, restored)
+        chunks.append(
+            "Restored byte-exact files (.gitattributes -text) a fixer rewrote: "
+            + ", ".join(restored)
+        )
     return GateAutofixResult(ran=bool(commands), commands=commands, output="\n\n".join(chunks))
 
 
@@ -501,42 +773,63 @@ class GateDryRun:
     duration_ms: int
 
 
+@dataclass(frozen=True)
+class GateDryRunReport:
+    runs: list[GateDryRun]
+    #: The commit the clean copy held, or "" when no copy could be made.
+    head: str = ""
+
+
 def dry_run_gate_commands(
     workspace: Workspace,
     templates: list[str],
     *,
     from_stage: str,
     to_stage: str,
-) -> list[GateDryRun]:
-    """Run draft gate commands in the workspace's shared checkout, every one of
-    them, so an operator sees each command's verdict before a ticket does.
+) -> GateDryRunReport:
+    """Run draft gate commands on a clean copy of the workspace's HEAD, every
+    one of them, so an operator sees each command's verdict before a ticket does.
 
-    Unlike `run_transition_gates` this does not stop at the first failure — the
-    point is to see them all — and it runs no transition script, which needs a
-    real ticket's exported handoff to judge anything. Blank entries are
-    dropped, as the real run drops them.
+    Unlike `run_transition_gates` this does not stop at the first failure (the
+    point is to see them all), and it runs no transition script, which needs a
+    real ticket's exported handoff to judge anything. Blank entries are dropped,
+    as the real run drops them. Never in the shared checkout
+    (`gate_dry_run_checkout`), and a command that exits 0 after rewriting a file
+    fails here as it would at a transition (`gate_tree_guard`).
     """
-    repo_root = resolve_workspace_root(workspace)
-    repo_exists = repo_root.is_dir()
-    context = sample_gate_context(workspace, from_stage=from_stage, to_stage=to_stage)
-    runs: list[GateDryRun] = []
-    for template in templates:
-        if not template.strip():
-            continue
-        command = format_gate_command(template, context)
-        started = time.monotonic()
-        result = (
-            _run_command(command, repo_root)
-            if repo_exists
-            else GateRunResult(
-                ok=False,
-                outcome=GateOutcome.UNAVAILABLE,
-                message=f"Workspace repo path does not exist: {repo_root}",
-                command=command,
-            )
+    drafts = [template for template in templates if template.strip()]
+    with throwaway_checkout(resolve_workspace_root(workspace)) as checkout:
+        if checkout.path is None:
+            context = sample_gate_context(workspace, from_stage=from_stage, to_stage=to_stage)
+            refused = [
+                GateDryRun(
+                    template=template,
+                    command=format_gate_command(template, context),
+                    result=GateRunResult(
+                        ok=False, outcome=GateOutcome.UNAVAILABLE, message=checkout.refusal
+                    ),
+                    duration_ms=0,
+                )
+                for template in drafts
+            ]
+            return GateDryRunReport(runs=refused)
+        context = sample_gate_context(
+            workspace, from_stage=from_stage, to_stage=to_stage, repo_root=checkout.path
         )
-        elapsed = int((time.monotonic() - started) * 1000)
-        runs.append(
-            GateDryRun(template=template, command=command, result=result, duration_ms=elapsed)
+        runs = [_dry_run_one(template, context, checkout.path) for template in drafts]
+        return GateDryRunReport(runs=runs, head=checkout.head)
+
+
+def _dry_run_one(template: str, context: dict[str, str], tree: Path) -> GateDryRun:
+    command = format_gate_command(template, context)
+    started = time.monotonic()
+    before = fingerprint(tree)
+    result = _run_command(command, tree)
+    after = fingerprint(tree) if before is not None else None
+    changed = rewritten(before, after) if before is not None and after is not None else []
+    if result.ok and changed:
+        result = replace(
+            result, ok=False, outcome=GateOutcome.FAILED, message=rewrite_message(changed)
         )
-    return runs
+    elapsed = int((time.monotonic() - started) * 1000)
+    return GateDryRun(template=template, command=command, result=result, duration_ms=elapsed)

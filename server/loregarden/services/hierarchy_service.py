@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from loregarden.models.domain import (
     VALID_HIERARCHY,
+    AgentRetry,
     BlockedOn,
     Ticket,
     TicketTreeNode,
@@ -13,11 +14,30 @@ from loregarden.models.domain import (
 )
 from loregarden.services.ticket_dependencies import refuse_reparent_onto_a_prerequisite
 from loregarden.services.ticket_ids import respell_external_id
-from sqlmodel import Session, col, select
+from loregarden.services.ticket_split_view import split_ticket_ids
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from sqlmodel import Session, col, func, select
+
+#: SQLite's bound-parameter limit is far above this; it keeps one IN list small.
+_CHILD_COUNT_CHUNK = 500
 
 
 def child_count(session: Session, ticket_id: str) -> int:
-    return len(session.exec(select(Ticket).where(Ticket.parent_ticket_id == ticket_id)).all())
+    return child_counts(session, [ticket_id]).get(ticket_id, 0)
+
+
+def child_counts(session: Session, ticket_ids: list[str]) -> dict[str, int]:
+    """Direct children per ticket, counted in SQL. A ticket with none is absent."""
+    counts: dict[str, int] = {}
+    for start in range(0, len(ticket_ids), _CHILD_COUNT_CHUNK):
+        chunk = ticket_ids[start : start + _CHILD_COUNT_CHUNK]
+        rows = session.exec(
+            select(Ticket.parent_ticket_id, func.count())
+            .where(col(Ticket.parent_ticket_id).in_(chunk))
+            .group_by(Ticket.parent_ticket_id)
+        ).all()
+        counts.update({parent_id: count for parent_id, count in rows if parent_id})
+    return counts
 
 
 def collect_ticket_scope_ids(session: Session, ticket_id: str) -> list[str]:
@@ -66,6 +86,7 @@ def build_tree(
     stage_names: dict[str, str] | None = None,
     members: dict[str, list[str]] | None = None,
     blocked_on: dict[str, BlockedOn] | None = None,
+    agent_retry: dict[str, AgentRetry] | None = None,
     waiting_on: dict[str, list[WaitingOnRef]] | None = None,
 ) -> list[TicketTreeNode]:
     """Assemble a forest from a flat ticket list (roots = no parent).
@@ -77,8 +98,10 @@ def build_tree(
     stage_names = stage_names or {}
     members = members or {}
     blocked_on = blocked_on or {}
+    agent_retry = agent_retry or {}
     waiting_on = waiting_on or {}
     by_id = {t.id: t for t in tickets}
+    split_ids = split_ticket_ids(session, [t.id for t in tickets])
     workspace_slugs: dict[str | None, str] = {None: ""}
     for ticket in tickets:
         wid = ticket.workspace_id
@@ -116,7 +139,9 @@ def build_tree(
             workflow_stage_name=stage_names.get(ticket.id, ""),
             workflow_stage_status=ticket.workflow_stage_status,
             blocked_on=blocked_on.get(ticket.id),
+            agent_retry=agent_retry.get(ticket.id),
             waiting_on=waiting_on.get(ticket.id, []),
+            was_split=ticket.id in split_ids,
         )
 
     def member_node(ticket: Ticket) -> TicketTreeNode:
@@ -225,7 +250,7 @@ def _respell_subtree(session: Session, ticket: Ticket) -> None:
     """
     if ticket.workspace_id is None:
         return
-    workspace = session.get(Workspace, ticket.workspace_id)
+    workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         return
     for item in [ticket, *descendants_by_root(session, [ticket.id])[ticket.id]]:

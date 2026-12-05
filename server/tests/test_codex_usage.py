@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import httpx
+import pytest
 from loregarden.services import codex_usage, usage_service
 
 
@@ -187,6 +188,36 @@ def test_limits_from_usage_body_maps_api_windows():
     }
     assert limits["secondary"]["window_minutes"] == 300
     assert limits["secondary"]["used_percent"] == 10.0
+
+
+def _primary(window):
+    limits = codex_usage.limits_from_usage_body(
+        {"plan_type": "plus", "rate_limit": {"primary_window": window}}
+    )
+    return limits["primary"]
+
+
+def test_an_api_window_without_a_used_percent_is_no_window():
+    assert _primary({"limit_window_seconds": 18000, "reset_at": 1786400000}) is None
+
+
+def test_an_api_window_falls_back_to_resets_at():
+    assert _primary({"used_percent": 5, "resets_at": 1786400000}) == {
+        "used_percent": 5.0,
+        "resets_at": 1786400000,
+    }
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        {"used_percent": 5, "limit_window_seconds": 0, "reset_at": "soon"},
+        {"used_percent": 5, "reset_at": None},
+    ],
+    ids=["zero-seconds-and-a-text-reset", "no-seconds-and-no-reset"],
+)
+def test_an_api_window_keeps_only_the_fields_it_can_read(window):
+    assert _primary(window) == {"used_percent": 5.0}
 
 
 def test_fetch_codex_usage_prefers_live_api_meters(tmp_path):

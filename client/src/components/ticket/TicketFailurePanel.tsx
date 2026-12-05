@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useId, useMemo, useState } from "react";
 
 import { api } from "../../api/client";
 import type { TicketDetail } from "../../api/client";
@@ -8,7 +8,7 @@ import { isErrorLine, ticketFailure } from "../../lib/ticketFailure";
 import { formatShortTime } from "../../lib/ticketOutputs";
 import { buildTicketTimeline } from "../../lib/ticketTimeline";
 import { formatLocalTimestamp } from "../../lib/timestamps";
-import { blockKindLabel, blockKindMeaning } from "../../utils/blockKinds";
+import { agentFix, blockHeadline } from "../../utils/blockKinds";
 import { CopyValueButton } from "../CopyValueButton";
 import { Button } from "../ui/Button";
 
@@ -36,6 +36,8 @@ export function TicketFailurePanel({
   isActive: boolean;
   onOpenRunLog: (runId: string) => void;
 }) {
+  const [outputOpen, setOutputOpen] = useState(true);
+  const outputId = useId();
   // Same key and cadence as the Timeline's, so the two share one fetch.
   const ledger = useQuery({
     queryKey: ["ticket-ledger", ticket.id],
@@ -50,6 +52,9 @@ export function TicketFailurePanel({
   if (!failure || ledger.isPending) return null;
 
   const { blocked, message, error, visit, attempt, attemptNumber } = failure;
+  const headline = blockHeadline(ticket);
+  // An agent's fix is amber like any wait: red is for what needs someone.
+  const tone = blocked && !agentFix(ticket) ? "tf--bad" : "tf--warn";
   const stageKey = visit?.visit.stage_key ?? error?.stage_key ?? "";
   const stageName = ticket.stages.find((stage) => stage.key === stageKey)?.name ?? stageKey;
   const runCode = attempt?.run_code ?? error?.run_code ?? "";
@@ -70,7 +75,7 @@ export function TicketFailurePanel({
 
   return (
     <section
-      className={`tf ${blocked ? "tf--bad" : "tf--warn"}`}
+      className={`tf ${tone}`}
       aria-label={blocked ? "Blocking issue" : "Last run failed"}
     >
       <div className="tf-head">
@@ -86,16 +91,27 @@ export function TicketFailurePanel({
           ) : null}
         </div>
         <span className="tf-chip">
-          {blocked ? `Blocked${ticket.block_kind ? ` · ${blockKindLabel(ticket.block_kind)}` : ""}` : "Last run failed"}
+          {blocked ? headline.label : "Last run failed"}
         </span>
       </div>
 
-      {blocked && ticket.block_kind ? <p className="tf-sub">{blockKindMeaning(ticket.block_kind)}</p> : null}
+      {blocked && headline.meaning ? <p className="tf-sub">{headline.meaning}</p> : null}
 
       {lines.length > 0 ? (
-        <div className="tf-out">
+        <div className={outputOpen ? "tf-out" : "tf-out is-collapsed"}>
           <div className="tf-out-head">
-            <span className="tf-out-title">{attempt?.error_tail ? "Agent run output" : "What stopped it"}</span>
+            <Button
+              variant="plain"
+              className="tf-out-toggle"
+              aria-expanded={outputOpen}
+              aria-controls={outputId}
+              onClick={() => setOutputOpen((open) => !open)}
+            >
+              <span className="tf-out-chevron" aria-hidden>
+                ▸
+              </span>
+              <span className="tf-out-title">{attempt?.error_tail ? "Agent run output" : "What stopped it"}</span>
+            </Button>
             {runCode ? <span className="tf-out-run">{runCode}</span> : null}
             <span className="tf-out-actions">
               <CopyValueButton value={output} what="the failure output" className="tf-out-action">
@@ -109,7 +125,7 @@ export function TicketFailurePanel({
             </span>
           </div>
           {/* Scrolls when a long message overflows it, so it takes focus for the keys. */}
-          <ol className="tf-lines" tabIndex={0} aria-label="Failure output">
+          <ol id={outputId} className="tf-lines scroll-focus-ring" tabIndex={0} aria-label="Failure output" hidden={!outputOpen}>
             {lines.map((line, index) => (
               <li key={index} className={isErrorLine(line) ? "is-error" : undefined}>
                 {line || " "}

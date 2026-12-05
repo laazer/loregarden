@@ -1,6 +1,9 @@
 """MCP tools for the reference survey (`services.reference_survey`).
 
-Four tools, each with an `action`, registered in `tool_registry.EXTENDED_TOOLS`:
+Four tools, each with an `action`. Three are registered in
+`tool_registry.EXTENDED_TOOLS`; the queue is an operation shared with the
+reference library's routes (`services/operations/survey_queue.py`), and only its
+schema is here:
 
 - `loregarden_survey_queue` — propose a source, list the queue, request a
   continuation or scoped pass, read a source's whole record or its coverage.
@@ -37,27 +40,18 @@ from loregarden.models.domain.survey_enums import (
     SurveyEpistemic,
     SurveyFindingClaim,
     SurveyPassAction,
-    SurveyPassMode,
     SurveyPassOutcome,
-    SurveyQueueAction,
     SurveyReadState,
     SurveyRecordAction,
-    SurveySourceKind,
 )
 from loregarden.models.domain.work_item_types import WorkItemType
-from loregarden.services.reference_survey import passes, queue, record, report
-from loregarden.services.reference_survey.discovery import enqueue_found
-from loregarden.services.reference_survey.initiatives import link_initiative, unlink_initiative
-from loregarden.services.reference_survey.library import library_row
-from loregarden.services.reference_survey.schedule import ReviewNowIn, review_now
+from loregarden.services.reference_survey import passes, record, report
 from loregarden.services.reference_survey.schemas import (
     EvidenceIn,
     FindingIn,
     PassFinishIn,
-    PassRequestIn,
     ReadIn,
     RetractIn,
-    SourceIn,
     TicketWriteIn,
     UnknownOpenIn,
     UnknownUpdateIn,
@@ -66,7 +60,6 @@ from loregarden.services.reference_survey.ticket_writer import (
     publish_retraction,
     write_findings_to_ticket,
 )
-from loregarden.services.reference_survey.upstream import check_upstream_by_id
 
 
 def _values(enum: type) -> list[str]:
@@ -96,12 +89,21 @@ _NEW_TICKET = {
         "workspace_slug": string_prop(
             "Which of the source's workspaces the ticket belongs to; required when it serves several."
         ),
-        "parent": string_prop("Parent ticket external id. Hierarchy is checked before creating."),
+        "parent": string_prop(
+            "Parent ticket external id. Hierarchy is checked before creating. Omit it for "
+            "something to adopt that no ticket covers: it is filed under 'Adopt from <source>' "
+            "in the workspace's findings milestone, made if absent."
+        ),
         "work_item_type": enum_string_prop("Work item type (default task).", _values(WorkItemType)),
+        "area": string_prop(
+            "The project area it is for, by slug or <workspace>/<slug> label (the brief lists "
+            "the source's areas). With no parent it is filed under that area's home ticket; "
+            "omitted, the source's one area in this workspace is used when it has exactly one."
+        ),
         "description": string_prop("The spec. The finding itself goes in block, not here."),
         "priority": integer_prop("1-3, 1 highest (default 3)."),
     },
-    "required": ["title", "parent", "description"],
+    "required": ["title", "description"],
 }
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -118,46 +120,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "more) and unlink_initiative undoes that; check_upstream reads the repository's "
             "newest commit and how far it has moved since review; review_now puts the source first "
             "in line and dispatches its waiting pass now (a surveyed source first gets a scoped "
-            "pass on `question`), or says what holds it; status returns a source's whole "
+            "pass on `question`), or says what holds it; set_auto_rereview with "
+            "`excluded` takes a source out of auto re-review (withdrawing a queued re-review) or "
+            "puts it back; status returns a source's whole "
             "record (passes, tickets touched, findings, unknowns, coverage); coverage returns "
             "the directory map with what every pass read, each count with its denominator."
-        ),
-        "inputSchema": tool_schema(
-            properties={
-                "action": enum_string_prop("What to do.", _values(SurveyQueueAction)),
-                "workspace_slugs": string_list_prop(
-                    "enqueue: every workspace whose backlog the source should answer; the first is "
-                    "home. A URL already known gains these workspaces instead of a second survey."
-                ),
-                "workspace_slug": string_prop("list: only sources serving this workspace."),
-                "kind": enum_string_prop("enqueue: what the source is.", _values(SurveySourceKind)),
-                "url": string_prop("enqueue: repository or https URL."),
-                "name": string_prop("enqueue: display name (default: last URL segment)."),
-                "question": string_prop(
-                    "enqueue/request_pass/review_now: what the source or pass is meant to answer. "
-                    "Optional: without one, a pass reads for what would serve the workspaces and "
-                    "initiatives it serves (review_now: only for a surveyed source)."
-                ),
-                "queued_reason": string_prop("enqueue: why it is worth reading now (optional)."),
-                "priority": integer_prop("enqueue: lower runs first (default 100)."),
-                "source_id": _SOURCE_ID,
-                "mode": enum_string_prop(
-                    "request_pass: continuation or scoped.",
-                    [SurveyPassMode.CONTINUATION.value, SurveyPassMode.SCOPED.value],
-                ),
-                "paths": string_list_prop(
-                    "request_pass: map paths to read; empty lets the feeder slice the map."
-                ),
-                "limit": integer_prop("list: max rows (default 50)."),
-                "discovery_id": string_prop(
-                    "enqueue: the discovery run this find belongs to (from its brief); the find "
-                    "then serves the run's workspaces and initiatives."
-                ),
-                "initiative_id": string_prop(
-                    "link_initiative/unlink_initiative: the initiative, by UUID or external id."
-                ),
-            },
-            required=["action"],
         ),
     },
     {
@@ -332,73 +299,6 @@ def _dump(payload: Any) -> str:
 Handler = Callable[[Session, dict[str, Any]], Any]
 
 
-def _enqueue(session: Session, args: dict[str, Any]) -> dict:
-    body = _model(SourceIn, args)
-    enqueued = (
-        enqueue_found(session, body, args["discovery_id"])
-        if args.get("discovery_id")
-        else queue.enqueue_source(session, body)
-    )
-    return {
-        "ok": True,
-        "source_id": enqueued.source.id,
-        "status": enqueued.source.status.value,
-        "approval_id": enqueued.source.approval_id,
-        "workspaces_attached": enqueued.attached,
-        "scoped_pass_id": enqueued.scoped_pass.id if enqueued.scoped_pass else None,
-    }
-
-
-def _list(session: Session, args: dict[str, Any]) -> dict:
-    workspace_id = (
-        report.workspace_id_for(session, args["workspace_slug"])
-        if args.get("workspace_slug")
-        else None
-    )
-    return {
-        "queue": queue.queue_listing(
-            session, workspace_id=workspace_id, limit=args.get("limit") or 50
-        )
-    }
-
-
-def _request_pass(session: Session, args: dict[str, Any]) -> dict:
-    survey_pass = queue.request_pass(session, _model(PassRequestIn, args))
-    return {"ok": True, "pass_id": survey_pass.id, "ordinal": survey_pass.ordinal}
-
-
-def _link(session: Session, args: dict[str, Any]) -> dict:
-    result = link_initiative(session, args["source_id"], args["initiative_id"], actor="agent")
-    return result.model_dump()
-
-
-def _check_upstream(session: Session, args: dict[str, Any]) -> dict:
-    row = library_row(session, check_upstream_by_id(session, args["source_id"]))
-    return row.model_dump(mode="json")
-
-
-def _review_now(session: Session, args: dict[str, Any]) -> dict:
-    body = ReviewNowIn(question=args.get("question") or "")
-    return review_now(session, args["source_id"], body).model_dump()
-
-
-def _unlink(session: Session, args: dict[str, Any]) -> dict:
-    return unlink_initiative(session, args["source_id"], args["initiative_id"]).model_dump()
-
-
-_QUEUE: dict[SurveyQueueAction, Handler] = {
-    SurveyQueueAction.ENQUEUE: _enqueue,
-    SurveyQueueAction.LIST: _list,
-    SurveyQueueAction.REQUEST_PASS: _request_pass,
-    SurveyQueueAction.STATUS: lambda s, a: report.source_status(s, a["source_id"]),
-    SurveyQueueAction.COVERAGE: lambda s, a: passes.coverage_report(s, a["source_id"]),
-    SurveyQueueAction.LINK_INITIATIVE: _link,
-    SurveyQueueAction.UNLINK_INITIATIVE: _unlink,
-    SurveyQueueAction.CHECK_UPSTREAM: _check_upstream,
-    SurveyQueueAction.REVIEW_NOW: _review_now,
-}
-
-
 def _reads(session: Session, args: dict[str, Any]) -> dict:
     reads = _READS.validate_python(args.get("reads") or [])
     if not reads:
@@ -491,10 +391,6 @@ def _dispatch(
     return _dump(table[action](session, args))
 
 
-def survey_queue_tool(session: Session, arguments: dict[str, Any]) -> str:
-    return _dispatch(_QUEUE, SurveyQueueAction, session, arguments)
-
-
 def survey_pass_tool(session: Session, arguments: dict[str, Any]) -> str:
     return _dispatch(_PASS, SurveyPassAction, session, arguments)
 
@@ -508,7 +404,6 @@ def survey_write_tool(session: Session, arguments: dict[str, Any]) -> str:
 
 
 HANDLERS = {
-    McpTool.SURVEY_QUEUE.value: survey_queue_tool,
     McpTool.SURVEY_PASS.value: survey_pass_tool,
     McpTool.SURVEY_RECORD.value: survey_record_tool,
     McpTool.SURVEY_WRITE.value: survey_write_tool,

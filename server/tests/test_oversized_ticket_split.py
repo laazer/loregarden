@@ -17,19 +17,21 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
-from loregarden.services.git_branch import resolve_ticket_branch
+from loregarden.services.branch_names import resolve_ticket_branch
+from loregarden.services.hierarchy_service import build_tree
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.oversized_ticket_split import (
-    MAX_ACCEPTANCE_CRITERIA,
+    SPLIT_AT_ACCEPTANCE_CRITERIA,
     SplitOutcome,
     split_oversized_ticket,
 )
 from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.ticket_split_view import ticket_split
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.testing.factories import NO_REPO, make_ticket
 from sqlmodel import Session, select
 
-CRITERIA = [f"AC{n} — criterion number {n}" for n in range(1, MAX_ACCEPTANCE_CRITERIA + 2)]
+CRITERIA = [f"AC{n} — criterion number {n}" for n in range(1, SPLIT_AT_ACCEPTANCE_CRITERIA + 2)]
 
 
 def _reply(groups: list[list[str]], *, work_item_type: str = "capability") -> str:
@@ -151,6 +153,94 @@ def test_a_split_that_drops_a_criterion_is_refused(db_session: Session, oversize
     callbacks.attach_artifact.assert_called_once()
 
 
+def _reply_with(**overrides) -> str:
+    """A reply that would split cleanly, with ``overrides`` on the first child."""
+    _, _, fenced = _reply(HALVES).partition("```json\n")
+    payload = json.loads(fenced.removesuffix("\n```"))
+    payload["children"][0].update(overrides)
+    return json.dumps(payload)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "no JSON here",
+        json.dumps({}),
+        json.dumps({"children": None}),
+        json.dumps({"children": "ab"}),
+        json.dumps({"children": {"a": 1}}),
+        json.dumps({"children": ["a", "b"]}),
+        _reply([CRITERIA]),
+        _reply(HALVES, work_item_type="milestone"),
+        _reply_with(work_item_type="epic"),
+        _reply_with(external_id=None),
+        _reply_with(title=" "),
+        _reply_with(priority=None),
+        _reply_with(priority="high"),
+        _reply_with(priority=4),
+        _reply_with(acceptance_criteria=None),
+        _reply_with(children="x"),
+        _reply_with(
+            children=[{"external_id": "leaf", "title": "Leaf", "work_item_type": "task"}],
+        ),
+    ],
+    ids=[
+        "prose",
+        "no-children",
+        "null-children",
+        "string-children",
+        "object-children",
+        "non-object-child",
+        "one-child",
+        "wrong-type",
+        "unknown-type",
+        "no-id",
+        "blank-title",
+        "null-priority",
+        "word-priority",
+        "priority-out-of-range",
+        "null-criteria",
+        "string-grandchildren",
+        "grandchildren",
+    ],
+)
+def test_a_malformed_reply_fails_the_split_rather_than_the_run(
+    db_session: Session, oversized: Ticket, reply: str
+):
+    result = split_oversized_ticket(db_session, oversized, MagicMock(), generate=lambda _p: reply)
+
+    assert result.outcome is SplitOutcome.FAILED
+    assert result.detail
+    assert _children(db_session, oversized) == []
+
+
+def test_null_children_on_a_child_means_none(db_session: Session, oversized: Ticket):
+    result = split_oversized_ticket(
+        db_session, oversized, MagicMock(), generate=lambda _p: _reply_with(children=None)
+    )
+
+    assert result.outcome is SplitOutcome.SPLIT
+    assert len(result.child_ids) == 2
+
+
+def test_the_split_prompt_carries_the_whole_ticket(db_session: Session, oversized: Ticket):
+    prompts: list[str] = []
+
+    def generate(prompt: str) -> str:
+        prompts.append(prompt)
+        return _reply(HALVES)
+
+    oversized.description = "The one line only this ticket has."
+    db_session.add(oversized)
+    db_session.commit()
+    split_oversized_ticket(db_session, oversized, MagicMock(), generate=generate)
+
+    (prompt,) = prompts
+    assert [
+        text for text in [oversized.title, oversized.description, *CRITERIA] if text not in prompt
+    ] == []
+
+
 def test_a_failed_model_turn_leaves_the_ticket_whole_and_visible(
     db_session: Session, oversized: Ticket
 ):
@@ -167,8 +257,40 @@ def test_a_failed_model_turn_leaves_the_ticket_whole_and_visible(
     callbacks.attach_artifact.assert_called_once()
 
 
+def test_a_split_ticket_says_when_where_and_why(db_session: Session, oversized: Ticket):
+    assert ticket_split(db_session, oversized) is None
+
+    split_oversized_ticket(
+        db_session, oversized, MagicMock(), generate=lambda _prompt: _reply(HALVES)
+    )
+
+    split = ticket_split(db_session, oversized)
+    assert split is not None
+    assert split.stage_key == oversized.workflow_stage_key
+    assert split.over_limits == [
+        f"{len(CRITERIA)} criteria, over the {SPLIT_AT_ACCEPTANCE_CRITERIA} limit"
+    ]
+    tickets = list(
+        db_session.exec(select(Ticket).where(Ticket.workspace_id == oversized.workspace_id))
+    )
+    (root,) = build_tree(db_session, tickets)
+    assert root.was_split
+    assert root.children and not any(child.was_split for child in root.children)
+
+
+def test_a_ticket_run_oversized_and_unsplit_is_not_reported_split(
+    db_session: Session, oversized: Ticket
+):
+    split_oversized_ticket(
+        db_session, oversized, MagicMock(), generate=lambda _prompt: "not a split"
+    )
+
+    assert _children(db_session, oversized) == []
+    assert ticket_split(db_session, oversized) is None
+
+
 def test_a_ticket_under_the_threshold_is_left_alone(db_session: Session, oversized: Ticket):
-    oversized.acceptance_criteria_json = serialize_criteria(CRITERIA[:MAX_ACCEPTANCE_CRITERIA])
+    oversized.acceptance_criteria_json = serialize_criteria(CRITERIA[:SPLIT_AT_ACCEPTANCE_CRITERIA])
     db_session.add(oversized)
     db_session.commit()
     generate = MagicMock()

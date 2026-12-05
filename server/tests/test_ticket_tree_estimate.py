@@ -23,6 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.run_duration_stats import DurationStats
 from loregarden.services.ticket_tree_estimate import TicketTreeEstimator
+from sqlalchemy import update
 from sqlmodel import Session
 
 STAGES = [
@@ -82,10 +83,21 @@ def _ticket(
         workspace_id=workspace.id,
         title=code,
         state=state,
-        parent_ticket_id=parent_id,
     )
     session.add(ticket)
     session.commit()
+    if parent_id is not None:
+        # Planted with a Core UPDATE, outside the ORM flush that
+        # `started_brick_children_guard` listens on: this helper writes each
+        # ticket's stage map before building its children, so the subtree is
+        # reconstructed in the opposite order to the one a real tree is refined
+        # in. AC4 refuses refining a RUNNING brick, which is proven in
+        # test_started_brick_children.py; this is an estimate read over a
+        # subtree that already existed.
+        session.exec(
+            update(Ticket).where(Ticket.id == ticket.id).values(parent_ticket_id=parent_id)
+        )
+        session.commit()
     session.refresh(ticket)
 
     stages_json = json.dumps(
@@ -140,6 +152,10 @@ def test_finished_stages_are_not_charged_again(session, workspace):
 
 def test_a_running_stage_is_charged_only_for_what_is_left(session, workspace):
     ticket = _ticket(session, workspace, "T-3", done_stages=("spec",), running_stage="implement")
+    # The estimator is handed the clock rather than reading it. Read live, the
+    # elapsed time grew by however long setup took, and a loaded pre-push run
+    # once spent 2.1s of it, past the tolerance this used to allow.
+    now = datetime(2026, 11, 8, 12, 0, tzinfo=timezone.utc)
     session.add(
         AgentRun(
             run_code="r-1",
@@ -148,13 +164,14 @@ def test_a_running_stage_is_charged_only_for_what_is_left(session, workspace):
             agent_id="backend_implementer",
             stage_key="implement",
             status=RunStatus.RUNNING,
-            started_at=datetime.now(timezone.utc) - timedelta(seconds=150),
+            started_at=now - timedelta(seconds=150),
         )
     )
     session.commit()
 
+    estimator = TicketTreeEstimator(session, stats=FLAT_STATS, now=now)
     # 400 - 150 elapsed, plus verify.
-    assert _estimator(session).estimate(ticket.id).own_seconds == pytest.approx(450.0, abs=2)
+    assert estimator.estimate(ticket.id).own_seconds == pytest.approx(450.0)
 
 
 def test_a_done_ticket_costs_nothing(session, workspace):
@@ -230,3 +247,16 @@ def test_a_parent_cycle_does_not_recurse_forever(session, workspace):
     session.commit()
 
     assert _estimator(session).estimate(a.id).work_seconds is not None
+
+
+def test_a_grandchilds_finished_stages_are_read_with_the_tree(session, workspace):
+    """The subtree is loaded level by level; the details of every level, not
+    just the root's, decide what each ticket still costs."""
+    parent = _ticket(session, workspace, "F-3")
+    child = _ticket(session, workspace, "T-d", parent_id=parent.id, done_stages=("spec",))
+    _ticket(session, workspace, "T-e", parent_id=child.id, done_stages=("spec", "implement"))
+
+    estimate = _estimator(session).estimate(parent.id)
+
+    assert estimate.work_seconds == 700.0 + 600.0 + 200.0
+    assert estimate.ticket_count == 3

@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from loregarden.models.domain.block_kinds import BlockKind
+from loregarden.models.domain.enums_exit_actions import FindingDisposition
+from loregarden.models.domain.provenance import Provenance
 from loregarden.services.interruption_messages import (
     INTERRUPTED_RUN_MESSAGE,
     ORPHAN_OF_TERMINAL_ORCH_MESSAGE,
@@ -19,7 +21,7 @@ from loregarden.services.interruption_messages import (
     STRANDED_STAGE_MESSAGE,
 )
 from loregarden.services.usage_limits import detect_usage_limit
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 #: The closer is `<<<END_STAGE_REPORT>>>`. Agents also write the symmetric
 #: `<<<END_LOREGARDEN_STAGE_REPORT>>>`: 12 runs did, every one a complete report
@@ -40,6 +42,65 @@ class WaiverItem:
 
     name: str
     reason: str
+
+
+#: The fewest words a finding's `judgment` takes to say why no test shows it.
+MIN_JUDGMENT_WORDS = 6
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One finding a review, verify or gate stage reported (`finding_bar`).
+
+    A blocking finding is a reject only when it says how the defect is reached
+    (`trigger`), what runs between there and the defect (`path`), and what a
+    person using the system would meet (`impact`), and either names a `test`
+    that fails at the rejected commit (`reject_tests`) or says in `judgment`
+    why no test can show the defect. Any other finding says where it went
+    (`disposition`, and `ticket` for `assigned_ticket`).
+    """
+
+    summary: str
+    blocking: bool = False
+    trigger: str = ""
+    path: str = ""
+    impact: str = ""
+    disposition: FindingDisposition | None = None
+    ticket: str = ""
+    #: The disposition as the agent wrote it, when it was not one we know.
+    disposition_as_written: str = ""
+    #: The test that reproduces the defect, as `path::name` (pytest) or
+    #: `path::"exact name"` (jest), failing at the commit the finding rejects.
+    test: str = ""
+    #: Why no test can show this defect (copy, layout, a design call), when
+    #: the finding names none. Shorter than `MIN_JUDGMENT_WORDS` is no reason.
+    judgment: str = ""
+    #: What inferred the finding and how sure it was, when the agent said.
+    #: `registered_at` is never parsed from the payload — `finding_bar
+    #: .finding_record` stamps it from the stage's own registration, because it
+    #: is the one field the producer cannot answer about itself.
+    provenance: Provenance | None = None
+
+    def missing_parts(self) -> list[str]:
+        """Which of trigger, path, impact and test-or-judgment a blocking finding leaves out."""
+        parts = {"trigger": self.trigger, "path": self.path, "impact": self.impact}
+        missing = [name for name, value in parts.items() if not value]
+        if not self.test and len(self.judgment.split()) < MIN_JUDGMENT_WORDS:
+            missing.append("failing test or judgment")
+        return missing
+
+
+@dataclass(frozen=True)
+class Recheck:
+    """A recheck round's answer about one of the reviewer's prior findings.
+
+    `id` is the label the prompt gave the prior finding (`P1`, `P2`, …), so the
+    answer names the finding without restating it (`recheck_round`).
+    """
+
+    id: str
+    resolved: bool
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -78,6 +139,17 @@ class StageReport:
     #: Producer-owned unresolved names this finishing persist asks to waive.
     #: Parsed apart from the verdict so a malformed list cannot discard status.
     waivers: list[WaiverItem] = field(default_factory=list)
+    #: What a review, verify or gate stage found, blocking or not. Parsed apart
+    #: from the verdict like the criteria: a malformed list cannot cost the
+    #: report its status.
+    findings: list[Finding] = field(default_factory=list)
+    #: In a recheck round, the answer about each prior blocking finding.
+    rechecks: list[Recheck] = field(default_factory=list)
+    #: What the later stages should know that they would otherwise rediscover:
+    #: where the relevant code is, and the traps. Shown to them by
+    #: `agents.stage_digest`; parsed apart so a malformed note cannot cost the
+    #: report its status.
+    notes_for_next_stage: str = ""
 
 
 def _embedded_strings(node: object):
@@ -174,6 +246,26 @@ class _CriteriaPayload(BaseModel):
     unmet_criteria: list[str] | None = Field(default=None)
 
 
+class _NotesPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    notes_for_next_stage: str | None = Field(default=None)
+
+
+#: A note is a pointer list, not a report; long ones belong in an artifact.
+MAX_NEXT_STAGE_NOTES_CHARS = 2000
+
+
+def _notes_of(payload: str) -> str:
+    """The run's notes for later stages, or "" when it left none or they are unusable."""
+    try:
+        parsed = _NotesPayload.model_validate_json(payload)
+    except ValidationError:
+        logger.warning("stage report notes_for_next_stage could not be parsed", exc_info=True)
+        return ""
+    return (parsed.notes_for_next_stage or "").strip()[:MAX_NEXT_STAGE_NOTES_CHARS]
+
+
 def _criteria_of(payload: str) -> list[str]:
     """The criteria an agent named, or none when the field is unusable."""
     try:
@@ -215,6 +307,139 @@ def _waivers_of(payload: str) -> list[WaiverItem]:
         if name and reason:
             items.append(WaiverItem(name=name, reason=reason))
     return items
+
+
+class _FindingsPayload(BaseModel):
+    """`findings` alone, parsed apart from the verdict like the waivers."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    findings: list[Any] | None = Field(default=None)
+    rechecks: list[Any] | None = Field(default=None)
+
+
+class _RecheckPayload(BaseModel):
+    """One recheck answer as an agent wrote it; one with no `resolved` is no answer."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    resolved: bool
+    note: str | None = ""
+
+
+class _FindingPayload(BaseModel):
+    """One finding as an agent wrote it. Every field is optional text: a
+    finding with a missing part is still a finding, recorded as such."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    summary: str | None = ""
+    blocking: bool | None = False
+    trigger: str | None = ""
+    path: str | None = ""
+    impact: str | None = ""
+    disposition: str | None = ""
+    ticket: str | None = ""
+    test: str | None = ""
+    judgment: str | None = ""
+    #: The two parts of the provenance triple an agent can honestly answer.
+    #: `registered_at` is deliberately absent here and from `FINDING_SCHEMA`:
+    #: an agent asked where a classifier is wired would fill in a module path
+    #: it has no way to know.
+    inferred_by: str | None = ""
+    confidence: float | None = None
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _confidence_or_absent(cls, value: object) -> float | None:
+        """A confidence that is not a number is absent, not a lost finding.
+
+        Every other field here is optional text for the same reason: a finding
+        with one part an agent got wrong is still a finding, recorded as such.
+        """
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+
+def _provenance_of(item: _FindingPayload) -> Provenance | None:
+    """The triple as the payload carries it, or None when it carried neither part.
+
+    `registered_at` is the empty string: the omission, recorded rather than
+    invented. `finding_bar.finding_record` fills it from the registry at
+    admission; nothing in the parser may.
+    """
+    inferred_by = (item.inferred_by or "").strip()
+    if not inferred_by and item.confidence is None:
+        return None
+    return Provenance(inferred_by=inferred_by, registered_at="", confidence=item.confidence)
+
+
+def _finding_of(item: _FindingPayload) -> Finding:
+    written = (item.disposition or "").strip()
+    try:
+        disposition = FindingDisposition(written.lower()) if written else None
+    except ValueError:
+        disposition = None
+    return Finding(
+        summary=(item.summary or "").strip(),
+        blocking=bool(item.blocking),
+        trigger=(item.trigger or "").strip(),
+        path=(item.path or "").strip(),
+        impact=(item.impact or "").strip(),
+        disposition=disposition,
+        ticket=(item.ticket or "").strip(),
+        disposition_as_written=written if disposition is None else "",
+        test=(item.test or "").strip(),
+        judgment=(item.judgment or "").strip(),
+        provenance=_provenance_of(item),
+    )
+
+
+def findings_from(raw_items: list[Any]) -> list[Finding]:
+    """Findings from items an agent wrote; one it got wrong is skipped, and logged.
+
+    Shared by the report block and `loregarden_complete_stage(findings=...)`.
+    """
+    findings: list[Finding] = []
+    for raw in raw_items:
+        try:
+            item = _FindingPayload.model_validate(raw)
+        except ValidationError:
+            logger.warning("stage report finding %r could not be parsed", raw)
+            continue
+        finding = _finding_of(item)
+        if finding.summary or finding.trigger or finding.impact:
+            findings.append(finding)
+    return findings
+
+
+def _findings_payload(payload: str) -> _FindingsPayload:
+    try:
+        return _FindingsPayload.model_validate_json(payload)
+    except ValidationError:
+        logger.warning("stage report findings could not be parsed", exc_info=True)
+        return _FindingsPayload()
+
+
+def _findings_of(payload: str) -> list[Finding]:
+    return findings_from(_findings_payload(payload).findings or [])
+
+
+def _rechecks_of(payload: str) -> list[Recheck]:
+    """The recheck answers; one an agent got wrong is skipped, and logged."""
+    rechecks: list[Recheck] = []
+    for raw in _findings_payload(payload).rechecks or []:
+        try:
+            item = _RecheckPayload.model_validate(raw)
+        except ValidationError:
+            logger.warning("stage report recheck %r could not be parsed", raw)
+            continue
+        if item.id.strip():
+            rechecks.append(Recheck(item.id.strip(), item.resolved, (item.note or "").strip()))
+    return rechecks
 
 
 class _WaiverItemPayload(BaseModel):
@@ -260,6 +485,11 @@ def _block_fields_of(payload: str) -> _BlockFields:
         except ValueError:
             unknown = parsed.blocked_kind.strip()
             logger.warning("stage report named an unknown blocked_kind %r", unknown)
+        if kind is BlockKind.ANSWERS:
+            # The gate's own word for a hold on inbox questions; an agent naming
+            # it would block with no question in the inbox to answer.
+            kind, unknown = None, parsed.blocked_kind.strip()
+            logger.warning("stage report named blocked_kind %r, which only the gate sets", unknown)
         if kind is BlockKind.TICKETS and not waiting_on:
             # Waiting on tickets it does not name: nothing to link or wait for.
             kind, unknown = None, parsed.blocked_kind.strip()
@@ -291,6 +521,9 @@ def _build_report(payload: str) -> StageReport | None:
         kind_as_written=block.kind_as_written,
         waiting_on=block.waiting_on,
         waivers=_waivers_of(payload),
+        findings=_findings_of(payload),
+        rechecks=_rechecks_of(payload),
+        notes_for_next_stage=_notes_of(payload),
     )
 
 
@@ -391,6 +624,9 @@ class CliResultEnvelope(BaseModel):
     result: str = ""
     #: The session the run's turn belonged to; what a resume continues.
     session_id: str = ""
+    #: The CLI's own verdict on the turn: an auth failure or an exhausted budget
+    #: still closes with a `result`, carrying the error as its text.
+    is_error: bool = False
 
 
 def result_envelope(stdout: str) -> CliResultEnvelope | None:

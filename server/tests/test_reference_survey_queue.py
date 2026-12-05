@@ -9,6 +9,8 @@ import pytest
 from loregarden.models.domain import (
     Approval,
     ApprovalStatus,
+    OrchestrationRun,
+    OrchestrationRunStatus,
     Ticket,
     TicketState,
     WorkflowInstance,
@@ -436,6 +438,36 @@ def test_the_feeder_dispatches_the_head_as_a_carrier_on_the_survey_workflow(ctx)
     assert "at the limit" in feeder.feed_once(session).waiting
 
 
+def test_a_recorded_pass_holds_the_limit_until_its_carrier_stops_driving(ctx):
+    """The agent records a pass well before its orchestration frees the lane;
+    counting only DISPATCHED let a second pass start beside it."""
+    session, world, tree = ctx
+    _source, survey_pass = running_pass(session, world, tree)
+    carrier = Ticket(
+        external_id="lg-carrier-1",
+        workspace_id=world.workspace_id,
+        title="carrier",
+        parent_ticket_id=world.carrier_parent_id,
+    )
+    session.add(carrier)
+    session.commit()
+    orchestration = OrchestrationRun(
+        run_code="orch_t", ticket_id=carrier.id, workspace_id=world.workspace_id,
+        status=OrchestrationRunStatus.RUNNING,
+    )  # fmt: skip
+    survey_pass.status = SurveyPassStatus.FINISHED
+    survey_pass.carrier_ticket_id = carrier.id
+    session.add_all([orchestration, survey_pass])
+    session.commit()
+
+    assert feeder.running_passes(session) == 1
+
+    orchestration.status = OrchestrationRunStatus.SUCCEEDED
+    session.add(orchestration)
+    session.commit()
+    assert feeder.running_passes(session) == 0
+
+
 def test_a_hand_recorded_licence_the_file_contradicts_is_reported(ctx):
     session, world, tree = ctx
     (tree / "LICENSE").write_text(MIT_TEXT)
@@ -492,3 +524,71 @@ def test_a_carrier_that_closes_mid_pass_abandons_it_visibly(ctx):
     assert session.exec(
         select(Approval).where(Approval.title.contains("Survey pass abandoned"))
     ).one()
+
+
+def _dispatch_now_held(session, source, survey_pass) -> str:
+    """`dispatch_now`'s answer when it must not dispatch, checking it did not."""
+    with mock.patch.object(feeder, "_dispatch") as dispatch:
+        result = feeder.dispatch_now(session, survey_pass, source)
+    dispatch.assert_not_called()
+    return result.waiting
+
+
+def test_dispatch_now_rechecks_the_limit_under_the_lock(ctx):
+    """Its caller checked first; a tick may have dispatched in between."""
+    session, world, tree = ctx
+    running_pass(session, world, tree, url="https://github.com/acme/other")
+    source, survey_pass = _queued_source(session, world)
+
+    assert "at the limit" in _dispatch_now_held(session, source, survey_pass)
+    session.refresh(survey_pass)
+    assert survey_pass.status is SurveyPassStatus.QUEUED
+
+
+def test_dispatch_now_dispatches_nothing_on_a_sandbox_server(ctx):
+    session, world, _ = ctx
+    source, survey_pass = _queued_source(session, world)
+
+    with mock.patch.object(feeder.settings, "sandbox", True):
+        assert _dispatch_now_held(session, source, survey_pass) == feeder.SANDBOX_WAITING
+
+
+def test_a_sandbox_feeder_tick_waits_with_the_head_still_queued(ctx):
+    session, world, _ = ctx
+    _source, survey_pass = _queued_source(session, world)
+
+    with (
+        mock.patch.object(feeder.settings, "sandbox", True),
+        mock.patch.object(feeder, "_dispatch") as dispatch,
+    ):
+        result = feeder.feed_once(session)
+
+    dispatch.assert_not_called()
+    assert result.waiting == feeder.SANDBOX_WAITING
+    assert result.dispatched is None
+    assert session.get(SurveyPass, survey_pass.id).status is SurveyPassStatus.QUEUED
+
+
+def test_a_feeder_tick_with_nothing_queued_says_it_waits_on_the_queue(ctx):
+    session, _world, _ = ctx
+
+    with mock.patch.object(feeder, "_dispatch") as dispatch:
+        result = feeder.feed_once(session)
+
+    dispatch.assert_not_called()
+    assert result.waiting
+    assert result.waiting != feeder.SANDBOX_WAITING
+    assert result.dispatched is None
+
+
+def test_dispatch_now_reads_the_pass_again_before_dispatching_it(ctx):
+    """A pass another session already dispatched is not dispatched twice."""
+    session, world, _ = ctx
+    source, survey_pass = _queued_source(session, world)
+    with Session(session.get_bind()) as other:
+        elsewhere = other.get(SurveyPass, survey_pass.id)
+        elsewhere.status = SurveyPassStatus.DISPATCHED
+        other.add(elsewhere)
+        other.commit()
+
+    assert _dispatch_now_held(session, source, survey_pass).endswith("dispatched, not queued")

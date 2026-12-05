@@ -14,6 +14,7 @@ runs on a CLI that can never authenticate.
 
 import json
 
+import pytest
 from loregarden.core.workflow_loader import get_template_stages, sync_workflow_templates
 from loregarden.models.domain import (
     AgentRun,
@@ -28,13 +29,16 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services.interruption_messages import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import RetryBudgetConfig
 from loregarden.services.rework_feedback import rework_reroute_count
 from loregarden.services.stage_retry_budget import count_stage_dispatches
 from loregarden.services.stage_transient_retry import (
+    INFRASTRUCTURE,
     count_transient_retries,
     stage_rearmed_for_latest_run,
+    transient_failure_reason,
 )
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, select
@@ -436,13 +440,13 @@ def test_the_retry_reaches_the_ticket_payload_the_ui_reads(db_session: Session):
     ticket is deliberately unblocked and `blocking_issues` is empty, so nothing
     the detail view already renders says the stage was attempted twice.
     """
-    from loregarden.api.tickets import _artifacts_grouped
+    from loregarden.services.ticket_detail_view import artifacts_grouped
 
     ticket = _ticket_on_stage(db_session)
     _die(db_session, ticket, stderr=LEASE_STDERR)
     _die(db_session, ticket, stderr=KEYCHAIN_STDERR)
 
-    grouped = _artifacts_grouped(db_session, ticket)
+    grouped = artifacts_grouped(db_session, ticket)
     notices = grouped["transient_retries"]
 
     assert len(notices) == 2
@@ -458,8 +462,25 @@ def test_a_ticket_with_no_retries_reports_an_empty_list_not_a_missing_key(
 ):
     """An absent key and an empty list read differently in TypeScript, and the
     view distinguishes "nothing happened" from "retries happened"."""
-    from loregarden.api.tickets import _artifacts_grouped
+    from loregarden.services.ticket_detail_view import artifacts_grouped
 
     ticket = _ticket_on_stage(db_session)
 
-    assert _artifacts_grouped(db_session, ticket)["transient_retries"] == []
+    assert artifacts_grouped(db_session, ticket)["transient_retries"] == []
+
+
+@pytest.mark.parametrize(
+    "status, stderr, expected",
+    [
+        (RunStatus.CANCELLED, "429 rate limit exceeded", ""),
+        (RunStatus.FAILED, INTERRUPTED_RUN_MESSAGE, ""),
+        (RunStatus.FAILED, "Traceback: KeyError 'x'", ""),
+        (RunStatus.FAILED, "429 rate limit exceeded", INFRASTRUCTURE),
+    ],
+)
+def test_the_retry_reason_is_always_a_string_and_empty_when_the_work_died(
+    status: RunStatus, stderr: str, expected: str
+):
+    reason = transient_failure_reason(status, stdout="", stderr=stderr)
+    assert type(reason) is str
+    assert reason == expected

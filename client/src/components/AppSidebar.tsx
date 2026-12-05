@@ -44,6 +44,7 @@ import {
   useState,
   type FocusEvent,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -52,15 +53,20 @@ import { useSidebarTabs } from "../hooks/useSidebarTabs";
 import { pageFromPath, viewIdFromPath, viewPath } from "../lib/appNavigation";
 import type { TicketStatusSummary } from "../api/types";
 import { railCounts } from "../lib/railCounts";
+import { followScreenArea } from "../lib/screenArea";
 import { runningTickets } from "../lib/runningTickets";
 import type { SidebarEntry, ViewSummary } from "../lib/viewsApi";
 import { useQueueStatus } from "../state/QueueStatusContext";
+import { pushToast } from "../state/toastStore";
 import { useUiStore } from "../state/uiStore";
 import { BrandMark } from "./BrandMark";
 import { DeleteViewConfirmModal } from "./DeleteViewConfirmModal";
 import { NewViewModal } from "./NewViewModal";
 import { BaxterAvatar } from "./chat/BaxterAvatar";
-import { SIDEBAR_GROUPS, SIDEBAR_PAGES } from "./appSidebarPages";
+import { SIDEBAR_GROUPS, SIDEBAR_PAGES, type SidebarPageDef } from "./appSidebarPages";
+import { quickActionsFor, quickDialogNeedsWorkspace, type SidebarQuickAction, type SidebarQuickDialog } from "./appSidebarQuickActions";
+import { SidebarQuickActionMenu, type QuickActionMenuState } from "./SidebarQuickActionMenu";
+import { SidebarQuickDialogHost } from "./SidebarQuickDialogHost";
 import { SidebarRunningSection } from "./AppSidebarRunning";
 import { useDialogDismiss } from "../hooks/useDialogDismiss";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -202,8 +208,9 @@ function PinTabMenu({
  *
  * The expanded panel is clipped out of both bands (see `.app-sidebar-panel`),
  * so the bars beside the rail stay whole instead of being half-covered by — or
- * half-covering — the panel. The bottom band is not a constant: the dock moves
- * between edges and the action bar wraps, so it is measured at runtime.
+ * half-covering — the panel. Neither band is a constant: the topbar wraps at
+ * phone width, the dock moves between edges and the action bar wraps, so both
+ * are measured at runtime.
  *
  * The bottom band is the action bar alone, not everything below the screen
  * area: an open omnibar (the chat or terminal above the bar) is page content
@@ -215,11 +222,8 @@ function PinTabMenu({
 function useRailInsets(navRef: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const nav = navRef.current;
-    const area = document.querySelector(".screen-area");
-    if (!nav || !area) return;
-
-    const measure = () => {
-      const rect = area.getBoundingClientRect();
+    if (!nav) return;
+    return followScreenArea((rect) => {
       const frame = nav.getBoundingClientRect();
       // Queried per measure: the bar swaps its root element between modes.
       const bar = document.querySelector(".app-action-bar")?.getBoundingClientRect();
@@ -227,17 +231,7 @@ function useRailInsets(navRef: RefObject<HTMLElement | null>) {
       const bottom = barBesideRail ? bar.top : rect.bottom;
       nav.style.setProperty("--rail-inset-top", `${Math.max(0, rect.top - frame.top)}px`);
       nav.style.setProperty("--rail-inset-bottom", `${Math.max(0, frame.bottom - bottom)}px`);
-    };
-    measure();
-
-    window.addEventListener("resize", measure);
-    const observer =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(area);
-    return () => {
-      window.removeEventListener("resize", measure);
-      observer?.disconnect();
-    };
+    });
   }, [navRef]);
 }
 
@@ -267,6 +261,38 @@ export function AppSidebar({
   const [draggingId, setDraggingId] = useState("");
   const [newViewOpen, setNewViewOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<ViewSummary | null>(null);
+  const [quickMenu, setQuickMenu] = useState<QuickActionMenuState | null>(null);
+  const closeQuickMenu = useCallback(() => setQuickMenu(null), []);
+  const [quickDialog, setQuickDialog] = useState<SidebarQuickDialog | null>(null);
+  const runQuickAction = (action: SidebarQuickAction) => {
+    if (!action.dialog) navigate(action.to);
+    else if (workspaceSlug === "" && quickDialogNeedsWorkspace(action.dialog)) {
+      pushToast({ tone: "warning", title: `${action.label.replace("…", "")} needs a workspace`, message: "Choose a workspace first." });
+    } else setQuickDialog(action.dialog);
+  };
+
+  /**
+   * Right-click (or the ContextMenu key, or Shift+F10) on a page with quick
+   * actions opens them at the pointer. A keyboard-fired event reports no
+   * pointer position, so the menu then sits beside the row instead.
+   */
+  const quickMenuOpener = (page: SidebarPageDef) => {
+    const actions = quickActionsFor(page.key);
+    if (actions.length === 0) return undefined;
+    return (event: ReactMouseEvent<HTMLAnchorElement>) => {
+      event.preventDefault();
+      const row = event.currentTarget;
+      const fromKeyboard = event.clientX === 0 && event.clientY === 0;
+      const rect = row.getBoundingClientRect();
+      setQuickMenu({
+        label: page.label,
+        actions,
+        x: fromKeyboard ? rect.right : event.clientX,
+        y: fromKeyboard ? rect.top : event.clientY,
+        origin: row,
+      });
+    };
+  };
   const dockPreferred = useUiStore((s) => s.railDocked);
   const setDocked = useUiStore((s) => s.setRailDocked);
   // Below this the page needs the 136px more than the labels do, so the rail
@@ -543,6 +569,7 @@ export function AppSidebar({
                       page={page}
                       active={activeViewId === null && page.ownsPage(activePage)}
                       count={counts[page.key]}
+                      onContextMenu={quickMenuOpener(page)}
                     />
                   ))}
                 </ul>
@@ -676,6 +703,19 @@ export function AppSidebar({
         isDeleting={tabs.isClosingView}
         onClose={() => setPendingDelete(null)}
         onConfirm={confirmDelete}
+      />
+      {quickMenu ? (
+        <SidebarQuickActionMenu
+          menu={quickMenu}
+          onClose={closeQuickMenu}
+          onSelect={runQuickAction}
+        />
+      ) : null}
+      <SidebarQuickDialogHost
+        dialog={quickDialog}
+        workspaceSlug={workspaceSlug}
+        onClose={() => setQuickDialog(null)}
+        onNavigate={navigate}
       />
     </>
   );

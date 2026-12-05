@@ -6,10 +6,14 @@ import threading
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.cli import CliAgentExecutor
+from loregarden.agents.usage_absent import mark_interrupted_usage_if_cli_evidence
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
+    BlockKind,
+    BlockOrigin,
     DispatchSurface,
+    HumanActionTier,
     OrchestrationDriver,
     OrchestrationRun,
     OrchestrationRunStatus,
@@ -18,16 +22,25 @@ from loregarden.models.domain import (
     RunStatus,
     StageStatus,
     Ticket,
-    Workspace,
 )
 
 # Imported for its side effect: installs the splitter a spec's operation-criteria
 # decision calls (`operation_criteria`). Every entry point imports this module.
-from loregarden.services import operation_split  # noqa: F401
+from loregarden.services import (
+    criterion_split_creator,  # noqa: F401
+    operation_split,  # noqa: F401
+)
 from loregarden.services.artifact_service import record_blocking_issue
-from loregarden.services.block_settlement import settle_block
+from loregarden.services.block_settlement import RepairPolicy, settle_block
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.drain import DRAIN_REFUSED_REASON, is_draining
+from loregarden.services.idle_orchestrations import (
+    IDLE_RUN_LIMIT,
+    OPENABLE_STATES,
+    ends_the_limit,
+    idle_hold_message,
+)
+from loregarden.services.interruption_messages import expired_lease_message
 from loregarden.services.orchestration import (
     LIVE_ORCHESTRATION_STATUSES,
     OrchestrationService,
@@ -35,11 +48,14 @@ from loregarden.services.orchestration import (
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.process_identity import liveness
+from loregarden.services.run_cancellation import settle_stopped_before_start
 from loregarden.services.run_capacity import run_capacity
 from loregarden.services.run_concurrency import (
     ACTIVE_ORCHESTRATION_STATUSES,
     orchestration_lease_expired,
+    subtree_orchestration_ids,
 )
 from loregarden.services.run_interruption import (
     INTERRUPTED_RUN_MESSAGE,
@@ -49,13 +65,15 @@ from loregarden.services.run_interruption import (
 from loregarden.services.run_lease import (
     AGENT_RUN_LEASE,
     SUPERVISED,
+    RunStoppedBeforeStart,
     agent_run_lease_expired,
-    lease_renewal,
     pid_alive,
+    supervised,
 )
 from loregarden.services.run_reattach import runs_to_spare
 from loregarden.services.scheduling import set_orchestration_scheduler
 from loregarden.services.stage_retry_budget import refund_stage_dispatch_charged_before
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
@@ -168,7 +186,6 @@ def fail_interrupted_runs(
     *,
     ticket_id: str | None = None,
     stage_key: str | None = None,
-    exclude_run_id: str | None = None,
     message: str = INTERRUPTED_RUN_MESSAGE,
 ) -> list[AgentRun]:
     """Mark orphaned in-flight runs as failed so stages do not stay stuck running.
@@ -179,6 +196,18 @@ def fail_interrupted_runs(
     discriminator (see ``triage_service.triage_run_status``); they are reconciled by
     ``triage_run_service.fail_interrupted_triage_turns`` instead.
     """
+    # NOT the per-dispatch settle. `handoff_settle.settle_failed_handoff` closes
+    # out ONE run a handoff opened: it fails the run, hands that dispatch charge
+    # back, puts that stage back to PENDING, and records a decision saying so.
+    # This is the boot/orphan sweep, and it does only the first of those four on
+    # purpose. It claims every in-flight run it can see on a ticket, so refunding
+    # charges or forcing stages to PENDING here would hand retry budget back
+    # across every live stage on a restart, and would record a decision per run
+    # for something nobody decided. The orphan shape that *does* record a
+    # decision is `settle_orphaned_agent_runs`, below in this module — 976's own
+    # description attributed it to this function, which is the mistake a reader
+    # holding an editor turns into a budget reset.
+    #
     # INVARIANT, load-bearing and easy to break by a locally-correct edit: the
     # ticket-scoped branch below must always select a SUPERSET of what
     # `external_harness._resumable_stage_run` could adopt. That lookup declines on
@@ -215,12 +244,11 @@ def fail_interrupted_runs(
             query = query.where(col(AgentRun.id).not_in(survivors))
     if stage_key:
         query = query.where(AgentRun.stage_key == stage_key)
-    if exclude_run_id:
-        query = query.where(AgentRun.id != exclude_run_id)
 
     orch = OrchestrationService(session)
     failed: list[AgentRun] = []
     for run in session.exec(query).all():
+        mark_interrupted_usage_if_cli_evidence(session, run)
         orch.complete_run(run, status=RunStatus.FAILED, stderr=message)
         failed.append(run)
     return failed
@@ -398,15 +426,7 @@ def fail_interrupted_orchestration_runs(
     return failed
 
 
-EXPIRED_LEASE_MESSAGE = (
-    "Orchestration lease expired: nothing has renewed this run and no agent run is in "
-    "flight beneath it. Its driver is gone; the lane has been released."
-)
-
-
-def settle_expired_orchestration_leases(
-    session: Session, *, message: str = EXPIRED_LEASE_MESSAGE
-) -> list[OrchestrationRun]:
+def settle_expired_orchestration_leases(session: Session) -> list[OrchestrationRun]:
     """Make a run whose lease expired terminal, without waiting for a restart.
 
     The lease alone frees the *slot* — `_occupant_is_live` consults it on every
@@ -438,17 +458,57 @@ def settle_expired_orchestration_leases(
         ticket = session.get(Ticket, run.ticket_id)
         if not ticket:
             continue
+        # Each run is described by its own subtree, from the same helper the
+        # predicate just consulted in this session: the message an operator
+        # reads has to be the breadth this sweep actually examined, and one
+        # count computed outside the loop would describe the first run's tree
+        # for all of them.
+        message = expired_lease_message(run.run_code, len(subtree_orchestration_ids(session, run)))
+        # The reason is carried in the record itself, not only in the column it
+        # is about to be written to: an operator diagnosing a reap greps the
+        # server log, and a reason reachable only by querying
+        # orchestration_runs.error_message is a reason they never meet.
         logger.warning(
-            "Settling orchestration %s (ticket %s): lease expired, last seen %s",
+            "Settling orchestration %s (ticket %s): lease expired, last seen %s. %s",
             run.run_code,
             ticket.external_id or ticket.id,
             run.last_seen_at or run.started_at or run.created_at,
+            message,
         )
-        callbacks.complete_orchestration(
-            run, ticket, status=OrchestrationRunStatus.FAILED, message=message
-        )
+        if ticket.state in OPENABLE_STATES and ends_the_limit(session, run):
+            _hold_idle_ticket(callbacks, run, ticket)
+        else:
+            callbacks.complete_orchestration(
+                run, ticket, status=OrchestrationRunStatus.FAILED, message=message
+            )
         settled.append(run)
     return settled
+
+
+def _hold_idle_ticket(
+    callbacks: OrchestrationCallbackService, run: OrchestrationRun, ticket: Ticket
+) -> None:
+    """Block a ticket whose runs keep opening and doing nothing (`idle_orchestrations`).
+
+    The prepared action puts it in the inbox, which also keeps a lane and the
+    autopilot from retrying it: the next move is a person's.
+    """
+    message = idle_hold_message(run)
+    logger.warning("Holding ticket %s: %s", ticket.external_id or ticket.id, message)
+    callbacks.block_ticket(
+        run,
+        ticket,
+        origin=BlockOrigin.CONTROL_PLANE,
+        repair=RepairPolicy.withheld(
+            "No agent was running this ticket, so an agent turn has nothing to repair."
+        ),
+        message=message,
+        prepared_action=PreparedAction(
+            tier=HumanActionTier.MANUAL,
+            attempted=f"{IDLE_RUN_LIMIT} orchestration runs, each left open for its full lease.",
+        ),
+        declared=BlockKind.HUMAN_ACTION,
+    )
 
 
 AGENT_LEASE_EXPIRED_MESSAGE = (
@@ -493,6 +553,7 @@ def settle_expired_agent_runs(
         # was to reconstruct elapsed time from two timestamps and guess at the
         # lease. Recording the inputs makes the row self-contained — and would
         # have shown immediately whether the run really looked unrenewed.
+        mark_interrupted_usage_if_cli_evidence(session, run)
         OrchestrationService(session).complete_run(
             run,
             status=RunStatus.FAILED,
@@ -556,6 +617,7 @@ def settle_orphaned_agent_runs(
             parent.run_code,
             parent.status.value,
         )
+        mark_interrupted_usage_if_cli_evidence(session, run)
         OrchestrationService(session).complete_run(
             run, status=RunStatus.FAILED, stderr=message, advance_workflow=False
         )
@@ -611,10 +673,12 @@ def execute_agent_run_background(run_id: str) -> None:
             if not ticket:
                 logger.error("Background run ticket not found: %s", run_id)
                 return
-            # Capacity outside the renewal, so a stage that waits for docker
-            # is not renewing a lease on a run that has not started.
-            with run_capacity(session, run), lease_renewal(run.id):
-                run_svc.executor.execute(run, ticket)
+            try:
+                with supervised(run.id, run_capacity(session, run)):
+                    run_svc.executor.execute(run, ticket)
+            except RunStoppedBeforeStart as exc:
+                logger.warning("Background run %s stopped before start: %s", run_id, exc)
+                settle_stopped_before_start(session, run)
     except Exception as exc:
         logger.exception("Background agent run failed: %s", run_id)
         try:
@@ -748,11 +812,11 @@ class RunService:
         auto_repair: bool = True,
         timeout_seconds: int | None = None,
     ) -> OrchestrationRun:
-        ws = self.session.get(Workspace, ticket.workspace_id)
+        ws = workspace_for_ticket(self.session, ticket)
         if not ws:
             raise ValueError("Ticket workspace not found")
         profile = resolve_orchestration_profile(ws)
-        chosen = driver or profile.driver
+        chosen = driver or profile.unattended_driver
 
         if chosen == OrchestrationDriver.BUILTIN_AUTOPILOT:
             return BuiltinOrchestrator(self.session).execute(
@@ -783,8 +847,11 @@ class RunService:
     ) -> tuple[AgentRun, Ticket]:
         run = self.orchestration.start_run(ticket, stage_key=stage_key)
         self.session.refresh(ticket)
-        with run_capacity(self.session, run), lease_renewal(run.id):
-            completed_run = self.executor.execute(run, ticket)
+        try:
+            with supervised(run.id, run_capacity(self.session, run)):
+                completed_run = self.executor.execute(run, ticket)
+        except RunStoppedBeforeStart:
+            completed_run = settle_stopped_before_start(self.session, run)
         self.session.refresh(ticket)
         return completed_run, ticket
 

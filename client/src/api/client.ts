@@ -3,10 +3,15 @@ import type { ChatThinkingFrame } from "../lib/chatThinkingSocket";
 import { request } from "./http";
 import { initiativeApi } from "./initiativeApi";
 import { memoryApi } from "./memoryApi";
+import { referenceAreasApi } from "./referenceAreasApi";
+import { referenceResearchApi } from "./referenceResearchApi";
 import { referenceLibraryApi } from "./referenceLibraryApi";
+import { operatorQuestionApi } from "./operatorQuestionApi";
 import { ticketEdgeApi } from "./ticketEdgeApi";
+import { ticketLandingApi } from "./ticketLandingApi";
+import { autoDecisionApi } from "./autoDecisionApi";
 import { ticketPullRequestApi } from "./ticketPullRequestApi";
-import type { ApprovalHistoryItem, ApprovalResolutionAction } from "./chatTypes";
+import type { ApprovalHistoryItem, ApprovalResolutionAction, BaxterChatThreadMode } from "./chatTypes";
 import type { GatePresets } from "./gatePresetTypes";
 import type { RepositoryProbe, WorkspaceRepositoryCreated } from "./workspaceRepositoryTypes";
 
@@ -27,8 +32,12 @@ export type {
   ScheduleProposal,
   AutopilotTicketRef,
   SubtreeAutopilot,
+  StartWorkOutcome,
+  StartWorkStatus,
 } from "./initiativeApi";
 export type * from "./memoryApi";
+export type * from "./referenceAreasApi";
+export type * from "./referenceResearchApi";
 export type * from "./referenceLibraryApi";
 import type {
   WorkflowReassignmentPreview,
@@ -40,6 +49,7 @@ import type {
   TicketSummary,
   TicketTreeNode,
   TicketDetail,
+  ValidationReference,
   ExternalHarness,
   ExternalHarnessPrompt,
   CalendarEventView,
@@ -70,11 +80,15 @@ import type {
   TriageSendResult,
   TriageSnapshot,
   StudioAgent,
+  StudioAgentUpdateBody,
   StudioAgentVersion,
   StudioMcpToolGuide,
   StudioExitActionRequirementCatalog,
   StudioAgentPreview,
   StudioDefaults,
+  AgentRunRecord,
+  AgentRunStats,
+  WorkflowUsageStats,
   StudioGeneratedAgent,
   StudioGeneratedWorkflow,
   StudioWorkflowStage,
@@ -96,18 +110,22 @@ import type {
   ReferenceRepo,
   UsageSnapshot,
   CIStatusResponse,
+  DoneTicketShipResponse,
   ReloadStatus,
   RunLog,
   RunMessagesPayload,
   BtwExchange,
   RunMessage,
   TicketLedger,
+  TicketArtifactItem,
   TicketArtifactsFeed,
+  HandoffFeed,
   McpServerInput,
   McpPolicy,
   McpTelemetry,
   McpServerView,
 } from "./types";
+import type { TokenTrend, TokenTrendQuery } from "./usageTypes";
 
 
 function ticketQuery(params?: {
@@ -285,6 +303,19 @@ export const api = {
     request<TicketLedger>(`/api/tickets/${ticketId}/ledger`),
   ticketArtifacts: (ticketId: string) =>
     request<TicketArtifactsFeed>(`/api/tickets/${ticketId}/artifacts`),
+  /** One artifact with the whole of its content — the feed's rows are bounded. */
+  ticketArtifact: (ticketId: string, artifactId: string) =>
+    request<TicketArtifactItem>(`/api/tickets/${ticketId}/artifacts/${artifactId}`),
+  /** Newest first: one ticket's handoffs, one workspace's, or (neither given) every workspace's; `q` narrows by agent or ticket. */
+  handoffs: (scope: { ticketId?: string | null; workspace?: string; q?: string }) => {
+    const q = new URLSearchParams();
+    if (scope.ticketId) q.set("ticket_id", scope.ticketId);
+    else if (scope.workspace) q.set("workspace", scope.workspace);
+    // Searched across the whole scope on the server, not over the page it returns.
+    if (scope.q) q.set("q", scope.q);
+    const query = q.toString();
+    return request<HandoffFeed>(`/api/handoffs${query ? `?${query}` : ""}`);
+  },
   runMessages: (runId: string) =>
     request<RunMessagesPayload>(`/api/runs/${runId}/messages`),
   sendRunMessage: (runId: string, content: string) =>
@@ -312,6 +343,10 @@ export const api = {
     request<TicketStatusSummary>(
       `/api/tickets/status-summary${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`,
     ),
+  doneTicketShip: (workspace?: string) =>
+    request<DoneTicketShipResponse>(
+      `/api/done-ticket-ship${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`,
+    ),
   ticketTree: (params?: {
     workspace?: string;
     state?: TicketState | TicketState[];
@@ -320,6 +355,8 @@ export const api = {
     /** List initiative members under their initiative too (`member_link` copies). */
     include_members?: boolean;
     blocked_on?: BlockedOn[];
+    /** Only what sits below this ticket, anchored under it. */
+    ancestor_ticket_id?: string;
   }) => request<TicketTreeNode[]>(`/api/tickets/tree${ticketQuery(params)}`),
   ticket: (id: string) => request<TicketDetail>(`/api/tickets/${id}`),
   stopTicket: (id: string) =>
@@ -362,6 +399,32 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  /**
+   * Set or clear a piece's conceptual flag — the recorded "resolved" moment.
+   *
+   * Clearing is refused (400) unless the piece has criteria, identified
+   * prerequisites, an estimate inside its own range, and a validation
+   * reference showing the approach was tried or built; on success the estimate
+   * is snapshotted as the piece's baseline. Re-setting the flag needs a written
+   * reason, because a scope sliding back is a decision and not a no-op. Each
+   * transition is one domain event on the ticket's history.
+   */
+  setTicketConceptual: (
+    id: string,
+    body: {
+      is_conceptual: boolean;
+      /** Clearing only: what shows the approach was tried or built. */
+      validation_reference?: ValidationReference;
+      /** Clearing only: the point inside the piece's range to keep as its baseline. */
+      baseline_estimate_cycles?: number;
+      /** Re-setting only: why the scope slid back. */
+      reason?: string;
+    },
+  ) =>
+    request<TicketDetail>(`/api/tickets/${id}/conceptual`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   updateTicket: (
     id: string,
     body: {
@@ -385,6 +448,10 @@ export const api = {
       auto_state?: boolean;
       /** Reparent; "" detaches (legal only for a milestone). */
       parent_ticket_id?: string;
+      /** Opt-in compare-and-swap: the revision this edit was based on. Omit for
+       * last-write-wins, which is what every system writer does. A mismatch is
+       * refused with a 409 carrying the stored revision. */
+      expected_revision?: number;
     },
   ) =>
     request<TicketDetail>(`/api/tickets/${id}`, {
@@ -488,9 +555,14 @@ export const api = {
       body: JSON.stringify(body ?? {}),
     }),
   ...ticketEdgeApi,
+  ...operatorQuestionApi,
   ...ticketPullRequestApi,
+  ...ticketLandingApi,
+  ...autoDecisionApi,
   ...initiativeApi,
   ...memoryApi,
+  ...referenceAreasApi,
+  ...referenceResearchApi,
   ...referenceLibraryApi,
   openPr: (id: string) =>
     request<TicketDetail>(`/api/tickets/${id}/open-pr`, {
@@ -584,10 +656,18 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
-  sendTriageMessage: (ticketId: string, content: string, options?: { auto_approve?: boolean }) =>
+  sendTriageMessage: (
+    ticketId: string,
+    content: string,
+    options?: { auto_approve?: boolean; answers_question?: string },
+  ) =>
     request<TriageSendResult>(`/api/tickets/${ticketId}/triage/messages`, {
       method: "POST",
-      body: JSON.stringify({ content, auto_approve: options?.auto_approve ?? false }),
+      body: JSON.stringify({
+        content,
+        auto_approve: options?.auto_approve ?? false,
+        answers_question: options?.answers_question ?? null,
+      }),
     }),
   /**
    * Settle the in-flight triage turn so the composer unlocks.
@@ -619,6 +699,12 @@ export const api = {
     request<{ deleted: string }>(`${baxterChatSessionsPath(scope)}/${sessionId}`, {
       method: "DELETE",
     }),
+  /** Switch a thread between general and research; its next turn gets that mode's tools. */
+  setBaxterChatMode: (scope: string, sessionId: string, mode: BaxterChatThreadMode) =>
+    request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}/mode`, {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    }),
   setBaxterChatRuntime: (scope: string, sessionId: string, body: WorkspaceRuntimeSettings) =>
     request<WorkspaceRuntimeSettings>(`${baxterChatSessionsPath(scope)}/${sessionId}/runtime`, {
       method: "PATCH",
@@ -631,10 +717,16 @@ export const api = {
     content: string,
     skill = "",
     attachmentIds: string[] = [],
+    answersQuestion?: string,
   ) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}/messages`, {
       method: "POST",
-      body: JSON.stringify({ content, skill, attachment_ids: attachmentIds }),
+      body: JSON.stringify({
+        content,
+        skill,
+        attachment_ids: attachmentIds,
+        answers_question: answersQuestion ?? null,
+      }),
     }),
   /** Store one file for the next turn in this conversation. */
   uploadBaxterChatAttachment: (scope: string, sessionId: string, file: File) => {
@@ -667,10 +759,14 @@ export const api = {
       body: JSON.stringify({ description }),
     }),
   studioAgents: () => request<StudioAgent[]>("/api/studio/agents"),
+  studioAgentRunStats: () => request<AgentRunStats[]>("/api/studio/agent-run-stats"),
+  studioAgentRunRecord: (agentId: string) =>
+    request<AgentRunRecord>(`/api/studio/agent-runs/${encodeURIComponent(agentId)}`),
+  studioWorkflowUsage: () => request<WorkflowUsageStats[]>("/api/studio/workflow-usage"),
   studioAgent: (slug: string) => request<StudioAgent>(`/api/studio/agents/${slug}`),
   createStudioAgent: (body: Partial<StudioAgent> & { slug: string; name: string }) =>
     request<StudioAgent>("/api/studio/agents", { method: "POST", body: JSON.stringify(body) }),
-  updateStudioAgent: (slug: string, body: Partial<StudioAgent>) =>
+  updateStudioAgent: (slug: string, body: StudioAgentUpdateBody) =>
     request<StudioAgent>(`/api/studio/agents/${slug}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteStudioAgent: (slug: string) =>
     request<{ ok: boolean }>(`/api/studio/agents/${slug}`, { method: "DELETE" }),
@@ -837,6 +933,12 @@ export const api = {
     }),
   usage: (refresh = false) =>
     request<UsageSnapshot>(`/api/usage${refresh ? "?refresh=true" : ""}`),
+  tokenTrend: (query: TokenTrendQuery) => {
+    const params = new URLSearchParams({ metric: query.metric });
+    if (query.model) params.set("model", query.model);
+    if (query.stage_key) params.set("stage_key", query.stage_key);
+    return request<TokenTrend>(`/api/runs/usage/trend?${params.toString()}`);
+  },
   memoryConfig: () => request<MemoryConfigResponse>("/api/memory/config"),
   setMemoryConfig: (body: MemoryConfigSettings) =>
     request<MemoryConfigResponse>("/api/memory/config", {

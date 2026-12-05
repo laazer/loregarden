@@ -1,6 +1,7 @@
 /** @type {import('jest').Config} */
 module.exports = {
-  testEnvironment: "jsdom",
+  // jsdom, plus the per-test ceiling: src/test/slowTestEnvironment.cjs.
+  testEnvironment: "<rootDir>/src/test/slowTestEnvironment.cjs",
   // jsdom render tests are slow enough that the 5000 ms default leaves no
   // headroom: on a *passing* full run, five tests measured 4.2-4.9 s — 85-97%
   // of the budget — and any load on the box tips them over. They then fail on
@@ -17,6 +18,13 @@ module.exports = {
   // interrupt a blocked event loop — which is why STRESS-07.1 runs 60 s and
   // passes either way.
   testTimeout: 20_000,
+  // A run held under the capacity ledger (land verification, capacity-run.sh)
+  // is told how many workers it was granted; jest's default is every core but
+  // one, which oversubscribes a machine whose other suites hold the rest. An
+  // explicit `--maxWorkers` still wins, and unset leaves jest's default.
+  ...(process.env.LOREGARDEN_CAPACITY_WORKERS
+    ? { maxWorkers: Number(process.env.LOREGARDEN_CAPACITY_WORKERS) }
+    : {}),
   setupFilesAfterEnv: ["<rootDir>/src/test/setup.ts"],
   transform: {
     "^.+\\.tsx?$": [

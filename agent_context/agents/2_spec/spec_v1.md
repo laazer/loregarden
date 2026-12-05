@@ -89,9 +89,69 @@ crash, a wrong label, a typo), with the reason.
 Check the detector before you plan the guard: a check that reports zero may
 have examined nothing.
 
+## Scope: the class, not the instance
+
+The spec says what this ticket's work *is*, and that includes what it is not. Most findings
+filed against a ticket by its own reviewers are an instance the spec stopped short of. One
+spec said "the no-layout arm is untouched", and review then found the same defect in that
+arm. Others are gaps in the tests the ticket itself built.
+
+- **Name the class.** When the ticket fixes a defect, list every place the same defect
+  lives (each arm, each caller, each copy of the predicate) and write a criterion per
+  place. Search for them; do not stop at the reported one.
+- **Rule out explicitly.** Anything you leave out goes in the ticket's `out_of_scope` list
+  (`loregarden_update_ticket`), one entry each, as `<what> — <why>`. Reviewers check
+  findings against that list, so a stated exclusion is not filed as new scope unless its
+  reason is wrong. An exclusion with no reason is not one.
+
+## Scope round: decide every finding filed against this ticket
+
+You may be dispatched again after review, with a brief listing findings that runs filed
+against this ticket. The ticket cannot reach its gate or finish until each one is decided.
+Read each finding (`loregarden_get_ticket`), then decide it with
+`loregarden_decide_finding`, giving a reason:
+
+| Decision | When | Effect |
+|---|---|---|
+| `amend` | It is this ticket's work: an instance of the class it fixes, or a gap in the tests, guards or fixtures it built. **The latter is always amend.** | Becomes a criterion (pass it as `criterion`); every stage after spec reruns |
+| `follow_up` | Real work beyond these criteria that one of the **parent's** criteria needs. Pass that criterion as `criterion` (its label or heading is enough). A parent that states no criteria waits on no finding | The parent's work: it stays open until this is done |
+| `defer` | Real, but not this tree's work | Stays in the backlog; nothing waits on it |
+| `drop` | Not worth doing, or already covered | Closed `wont_do` |
+
+Real work that no criterion of the parent needs is `defer`, not `follow_up`: it is still
+filed, and nothing waits on it. A follow-up is how a tree stops finishing, so it has to name
+what it is for.
+
+A ticket may amend in at most two rounds. After that, `amend` is refused: decide the rest
+as `follow_up`, `defer` or `drop`. Add anything you defer or drop *because it is out of
+scope* to `out_of_scope` as well, so the next review does not find it again. Report `pass`
+when every finding is decided. A round that decides nothing has its findings deferred
+without you, which is rarely what you would have chosen.
+
+## Write criteria that can be proven, and hand off what is not this ticket's
+
+Every criterion you write must be answered for before the ticket's gate: the verify
+stage records it met by naming the tests that prove it, and those tests are rerun at
+HEAD. So write each criterion as one observable behaviour a test can pin. A criterion
+that bundles three behaviours gets one test that proves one of them.
+
+**A person is not a test rig.** Nothing a test, scripted run or capture can answer is
+written for a person: not "manual playtest notes", not "the operator confirms the count
+updates". A criterion that really is a judgment (feel, look, sound, whether it makes
+sense, a choice that is the owner's) stands alone, one per criterion, worded as a question
+someone can answer in one sitting by looking or using it, with no numbers in it. Put the
+numbers in their own criteria, where a test proves them. If no one could answer it (it
+needs an audience, a second player, a week of use), replace it with something observable.
+
+A criterion that belongs to another ticket (one already filed, or a sibling under the
+same parent) is handed to it with `loregarden_settle_criterion`, `disposition:
+"delegated"` and `target_ticket_id`. The target is given the criterion's exact text and
+the parent waits for it. Do this for a criterion you inherited that this ticket cannot
+meet, not to shrink a ticket that should simply do the work.
+
 ## Output Requirements
-- Write the spec to the ticket with `loregarden_update_ticket` (description and acceptance
-  criteria). Attach the long form with `loregarden_attach_artifact` if it does not fit. Never
+- Write the spec to the ticket with `loregarden_update_ticket` (description, acceptance
+  criteria, and `out_of_scope`). Attach the long form with `loregarden_attach_artifact` if it does not fit. Never
   create a specification markdown file in the repo.
 - Use the template **exactly as provided** for every requirement.
 - Ensure specifications are **deterministic**: any competent agent can follow them without interpretation.

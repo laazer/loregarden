@@ -16,12 +16,30 @@ from loregarden.services.git_subprocess import (
     GH_BINARY_ENV,
     GH_USER_ENV,
     GIT_LOCATION_ENV_VARS,
+    SERVER_GIT_ENV,
     GhAccountUnavailable,
     gh_token_for_user,
     run_gh,
     run_git,
     scrubbed_git_env,
 )
+from sqlmodel import Session
+from tests.source_ast import parse_source
+
+
+@pytest.fixture(name="session")
+def session_fixture(isolated_db):
+    """A live Session, because `ensure_ticket_branch` now requires one.
+
+    lg-external-harness-1452: the checkout self-repair asks the receipt gate
+    instead of git, and the gate reads the `worktrees` table. `session` is a
+    required keyword-only parameter with no default — `object_session(ticket)`
+    was measured dead here, because these tests build bare detached `Ticket`
+    objects and it would return `None` at every call site, silently skipping
+    the gate.
+    """
+    with Session(isolated_db) as session:
+        yield session
 
 
 def _init_repo(path: Path) -> None:
@@ -60,7 +78,8 @@ def test_scrubbed_git_env_drops_repo_bindings():
 
 def test_scrubbed_git_env_drops_every_location_var():
     polluted = dict.fromkeys(GIT_LOCATION_ENV_VARS, "/elsewhere")
-    assert scrubbed_git_env(polluted) == {}
+    # Only the marker remains: sync-deps.sh leaves a worktree the server made alone.
+    assert scrubbed_git_env(polluted) == {SERVER_GIT_ENV: "1"}
 
 
 def test_scrubbed_git_env_defaults_to_ambient_environment(monkeypatch):
@@ -136,7 +155,7 @@ def test_run_git_writes_to_the_repo_at_cwd(tmp_path, monkeypatch):
     assert _subject(intruder) == "init"
 
 
-def test_service_layer_branch_checkout_survives_leaked_git_dir(tmp_path, monkeypatch):
+def test_service_layer_branch_checkout_survives_leaked_git_dir(tmp_path, monkeypatch, session):
     """End-to-end: a real service call routed through the helper stays scoped."""
     target, intruder = _two_repos(tmp_path)
     monkeypatch.setenv("GIT_DIR", str(intruder / ".git"))
@@ -147,7 +166,7 @@ def test_service_layer_branch_checkout_survives_leaked_git_dir(tmp_path, monkeyp
         title="x",
         workspace_id="w",
     )
-    branch = ensure_ticket_branch(target, ticket)
+    branch = ensure_ticket_branch(target, ticket, session=session)
     assert branch == "loregarden/99-scoped"
 
     def _current_branch(repo: Path) -> str:
@@ -209,7 +228,7 @@ def _gh_argv_sites(source: str) -> list[int]:
         return []
     return [
         node.lineno
-        for node in ast.walk(ast.parse(source))
+        for node in ast.walk(parse_source(source))
         if isinstance(node, ast.List | ast.Tuple)  # py-org: allow-isinstance — AST node type
         and node.elts
         and isinstance(node.elts[0], ast.Constant)  # py-org: allow-isinstance — AST node type
@@ -217,6 +236,7 @@ def _gh_argv_sites(source: str) -> list[int]:
     ]
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_module_builds_a_gh_argv_outside_run_gh():
     """`run_gh` is the one seam: its binary override is how tests keep the real `gh` out."""
     package = Path(loregarden.__file__).parent

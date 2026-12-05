@@ -23,10 +23,8 @@ from loregarden.models.domain import (
 )
 from loregarden.services.autopilot_sign_off import (
     RESOLVED_BY_AUTOMATION,
-    auto_approve_may_sign_off,
-    autopilot_may_sign_off,
-    record_auto_approve_sign_off,
-    record_autopilot_sign_off,
+    record_sign_off,
+    signer_for_gate,
 )
 from loregarden.services.design_plan_gate import (
     orchestrator_may_sign_off,
@@ -36,7 +34,11 @@ from loregarden.services.exit_action_ledger import gate_is_operator_judgment_onl
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.studio_routing import is_terminal_stage
-from loregarden.services.ticket_rollup import reconcile_ancestors
+from loregarden.services.ticket_rollup import (
+    own_reason_to_stay_open,
+    reconcile_ancestors,
+    reconcile_parent,
+)
 from loregarden.services.ticket_state_service import choose
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlmodel import Session, select
@@ -50,11 +52,20 @@ def finalize_aggregator_ticket(
     to marking it DONE directly when it doesn't (an older instance / template drift,
     which would otherwise raise "Workflow has no done stage" and block the parent).
     A parent whose own stage is mid-flight (RUNNING/AWAITING from a pre-aggregator
-    run) is left as-is rather than force-finalized."""
+    run) is left as-is rather than force-finalized, and so is one whose own branch
+    carries work that landed nowhere or whose own criteria are unanswered: forcing
+    its stages shut would close it past both, so the rollup holds it blocked and
+    says why (`ticket_rollup.own_reason_to_stay_open`)."""
     if ticket.state in StateMachine.TERMINAL_TICKET_STATES or ticket.workflow_stage_status in (
         StageStatus.RUNNING,
         StageStatus.AWAITING,
     ):
+        return
+    if own_reason_to_stay_open(session, ticket):
+        if reconcile_parent(session, ticket):
+            session.add(ticket)
+            session.commit()
+            reconcile_ancestors(session, ticket)
         return
     _, stages = orch._resolve_stages(ticket)
     if stages and any(is_terminal_stage(s) for s in stages):
@@ -156,9 +167,8 @@ def resolve_gate_if_permitted(
     ).first()
     if not approval:
         return False
-    autopilot = None if design_plan else autopilot_may_sign_off(session, ticket, approval)
-    by_run = not design_plan and autopilot is None and auto_approve_may_sign_off(orch_run, approval)
-    if not design_plan and autopilot is None and not by_run:
+    signer = None if design_plan else signer_for_gate(session, ticket, orch_run, approval)
+    if not design_plan and signer is None:
         return False
     # Operator judgment only: an authority grant or a recheck is never made
     # unattended, so such a gate pauses the run for a person.
@@ -171,12 +181,10 @@ def resolve_gate_if_permitted(
         approval.resolving_orchestration_run_id = orch_run.id
         session.add(approval)
         session.commit()
-    if design_plan:
-        record_design_plan_sign_off(session, ticket, orch_run, stage.key)
-    elif approval is not None and autopilot is not None:
-        record_autopilot_sign_off(session, ticket, autopilot, approval)
-    elif approval is not None:
-        record_auto_approve_sign_off(session, ticket, orch_run, approval)
+    if design_plan and approval is not None:
+        record_design_plan_sign_off(session, ticket, orch_run, approval)
+    elif approval is not None and signer is not None:
+        record_sign_off(session, ticket, orch_run, approval, signer)
     session.refresh(ticket)
     return True
 

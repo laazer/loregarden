@@ -70,6 +70,7 @@ def run_and_record_gates(
         from_stage=from_stage,
         to_stage=to_stage,
         stage_def=stage_def,
+        orch_run=orch_run,
     )
     record_gate_evaluation(
         session,
@@ -125,6 +126,12 @@ def record_gate_evaluation(
             "to_stage": to_stage,
             "stage_key": from_stage,
             "command": result.command,
+            # Commands that timed out once and ran again; empty when none did.
+            "timeout_retries": list(result.timeout_retries),
+            # Whether the workspace transition script gated this edge at all.
+            # `unmodeled` passes with none of its gates run; the builder's drift
+            # check reads it to warn before a publish (lg-milestone-that-2831).
+            "transition_script": result.transition_script.value,
             # What had already tried to fix it. Without this a pass cannot say
             # why it passed, and neither recovery tier can be judged on evidence
             # (lg-workflow-integrity-683).

@@ -25,17 +25,16 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
-from loregarden.services.git_branch import resolve_ticket_branch
-from loregarden.services.git_merge_noco import rev
+from loregarden.services.branch_names import resolve_ticket_branch
+from loregarden.services.git_merge_noco import is_ancestor, rev
 from loregarden.services.git_subprocess import run_gh
-from loregarden.services.orchestration_profile import resolve_orchestration_profile
-from loregarden.services.publish_ref import publish_ref_for
+from loregarden.services.publish_ref import branch_for_pr_head, publish_ref_for
 from loregarden.services.target_branch import (
     TargetBranchError,
     integration_branch_for,
-    subtree_root,
-    target_branch_name,
+    landing_target,
 )
+from loregarden.services.workflow_service import workspace_for
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlmodel import Session, col, select
@@ -80,8 +79,22 @@ class GhCheck(BaseModel):
     state: str = ""
     details_url: str = Field("", alias="detailsUrl")
     target_url: str = Field("", alias="targetUrl")
+    #: Whether the base branch's protection requires this check. None when the
+    #: read did not ask for it, or asked somewhere GitHub refuses to answer:
+    #: `isRequired` needs a pull request number, so a repository-wide listing
+    #: cannot carry it. `ci_checks.required_rollup` treats all-None as all-required.
+    is_required: bool | None = Field(None, alias="isRequired")
 
-    @field_validator("*", mode="before")
+    @field_validator(
+        "name",
+        "context",
+        "status",
+        "conclusion",
+        "state",
+        "details_url",
+        "target_url",
+        mode="before",
+    )
     @classmethod
     def _absent_is_empty(cls, value: str | None) -> str:
         # GitHub's GraphQL API reports an absent value (a running check's
@@ -150,6 +163,14 @@ class RecordedPullRequest(BaseModel):
     title: str = ""
 
 
+class EarlierPullRequest(BaseModel):
+    """A tree PR that finished before this ticket's work reached the tree."""
+
+    number: int
+    url: str
+    state: PullRequestState
+
+
 class TicketPullRequest(BaseModel):
     lookup: PullRequestLookup
     branch: str
@@ -161,6 +182,18 @@ class TicketPullRequest(BaseModel):
     #: tree; "" for a ticket that ships its own branch. A tree member gets no PR
     #: of its own (`github_pr_service._refuse_tree_member`).
     ships_with: str = ""
+    #: The tree root's shareable id — its `external_id`, or its full UUID when
+    #: it has none — so the branch above can be followed to the ticket whose
+    #: tab holds the merge. "" when this ticket ships its own branch, or when
+    #: no landing target resolved.
+    ships_with_root: str = ""
+    #: The PR found is the tree's, not this ticket's own: its head is not this
+    #: ticket's branch.
+    is_tree_pull_request: bool = False
+    #: The tree's last PR, when it merged or closed without this ticket's work:
+    #: its head does not contain the ticket's commits, so it is not this
+    #: ticket's PR, and the work goes in the tree's next one.
+    earlier_tree_pull_request: EarlierPullRequest | None = None
 
 
 def check_outcome(check: GhCheck) -> PullRequestCheckOutcome:
@@ -234,80 +267,191 @@ def _failed(session: Session, ticket: Ticket, branch: str, error: str) -> Ticket
     )
 
 
-def _ships_with(session: Session, ticket: Ticket, workspace: Workspace) -> str:
+class ShipsWith(BaseModel):
+    """The tree this ticket's work ships in, named at both widths at once.
+
+    Both fields are empty together or set together: a member's root is by
+    construction a different, existing ticket, and a landing target that cannot
+    be resolved degrades the pair rather than either half of it.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    branch: str = ""
+    root_ref: str = ""
+
+
+def ships_with_tree(session: Session, ticket: Ticket, workspace: Workspace) -> ShipsWith:
     try:
-        target = target_branch_name(session, ticket, workspace)
+        target = landing_target(session, ticket, workspace)
     except TargetBranchError:
         logger.warning("No landing target for %s", ticket.external_id, exc_info=True)
-        return ""
-    return "" if target == resolve_orchestration_profile(workspace).git.base_branch else target
+        return ShipsWith()
+    if target.root is None:
+        return ShipsWith()
+    return ShipsWith(
+        branch=target.branch, root_ref=target.root.external_id.strip() or target.root.id
+    )
+
+
+def ships_with_branch(session: Session, ticket: Ticket) -> str:
+    """`ships_with_tree`'s branch for ``ticket``; "" when it has no workspace."""
+    workspace = workspace_for(session, ticket.workspace_id)
+    return ships_with_tree(session, ticket, workspace).branch if workspace else ""
 
 
 def ticket_pull_request(
     session: Session, ticket: Ticket, workspace: Workspace
 ) -> TicketPullRequest:
     """Ask GitHub for the pull request on ``ticket``'s branch."""
-    result = _lookup(session, ticket, workspace)
-    result.ships_with = _ships_with(session, ticket, workspace)
+    ships = ships_with_tree(session, ticket, workspace)
+    ships_with = ships.branch
+    result = _lookup(session, ticket, workspace, ships_with)
+    pr = result.pull_request
+    result.ships_with = ships_with
+    result.ships_with_root = ships.root_ref
+    result.is_tree_pull_request = (
+        bool(ships_with)
+        and pr is not None
+        and branch_for_pr_head(pr.head) != resolve_ticket_branch(ticket)
+    )
     return result
 
 
-def _candidate_branches(session: Session, ticket: Ticket, repo_root: Path) -> list[str]:
+def _candidate_branches(ticket: Ticket, repo_root: Path, ships_with: str) -> list[str]:
     """Where this ticket's PR would be, most likely first.
 
-    A tree's root publishes its integration branch (`publish_tree`), so that
-    is where its PR lives; its own branch is asked as well, for a root whose
-    tree never formed. Any other ticket's PR is on its own branch. A root's PR
-    is on ``publish/<branch>`` (`publish_ref`); the bare name is asked after
-    it, for a PR opened before publishing moved there.
+    The tree's branch is asked first, because a tree ships from there: a member
+    never publishes its own branch, and a root publishes its integration branch
+    (`publish_tree`). ``ships_with`` already names that branch for a member, so
+    it is read rather than derived a second time; a root (and a top-level
+    ticket, which is its own root) gets "" there and its integration branch is
+    computed. The ticket's own branch is asked after it, for a root whose tree
+    never formed and for a member that hand-opened a PR of its own. Each name is
+    asked as ``publish/<branch>`` (`publish_ref`) first, then bare, for a PR
+    opened before publishing moved there.
     """
     own = resolve_ticket_branch(ticket)
-    try:
-        is_root = subtree_root(session, ticket).id == ticket.id
-    except TargetBranchError:
-        return [own]
-    if not is_root:
-        return [own]
-    integration = integration_branch_for(ticket)
-    published = [integration, own] if rev(repo_root, f"refs/heads/{integration}") else [own]
-    return [name for branch in published for name in (publish_ref_for(branch), branch)]
+    if ships_with:
+        tree = ships_with
+    else:
+        try:
+            tree = integration_branch_for(ticket)
+        except TargetBranchError:
+            tree = ""
+    asked = [tree, own] if tree and rev(repo_root, f"refs/heads/{tree}") else [own]
+    return [name for branch in asked for name in (publish_ref_for(branch), branch)]
 
 
-def _lookup(session: Session, ticket: Ticket, workspace: Workspace) -> TicketPullRequest:
+def _lookup(
+    session: Session, ticket: Ticket, workspace: Workspace, ships_with: str
+) -> TicketPullRequest:
     repo_root = resolve_workspace_root(workspace)
-    branches = _candidate_branches(session, ticket, repo_root)
+    branches = _candidate_branches(ticket, repo_root, ships_with)
     if not (repo_root / ".git").exists():
         return _failed(session, ticket, branches[0], f"{repo_root} is not a git repository")
-    result = TicketPullRequest(lookup=PullRequestLookup.NONE, branch=branches[-1])
+    earlier: EarlierPullRequest | None = None
     for branch in branches:
         result = _view(session, ticket, repo_root, branch)
-        if result.lookup is not PullRequestLookup.NONE:
-            return result
-    return result
+        if result.lookup is PullRequestLookup.NONE:
+            continue
+        pr = result.pull_request
+        if pr is not None and _finished_without(repo_root, ticket, pr):
+            # GitHub answers a branch with its latest PR, finished or not, so a
+            # member that completes after its tree's PR merged was shown that
+            # PR as its own (lg-code-knowledge-1055 → #894, merged four hours
+            # before 1055's gate). Its head holds none of this work; the next
+            # candidate, or "ships in the tree's next PR", is the true answer.
+            earlier = earlier or EarlierPullRequest(number=pr.number, url=pr.url, state=pr.state)
+            continue
+        return result
+    # Built only once every candidate has answered NONE: `branch` is the tree's
+    # for a member, so the panel's "ships in its tree's PR" copy names a real
+    # branch rather than the last name asked.
+    return TicketPullRequest(
+        lookup=PullRequestLookup.NONE,
+        branch=ships_with or branches[-1],
+        earlier_tree_pull_request=earlier,
+    )
 
 
-def _view(session: Session, ticket: Ticket, repo_root: Path, branch: str) -> TicketPullRequest:
+def _finished_without(repo_root: Path, ticket: Ticket, pr: PullRequestStatus) -> bool:
+    """Whether ``pr`` is a finished tree PR whose head lacks ``ticket``'s work.
+
+    An OPEN tree PR is where the work ships next, contained yet or not. A
+    finished one is the ticket's only if its head holds the ticket's commits:
+    the landing commit when it has landed, else its branch tip. When either
+    side is not in the local repository the question cannot be answered here,
+    and the PR is kept, as before this check, with the reason logged.
+    """
+    if pr.state is PullRequestState.OPEN:
+        return False
+    own = resolve_ticket_branch(ticket)
+    if branch_for_pr_head(pr.head) == own:
+        return False
+    work = ticket.landed_sha or rev(repo_root, f"refs/heads/{own}")
+    head = rev(repo_root, pr.head_sha) if pr.head_sha else ""
+    if not work or not head:
+        logger.warning(
+            "cannot tell whether %s's work is in tree PR #%s (work %r, head %r not local); "
+            "showing the PR",
+            ticket.external_id,
+            pr.number,
+            work,
+            pr.head_sha,
+        )
+        return False
+    return not is_ancestor(repo_root, work, head)
+
+
+class PullRequestRead(BaseModel):
+    """One `gh pr view` answer: found, none, or failed (with `gh`'s words)."""
+
+    lookup: PullRequestLookup
+    pull_request: PullRequestStatus | None = None
+    #: Why the lookup failed. Empty unless `lookup` is FAILED.
+    error: str = ""
+
+
+def read_pull_request(repo_root: Path, ref: str) -> PullRequestRead:
+    """The PR `ref` names (a branch, a number or a URL), live from GitHub.
+
+    Keeps "there is none" apart from "the lookup failed"; the caller decides how
+    to report the second. A caller with no ticket (a chat thread's branch) uses
+    this directly; a ticket's lookup goes through `_view`.
+    """
     try:
         proc = run_gh(
-            ["pr", "view", branch, "--json", _GH_FIELDS], cwd=repo_root, timeout=GH_TIMEOUT_SECONDS
+            ["pr", "view", ref, "--json", _GH_FIELDS], cwd=repo_root, timeout=GH_TIMEOUT_SECONDS
         )
     except subprocess.TimeoutExpired:
-        return _failed(session, ticket, branch, f"gh did not answer within {GH_TIMEOUT_SECONDS}s")
+        return _read_failed(f"gh did not answer within {GH_TIMEOUT_SECONDS}s")
     except OSError as exc:
-        return _failed(session, ticket, branch, f"could not run gh: {exc}")
+        return _read_failed(f"could not run gh: {exc}")
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
         if _NO_PR_MARKER in detail:
-            return TicketPullRequest(lookup=PullRequestLookup.NONE, branch=branch)
-        return _failed(session, ticket, branch, detail or f"gh pr view exited {proc.returncode}")
+            return PullRequestRead(lookup=PullRequestLookup.NONE)
+        return _read_failed(detail or f"gh pr view exited {proc.returncode}")
     try:
         raw = GhPullRequest.model_validate(json.loads(proc.stdout or "{}"))
     except (ValueError, ValidationError) as exc:
-        return _failed(session, ticket, branch, f"unexpected gh output: {exc}")
+        return _read_failed(f"unexpected gh output: {exc}")
     status = pull_request_status(raw)
     if raw.state == "OPEN" and raw.merge_state == "BLOCKED":  # py-org: allow-string
         status.unsigned_commits = _unsigned_commits(repo_root, raw.number)
-    return TicketPullRequest(lookup=PullRequestLookup.FOUND, branch=branch, pull_request=status)
+    return PullRequestRead(lookup=PullRequestLookup.FOUND, pull_request=status)
+
+
+def _read_failed(error: str) -> PullRequestRead:
+    return PullRequestRead(lookup=PullRequestLookup.FAILED, error=error)
+
+
+def _view(session: Session, ticket: Ticket, repo_root: Path, branch: str) -> TicketPullRequest:
+    read = read_pull_request(repo_root, branch)
+    if read.lookup is PullRequestLookup.FAILED:
+        return _failed(session, ticket, branch, read.error)
+    return TicketPullRequest(lookup=read.lookup, branch=branch, pull_request=read.pull_request)
 
 
 _UNSIGNED_JQ = (

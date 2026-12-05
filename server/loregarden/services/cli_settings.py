@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 from dataclasses import dataclass
+from pathlib import PurePath
 
 from loregarden.config import settings
 from loregarden.models.domain import (
@@ -28,6 +29,9 @@ from loregarden.models.domain import (
     WorkspaceRuntimeUpdate,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.adapter_binaries import ADAPTER_BINARIES
+from loregarden.services.codex_model_availability import require_available_codex_model
+from loregarden.services.image_input import image_input_adapter, image_input_reroute_note
 from sqlmodel import Session
 
 CLI_ADAPTER_OPTIONS: list[dict[str, str]] = [
@@ -40,16 +44,44 @@ CLI_ADAPTER_OPTIONS: list[dict[str, str]] = [
     {"id": "opencode", "label": "OpenCode"},
 ]
 
-# The executable each adapter spawns, and the env key that overrides its path.
-# ``default``/``local``/``lmstudio`` spawn nothing local, so they are always
-# available. Everything else is only selectable if the CLI is actually on PATH —
-# picking one that is not turns every run into a raw ``FileNotFoundError``.
-ADAPTER_BINARIES: dict[str, tuple[str, str]] = {
-    "claude": ("claude", "LOREGARDEN_CLAUDE_BIN"),
-    "cursor": ("cursor-agent", "LOREGARDEN_CURSOR_BIN"),
-    "codex": ("codex", "LOREGARDEN_CODEX_BIN"),
-    "opencode": ("opencode", "LOREGARDEN_OPENCODE_BIN"),
+#: `AgentRun.command` carries this instead of an argv when a harness outside this process ran the
+#: turn. Mirrors `external_harness.EXTERNAL_HARNESS_COMMAND_PREFIX`, spelled here rather than
+#: imported because that module imports half the service layer and this one is a leaf.
+_EXTERNAL_HARNESS_PREFIX = "[external-harness] "
+
+#: Each adapter's binary name, for reading a command backwards. Built from `ADAPTER_BINARIES`
+#: so the two sides cannot drift: `cursor-agent` is the binary, `cursor` is the adapter id, and
+#: both spellings occur in the live `command` column.
+_ADAPTER_BY_TOKEN: dict[str, str] = {
+    **{binary: adapter for adapter, (binary, _env) in ADAPTER_BINARIES.items()},
+    **{adapter: adapter for adapter in ADAPTER_BINARIES},
 }
+
+
+def adapter_for_command(command: str) -> str:
+    """Which CLI ran an agent turn, read from the argv the run recorded.
+
+    No column records the adapter, so `AgentRun.command` is the only evidence — which is the
+    point: a workspace or ticket pin can override an agent's configured adapter, and this is what
+    actually ran. The Hive map needs it to tell "this adapter writes no tool-call lines" from
+    "this run has made no call yet" (lg-hive-office-2784, S7).
+
+    `""` means no adapter could be resolved, and is an answer rather than a failure: 790 of 6,211
+    live rows carry an empty command, and S7 renders them `activity unknown — adapter not
+    recorded`. A guess would be worse than nothing, so only the *first* word is read (a Claude
+    command naming `cursor-agent` in a `--add-dir` path is still a Claude run) and only an exact
+    binary or adapter name resolves — `claudette`, `my-claude-wrapper` and `claude.backup` are all
+    `""`, which a substring or suffix-tolerant test would claim for Claude.
+
+    `[external-harness] claude_code` resolves to `""` on purpose. The prefix is followed by an
+    `ExternalHarness` value, not a binary, so `claude_code` names no adapter — and those 367 runs
+    stream nothing into `run_log_lines` (0 of them carry one `call ·` line), so unknown activity
+    is the honest reading. Mapping it through to `claude` would render every one `no calls yet`.
+    """
+    tokens = command.removeprefix(_EXTERNAL_HARNESS_PREFIX).split()
+    if not tokens:
+        return ""
+    return _ADAPTER_BY_TOKEN.get(PurePath(tokens[0]).name, "")
 
 
 def adapter_available(adapter: str) -> bool:
@@ -223,14 +255,24 @@ def workspace_cli_settings(workspace: Workspace | None) -> WorkspaceCliSettings:
 
 def resolve_effective_adapter(
     *,
-    agent_adapter: str,
     workspace: Workspace | None,
     ticket_adapter: str = "default",
+    agent_id: str = "",
 ) -> str:
+    """The harness a turn runs on: env, then ticket, then workspace, then process.
+
+    ``agent_id`` names the agent of a stage run. An agent that judges images is
+    moved off a tier's harness that would not show it the pixels
+    (`services.image_input`); the env override, an explicit force, still wins.
+    """
     env_override = os.environ.get("LOREGARDEN_CLI_ADAPTER")
     if env_override:
         return env_override
+    return image_input_adapter(agent_id, _tiers_adapter(workspace, ticket_adapter))
 
+
+def _tiers_adapter(workspace: Workspace | None, ticket_adapter: str) -> str:
+    """The harness the ticket, workspace and process tiers pick, in that order."""
     if ticket_adapter and ticket_adapter != CliAdapter.DEFAULT:
         return ticket_adapter
 
@@ -238,12 +280,21 @@ def resolve_effective_adapter(
     if ws.cli_adapter and ws.cli_adapter != CliAdapter.DEFAULT:
         return ws.cli_adapter
 
-    return agent_adapter or settings.cli_adapter
+    return settings.cli_adapter
+
+
+def image_reroute_note_for_run(
+    *, workspace: Workspace | None, ticket_adapter: str, agent_id: str
+) -> str:
+    """The run-log line saying an image-judging agent was moved to claude, or ""."""
+    if os.environ.get("LOREGARDEN_CLI_ADAPTER"):
+        return ""
+    return image_input_reroute_note(agent_id, _tiers_adapter(workspace, ticket_adapter))
 
 
 def adapter_pin_source(*, workspace: Workspace | None, ticket_adapter: str = "default") -> str:
-    """Which tier above the agent pinned the adapter, or "" when the agent's own
-    declared adapter decides. Walks the same chain as ``resolve_effective_adapter``.
+    """Which tier pinned the adapter. Walks the same chain as
+    ``resolve_effective_adapter``. Last tier is ``process`` (settings.cli_adapter).
     """
     if os.environ.get("LOREGARDEN_CLI_ADAPTER"):
         return "env"
@@ -252,60 +303,38 @@ def adapter_pin_source(*, workspace: Workspace | None, ticket_adapter: str = "de
     ws = workspace_cli_settings(workspace)
     if ws.cli_adapter and ws.cli_adapter != CliAdapter.DEFAULT:
         return "workspace"
-    return ""
-
-
-_PIN_SOURCE_LABEL = {
-    "env": "the LOREGARDEN_CLI_ADAPTER environment variable",
-    "ticket": "this ticket's Model settings",
-    "workspace": "the workspace's provider setting",
-}
+    return "process"
 
 
 def adapter_override_warning(
     *,
     agent_id: str,
-    agent_adapter: str,
     selected_adapter: str,
-    pin_source: str,
     dropped_model: str,
-    model: str,
 ) -> str:
-    """Say, in a run's log, that a higher tier replaced the agent's declared adapter.
+    """Say, in a run's log, that a Claude-authored model pin was dropped.
 
-    The replacement is deliberate, but its side effect is not visible anywhere
-    else: the agent's model pin belongs to the declared provider and is dropped
-    (``adapter_model_pins_apply``), so a run can land on the new provider's own
-    default — a capped "Auto" tier, say — with nothing in the log to say why.
-    Returns "" when the agent declares nothing, got what it declared, or no tier
-    pinned the adapter (a command override replaces the whole invocation).
+    Remaining ``default_model`` / stage ``model`` / ``claude_model`` pins are
+    Claude-authored until lg-protocol-executors-981: they apply iff the selected
+    harness is claude. Silent when nothing was dropped or the pin still applies.
     """
-    if not pin_source or adapter_model_pins_apply(
-        agent_adapter=agent_adapter, selected_adapter=selected_adapter
+    if not dropped_model or adapter_model_pins_apply(
+        pin_adapter=CliAdapter.CLAUDE, selected_adapter=selected_adapter
     ):
         return ""
-    tier = _PIN_SOURCE_LABEL[pin_source]
-    parts = [
-        f"Agent '{agent_id}' declares adapter '{agent_adapter}', but {tier} pins "
-        f"'{selected_adapter}', so this run uses {selected_adapter}."
-    ]
-    if dropped_model:
-        parts.append(
-            f"Its {agent_adapter} model pin '{dropped_model}' does not apply to "
-            f"{selected_adapter} and was dropped."
-        )
-    if model:
-        parts.append(f"Model: {model}.")
-    else:
-        parts.append(
-            f"No {selected_adapter} model is pinned, so the run is on {selected_adapter}'s "
-            "own default model."
-        )
-    parts.append("To run this agent as declared, set the provider in this ticket's Model settings.")
-    return " ".join(parts)
+    return (
+        f"Agent '{agent_id}' model pin '{dropped_model}' does not apply to "
+        f"{selected_adapter} and was dropped."
+    )
 
 
-def resolve_chat_adapter(*, agent_adapter: str, override_json: str = "") -> str:
+#: Interactive chat rails do not inherit ``workspace.cli_adapter``. Callers pass
+#: this as ``surface_default`` so an unpinned Home / branch-triage / ticket-triage
+#: session stays on Claude rather than the pipeline process default (local).
+CHAT_SURFACE_DEFAULT = CliAdapter.CLAUDE
+
+
+def resolve_chat_adapter(*, surface_default: str, override_json: str = "") -> str:
     """The adapter for an interactive chat surface — the workspace pipeline
     adapter deliberately does not reach it.
 
@@ -319,15 +348,15 @@ def resolve_chat_adapter(*, agent_adapter: str, override_json: str = "") -> str:
 
     Only an explicit, deliberate override reaches chat: the global
     ``LOREGARDEN_CLI_ADAPTER`` env pin, or the surface's own runtime override
-    blob (a ticket's ``triage_runtime_json``). Otherwise the chat agent's own
-    declared adapter wins.
+    blob (a ticket's ``triage_runtime_json``). Otherwise ``surface_default``
+    wins (callers pass ``CHAT_SURFACE_DEFAULT``).
     """
     env_override = os.environ.get("LOREGARDEN_CLI_ADAPTER")
     if env_override:
         return env_override
 
     return (
-        pinned_adapter(json.loads(override_json or "{}")) or agent_adapter or settings.cli_adapter
+        pinned_adapter(json.loads(override_json or "{}")) or surface_default or settings.cli_adapter
     )
 
 
@@ -349,17 +378,16 @@ def _first_set(*values: str) -> str:
     return ""
 
 
-def adapter_model_pins_apply(*, agent_adapter: str, selected_adapter: str) -> bool:
-    """Whether agent/stage model pins belong to the selected provider.
+def adapter_model_pins_apply(*, pin_adapter: str, selected_adapter: str) -> bool:
+    """Whether a model pin was authored against the selected harness.
 
-    Those pins are authored against the agent's declared adapter (Claude aliases
-    vs Cursor ids vs an LM Studio load name). When workspace/ticket/env overrides
-    the provider, forwarding them would send the wrong namespace to the CLI.
+    Remaining ``default_model`` / stage ``model`` / ``claude_model`` pins are
+    Claude-authored until lg-protocol-executors-981; callers pass
+    ``CliAdapter.CLAUDE``. Empty or inherit (``default``) is not a pin.
     """
-    declared = agent_adapter or ""
-    if not declared or declared == CliAdapter.DEFAULT:
-        return True
-    return declared == selected_adapter
+    return (
+        bool(pin_adapter) and pin_adapter != CliAdapter.DEFAULT and pin_adapter == selected_adapter
+    )
 
 
 def ticket_model_for_adapter(
@@ -728,7 +756,7 @@ def runtime_override_json(body: WorkspaceRuntimeUpdate) -> str:
             "cli_adapter": body.cli_adapter,
             "claude_model": body.claude_model.strip(),
             "cursor_model": body.cursor_model.strip(),
-            "codex_model": body.codex_model.strip(),
+            "codex_model": require_available_codex_model(body.codex_model),
             "lmstudio_base_url": body.lmstudio_base_url.strip(),
             "lmstudio_model": body.lmstudio_model.strip(),
             "opencode_model": body.opencode_model.strip(),
@@ -778,23 +806,7 @@ def resolve_runtime_effective(
     ws = workspace_cli_settings(workspace)
 
     adapter_source = adapter_pin_source(workspace=workspace, ticket_adapter=ticket.cli_adapter)
-    if not adapter_source:
-        # Nothing above the agent pins a provider, so each stage runs on its own
-        # agent's declared adapter and model — which one depends on the stage, and
-        # naming the global setting here would claim a provider no run uses.
-        return {
-            "cli_adapter": "",
-            "cli_adapter_source": "agent",
-            "model": "",
-            "model_source": "agent",
-            "effort": "",
-            "effort_source": "agent",
-            "supports_model": False,
-            "supports_effort": False,
-        }
-    adapter = resolve_effective_adapter(
-        agent_adapter="", workspace=workspace, ticket_adapter=ticket.cli_adapter
-    )
+    adapter = resolve_effective_adapter(workspace=workspace, ticket_adapter=ticket.cli_adapter)
 
     model = resolve_model_for_adapter(
         adapter,

@@ -133,6 +133,34 @@ class AutopilotAction(StrEnum):
     RELEASED = "released"
     #: Unblocked a ticket whose block a re-run can still clear, and queued it.
     RETRIED = "retried"
+    #: Turned off by its timer or schedule: a stop condition was reached, or
+    #: the scheduled window it started in ended. Not a fault, unlike PAUSED.
+    STOPPED = "stopped"
+    #: Nothing else could start, so it began a sweep re-attempting the plan's
+    #: deferred tickets (`deferred_sweep`).
+    SWEEP_STARTED = "sweep"
+    #: Re-attempted a deferred ticket as part of a sweep.
+    SWEEP_RETRIED = "swept"
+    #: Stopped sweeping: the last sweep finished nothing, or the bound was
+    #: reached. The detail lists the deferred tickets that remain.
+    SWEEPS_ENDED = "sweep_end"
+    #: On, with nothing in flight, and every ticket it tried this tick refused.
+    #: The detail names the first and why; recorded once while it stays true.
+    IDLE = "idle"
+
+
+class AutopilotStopKind(StrEnum):
+    """What ends an autopilot run on its own (`AutopilotStop`).
+
+    Time-based today. Spend-based kinds (tokens spent since it was turned on,
+    usage change, usage-cap percent) join this list as new members with their
+    own model; the engine evaluates every kind the same way.
+    """
+
+    #: Stop at a fixed instant; dropped once it fires or is already past.
+    DEADLINE = "deadline"
+    #: Stop once it has been on this long, counted from each switch-on.
+    RUN_FOR = "run_for"
 
 
 class SuggestionKind(StrEnum):

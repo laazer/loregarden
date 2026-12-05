@@ -762,6 +762,38 @@
 }
 
 /*
+ * The Home hand-off's failure: the message is the page's, not a composer's, so
+ * the region says what failed and offers the two things to do with it.
+ */
+.baxter-chat-error--kept {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* Two lines tall, right above the composer, which the one-line form clears
+     on its own. */
+  margin-bottom: 8px;
+  flex: none;
+}
+
+.baxter-chat-error-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.baxter-chat-error-actions button {
+  padding: 4px 11px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg1);
+  color: var(--tx);
+  font-size: var(--fs-small);
+}
+
+.baxter-chat-error-actions button:disabled {
+  opacity: 0.55;
+}
+
+/*
  * The reply composer on one line: attach, input, menu, send.
  *
  * The stacked box spent a 44px input plus a 36px toolbar row on a line of
@@ -848,24 +880,3 @@
   align-items: flex-end;
 }
 
-/* "Show in thread" from the workbench: a brief ring on the turn it landed on. */
-.lg-chat-turn--flash {
-  animation: baxter-turn-flash 1.4s ease-out;
-  border-radius: 12px;
-}
-
-@keyframes baxter-turn-flash {
-  from {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ac) 70%, transparent);
-  }
-  to {
-    box-shadow: 0 0 0 2px transparent;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .lg-chat-turn--flash {
-    animation: none;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ac) 70%, transparent);
-  }
-}

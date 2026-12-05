@@ -1,9 +1,12 @@
 import json
 import logging
 import secrets
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
+from loregarden.agents.usage_absent import backstop_unknown_as_not_run
 from loregarden.core.event_bus import event_bus
 from loregarden.core.state_machine import StateMachine
 from loregarden.core.workflow_loader import stage_display_name
@@ -16,7 +19,6 @@ from loregarden.models.domain import (
     DispatchSurface,
     EventType,
     OrchestrationDriver,
-    OrchestrationRun,
     OrchestrationRunStatus,
     RunStatus,
     StageStatus,
@@ -31,19 +33,31 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import ticket_manual_edit
+from loregarden.services.agent_group_runs import group_run_stamp
+from loregarden.services.approval_answers import record_approval_answer
 from loregarden.services.approval_ignore import ignore_approval
 from loregarden.services.approval_resolution import (
     apply_gate_resolution,
     apply_park_resolution,
+    refuse_rerunning_a_closed_ticket,
 )
 from loregarden.services.artifact_service import record_blocking_issue
 from loregarden.services.block_classification import resolve_block_decision
+from loregarden.services.classify_shadow import shadow_after_resolve
 from loregarden.services.dependency_hold import refuse_held_dispatch
 from loregarden.services.dispatch_guard import refuse_dispatch_under_terminal_parent
+from loregarden.services.dispatch_key import commit_keyed_run, dispatch_key, replay_of
 from loregarden.services.exit_action_approvals import ExitActionApprovalMixin
 from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.gate_approvals import create_workflow_gate_approval, gate_would_skip_work
+from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
+from loregarden.services.integration_branch_health import refuse_closing_conflicted
 from loregarden.services.landing import land_before_done
+from loregarden.services.operator_questions import (
+    refuse_unappliable_answer,
+    resolve_operator_question,
+)
+from loregarden.services.orchestration_resume import resume_orchestration
 from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
 from loregarden.services.run_completion import (
@@ -51,16 +65,17 @@ from loregarden.services.run_completion import (
     release_execution_slot,
     settle_stage_after_failed_completion,
 )
-from loregarden.services.run_concurrency import find_active_orchestration_run
 from loregarden.services.run_errors import failure_reason
+from loregarden.services.run_failure import set_run_status
+from loregarden.services.run_finality import claim_completion, refuse_late_completion
 from loregarden.services.run_log_stream import bootstrap_run_log
-from loregarden.services.scheduling import schedule_orchestration
 from loregarden.services.stage_dispatch_prep import (
     consume_dispatch_waiver,
     consume_next_agent_pin,
     consume_scope_reroute_pin,
     resolve_run_agent,
 )
+from loregarden.services.stage_readiness import refuse_unready_dispatch
 from loregarden.services.stage_retry_budget import (
     DispatchOrigin,
     blocked_on_stage_retry_budget,
@@ -70,6 +85,10 @@ from loregarden.services.stage_retry_budget import (
     evaluate_standalone_stage_dispatch,
 )
 from loregarden.services.stage_transient_retry import clear_transient_retries
+from loregarden.services.stale_stage_parks import (
+    close_stale_parks,
+    refuse_answering_a_stale_park,
+)
 from loregarden.services.studio_routing import (
     find_terminal_stage,
     is_agentless_stage,
@@ -79,13 +98,12 @@ from loregarden.services.studio_routing import (
 )
 from loregarden.services.ticket_rollup import has_children, reconcile_ancestors, reconcile_parent
 from loregarden.services.ticket_state_service import choose
-from loregarden.services.triage_question_log import (
-    record_home_chat_question_exchange,
-    record_triage_question_exchange,
-)
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_scheduler import refuse_closing_unpublished
 from loregarden.services.unresolved_ledger import visible_unresolved
 from loregarden.services.workflow_service import (
     resolve_ticket_stages,
+    resolve_ticket_transitions,
     resolve_workspace_stages,
     workflow_instance_for,
 )
@@ -187,10 +205,7 @@ class OrchestrationService:
         return parse_stage_map(instance, stages).get(stage_key)
 
     def _resolve_transitions(self, ticket: Ticket) -> list[dict[str, str]]:
-        template = self.get_template_for_ticket(ticket)
-        if not template:
-            return []
-        return StateMachine.parse_transitions(template.transitions_json)
+        return resolve_ticket_transitions(self.session, ticket)
 
     def ensure_workflow_instance(
         self, ticket: Ticket, *, commit: bool = True
@@ -201,7 +216,7 @@ class OrchestrationService:
         if ticket.workflow_disabled:
             return None, False
 
-        ws = self.session.get(Workspace, ticket.workspace_id)
+        ws = workspace_for_ticket(self.session, ticket)
         if not ws:
             return None, False
         template, stages = resolve_ticket_stages(self.session, ticket)
@@ -385,7 +400,12 @@ class OrchestrationService:
         return views
 
     def start_ticket(self, ticket: Ticket) -> Ticket:
-        choose(self.session, ticket, TicketState.IN_PROGRESS, actor="human")
+        # Every caller is an orchestration starting a backlog ticket: a run
+        # opening, a claim turning into a run, a stage dispatch, a gate parking.
+        # This said "human", so every child a parent's run or the autopilot
+        # started read as a person's doing (lg-milestone-that-2196's siblings).
+        # Who started the orchestration is on its OrchestrationRunStarted.
+        choose(self.session, ticket, TicketState.IN_PROGRESS, actor="orchestrator")
         ticket.updated_at = datetime.now(timezone.utc)
         self.session.add(ticket)
         self.session.commit()
@@ -517,6 +537,8 @@ class OrchestrationService:
         transitions = self._resolve_transitions(ticket)
         route = StateMachine.resolve_next_stage_key(stages, transitions, current, outcome="pass")
         if not route:
+            if terminal := find_terminal_stage(stages):  # before any write; the check commits
+                refuse_unchecked_gate(self.session, ticket, stage_key=terminal.key)
             return self._finish_workflow(ticket, instance, stages, current or "")
 
         if current and ticket.workflow_stage_status not in (
@@ -627,6 +649,9 @@ class OrchestrationService:
         ):
             raise ValueError("Advance to the Done stage before completing the ticket")
 
+        # Guarded when the workflow has no gate stage. Before the writes below:
+        # the check commits what it decides, and would commit them with it.
+        refuse_unchecked_gate(self.session, ticket, stage_key=done_def.key)
         settle_unreached_stages(ticket, instance, stages, terminal_key=done_def.key)
         ticket.workflow_stage_key = done_def.key
         return self._finish_workflow(ticket, instance, stages, done_def.key)
@@ -850,6 +875,8 @@ class OrchestrationService:
         timeout_override_seconds: int | None = None,
         force: bool = False,
         dispatch_surface: DispatchSurface = DispatchSurface.HTTP,
+        dispatch_lane: str = "",
+        group_stage_keys: Sequence[str] = (),
     ) -> AgentRun:
         template = self.get_template_for_ticket(ticket)
         if not template:
@@ -858,6 +885,8 @@ class OrchestrationService:
         target = self._resolve_run_target(ticket, stage_key)
         instance = target.instance
         target_key = target.target_key
+        # Raises before any write when the keys are not a run of the target's group.
+        group_key, covered_json = group_run_stamp(target.stages, target.stage_def, group_stage_keys)
 
         # Every refusal is settled before a single write. `_prepare_stage_start`
         # clears blocking text and can flip the ticket to IN_PROGRESS, and a
@@ -865,6 +894,29 @@ class OrchestrationService:
         # operator's blocking diagnosis and left the ticket started.
         if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
             raise ValueError(f"Cannot start run for ticket in state: {ticket.state.value}")
+
+        # A replay of a dispatch whose run is still in flight gets that run back,
+        # before anything is charged or written (`dispatch_key`).
+        # The agent is resolved here, first: the key names it, and
+        # `resolve_run_agent` raises on a stage that resolves no agent, which
+        # must happen before the stage is charged a dispatch it never spent.
+        # Nothing below touches `next_agent` before the pins are consumed, so
+        # this is the agent that runs.
+        chosen_agent, chosen_skill = resolve_run_agent(
+            ticket, target.stage_def, agent_id=agent_id, skill_name=skill_name
+        )
+        shadow_after_resolve(ticket, target.stage_def, chosen_agent)
+        key = dispatch_key(
+            self.session,
+            ticket,
+            orchestration_run_id=orchestration_run_id,
+            stage_key=target_key,
+            agent_id=chosen_agent,
+            skill_name=chosen_skill,
+            lane=dispatch_lane,
+        )
+        if (replayed := replay_of(self.session, ticket, key, surface=dispatch_surface)) is not None:
+            return replayed
 
         parent = refuse_dispatch_under_terminal_parent(
             self.session,
@@ -874,6 +926,10 @@ class OrchestrationService:
             live_statuses=LIVE_ORCHESTRATION_STATUSES,
         )
         refuse_held_dispatch(self.session, ticket, stage_key=target_key)
+        refuse_unready_dispatch(self.session, ticket, target.stage_def)
+        refuse_unchecked_gate(
+            self.session, ticket, stage_key=target_key, orchestration_run_id=orchestration_run_id
+        )
 
         # Read before `_prepare_stage_start`, which erases the blocking text this
         # decision is partly read from.
@@ -913,21 +969,6 @@ class OrchestrationService:
             clear_budget=budget_reset_pending,
         )
 
-        # Resolved here rather than after the commit block for two reasons.
-        # The attribution below needs the agent that will actually run, and
-        # `ticket.next_agent` is not it — the pin is empty for most of a
-        # ticket's life, so an audit row that named it recorded "" for the
-        # agent whose forced dispatch it exists to attribute. And
-        # `_resolve_run_agent` raises on a stage that resolves no agent: doing
-        # that after the commit charged the stage a dispatch it never spent.
-        #
-        # Safe to move because `_prepare_stage_start` above does not touch
-        # `next_agent`, so nothing between the old and new position changes what
-        # this resolves to.
-        chosen_agent, chosen_skill = resolve_run_agent(
-            ticket, target.stage_def, agent_id=agent_id, skill_name=skill_name
-        )
-
         # After the reset, so a cleared counter is refilled by this dispatch.
         if decision is not None:
             commit_standalone_stage_dispatch(
@@ -956,6 +997,9 @@ class OrchestrationService:
         self.session.add(ticket)
         self.session.add(instance)
         self.session.commit()
+        close_stale_parks(
+            self.session, ticket, target_key, why="Closed when the stage was dispatched again"
+        )
 
         # Pin the agent-definition version this run executes under, for
         # reproducibility (which definition produced this run's behavior).
@@ -976,10 +1020,16 @@ class OrchestrationService:
             auto_approve=auto_approve,
             timeout_override_seconds=timeout_override_seconds,
             dispatch_waiver_approval_id=waiver_approval_id,
+            dispatch_key=key,
             started_at=datetime.now(timezone.utc),
+            agent_group_key=group_key,
+            covered_stage_keys_json=covered_json,
         )
         self.session.add(run)
-        self.session.commit()
+        if (
+            kept := commit_keyed_run(self.session, ticket, run, surface=dispatch_surface)
+        ) is not run:
+            return kept  # another dispatch of this lane committed first
         self.session.refresh(run)
 
         event_bus.publish(
@@ -1006,8 +1056,15 @@ class OrchestrationService:
         stored = self.session.get(AgentRun, run.id)
         if not stored:
             return run
+        # A group run's step moves under `complete_stage`, possibly in another
+        # process (the agent's own MCP call); settle the step it is on now.
+        # Without autoflush: a caller's unflushed edit (its status) must reach the
+        # completion guard below unwritten, or the guard refuses this completion.
+        with self.session.no_autoflush:
+            self.session.refresh(stored, attribute_names=["stage_key"])
         run = stored
-        run.status = status
+        if not claim_completion(self.session, run.id, status):
+            return refuse_late_completion(self.session, run, status=status)
         run.stdout = stdout
         # A failure with nothing written against it is indistinguishable from a
         # failure nobody looked at. `failure_reason` never returns "", so the
@@ -1023,6 +1080,8 @@ class OrchestrationService:
             run.stderr = recovered
         else:
             run.stderr = stderr
+        backstop_unknown_as_not_run(self.session, run, status=status)
+        set_run_status(run, status, failure_text=run.stderr)
         run.finished_at = datetime.now(timezone.utc)
         self.session.add(run)
         self.session.commit()
@@ -1098,9 +1157,6 @@ class OrchestrationService:
 #: under ``auto_approve`` (AC-6); design-plan sign-off is the only permitted
 #: unattended path, and it lives in ``subtree_auto_run.resolve_gate_if_permitted``.
 _ROUTABLE_APPROVAL_KINDS = frozenset({ApprovalKind.WORKFLOW_GATE, ApprovalKind.REWORK_PAUSE})
-#: Approval kinds answered with `answers` against a `tool_input_json` question —
-#: an agent's AskUserQuestion, and a decision block asked the same way (749).
-_QUESTION_APPROVAL_KINDS = frozenset({ApprovalKind.CLI_QUESTION, ApprovalKind.BLOCK_DECISION})
 
 
 class ApprovalService(ExitActionApprovalMixin):
@@ -1119,25 +1175,43 @@ class ApprovalService(ExitActionApprovalMixin):
         allow_for_ticket: bool = False,
         allow_for_stage: bool = False,
         route_to_stage_key: str = "",
+        resolved_by: str = "",
+        response_extra: Mapping[str, Any] | None = None,
     ) -> Approval:
+        """Approve or reject a pending item.
+
+        ``resolved_by`` names who answered when it was not a person in the inbox,
+        and ``response_extra`` is merged into ``response_json`` in the same commit
+        as the status, so an answer is never stored without its attribution.
+        """
         approval = self.session.get(Approval, approval_id)
         if not approval:
             raise ValueError("Approval not found")
         if approval.status != ApprovalStatus.PENDING:
             raise ValueError("Approval already resolved")
+        refuse_rerunning_a_closed_ticket(self.session, approval)
+        refuse_answering_a_stale_park(self.session, approval)
+        # Approve and reject both close it; neither may lose unpublished work,
+        # nor hide a conflict that still stops the tree.
+        refuse_closing_unpublished(self.session, approval)
+        refuse_closing_conflicted(self.session, approval)
 
         if approved:
             # Work nobody did is the first refusal; then what the gate's own
             # actions permit (an empty or unreadable gate permits nothing).
             self._refuse_gate_that_skips_work(approval, approved=approved)
             self._reject_unsupported_approve(approval)
+        refuse_unappliable_answer(
+            self.session, approval, approved=approved, answers=answers, response_text=response_text
+        )
 
         rework_route_key = route_to_stage_key.strip()
         if rework_route_key:
             self._validate_rework_route(approval, rework_route_key)
 
         if approved:
-            self._record_question_or_permission_response(
+            record_approval_answer(
+                self.session,
                 approval,
                 answers=answers,
                 response_text=response_text,
@@ -1148,6 +1222,11 @@ class ApprovalService(ExitActionApprovalMixin):
 
         approval.status = ApprovalStatus.APPROVED if approved else ApprovalStatus.REJECTED
         approval.resolved_at = datetime.now(timezone.utc)
+        approval.resolved_by = resolved_by
+        if response_extra:
+            approval.response_json = json.dumps(
+                {**json.loads(approval.response_json or "{}"), **response_extra}
+            )
         self.session.add(approval)
         self.session.commit()
 
@@ -1172,6 +1251,10 @@ class ApprovalService(ExitActionApprovalMixin):
 
     def ignore(self, approval_id: str, *, reason: str) -> Approval:
         """Close a pending approval without deciding it; see `approval_ignore`."""
+        approval = self.session.get(Approval, approval_id)
+        if approval is not None and approval.status is ApprovalStatus.PENDING:
+            refuse_closing_unpublished(self.session, approval)
+            refuse_closing_conflicted(self.session, approval)
         return ignore_approval(
             self.session,
             approval_id,
@@ -1180,81 +1263,6 @@ class ApprovalService(ExitActionApprovalMixin):
                 ticket, approval, approved=False, rework_route_key="", response_text=text
             ),
         )
-
-    def _record_question_or_permission_response(
-        self,
-        approval: Approval,
-        *,
-        answers: dict[str, str | list[str]] | None,
-        response_text: str,
-        always_allow: bool,
-        allow_for_ticket: bool,
-        allow_for_stage: bool,
-    ) -> None:
-        from loregarden.agents.executors.permission_bridge import (
-            build_ask_user_question_input,
-            parse_stored_tool_input,
-            validate_question_answers,
-        )
-        from loregarden.services.permission_allowlist import (
-            add_ticket_allow_rule,
-            add_workspace_allow_rule,
-        )
-
-        if approval.kind in _QUESTION_APPROVAL_KINDS:
-            tool_input = json.loads(approval.tool_input_json or "{}")
-            validate_question_answers(tool_input, answers, response=response_text)
-            updated_input = build_ask_user_question_input(
-                tool_input,
-                answers=answers or {},
-                response=response_text,
-            )
-            approval.response_json = json.dumps({"updated_input": updated_input})
-            # The answer reaches the agent as a tool result; mirror it into the chat so the
-            # operator's transcript shows the exchange rather than jumping over it.
-            record_triage_question_exchange(
-                self.session,
-                approval,
-                tool_input,
-                answers=answers,
-                response=response_text,
-            )
-            record_home_chat_question_exchange(
-                self.session,
-                approval,
-                tool_input,
-                answers=answers,
-                response=response_text,
-            )
-            return
-        if approval.kind != ApprovalKind.CLI_PERMISSION:
-            return
-        tool_input = parse_stored_tool_input(approval.tool_input_json)
-        approval.response_json = json.dumps({"updated_input": tool_input})
-        if always_allow:
-            add_workspace_allow_rule(
-                self.session,
-                approval.workspace_id,
-                approval.tool_name,
-                tool_input,
-            )
-        # Ticket/stage allow rules need a work item; Home chat approvals are
-        # workspace-scoped and can only persist always_allow.
-        if allow_for_ticket and approval.ticket_id:
-            add_ticket_allow_rule(
-                self.session,
-                approval.ticket_id,
-                approval.tool_name,
-                tool_input,
-            )
-        if allow_for_stage and approval.ticket_id and approval.stage_key:
-            add_ticket_allow_rule(
-                self.session,
-                approval.ticket_id,
-                approval.tool_name,
-                tool_input,
-                stage_key=approval.stage_key,
-            )
 
     def _validate_rework_route(self, approval: Approval, rework_route_key: str) -> None:
         """Validate an explicit stage override up front so a bad target can't
@@ -1365,6 +1373,15 @@ class ApprovalService(ExitActionApprovalMixin):
             self._apply_block_decision(
                 ticket, approval, approved=approved, response_text=response_text
             )
+        elif approval.kind == ApprovalKind.OPERATOR_QUESTION and resolve_operator_question(
+            self.session,
+            self.orchestration,
+            ticket,
+            approval,
+            approved=approved,
+            response_text=response_text,
+        ):
+            self._resume_orchestration(ticket)
 
     def _apply_block_decision(
         self, ticket: Ticket, approval: Approval, *, approved: bool, response_text: str
@@ -1432,39 +1449,10 @@ class ApprovalService(ExitActionApprovalMixin):
 
         A rejection deliberately does not. It means more work is needed, and the
         operator may want to add guidance — or steer the stage once it starts —
-        before anything spends tokens on the rework.
-
-        `auto_approve` is carried over from the run that reached the gate.
-        Resuming without it would silently downgrade an unattended run into one
-        that stops at the next tool prompt.
-
-        ``carry_driver`` keeps the harness too, for an exit-action continuation:
-        it continues the stage the previous run was driving, and handing it to
-        the workspace's default driver instead could give it to a harness that
-        is not there. A manual run has no orchestration to carry.
+        before anything spends tokens on the rework. See `resume_orchestration`
+        for what is carried over.
         """
-        if find_active_orchestration_run(self.session, ticket.id):
-            return
-
-        previous = self.session.exec(
-            select(OrchestrationRun)
-            .where(OrchestrationRun.ticket_id == ticket.id)
-            .order_by(OrchestrationRun.created_at.desc())
-        ).first()
-        driver = (
-            previous.driver
-            if carry_driver
-            and previous is not None
-            and previous.driver != OrchestrationDriver.MANUAL_STAGE
-            else None
-        )
-        schedule_orchestration(
-            ticket.id,
-            driver=driver,
-            auto_approve=bool(previous and previous.auto_approve),
-            approve_design_plans=previous.approve_design_plans if previous else True,
-            auto_repair=previous.auto_repair if previous else True,
-        )
+        resume_orchestration(self.session, ticket, carry_driver=carry_driver)
 
     def list_pending(self) -> list[Approval]:
         return list(

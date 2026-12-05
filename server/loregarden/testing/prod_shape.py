@@ -30,7 +30,6 @@ from loregarden.models.domain import (
     AutoFixStatus,
     CIRunResult,
     CIStatus,
-    InitiativeMember,
     MonitorArtifactKind,
     RunStatus,
     StageBudgetArtifactKind,
@@ -43,8 +42,7 @@ from loregarden.services.artifact_records import (
     run_log_artifact_title,
 )
 from loregarden.services.memory_store import MemoryGraphStore
-from loregarden.services.ticket_ids import assign_initiative_external_id
-from loregarden.services.ticket_rollup import reconcile_parent
+from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.testing.factories import (
     NO_REPO,
     make_agent_run,
@@ -53,6 +51,13 @@ from loregarden.testing.factories import (
     make_workspace,
 )
 from loregarden.testing.prod_shape_activity import add_activity
+from loregarden.testing.prod_shape_findings import add_invariant_findings
+from loregarden.testing.prod_shape_handoffs import handoff_doc
+from loregarden.testing.prod_shape_initiatives import InitiativesSummary, add_initiatives
+from loregarden.testing.prod_shape_merge_queue import (
+    MERGE_QUEUE_WORKSPACE,
+    add_merge_queue_shape,
+)
 from loregarden.testing.prod_shape_survey import SURVEY_WORKSPACE, add_survey_shape
 from loregarden.testing.prod_shape_tree import TREE_CALIBRATION, TreeSummary, add_tree_shape
 
@@ -86,6 +91,31 @@ class Calibration(BaseModel):
     worked_runs: int
     worked_artifacts: int
     worked_system_share: float
+    #: The share of `done` tickets that carry a recorded landing. Measured
+    #: read-only 2026-10-23: 80 of 474 done. The invariant
+    #: `land_verification_ran` reads exactly these rows, and a scenario with none
+    #: of them makes its "first pass reports nothing" test pass vacuously — a
+    #: zero that is the detector (lg-milestone-that-1419).
+    landed_done_share: float
+    #: The share of those landings the base holds (`on_base_sha`). Measured
+    #: read-only 2026-11-03 with `base_delivery`'s rule against origin/main: 271
+    #: of 280 landed tickets; the rest are the "landed, not on main" rows.
+    on_base_landed_share: float
+    #: When the acceptance-criteria and description sizes below were measured.
+    #: Its own date because the rest of this calibration is older: re-measuring
+    #: one shape must not silently re-date another (lg-milestone-that-2250).
+    criteria_measured: str
+    #: Tickets at exactly the write cap of 12 — one click from a refusal, and 13%
+    #: of all tickets, which is why the editor shows the count before the save.
+    tickets_at_the_criteria_cap: int
+    #: Already over it. Every one stays editable: the guard refuses growth.
+    tickets_over_the_criteria_cap: int
+    #: The longest criteria list in the database. The editor is rendered at it.
+    largest_criteria_list: int
+    #: Descriptions over the 15,000-character write cap, and the longest one —
+    #: a monitor-escalation bug, ten times the cap.
+    descriptions_over_the_cap: int
+    largest_description_chars: int
 
 
 #: Measured from the live database, 2026-09-28 (read-only).
@@ -137,14 +167,18 @@ CALIBRATION = Calibration(
     worked_runs=33,
     worked_artifacts=172,
     worked_system_share=0.40,
+    landed_done_share=80 / 474,
+    on_base_landed_share=271 / 280,
+    # Measured read-only on the live database 2026-11-05: 2,733 tickets; 358 at
+    # exactly 12 criteria; 78 over 12; 49 over 15; 29 at 13-15; max 62. 34
+    # descriptions over 15,000 chars; max 159,960.
+    criteria_measured="2026-11-05",
+    tickets_at_the_criteria_cap=358,
+    tickets_over_the_criteria_cap=78,
+    largest_criteria_list=62,
+    descriptions_over_the_cap=34,
+    largest_description_chars=159_960,
 )
-
-#: Live had no initiatives at calibration, with every milestone unclaimed. The
-#: scenario carries one anyway, so the Initiatives page's populated state is seen
-#: at real volume: it claims the milestones of one theme that spans three
-#: workspaces, and leaves the other 65 unclaimed — still the shape that dominates.
-INITIATIVE_THEME = "gate outcomes on stage transitions"
-INITIATIVE_TITLE = "Trustworthy gate outcomes on every stage transition"
 
 _RNG_SEED = 20260928
 _EPOCH = datetime(2026, 9, 1, tzinfo=timezone.utc)
@@ -203,19 +237,29 @@ _TAGS = [
 class ProdShapeSummary(BaseModel):
     tickets: int
     milestones: int
-    #: Milestones the scenario's one initiative claims.
-    initiative_milestones: int
+    initiatives: InitiativesSummary
     findings: int
     findings_on_finished: int
     long_documents: int
     memory_records: dict[str, int]
     worked_runs: int
     worked_artifacts: int
+    #: Done tickets carrying a recorded landing (`landed_sha`/`landed_branch`).
+    landings: int
     ci_attempts: int
     activity_events: int
     tree: TreeSummary
     #: The reference library's sources (`prod_shape_survey`).
     survey_sources: int
+    #: Merge queue entries on loregarden (`prod_shape_merge_queue`).
+    merge_queue_entries: int
+
+
+#: The workspace the surfaces under test are read over: loregarden carries the
+#: live volume, so every shape that needs "the busy workspace" names this rather
+#: than respelling the slug. `prod_shape_survey` and `prod_shape_merge_queue`
+#: already each hold their own constant for the same reason.
+PRIMARY_WORKSPACE = "loregarden"
 
 
 def prod_shape_id(namespace: str, n: int | str) -> str:
@@ -330,15 +374,67 @@ def _memory(
     # The graph stamps records from the clock at one-second resolution and lists
     # them newest first with no tie-break, so a seed that crossed a second
     # boundary at a different record came out in a different order (seen as a
-    # 1-in-5 flake of the recorded fixture). Spread them over fixed times.
+    # 1-in-5 flake of the recorded fixture). Spread them an hour apart, ending
+    # at the build. Not at `_EPOCH`: memory curation calls a record untouched
+    # for 90 days "cold", so fixed stamps aged into a wall of cold proposals
+    # production does not have (2026-11-30, failing Visual QA on /memory/health).
+    # The recorded fixtures pin `updated_at`, so only the order reaches them.
+    newest = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     with graph.connection() as conn:
         for n in range(count):
-            stamp = (_EPOCH + timedelta(hours=n)).isoformat()
+            stamp = (newest - timedelta(hours=count - 1 - n)).isoformat()
             conn.execute(
                 "UPDATE memory_nodes SET created_at = ?, updated_at = ? WHERE id = ?",
                 (stamp, stamp, prod_shape_id(f"memory-{slug}", n)),
             )
     return count
+
+
+#: The three criteria counts the editor has to survive: under the cap, at it,
+#: and the longest list in the database. Fixed ids, so a jest render and a
+#: pytest assertion can name the same rows.
+CRITERIA_CAP_COUNTS = (11, 12, CALIBRATION.largest_criteria_list)
+
+
+def _add_criteria_cap_shape(session: Session, tickets: list) -> list:
+    """One loregarden ticket at each criteria-cap boundary.
+
+    Planted through `make_ticket`'s `acceptance_criteria` parameter rather than
+    by assigning the column here: this module sits inside the root the
+    ticket-content census scans, so an assignment would make it a writer the
+    census demands a named exception for — and the factory already is one
+    (lg-milestone-that-2250).
+
+    Every writer refuses the 62-criterion row, which is the point: the 78 live
+    tickets over the cap predate the guard and still have to be editable.
+
+    Parented beside an existing primary-workspace ticket rather than from inside
+    `build_prod_shape`'s workspace loop, so the scenario builder gains one
+    statement and no branch — it sits on its complexity cap.
+    """
+    sibling = next(row for row in tickets if row[0] == PRIMARY_WORKSPACE)
+    milestone_id = sibling[4]
+    workspace_id = session.get(Ticket, sibling[1]).workspace_id
+    planted = []
+    for count in CRITERIA_CAP_COUNTS:
+        ticket = make_ticket(
+            session,
+            workspace_id=workspace_id,
+            ticket_id=prod_shape_id("criteria-cap", count),
+            external_id=f"lg-criteria-cap-{count}",
+            title=f"Criteria cap shape — {count} acceptance criteria",
+            work_item_type=WorkItemType.FEATURE,
+            parent_ticket_id=milestone_id,
+            acceptance_criteria=[
+                f"AC{n}: the {n}th thing this ticket asks for, written out at the length a "
+                "real criterion runs to so the editor is rendered over real text"
+                for n in range(1, count + 1)
+            ],
+        )
+        planted.append(
+            (PRIMARY_WORKSPACE, ticket.id, ticket.external_id, ticket.state, milestone_id)
+        )
+    return planted
 
 
 def build_prod_shape(
@@ -349,7 +445,7 @@ def build_prod_shape(
     rng = random.Random(_RNG_SEED)
     all_tickets = []
     milestones = 0
-    themed: list[str] = []
+    all_milestones: list[tuple[str, str]] = []
     for slug, ws in CALIBRATION.workspaces.items():
         workspace = make_workspace(session, slug=slug, repo_path=NO_REPO)
         prefix = ws.prefix
@@ -366,8 +462,7 @@ def build_prod_shape(
                 state=state,
             )
             ms_ids.append(ms.id)
-            if INITIATIVE_THEME in ms.title.lower():
-                themed.append(ms.id)
+            all_milestones.append((ms.id, ms.title))
         milestones += len(ms_ids)
 
         rest = ws.tickets - ws.milestones
@@ -391,13 +486,15 @@ def build_prod_shape(
                 )
                 all_tickets.append((slug, ticket.id, ticket.external_id, state, parent))
 
-    _add_initiative(session, themed, all_tickets)
+    all_tickets += _add_criteria_cap_shape(session, all_tickets)
+    initiatives = add_initiatives(session, all_milestones, all_tickets, prod_shape_id)
     findings = _add_findings(session, all_tickets, rng)
     documents = _add_documents(session, all_tickets, rng)
     # Its own stream, so adding the history did not reshuffle every row drawn after it.
     worked_runs, worked_artifacts = _add_worked_history(
         session, all_tickets, random.Random(_RNG_SEED + 1)
     )
+    landings = _add_landings(session, all_tickets)
     ci_attempts = _add_ci_history(session, all_tickets)
     activity_events = add_activity(session, random.Random(_RNG_SEED + 2), prod_shape_id)
     tree = add_tree_shape(
@@ -421,67 +518,67 @@ def build_prod_shape(
         [(id_, ext) for s, id_, ext, _st, _parent in all_tickets if s == SURVEY_WORKSPACE],
         prod_shape_id,
     )
+    # Milestones are tree roots, and an entry is a root's PR.
+    roots = sorted({p for s, _id, _ext, _st, p in all_tickets if s == MERGE_QUEUE_WORKSPACE})
+    queue_roots = [(root, session.get(Ticket, root).external_id) for root in roots[:6]]
+    merge_queue_entries = add_merge_queue_shape(
+        session,
+        make_workspace(session, slug=MERGE_QUEUE_WORKSPACE).id,
+        queue_roots,
+        prod_shape_id,
+    )
+    # Last: other shapes look for a ticket that holds nothing yet.
+    findings += add_invariant_findings(session, all_tickets, prod_shape_id)
     return ProdShapeSummary(
         tickets=len(all_tickets) + milestones,
         milestones=milestones,
-        initiative_milestones=len(themed),
+        initiatives=initiatives,
         findings=findings,
         findings_on_finished=CALIBRATION.findings_on_finished,
         long_documents=documents,
         memory_records=memory,
         worked_runs=worked_runs,
         worked_artifacts=worked_artifacts,
+        landings=landings,
         ci_attempts=ci_attempts,
         activity_events=activity_events,
         tree=tree,
         survey_sources=survey_sources,
+        merge_queue_entries=merge_queue_entries,
     )
 
 
-def _add_initiative(session: Session, milestone_ids: list[str], tickets: list) -> None:
-    """One initiative over `milestone_ids`, spelled and rolled up by the real services.
+def _add_landings(session: Session, tickets: list) -> int:
+    """Done tickets recorded as landed on their tree's integration branch.
 
-    It also tracks one open feature by membership, from a milestone it does not
-    own — the case membership exists for: the feature keeps its milestone.
+    Live, read-only 2026-10-23: 80 of 474 `done` tickets carry a `landed_sha`.
+    They are the rows the `land_verification_ran` invariant reads, and the
+    scenario had none, so its "the first pass reports nothing" test would have
+    passed because nothing was scanned rather than because the bound held — a
+    zero that is the detector (lg-milestone-that-1419).
+
+    Every one is dated BEFORE that invariant's `since`, which is what makes them
+    the backlog the bound exists to leave alone. `resolved_at` is set explicitly
+    rather than left to `make_ticket`, which stamps `utcnow()` for a resolved
+    state: a landing dated today is a re-entry, and eighty of them is the
+    finding wall the bound is for.
     """
-    initiative_id = prod_shape_id("initiative", 0)
-    is_new = session.get(Ticket, initiative_id) is None
-    initiative = make_ticket(
-        session,
-        workspace_id=None,
-        ticket_id=initiative_id,
-        title=INITIATIVE_TITLE,
-        work_item_type=WorkItemType.INITIATIVE,
-        description=(
-            "Every workspace's stage transitions report the gate outcome they actually got, "
-            "so a ticket never advances on a check that did not run."
-        ),
-    )
-    if is_new:
-        assign_initiative_external_id(session, initiative)
-    for milestone_id in milestone_ids:
-        milestone = session.get(Ticket, milestone_id)
-        milestone.parent_ticket_id = initiative.id
-        session.add(milestone)
-    owned = set(milestone_ids)
-    for _slug, ticket_id, _ext, state, parent in tickets:
+    done = [row for row in tickets if row[3] is TicketState.DONE]
+    wanted = round(len(done) * CALIBRATION.landed_done_share)
+    on_base = round(wanted * CALIBRATION.on_base_landed_share)
+    for n, (_slug, ticket_id, _ext, _state, parent_id) in enumerate(done[:wanted]):
         ticket = session.get(Ticket, ticket_id)
-        if (
-            parent not in owned
-            and ticket.work_item_type == WorkItemType.FEATURE
-            and state not in (TicketState.DONE, TicketState.WONT_DO)
-        ):
-            if session.get(InitiativeMember, (initiative.id, ticket_id)) is None:
-                session.add(
-                    InitiativeMember(
-                        initiative_id=initiative.id, ticket_id=ticket_id, added_by="prod-shape"
-                    )
-                )
-            break
-    session.flush()
-    reconcile_parent(session, initiative)
-    session.add(initiative)
+        parent = session.get(Ticket, parent_id) if parent_id else None
+        ticket.landed_branch = f"{INTEGRATION_PREFIX}{parent.external_id if parent else 'orphan'}"
+        # Forty hex, like a real sha: `landed_sha[:12]` is what a finding prints
+        # and what a person pastes, so a shorter stand-in would not exercise it.
+        ticket.landed_sha = (prod_shape_id("landing", n).replace("-", "") + "0" * 8)[:40]
+        if n < on_base:
+            ticket.on_base_sha = (prod_shape_id("on-base", n).replace("-", "") + "0" * 8)[:40]
+        ticket.resolved_at = _EPOCH + timedelta(days=n % 40)
+        session.add(ticket)
     session.commit()
+    return min(wanted, len(done))
 
 
 def _add_findings(session: Session, tickets: list, rng: random.Random) -> int:
@@ -589,6 +686,14 @@ _WORKED_PIPELINE: list[tuple[str, list[tuple[str, str]], list[RunStatus]]] = [
     ("gate", [("gatekeeper", "")], [RunStatus.FAILED, RunStatus.FAILED, RunStatus.SUCCEEDED]),
 ]
 
+
+def _handoff_pair(n: int) -> tuple[str, str]:
+    """The agents of the worked pipeline's `n`th transition, wrapping round."""
+    agents = [lanes[0][0] for _stage, lanes, _statuses in _WORKED_PIPELINE] + ["gatekeeper"]
+    i = n % (len(agents) - 1)
+    return agents[i], agents[i + 1]
+
+
 #: Work-output kinds the filler draws from, weighted toward the live mix.
 _WORKED_FILLER = ["evidence", "test", "handoff", "review", "spec", "source_analysis", "test_spec"]
 
@@ -613,7 +718,7 @@ def _add_worked_history(session: Session, tickets: list, rng: random.Random) -> 
         _slug, ticket_id, ext, _state, _parent = next(
             row
             for row in tickets
-            if row[0] == "loregarden"
+            if row[0] == PRIMARY_WORKSPACE
             and row[3] == TicketState.IN_PROGRESS
             and row[1] not in with_artifacts
         )
@@ -621,7 +726,7 @@ def _add_worked_history(session: Session, tickets: list, rng: random.Random) -> 
     clock = _EPOCH + timedelta(days=10)
     run_n = 0
     rows: list[dict] = []
-    for stage, lanes, statuses in _WORKED_PIPELINE:
+    for stage_n, (stage, lanes, statuses) in enumerate(_WORKED_PIPELINE):
         rows.append(
             {
                 "kind": StageBudgetArtifactKind.DISPATCH.value,
@@ -715,12 +820,20 @@ def _add_worked_history(session: Session, tickets: list, rng: random.Random) -> 
                     }
                 )
             clock = max(clock, finish + timedelta(minutes=1))
+        sender, receiver = _handoff_pair(stage_n)
         rows.append(
             {
                 "kind": "handoff",
-                "title": f"handoff {stage} → next",
+                "title": f"handoff {sender} → {receiver}",
                 "at": clock - timedelta(seconds=30),
-                "content": {"from_stage": stage, "checklist": [_title(rng) for _ in range(3)]},
+                "content": handoff_doc(
+                    seed=f"worked-handoff-{stage_n}",
+                    ext=ext,
+                    from_agent=sender,
+                    to_agent=receiver,
+                    item_names=[_title(rng) for _ in range(3)],
+                    evidence=f"{stage} finished: {verdict}",
+                ),
             }
         )
 
@@ -739,12 +852,26 @@ def _add_worked_history(session: Session, tickets: list, rng: random.Random) -> 
     while len(system) + len(work) < CALIBRATION.worked_artifacts:
         run = runs[n % len(runs)]
         kind = _WORKED_FILLER[n % len(_WORKED_FILLER)]
+        title = _title(rng)
+        summary = long_markdown(rng, "Summary", 1)
+        sender, receiver = _handoff_pair(n)
         work.append(
             {
                 "kind": kind,
-                "title": f"{kind.replace('_', ' ').capitalize()} — {_title(rng)}",
+                "title": f"handoff {sender} → {receiver}"
+                if kind == ArtifactKind.HANDOFF
+                else f"{kind.replace('_', ' ').capitalize()} — {title}",
                 "at": run.started_at + (run.finished_at - run.started_at) / 3,
-                "content": {"summary": long_markdown(rng, "Summary", 1)},
+                "content": handoff_doc(
+                    seed=f"worked-filler-{n}",
+                    ext=ext,
+                    from_agent=sender,
+                    to_agent=receiver,
+                    item_names=[title],
+                    evidence=summary,
+                )
+                if kind == ArtifactKind.HANDOFF
+                else {"summary": summary},
             }
         )
         n += 1
@@ -810,7 +937,7 @@ def _add_ci_history(session: Session, tickets: list) -> int:
     turns: a tree's tickets ship in its integration branch's PR.
     """
     workspace_id = session.get(
-        Ticket, next(row[1] for row in tickets if row[0] == "loregarden")
+        Ticket, next(row[1] for row in tickets if row[0] == PRIMARY_WORKSPACE)
     ).workspace_id
     ticket = make_ticket(
         session,

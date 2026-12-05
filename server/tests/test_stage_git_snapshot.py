@@ -28,6 +28,7 @@ from unittest import mock
 import pytest
 from fastapi.testclient import TestClient
 from loregarden.agents.executors import cli as cli_module
+from loregarden.agents.executors import stage_turn
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.executors.run_evidence import record_run_evidence
 from loregarden.config import settings
@@ -47,7 +48,7 @@ from loregarden.services.doctor import preflight_run
 from loregarden.services.gate_producer import snapshot_worktree
 from loregarden.services.git_commit_push_service import commit_paths
 from loregarden.services.preflight_ledger import PreflightLedger
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from sqlmodel import Session, col, select
 from tests.factories import make_workspace_ticket
 from tests.worktree_helpers import git, make_repo
@@ -78,9 +79,28 @@ from tests.worktree_helpers import git, make_repo
 #: `status --porcelain=v2` snapshot, the one ancestry question, and the single
 #: resolution.
 #:
+#: 12.6 after the diff capture moved onto the live merge-base (`parent_ref`, 63
+#: git processes over 5 stage runs, 58 before it). Each completed run now names
+#: its parent (`rev-parse --verify`) and asks `merge-base HEAD` once, and diffs
+#: once against that SHA instead of trying `main` and falling back, so it trades
+#: one `diff --stat` for those two questions: one call more per stage, by design.
+#:
+#: lg-code-knowledge-284 adds the symbol map's incremental refresh at the
+#: dispatch, and with it 2.0 git processes per stage (66 over 5 stage runs,
+#: 56 before it) — all of them on this path's COLD case, which is what the
+#: measured counts show: `merge-base --is-ancestor` x5 (one ancestor probe per
+#: cold checkout), `diff --name-status` x4 (the delta oracle) and `ls-files -z`
+#: x1 (the one full build). A warm dispatch pays the diff alone.
+#:
+#: It is one call per stage rather than three because the refresh takes HEAD
+#: and the untracked paths from the `TreeSnapshot` the executor has already
+#: read, instead of asking `rev-parse HEAD` and `ls-files --others` again —
+#: the same duplication 847 removed, kept out on the way in. Without that
+#: reuse the figure was 71 over the same 5 runs.
+#:
 #: Kept one call above the measured figure so it is still a ceiling, never a
 #: waiver.
-GIT_CALLS_PER_STAGE = 12
+GIT_CALLS_PER_STAGE = 14
 
 _CORE_BARE = ["git", "config", "--local", "--get", "core.bare"]
 _GIT_DIR = ["git", "rev-parse", "--git-dir"]
@@ -340,7 +360,7 @@ def test_a_tree_changed_after_the_snapshot_is_recorded_as_changed(
         (repo_root / "README.md").write_text(_LATER_TEXT)
 
     with (
-        mock.patch.object(cli_module, "run_print_mode", side_effect=agent),
+        mock.patch.object(stage_turn, "run_print_mode", side_effect=agent),
         mock.patch.object(cli_module, "record_run_evidence", side_effect=evidence_then_change),
     ):
         CliAgentExecutor(db_session).execute(run, ticket)
@@ -371,3 +391,28 @@ def test_a_tree_changed_after_the_snapshot_is_recorded_as_changed(
     assert commit_paths(db_session, ticket, "freshness", ["README.md"])
     assert git(root, "show", "HEAD:README.md").stdout == _LATER_TEXT
     assert git(root, "status", "--porcelain").stdout == ""
+
+
+@pytest.mark.parametrize("killed", [False, True], ids=["finished", "timed out"])
+def test_a_path_dirty_before_the_run_is_not_attributed_to_it(
+    db_session: Session, implement_run: tuple[Ticket, AgentRun], killed: bool
+):
+    """The run's commit is scoped by these paths, so a path it inherited would
+    be swept into its ticket's commit."""
+    ticket, run = implement_run
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    root = resolve_execution_root(db_session, run, ticket, workspace)
+    (root / "inherited.txt").write_text("dirty before the run\n")
+
+    def agent(*, repo_root: Path, **_kwargs):
+        (repo_root / "agent.txt").write_text(_AGENT_TEXT)
+        if killed:
+            raise subprocess.TimeoutExpired(cmd="agent", timeout=60)
+        return "", "", RunStatus.SUCCEEDED
+
+    with mock.patch.object(stage_turn, "run_print_mode", side_effect=agent):
+        CliAgentExecutor(db_session).execute(run, ticket)
+
+    db_session.refresh(run)
+    assert run.status is (RunStatus.FAILED if killed else RunStatus.SUCCEEDED)
+    assert json.loads(run.changed_paths_json) == ["agent.txt"]

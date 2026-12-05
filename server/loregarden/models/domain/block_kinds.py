@@ -43,6 +43,10 @@ class BlockKind(StrEnum):
     #: stage hits the same checkout); the merge turn (`branch_takes_target`) is
     #: how it clears, and a person resolves it once that turn's attempts are spent.
     CONFLICT = "conflict"
+    #: The gate is holding for questions agents asked on this ticket, each
+    #: already in the inbox (`services.operator_questions`). No card of its
+    #: own and no repair turn: answering the last one requeues the gate.
+    ANSWERS = "answers"
 
 
 class BlockedOn(StrEnum):
@@ -59,8 +63,19 @@ class BlockedOn(StrEnum):
     PERSON = "person"
     #: Another ticket must move first: a blocked child, or an unmet prerequisite.
     TICKETS = "tickets"
-    #: The control plane or a repair run can clear it (`harness`, `work`).
+    #: A re-run can still clear it (`harness`, `work`, with a retry left:
+    #: `services.agent_retry`). One with none left is a person's.
     AGENT = "agent"
+
+
+class AgentRetry(StrEnum):
+    """Who starts the re-run that clears a block `BlockedOn.AGENT` names — derived
+    (`services.agent_retry`). Either way nothing is owed but, at most, one click."""
+
+    #: The initiative autopilot covering it retries it on its next tick.
+    AUTOMATIC = "automatic"
+    #: Nothing will start it on its own; running the blocked stage does.
+    ON_REQUEST = "on_request"
 
 
 class WaitingReason(StrEnum):
@@ -70,3 +85,19 @@ class WaitingReason(StrEnum):
     BLOCKED_CHILD = "blocked_child"
     #: A prerequisite (`ticket_dependencies`) that has not finished.
     PREREQUISITE = "prerequisite"
+
+
+#: What `record_blocking_issue` leaves inline when the real message went to an
+#: error artifact — classifying this text would call every long block `work`.
+#: New writes name the Timeline tab; rows stored before the Errors tab merged
+#: into it still carry the legacy wording, so both must be recognised. Here
+#: rather than in `services.block_classification` because the closed-workflow
+#: guard (`db/`) reads them too, and `db/` imports nothing from `services`.
+BLOCKING_POINTER_PHRASE = "hit a blocking issue — see the Timeline tab"
+LEGACY_BLOCKING_POINTER_PHRASE = "hit a blocking issue — see the Errors tab"
+BLOCKING_POINTER_PHRASES = (BLOCKING_POINTER_PHRASE, LEGACY_BLOCKING_POINTER_PHRASE)
+
+
+def is_block_pointer(text: str) -> bool:
+    """True when `text` is a block's pointer to its error, not words of its own."""
+    return any(phrase in text for phrase in BLOCKING_POINTER_PHRASES)

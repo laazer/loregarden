@@ -2,15 +2,15 @@ import json
 
 from fastapi.testclient import TestClient
 from loregarden.models.domain import ClassifyRoute, Ticket, WorkflowStageDef
+from loregarden.services.studio_agent_config import (
+    parse_markdown_frontmatter,
+    strip_markdown_frontmatter,
+)
 from loregarden.services.studio_generation import (
     parse_agent_generate_payload,
     parse_workflow_generate_payload,
 )
 from loregarden.services.studio_routing import resolve_classify_route
-from loregarden.services.studio_service import (
-    parse_markdown_frontmatter,
-    strip_markdown_frontmatter,
-)
 
 AGENT_GENERATE_STUB = """Draft agent:
 
@@ -433,7 +433,7 @@ def test_studio_mcp_tool_guides(client: TestClient):
     guides = res.json()
     assert len(guides) >= 10
     get_ticket = next(item for item in guides if item["name"] == "loregarden_get_ticket")
-    assert "When to use" in get_ticket["when_to_use"] or get_ticket["when_to_use"]
+    assert get_ticket["when_to_use"]
     assert get_ticket["example"].startswith("tools/call")
 
 
@@ -516,7 +516,10 @@ def test_studio_agent_preview(client: TestClient):
     body = res.json()
     assert body["name"] == "Preview Bot"
     assert body["profile"]["description"] == "Test preview"
-    assert body["profile"]["provider"] == "claude"
+    assert "provider" not in body["profile"]
+    assert body["profile"]["default_skill"] == ""
+    assert body["profile"]["model"] == ""
+    assert body["profile"]["timeout"] == 600
     assert "loregarden_get_ticket" in body["markdown"]
     assert "memory_protocol_v1.md" in body["markdown"]
     assert "Finish cleanly." in body["markdown"]
@@ -528,13 +531,12 @@ def test_studio_lists_builtin_workflows(client: TestClient):
     assert res.status_code == 200
     workflows = res.json()
     slugs = {item["slug"] for item in workflows}
-    assert "loregarden-tdd" in slugs or any(item.get("built_in") for item in workflows)
+    assert "loregarden-tdd" in slugs
 
-    if "loregarden-tdd" in slugs:
-        detail = client.get("/api/studio/workflows/loregarden-tdd")
-        assert detail.status_code == 200
-        assert detail.json()["read_only"] is True
-        assert len(detail.json()["stages"]) >= 1
+    detail = client.get("/api/studio/workflows/loregarden-tdd")
+    assert detail.status_code == 200
+    assert detail.json()["read_only"] is True
+    assert len(detail.json()["stages"]) >= 1
 
 
 def test_builtin_agent_has_role_body(client: TestClient):

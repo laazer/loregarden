@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents.executors import cli as cli_module
+from loregarden.agents.executors import stage_turn
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.models.domain import (
     AgentRun,
@@ -26,7 +26,6 @@ from loregarden.models.domain import (
     RunStatus,
     Ticket,
     Workspace,
-    WorktreeState,
 )
 from loregarden.services import organization_gate_service
 from loregarden.services.chat_worktree import resolve_chat_execution_root
@@ -38,10 +37,9 @@ from loregarden.services.primary_checkout import (
 )
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.workspace_integration import InstallerStatus, InstallState
-from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
-from tests.worktree_helpers import git, head_branch, make_repo, make_ticket
+from tests.worktree_helpers import head_branch, make_repo, make_ticket
 
 _USE = PrimaryCheckoutUse.TICKET_FALLBACK
 
@@ -198,6 +196,32 @@ def test_a_chat_fallback_onto_any_dirt_is_refused(session, workspace, repo):
         resolve_chat_execution_root(session, _run(session, workspace, None), chat, workspace)
 
 
+@pytest.mark.parametrize("dirty", [False, True])
+def test_a_chat_tree_that_cannot_be_cut_falls_back_only_onto_a_clean_checkout(
+    session, workspace, repo, dirty
+):
+    chat = BaxterChatSession(workspace_id=workspace.id, title="t")
+    session.add(chat)
+    session.commit()
+    if dirty:
+        (repo / "operator.txt").write_text("wip\n")
+
+    with mock.patch(
+        "loregarden.services.chat_worktree.WorktreeService.get_or_create_for_chat_session",
+        return_value=None,
+    ):
+        if dirty:
+            with pytest.raises(DirtyPrimaryCheckoutError):
+                resolve_chat_execution_root(
+                    session, _run(session, workspace, None), chat, workspace
+                )
+        else:
+            root = resolve_chat_execution_root(
+                session, _run(session, workspace, None), chat, workspace
+            )
+            assert root.resolve() == repo.resolve()
+
+
 # --- REQ-3: changing the primary -------------------------------------------
 
 
@@ -206,7 +230,7 @@ def test_switching_a_dirty_checkout_onto_a_ticket_branch_is_refused(session, wor
     (repo / "operator.txt").write_text("wip\n")
 
     with pytest.raises(DirtyPrimaryCheckoutError):
-        ensure_ticket_branch(repo, ticket)
+        ensure_ticket_branch(repo, ticket, session=session)
 
     assert head_branch(repo) == "main", "nothing may have been switched"
 
@@ -215,25 +239,9 @@ def test_switching_over_the_tickets_own_work_is_allowed(session, workspace, repo
     ticket = make_ticket(session, workspace)
     (repo / "mine.py").write_text("x\n")
 
-    ensure_ticket_branch(repo, ticket, ignoring={"mine.py"})
+    ensure_ticket_branch(repo, ticket, ignoring={"mine.py"}, session=session)
 
     assert head_branch(repo) == ticket.branch
-
-
-def test_merging_a_worktree_refuses_a_dirty_primary_and_touches_nothing(session, workspace, repo):
-    ticket = make_ticket(session, workspace)
-    service = WorktreeService(session, repo_path=str(repo))
-    worktree = service.get_or_create_for_ticket(ticket, _run(session, workspace, ticket).id)
-    (Path(worktree.worktree_path) / "feature.txt").write_text("work\n")
-    git(repo, "checkout", "-q", "-b", "elsewhere")
-    (repo / "operator.txt").write_text("wip\n")
-
-    with pytest.raises(DirtyPrimaryCheckoutError):
-        service.merge_worktree(worktree, target_branch="main")
-
-    session.refresh(worktree)
-    assert worktree.state is WorktreeState.ACTIVE, "a refused merge is not a failed one"
-    assert head_branch(repo) == "elsewhere"
 
 
 def test_hook_install_refuses_only_when_its_own_file_is_dirty(workspace, repo):
@@ -273,7 +281,7 @@ def test_a_refused_dispatch_parks_files_the_paths_and_starts_no_agent(db_session
     db_session.add(run)
     db_session.commit()
 
-    with mock.patch.object(cli_module, "run_print_mode") as spawned:
+    with mock.patch.object(stage_turn, "run_print_mode") as spawned:
         completed = CliAgentExecutor(db_session).execute(run, ticket)
 
     assert not spawned.called, "no agent CLI may start on a refused checkout"
@@ -368,7 +376,6 @@ def test_exactly_one_use_was_added_and_it_was_appended():
         "ticket_fallback",
         "chat_fallback",
         "ticket_branch_checkout",
-        "merge_worktree",
         "hook_install",
         _TICKET_WORKTREE,
     ]

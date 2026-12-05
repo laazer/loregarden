@@ -44,7 +44,7 @@ MAX_PASSES_PER_QUESTION = 5
 _OPEN_PASS = (SurveyPassStatus.QUEUED, SurveyPassStatus.DISPATCHED)
 
 
-def _canonical_url(kind: SurveySourceKind, raw: str) -> str:
+def canonical_url(kind: SurveySourceKind, raw: str) -> str:
     if kind is SurveySourceKind.REPO:
         try:
             parsed = parse_repo_url(raw)
@@ -60,8 +60,12 @@ def _canonical_url(kind: SurveySourceKind, raw: str) -> str:
     return raw.strip()
 
 
+#: Every admission card's title starts with this (`services.intervention_metric`).
+ADMISSION_TITLE_PREFIX = "Admit reference source: "
+
+
 def admission_title(source: SurveySource) -> str:
-    return f"Admit reference source: {source.url}"
+    return f"{ADMISSION_TITLE_PREFIX}{source.url}"
 
 
 @dataclass
@@ -98,6 +102,16 @@ def target_workspaces(
         .order_by(col(SurveySourceWorkspace.added_at))
     ).all()
     return [(w, link) for w, link in rows]
+
+
+def pass_workspaces(session: Session, survey_pass: SurveyPass) -> list[str]:
+    """The workspaces a pass reads for: its own narrowed list, else all its source serves.
+
+    A review can be for some of them only ("research this for blobert"); the
+    source keeps serving the rest, and later passes read for all of them again.
+    """
+    narrowed: list[str] = json.loads(survey_pass.workspaces_json)
+    return narrowed or [w.slug for w, _ in target_workspaces(session, survey_pass.source_id)]
 
 
 def _attach(
@@ -146,7 +160,7 @@ def enqueue_source(session: Session, body: SourceIn, *, admitted: bool = False) 
     The licence gate runs before reading either way.
     """
     workspaces = resolve_workspaces(session, body.workspace_slugs)
-    url = _canonical_url(body.kind, body.url)
+    url = canonical_url(body.kind, body.url)
     existing = session.exec(select(SurveySource).where(SurveySource.url == url)).first()
     if existing is None:
         source = SurveySource(

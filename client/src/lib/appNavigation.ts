@@ -18,6 +18,7 @@ export type AppPage =
   | "queue"
   | "machine"
   | "branch-triage"
+  | "review"
   | "mcp"
   | "memory"
   | "workspaces";
@@ -25,6 +26,8 @@ export type AppPage =
 export type ArtifactTab =
   /** What happened, stage by stage, and what needs a person. */
   | "timeline"
+  /** What waits on the operator, what is open and what was decided: the living map. */
+  | "map"
   | "diff"
   /** What the agents produced: every attachment, machinery hidden. */
   | "outputs"
@@ -41,10 +44,10 @@ export type ArtifactTab =
   | "monitor";
 
 /** Every routable ticket pane. */
-export const ARTIFACT_TABS: ArtifactTab[] = ["timeline", "diff", "outputs", "pr", "approvals", "hive", "monitor"];
+export const ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals", "hive", "monitor"];
 
 /** The tab strip; the rest sit behind "More". */
-export const PRIMARY_ARTIFACT_TABS: ArtifactTab[] = ["timeline", "diff", "outputs", "pr", "approvals"];
+export const PRIMARY_ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals"];
 
 /** The tab a ticket opens on when the link names none: where it is, and what needs a person. */
 export const DEFAULT_ARTIFACT_TAB: ArtifactTab = "timeline";
@@ -81,10 +84,14 @@ const PAGE_PATHS: Record<AppPage, string> = {
   queue: "/machine/lanes",
   machine: "/machine",
   "branch-triage": "/branch-triage",
+  review: "/review",
   mcp: "/mcp",
   memory: "/memory",
   workspaces: "/workspaces",
 };
+
+/** Every page, for the checks that hold its route, reader and visual-QA entry in step. */
+export const APP_PAGES = Object.keys(PAGE_PATHS) as AppPage[];
 
 const TICKET_PATH_RE = /^\/tickets\/([^/]+)(?:\/([^/]+))?/;
 const VIEW_PATH_RE = /^\/view\/([^/]+)/;
@@ -335,6 +342,29 @@ export function memoryLibrarySourceFromPath(pathname: string): string | null {
   return match ? decodeSegment(match[1]) : null;
 }
 
+/**
+ * The search parameter that opens the reference library's add form on arrival.
+ * The library removes it once the form is open, so reloading or going back does
+ * not reopen a form the operator already closed.
+ */
+export const MEMORY_LIBRARY_ADD_PARAM = "add";
+
+/** The reference library with its "Add a reference" form open. */
+export function memoryAddReferencePath(): string {
+  return `${memoryPath("library")}?${MEMORY_LIBRARY_ADD_PARAM}=reference`;
+}
+
+/**
+ * The search parameter that opens one of the reference library's settings
+ * dialogs on arrival; removed once open, like `MEMORY_LIBRARY_ADD_PARAM`.
+ */
+export const MEMORY_LIBRARY_SETTINGS_PARAM = "settings";
+
+/** The reference library with its auto re-review settings open. */
+export function memoryAutoRereviewPath(): string {
+  return `${memoryPath("library")}?${MEMORY_LIBRARY_SETTINGS_PARAM}=auto-rereview`;
+}
+
 /** Where an old `/knowledge[/:nodeId]` URL now lives. */
 export function memoryPathForLegacyKnowledge(pathname: string): string {
   const match = pathname.match(LEGACY_KNOWLEDGE_PATH_RE);
@@ -345,10 +375,10 @@ export function memoryPathForLegacyKnowledge(pathname: string): string {
  * The Machine page's tabs: what the machine's CPU and memory are rationed to,
  * and what its disk holds. Capacity is the page's own root.
  */
-export const MACHINE_TABS = ["capacity", "lanes", "disk"] as const;
+export const MACHINE_TABS = ["capacity", "lanes", "disk", "tokens"] as const;
 export type MachineTab = (typeof MACHINE_TABS)[number];
 
-const MACHINE_TAB_PATH_RE = /^\/machine\/(lanes|disk)(?:\/|$)/;
+const MACHINE_TAB_PATH_RE = /^\/machine\/(lanes|disk|tokens)(?:\/|$)/;
 
 export function machinePath(tab: MachineTab): string {
   return tab === "capacity" ? "/machine" : `/machine/${tab}`;
@@ -408,6 +438,7 @@ export function pageFromPath(pathname: string): AppPage {
   if (pathname === "/branch-triage" || pathname.startsWith("/branch-triage/")) {
     return "branch-triage";
   }
+  if (pathname === "/review" || pathname.startsWith("/review/")) return "review";
   if (pathname === "/mcp" || pathname.startsWith("/mcp/")) return "mcp";
   if (pathname === "/memory" || pathname.startsWith("/memory/")) return "memory";
   if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "memory";
@@ -420,4 +451,14 @@ export function pageFromPath(pathname: string): AppPage {
 
 export function pathForPage(page: AppPage): string {
   return PAGE_PATHS[page];
+}
+
+/**
+ * The review page opened on one gate. Keyed by the approval id, not a list
+ * position: positions shift as other gates resolve, an id does not.
+ */
+export function reviewPathForApproval(approval: { id: string; workspace_slug: string }): string {
+  const params = new URLSearchParams({ approval: approval.id });
+  if (approval.workspace_slug) params.set("workspace", approval.workspace_slug);
+  return `${PAGE_PATHS.review}?${params.toString()}`;
 }

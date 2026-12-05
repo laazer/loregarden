@@ -6,6 +6,9 @@ import shlex
 from pathlib import PurePath
 from typing import Any
 
+from loregarden.agents.hook_bypass_guard import denial as hook_bypass_denial
+from loregarden.agents.shared_stash_guard import denial as shared_stash_denial
+from loregarden.agents.unleased_suite_guard import denial as unleased_suite_denial
 from loregarden.mcp.tool_ids import (
     ARGUMENT_GATED_MCP_TOOLS,
     AUTO_APPROVED_MCP_TOOLS,
@@ -86,7 +89,6 @@ _SHELL_OPERATORS = frozenset({"&&", "||", ";", "|", "&"})
 _CHAT_HARMLESS_COMMANDS = frozenset({"cd", "true", ":"})
 _FORCE_FLAGS = frozenset({"--force", "--force-with-lease", "-f"})
 _DELETE_FLAGS = frozenset({"-D", "-d", "--delete"})
-_STASH_DESTRUCTIVE = frozenset({"drop", "clear"})
 _FORCEFUL_CHECKOUT = frozenset({"checkout", "switch"})
 
 
@@ -111,47 +113,20 @@ def _looks_like_git_executable(token: str) -> bool:
     return PurePath(token).name == "git"
 
 
-def _has_hook_bypass_flag(args: list[str]) -> bool:
-    return any(
-        arg == "--no-verify" or (arg.startswith("-") and not arg.startswith("--") and "n" in arg)
-        for arg in args
-    )
-
-
-def _has_obvious_hook_bypass_intent(command: str) -> bool:
-    normalized = command.replace("\\\n", " ")
-    return (
-        "git" in normalized
-        and "commit" in normalized
-        and ("--no-verify" in normalized or " -n" in normalized)
-    )
-
-
-def _git_commit_bypasses_hooks(command: str) -> bool:
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return _has_obvious_hook_bypass_intent(command)
-
-    for index, token in enumerate(tokens):
-        if not _looks_like_git_executable(token):
-            continue
-        subcommand_index = _git_subcommand_index(tokens, index)
-        if subcommand_index is None or tokens[subcommand_index] != "commit":
-            continue
-        if _has_hook_bypass_flag(tokens[subcommand_index + 1 :]):
-            return True
-    return _has_obvious_hook_bypass_intent(command)
-
-
 def denied_cli_tool_message(tool_name: str, tool_input: dict[str, Any]) -> str:
     """Return a hard-deny reason for CLI tool calls that must never be approved."""
     if tool_name != "Bash":
         return ""
     command = tool_input.get("command")
-    if isinstance(command, str) and _git_commit_bypasses_hooks(command):
-        return "git commit hook bypass is forbidden; run git commit without --no-verify/-n."
-    return ""
+    if not isinstance(command, str):  # py-org: allow-isinstance
+        return ""
+    # The same answers the shell hooks give, for a call that reaches the bridge:
+    # neither this policy nor a click may approve it.
+    return (
+        hook_bypass_denial(command)
+        or shared_stash_denial(command, agent_run=True)
+        or unleased_suite_denial(command)
+    )
 
 
 def is_auto_approved_cli_tool(tool_name: str) -> bool:
@@ -171,6 +146,8 @@ def is_chat_auto_approved_cli_tool(tool_name: str, tool_input: dict[str, Any]) -
         return False
     command = tool_input.get("command")
     if not isinstance(command, str) or not command.strip():  # py-org: allow-isinstance
+        return False
+    if denied_cli_tool_message(tool_name, tool_input):
         return False
     return _bash_is_chat_auto_approved_git(command)
 
@@ -221,10 +198,6 @@ def _git_args_are_destructive(subcommand: str, args: list[str]) -> bool:
         return True
     if subcommand == "tag" and tokens & _DELETE_FLAGS:
         return True
-    if subcommand == "stash":
-        action = next((arg for arg in args if not arg.startswith("-")), "")
-        if action in _STASH_DESTRUCTIVE:
-            return True
     return False
 
 

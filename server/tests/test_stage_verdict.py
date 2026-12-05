@@ -10,11 +10,13 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import logging
 import textwrap
 from dataclasses import fields
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from loregarden.agents.registry import SPEC_AGENT_ID, UI_DESIGN_AGENT_ID
 from loregarden.agents.stage_context import build_orchestration_context
 from loregarden.models.domain import (
@@ -42,6 +44,7 @@ from loregarden.services.stage_verdict import (
     StageVerdict,
     UnresolvedItem,
     VerdictSignal,
+    _load_pair_catalogs,
     claim_from_tool_outcome,
     collect_signals,
     derive_verdict,
@@ -327,16 +330,6 @@ def test_verdict_types_exist():
     assert {"producer_agent_id", "producer_stage_key"} <= {f.name for f in fields(UnresolvedItem)}
 
 
-def test_derive_verdict_is_session_free():
-    """R1 / AC12. derive_verdict has no Session, Ticket, or git in its signature."""
-    params = inspect.signature(derive_verdict).parameters
-    assert "session" not in params
-    assert "ticket" not in params
-    hints = str(inspect.signature(derive_verdict))
-    assert "Session" not in hints
-    assert "Ticket" not in hints
-
-
 def test_derive_verdict_pass_then_fail_is_fail():
     """R1.1 / AC1. Last-written does not win; fail outranks pass either order."""
     pass_sig = _sig(StageReportStatus.PASS, item_key="report:pass")
@@ -408,14 +401,6 @@ def test_claim_from_tool_outcome_maps_mcp_reject_to_needs_rework():
     """Settled checkpoint: MCP reject is a needs_rework claim. Schema stays pass|reject."""
     assert claim_from_tool_outcome("pass") is StageReportStatus.PASS
     assert claim_from_tool_outcome("reject") is StageReportStatus.NEEDS_REWORK
-
-
-def test_collect_signals_requires_agent_id():
-    """Spec checkpoint: agent_id is a required kwarg; not looked up from AgentRun."""
-    params = inspect.signature(collect_signals).parameters
-    assert "agent_id" in params
-    assert params["agent_id"].default is inspect.Parameter.empty
-    assert "stages" not in params
 
 
 def test_derive_verdict_copies_producer_onto_unresolved_item():
@@ -690,14 +675,6 @@ def test_deferred_or_blocked_required_item_vetoes_pass(db_session, tmp_path):
         assert "handoff:test_suite_complete incomplete" in _names(verdict), status
 
 
-def test_collect_signals_does_not_use_standing_of_proves():
-    """R3.6. AC3 is status, not standing_of.proves — factory-killer if copied."""
-    source = Path(__file__).resolve().parents[1] / "loregarden" / "services" / "stage_verdict.py"
-    text = source.read_text(encoding="utf-8")
-    assert "standing_of" not in text
-    assert ".proves" not in text
-
-
 # --------------------------------------------------------------------------- #
 # R4 — evidence-missing and folded _pass_held
 # --------------------------------------------------------------------------- #
@@ -868,23 +845,6 @@ def test_build_orchestration_context_skips_unresolved_when_session_is_none(db_se
         ticket=ticket, run=run, stage_def=stage, stages=stages, session=None
     )
     assert "## Unresolved items" not in text
-
-
-def test_unresolved_context_lines_reads_visible_unresolved():
-    """136 R3 / R11. Prompt assembler reads the ledger, never live derive alone."""
-    path = Path(__file__).resolve().parents[1] / "loregarden" / "agents" / "stage_context.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    fn = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_unresolved_context_lines"
-    )
-    called = {
-        sub.func.attr if isinstance(sub.func, ast.Attribute) else getattr(sub.func, "id", "")
-        for sub in ast.walk(fn)
-        if isinstance(sub, ast.Call)
-    }
-    assert "visible_unresolved" in called
 
 
 def test_later_complete_handoff_drops_resolved_handoff_names(db_session, tmp_path):
@@ -1239,3 +1199,93 @@ def test_claimed_blocked_outranks_checklist_veto(db_session, tmp_path):
     verdict = _verdict(db_session, ticket, stage, report=_report("blocked"), agent_id="spec")
     assert verdict.status is StageReportStatus.BLOCKED
     assert "handoff:test_suite_complete incomplete" in _names(verdict)
+
+
+# --------------------------------------------------------------------------- #
+# Loading a workspace's pair catalog
+# --------------------------------------------------------------------------- #
+
+
+def test_a_missing_pair_catalog_is_normal_and_says_nothing(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING):
+        assert _load_pair_catalogs(tmp_path / "absent.py") is None
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("catalog.py", "raise RuntimeError('half-written catalog')\n"),
+        ("catalog.py", "OTHER = {}\n"),
+        ("catalog.txt", "PAIR_CATALOGS = {}\n"),
+    ],
+    ids=["raises-on-import", "no-PAIR_CATALOGS", "not-a-module"],
+)
+def test_an_unusable_pair_catalog_is_skipped(tmp_path, caplog, name, source):
+    path = tmp_path / name
+    path.write_text(source)
+    with caplog.at_level(logging.WARNING):
+        assert _load_pair_catalogs(path) is None
+
+
+@pytest.mark.parametrize("source", ["raise RuntimeError('x')\n", "OTHER = {}\n"])
+def test_a_broken_pair_catalog_is_reported(tmp_path, caplog, source):
+    path = tmp_path / "catalog.py"
+    path.write_text(source)
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.stage_verdict"):
+        _load_pair_catalogs(path)
+    assert [r.levelno >= logging.WARNING for r in caplog.records] == [True]
+
+
+def test_a_pair_catalog_is_read_from_the_file(tmp_path):
+    path = tmp_path / "catalog.py"
+    path.write_text("PAIR_CATALOGS = {'a': ['b']}\n")
+    assert _load_pair_catalogs(path) == {"a": ["b"]}
+
+
+# --------------------------------------------------------------------------- #
+# Signature and source pins carried from lg-verdict-outcome-135/136
+# --------------------------------------------------------------------------- #
+
+
+def test_derive_verdict_is_session_free():
+    """R1 / AC12. derive_verdict has no Session, Ticket, or git in its signature."""
+    params = inspect.signature(derive_verdict).parameters
+    assert "session" not in params
+    assert "ticket" not in params
+    hints = str(inspect.signature(derive_verdict))
+    assert "Session" not in hints
+    assert "Ticket" not in hints
+
+
+def test_collect_signals_requires_agent_id():
+    """Spec checkpoint: agent_id is a required kwarg; not looked up from AgentRun."""
+    params = inspect.signature(collect_signals).parameters
+    assert "agent_id" in params
+    assert params["agent_id"].default is inspect.Parameter.empty
+    assert "stages" not in params
+
+
+def test_collect_signals_does_not_use_standing_of_proves():
+    """R3.6. AC3 is status, not standing_of.proves — factory-killer if copied."""
+    source = Path(__file__).resolve().parents[1] / "loregarden" / "services" / "stage_verdict.py"
+    text = source.read_text(encoding="utf-8")
+    assert "standing_of" not in text
+    assert ".proves" not in text
+
+
+def test_unresolved_context_lines_reads_visible_unresolved():
+    """136 R3 / R11. Prompt assembler reads the ledger, never live derive alone."""
+    path = Path(__file__).resolve().parents[1] / "loregarden" / "agents" / "stage_context.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_unresolved_context_lines"
+    )
+    called = {
+        sub.func.attr if isinstance(sub.func, ast.Attribute) else getattr(sub.func, "id", "")
+        for sub in ast.walk(fn)
+        if isinstance(sub, ast.Call)
+    }
+    assert "visible_unresolved" in called

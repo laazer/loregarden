@@ -25,12 +25,28 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from tests.source_ast import parse_source
+
 TESTS_DIR = Path(__file__).parent
 
 #: Identifier fragments that mark a value as a *measured* quantity rather than a
 #: configured one. A bound on `DISCOVERY_TIMEOUT_SECONDS` is an assertion about a
 #: constant and cannot fail under load; a bound on `elapsed` can.
-MEASURED = ("elapsed", "duration", "_ms", "seconds", "secs", "took", "latency", "runtime", "wall")
+MEASURED = (
+    "elapsed",
+    "duration",
+    "_ms",
+    "seconds",
+    "secs",
+    "took",
+    "latency",
+    "runtime",
+    "wall",
+    "waited",
+    "spread",
+    "monotonic",
+    "perf_counter",
+)
 
 #: Bounds that must stay real, with the reason each one does. AC4 of the ticket:
 #: named here so a future blanket clock fixture cannot disable them silently.
@@ -44,28 +60,39 @@ ALLOWED: dict[tuple[str, str], str] = {
     ): "A zero-second window must not wait. Two orders of magnitude of margin on "
     "a wait whose correct value is 0.0, so load cannot plausibly reach it.",
     (
-        "test_bulk_operations.py",
-        "(stored - now).total_seconds() < 1",
-    ): "Not a duration at all: `now` is the value the row was written with, so the "
-    "difference is zero by construction. The slack absorbs SQLite's datetime "
-    "round-trip precision, not elapsed time.",
-    (
         "test_runtime_effort.py",
-        "elapsed < 2.0",
+        "cold_elapsed < 2.0",
     ): "The 2s budget is criterion B6 of lg-bug-hole-689, and the quantity under test "
-    "*is* wall-clock: before the fix this request took ~61s because three discovery "
+    "*is* wall-clock: before the fix the payload took ~61s because three discovery "
     "probes ran in sequence on the calling thread. There is no second measured "
     "quantity to compare against — a bound relative to the probes would be satisfied "
     "by the defect, since the probes are exactly what must no longer be waited for. "
-    "The margin is three bounded 0.25s joins against 2s, and the real cold request "
-    "measured 0.73s on this machine with two real CLIs probing.",
+    "It times `runtime_options_payload` as the endpoint calls it, not the HTTP round "
+    "trip: on a loaded CI runner the round trip once took 3.89s while the payload "
+    "inside it took its usual ~0.76s (three bounded 0.25s joins), so a round-trip "
+    "bound measured CI load rather than the fix. 0.76s held under 14 CPU-bound "
+    "processes locally.",
     (
         "test_runtime_effort.py",
-        "elapsed < 1.0",
+        "second_elapsed < 1.0",
     ): "Same ticket, the second-caller path: a request arriving while the probes are "
     "already in flight must not queue behind them. Also genuinely wall-clock, also "
     "with no relative form that the defect would fail — the unfixed code made this "
-    "caller wait the full probe. Measured 0.05s warm.",
+    "caller wait the full probe. Timed on the payload for the same reason as above.",
+    (
+        "test_code_signals.py",
+        "report.elapsed_seconds < 22",
+    ): "The 22s ceiling IS acceptance criterion AC10 of lg-code-knowledge-299, not an "
+    "incidental timing: it is the reference against which the plan rejected `git blame` "
+    "as the ownership mechanism (78-202s measured over this tree) and an SZZ inducing-"
+    "commit walk as the bug-fix mechanism. The quantity is genuinely wall-clock, and "
+    "there is no second measured quantity to compare it against — a relative bound "
+    "would be satisfied by exactly the defect the criterion exists to exclude, since "
+    "the rejected designs are slower by construction rather than by load. The margin "
+    "is 8.5x: measured 2.59s against this checkout at 1025 commits in the window, "
+    "3735 signal rows and 9526 pair rows. The expression also appears on the "
+    "eight-commit fixture repo, where the same ceiling carries three further orders "
+    "of magnitude of slack.",
 }
 
 
@@ -76,6 +103,8 @@ def _identifier(node: ast.expr) -> str:
             return name
         case ast.Attribute(attr=attr):
             return attr
+        case ast.Call(func=ast.Name(id="max" | "min" | "round"), args=[first, *_]):
+            return _identifier(first)
         case ast.Subscript(value=inner) | ast.Call(func=inner):
             return _identifier(inner)
         case ast.BinOp(left=left, right=right):
@@ -138,7 +167,7 @@ def _caps_a_duration(comparison: ast.Compare) -> bool:
 def _bounds_in(source: str) -> list[str]:
     """Every `assert` that caps a measured duration with a numeric literal."""
     found: list[str] = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(parse_source(source)):
         if not isinstance(node, ast.Assert):  # py-org: allow-isinstance
             continue
         for comparison in ast.walk(node.test):
@@ -149,15 +178,33 @@ def _bounds_in(source: str) -> list[str]:
     return found
 
 
-def test_no_unreviewed_absolute_bound_on_a_measured_duration():
-    """Every such bound is either gone or named in ALLOWED with its reason."""
-    unreviewed: list[str] = []
+def _flagged() -> list[tuple[str, str]]:
+    """(file name, expression) for every flagged bound in the suite but this file.
+
+    A flagged bound names its quantity, so its file's text holds a MEASURED
+    fragment; files without one are not parsed. Parsing every test module was
+    most of a 10s test on CI. `test_the_allowlist_has_no_stale_entries` reads
+    the same list, so a filter that dropped a real bound fails it.
+    """
+    found: list[tuple[str, str]] = []
     for path in sorted(TESTS_DIR.rglob("test_*.py")):
         if path.name == Path(__file__).name:
             continue
-        for expression in _bounds_in(path.read_text()):
-            if (path.name, expression) not in ALLOWED:
-                unreviewed.append(f"{path.name}: {expression}")
+        source = path.read_text()
+        lowered = source.lower()
+        if "assert" not in source or not any(f in lowered for f in MEASURED):
+            continue
+        found.extend((path.name, expression) for expression in _bounds_in(source))
+    return found
+
+
+def test_no_unreviewed_absolute_bound_on_a_measured_duration():
+    """Every such bound is either gone or named in ALLOWED with its reason."""
+    unreviewed = [
+        f"{name}: {expression}"
+        for name, expression in _flagged()
+        if (name, expression) not in ALLOWED
+    ]
 
     assert not unreviewed, (
         "These assertions bound a measured duration by an absolute literal, so they "
@@ -177,6 +224,13 @@ def test_the_scan_finds_the_defect_it_was_built_from():
         "def test_x():\n    _assemble(session)\n    assert _rows(db, run.id)[0].elapsed_ms < 250\n"
     )
     assert _bounds_in(regressed) == ["_rows(db, run.id)[0].elapsed_ms < 250"]
+
+
+def test_a_duration_is_seen_under_the_other_names_it_goes_by():
+    """Four shapes the first scan missed, two of which failed a push under load."""
+    bounds = ["waited < 1.0", "spread < 0.75", "max(elapsed) < 10.0", "time.monotonic() - t < 1.0"]
+    for bound in bounds:
+        assert _bounds_in(f"def test_x():\n    assert {bound}\n") == [bound]
 
 
 def test_a_configured_constant_is_not_a_measured_duration():
@@ -201,11 +255,7 @@ def test_the_allowlist_has_no_stale_entries():
     """An entry that no longer matches anything is fiction, and fiction in a
     waiver table is how the table stops being read. If a bound was fixed or
     rewritten, its reason goes with it."""
-    flagged = set()
-    for path in sorted(TESTS_DIR.rglob("test_*.py")):
-        if path.name == Path(__file__).name:
-            continue
-        flagged.update((path.name, expression) for expression in _bounds_in(path.read_text()))
+    flagged = set(_flagged())
 
     stale = sorted(set(ALLOWED) - flagged)
     assert not stale, (

@@ -25,7 +25,10 @@ Each tick, per plan with autopilot on:
    prerequisite can be `done` with its work never landed, and the queue does
    not check prerequisites at all — a queued ticket starts when its slot frees.
    Nor does it check ancestors: a ticket whose parent (or the plan's root) has
-   its own orchestration running waits, since that run works through it.
+   its own orchestration running waits, since that run works through it. A
+   parent is checked over its whole subtree (`subtree_start_hold`): it carries
+   no stages of its own, so one whose every child is held has nothing to run
+   and must not spend a slot discovering that.
 4. Queue it the way Machine's Lanes tab's "Add ticket" does
    (`QueueLaneService.add_to_lane`), into the least loaded agent slot, with
    `auto_approve` on: tool prompts do not stop it. Legacy stage sign-offs on
@@ -37,18 +40,21 @@ turned on are blocked, it turns itself off and says why: something is wrong
 with the work or the harness, and starting more only makes more of it. A block
 it has yet to retry does not count; one it retried that blocked again does.
 
+**Timer and schedule.** A run ends on its own when one of its stops is
+reached (`autopilot_timing`): the tick checks them before it starts anything.
+The clock (`autopilot_schedule`) turns a plan on at its scheduled start or
+window, and off when a window it opened closes.
+
 Everything it does is an `AutopilotEvent`, shown on the page and returned to the
 planner, so "why did this start?" always has an answer.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime
 
 from loregarden.config import settings
-from loregarden.db.session import engine
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
@@ -60,10 +66,12 @@ from loregarden.models.domain import (
     AutopilotView,
     InitiativePlan,
     NodeStatus,
+    StartHold,
+    StartWorkOutcome,
+    StartWorkStatus,
     Ticket,
     TicketState,
     WorkItemType,
-    Workspace,
     comparable_utc,
     utcnow,
 )
@@ -74,7 +82,21 @@ from loregarden.services.autopilot_sign_off import (
     record_autopilot_sign_off,
     self_and_ancestors,
 )
+from loregarden.services.autopilot_timing import (
+    AutopilotTimingError,
+    apply_timing,
+    drop_spent_stops,
+    load_schedule,
+    load_stops,
+    next_start,
+    stop_reason,
+    stops_at,
+)
+from loregarden.services.child_readiness import subtree_start_hold
+from loregarden.services.deferral_state import is_deferred
+from loregarden.services.deferred_sweep import sweep_deferred
 from loregarden.services.dependency_readiness import unmet_prerequisites_for_start
+from loregarden.services.discovered_work import has_owned_children, undecided
 from loregarden.services.initiative_graph import (
     NEEDS_PERSON_TAG,
     PlanContext,
@@ -85,8 +107,13 @@ from loregarden.services.initiative_service import load_plan_root
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.queue_lanes import QueueLaneService, least_busy_lane
 from loregarden.services.queue_repair import prepare_rerun
-from loregarden.services.run_concurrency import find_active_orchestration_run
+from loregarden.services.run_concurrency import (
+    find_active_orchestration_run,
+    find_driving_ancestor,
+)
+from loregarden.services.runnable_readiness import held_sentence
 from loregarden.services.ticket_tags import load_tags, serialize_tags
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -97,24 +124,55 @@ BREAKER_LIMIT = 3
 #: Events shown on the page and to the planner.
 RECENT_EVENTS = 8
 
+#: Picks one tick tries and fails before it stops looking. Each refusal costs
+#: git calls (prerequisites landed, the subtree startable).
+MAX_REFUSALS_PER_TICK = 12
+
 
 def select_next(
     ctx: PlanContext, max_parallel: int, retryable: frozenset[str] = frozenset()
 ) -> list[PlanNode]:
     """The tickets it would start now, in order: ready ones, and the blocked ones
-    in `retryable` (see `autopilot_retry`) once nothing they depend on is open."""
+    in `retryable` (see `autopilot_retry`) once nothing they depend on is open.
+
+    A preview: the tick itself walks `_candidates` past a pick it cannot start.
+    """
+    in_flight, candidates = _candidates(ctx, retryable)
+    # A parent's run works through its children, so a ticket whose parent or
+    # child is running, or picked this tick, would run twice.
+    taken = {n.id for n in in_flight}
+    picked: list[PlanNode] = []
+    for node in candidates:
+        if len(picked) >= max_parallel - len(in_flight):
+            break
+        if _related(ctx.graph.nodes, node) & taken:
+            continue
+        picked.append(node)
+        taken.add(node.id)
+    return picked
+
+
+def _candidates(
+    ctx: PlanContext, retryable: frozenset[str]
+) -> tuple[list[PlanNode], list[PlanNode]]:
+    """What holds a lane now, and every ticket it may start, best first."""
     graph = ctx.graph
     # A parent's plan never starts the parent itself: a childless one would be
     # its own only node, and running it is the Run button's job.
     own = [n for n in graph.nodes.values() if not n.external and n.id != ctx.initiative.id]
     in_flight = [n for n in own if n.holds_lane]
-    budget = max_parallel - len(in_flight)
     candidates = sorted(
         (
             n
+            # A held leaf is not a pick: refusing it only in `_dispatch` leaves it
+            # sitting in `next_up` on the page forever, which is the silent
+            # never-picked symptom the hold exists to end (lg-work-model-2853 AC1).
             for n in own
-            if n.status == NodeStatus.READY
-            or (n.status == NodeStatus.BLOCKED and n.id in retryable and not n.waiting_on)
+            if n.start_hold is None
+            and (
+                n.status == NodeStatus.READY
+                or (n.status == NodeStatus.BLOCKED and n.id in retryable and not n.waiting_on)
+            )
         ),
         # The critical path first — only work there brings the end date in —
         # then earlier phases, then whatever the schedule starts soonest.
@@ -126,18 +184,7 @@ def select_next(
             n.ticket.external_id,
         ),
     )
-    # A parent's run works through its children, so a ticket whose parent or
-    # child is running, or picked this tick, would run twice.
-    taken = {n.id for n in in_flight}
-    picked: list[PlanNode] = []
-    for node in candidates:
-        if len(picked) >= budget:
-            break
-        if _related(graph.nodes, node) & taken:
-            continue
-        picked.append(node)
-        taken.add(node.id)
-    return picked
+    return in_flight, candidates
 
 
 def _related(nodes: dict[str, PlanNode], node: PlanNode) -> set[str]:
@@ -179,19 +226,20 @@ def _last_event_for(session: Session, initiative_id: str, ticket_id: str) -> Aut
     ).first()
 
 
+def held_detail(hold: StartHold) -> str:
+    """One wording for a start hold, shared by the autopilot log and Start now.
+
+    Both read the same `StartHold`, so a second hand-written sentence here would
+    be the drift `refuse_held_start` was written to prevent.
+    """
+    return f"not runnable: {held_sentence(hold)}"
+
+
 def _record_once(session: Session, plan_id: str, ticket_id: str, detail: str) -> None:
     """Record a refusal once, not every minute it stays true."""
     last = _last_event_for(session, plan_id, ticket_id)
     if last is None or last.detail != detail:
         _record(session, plan_id, AutopilotAction.REFUSED, ticket_id=ticket_id, detail=detail)
-
-
-def _ancestor_running(session: Session, ticket: Ticket) -> Ticket | None:
-    """The nearest ancestor with its own orchestration running, if any."""
-    for ancestor_id in self_and_ancestors(session, ticket)[1:]:
-        if find_active_orchestration_run(session, ancestor_id) is not None:
-            return session.get(Ticket, ancestor_id)
-    return None
 
 
 def _blocked_since_enabled(session: Session, plan: InitiativePlan) -> list[Ticket]:
@@ -218,8 +266,33 @@ def _blocked_since_enabled(session: Session, plan: InitiativePlan) -> list[Ticke
     ]
 
 
+def pause_reason_now(session: Session, plan: InitiativePlan | None) -> str:
+    """Why it stopped itself, as of now: "" when it did not.
+
+    The reason is written once, when the breaker trips, and names the tickets
+    blocked then. Those get unblocked, requeued or finished while it stays
+    off, and the stored words went on naming 782 and 1607 days after both were
+    done. So the breaker's own question is asked again here, and the answer
+    follows the stored words.
+    """
+    if plan is None or not plan.paused_reason:
+        return ""
+    still = _blocked_since_enabled(session, plan)
+    if len(still) >= BREAKER_LIMIT:
+        return plan.paused_reason
+    if not still:
+        now = "none of the tickets it started is blocked any more; turn it back on"
+    else:
+        now = (
+            f"only {', '.join(t.external_id for t in still)} still blocked, under the "
+            f"{BREAKER_LIMIT} that stop it; turn it back on once that is looked at"
+        )
+    return f"It stopped itself: {plan.paused_reason}. Since then {now}."
+
+
 def _pause(session: Session, plan: InitiativePlan, reason: str) -> None:
     plan.autopilot = False
+    plan.autopilot_window_owns = False
     plan.paused_reason = reason
     plan.updated_at = utcnow()
     session.add(plan)
@@ -237,6 +310,7 @@ def _dispatch(
     lanes: QueueLaneService,
     *,
     retry: str | None = None,
+    retried_as: AutopilotAction = AutopilotAction.RETRIED,
 ) -> bool:
     """Queue one pick, or record why not. True when it was queued.
 
@@ -245,6 +319,11 @@ def _dispatch(
     nothing. An interrupted stage is left as it is: the orchestrator resumes it.
     """
     ticket = node.ticket
+    # `_candidates` already drops a held leaf, but a named start (Start now,
+    # a retry) reaches here without passing through the sort.
+    if node.start_hold is not None:
+        _record_once(session, plan.initiative_id, ticket.id, held_detail(node.start_hold))
+        return False
     if settings.sandbox:
         # A sandbox runs on a copy of the database, but a queued run works in
         # the real repositories: it would cut worktrees and commit for real.
@@ -256,7 +335,7 @@ def _dispatch(
             detail="sandbox server: no agent runs are started here",
         )
         return False
-    workspace = session.get(Workspace, ticket.workspace_id) if ticket.workspace_id else None
+    workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         _record(
             session,
@@ -266,7 +345,15 @@ def _dispatch(
             detail="ticket has no workspace",
         )
         return False
-    running_above = _ancestor_running(session, ticket)
+    if undecided(session, ticket.id) is not None:
+        _record_once(
+            session,
+            plan.initiative_id,
+            ticket.id,
+            "waiting for its scope decision: a run filed it as a finding, and its source's spec decides it",
+        )
+        return False
+    running_above = find_driving_ancestor(session, ticket)
     if running_above is not None:
         _record_once(
             session,
@@ -282,6 +369,20 @@ def _dispatch(
             for u in unmet
         )
         _record_once(session, plan.initiative_id, ticket.id, detail)
+        return False
+    # A parent carries no stages of its own: its run works through its children.
+    # Checking only the picked row's prerequisites passes a parent whose every
+    # child is held, which then cuts a lane, finds nothing to run, and pauses —
+    # and the pause is a success, so the same pick wins the next tick forever.
+    # Reading the subtree here costs the same git calls one layer earlier.
+    subtree_hold = subtree_start_hold(session, ticket, workspace)
+    if subtree_hold:
+        _record_once(
+            session,
+            plan.initiative_id,
+            ticket.id,
+            f"waiting: nothing under it can start yet — {subtree_hold}",
+        )
         return False
     try:
         if retry is not None:
@@ -304,7 +405,7 @@ def _dispatch(
     _record(
         session,
         plan.initiative_id,
-        AutopilotAction.DISPATCHED if retry is None else AutopilotAction.RETRIED,
+        AutopilotAction.DISPATCHED if retry is None else retried_as,
         ticket_id=ticket.id,
         detail=queued if retry is None else f"blocked, but {retry}; {queued}",
     )
@@ -365,10 +466,30 @@ def _sign_off_parked_gates(session: Session, plan: InitiativePlan) -> set[str]:
     return answered
 
 
+def stop_autopilot(session: Session, plan: InitiativePlan, reason: str, now: datetime) -> None:
+    """Turn it off because its timer or schedule says so — not a fault, so no
+    `paused_reason`. Off is off however it is reached: what it queued and has
+    not started is held, exactly as a person's "Turn off" holds it."""
+    plan.autopilot = False
+    plan.autopilot_window_owns = False
+    drop_spent_stops(plan, now)
+    plan.updated_at = now
+    session.add(plan)
+    _record(session, plan.initiative_id, AutopilotAction.STOPPED, detail=reason)
+    session.commit()
+    logger.info("Autopilot stopped for %s: %s", plan.initiative_id, reason)
+    hold_queued_work(session, plan)
+
+
 def run_autopilot(session: Session, initiative_id: str, *, now: datetime | None = None) -> int:
     """One tick for one initiative. Returns how many tickets it queued."""
     plan = session.get(InitiativePlan, initiative_id)
     if plan is None or not plan.autopilot:
+        return 0
+    at = now or utcnow()
+    reason = stop_reason(plan, at)
+    if reason is not None:
+        stop_autopilot(session, plan, reason, at)
         return 0
     blocked = _blocked_since_enabled(session, plan)
     if len(blocked) >= BREAKER_LIMIT:
@@ -385,13 +506,96 @@ def run_autopilot(session: Session, initiative_id: str, *, now: datetime | None 
     ctx = build_plan(session, load_plan_root(session, initiative_id), now=now or utcnow())
     lanes = QueueLaneService(session)
     retry = _retryable(session, plan, ctx)
-    dispatched = 0
-    for node in select_next(ctx, plan.max_parallel, frozenset(retry)):
-        if node.ticket.id in resuming:
-            continue
-        dispatched += int(_dispatch(session, plan, node, lanes, retry=retry.get(node.id)))
-        session.commit()
+    in_flight, candidates = _candidates(ctx, frozenset(retry))
+    dispatched, refused = _dispatch_candidates(
+        session,
+        plan,
+        ctx,
+        lanes,
+        retry,
+        resuming=resuming,
+        in_flight=in_flight,
+        candidates=candidates,
+    )
+    if dispatched == 0:
+        # Nothing else could start: the plan's deferred tickets get their sweep.
+        dispatched = sweep_deferred(
+            session,
+            plan,
+            ctx,
+            lambda node, why: _dispatch(
+                session, plan, node, lanes, retry=why, retried_as=AutopilotAction.SWEEP_RETRIED
+            ),
+        )
+    if dispatched == 0 and refused and not in_flight:
+        _record_stalled(session, plan, refused)
     return dispatched
+
+
+def _dispatch_candidates(
+    session: Session,
+    plan: InitiativePlan,
+    ctx: PlanContext,
+    lanes: QueueLaneService,
+    retry: dict[str, str],
+    *,
+    resuming: set[str],
+    in_flight: list[PlanNode],
+    candidates: list[PlanNode],
+) -> tuple[int, list[PlanNode]]:
+    """Queue candidates until the budget is spent; returns how many, and the refused.
+
+    A pick it cannot start does not spend a slot: the next one is tried. One
+    refused pick at the head of the order used to fill the budget every tick,
+    and the refusal is logged once, so the page read "on, idle" for hours
+    with ready work behind it.
+    """
+    budget = plan.max_parallel - len(in_flight)
+    taken = {n.id for n in in_flight}
+    dispatched = 0
+    refused: list[PlanNode] = []
+    for node in candidates:
+        if len(taken) - len(in_flight) >= budget or len(refused) >= MAX_REFUSALS_PER_TICK:
+            break
+        if _related(ctx.graph.nodes, node) & taken:
+            continue
+        if node.ticket.id in resuming:
+            # Its sign-off resumes it on another thread: it holds a slot now.
+            taken.add(node.id)
+            continue
+        if _dispatch(session, plan, node, lanes, retry=retry.get(node.id)):
+            dispatched += 1
+            taken.add(node.id)
+        else:
+            refused.append(node)
+        session.commit()
+    return dispatched, refused
+
+
+def _record_stalled(session: Session, plan: InitiativePlan, refused: list[PlanNode]) -> None:
+    """Say, once while it stays true, why an autopilot that is on starts nothing.
+
+    Each refusal is logged once against its ticket, so a stall that lasts
+    hours leaves those lines behind the newer events the page shows.
+    """
+    first = refused[0].ticket
+    last = _last_event_for(session, plan.initiative_id, first.id)
+    why = last.detail if last is not None else "refused"
+    more = len(refused) - 1
+    detail = f"on, but nothing it may start can start: {first.external_id}: {why}" + (
+        f"; {more} more refused this tick" if more else ""
+    )
+    previous = session.exec(
+        select(AutopilotEvent)
+        .where(
+            AutopilotEvent.initiative_id == plan.initiative_id,
+            col(AutopilotEvent.ticket_id).is_(None),
+        )
+        .order_by(col(AutopilotEvent.created_at).desc())
+    ).first()
+    if previous is None or previous.detail != detail:
+        _record(session, plan.initiative_id, AutopilotAction.IDLE, detail=detail)
+        session.commit()
 
 
 def _retryable(session: Session, plan: InitiativePlan, ctx: PlanContext) -> dict[str, str]:
@@ -400,6 +604,9 @@ def _retryable(session: Session, plan: InitiativePlan, ctx: PlanContext) -> dict
     reasons: dict[str, str] = {}
     for node in ctx.graph.nodes.values():
         if node.external or node.status != NodeStatus.BLOCKED or node.id in retried:
+            continue
+        if is_deferred(node.ticket):
+            # Deferred tickets are retried by the sweeps, once other work settles.
             continue
         reason = retry_reason(session, node.ticket)
         if reason is not None:
@@ -414,10 +621,7 @@ class AutopilotRefusedError(ValueError):
 def _has_children(session: Session, root: Ticket) -> bool:
     if root.work_item_type == WorkItemType.INITIATIVE:
         return True  # members count too; an empty initiative just has nothing ready
-    return (
-        session.exec(select(Ticket.id).where(Ticket.parent_ticket_id == root.id)).first()
-        is not None
-    )
+    return has_owned_children(session, root.id)
 
 
 def set_autopilot(
@@ -431,16 +635,23 @@ def set_autopilot(
             f"{root.external_id} has no sub-items for the autopilot to run; add some first"
         )
     plan = session.get(InitiativePlan, initiative_id) or InitiativePlan(initiative_id=initiative_id)
+    now = utcnow()
     if update.max_parallel is not None:
         plan.max_parallel = update.max_parallel
+    try:
+        apply_timing(plan, update, now)
+    except AutopilotTimingError as exc:
+        raise AutopilotRefusedError(str(exc)) from exc
     switched = update.enabled is not None and update.enabled != plan.autopilot
     # When it was last turned on: every hold its turn-off made since then is
     # one this turn-on releases.
     previous_since = plan.autopilot_since
     if switched:
         plan.autopilot = bool(update.enabled)
+        # Whoever switched it now owns the run; the clock re-claims it after.
+        plan.autopilot_window_owns = False
         if update.enabled:
-            plan.autopilot_since = utcnow()
+            plan.autopilot_since = now
             plan.paused_reason = ""
         _record(
             session,
@@ -448,7 +659,17 @@ def set_autopilot(
             AutopilotAction.ENABLED if update.enabled else AutopilotAction.DISABLED,
             detail=f"by {actor}",
         )
-    plan.updated_at = utcnow()
+        if update.enabled:
+            # A stop time that passed while it was off would end this run on
+            # its first tick; say it went rather than drop it quietly.
+            for spent in drop_spent_stops(plan, now):
+                _record(
+                    session,
+                    initiative_id,
+                    AutopilotAction.STOPPED,
+                    detail=f"dropped a stop already past when turned on: {spent}",
+                )
+    plan.updated_at = now
     session.add(plan)
     session.commit()
     if switched and plan.autopilot:
@@ -464,7 +685,9 @@ def set_autopilot(
 def autopilot_view(
     session: Session, ctx: PlanContext, plan: InitiativePlan | None
 ) -> AutopilotView:
-    max_parallel = plan.max_parallel if plan is not None else InitiativePlan().max_parallel
+    timing_plan = plan if plan is not None else InitiativePlan(initiative_id=ctx.initiative.id)
+    max_parallel = timing_plan.max_parallel
+    now = utcnow()
     events = session.exec(
         select(AutopilotEvent)
         .where(AutopilotEvent.initiative_id == ctx.initiative.id)
@@ -482,7 +705,7 @@ def autopilot_view(
     return AutopilotView(
         enabled=bool(plan and plan.autopilot),
         max_parallel=max_parallel,
-        paused_reason=plan.paused_reason if plan is not None else "",
+        paused_reason=pause_reason_now(session, plan),
         in_flight=sum(1 for n in ctx.graph.nodes.values() if n.holds_lane and not n.external),
         next_up=[n.id for n in select_next(ctx, max_parallel)],
         available=not settings.sandbox,
@@ -496,48 +719,11 @@ def autopilot_view(
             )
             for e in events
         ],
+        stops=load_stops(timing_plan),
+        schedule=load_schedule(timing_plan),
+        stops_at=stops_at(timing_plan, now),
+        next_start=next_start(timing_plan, now),
     )
-
-
-# ---- the clock -----------------------------------------------------------
-
-
-def _tick() -> int:
-    """Every initiative with autopilot on, each in its own session."""
-    with Session(engine) as session:
-        ids = list(
-            session.exec(
-                select(InitiativePlan.initiative_id).where(col(InitiativePlan.autopilot).is_(True))
-            ).all()
-        )
-    total = 0
-    for initiative_id in ids:
-        try:
-            with Session(engine) as session:
-                total += run_autopilot(session, initiative_id)
-        except Exception:  # noqa: BLE001 — one initiative's failure must not stop the others
-            logger.exception("Autopilot tick failed for initiative %s; continuing", initiative_id)
-    return total
-
-
-async def run_autopilot_loop(interval_seconds: float) -> None:
-    while True:
-        try:
-            await asyncio.sleep(interval_seconds)
-            await asyncio.to_thread(_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point
-            logger.exception("Autopilot loop iteration failed; continuing")
-
-
-def start_autopilot_loop(interval_seconds: float | None = None) -> asyncio.Task | None:
-    """Start the loop, or None when the interval is non-positive (the off switch)."""
-    if interval_seconds is None:
-        interval_seconds = settings.autopilot_interval_seconds
-    if interval_seconds <= 0:
-        return None
-    return asyncio.create_task(run_autopilot_loop(interval_seconds), name="initiative-autopilot")
 
 
 # ---- what the planner agent can do directly ------------------------------
@@ -551,28 +737,52 @@ def _plan_nodes(session: Session, initiative_id: str) -> tuple[PlanContext, Init
 
 def start_ready_work(
     session: Session, initiative_id: str, ticket_ids: list[str], *, actor: str
-) -> dict[str, str]:
+) -> dict[str, StartWorkOutcome]:
     """Queue named tickets now, if — and only if — the plan says they are ready.
 
-    The same checks and the same queue path as the autopilot, so an agent
-    asking for a ticket by name cannot start one that is waiting on a person
-    or on unfinished prerequisites. Returns ticket id -> what happened.
+    The same checks and the same queue path as the autopilot, so an agent asking
+    for a ticket by name cannot start one that is waiting on a person or on
+    unfinished prerequisites. Returns ticket id -> what happened to it.
+
+    It answered `dict[str, str]`, which collapsed every refusal to "refused —
+    see the autopilot log": the reason was built here and thrown away before the
+    operator saw it. A `StartWorkOutcome` carries the hold itself, and
+    `start_hold` is set ONLY for a not-runnable refusal — that is how the board
+    tells "this control clears it" from "nothing here clears it".
     """
     ctx, plan = _plan_nodes(session, initiative_id)
     lanes = QueueLaneService(session)
-    outcome: dict[str, str] = {}
+    outcome: dict[str, StartWorkOutcome] = {}
     for ticket_id in ticket_ids:
         node = ctx.graph.nodes.get(ticket_id)
         if node is None or node.external:
-            outcome[ticket_id] = "not part of this initiative's plan"
+            outcome[ticket_id] = StartWorkOutcome(
+                status=StartWorkStatus.NOT_IN_PLAN,
+                detail="not part of this initiative's plan",
+            )
+        elif node.start_hold is not None:
+            # Before the readiness check: a held leaf is `WAITING` or `READY`
+            # depending on its edges, and either way the answer the operator
+            # needs is the hold and its clear action, not "not ready".
+            _dispatch(session, plan, node, lanes)
+            outcome[ticket_id] = StartWorkOutcome(
+                status=StartWorkStatus.REFUSED,
+                detail=held_detail(node.start_hold),
+                start_hold=node.start_hold,
+            )
         elif node.status != NodeStatus.READY:
             waiting = ", ".join(ctx.graph.nodes[d].ticket.external_id for d in node.waiting_on)
-            outcome[ticket_id] = f"not ready: {node.status.value}" + (
-                f" (waiting on {waiting})" if waiting else ""
+            outcome[ticket_id] = StartWorkOutcome(
+                status=StartWorkStatus.NOT_READY,
+                detail=f"not ready: {node.status.value}"
+                + (f" (waiting on {waiting})" if waiting else ""),
             )
         else:
             queued = _dispatch(session, plan, node, lanes)
-            outcome[ticket_id] = "queued" if queued else "refused — see the autopilot log"
+            outcome[ticket_id] = StartWorkOutcome(
+                status=StartWorkStatus.QUEUED if queued else StartWorkStatus.REFUSED,
+                detail="queued" if queued else "refused — see the autopilot log",
+            )
         session.commit()
     logger.info("start_ready_work by %s on %s: %s", actor, initiative_id, outcome)
     return outcome

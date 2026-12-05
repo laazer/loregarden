@@ -14,25 +14,50 @@ in the transcript file when the hook fires). A run that has reported may stop. O
 that has not is told why it cannot, and resumes in the same session with its
 context, so it can wait for the task in the foreground and then report.
 
-``MAX_BLOCKS`` bounds the refusals per session, so a model that will not report
+``MAX_BLOCKS`` bounds the refusals per run, so a model that will not report
 cannot loop forever. Past it the stop goes through and ``run_completion``'s
 missing-report block surfaces the run as it always has.
 
+A rework round may resume the session of the run it reworks (`rework_resume`),
+so the transcript can hold an earlier turn's report. Only the current turn
+counts: what follows the newest prompt. The refusal count is keyed by the run
+(its ``LOREGARDEN_MCP_RUN_ID``) as well as the session, so the resumed turn gets
+its own ``MAX_BLOCKS`` rather than the remainder of the first one's.
+
+A report is not always enough. A pass from the stage that settles criteria,
+while one is unsettled, is refused too (`stage_report_criteria`), so the agent
+settles it in this turn rather than the gate reopening the stage as a new run.
+So is a judging stage's reject whose named tests all pass
+(`stage_report_reject`), so the agent fixes its test rather than the reject
+settling as a pass after the run. Both read the database the server names
+with ``--db``, read-only, and let the stop through, saying why on stderr,
+whenever they cannot run.
+
 Wired in by ``cli_adapters.stage_report_hook_settings``; run as
-``python -m loregarden.agents.stage_report_stop_hook``.
+``python -m loregarden.agents.stage_report_stop_hook --db <path>``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
-from loregarden.services.stage_report import REPORT_BLOCK_REMINDER, parse_stage_report
+from loregarden.agents.stage_report_criteria import unsettled_refusal
+from loregarden.agents.stage_report_reject import unshown_reject_refusal
+from loregarden.mcp.caller import GROUP_STAGE_KEYS_ENV, RUN_ID_ENV
+from loregarden.models.domain import StageReportStatus
+from loregarden.services.stage_report import (
+    REPORT_BLOCK_REMINDER,
+    StageReport,
+    parse_stage_report,
+)
 from pydantic import BaseModel, ConfigDict, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 #: Refusals per session before the stop is let through. Each one lets the agent
 #: wait up to the Bash ceiling (10 minutes) in a single foreground call, and the
@@ -43,8 +68,13 @@ MAX_BLOCKS = 5
 #: MCP tool's suffix and inside a Bash command (the CLI transport).
 COMPLETE_STAGE_TOOL = "loregarden_complete_stage"
 
+#: The flag the server names its database with (`cli_adapters`): read-only, for
+#: the criteria check on a pass (`stage_report_criteria`).
+DB_FLAG = "--db"
+
 _RUNNING = "running"  # py-org: allow-string - Claude Code's background-task status
 _ASSISTANT = "assistant"  # py-org: allow-string - Claude Code transcript entry type
+_USER = "user"  # py-org: allow-string - Claude Code transcript entry type
 _TEXT = "text"  # py-org: allow-string - Claude Code content block type
 _TOOL_USE = "tool_use"  # py-org: allow-string - Claude Code content block type
 _TOOL_RESULT = "tool_result"  # py-org: allow-string - Claude Code content block type
@@ -86,19 +116,49 @@ class _Block(_Lenient):
 
 
 class _Message(_Lenient):
-    #: Only the block-list form. A plain-string body (a typed user prompt) fails
-    #: validation and its line is skipped: it holds no assistant text and no tool
-    #: result, so it cannot carry a report.
+    #: Only the block-list form. A plain-string body is a prompt, read by
+    #: ``_PromptEntry`` instead: it carries no report, but marks where the
+    #: current turn begins.
     content: list[_Block] = []
 
 
 class _Entry(_Lenient):
     type: str = ""
     message: _Message | None = None
+    #: Set by ``_entries`` for a prompt line, never read from the transcript.
+    is_prompt: bool = False
+
+
+class _PromptBody(_Lenient):
+    content: str
+
+
+class _PromptEntry(_Lenient):
+    """A prompt: a user line whose body is a plain string. The bridge sends the
+    stage prompt this way, and a resumed run's follow-up the same."""
+
+    type: str
+    message: _PromptBody
 
 
 def _blocks(entry: _Entry) -> list[_Block]:
     return entry.message.content if entry.message is not None else []
+
+
+def _current_turn(entries: list[_Entry]) -> list[_Entry]:
+    """The entries after the newest prompt: what this turn has said and done."""
+    for index in range(len(entries) - 1, -1, -1):
+        if entries[index].is_prompt:
+            return entries[index + 1 :]
+    return entries
+
+
+def _prompt_marker(line: str) -> _Entry | None:
+    try:
+        prompt = _PromptEntry.model_validate_json(line)
+    except ValidationError:  # silent-ok: not a prompt either; the line carries no report
+        return None
+    return _Entry(type=_USER, is_prompt=True) if prompt.type == _USER else None
 
 
 def _entries(lines: Iterable[str]) -> list[_Entry]:
@@ -106,30 +166,48 @@ def _entries(lines: Iterable[str]) -> list[_Entry]:
     for line in lines:
         try:
             entries.append(_Entry.model_validate_json(line))
-        except (
-            ValidationError
-        ):  # silent-ok: a transcript line we do not model (summaries, metadata) carries no report
-            continue
+        except ValidationError:
+            # silent-ok: a line we do not model (summaries, metadata) carries no
+            # report; a prompt line is kept only as the turn's boundary.
+            marker = _prompt_marker(line)
+            if marker is not None:
+                entries.append(marker)
     return entries
 
 
-def _calls_complete_stage(block: _Block) -> bool:
+def _calls_complete_stage(block: _Block, last_group_step: str) -> bool:
+    """Whether `block` is a `complete_stage` call that may end the turn.
+
+    In a group run (`last_group_step` set) only a call for the group's last
+    step counts: completing a middle step is not the turn's outcome.
+    """
     if block.type != _TOOL_USE:
         return False
     if block.name.endswith(COMPLETE_STAGE_TOOL):
+        return not last_group_step or block.input.get("stage_key") == last_group_step
+    if block.name != _BASH or COMPLETE_STAGE_TOOL not in json.dumps(block.input):
+        return False
+    if not last_group_step:
         return True
-    return block.name == _BASH and COMPLETE_STAGE_TOOL in json.dumps(block.input)
+    command = str(block.input.get("command", ""))
+    return f"stage_key={last_group_step}" in command.replace('"', " ").replace("'", " ").split()
 
 
-def has_reported(hook_input: StopHookInput, transcript_lines: Iterable[str]) -> bool:
-    """Whether this session has already delivered its stage outcome.
+def _last_group_step() -> str:
+    """The last step key of the group run this hook is guarding, or "" when ungrouped."""
+    keys = [key for key in os.environ.get(GROUP_STAGE_KEYS_ENV, "").split(",") if key]
+    return keys[-1] if keys else ""
 
-    The same two channels ``run_completion`` accepts: the sentinel block, read by
-    the same parser, from the agent's own text only (a tool result that printed
-    the contract's example is not a report), or a ``complete_stage`` call that
-    did not error.
+
+def turn_report(hook_input: StopHookInput, transcript_lines: list[str]) -> StageReport | None:
+    """The stage report this turn wrote in the agent's own text, if any.
+
+    Read by the same parser completion uses, from the agent's own text only: a
+    tool result that printed the contract's example is not a report. Read from
+    the current turn only: a resumed session's earlier report answered an
+    earlier run.
     """
-    entries = _entries(transcript_lines)
+    entries = _current_turn(_entries(transcript_lines))
     texts = [
         block.text
         for entry in entries
@@ -138,20 +216,35 @@ def has_reported(hook_input: StopHookInput, transcript_lines: Iterable[str]) -> 
         if block.type == _TEXT
     ]
     texts.append(hook_input.last_assistant_message or "")
-    if parse_stage_report("\n".join(texts)) is not None:
-        return True
+    return parse_stage_report("\n".join(texts))
+
+
+def _completed_by_tool(transcript_lines: list[str]) -> bool:
+    """Whether this turn made a ``complete_stage`` call that did not error."""
+    entries = _current_turn(_entries(transcript_lines))
+    last_group_step = _last_group_step()
     calls = {
         block.id
         for entry in entries
         if entry.type == _ASSISTANT
         for block in _blocks(entry)
-        if _calls_complete_stage(block)
+        if _calls_complete_stage(block, last_group_step)
     }
     return any(
         block.type == _TOOL_RESULT and block.tool_use_id in calls and not block.is_error
         for entry in entries
         for block in _blocks(entry)
     )
+
+
+def has_reported(hook_input: StopHookInput, transcript_lines: Iterable[str]) -> bool:
+    """Whether this session has already delivered its stage outcome.
+
+    The same two channels ``run_completion`` accepts: the sentinel block
+    (`turn_report`), or a ``complete_stage`` call that did not error.
+    """
+    lines = list(transcript_lines)
+    return turn_report(hook_input, lines) is not None or _completed_by_tool(lines)
 
 
 def refusal_reason(hook_input: StopHookInput) -> str:
@@ -173,12 +266,13 @@ def refusal_reason(hook_input: StopHookInput) -> str:
 
 
 def _counter_path(session_id: str) -> Path:
-    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
+    key = f"{os.environ.get(RUN_ID_ENV, '')}:{session_id}"
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
     return _STATE_DIR / f"{digest}.count"
 
 
 def _record_block(session_id: str) -> int:
-    """Count one more refusal for this session; return the new total."""
+    """Count one more refusal for this run's session; return the new total."""
     path = _counter_path(session_id)
     try:
         count = int(path.read_text(encoding="utf-8")) + 1
@@ -202,16 +296,61 @@ def _read_transcript(path: Path | None) -> list[str]:
         return []
 
 
-def decide(hook_input: StopHookInput, transcript_lines: Iterable[str]) -> str | None:
-    """The refusal reason, or None to let the turn end."""
-    if has_reported(hook_input, transcript_lines):
+def _ledger_refusal(report: StageReport, db_path: Path | None) -> str | None:
+    """Why this report cannot end the turn, by what the database says, or None.
+
+    A pass from the settling stage waits for its criteria
+    (`stage_report_criteria`); a reject waits for a test that fails
+    (`stage_report_reject`). Fails open, saying why on stderr: a check that
+    cannot run must never trap the run, and completion's own checks still
+    catch what this one missed.
+    """
+    if db_path is None:
         return None
-    if _record_block(hook_input.session_id) > MAX_BLOCKS:
+    run_id = os.environ.get(RUN_ID_ENV, "")
+    if not run_id:
+        print(f"stage-report stop hook: no {RUN_ID_ENV}; report not checked", file=sys.stderr)
         return None
-    return refusal_reason(hook_input)
+    try:
+        if report.status == StageReportStatus.PASS:
+            return unsettled_refusal(db_path, run_id)
+        return unshown_reject_refusal(db_path, run_id, report)
+    except (SQLAlchemyError, OSError, LookupError, ValueError) as exc:
+        print(f"stage-report stop hook: report not checked: {exc}", file=sys.stderr)
+        return None
 
 
-def main(stdin_text: str) -> str:
+def decide(
+    hook_input: StopHookInput, transcript_lines: Iterable[str], *, db_path: Path | None = None
+) -> str | None:
+    """The refusal reason, or None to let the turn end.
+
+    A turn with no report is refused (`refusal_reason`). When the server named
+    its database (``db_path``), so is a pass from the stage that settles
+    criteria while one is unsettled, and a reject whose tests all pass
+    (`_ledger_refusal`). All count toward ``MAX_BLOCKS``.
+    """
+    lines = list(transcript_lines)
+    report = turn_report(hook_input, lines)
+    if report is not None:
+        reason = _ledger_refusal(report, db_path)
+    elif _completed_by_tool(lines):
+        reason = None
+    else:
+        reason = refusal_reason(hook_input)
+    if reason is None or _record_block(hook_input.session_id) > MAX_BLOCKS:
+        return None
+    return reason
+
+
+def _db_path(argv: list[str]) -> Path | None:
+    """The ``--db <path>`` the server passed, or None when it passed none."""
+    if DB_FLAG in argv[:-1]:
+        return Path(argv[argv.index(DB_FLAG) + 1])
+    return None
+
+
+def main(stdin_text: str, argv: list[str] | None = None) -> str:
     """The hook's stdout for ``stdin_text``: a block decision, or "" to allow."""
     try:
         hook_input = StopHookInput.model_validate_json(stdin_text)
@@ -220,11 +359,15 @@ def main(stdin_text: str) -> str:
         # its timeout. The missing report still blocks the stage visibly.
         print(f"stage-report stop hook: unreadable hook input: {exc}", file=sys.stderr)
         return ""
-    reason = decide(hook_input, _read_transcript(hook_input.transcript_path))
+    reason = decide(
+        hook_input,
+        _read_transcript(hook_input.transcript_path),
+        db_path=_db_path(argv or []),
+    )
     if reason is None:
         return ""
     return json.dumps({"decision": "block", "reason": reason})
 
 
 if __name__ == "__main__":
-    sys.stdout.write(main(sys.stdin.read()))
+    sys.stdout.write(main(sys.stdin.read(), sys.argv[1:]))

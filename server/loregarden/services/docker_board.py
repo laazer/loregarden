@@ -27,6 +27,7 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
     DockerProbeOutcome,
 )
+from loregarden.services.capacity_activity import lease_activity
 from loregarden.services.capacity_label import parse_holder_label
 from loregarden.services.capacity_progress import describe_progress
 from loregarden.services.docker_capacity import Ceiling, DockerInvoke
@@ -37,8 +38,8 @@ from loregarden.services.docker_ledger import (
     as_utc,
     container_names,
     last_seen_at,
-    load_pool,
     pool_ceiling,
+    read_pool,
     shortfalls,
 )
 from loregarden.services.docker_subprocess import run_docker
@@ -126,6 +127,8 @@ def _lease_payload(
     expires_at = as_utc(lease.expires_at)
     requested_at = as_utc(lease.requested_at)
     granted_at = as_utc(lease.granted_at) if lease.status is not DockerLeaseStatus.WAITING else None
+    activity = lease_activity(lease, now=now)
+    prioritized_at = as_utc(lease.prioritized_at)
     return {
         "lease_id": lease.id,
         "status": lease.status.value,
@@ -150,6 +153,10 @@ def _lease_payload(
         # `lease.position`, which is a ticket from a counter that never resets
         # — the board once numbered a line of seven 72 to 78.
         "position": place,
+        # Set when the lease was put ahead of the line, with why. Kept on a
+        # holder too, so the board still says why it started before its turn.
+        "priority_reason": lease.priority_reason or None,
+        "prioritized_at": prioritized_at.isoformat() if prioritized_at else None,
         **(estimate or UNKNOWN_WAIT).as_dict(),
         "poll_count": lease.poll_count,
         "requested_at": requested_at.isoformat() if requested_at else None,
@@ -158,6 +165,8 @@ def _lease_payload(
         # from minute forty.
         "held_seconds": (int((now - granted_at).total_seconds()) if granted_at else None),
         "progress": _progress_payload(lease),
+        # How long since the command used CPU or reported; None when unmeasured.
+        "activity": activity.as_dict() if activity else None,
         **(
             _waiting_payload(lease, now=now)
             if lease.status is DockerLeaseStatus.WAITING
@@ -183,23 +192,23 @@ def capacity_status(
 ) -> dict:
     """The whole board: ceiling, holders, the line, and what could not be verified.
 
-    Measures once if the ledger has never been measured. Without that, the
-    first thing anyone runs reports a ceiling of zero from the `unknown`
-    default and reads as a broken feature on a machine where docker is
-    perfectly healthy. Afterwards the reap sweep keeps the number current, so
-    this stays a read on every subsequent call.
+    `measure_if_unknown` measures a pool that has never been measured, for an
+    agent about to claim against it; otherwise this writes nothing. The page
+    passes False: the reap sweep measures a never-measured pool at startup
+    (`docker_reaper`), so its first view shows the machine, not the zeroes of
+    the `unknown` default.
     """
     stamp = now or datetime.now(timezone.utc)
-    pool = load_pool(session)
+    pool = read_pool(session)
     ceiling = pool_ceiling(pool)
     if measure_if_unknown and not ceiling.known:
         ceiling = refresh_ceiling(session, invoke=invoke)
-        pool = load_pool(session)
-    host = load_pool(session, CapacityPool.HOST)
+        pool = read_pool(session)
+    host = read_pool(session, CapacityPool.HOST)
     host_ceiling = pool_ceiling(host)
     if measure_if_unknown and not host_ceiling.known:
         host_ceiling = refresh_ceiling(session, pool_name=CapacityPool.HOST)
-        host = load_pool(session, CapacityPool.HOST)
+        host = read_pool(session, CapacityPool.HOST)
 
     holders = list(
         session.exec(
@@ -232,7 +241,8 @@ def capacity_status(
     estimates = estimate_waits(session, now=stamp)
 
     # What the head of the line is short of, from admission's own test. The rest
-    # of the line waits on the head (strict order), so only its reason is news.
+    # of the line waits on the head, so only its reason is news (a small standing
+    # claim may pass it, and then it is a holder: `capacity_passing`).
     # None with nobody waiting; an empty list means it fits and is about to start.
     head_shortfall = None
     if waiting:
@@ -284,9 +294,17 @@ def _pool_summary(pool: DockerCapacityPool, ceiling: Ceiling) -> dict:
             "memory_mb": pool.held_memory_mb,
             "leases": pool.held_count,
         },
+        # Busy cores outside the ledger. They hold back claims of a core or more
+        # while the ledger holds anything (`docker_ledger.load_gate_cpus`), so
+        # "available" for those is smaller than ceiling - in_use by this much:
+        # `available_after_load`, the figure a shortfall's "free" is judged by.
+        "external_cpus": pool.external_cpus,
         "available": {
             "cpus": max(0.0, round(ceiling.cpus - pool.held_cpus, 2)),
             "memory_mb": max(0, ceiling.memory_mb - pool.held_memory_mb),
             "leases": max(0, ceiling.leases - pool.held_count),
+        },
+        "available_after_load": {
+            "cpus": max(0.0, round(ceiling.cpus - pool.held_cpus - pool.external_cpus, 2)),
         },
     }

@@ -14,6 +14,7 @@ const OUTCOME_LABEL: Record<GateTestCommandResult["outcome"], string> = {
   passed: "Passed",
   failed: "Failed",
   unavailable: "Couldn't run",
+  timeout: "Timed out",
   skipped: "Skipped",
   disabled: "Disabled",
 };
@@ -251,7 +252,14 @@ function GateCommandRow({
       {detail && (
         <details className="gate-row-details" open={result?.outcome !== "passed"}>
           <summary>Test output</summary>
-          <pre className="gate-row-output">{detail}</pre>
+          <pre
+            className="gate-row-output scroll-focus-ring"
+            role="group"
+            aria-label="Test output"
+            tabIndex={0}
+          >
+            {detail}
+          </pre>
         </details>
       )}
     </li>

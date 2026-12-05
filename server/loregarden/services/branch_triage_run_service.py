@@ -15,10 +15,13 @@ import threading
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.permission_bridge import BRANCH_TRIAGE_STAGE_KEY
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
     BranchTriageMessage,
+    ChatSurface,
+    ChatWait,
     RunStatus,
     Workspace,
 )
@@ -30,9 +33,18 @@ from loregarden.services.branch_triage_chat_service import (
 from loregarden.services.chat_primitives import EMPTY_PARTS_JSON, cli_card_corrector, settle_reply
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
+from loregarden.services.chat_wait import (
+    attach_continuation_run,
+    cancel_wait,
+    continuation_blocks,
+    outstanding_for,
+    take_continuation,
+    thread_key,
+)
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.interruption_messages import restart_interruption_message
 from loregarden.services.run_concurrency import new_run_code
+from loregarden.services.run_failure import set_run_status
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from sqlmodel import Session, select
 
@@ -61,6 +73,12 @@ def start_branch_triage_run(
         raise ValueError("Message cannot be empty")
 
     if latest_pending_turn(session, workspace.id, branch):
+        raise BranchTriageConflictError(
+            f"{TRIAGE_AGENT_NAME} is still working on this branch — wait for the current "
+            "turn to finish."
+        )
+    wait_key = thread_key(ChatSurface.BRANCH_TRIAGE, workspace_slug=workspace.slug, branch=branch)
+    if outstanding_for(session, ChatSurface.BRANCH_TRIAGE, wait_key) is not None:
         raise BranchTriageConflictError(
             f"{TRIAGE_AGENT_NAME} is still working on this branch — wait for the current "
             "turn to finish."
@@ -98,6 +116,39 @@ def start_branch_triage_run(
     return user_message, assistant_message
 
 
+def start_branch_triage_continuation(
+    session: Session, workspace: Workspace, branch: str, *, origin: AgentRun, wait: ChatWait
+) -> AgentRun:
+    """Mint a branch continuation run and pending assistant. No user row."""
+    run = AgentRun(
+        run_code=new_run_code(),
+        ticket_id=None,
+        workspace_id=workspace.id,
+        agent_id=TRIAGE_AGENT_ID,
+        stage_key=BRANCH_TRIAGE_STAGE_KEY,
+        status=RunStatus.QUEUED,
+        auto_approve=origin.auto_approve,
+        worktree_id=origin.worktree_id,
+    )
+    assistant = BranchTriageMessage(
+        workspace_id=workspace.id,
+        branch=branch,
+        role="assistant",
+        content="",
+        status="pending",
+        run_id=run.id,
+    )
+    session.add(run)
+    session.add(assistant)
+    session.commit()
+    session.refresh(run)
+    session.refresh(assistant)
+    attach_continuation_run(session, wait, run.id)
+    if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
+        schedule_branch_triage_turn(assistant.id)
+    return run
+
+
 def _settle(
     session: Session,
     assistant_id: str,
@@ -115,12 +166,17 @@ def _settle(
         return None
     assistant.content = content
     assistant.status = status
-    assistant.parts_json = with_thinking_part(parts_json, thinking)
+    assistant.parts_json = with_thinking_part(parts_json, thinking, content=content)
     session.add(assistant)
     if assistant.run_id:
         run = session.get(AgentRun, assistant.run_id)
         if run:
-            run.status = RunStatus.SUCCEEDED if status == "complete" else RunStatus.FAILED
+            ensure_terminal_usage_status(session, run)
+            set_run_status(
+                run,
+                RunStatus.SUCCEEDED if status == "complete" else RunStatus.FAILED,
+                failure_text=content,
+            )
             if status == "failed":
                 run.stderr = content[:4000]
             run.finished_at = datetime.now(timezone.utc)
@@ -159,6 +215,17 @@ def execute_branch_triage_turn_background(assistant_id: str) -> None:
                         run.started_at = datetime.now(timezone.utc)
                         session.add(run)
                         session.commit()
+                payload = take_continuation(session, assistant.run_id) if assistant.run_id else None
+                extra = (
+                    continuation_blocks(
+                        payload.exit_code,
+                        payload.log_tail,
+                        payload.command,
+                        payload.log_path,
+                    )
+                    if payload is not None
+                    else None
+                )
                 reply = invoke_branch_triage_model(
                     session,
                     workspace,
@@ -166,6 +233,7 @@ def execute_branch_triage_turn_background(assistant_id: str) -> None:
                     latest_user_message,
                     run_id=assistant.run_id or "",
                     turn_id=assistant_id,
+                    extra_sections=extra,
                 )
                 settled = settle_reply(
                     session,
@@ -249,7 +317,8 @@ def fail_interrupted_branch_triage_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
-                run.status = RunStatus.FAILED
+                ensure_terminal_usage_status(session, run, interrupted=True)
+                set_run_status(run, RunStatus.FAILED, failure_text=message)
                 run.stderr = message[:4000]
                 run.finished_at = datetime.now(timezone.utc)
                 session.add(run)
@@ -281,6 +350,11 @@ def cancel_branch_triage_turn(
 
     pending = latest_pending_turn(session, workspace.id, branch)
     if not pending:
+        cancel_wait(
+            session,
+            ChatSurface.BRANCH_TRIAGE,
+            thread_key(ChatSurface.BRANCH_TRIAGE, workspace_slug=workspace.slug, branch=branch),
+        )
         return None
 
     return _settle(session, pending.id, content=message, status="failed")

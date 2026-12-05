@@ -10,6 +10,7 @@ notes recording licence, outcome and pass label.
 from __future__ import annotations
 
 import pytest
+from loregarden.models.domain import Workspace
 from loregarden.models.domain.survey_enums import (
     LicenceBasis,
     LicenceUse,
@@ -22,6 +23,7 @@ from loregarden.models.domain.survey_tables import (
     SurveyPass,
     SurveyPassTicket,
     SurveySource,
+    SurveySourceWorkspace,
 )
 from loregarden.services.reference_survey.legacy_import import import_legacy, split_sections
 from sqlmodel import Session, col, select
@@ -249,14 +251,15 @@ def test_a_note_that_does_not_open_with_a_licence_leaves_it_unclassified(ctx):
 @pytest.mark.parametrize(
     "name, licence, use",
     [
-        ("fsl", "FSL-1.1", LicenceUse.EXCLUDED),
-        ("polyform", "PolyForm-Noncommercial-1.0.0", LicenceUse.EXCLUDED),
+        ("fsl", "FSL-1.1", LicenceUse.PATTERNS_ONLY),
+        ("polyform", "PolyForm-Noncommercial-1.0.0", LicenceUse.PATTERNS_ONLY),
         ("triple", "GPL-3.0-or-later", LicenceUse.PATTERNS_ONLY),
     ],
 )
 def test_a_licence_written_as_prose_is_still_recorded(ctx, name, licence, use):
     """Ivy-Tendril (FSL-1.1) and mellowyak (PolyForm NC) were excluded by hand;
-    their notes spell the licence out rather than as an identifier."""
+    their notes spell the licence out rather than as an identifier. Source-available
+    licences are patterns-only now, so the recorded use says so."""
     session, directory = ctx
     import_legacy(session, directory, workspace_slug="loregarden")
     source = _source(session, name)
@@ -299,3 +302,76 @@ def test_nothing_is_written_as_a_placeholder_and_a_rerun_clears_old_ones(ctx):
     session.refresh(harness)
     session.refresh(first)
     assert (harness.question, first.question, first.outcome_note) == ("", "", "")
+
+
+def _link(session, source):
+    return session.exec(
+        select(SurveySourceWorkspace).where(SurveySourceWorkspace.source_id == source.id)
+    ).one()
+
+
+def test_the_report_counts_every_source_it_read_and_each_one_it_created(ctx):
+    session, directory = ctx
+    first = import_legacy(session, directory, workspace_slug="loregarden")
+    sources = session.exec(select(SurveySource)).all()
+
+    assert first.sources_created == len(sources)
+    assert first.sources_seen >= first.sources_created
+    again = import_legacy(session, directory, workspace_slug="loregarden")
+    assert (again.sources_seen, again.sources_created) == (first.sources_seen, 0)
+
+
+def test_every_imported_source_serves_the_importing_workspace(ctx):
+    session, directory = ctx
+    import_legacy(session, directory, workspace_slug="loregarden")
+    workspace = session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one()
+
+    for source in session.exec(select(SurveySource)):
+        link = _link(session, source)
+        assert (link.workspace_id, link.queued_reason) == (workspace.id, source.queued_reason)
+
+
+def test_a_rerun_clears_a_placeholder_question_on_the_workspace_link_and_keeps_real_ones(ctx):
+    session, directory = ctx
+    import_legacy(session, directory, workspace_slug="loregarden")
+    harness, written = _source(session, "openharness"), _source(session, "written")
+    placeholder_link, real_link = _link(session, harness), _link(session, written)
+    placeholder_link.question = "(not recorded in the legacy files)"
+    real_link.question = "Which reversal applies to our memory layer?"
+    written.question = "Why did v3 go ADD-only?"
+    session.add_all([placeholder_link, real_link, written])
+    session.commit()
+
+    import_legacy(session, directory, workspace_slug="loregarden")
+
+    session.expire_all()
+    assert _link(session, harness).question == ""
+    assert _link(session, written).question == "Which reversal applies to our memory layer?"
+    assert _source(session, "written").question == "Why did v3 go ADD-only?"
+
+
+def test_an_import_is_committed_where_another_session_reads_it(ctx):
+    session, directory = ctx
+    import_legacy(session, directory, workspace_slug="loregarden")
+    with Session(session.get_bind()) as other:
+        assert other.exec(select(SurveySource)).all()
+        assert other.exec(select(SurveyLegacySection)).all()
+
+
+def test_a_missing_file_is_reported_and_the_others_still_import(ctx):
+    session, directory = ctx
+    (directory / "SURVEY_QUEUE.md").unlink()
+    report = import_legacy(session, directory, workspace_slug="loregarden")
+    assert len(report.warnings) == 1
+    assert "SURVEY_QUEUE.md" in report.warnings[0]
+    assert _source(session, "openharness"), "the links file still imports"
+    assert session.exec(
+        select(SurveyLegacySection).where(SurveyLegacySection.origin == "UXBRIEF.md")
+    ).all(), "and so does the file after it"
+
+
+def test_an_unknown_workspace_is_refused_before_anything_is_written(ctx):
+    session, directory = ctx
+    with pytest.raises(ValueError, match="no-such-workspace"):
+        import_legacy(session, directory, workspace_slug="no-such-workspace")
+    assert session.exec(select(SurveySource)).all() == []

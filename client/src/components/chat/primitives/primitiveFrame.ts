@@ -19,6 +19,7 @@ export const PRIMITIVE_SIZES: Record<PrimitiveKind, PrimitiveSize> = {
   agent: "regular",
   workflow: "full",
   gate: "regular",
+  operator_question: "regular",
   terminal: "wide",
   edit: "wide",
   calendar: "full",
@@ -30,6 +31,12 @@ export const PRIMITIVE_SIZES: Record<PrimitiveKind, PrimitiveSize> = {
   qa: "regular",
   btw: "regular",
   giphy: "regular",
+  review_shots: "wide",
+  research_candidates: "wide",
+  research_claim: "wide",
+  research_project: "wide",
+  research_diff: "wide",
+  pr_cycle: "regular",
 };
 
 const SIZE_RANK: Record<PrimitiveSize, number> = { regular: 0, wide: 1, full: 2 };

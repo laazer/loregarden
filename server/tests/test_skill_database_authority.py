@@ -20,6 +20,7 @@ from loregarden.models.domain import (
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from loregarden.skills.registry import SKILL_PROMPT_CAP, get_skill, list_skills
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine, select
 
 
@@ -136,7 +137,7 @@ def test_fresh_sqlmodel_metadata_contains_skill_tables_and_constraints(tmp_path)
                 "'2026-01-01T00:00:00+00:00')"
             )
         )
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError):
             conn.execute(
                 text(
                     "INSERT INTO skill_versions "
@@ -163,7 +164,7 @@ def test_skill_migration_preserves_existing_non_skill_data(tmp_path, monkeypatch
     """R1.AC2: operator DBs gain skill tables without rewriting existing data."""
     agent_context = tmp_path / "agent_context"
     _write_seed(agent_context, "seeded", "---\nname: Seeded\n---\nbody")
-    monkeypatch.setattr("loregarden.config.settings.agent_context_dir", agent_context)
+    monkeypatch.setattr("loregarden.config.settings.seed_context_dir", agent_context)
 
     engine = create_engine(f"sqlite:///{tmp_path / 'operator.db'}")
     SQLModel.metadata.create_all(engine)
@@ -255,7 +256,7 @@ def test_skill_migration_preserves_existing_non_skill_data(tmp_path, monkeypatch
             text("SELECT created_by, change_note FROM studio_agent_versions")
         ).one() == ("operator", "existing snapshot")
         assert conn.execute(
-            text("SELECT name, version, built_in FROM workflow_templates")
+            text("SELECT name, version, built_in FROM workflow_templates WHERE id='tpl-1'")
         ).one() == ("Operator Template", 4, 0)
         assert conn.execute(text("SELECT title, description FROM tickets")).one() == (
             "Operator Ticket",
@@ -283,7 +284,7 @@ def test_skill_migration_seeds_builtins_once_and_preserves_existing_rows(tmp_pat
     _write_seed(agent_context, "longseed", "---\nname: Long Seed\n---\n" + long_body)
     _write_seed(agent_context, "refactor", "# Refactor\n\nBody")
     _write_seed(agent_context, "empty", "  \n\t")
-    monkeypatch.setattr("loregarden.config.settings.agent_context_dir", agent_context)
+    monkeypatch.setattr("loregarden.config.settings.seed_context_dir", agent_context)
 
     engine = create_engine(f"sqlite:///{tmp_path / 'seed-skills.db'}")
     SQLModel.metadata.create_all(engine)

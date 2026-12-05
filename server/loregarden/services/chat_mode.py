@@ -33,6 +33,7 @@ _REMEDIABLE: frozenset[ChatAdvisoryCause] = frozenset(
         ChatAdvisoryCause.ADAPTER_CANNOT_EXECUTE,
         ChatAdvisoryCause.ADAPTER_NEEDS_PERMISSION_BYPASS,
         ChatAdvisoryCause.BRANCH_NOT_CHECKED_OUT,
+        ChatAdvisoryCause.ADAPTER_CANNOT_RESEARCH,
     }
 )
 
@@ -58,6 +59,19 @@ _ADVICE: dict[ChatAdvisoryCause, str] = {
     ChatAdvisoryCause.SURFACE_IS_READ_ONLY: (
         "Nothing to fix — this view answers from the record. Use the ticket or Home "
         "conversation to ask for a change."
+    ),
+    ChatAdvisoryCause.STAGE_RUN_IN_FLIGHT: (
+        "Nothing to fix — Baxter still answers, it just will not edit while that run "
+        "is writing. What you say here still reaches that stage: the running agent now "
+        "where its harness takes input, and the stage's next run always."
+    ),
+    ChatAdvisoryCause.RESEARCH_THREAD: (
+        "Nothing to fix — this thread researches and records. Switch the thread to General "
+        "to ask for a change to code."
+    ),
+    ChatAdvisoryCause.ADAPTER_CANNOT_RESEARCH: (
+        "Switch this thread's runtime to Claude Code, the one adapter that can hold a turn "
+        "to read-only tools."
     ),
     ChatAdvisoryCause.ASIDE_OBSERVER: (
         "Nothing to fix — an aside is answered by reading the running agent's log, on "
@@ -175,4 +189,36 @@ def aside_mode() -> ChatModeView:
     return advisory(
         ChatAdvisoryCause.ASIDE_OBSERVER,
         "An aside is answered by reading the running agent's log, without touching its run.",
+    )
+
+
+def stage_run_in_flight(
+    agent_id: str, stage_key: str, *, run_code: str = "", external_harness: str = ""
+) -> ChatModeView:
+    """Ticket triage beside a running stage: read-only until that run finishes.
+
+    Separate from ``resolve_chat_mode`` because it is not a capability question
+    and only ticket triage has a stage to share a worktree with. Callers apply
+    it after ``resolve_chat_mode``, so an adapter that cannot act at all is
+    still named first.
+
+    An external-harness run has no process here: whoever checked it out (a
+    terminal session, another chat) is the writer, and only its
+    ``loregarden_finish_external_stage`` or a stop releases it. Saying so is
+    what keeps the chat from describing it as an agent it could message.
+    """
+    named = f"{agent_id} ({run_code})" if run_code else agent_id
+    if external_harness:
+        return advisory(
+            ChatAdvisoryCause.STAGE_RUN_IN_FLIGHT,
+            f"{named} holds the {stage_key} stage as an external {external_harness} "
+            "checkout from outside this chat. No process runs it here: the session that "
+            "checked it out writes the worktree, and the stage is released when that "
+            "session calls loregarden_finish_external_stage or the run is stopped. This "
+            "turn is read-only until then.",
+        )
+    return advisory(
+        ChatAdvisoryCause.STAGE_RUN_IN_FLIGHT,
+        f"{named} is running the {stage_key} stage in this ticket's worktree, so "
+        "this turn is read-only to avoid colliding with it.",
     )

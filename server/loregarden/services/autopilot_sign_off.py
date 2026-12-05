@@ -19,6 +19,9 @@ stays a person's (AC-6). Turning the autopilot off hands these gates back.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from enum import StrEnum
+
 from loregarden.models.domain import (
     Approval,
     AutopilotAction,
@@ -28,11 +31,18 @@ from loregarden.models.domain import (
     OrchestratorDecision,
     Ticket,
 )
+from loregarden.services.criteria_sign_off import (
+    CriteriaBasis,
+    criteria_basis,
+    record_criteria_sign_off,
+)
 from loregarden.services.exit_action_ledger import (
     gate_is_operator_judgment_only,
     read_gate_resolution,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.person_gate import is_a_persons_gate
+from loregarden.services.unjudged_gates import nothing_to_judge, record_unjudged_sign_off
 from sqlmodel import Session, col, select
 
 #: The action key `migrations_exit_actions.legacy_sign_off_action` writes.
@@ -51,6 +61,17 @@ def _gate_is_legacy_sign_off_only(approval: Approval) -> bool:
         return False
     actions = read_gate_resolution(approval).human_required_actions
     return all(action.action_key == LEGACY_SIGN_OFF_KEY for action in actions)
+
+
+def automation_may_sign(session: Session, ticket: Ticket, approval: Approval) -> bool:
+    """Whether this gate asks only "may it proceed", with no criterion waiting on a person.
+
+    A criterion settled as a person's judgment is answered at this gate; a
+    signature in their place would record an answer nobody gave.
+    """
+    return _gate_is_legacy_sign_off_only(approval) and not is_a_persons_gate(
+        session, ticket, approval.stage_key
+    )
 
 
 def self_and_ancestors(session: Session, ticket: Ticket) -> list[str]:
@@ -88,16 +109,92 @@ def autopilot_may_sign_off(
     session: Session, ticket: Ticket, approval: Approval
 ) -> InitiativePlan | None:
     """The plan that signs this gate off, or None when it waits for a person."""
-    if not _gate_is_legacy_sign_off_only(approval):
+    if not automation_may_sign(session, ticket, approval):
         return None
     return autopilot_driving(session, ticket)
 
 
-def auto_approve_may_sign_off(orch_run: OrchestrationRun | None, approval: Approval) -> bool:
-    """Whether an `auto_approve` run signs this gate: legacy sign-off only."""
-    return (
-        orch_run is not None and orch_run.auto_approve and _gate_is_legacy_sign_off_only(approval)
-    )
+class GateSignerKind(StrEnum):
+    """Who, other than a person, may answer a stage gate."""
+
+    #: An initiative autopilot that dispatched this ticket or an ancestor.
+    AUTOPILOT = "autopilot"
+    #: An orchestration run started with `auto_approve`.
+    AUTO_APPROVE_RUN = "auto_approve_run"
+    #: The ticket's criteria check, which answered for every criterion at the
+    #: commit the ticket is at (`criteria_sign_off`).
+    CRITERIA_CHECKED = "criteria_checked"
+    #: The ticket's review kit, which says nothing in the change is a person's
+    #: to judge and what proved it instead (`unjudged_gates`).
+    NOTHING_TO_JUDGE = "nothing_to_judge"
+
+
+@dataclass(frozen=True)
+class GateSigner:
+    """The automation that owns a gate, and the plan the record needs.
+
+    `plan` rides along because `record_autopilot_sign_off` cannot write its
+    `AutopilotEvent` without the initiative id; `basis` because
+    `record_criteria_sign_off` names the check it signed on. Each is None for
+    the other signers. `proof` is the kit's ``nothing_to_judge``, which
+    `record_unjudged_sign_off` quotes, and "" for the others.
+    """
+
+    kind: GateSignerKind
+    plan: InitiativePlan | None = None
+    basis: CriteriaBasis | None = None
+    proof: str = ""
+
+
+def signer_for_gate(
+    session: Session, ticket: Ticket, orch_run: OrchestrationRun | None, approval: Approval
+) -> GateSigner | None:
+    """The one composite deciding who may sign *this* approval, or None.
+
+    The single place that question is answered, because two copies of it drift
+    and the drift is invisible: one call site would sign a gate the other parks
+    on. `run_completion`, `subtree_auto_run` and `orchestration_capacity` all
+    read this rather than recomputing it.
+
+    Note what it is NOT keyed on: `orchestration_runs.auto_approve` alone. An
+    `auto_approve` run still parks for a person on an authored question, an
+    authority grant, a recheck, a `mark_needs_person` and a block — so the
+    predicate is per park, which is what lets the run-scoped capacity lease be
+    held across the parks automation will resolve and given back at the ones it
+    will not (lg-machine-resource-1923).
+    """
+    if not automation_may_sign(session, ticket, approval):
+        return None
+    plan = autopilot_driving(session, ticket)
+    if plan is not None:
+        return GateSigner(kind=GateSignerKind.AUTOPILOT, plan=plan)
+    if orch_run is not None and orch_run.auto_approve:
+        return GateSigner(kind=GateSignerKind.AUTO_APPROVE_RUN)
+    basis = criteria_basis(session, ticket, approval)
+    if basis is not None:
+        return GateSigner(kind=GateSignerKind.CRITERIA_CHECKED, basis=basis)
+    proof = nothing_to_judge(session, ticket)
+    if proof:
+        return GateSigner(kind=GateSignerKind.NOTHING_TO_JUDGE, proof=proof)
+    return None
+
+
+def record_sign_off(
+    session: Session,
+    ticket: Ticket,
+    orch_run: OrchestrationRun | None,
+    approval: Approval,
+    signer: GateSigner,
+) -> None:
+    """Record, on the history, which signer approved ``approval`` in a person's place."""
+    if signer.plan is not None:
+        record_autopilot_sign_off(session, ticket, signer.plan, approval)
+    elif signer.basis is not None:
+        record_criteria_sign_off(session, ticket, approval, signer.basis)
+    elif signer.proof:
+        record_unjudged_sign_off(session, ticket, approval, signer.proof)
+    elif orch_run is not None:
+        record_auto_approve_sign_off(session, ticket, orch_run, approval)
 
 
 def record_auto_approve_sign_off(

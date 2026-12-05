@@ -10,6 +10,7 @@ import { AppTopbar } from "./AppTopbar";
 import { AppUtilityDock } from "./AppUtilityDock";
 import { SettingsModal } from "./SettingsModal";
 import { QueueNotificationsHost } from "./QueueNotificationsHost";
+import { ResolveConceptualHost } from "./ResolveConceptualHost";
 import { TicketPeekHost } from "./TicketPeekHost";
 import { ToastHost } from "./ToastHost";
 import { ReaderHost } from "./reader/ReaderHost";
@@ -18,6 +19,7 @@ import { ViewAgentActions } from "./ViewAgentActions";
 import { useRuntimeOptionsQuery } from "../hooks/useRuntimeOptionsQuery";
 import { useTicketStatusSummary } from "../hooks/useTicketStatusSummary";
 import { useUsageSnapshot } from "../hooks/useUsageSnapshot";
+import { GardenSky } from "./GardenSky";
 
 export function AppLayout({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
@@ -120,7 +122,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
   return (
     <SidebarWorkspaceProvider slug={sidebarWorkspaceSlug} isResolved={sidebarWorkspaceResolved}>
       <div className="app-frame">
-        <div className="app-ambient" aria-hidden />
+        <div className="app-ambient" aria-hidden>
+          <GardenSky />
+        </div>
         <AppSidebar
           workspaceSlug={sidebarWorkspaceSlug}
           onOpenSettings={openSettings}
@@ -156,6 +160,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
         <ReaderHost />
         <TicketPeekHost />
+        <ResolveConceptualHost />
         <ViewAgentActions />
         <ToastHost />
         <QueueNotificationsHost />

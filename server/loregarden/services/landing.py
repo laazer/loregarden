@@ -41,11 +41,21 @@ implement stage, because a run finishing the terminal stage would derive
 PENDING, so the only path to `done` still runs through this module. With the
 flag off, or `max_conflict_resolve_attempts` spent, a conflict blocks and the
 message says so.
+
+An armed turn is consumed only by a live orchestration's loop, and a landing
+also runs where there is none: the terminal stage sweep, the land tool. A turn
+armed there sat PENDING with nothing to run it, and the next sweep landed,
+conflicted and armed again, every ~90s, never spending an attempt; six
+tickets looped that way on 2026-11-27. `stranded_resolver_pins` now starts an
+orchestration for such a pin (the sweep right after landing, the reconciler
+for any other path), or blocks when one cannot be started.
 """
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from enum import Enum
 
 from loregarden.agents.registry import REPAIR_AGENT_ID, get_agent
 from loregarden.core.event_bus import event_bus
@@ -64,18 +74,32 @@ from loregarden.services.artifact_service import block_ticket_for_unresolved_blo
 from loregarden.services.block_repair import repair_turns_spent
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.land_ticket import LandResult, LandSkip, land_ticket
+from loregarden.services.land_verification import LAND_BLOCK_LEAD, VerifyOutcome
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.repair_brief import arm_repair_turn
 from loregarden.services.target_branch import subtree_root
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_publish_scheduler import (
     publish_and_settle,
     schedule_tree_publish,
 )
-from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
+from loregarden.services.workflow_service import (
+    resolve_ticket_stages,
+    resolve_ticket_transitions,
+    workflow_instance_for,
+)
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
+
+
+class ResolverRefusal(Enum):
+    """Why a failed landing got no repair turn: each blocks with its own words."""
+
+    DISABLED = "auto_resolve_conflicts is off"
+    SPENT = "auto_resolve_conflicts is set; its resolution attempts are spent"
+    NO_AGENT = "the repair agent is not registered"
 
 
 def land_before_done(
@@ -91,7 +115,7 @@ def land_before_done(
     False means this function blocked the ticket at ``stage_key`` and the
     workflow must not be reconciled to done.
     """
-    workspace = session.get(Workspace, ticket.workspace_id)
+    workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         # Nothing ran without a workspace; there is no repository to land in.
         return True
@@ -118,11 +142,29 @@ def land_before_done(
             schedule_tree_publish(subtree_root(session, ticket).id, workspace.id)
         return True
 
-    if result.conflicted and _offer_conflict_resolution(
-        session, ticket, instance, stages, stage_key=stage_key, result=result, workspace=workspace
-    ):
-        return False
-    _block(session, ticket, instance, stages, stage_key, _block_message(result, workspace, ticket))
+    refusal = None
+    offer = _repair_offer(result)
+    if offer is not None:
+        refusal = _offer_landing_repair(
+            session,
+            ticket,
+            instance,
+            stages,
+            stage_key=stage_key,
+            workspace=workspace,
+            offer=offer,
+        )
+        if refusal is None:
+            return False
+        if not result.conflicted:
+            # A refused verification's block message is already built to the
+            # inline budget, so the reason it got no turn is said here instead.
+            logger.warning(
+                "%s: land verification failed and no repair turn was armed (%s)",
+                ticket.external_id,
+                refusal.value,
+            )
+    _block(session, ticket, instance, stages, stage_key, _block_message(result, refusal))
     return False
 
 
@@ -144,22 +186,79 @@ def parked_on_failed_landing(session: Session, ticket: Ticket) -> bool:
     return parse_stage_map(instance, stages).get(terminal.key) is StageStatus.BLOCKED
 
 
-def _offer_conflict_resolution(
+@dataclass(frozen=True)
+class _RepairOffer:
+    """What a landing repair turn is told, and what the decision row records."""
+
+    brief: str
+    reason: str
+    evidence: dict[str, object]
+
+
+def _repair_offer(result: LandResult) -> _RepairOffer | None:
+    """The repair turn a failed landing earns, or None when it is a person's.
+
+    Two failures are the code's to fix, and both get one: a conflict (801),
+    and a land verification whose verdict is `agent_fixable`
+    (lg-milestone-that-2831). Before the second, a FAILED verification blocked
+    for a person while a conflict at the same moment got a turn, so a branch one
+    `ruff --fix` away from landing sat at done until someone noticed
+    (blob-sprite-studio-201, -185). Everything else (a missing tool, a
+    timeout, git refusing, a ref that moved) is not code an agent can change.
+    """
+    if result.conflicted:
+        files = ", ".join(result.conflicted_files)
+        return _RepairOffer(
+            brief=_resolution_brief(result),
+            reason=(
+                f"Landing {result.branch} on {result.target} conflicted in {files}; armed a "
+                f"resolution turn under the '{REPAIR_AGENT_ID}' agent instead of blocking a "
+                "ticket whose every stage passed."
+            ),
+            evidence={
+                "branch": result.branch,
+                "target": result.target,
+                "conflicted_files": list(result.conflicted_files),
+            },
+        )
+    refused = result.verification_refusal
+    if refused is not None and refused.agent_fixable:
+        return _RepairOffer(
+            brief=_verification_brief(result, refused),
+            reason=(
+                f"Land verification of {result.branch} on {result.target} failed "
+                f"(`{refused.command}` exited {refused.exit_code}); armed a repair turn under "
+                f"the '{REPAIR_AGENT_ID}' agent instead of blocking a ticket whose every stage "
+                "passed."
+            ),
+            evidence={
+                "branch": result.branch,
+                "target": result.target,
+                "command": refused.command,
+                "exit_code": refused.exit_code,
+            },
+        )
+    return None
+
+
+def _offer_landing_repair(
     session: Session,
     ticket: Ticket,
     instance: WorkflowInstance,
     stages: list[WorkflowStageDef],
     *,
     stage_key: str,
-    result: LandResult,
     workspace: Workspace,
-) -> bool:
-    """Arm the terminal stage for a resolution turn. True when it was armed.
+    offer: _RepairOffer,
+) -> ResolverRefusal | None:
+    """Arm the terminal stage for a landing repair turn. None when it was
+    armed, otherwise why not.
 
     The ticket passed every stage; the only thing between it and done is a
-    merge someone has to do. So the resolver is dispatched on the stage the
-    ticket is already parked on, under the same pin the repair turn uses, and
-    the workflow comes back here to retry the land when it passes.
+    merge, or a fix the land's own suite asked for. So the repair agent is
+    dispatched on the stage the ticket is already parked on, under the same pin
+    the block repair uses, and the workflow comes back here to retry the land
+    when it passes.
 
     Three things make this safe rather than a loop:
 
@@ -171,19 +270,21 @@ def _offer_conflict_resolution(
     - The run cannot finish the ticket behind the landing's back —
       `run_completion` leaves a terminal stage PENDING, so the only path to
       `done` still runs through `land_before_done`.
+    - Only an orchestration's loop consumes the pin. Armed where none is
+      live, `stranded_resolver_pins` starts one or blocks.
     """
     automation = resolve_git_automation(workspace, ticket)
     if not automation.auto_resolve_conflicts:
-        return False
+        return ResolverRefusal.DISABLED
     if repair_turns_spent(session, ticket, stage_key) >= automation.max_conflict_resolve_attempts:
-        return False
+        return ResolverRefusal.SPENT
     if get_agent(REPAIR_AGENT_ID) is None:
         # Pinning an agent that cannot resolve would re-arm the stage forever.
         logger.warning(
             "repair agent %r is not registered; landing conflict left for a person",
             REPAIR_AGENT_ID,
         )
-        return False
+        return ResolverRefusal.NO_AGENT
 
     arm_repair_turn(
         session,
@@ -192,7 +293,7 @@ def _offer_conflict_resolution(
         stages,
         _transitions(session, ticket),
         stage_key=stage_key,
-        brief=_resolution_brief(result),
+        brief=offer.brief,
     )
     session.add(ticket)
     session.add(instance)
@@ -201,30 +302,42 @@ def _offer_conflict_resolution(
         ticket,
         decision=OrchestratorDecision.DISPATCHED_LANDING_RESOLVER,
         stage_key=stage_key,
-        reason=(
-            f"Landing {result.branch} on {result.target} conflicted in "
-            f"{', '.join(result.conflicted_files)}; armed a resolution turn under the "
-            f"'{REPAIR_AGENT_ID}' agent instead of blocking a ticket whose every stage passed."
-        ),
-        evidence={
-            "branch": result.branch,
-            "target": result.target,
-            "conflicted_files": list(result.conflicted_files),
-        },
+        reason=offer.reason,
+        evidence=offer.evidence,
     )
     session.commit()
-    logger.warning(
-        "Landing %s on %s conflicted in %s; dispatching a resolution turn",
-        result.branch,
-        result.target,
-        ", ".join(result.conflicted_files),
+    logger.warning("%s: %s", ticket.external_id, offer.reason)
+    return None
+
+
+def block_stranded_resolver(
+    session: Session,
+    ticket: Ticket,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    stage_key: str,
+    why: str,
+) -> None:
+    """Block a terminal stage armed for a resolver that no orchestration will run.
+
+    The pin is cleared with it: left set, the next orchestration started would
+    dispatch a resolver for a conflict the block already handed to a person.
+    """
+    ticket.next_agent = ""
+    session.add(ticket)
+    _block(
+        session,
+        ticket,
+        instance,
+        stages,
+        stage_key,
+        f"A landing resolver was armed on '{stage_key}' but never ran: {why}. "
+        "Start an orchestration (loregarden_start_orchestration) to resolve and land it.",
     )
-    return True
 
 
 def _transitions(session: Session, ticket: Ticket) -> list[dict[str, str]]:
-    template, _ = resolve_ticket_stages(session, ticket)
-    return StateMachine.parse_transitions(template.transitions_json) if template else []
+    return resolve_ticket_transitions(session, ticket)
 
 
 def _resolution_brief(result: LandResult) -> str:
@@ -236,6 +349,24 @@ def _resolution_brief(result: LandResult) -> str:
         "work, not noise. Commit the resolution and report `pass`; the landing is retried "
         "automatically. If the conflict needs a decision only a person can make, report "
         "`blocked` with that reason instead — there will be no second turn."
+    )
+
+
+#: How much of a refused suite's output the repair brief carries: its tail,
+#: where a runner prints what failed.
+_BRIEF_OUTPUT_LINES = 60
+
+
+def _verification_brief(result: LandResult, refused: VerifyOutcome) -> str:
+    tail = "\n".join(refused.output.rstrip().splitlines()[-_BRIEF_OUTPUT_LINES:])
+    return (
+        f"Every stage passed, but the land verification of '{result.branch}' merged onto "
+        f"'{result.target}' failed: `{refused.command}` exited {refused.exit_code}. You are "
+        "its repair turn. Reproduce it on the ticket branch, fix the cause there (a lint or "
+        "format failure: run the project's own fixer), commit, and report `pass`; the landing "
+        "is retried automatically on the new tip. If the failure is not this ticket's to fix "
+        f"(it fails on '{result.target}' alone), report `blocked` with that reason.\n\n"
+        f"Last {_BRIEF_OUTPUT_LINES} lines of its output:\n{tail}"
     )
 
 
@@ -253,17 +384,24 @@ def _block(
     logger.warning("Ticket %s did not land: %s", ticket.external_id, message)
 
 
-def _block_message(result: LandResult, workspace: Workspace, ticket: Ticket) -> str:
+def _block_message(result: LandResult, refusal: ResolverRefusal | None) -> str:
+    """What the attention row and the reader show for a landing that did not happen.
+
+    The lead comes from `land_verification` rather than being spelled here: it
+    is spent out of the same `BLOCKING_ISSUE_INLINE_LIMIT` and the same
+    `TEASER_CHARS` as whatever follows it, and a refused verification sizes its
+    own words against it. Two copies of the lead would be two answers to "how
+    much of the budget is already gone?".
+    """
+    lead = LAND_BLOCK_LEAD.format(branch=result.branch, target=result.target)
     if result.conflicted:
         files = ", ".join(result.conflicted_files)
-        note = ""
-        if resolve_git_automation(workspace, ticket).auto_resolve_conflicts:
-            note = " (auto_resolve_conflicts is set; its resolution attempts are spent)"
+        note = f" ({refusal.value})" if refusal is not None else ""
         return (
-            f"Could not land {result.branch} on {result.target}: merge conflicts in "
-            f"{files}. Resolve them on the ticket branch and requeue.{note}"
+            f"{lead}merge conflicts in {files}. "
+            f"Resolve them on the ticket branch and requeue.{note}"
         )
-    return f"Could not land {result.branch} on {result.target}: {result.detail}"
+    return f"{lead}{result.detail}"
 
 
 def _publish_message(outcome) -> str:

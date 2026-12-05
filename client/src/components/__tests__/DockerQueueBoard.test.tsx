@@ -15,8 +15,10 @@ import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { DockerQueueBoard } from "../DockerQueueBoard";
+import { Button } from "../ui/Button";
 import { dockerApi } from "../../api/dockerApi";
-import type { DockerCapacityStatus, DockerLeaseRow } from "../../api/dockerTypes";
+import type { DockerLeaseRow } from "../../api/dockerTypes";
+import { capacityStatus as status, lease } from "../../test/dockerFixtures";
 import { uiActionRegistry } from "../../lib/agentActions/registry";
 import { pushToast } from "../../state/toastStore";
 
@@ -36,76 +38,6 @@ function render(ui: ReactElement) {
   return {
     ...view,
     rerender: (next: ReactElement) => view.rerender(<MemoryRouter>{next}</MemoryRouter>),
-  };
-}
-
-function lease(overrides: Partial<DockerLeaseRow> = {}): DockerLeaseRow {
-  return {
-    lease_id: "lease-1",
-    status: "held",
-    holder_label: "e2e suite",
-    holder: { what: "e2e suite", branch: null, worktree: null, pid: null },
-    holder_kind: "ad_hoc",
-    pool: "docker",
-    parent_lease_id: null,
-    agent_run_id: null,
-    ticket_id: null,
-    footprint: "stack",
-    cpus: 2,
-    memory_mb: 4096,
-    compose_project: "",
-    container_names: [],
-    position: null,
-    expires_at: null,
-    expires_in_seconds: 600,
-    estimated_wait_seconds: null,
-    estimate_basis: "unknown",
-    poll_count: 0,
-    requested_at: null,
-    held_seconds: null,
-    progress: null,
-    waiting_seconds: null,
-    last_seen_seconds_ago: null,
-    poll_stalled: false,
-    drops_in_seconds: null,
-    running_container_count: null,
-    last_probe_outcome: "",
-    last_probe_error: "",
-    ...overrides,
-  };
-}
-
-function status(overrides: Partial<DockerCapacityStatus> = {}): DockerCapacityStatus {
-  return {
-    enabled: true,
-    ceiling: {
-      cpus: 5,
-      memory_mb: 9942,
-      leases: 4,
-      source: "probe",
-      probed_at: "2026-09-10T12:00:00+00:00",
-      error: "",
-    },
-    in_use: { cpus: 2, memory_mb: 4096, leases: 1 },
-    available: { cpus: 3, memory_mb: 5846, leases: 3 },
-    host: {
-      ceiling: {
-        cpus: 12,
-        memory_mb: 32768,
-        leases: 4,
-        source: "probe",
-        probed_at: "2026-09-10T12:00:00+00:00",
-        error: "",
-      },
-      in_use: { cpus: 2, memory_mb: 4096, leases: 1 },
-      available: { cpus: 10, memory_mb: 28672, leases: 3 },
-    },
-    holders: [],
-    waiting: [],
-    head_shortfall: null,
-    orphaned: [],
-    unverifiable: [],
-    ...overrides,
   };
 }
 
@@ -170,14 +102,46 @@ describe("DockerQueueBoard", () => {
     render(<DockerQueueBoard status={status({ holders: [parent, child] })} {...idle} />);
 
     expect(screen.getByTestId("docker-free-slots")).toHaveTextContent("3 of 4");
-    expect(within(screen.getByTestId("docker-slot-parent")).getByText(/machine/)).toBeTruthy();
-    expect(within(screen.getByTestId("docker-slot-child")).getByText(/nested/)).toBeTruthy();
+    const card = screen.getByTestId("docker-slot-parent");
+    expect(within(card).getByText(/machine/)).toBeTruthy();
+    // Inside its parent's card, not beside it: see R10b below. This assertion
+    // read the child from a sibling card before 1923 nested it.
+    expect(within(card).getByTestId("docker-child-child")).toBeTruthy();
+    expect(screen.queryByTestId("docker-slot-child")).not.toBeInTheDocument();
   });
 
   it("meters the machine and the docker pool separately", () => {
     render(<DockerQueueBoard status={status()} {...idle} />);
     expect(screen.getByRole("meter", { name: "Machine CPU" })).toBeInTheDocument();
     expect(screen.getByRole("meter", { name: "Docker CPU" })).toBeInTheDocument();
+  });
+
+  it("shows CPU load from outside the ledger on the machine meter", () => {
+    const base = status();
+    render(
+      <DockerQueueBoard
+        status={status({
+          host: {
+            ...base.host,
+            ceiling: { ...base.host.ceiling, cpus: 7 },
+            in_use: { ...base.host.in_use, cpus: 0.25 },
+            external_cpus: 9.75,
+          },
+        })}
+        {...idle}
+      />,
+    );
+
+    const machine = screen.getByRole("meter", { name: "Machine CPU" });
+    expect(machine).toHaveAttribute("data-tone", "full");
+    expect(machine).toHaveAttribute(
+      "aria-valuetext",
+      "0.3 cpus of 7 cpus, plus 9.8 cpus outside the ledger",
+    );
+    // The docker pool has no outside-load figure of its own.
+    expect(screen.getByRole("meter", { name: "Docker CPU" }).getAttribute("aria-valuetext")).not.toMatch(
+      /outside/,
+    );
   });
 
   it("says what the head of the line is short of, and that free slots are no use to it", () => {
@@ -188,7 +152,7 @@ describe("DockerQueueBoard", () => {
         status={status({
           holders: [lease()],
           waiting: [lease({ lease_id: "w1", status: "waiting", position: 1, cpus: 4 })],
-          head_shortfall: [{ pool: "host", resource: "cpus", needed: 4, free: 3 }],
+          head_shortfall: [{ pool: "host", resource: "cpus", needed: 4, free: 3, outside_load: 0 }],
         })}
         {...idle}
       />,
@@ -200,6 +164,25 @@ describe("DockerQueueBoard", () => {
     // The free-slot line carries the same reason, so it cannot read as room.
     expect(screen.getByTestId("docker-free-slots")).toHaveTextContent(
       "needs 4 cpus, 3 cpus free on the machine",
+    );
+  });
+
+  it("names outside load when it is what left the head with no cpus free", () => {
+    // 2026-12-02: the board showed 5 cpus available and the head "0 free" with
+    // nothing saying the other 5 were busy outside the ledger.
+    render(
+      <DockerQueueBoard
+        status={status({
+          holders: [lease()],
+          waiting: [lease({ lease_id: "w1", status: "waiting", position: 1, cpus: 2 })],
+          head_shortfall: [{ pool: "host", resource: "cpus", needed: 2, free: 0, outside_load: 5 }],
+        })}
+        {...idle}
+      />,
+    );
+
+    expect(screen.getByTestId("docker-head-reason")).toHaveTextContent(
+      "needs 2 cpus, 0 cpus free on the machine (5 cpus busy outside the ledger)",
     );
   });
 
@@ -254,6 +237,87 @@ describe("DockerQueueBoard", () => {
     expect(screen.getByText("starts in ≤ 15m")).toBeInTheDocument();
     expect(screen.getByText("starts in ≈ 6m")).toBeInTheDocument();
     expect(within(screen.getByTestId("docker-waiting-w2")).getByText("2")).toBeInTheDocument();
+  });
+
+  it("shows the range a wait is likely to fall in, beside the figure", () => {
+    render(
+      <DockerQueueBoard
+        status={status({
+          waiting: [
+            lease({
+              lease_id: "w1",
+              status: "waiting",
+              position: 1,
+              estimated_wait_seconds: 2400,
+              estimated_wait_low_seconds: 720,
+              estimated_wait_high_seconds: 5400,
+              estimate_basis: "history",
+            }),
+          ],
+        })}
+        {...idle}
+      />,
+    );
+
+    const row = within(screen.getByTestId("docker-waiting-w1"));
+    expect(row.getByText("starts in ≈ 40m")).toBeInTheDocument();
+    expect(row.getByText("likely 12m–1.5h")).toBeInTheDocument();
+  });
+
+  it("states no range where there is none, or where both ends read the same", () => {
+    render(
+      <DockerQueueBoard
+        status={status({
+          waiting: [
+            lease({
+              lease_id: "w1",
+              status: "waiting",
+              position: 1,
+              estimated_wait_seconds: 900,
+              estimate_basis: "ttl_bound",
+            }),
+            lease({
+              lease_id: "w2",
+              status: "waiting",
+              position: 2,
+              estimated_wait_seconds: 600,
+              estimated_wait_low_seconds: 590,
+              estimated_wait_high_seconds: 605,
+              estimate_basis: "history",
+            }),
+          ],
+        })}
+        {...idle}
+      />,
+    );
+
+    expect(screen.getByText("starts in ≤ 15m")).toBeInTheDocument();
+    expect(screen.getByText("starts in ≈ 10m")).toBeInTheDocument();
+    expect(screen.queryByText(/likely/)).not.toBeInTheDocument();
+  });
+
+  it("says why a claim was put ahead of the line, on a waiter and on a holder", () => {
+    render(
+      <DockerQueueBoard
+        status={status({
+          holders: [lease({ lease_id: "h1", priority_reason: "unblocks every suite" })],
+          waiting: [
+            lease({
+              lease_id: "w1",
+              status: "waiting",
+              position: 1,
+              priority_reason: "fix push stuck behind 16 suites",
+            }),
+            lease({ lease_id: "w2", status: "waiting", position: 2 }),
+          ],
+        })}
+        {...idle}
+      />,
+    );
+
+    expect(screen.getByTestId("docker-priority-w1")).toHaveTextContent("fix push stuck behind 16 suites");
+    expect(screen.getByTestId("docker-priority-h1")).toHaveTextContent("unblocks every suite");
+    expect(screen.queryByTestId("docker-priority-w2")).not.toBeInTheDocument();
   });
 
   it("says a wait is unknown rather than guessing", () => {
@@ -346,6 +410,17 @@ describe("DockerQueueBoard", () => {
     expect(within(screen.getByTestId("docker-slot-lease-1")).getByText("tsc -b (2/3)")).toBeInTheDocument();
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     expect(screen.queryByTestId("docker-progress-lease-2")).not.toBeInTheDocument();
+  });
+
+  it("marks a holder that looks hung, and not one that is only idle for now", () => {
+    const hung = lease({ lease_id: "hung", activity: { idle_seconds: 1325, looks_hung: true } });
+    const idling = lease({ lease_id: "idling", activity: { idle_seconds: 300, looks_hung: false } });
+    render(<DockerQueueBoard status={status({ holders: [hung, idling] })} {...idle} />);
+
+    const card = screen.getByTestId("docker-slot-hung");
+    expect(within(card).getByText("may be hung")).toBeInTheDocument();
+    expect(within(card).getByText(/no CPU or progress for 22m/)).toBeInTheDocument();
+    expect(within(screen.getByTestId("docker-slot-idling")).getByText("holding")).toBeInTheDocument();
   });
 
   it("links a lease to its ticket only when it names one", () => {
@@ -452,5 +527,225 @@ describe("DockerQueueBoard", () => {
 
     view.unmount();
     expect(uiActionRegistry.available()).not.toContain("capacity.release");
+  });
+  it("hands the attention slot its own confirm, so a lease ends one way", async () => {
+    releaseLease.mockResolvedValue({ lease_id: "lease-1", released: true });
+    const row = lease();
+    render(
+      <DockerQueueBoard
+        status={status({ holders: [row] })}
+        {...idle}
+        attention={(ending) => (
+          <Button variant="secondary" onClick={() => ending.onEnd(row)} disabled={ending.pendingId === row.lease_id}>
+            From the band
+          </Button>
+        )}
+        meters={<div data-testid="extra-meter" />}
+      />,
+    );
+    expect(screen.getByTestId("extra-meter")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "From the band" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Release" }));
+    expect(releaseLease).toHaveBeenCalledWith("lease-1", expect.any(String));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("draws the attention slot while the first read is still in flight", () => {
+    render(
+      <DockerQueueBoard status={null} error="" loading onChanged={onChanged} attention={() => <p>band</p>} />,
+    );
+    expect(screen.getByText("band")).toBeInTheDocument();
+  });
+
+  // ---- lg-machine-resource-1923 R10/R11: a run's parent lease, and its children ----
+  //
+  // A run-scoped parent is 0.5 cpu held for the whole orchestration — 17
+  // minutes on average, 116 at the tail — and for most of that nothing is using
+  // it. Today its card is word-for-word identical to a working lease, so the
+  // board would report reserved-and-idle capacity as scarcity. Two decisions
+  // fix that, and both are structure rather than copy: the parent says it is
+  // idle, and its children are drawn INSIDE it rather than beside it.
+
+  /** A run-scoped parent: ORCHESTRATION kind, top-level, booking no slot. */
+  function parentLease(overrides: Partial<DockerLeaseRow> = {}): DockerLeaseRow {
+    return lease({
+      lease_id: "parent-1",
+      holder_kind: "orchestration",
+      pool: "host",
+      footprint: "light",
+      cpus: 0.5,
+      memory_mb: 512,
+      parent_lease_id: null,
+      ticket_id: "t-1923",
+      holder_label: "run orch_4535af · loregarden · lg-machine-resource-1923",
+      holder: {
+        what: "run orch_4535af",
+        branch: "loregarden/lg-machine-resource-1923",
+        worktree: null,
+        pid: 4242,
+      },
+      held_seconds: 250,
+      ...overrides,
+    });
+  }
+
+  function gateChild(overrides: Partial<DockerLeaseRow> = {}): DockerLeaseRow {
+    return lease({
+      lease_id: "child-1",
+      parent_lease_id: "parent-1",
+      pool: "host",
+      footprint: "service",
+      cpus: 1,
+      memory_mb: 1024,
+      holder_label: "gates plan_to_plan-synthesis · loregarden · lg-machine-resource-1923",
+      holder: { what: "gates plan_to_plan-synthesis", branch: null, worktree: null, pid: 4242 },
+      // Priced from the parent's 0.5-cpu grant: half covered, half booked
+      // ahead of the queue. Measured off a live row, 2026-11-02.
+      covered_cpus: 0.5,
+      covered_memory_mb: 512,
+      held_seconds: 12,
+      ...overrides,
+    });
+  }
+
+  it("a parent lease with no live child reads as reserved, idle", () => {
+    // Not "holding". 0.5 cpu that nobody is using, drawn identically to a
+    // working lease, is what makes a held lease look like scarcity — and the
+    // operator's question here is "what is actually using this machine right
+    // now, and what is only reserved?".
+    render(<DockerQueueBoard status={status({ holders: [parentLease()] })} {...idle} />);
+
+    const card = screen.getByTestId("docker-slot-parent-1");
+    expect(within(card).getByText("reserved, idle")).toBeInTheDocument();
+    expect(within(card).queryByText("holding")).not.toBeInTheDocument();
+    // How long it has been idle, in the same vocabulary the rest of the card uses.
+    expect(within(card).getByText(/idle 4m/)).toBeInTheDocument();
+  });
+
+  it("a parent with a live child reads as holding, not idle", () => {
+    // The pair matters more than either half: a parent that always said "idle"
+    // would be as wrong as one that never did.
+    render(
+      <DockerQueueBoard status={status({ holders: [parentLease(), gateChild()] })} {...idle} />,
+    );
+
+    const card = screen.getByTestId("docker-slot-parent-1");
+    expect(within(card).getByText("holding")).toBeInTheDocument();
+    expect(within(card).queryByText("reserved, idle")).not.toBeInTheDocument();
+  });
+
+  it("a reaped parent keeps its orphaned badge rather than reading as idle", () => {
+    // An orphaned or unverifiable lease is a different fact: the reaper could
+    // not account for it. Idling that badge away would hide the one state on
+    // this board that needs a person.
+    render(
+      <DockerQueueBoard
+        status={status({
+          holders: [
+            parentLease({ lease_id: "reaped", status: "orphaned" }),
+            parentLease({
+              lease_id: "unprobeable",
+              last_probe_outcome: "daemon_unreachable",
+              last_probe_error: "docker daemon unreachable",
+            }),
+          ],
+        })}
+        {...idle}
+      />,
+    );
+
+    expect(within(screen.getByTestId("docker-slot-reaped")).getByText("orphaned")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("docker-slot-unprobeable")).getByText("unverified"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("reserved, idle")).not.toBeInTheDocument();
+  });
+
+  it("a child lease renders inside its parent's card, not as a sibling", () => {
+    // The grid implies peers, and a 0.5 parent drawn beside its 1.0 child reads
+    // as 1.5 cpu to anyone adding the cards up. The child states its own cost
+    // and how much of it was booked ahead of the line.
+    render(
+      <DockerQueueBoard status={status({ holders: [parentLease(), gateChild()] })} {...idle} />,
+    );
+
+    const grid = screen.getByTestId("docker-slot-grid");
+    expect(grid.children).toHaveLength(1);
+    const card = screen.getByTestId("docker-slot-parent-1");
+    const child = within(card).getByTestId("docker-child-child-1");
+    expect(child).toHaveTextContent("gates plan_to_plan-synthesis");
+    expect(child).toHaveTextContent("1 cpu");
+    expect(child).toHaveTextContent(/0\.5 (cpus? )?booked ahead of the line/);
+  });
+
+  it("a child whose parent is not on the board is labelled, not dropped", () => {
+    // A child the board cannot place is a ledger fault, and a fault that
+    // renders as nothing is the one kind nobody ever reports.
+    render(<DockerQueueBoard status={status({ holders: [gateChild()] })} {...idle} />);
+
+    const card = screen.getByTestId("docker-slot-child-1");
+    expect(card).toHaveTextContent("nested · parent not on the board");
+    expect(within(card).getByText(/gates plan_to_plan-synthesis/)).toBeInTheDocument();
+  });
+
+  it("releasing a parent says how many children draw on it", async () => {
+    // Releasing a parent cascades: `release_lease` ends every child under it.
+    // Offering that as if it ended one lease is the dialog claiming less than
+    // the action does.
+    releaseLease.mockResolvedValue({ lease_id: "parent-1", released: true });
+    render(
+      <DockerQueueBoard status={status({ holders: [parentLease(), gateChild()] })} {...idle} />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /^Release: run orch_4535af/ }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Release this run's parent lease?");
+    expect(dialog).toHaveTextContent("1 gate child draws on it");
+  });
+
+  it("one confirm disables the parent's Release and its children's", async () => {
+    // The existing pendingId guard holds the row whose lease is in flight. A
+    // child's button left live during its parent's release is a second confirm
+    // for a lease that is already ending.
+    let finish: (value: { lease_id: string; released: boolean }) => void = () => {};
+    releaseLease.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    render(
+      <DockerQueueBoard status={status({ holders: [parentLease(), gateChild()] })} {...idle} />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /^Release: run orch_4535af/ }));
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Release" }),
+    );
+
+    expect(screen.getByRole("button", { name: /^Release: run orch_4535af/ })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /^Release: gates plan_to_plan-synthesis/ }),
+    ).toBeDisabled();
+
+    await act(async () => finish({ lease_id: "parent-1", released: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(releaseLease).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the parent's buttons before its children's in DOM order", () => {
+    // Tab order follows the DOM, so nesting the children visually while leaving
+    // their buttons ahead of the parent's would make the keyboard order
+    // disagree with the nesting a sighted reader sees. No new focus trap and no
+    // disclosure: the children are a plain list inside the card.
+    render(
+      <DockerQueueBoard
+        status={status({ holders: [parentLease(), gateChild(), gateChild({ lease_id: "child-2" })] })}
+        {...idle}
+      />,
+    );
+
+    const names = within(screen.getByTestId("docker-slot-parent-1"))
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "");
+    expect(names[0]).toMatch(/^Release: run orch_4535af/);
+    expect(names.slice(1)).toHaveLength(2); // both children's, inside the parent's card
+    expect(names.slice(1).every((name) => /gates plan_to_plan-synthesis/.test(name))).toBe(true);
   });
 });

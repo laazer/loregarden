@@ -45,6 +45,8 @@ class UiAction(StrEnum):
     QUEUE_PROMOTE = "queue.promote"
     QUEUE_CANCEL = "queue.cancel"
     CAPACITY_RELEASE = "capacity.release"
+    MERGE_QUEUE_RETRY = "merge_queue.retry"
+    MERGE_QUEUE_WITHDRAW = "merge_queue.withdraw"
     APPROVAL_RESOLVE = "approval.resolve"
     VIEW_CREATE = "view.create"
     VIEW_OPEN = "view.open"
@@ -88,6 +90,7 @@ class UiPage(StrEnum):
     QUEUE = "queue"
     MACHINE = "machine"
     BRANCH_TRIAGE = "branch-triage"
+    REVIEW = "review"
     MCP = "mcp"
     MEMORY = "memory"
     WORKSPACES = "workspaces"
@@ -245,6 +248,14 @@ class RunSendMessageArgs(_Args):
 class CapacityReleaseArgs(_Args):
     lease_id: str = Field(min_length=1)
     reason: str = Field(min_length=1, description="Kept on the lease, so its owner knows why.")
+
+
+class MergeQueueEntryArgs(_Args):
+    entry_id: str = Field(min_length=1)
+
+
+class MergeQueueWithdrawArgs(MergeQueueEntryArgs):
+    reason: str = Field("", description="Kept on the entry, so whoever finds it knows why.")
 
 
 class ApprovalResolveArgs(_Args):
@@ -440,10 +451,26 @@ CATALOG: dict[UiAction, UiActionSpec] = {
             offered="on the Machine page, for a lease it lists (navigate.page machine)",
         ),
         UiActionSpec(
+            UiAction.MERGE_QUEUE_RETRY,
+            UiActionEffect.WRITE,
+            "Send a failed, timed-out or withdrawn merge queue entry to the back of the "
+            "queue, to be staged and tested again.",
+            MergeQueueEntryArgs,
+            offered="on a workspace's dashboard, for a merge queue entry it can retry",
+        ),
+        UiActionSpec(
+            UiAction.MERGE_QUEUE_WITHDRAW,
+            UiActionEffect.WRITE,
+            "Take an entry out of the merge queue. Refused once it is merging.",
+            MergeQueueWithdrawArgs,
+            offered="on a workspace's dashboard, for a merge queue entry it can withdraw",
+        ),
+        UiActionSpec(
             UiAction.APPROVAL_RESOLVE,
             UiActionEffect.HUMAN_ONLY,
-            "Approve or reject an inbox item. The inbox is the human gate on agents' "
-            "work, so no agent may resolve one — this is refused, always.",
+            "Approve or reject an inbox item from the page. Refused to agents: one passing on "
+            "what the operator said uses loregarden_relay_operator_answer, which keeps their "
+            "words on the answer.",
             ApprovalResolveArgs,
             offered="never to an agent",
         ),

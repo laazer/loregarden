@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 
 import type { LibraryRow } from "../../api/referenceLibraryApi";
 import { memoryPath } from "../../lib/appNavigation";
+import { recordFocusIntent } from "../../lib/focusIntent";
 import {
   STATE_LABELS,
   licenceUse,
@@ -12,6 +13,7 @@ import {
 } from "../../lib/referenceLibrary";
 import { Button } from "../ui/Button";
 import { KeepOrDrop } from "./ReferenceKeepDrop";
+import "./ReferenceAreas.css";
 
 interface Column {
   key: string;
@@ -90,6 +92,7 @@ export function ReferenceLibraryTable({
                   className="rl-name"
                   to={{ pathname: memoryPath("library", row.id), search }}
                   aria-current={selected ? "true" : undefined}
+                  onClick={(event) => recordFocusIntent(row.id, event.currentTarget)}
                 >
                   {row.name}
                 </Link>
@@ -98,6 +101,15 @@ export function ReferenceLibraryTable({
                 {row.description ? (
                   <span className="rl-description" title={row.description}>
                     {row.description}
+                  </span>
+                ) : null}
+                {row.areas.length > 0 ? (
+                  <span className="rl-areas" aria-label="Project areas">
+                    {row.areas.map((label) => (
+                      <span key={label} className="rl-area-tag">
+                        {label.startsWith(`${workspace}/`) ? label.slice(workspace.length + 1) : label}
+                      </span>
+                    ))}
                   </span>
                 ) : null}
                 {row.workspaces.length > 1 ? (

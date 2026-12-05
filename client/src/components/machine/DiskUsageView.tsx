@@ -17,27 +17,22 @@ import {
   DISK_LEGEND_KINDS,
   formatDiskBytes,
   outermostPaths,
+  volumeTone,
 } from "../../lib/diskUsage";
 import { describeError } from "../../state/toastStore";
 import { formatRelativeAge } from "../../lib/timestamps";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
-import { CapacityMeter, type CapacityTone } from "../ui/CapacityMeter";
+import { CapacityMeter } from "../ui/CapacityMeter";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { DiskCleanupModal } from "./DiskCleanupModal";
 import { DiskEntriesTable } from "./DiskEntriesTable";
 import { DiskFoldersModal } from "./DiskFoldersModal";
+import { DiskReclaimSection } from "./DiskReclaimSection";
 import { DiskTreemap } from "./DiskTreemap";
 import "./DiskUsageView.css";
 
 const ALL_FOLDERS = "All scanned folders";
-
-function volumeTone(free: number, total: number): CapacityTone {
-  if (total <= 0) return "unknown";
-  if (free / total < 0.05) return "full";
-  if (free / total < 0.15) return "tight";
-  return "normal";
-}
 
 interface Crumb {
   label: string;
@@ -169,7 +164,7 @@ export function DiskUsageView() {
             used={volume.used_bytes}
             total={volume.total_bytes}
             format={formatDiskBytes}
-            tone={volumeTone(volume.free_bytes, volume.total_bytes)}
+            tone={volumeTone(volume)}
           />
           <p className="disk-volume-free">
             {formatDiskBytes(volume.free_bytes)} free
@@ -207,6 +202,8 @@ export function DiskUsageView() {
         </p>
       ) : null}
       {summary ? <ScanNotices summary={summary} /> : null}
+
+      <DiskReclaimSection />
 
       {!summary ? (
         <div className="disk-empty">
@@ -317,7 +314,7 @@ export function DiskUsageView() {
             className="disk-history"
             onToggle={(event) => setHistoryOpen(event.currentTarget.open)}
           >
-            <summary>Recently moved to the Trash</summary>
+            <summary>Recently cleaned up</summary>
             {history.isPending ? (
               <p className="disk-history-empty">Loading…</p>
             ) : history.isError ? (
@@ -329,8 +326,8 @@ export function DiskUsageView() {
               </p>
             ) : history.data.length === 0 ? (
               <p className="disk-history-empty">
-                Nothing yet. Items you clean up are listed here so you can find
-                them in the Trash.
+                Nothing yet. Folders you move to the Trash, models you delete
+                and Docker cleanups are listed here.
               </p>
             ) : (
               <ul className="disk-history-list">

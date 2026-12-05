@@ -52,9 +52,14 @@ def test_a_lock_failure_is_retried_and_then_succeeds():
             raise _locked()
         return "eventually"
 
-    with mock.patch("loregarden.services.sqlite_retry.time.sleep"):
+    with (
+        mock.patch("loregarden.services.sqlite_retry.time.sleep"),
+        mock.patch("loregarden.services.sqlite_retry.logger") as log,
+    ):
         assert sqlite_write_retry(write) == "eventually"
     assert len(attempts) == 3
+    # Each lost race is visible, not retried in silence.
+    assert log.warning.call_count == 2
 
 
 def test_a_lock_failure_that_never_clears_re_raises():

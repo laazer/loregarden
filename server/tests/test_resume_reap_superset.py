@@ -22,14 +22,17 @@ from datetime import datetime, timezone
 import pytest
 from loregarden.models.domain import (
     AgentRun,
+    DomainEvent,
+    EventType,
     ExternalHarness,
     RunStatus,
     Ticket,
 )
 from loregarden.services.external_harness import _resumable_stage_run
 from loregarden.services.run_service import fail_interrupted_runs
+from loregarden.services.stage_retry_budget import count_stage_dispatches, record_stage_dispatch
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
-from sqlmodel import Session
+from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
 
 STAGE = "implement"
@@ -154,3 +157,23 @@ def test_an_internal_run_is_reaped_though_resume_could_never_adopt_it(
     assert internal.status is RunStatus.FAILED, (
         "the reaper must claim a run resume cannot adopt, or it is stranded"
     )
+
+
+def test_the_reaper_refunds_no_charge_and_records_no_decision(db_session: Session, ticket: Ticket):
+    """`settle_failed_handoff` refunds the dispatch and records a decision. This sweep
+    claims every in-flight run it can see, so refunding here would hand retry
+    budget back on every restart."""
+    _run(db_session, ticket, code="rrs-charged")
+    record_stage_dispatch(db_session, ticket.id, STAGE)
+
+    assert fail_interrupted_runs(db_session, ticket_id=ticket.id)
+
+    db_session.expire_all()
+    assert count_stage_dispatches(db_session, ticket.id, STAGE) == 1
+    decisions = db_session.exec(
+        select(DomainEvent).where(
+            DomainEvent.ticket_id == ticket.id,
+            DomainEvent.type == EventType.ORCHESTRATOR_DECISION,
+        )
+    ).all()
+    assert decisions == []

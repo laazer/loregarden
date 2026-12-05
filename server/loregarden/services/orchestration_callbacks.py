@@ -10,12 +10,15 @@ from datetime import datetime, timezone
 from loregarden.core.event_bus import event_bus
 from loregarden.core.stage_groups import group_members, group_would_be_emptied
 from loregarden.core.state_machine import StateMachine
+from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
+from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import (
     AgentRun,
     Approval,
     ApprovalKind,
     ApprovalStatus,
     Artifact,
+    ArtifactKind,
     BlockKind,
     BlockOrigin,
     DispatchSurface,
@@ -24,45 +27,59 @@ from loregarden.models.domain import (
     HumanActionTier,
     OrchestrationRun,
     OrchestrationRunStatus,
-    ProcessState,
-    RunStatus,
     StageReportStatus,
     StageStatus,
     StageVerdictChannel,
     Ticket,
     TicketState,
     UnresolvedArtifactKind,
+    WorkflowStageDef,
     Workspace,
+)
+from loregarden.services.agent_group_runs import (
+    advance_group_cursor,
+    group_run_for_completion,
+    judged_stage_def,
 )
 from loregarden.services.artifact_service import record_blocking_issue
 from loregarden.services.block_classification import looks_like_human_work
 from loregarden.services.block_settlement import BlockSettlement, RepairPolicy, settle_block
+from loregarden.services.criterion_settle_check import refuse_pass_with_unsettled
 from loregarden.services.dependency_hold import refuse_held_dispatch
+from loregarden.services.discovered_work import refuse_undecided
+from loregarden.services.finding_bar import refuse_unshown_reject, settle_stage_claim
 from loregarden.services.gate_approvals import (
     gate_on_orchestrator_pass,
     request_exit_action_gate,
 )
+from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.hold_line import truncate_for_storage
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.orchestration_children import fail_in_flight_children
+from loregarden.services.path_claims import validate_plan_files
+from loregarden.services.person_gate import refuse_skipping_a_persons_gate
 from loregarden.services.prepared_action import (
     PreparedAction,
     assess_handover,
 )
-from loregarden.services.process_identity import liveness
 from loregarden.services.queue_lanes import QueueLaneService
+from loregarden.services.requeue import live_stage_run
 from loregarden.services.rework_pause import file_rework_pause
-from loregarden.services.run_concurrency import find_active_orchestration_run, find_active_run
+from loregarden.services.run_concurrency import (
+    OrchestrationAlreadyRunning,
+    find_active_orchestration_run,
+    find_active_run,
+)
 from loregarden.services.run_interruption import (
-    ORPHAN_OF_TERMINAL_ORCH_MESSAGE,
     blocked_by_interruption,
 )
-from loregarden.services.run_lease import SUPERVISED
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.stage_report import Finding
 from loregarden.services.stage_retry_budget import (
     DispatchOrigin,
     guard_standalone_stage_dispatch,
 )
 from loregarden.services.stage_verdict import (
+    StageCompletion,
     StageVerdict,
     UnresolvedItem,
     claim_from_tool_outcome,
@@ -71,6 +88,8 @@ from loregarden.services.stage_verdict import (
     handoff_expected_for,
     routing_outcome,
 )
+from loregarden.services.stale_stage_parks import close_stale_parks
+from loregarden.services.start_keys import name_run, release_unstarted
 from loregarden.services.studio_routing import (
     is_prunable_stage,
     prunable_stage_keys,
@@ -78,11 +97,12 @@ from loregarden.services.studio_routing import (
 from loregarden.services.ticket_discovery import looks_like_ticket_uuid
 from loregarden.services.ticket_ids import TicketNotFound, resolve_one
 from loregarden.services.ticket_state_service import choose
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from loregarden.services.worktree_lifecycle import release_ticket_worktree
-from sqlmodel import Session, col, select
+from sqlmodel import Session, select
 
 
 def _orch_code() -> str:
@@ -94,14 +114,43 @@ def _verdict_after_settle(
     remaining: tuple[UnresolvedItem, ...],
 ) -> StageVerdict:
     """Keep settle's remaining names; a live PASS with names becomes NEEDS_REWORK."""
-    if not remaining:
-        return verdict
-    status = (
-        StageReportStatus.NEEDS_REWORK
-        if verdict.status is StageReportStatus.PASS
-        else verdict.status
+    return verdict.after_settle(remaining)
+
+
+def _refuse_before_writes(
+    session: Session,
+    ticket: Ticket,
+    stage: WorkflowStageDef,
+    run: AgentRun | None,
+    outcome: str,
+    findings: list[Finding] | None,
+) -> None:
+    """Refuse a claim the live agent can still fix in this turn.
+
+    A pass from the stage that settles criteria, with one unsettled
+    (`criterion_settle_check`), and a reject whose tests do not fail
+    (`finding_bar.refuse_unshown_reject`).
+    """
+    if claim_from_tool_outcome(outcome) is StageReportStatus.PASS:
+        refuse_pass_with_unsettled(session, ticket, stage.key, retry_tool=McpTool.COMPLETE_STAGE)
+    refuse_unshown_reject(session, ticket, stage, run, outcome=outcome, findings=findings)
+
+
+def _reconcile_and_advance_group(
+    session: Session,
+    orch: OrchestrationService,
+    ticket: Ticket,
+    group_run: AgentRun | None,
+    *,
+    completed_key: str,
+    stage_map: dict[str, StageStatus],
+) -> Ticket:
+    orch.reconcile_ticket(ticket)
+    session.refresh(ticket)
+    advance_group_cursor(
+        session, ticket, group_run, completed_key=completed_key, stage_map=stage_map
     )
-    return StageVerdict(status=status, unresolved=remaining)
+    return ticket
 
 
 class OrchestrationCallbackService:
@@ -156,6 +205,7 @@ class OrchestrationCallbackService:
         auto_repair: bool = True,
         stop_at_stage_key: str = "",
         timeout_override_seconds: int | None = None,
+        idempotency_key: str = "",
     ) -> OrchestrationRun:
         """Reserve this ticket's orchestration before anything executes it.
 
@@ -170,8 +220,13 @@ class OrchestrationCallbackService:
         Claiming here closes the window — the caller has an id before a thread
         exists — and `start_orchestration_run` adopts this row rather than
         opening a second one.
+
+        A keyed claim is one caller's own start, so it never hands back a run it
+        did not open: the caller looks that run up by the key instead.
         """
         active = self.get_active_orchestration_run(ticket.id)
+        if active and idempotency_key:
+            raise OrchestrationAlreadyRunning(active)
         if active:
             return active
 
@@ -180,11 +235,11 @@ class OrchestrationCallbackService:
             # (an API or MCP override) still wins over the workspace default.
             from loregarden.services.orchestration_profile import resolve_orchestration_profile
 
-            workspace = self.session.get(Workspace, ticket.workspace_id)
+            workspace = workspace_for_ticket(self.session, ticket)
             if not workspace:
-                raise ValueError("Workspace not found")
+                raise UnknownWorkspaceSlug(ticket.external_id)
             profile = resolve_orchestration_profile(workspace)
-            driver = driver or profile.driver
+            driver = driver or profile.unattended_driver
             profile_slug = profile_slug or profile.slug
 
         run = OrchestrationRun(
@@ -200,6 +255,7 @@ class OrchestrationCallbackService:
             auto_repair=auto_repair,
             stop_at_stage_key=stop_at_stage_key or "",
             timeout_override_seconds=timeout_override_seconds,
+            idempotency_key=idempotency_key,
         )
         self.session.add(run)
         self.session.commit()
@@ -243,44 +299,13 @@ class OrchestrationCallbackService:
         badge on the home board after its lane was already empty.
         """
         run.status = status
+        release_unstarted(run)
         run.error_message = truncate_for_storage(message)
         run.finished_at = datetime.now(timezone.utc)
         self.session.add(run)
         self.session.commit()
-        self._fail_in_flight_children(run)
+        fail_in_flight_children(self.session, self.orch, run)
         self._release_execution_lane(run)
-
-    def _fail_in_flight_children(self, orch_run: OrchestrationRun) -> None:
-        """Fail leftover agent runs so they stop reading as live work."""
-        children = self.session.exec(
-            select(AgentRun)
-            .where(AgentRun.orchestration_run_id == orch_run.id)
-            .where(col(AgentRun.status).in_(list(SUPERVISED)))
-        ).all()
-        for child in children:
-            state = liveness(child.agent_pid, child.agent_pid_identity)
-            if state is not ProcessState.GONE:
-                # A leftover is a row nobody is working under. A verified-live
-                # process is somebody working (757): its row stays, and its own
-                # completion — under a parent it will find terminal — says what
-                # came of it. The startup reaper skips its parent for the same
-                # reason; this is the same rule at the other end of the edge.
-                # A pid `ps` could not answer about is spared the same way (862);
-                # the lease reaper settles it once it is knowably gone.
-                logger.warning(
-                    "Not failing agent run %s under terminal orchestration %s: pid %s is %s",
-                    child.run_code,
-                    orch_run.run_code,
-                    child.agent_pid,
-                    "still its process" if state is ProcessState.ALIVE else "of unknown state",
-                )
-                continue
-            self.orch.complete_run(
-                child,
-                status=RunStatus.FAILED,
-                stderr=ORPHAN_OF_TERMINAL_ORCH_MESSAGE,
-                advance_workflow=False,
-            )
 
     def abandon_claim(self, run: OrchestrationRun, *, message: str) -> None:
         """Fail a claim nothing will adopt, so it stops looking live.
@@ -303,12 +328,16 @@ class OrchestrationCallbackService:
         stop_at_stage_key: str = "",
         timeout_override_seconds: int | None = None,
         external_harness: ExternalHarness | None = None,
+        idempotency_key: str = "",
     ) -> OrchestrationRun:
         # Starting work is what earns a ticket its workflow instance. This used
         # to happen on the read path — `GET /api/tickets` created one per row as
         # a side effect of serializing — so a ticket only had a cursor once
         # somebody had looked at it. Removing that write (606) put the
         # initialisation here, where a write belongs.
+        # Every dispatcher reaches this, so the one guard here covers them all:
+        # a run's finding is not work until its scope is decided (`discovered_work`).
+        refuse_undecided(self.session, ticket)
         self.orch.ensure_workflow_instance(ticket, commit=True)
 
         active = self.get_active_orchestration_run(ticket.id)
@@ -322,9 +351,10 @@ class OrchestrationCallbackService:
                 profile_slug=profile_slug,
                 timeout_override_seconds=timeout_override_seconds,
                 external_harness=external_harness,
+                idempotency_key=idempotency_key,
             )
         if active:
-            raise ValueError(f"Orchestration already running: {active.run_code}")
+            raise OrchestrationAlreadyRunning(active)
 
         if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
             now = datetime.now(timezone.utc)
@@ -336,6 +366,7 @@ class OrchestrationCallbackService:
                 profile_slug=profile_slug,
                 status=OrchestrationRunStatus.SUCCEEDED,
                 external_harness=external_harness,
+                idempotency_key=idempotency_key,
                 current_stage_key=ticket.workflow_stage_key,
                 error_message="Nothing to orchestrate",
                 started_at=now,
@@ -358,6 +389,7 @@ class OrchestrationCallbackService:
             profile_slug=profile_slug,
             status=OrchestrationRunStatus.RUNNING,
             external_harness=external_harness,
+            idempotency_key=idempotency_key,
             current_stage_key=ticket.workflow_stage_key,
             auto_approve=auto_approve,
             approve_design_plans=approve_design_plans,
@@ -388,6 +420,7 @@ class OrchestrationCallbackService:
         profile_slug: str,
         timeout_override_seconds: int | None = None,
         external_harness: ExternalHarness | None = None,
+        idempotency_key: str = "",
     ) -> OrchestrationRun:
         """Turn a claim into the running orchestration it stood for.
 
@@ -404,6 +437,7 @@ class OrchestrationCallbackService:
         run.driver = driver
         run.profile_slug = profile_slug
         run.external_harness = external_harness
+        name_run(self.session, run, idempotency_key)
         run.current_stage_key = ticket.workflow_stage_key
         run.started_at = datetime.now(timezone.utc)
         self.session.add(run)
@@ -459,6 +493,9 @@ class OrchestrationCallbackService:
         # stage RUNNING with nothing behind it — and on this path there is no
         # AgentRun to make that visible.
         refuse_held_dispatch(self.session, ticket, stage_key=stage_key)
+        refuse_unchecked_gate(
+            self.session, ticket, stage_key=stage_key, orchestration_run_id=orch_run.id
+        )
         guard_standalone_stage_dispatch(
             self.session,
             ticket,
@@ -482,6 +519,9 @@ class OrchestrationCallbackService:
         self.session.add(instance)
         self.session.add(orch_run)
         self.session.commit()
+        close_stale_parks(
+            self.session, ticket, stage_key, why="Closed when the stage was dispatched again"
+        )
 
         event_bus.publish(
             self.session,
@@ -503,11 +543,18 @@ class OrchestrationCallbackService:
         outcome: str = "pass",
         blocking_issues: str = "",
         advance: bool = True,
-    ) -> Ticket:
+        findings: list[Finding] | None = None,
+    ) -> StageCompletion:
         self.touch_lease(orch_run)
         instance, stages = self.orch._resolve_stages(ticket)
         if not instance or not stages:
             raise ValueError("Ticket has no workflow instance")
+        stage_def = next(s for s in stages if s.key == stage_key)
+        # Before any write: a live group run refuses any step but its current one.
+        group_run, run = self._stage_runs(ticket, stage_key)
+        agent_id = (run.agent_id if run else "") or stage_def.agent_id
+        # Before anything is written: the agent is still live.
+        _refuse_before_writes(self.session, ticket, stage_def, run, outcome, findings)
 
         ticket.revision += 1
         ticket.last_updated_by = "orchestrator"
@@ -520,18 +567,24 @@ class OrchestrationCallbackService:
             message=blocking_issues,
         )
 
-        stage_def = next(s for s in stages if s.key == stage_key)
-        run = self._latest_stage_run(ticket.id, stage_key)
-        report = parse_stage_report(run.stdout or "") if run else None
-        agent_id = (run.agent_id if run else "") or stage_def.agent_id
-        tool_claim = claim_from_tool_outcome(outcome)
+        report, settled_outcome = settle_stage_claim(
+            self.session,
+            ticket,
+            stage_def,
+            run,
+            agent_id=agent_id,
+            outcome=outcome,
+            findings=findings,
+        )
+        tool_claim = claim_from_tool_outcome(settled_outcome)
+        claimed_reject = tool_claim is not StageReportStatus.PASS
         verdict = derive_verdict(
             collect_signals(
                 self.session,
                 ticket,
                 report=report,
                 tool_outcome=tool_claim,
-                stage_def=stage_def,
+                stage_def=judged_stage_def(stages, stage_def, run=run),
                 handoff_expected=handoff_expected_for(stage_def),
                 agent_id=agent_id,
             )
@@ -582,7 +635,7 @@ class OrchestrationCallbackService:
                 declared=BlockKind.DECISION,
                 repairable=False,
             )
-        elif advance and verdict.status is StageReportStatus.PASS:
+        elif advance and (verdict.status is StageReportStatus.PASS or claimed_reject):
             transitions = self.orch._resolve_transitions(ticket)
             apply_stage_route(
                 ticket,
@@ -599,9 +652,12 @@ class OrchestrationCallbackService:
                 strict=True,
             )
         elif advance:
-            # Derived non-pass: do not mark DONE. Leave the stage running so a
-            # later sentinel in the same run can settle once (R8). routing_outcome
-            # is reject; it is not threaded as a pass/linear next.
+            # A claimed pass the derivation vetoed: do not mark DONE and do not
+            # route. The stage stays running so a later sentinel in the same run
+            # settles once (R8). An explicit `outcome="reject"` is the other case
+            # and routes above — an agent asking to send the work back named a
+            # target, and apply_stage_route's reject arm re-arms the stages
+            # upstream rather than marking this one DONE.
             ticket.blocking_issues = short_blocking_issues
         elif verdict.status is StageReportStatus.PASS:
             set_stage_status(ticket, instance, stages, stage_key, StageStatus.DONE)
@@ -619,7 +675,7 @@ class OrchestrationCallbackService:
         self.session.add(orch_run)
         self.session.commit()
 
-        if verdict.status is StageReportStatus.PASS:
+        if verdict.status is StageReportStatus.PASS or claimed_reject:
             event_bus.publish(
                 self.session,
                 EventType.STAGE_COMPLETED,
@@ -632,16 +688,31 @@ class OrchestrationCallbackService:
                     "workflow_stage_key": ticket.workflow_stage_key,
                 },
             )
-        self.orch.reconcile_ticket(ticket)
-        self.session.refresh(ticket)
-        return ticket
+        # A passed step moves a group run on to its next step (a vetoed pass,
+        # a reject, a block or an opened gate leave it where it is).
+        passed = advance and gate is None and verdict.status is StageReportStatus.PASS
+        _reconcile_and_advance_group(
+            self.session,
+            self.orch,
+            ticket,
+            group_run if passed else None,
+            completed_key=stage_key,
+            stage_map=parse_stage_map(instance, stages),
+        )
+        # The caller's claim, before the finding bar turned an unadmitted reject into a pass.
+        return StageCompletion(claimed=claim_from_tool_outcome(outcome), verdict=verdict)
 
-    def _latest_stage_run(self, ticket_id: str, stage_key: str) -> AgentRun | None:
-        return self.session.exec(
-            select(AgentRun)
-            .where(AgentRun.ticket_id == ticket_id, AgentRun.stage_key == stage_key)
-            .order_by(col(AgentRun.created_at).desc())
-        ).first()
+    def _stage_runs(
+        self, ticket: Ticket, stage_key: str
+    ) -> tuple[AgentRun | None, AgentRun | None]:
+        """`(live group run, newest run on stage_key since a requeue at or before it)`.
+
+        Raises when a live group run is on another step (`group_run_for_completion`).
+        """
+        return (
+            group_run_for_completion(self.session, ticket.id, stage_key),
+            live_stage_run(self.session, ticket, stage_key),
+        )
 
     def skip_stage(
         self,
@@ -686,6 +757,7 @@ class OrchestrationCallbackService:
             )
         if current == StageStatus.DONE:
             raise ValueError(f"Stage '{stage_key}' already ran and cannot be skipped")
+        refuse_skipping_a_persons_gate(self.session, ticket, stage_key)
 
         emptied = group_would_be_emptied(stages, stage_map, stage_key)
         if emptied:
@@ -724,6 +796,7 @@ class OrchestrationCallbackService:
         self.session.add(instance)
         self.session.add(orch_run)
         self.session.commit()
+        close_stale_parks(self.session, ticket, stage_key, why="Closed when the stage was skipped")
 
         event_bus.publish(
             self.session,
@@ -751,6 +824,8 @@ class OrchestrationCallbackService:
         message: str,
         prepared_action: PreparedAction | None = None,
         settlement: BlockSettlement | None = None,
+        declared: BlockKind | None = None,
+        options: list[str] | None = None,
     ) -> Ticket:
         """Stop this ticket, recording why.
 
@@ -771,6 +846,12 @@ class OrchestrationCallbackService:
         records the caller's own reason. Either way the block leaves with a kind
         and a recorded disposition, so nothing arrives on the board looking
         handled when nothing handled it (802).
+
+        ``options`` are a `decision` block's answers, offered on its approval.
+
+        ``declared`` is the kind when the caller knows it and the message would
+        not say: a short pointer to the Timeline reads as no kind at all, and the
+        text classifier's fallback for that is WORK (lg-machine-resource-2112).
         """
         self.touch_lease(orch_run)
         instance, stages = self.orch._resolve_stages(ticket)
@@ -801,8 +882,11 @@ class OrchestrationCallbackService:
                 transitions=self.orch._resolve_transitions(ticket),
                 stage_key=key or "",
                 message=message,
+                declared=declared,
+                options=options,
                 repairable=repair.may_repair,
                 no_repair_reason=repair.withheld_reason,
+                repair_brief=repair.brief,
             )
         if settlement is not None and settlement.repair_armed:
             # The stage is re-armed under the repair agent; the drive goes on.
@@ -856,7 +940,7 @@ class OrchestrationCallbackService:
             ticket_id=ticket.id,
             workspace_id=ticket.workspace_id,
             kind=ApprovalKind.HUMAN_ACTION,
-            title=f"Human action — {ticket.title}",
+            title=f"{HUMAN_ACTION_TITLE_PREFIX}{ticket.title}",
             level="medium",
             stage_key=stage_key,
             impact=message,
@@ -944,6 +1028,10 @@ class OrchestrationCallbackService:
                 "attach_artifact cannot mint unresolved_open / unresolved_waiver / "
                 "unresolved_clear"
             )
+        if kind == ArtifactKind.PLAN:
+            # A plan names its files, so a sibling planned beside it can be
+            # warned and ordered before either writes (`services.path_claims`).
+            validate_plan_files(content)
         artifact = Artifact(
             ticket_id=ticket.id,
             run_id=run_id,
@@ -1060,6 +1148,9 @@ class OrchestrationCallbackService:
 
 
 logger = logging.getLogger(__name__)
+
+#: The title of the generic human-action card (`record_human_action`).
+HUMAN_ACTION_TITLE_PREFIX = "Human action — "
 
 
 def _release_execution_lane_impl(session, orch_run) -> None:

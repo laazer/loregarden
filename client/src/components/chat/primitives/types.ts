@@ -15,6 +15,7 @@ export type PrimitiveKind =
   | "agent"
   | "workflow"
   | "gate"
+  | "operator_question"
   | "terminal"
   | "edit"
   | "calendar"
@@ -25,7 +26,13 @@ export type PrimitiveKind =
   | "commit"
   | "qa"
   | "btw"
-  | "giphy";
+  | "giphy"
+  | "review_shots"
+  | "research_candidates"
+  | "research_claim"
+  | "research_project"
+  | "research_diff"
+  | "pr_cycle";
 
 export interface TextPart {
   primitive: "text";
@@ -129,6 +136,15 @@ export interface GatePart {
   title?: string | null;
 }
 
+/** An agent's question, with the answer the operator gave in chat staged for their press. */
+export interface OperatorQuestionPart {
+  primitive: "operator_question";
+  approval_id: string;
+  ticket_id: string;
+  answer?: string | null;
+  title?: string | null;
+}
+
 export interface TerminalLine {
   kind?: "command" | "stdout" | "stderr" | "status";
   text: string;
@@ -216,10 +232,58 @@ export interface CommitPart {
   title?: string | null;
 }
 
+/** One answer the operator can pick with a click instead of typing it. */
+export interface QAOption {
+  label: string;
+  description?: string;
+}
+
 export interface QAItem {
   id: string;
   question: string;
   answer?: string;
+  /** 2–4 choices; absent or empty is a free-text question. */
+  options?: QAOption[];
+  /** A free-text answer beside the options, for when none fits. */
+  allow_other?: boolean;
+}
+
+/** Whether `item` is a choice (2–4 options) rather than a free-text question. */
+export function isChoice(item: QAItem): boolean {
+  return (item.options?.length ?? 0) >= 2;
+}
+
+/**
+ * How a card sends the operator's reply into its conversation.
+ *
+ * Resolves once the turn is accepted and rejects when it is not, so a card can
+ * hold its controls while the send is in flight and say so when it failed. A
+ * host that cannot send returns nothing, which a card treats as accepted.
+ */
+export type PrimitiveSubmit = (content: string) => Promise<unknown> | void;
+
+/** What a thread adds when it binds a card's reply to the message the card came in. */
+export interface PrimitiveSubmitOptions {
+  /** The assistant message holding the question this reply answers. */
+  answersQuestion?: string;
+}
+
+/** A thread's sender: the card's reply plus which message it answers. */
+export type ThreadPrimitiveSubmit = (
+  content: string,
+  options?: PrimitiveSubmitOptions,
+) => Promise<unknown> | void;
+
+/**
+ * The first user message after a card's own message, as the thread sees it.
+ *
+ * Presence — not the text — is what settles a `qa` card: `living_map/records.py`
+ * settles the Living Map on `any(later.role == USER …)`, so a reply that carried
+ * no text is still a reply, and treating it as none would put the card back in
+ * disagreement with the Map, which is the defect.
+ */
+export interface LaterUserReply {
+  text: string;
 }
 
 export interface QAPart {
@@ -262,6 +326,64 @@ export interface GiphyPart {
   caption?: string | null;
 }
 
+/**
+ * Screenshots stored for a ticket's review, by capture id. Mirrors
+ * `ReviewShotsPart`: never a path or URL, so the card can only show what a
+ * stage attached as evidence.
+ */
+export interface ReviewShotsPart {
+  primitive: "review_shots";
+  /** The ticket's UUID, which is what its captures are filed under. */
+  ticket_id: string;
+  shots: { capture_id: string; caption?: string }[];
+  title?: string | null;
+}
+
+/** A research question's comparison table, read from the record by `question_id`. */
+export interface ResearchCandidatesPart {
+  primitive: "research_candidates";
+  question_id: string;
+  title?: string | null;
+}
+
+/** One project and one capability: the claim that stands, read by url + capability. */
+export interface ResearchClaimPart {
+  primitive: "research_claim";
+  url: string;
+  capability: string;
+  title?: string | null;
+}
+
+/** Everything research knows about one project, read by url. */
+export interface ResearchProjectPart {
+  primitive: "research_project";
+  url: string;
+  title?: string | null;
+}
+
+/** What one run of a research question changed, read by question id. */
+export interface ResearchDiffPart {
+  primitive: "research_diff";
+  question_id: string;
+  /** The run it describes; absent for the latest. */
+  run?: number | null;
+  title?: string | null;
+}
+
+/** A branch's way to the base: pre-push, then PR checks, then the merge queue. */
+export interface PrCyclePart {
+  primitive: "pr_cycle";
+  workspace_slug: string;
+  branch: string;
+  /** When the PR's head is not `branch`; otherwise the PR is found by branch. */
+  pr_number?: number | null;
+  /** Recorded by whoever saw the push finish; nothing can read it back later. */
+  pre_push?: "passed" | "failed" | "unknown";
+  /** The failing push's output, handed to the repair turn. */
+  pre_push_detail?: string;
+  title?: string | null;
+}
+
 export type ChatPart =
   | TextPart
   | ThinkingPart
@@ -275,6 +397,7 @@ export type ChatPart =
   | AgentPart
   | WorkflowPart
   | GatePart
+  | OperatorQuestionPart
   | TerminalPart
   | EditPart
   | CalendarPart
@@ -285,7 +408,13 @@ export type ChatPart =
   | CommitPart
   | QAPart
   | BtwPart
-  | GiphyPart;
+  | GiphyPart
+  | ReviewShotsPart
+  | ResearchCandidatesPart
+  | ResearchClaimPart
+  | ResearchProjectPart
+  | ResearchDiffPart
+  | PrCyclePart;
 
 export type UnknownPart = { primitive: string; [key: string]: unknown };
 

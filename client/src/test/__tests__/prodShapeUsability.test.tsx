@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -13,6 +14,7 @@ import type {
   TicketLedger,
   TicketSummary,
 } from "../../api/types";
+import { ChildStageBoard } from "../../components/dashboard/ChildStageBoard";
 import { TicketCIAutoFix } from "../../components/dashboard/TicketCIAutoFix";
 import { TicketOutputs } from "../../components/dashboard/TicketOutputs";
 import { TicketTimeline } from "../../components/dashboard/TicketTimeline";
@@ -35,6 +37,7 @@ import historyArtifacts from "../fixtures/prod-shape/ticket-history-artifacts.js
 import historyLedger from "../fixtures/prod-shape/ticket-history-ledger.json";
 import ciStatus from "../fixtures/prod-shape/ticket-ci-status.json";
 import heldTickets from "../fixtures/prod-shape/tickets-waiting-on-tickets.json";
+import largestParentChildren from "../fixtures/prod-shape/tickets-under-the-largest-parent.json";
 
 /**
  * The surfaces that shipped unusable, rendered over the API's own responses on
@@ -82,6 +85,9 @@ describe("Monitor at production volume", () => {
     await screen.findByRole("button", { name: /needs attention/i });
 
     expect(findUsabilityProblems(container)).toEqual([]);
+
+    await userEvent.click(screen.getByRole("button", { name: /everything/i }));
+    expect(findUsabilityProblems(container)).toEqual([]);
   });
 });
 
@@ -109,14 +115,31 @@ describe("Memory map at production volume", () => {
   });
 });
 
-it("Initiatives shows its one initiative and what is left to group, without a wall", async () => {
-  mockApi.initiatives.mockResolvedValue(initiatives as unknown as InitiativeView[]);
+it("Initiatives lists every initiative in one table and opens one card, without a wall", async () => {
+  const data = initiatives as unknown as InitiativeView[];
+  mockApi.initiatives.mockResolvedValue(data);
   mockApi.attachableMilestones.mockResolvedValue(attachable as unknown as InitiativeMilestone[]);
   const { container } = render(withProviders(<InitiativesPage />));
 
-  await screen.findByRole("heading", { name: "Trustworthy gate outcomes on every stage transition" });
+  const table = await screen.findByRole("table", { name: /Initiatives/ });
   await screen.findByRole("heading", { name: /milestones without an initiative/i });
 
+  expect(data.length).toBeGreaterThan(1);
+  expect(within(table).getAllByRole("row")).toHaveLength(data.length + 1);
+  // One card, the top row's: the rest wait behind their rows instead of stacking.
+  expect(screen.getAllByRole("article")).toHaveLength(1);
+  const [first] = within(table).getAllByRole("button");
+  expect(first).toHaveAttribute("aria-expanded", "true");
+  // Blocked work sorts first.
+  expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Blocked");
+  // What is moving now: autopilot on, and a link to each running ticket.
+  expect(within(table).getAllByText("On")).toHaveLength(data.filter((i) => i.autopilot).length);
+  const running = data.filter((i) => i.active_tickets.length > 0);
+  expect(running.length).toBeGreaterThan(0);
+  for (const i of running) {
+    expect(within(table).getByRole("link", { name: new RegExp(i.active_tickets[0].external_id) })).toBeInTheDocument();
+  }
+  expect(within(table).getAllByText("None")).toHaveLength(data.length - running.length);
   expect(findUsabilityProblems(container)).toEqual([]);
 });
 
@@ -250,3 +273,47 @@ describe("Tickets waiting on other tickets, at production volume", () => {
     expect(findUsabilityProblems(container)).toEqual([]);
   });
 });
+
+describe("A parent's stage board, over the largest parent's children", () => {
+  const children = largestParentChildren as unknown as TicketSummary[];
+  const stages = ["triage", "plan", "spec", "implement", "review", "done"].map((key) => ({
+    key,
+    name: key,
+    status: "pending" as const,
+    agent_id: "",
+    skill_name: "",
+    optional: false,
+    note: "",
+    stage_type: "agent",
+    agents: [],
+  }));
+
+  it("control: the children as a list of five-field rows, with nothing to open, are flagged", () => {
+    const { container } = render(
+      <ul>
+        {children.map((child) => (
+          <li key={child.id}>
+            <span>{child.external_id}</span>
+            <span>{child.title}</span>
+            <span>{child.state}</span>
+            <span>{child.workflow_stage_name || "no stage"}</span>
+            <span>P{child.priority}</span>
+          </li>
+        ))}
+      </ul>,
+    );
+    expect(findUsabilityProblems(container).length).toBeGreaterThan(0);
+  });
+
+  it("puts every child on a row of the board, each name a link", async () => {
+    mockApi.tickets.mockResolvedValue(children);
+    const { container } = render(
+      withProviders(<ChildStageBoard parentId="parent" parentStages={stages} childNodes={[]} onOpenTicket={jest.fn()} onOpenRunLog={jest.fn()} />),
+    );
+
+    const board = await screen.findByRole("table", { name: "Stages of each child" });
+    expect(board.querySelectorAll('[role="rowheader"]')).toHaveLength(children.length);
+    expect(findUsabilityProblems(container)).toEqual([]);
+  });
+});
+

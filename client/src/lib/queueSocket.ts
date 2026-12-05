@@ -103,6 +103,11 @@ export interface ActiveRun extends RunLabels, RunEstimates {
   elapsed_seconds: number;
   status: string;
   agent_id: string;
+  /** The ticket's stages settled out of its total; null before it has a workflow. */
+  stages_done?: number | null;
+  stages_total?: number | null;
+  /** Of `stages_done`, those after the active stage, which the run will visit again (a rework). */
+  stages_rerun?: number | null;
   /**
    * Set only while `status` is `repairing`: which mechanism justified holding
    * the lane through a block, and how many re-dispatches this entry has already
@@ -110,6 +115,10 @@ export interface ActiveRun extends RunLabels, RunEstimates {
    */
   repair_route?: string;
   repair_attempts?: number;
+  /** The run's latest line worth reading (its own words, a tool call); empty before it writes one. */
+  activity_text?: string;
+  /** Seconds since the run wrote any log line, reasoning included; null before its first. */
+  activity_quiet_seconds?: number | null;
 }
 
 export interface QueuedRun extends RunLabels, RunEstimates {
