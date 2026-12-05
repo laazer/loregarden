@@ -1000,7 +1000,10 @@ def test_the_invariant_finds_an_answer_recorded_after_its_ticket_closed(db_sessi
     from loregarden.services.closed_ticket_answers import answers_recorded_on_closed_tickets
 
     answered = _pending_of_kind(db_session, ticket, ApprovalKind.BLOCK_DECISION)
-    ignored = _pending_of_kind(db_session, ticket, ApprovalKind.OPERATOR_QUESTION)
+    # Other options: the same ones would fold into the decision (lg-tickets-reach-2972).
+    ignored = ask_operator(
+        db_session, ticket, _request(options=["Keep it", "Drop it"], default="Keep it")
+    ).approval
     closed_at = utcnow()
     ticket.state, ticket.resolved_at = TicketState.DONE, closed_at
     answered.status, answered.resolved_at = (
