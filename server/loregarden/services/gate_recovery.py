@@ -73,6 +73,11 @@ from loregarden.services.stage_retry_budget import (
 from loregarden.services.studio_routing import is_parallel_stage, took_light_route
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.unrun_gate_park import (
+    unrun_gate_artifact_title,
+    unrun_gate_budget,
+    unrun_gate_summary,
+)
 from loregarden.services.workflow_routing import apply_stage_route
 from sqlmodel import Session, select
 
@@ -96,24 +101,6 @@ GATE_DID_NOT_RUN_REASON = (
     "the gate never ran, so it found nothing in the work; its cause is the machine "
     "(capacity, a missing tool), which no agent turn can fix"
 )
-
-
-def gate_did_not_run_summary(
-    from_stage: str, outcome: GateOutcome = GateOutcome.UNAVAILABLE
-) -> str:
-    """The block's pointer for a gate that examined nothing, or never finished."""
-    if outcome is GateOutcome.TIMEOUT:
-        # Kept under BLOCKING_ISSUE_INLINE_LIMIT, or it is replaced by the
-        # generic pointer; the timeout, load and output are on the Timeline tab.
-        return (
-            f"Gate at '{from_stage}' timed out twice; no verdict, not a finding in this "
-            "code. Raise its timeout or wait out the load (Timeline tab), then requeue."
-        )
-    return (
-        f"Gate at '{from_stage}' could not run, so nothing was checked; not a "
-        "finding in this ticket's code. Fix the environment it reported (Timeline "
-        "tab), then requeue."
-    )
 
 
 class GateDecision(Enum):
@@ -255,17 +242,12 @@ class GateRecovery:
                 # PATH, a capacity line that stopped moving. That is a fact
                 # about the machine, and handing it to the stage's own agent
                 # buys a full CLI run that cannot possibly fix it, then re-runs
-                # a stage that already passed. Straight to a human, as a
-                # harness block that says so: the default pointer read "gate
-                # failed", which classified as WORK and escalated as if the
-                # code were wrong (lg-machine-resource-2112).
-                self._block_after_gate_failure(
-                    ticket,
-                    orch_run,
-                    from_stage,
-                    clean_gate_detail(result),
-                    blocking_summary=gate_did_not_run_summary(from_stage, result.outcome),
-                    harness=True,
+                # a stage that already passed. Parked as a harness block that
+                # says so (the default pointer read "gate failed", which
+                # classified as WORK: lg-machine-resource-2112), and the gate
+                # alone re-run once the machine is clear (lg-tickets-reach-2977).
+                self._park_on_unrun_gate(
+                    ticket, orch_run, from_stage, clean_gate_detail(result), result.outcome
                 )
                 return GateDecision.BLOCKED
             detail = clean_gate_detail(result)
@@ -333,7 +315,7 @@ class GateRecovery:
         """Who should look at a gate failure the fixers could not clear.
 
         Four answers, in order of how much they cost: nobody on this ticket
-        (the failure is not its work), a human immediately (the gate could not
+        (the failure is not its work), a retry of the gate alone (it could not
         run), the stage's own agent (bounded retries), or a human at the end.
         """
         # A gate that graded nothing has not found a defect, so there is nothing
@@ -341,17 +323,10 @@ class GateRecovery:
         # stage's agent a message that says "fix these issues" and then names
         # none, and no turn can converge on the causes — they are environmental
         # (a worktree left `core.bare`, an unborn HEAD, a base ref that no
-        # longer resolves). Straight to a human, before the attribution split
-        # below, which reads paths this output does not carry.
+        # longer resolves). Parked for a retry of the gate alone, before the
+        # attribution split below, which reads paths this output does not carry.
         if gate_could_not_examine(detail):
-            self._block_after_gate_failure(
-                ticket,
-                orch_run,
-                from_stage,
-                detail,
-                blocking_summary=gate_did_not_run_summary(from_stage),
-                harness=True,
-            )
+            self._park_on_unrun_gate(ticket, orch_run, from_stage, detail, GateOutcome.FAILED)
             return GateDecision.BLOCKED
 
         # A worktree-scoped gate reads the whole tree, so it can fail on a file
@@ -720,15 +695,62 @@ class GateRecovery:
             },
         )
 
+    def _park_on_unrun_gate(
+        self,
+        ticket: Ticket,
+        orch_run: OrchestrationRun,
+        from_stage: str,
+        detail: str,
+        outcome: GateOutcome,
+    ) -> None:
+        """The gate never ran: park the stage for a retry of the gate alone.
+
+        Blocked as HARNESS with no repair turn (there was nothing to repair),
+        under words that say it retries by itself and when it stops. The gate's
+        output is filed under its own title, which neither spends the gate-fix
+        budget nor settles the owed gate the retry runs (`unrun_gate_park`).
+        `unrun_gate_resume` re-runs it once the machine is clear.
+        """
+        budget = unrun_gate_budget(self.session, ticket, from_stage)
+        self.callbacks.attach_artifact(
+            ticket,
+            kind=ArtifactKind.ERROR,
+            title=unrun_gate_artifact_title(from_stage),
+            content={
+                "message": detail,
+                "run_code": "",
+                "agent_id": "",
+                "stage_key": from_stage,
+                "command": "",
+            },
+        )
+        logger.warning(
+            "%s: the gate at '%s' could not run (%s); parked for a retry of the gate alone "
+            "(%d of %d retries spent): %s",
+            ticket.external_id,
+            from_stage,
+            outcome.value,
+            budget.spent,
+            budget.limit,
+            detail[:300],
+        )
+        self.callbacks.block_ticket(
+            orch_run,
+            ticket,
+            origin=BlockOrigin.CONTROL_PLANE,
+            repair=RepairPolicy.withheld(GATE_DID_NOT_RUN_REASON),
+            stage_key=from_stage,
+            message=unrun_gate_summary(from_stage, outcome, budget),
+            declared=BlockKind.HARNESS,
+        )
+
     def _block_after_gate_failure(
         self,
         ticket: Ticket,
         orch_run: OrchestrationRun,
         from_stage: str,
         detail: str,
-        blocking_summary: str = "",
         *,
-        harness: bool = False,
         agent_passes: bool = False,
     ) -> None:
         """Automatic fixes are exhausted: block the ticket, offering its repair turn.
@@ -736,7 +758,8 @@ class GateRecovery:
         A gate that ran and found a defect gives the repair agent its one turn,
         briefed with the gate's output, when the profile allows agent passes on a
         failing gate (`agent_passes`); the caller sees `repair_pinned` and re-runs
-        the stage. One that could not run (`harness`) goes to a person.
+        the stage. A gate that could not run never reaches here: it is parked
+        (`_park_on_unrun_gate`).
 
         The raw gate output goes to the Timeline tab; blocking_issues, rendered
         directly in the workflow pane, keeps its opening words and points at the
@@ -749,14 +772,6 @@ class GateRecovery:
         reporting success: lg-milestone-that-1216 sat at triage like that after
         eight failed gate runs (2026-10-23). Blocking says what happened, and a
         requeue starts the stage again.
-
-        `blocking_summary` overrides that pointer for a caller whose failure is
-        not the one this text describes. The gate that could not run is the case
-        it was added for: "the gate failed" reads as "your code is wrong", and
-        the operator would go looking for a violation that was never found.
-
-        `harness` is that same case's kind and reason: the gate never ran, so no
-        fix tier was tried and none was spent, and the block is the machine's.
         """
         self.callbacks.attach_artifact(
             ticket,
@@ -774,29 +789,20 @@ class GateRecovery:
             orch_run,
             ticket,
             origin=BlockOrigin.CONTROL_PLANE,
-            repair=_gate_repair_policy(
-                from_stage, detail, harness=harness, agent_passes=agent_passes
-            ),
+            repair=_gate_repair_policy(from_stage, detail, agent_passes=agent_passes),
             stage_key=from_stage,
             # The gate's own words lead: "the gate failed" alone sent the
             # operator to the Timeline tab for every block (lg-tickets-reach-2976).
-            message=(
-                blocking_summary
-                or inline_block_reason(
-                    f"Transition gate failed at '{from_stage}': {detail}", from_stage
-                )
+            message=inline_block_reason(
+                f"Transition gate failed at '{from_stage}': {detail}", from_stage
             ),
-            # The gate found a defect in the work; the pointer alone reads as no kind.
-            declared=BlockKind.HARNESS if harness else BlockKind.WORK,
+            # The gate ran and found a defect in the work.
+            declared=BlockKind.WORK,
         )
 
 
-def _gate_repair_policy(
-    from_stage: str, detail: str, *, harness: bool, agent_passes: bool
-) -> RepairPolicy:
+def _gate_repair_policy(from_stage: str, detail: str, *, agent_passes: bool) -> RepairPolicy:
     """Whether a gate failure that blocked gets the repair agent's turn, briefed."""
-    if harness:
-        return RepairPolicy.withheld(GATE_DID_NOT_RUN_REASON)
     if not agent_passes:
         return RepairPolicy.withheld(
             "agent passes on a failing gate are turned off for this workspace "

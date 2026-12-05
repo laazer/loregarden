@@ -290,6 +290,7 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/ticket_detail_view.py": "reads it into the detail view; stores nothing",
     "services/ticket_rollup.py": "assigns",
     "services/unasked_awaits.py": "assigns",
+    "services/unrun_gate_resume.py": "assigns: clears it as a parked gate is re-run",
     "services/workflow_routing.py": "assigns",
     "services/workflow_service.py": "assigns",
     "services/workflow_state.py": "reads it into the derivation; stores nothing",

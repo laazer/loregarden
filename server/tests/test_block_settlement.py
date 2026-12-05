@@ -322,6 +322,9 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/gate_recovery.py:_block_after_gate_failure": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
+    "services/gate_recovery.py:_park_on_unrun_gate": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/gate_parked_sweep.py:block_parked": "settles",
     "services/parent_gate_budget.py:block_spent": "settles",
     "services/unasked_awaits.py:block_unasked_awaits": "settles",
