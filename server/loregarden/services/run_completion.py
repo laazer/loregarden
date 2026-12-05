@@ -121,8 +121,8 @@ from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
 from loregarden.services.usage_limits import (
     UsageLimit,
-    detect_usage_limit,
     format_usage_limit_hint,
+    run_usage_limit,
     usage_limit_blocking_issue,
 )
 from loregarden.services.workflow_routing import apply_stage_route, reject_fallback_key
@@ -599,26 +599,6 @@ def _missing_report_evidence(run: AgentRun) -> str:
     )
 
 
-def run_usage_limit(status: RunStatus, stdout: str, stderr: str) -> UsageLimit | None:
-    """The provider limit that ended this run, or None.
-
-    stderr is trusted on any non-success: nothing an agent writes reaches it, so a
-    limit phrase there came from the CLI. stdout is the agent's own transcript —
-    an agent working on quota handling will say "usage limit" in prose — so it is
-    only read when the CLI also stated a reset window, which prose does not.
-    """
-    if status == RunStatus.CANCELLED:
-        return None
-    if status != RunStatus.SUCCEEDED:
-        from_stderr = detect_usage_limit(stderr)
-        if from_stderr:
-            return from_stderr
-    limit = detect_usage_limit(stdout)
-    if limit and limit.reset_text:
-        return limit
-    return None
-
-
 def _block_for_usage_limit(
     orch: OrchestrationService,
     ticket: Ticket,
@@ -637,7 +617,7 @@ def _block_for_usage_limit(
     quota-killed exit-0 run used to land in.
     """
     ticket.blocking_issues = _blocking_issue(
-        orch.session, ticket, run, usage_limit_blocking_issue(limit)
+        orch.session, ticket, run, usage_limit_blocking_issue(limit, resumes=True)
     )
     set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
     if status == RunStatus.SUCCEEDED:

@@ -18,6 +18,7 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from loregarden.core.state_machine import StateMachine
@@ -73,9 +74,16 @@ from loregarden.services.target_branch_memo import target_branch_once
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
+from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
+from loregarden.services.usage_limits import (
+    UsageLimit,
+    run_usage_limit,
+    usage_limit_blocking_issue,
+)
 from loregarden.services.visual_qa_result import visual_qa_environment_fault
 from loregarden.services.workflow_routing import apply_stage_route, previous_stage_key
 from loregarden.services.workflow_service import resolve_ticket_stages
+from loregarden.services.workflow_state import set_stage_status
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
@@ -111,6 +119,11 @@ class ParallelMemberResult:
     the workspace is missing something only a person can commit (the visual
     lane's instance and runner declarations). Its text names the workspace and
     the files; the stage blocks on it once instead of rerouting.
+
+    ``usage_limit`` is the provider limit that killed the member's run, with
+    ``run_id`` naming that run. A transient failure like any other API limit,
+    except that it says when it lifts: the stage parks until then instead of
+    spending a repair turn against the same exhausted quota.
     """
 
     agent_id: str
@@ -118,6 +131,8 @@ class ParallelMemberResult:
     report: StageReport | None = None
     transient: bool = False
     environment_fault: str = ""
+    usage_limit: UsageLimit | None = None
+    run_id: str = ""
 
 
 def member_result(
@@ -131,8 +146,13 @@ def member_result(
     stage_def: WorkflowStageDef | None = None,
     priors: list[PriorFinding] | None = None,
     run_id: str = "",
+    finished_at: datetime | None = None,
 ) -> ParallelMemberResult:
     """Judge one member from what its run produced.
+
+    ``finished_at`` anchors a relative usage-limit reset ("resets in 6 days")
+    at the run's end: this is re-judged on every reconcile, and a reset read
+    against the reconcile's clock would move every time.
 
     When ``session``/``ticket``/``stage_def`` are present, the member's claimed
     stdout pass is derived (handoff_expected=False). Callers without a ticket
@@ -150,6 +170,11 @@ def member_result(
         # What running the findings' tests found, at completion (`reject_tests`).
         report = settled_as_recorded(session, run_id, report)
     if status != RunStatus.SUCCEEDED:
+        limit = (
+            run_usage_limit(status, stdout, stderr, now=_utc(finished_at))
+            if report is None
+            else None
+        )
         return ParallelMemberResult(
             agent_id=agent_id,
             failure=f"{agent_id}: {stderr or 'agent run failed'}",
@@ -157,7 +182,9 @@ def member_result(
             # Infrastructure failures (API/usage limit, an unauthenticated CLI)
             # are not rework rejections; reconciliation pauses for a retry
             # instead of rerouting upstream on them.
-            transient=is_transient_failure(stdout, stderr),
+            transient=is_transient_failure(stdout, stderr) or limit is not None,
+            usage_limit=limit,
+            run_id=run_id if limit is not None else "",
         )
     if report is None:
         return ParallelMemberResult(
@@ -236,6 +263,7 @@ def member_result_from_run(run: AgentRun) -> ParallelMemberResult:
         stage_def=stage_def,
         priors=prior_findings(session, ticket, run) if session and ticket else [],
         run_id=run.id,
+        finished_at=run.finished_at,
     )
 
 
@@ -635,6 +663,27 @@ def _block_on_environment_fault(
     return False, message
 
 
+def _hold_without_rework(
+    session: Session,
+    ticket: Ticket,
+    orch_run: OrchestrationRun,
+    stage_key: str,
+    results: list[ParallelMemberResult],
+    message: str,
+) -> tuple[bool, str] | None:
+    """The routes that hold the stage instead of reworking it, or None for rework.
+
+    A missing workspace file outranks everything, a genuine rejection included;
+    a usage limit parks only when no lens genuinely rejected.
+    """
+    if any(result.environment_fault for result in results):
+        return _block_on_environment_fault(session, ticket, orch_run, stage_key, results, message)
+    limited = [result for result in results if result.usage_limit is not None]
+    if limited and not _genuinely_rejecting(results):
+        return _park_on_usage_limit(session, ticket, orch_run, stage_key, limited, message)
+    return None
+
+
 def _route_parallel_stage_failures(
     session: Session,
     ticket: Ticket,
@@ -659,8 +708,9 @@ def _route_parallel_stage_failures(
     unlinked = _link_reported_waits(session, ticket, results)
     if unlinked:
         message = f"{message}; prerequisites that could not be linked: {unlinked}"
-    if any(result.environment_fault for result in results):
-        return _block_on_environment_fault(session, ticket, orch_run, stage_key, results, message)
+    held = _hold_without_rework(session, ticket, orch_run, stage_key, results, message)
+    if held is not None:
+        return held
     transient = any(result.transient for result in results)
     transitions = orch._resolve_transitions(ticket)
 
@@ -837,3 +887,75 @@ def _route_parallel_stage_failures(
     )
     session.refresh(ticket)
     return settlement.repair_armed, message
+
+
+def _utc(moment: datetime | None) -> datetime | None:
+    """A stored (naive UTC) timestamp as an aware one, for the reset parser."""
+    if moment is None or moment.tzinfo is not None:
+        return moment
+    return moment.replace(tzinfo=timezone.utc)
+
+
+def _genuinely_rejecting(results: list[ParallelMemberResult]) -> bool:
+    """Whether a lane rejected the work on its merits, which outranks any pause."""
+    return any(
+        result.failure
+        and not result.transient
+        and result.report is not None
+        and result.report.status in _REJECTING_REPORT_STATUSES
+        for result in results
+    )
+
+
+def _park_on_usage_limit(
+    session: Session,
+    ticket: Ticket,
+    orch_run: OrchestrationRun,
+    stage_key: str,
+    limited: list[ParallelMemberResult],
+    message: str,
+) -> tuple[bool, str]:
+    """Park the stage until the latest lane's limit lifts, or hold it for a person.
+
+    The single-stage path does this in `run_completion._block_for_usage_limit`;
+    a lane killed by the same limit used to take the generic transient route,
+    which offers a repair turn (spent against the same exhausted quota) and
+    then waits for someone to notice the window had passed. With a reset known,
+    the `USAGE_LIMIT_WAIT` marker lets the reconcile pass resume the stage then
+    (`parked_stage_resume`). With none, there is nothing to wait for, and the
+    block stays with a person, carrying the provider's own message.
+    """
+    limits = [(result, result.usage_limit) for result in limited if result.usage_limit]
+    resets = [
+        (result, limit, limit.reset_at)
+        for result, limit in limits
+        if limit.reset_at is not None and limit.clears_on_reset
+    ]
+    latest = max(resets, key=lambda item: item[2], default=None)
+    limit = latest[1] if latest is not None else limits[0][1]
+    instance, stages = OrchestrationService(session)._resolve_stages(ticket)
+    set_stage_status(ticket, instance, stages, stage_key, StageStatus.BLOCKED)
+    if latest is not None:
+        lane, _, reset_at = latest
+        record_usage_limit_wait(
+            session, ticket.id, stage_key, run_id=lane.run_id, reset_at=reset_at
+        )
+        reason = resume_note(stage_key, limit)
+    else:
+        reason = (
+            "the provider named no reset time, so there is nothing to wait for; a person "
+            "decides when to re-run it"
+        )
+    OrchestrationCallbackService(session).block_ticket(
+        orch_run,
+        ticket,
+        origin=BlockOrigin.CONTROL_PLANE,
+        repair=RepairPolicy.withheld(reason),
+        stage_key=stage_key,
+        message=(
+            f"{usage_limit_blocking_issue(limit, resumes=latest is not None)} Lanes: {message}"
+        ),
+        declared=BlockKind.HARNESS,
+    )
+    session.refresh(ticket)
+    return False, message
