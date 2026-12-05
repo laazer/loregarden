@@ -21,6 +21,7 @@ from loregarden.models.domain import (
     MergeQueueAdmission,
     MergeQueueEntry,
     MergeQueueState,
+    MergeQueueStopReason,
     PullRequestState,
 )
 from loregarden.services.git_automation import push_commit_as
@@ -189,7 +190,9 @@ def test_a_pr_that_fails_is_told_on_the_pr_and_gets_one_inbox_card(
     _cycle(session, workspace, authors)
     session.refresh(entry)
     assert entry.state is MergeQueueState.FAILED
-    report_stopped(session, entry)  # a later report refreshes the card, never duplicates it
+    report_stopped(
+        session, entry, MergeQueueStopReason.CHECKS_FAILED
+    )  # a later report refreshes the card, never duplicates it
 
     cards = session.exec(select(Approval).where(Approval.title == queue_card_title(entry))).all()
     assert len(cards) == 1

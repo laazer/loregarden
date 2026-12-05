@@ -10,6 +10,7 @@ from loregarden.models.domain import (
     ApprovalStatus,
     MergeQueueEntry,
     MergeQueueState,
+    MergeQueueStopReason,
     Workspace,
 )
 from loregarden.models.domain.pull_request_enums import PullRequestState
@@ -72,7 +73,7 @@ def test_a_stopped_entry_whose_pr_closed_is_withdrawn_and_its_card_closed(
     db_session: Session, workspace: Workspace, closed: PullRequestState
 ):
     entry = _entry(db_session, workspace, 879, MergeQueueState.FAILED, 1)
-    card = report_stopped(db_session, entry)
+    card = report_stopped(db_session, entry, MergeQueueStopReason.CHECKS_FAILED)
 
     check = _run(db_session, _GitHub({879: closed}))
 

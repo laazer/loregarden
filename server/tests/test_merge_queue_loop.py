@@ -19,8 +19,10 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import (
+    Approval,
     MergeQueueEntry,
     MergeQueueState,
+    MergeQueueStopReason,
     MergeQueueWait,
     PullRequestState,
     Ticket,
@@ -33,16 +35,22 @@ from loregarden.services import merge_queue_github, merge_queue_loop
 from loregarden.services.git_automation import StepResult
 from loregarden.services.git_merge_noco import MergeOutcome
 from loregarden.services.github_pr_listing import GitHubReadError
-from loregarden.services.merge_queue import Candidate, enqueue, transition, withdraw
+from loregarden.services.merge_queue import Candidate, enqueue, retry, transition, withdraw
+from loregarden.services.merge_queue_cards import queue_card_title
 from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun
 from loregarden.services.merge_queue_github import RequiredChecksUnavailable, StagedPullRequest
 from loregarden.services.merge_queue_loop import MergeQueueLoop, MergeVerdict, merge_verdict
+from loregarden.services.merge_queue_reports import MergeQueueStopCard
+from loregarden.services.merge_queue_stop_reasons import STOP_POLICIES
 from loregarden.services.pull_request_merge import MergeFailed
 from loregarden.services.ticket_pull_request import GhCheck
-from sqlmodel import Session
+from sqlmodel import Session, select
 from tests.repo_templates import from_template
 
 REQUIRED = ["Server (Python)", "Client (TypeScript)", "PR UX section", "PR fix coverage"]
+#: An entry whose automatic retries are spent: a recoverable stop then ends it, as
+#: it did before they existed (the retries are covered at the end of this module).
+SPENT = merge_queue_loop.settings.merge_queue_auto_retries
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -488,7 +496,11 @@ def test_a_wait_that_expires_times_out_with_the_elapsed_time(session, workspace,
     _cycle(session, workspace, github)
     session.refresh(entry)
     transition(
-        session, entry, MergeQueueState.TESTING, testing_started_at=utcnow() - timedelta(hours=2)
+        session,
+        entry,
+        MergeQueueState.TESTING,
+        testing_started_at=utcnow() - timedelta(hours=2),
+        auto_retries=SPENT,
     )
 
     _cycle(session, workspace, github)
@@ -505,7 +517,11 @@ def test_a_timeout_names_the_hold_it_was_stuck_in(session, workspace, github, en
     _cycle(session, workspace, github)
     session.refresh(entry)
     transition(
-        session, entry, MergeQueueState.TESTING, testing_started_at=utcnow() - timedelta(hours=2)
+        session,
+        entry,
+        MergeQueueState.TESTING,
+        testing_started_at=utcnow() - timedelta(hours=2),
+        auto_retries=SPENT,
     )
 
     _cycle(session, workspace, github)
@@ -704,6 +720,7 @@ def test_a_cut_that_cannot_be_checked_fails_undetermined_and_stops_there(
         "restack": ("target_preserved",),
         "preserved": (),
     }[step]
+    transition(session, entry, MergeQueueState.QUEUED, auto_retries=SPENT)
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.multiple(merge_queue_loop, **patch))
         spies = {
@@ -841,3 +858,258 @@ def test_a_pr_stacked_on_one_ahead_of_it_lands_without_a_rebase(
     assert git(origin, "show", f"{landed}:feature.txt") == "feature.txt reworked"
     assert git(origin, "show", f"{landed}:child.txt") == "child work"
     assert git(origin, "show", f"{landed}:other.txt") == "other.txt on main"
+
+
+# -- coded stop reasons and bounded retries (lg-tickets-reach-2978) ---------------
+
+
+def _staged(session, workspace, github, entry) -> None:
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.TESTING, entry.detail
+
+
+def _expire(session, entry, **fields) -> None:
+    transition(
+        session,
+        entry,
+        MergeQueueState.TESTING,
+        testing_started_at=utcnow() - timedelta(hours=2),
+        **fields,
+    )
+
+
+def _fail_checks(github, entry, *names: str) -> None:
+    github.checks[entry.staged_sha] = [
+        *[_check(name, "FAILURE") for name in names],
+        *[_check(name, "SUCCESS") for name in REQUIRED if name not in names],
+    ]
+
+
+def _case_attempts(session, workspace, github, entry, stack):
+    stack.enter_context(mock.patch.object(merge_queue_loop.settings, "merge_queue_max_attempts", 0))
+    _cycle(session, workspace, github)
+
+
+def _case_undetermined(session, workspace, github, entry, stack):
+    stack.enter_context(mock.patch.object(merge_queue_loop, "_is_commit", return_value=False))
+    _cycle(session, workspace, github)
+
+
+def _case_fetch(session, workspace, github, entry, stack):
+    transition(session, entry, MergeQueueState.QUEUED, auto_retries=SPENT)
+    stack.enter_context(
+        mock.patch.object(merge_queue_loop, "fetch_base", return_value=("", "fetch refused"))
+    )
+    _cycle(session, workspace, github)
+
+
+def _case_conflict(session, workspace, github, entry, stack):
+    conflicted = merge_queue_loop.Staged(
+        MergeVerdict.CONFLICTED,
+        base_sha="0" * 40,
+        detail="CONFLICT (content): Merge conflict in seed.txt",
+        conflicted_files=("seed.txt",),
+    )
+    stack.enter_context(mock.patch.object(MergeQueueLoop, "cut", return_value=conflicted))
+    _cycle(session, workspace, github)
+
+
+def _case_timed_out(session, workspace, github, entry, stack):
+    _staged(session, workspace, github, entry)
+    _expire(session, entry, auto_retries=SPENT)
+    _cycle(session, workspace, github)
+
+
+def _case_no_checks(session, workspace, github, entry, stack):
+    github.required = []
+    github.pass_everything = True
+    _staged(session, workspace, github, entry)
+    _cycle(session, workspace, github)
+
+
+def _case_checks_failed(session, workspace, github, entry, stack):
+    _staged(session, workspace, github, entry)
+    _fail_checks(github, entry, "Server (Python)")
+    _cycle(session, workspace, github)
+
+
+def _case_flaky(session, workspace, github, entry, stack):
+    _staged(session, workspace, github, entry)
+    transition(session, entry, MergeQueueState.TESTING, auto_retries=SPENT)
+    session.refresh(entry)
+    _fail_checks(github, entry, "Suite time (vs main)")
+    _cycle(session, workspace, github)
+
+
+def _case_tree_mismatch(session, workspace, github, entry, stack):
+    _staged(session, workspace, github, entry)
+    github.pass_everything = True
+    github.head_tree_override = "f" * 40
+    _cycle(session, workspace, github)
+
+
+def _case_merge_refused(session, workspace, github, entry, stack):
+    _staged(session, workspace, github, entry)
+    github.pass_everything = True
+    stack.enter_context(
+        mock.patch.object(github, "merge", side_effect=MergeFailed("review required"))
+    )
+    _cycle(session, workspace, github)
+
+
+def _case_merge_unconfirmed(session, workspace, github, entry, stack):
+    _staged(session, workspace, github, entry)
+    github.pass_everything = True
+    stack.enter_context(mock.patch.object(github, "merge", return_value="c" * 40))
+    _cycle(session, workspace, github)
+
+
+def _case_landed_different_tree(session, workspace, github, entry, stack):
+    _staged(session, workspace, github, entry)
+    github.pass_everything = True
+    real_merge = github.merge
+
+    def merge_another_tree(number: int, head_sha: str) -> str:
+        commit = real_merge(number, head_sha)
+        github.merged[number] = (commit, "e" * 40)
+        return commit
+
+    stack.enter_context(mock.patch.object(github, "merge", side_effect=merge_another_tree))
+    _cycle(session, workspace, github)
+
+
+def _case_closed_outside(session, workspace, github, entry, stack):
+    _staged(session, workspace, github, entry)
+    github.state[ENTRY_PR] = PullRequestState.CLOSED
+    _cycle(session, workspace, github)
+
+
+#: One way to reach each stop, driven through the loop end to end.
+STOP_CASES = {
+    MergeQueueStopReason.ATTEMPTS_EXHAUSTED: _case_attempts,
+    MergeQueueStopReason.MERGE_UNDETERMINED: _case_undetermined,
+    MergeQueueStopReason.BASE_FETCH_FAILED: _case_fetch,
+    MergeQueueStopReason.CONFLICT: _case_conflict,
+    MergeQueueStopReason.CHECKS_TIMED_OUT: _case_timed_out,
+    MergeQueueStopReason.NO_CHECKS_TO_VERIFY: _case_no_checks,
+    MergeQueueStopReason.CHECKS_FAILED: _case_checks_failed,
+    MergeQueueStopReason.FLAKY_CHECK_FAILED: _case_flaky,
+    MergeQueueStopReason.TREE_MISMATCH: _case_tree_mismatch,
+    MergeQueueStopReason.MERGE_REFUSED: _case_merge_refused,
+    MergeQueueStopReason.MERGE_UNCONFIRMED: _case_merge_unconfirmed,
+    MergeQueueStopReason.LANDED_DIFFERENT_TREE: _case_landed_different_tree,
+    MergeQueueStopReason.CLOSED_OUTSIDE_QUEUE: _case_closed_outside,
+}
+
+
+def _card(session, entry) -> Approval:
+    return session.exec(
+        select(Approval).where(
+            Approval.workspace_id == entry.workspace_id, Approval.title == queue_card_title(entry)
+        )
+    ).one()
+
+
+def test_every_stop_reason_has_a_case_that_reaches_it():
+    assert set(STOP_CASES) == set(MergeQueueStopReason) - {MergeQueueStopReason.NONE}
+
+
+@pytest.mark.parametrize("reason", list(STOP_CASES), ids=lambda reason: reason.value)
+def test_every_stop_records_its_coded_reason_and_the_action_on_its_card(
+    session, workspace, github, entry, reason
+):
+    with contextlib.ExitStack() as stack:
+        STOP_CASES[reason](session, workspace, github, entry, stack)
+    session.refresh(entry)
+
+    assert entry.state in (MergeQueueState.FAILED, MergeQueueState.TIMED_OUT), entry.detail
+    assert entry.stop_reason is reason
+    card = _card(session, entry)
+    assert MergeQueueStopCard.model_validate_json(card.tool_input_json).stop_reason is reason
+    checklist = json.loads(card.checklist_json)
+    assert checklist and checklist[0] == STOP_POLICIES[reason].action
+    assert f"`{reason.value}`" in card.impact
+
+
+def _trigger_timeout(session, workspace, github, entry) -> None:
+    _staged(session, workspace, github, entry)
+    _expire(session, entry)
+    _cycle(session, workspace, github)
+
+
+def _trigger_flaky(session, workspace, github, entry) -> None:
+    _staged(session, workspace, github, entry)
+    _fail_checks(github, entry, "Suite time (vs main)")
+    _cycle(session, workspace, github)
+
+
+def _trigger_fetch(session, workspace, github, entry) -> None:
+    with mock.patch.object(merge_queue_loop, "fetch_base", return_value=("", "fetch refused")):
+        _cycle(session, workspace, github)
+
+
+@pytest.mark.parametrize(
+    ("reason", "trigger"),
+    [
+        (MergeQueueStopReason.CHECKS_TIMED_OUT, _trigger_timeout),
+        (MergeQueueStopReason.FLAKY_CHECK_FAILED, _trigger_flaky),
+        (MergeQueueStopReason.BASE_FETCH_FAILED, _trigger_fetch),
+    ],
+    ids=["checks_timed_out", "flaky_check_failed", "base_fetch_failed"],
+)
+def test_a_recoverable_stop_retries_up_to_the_bound_then_asks_a_person(
+    session, workspace, github, entry, reason, trigger
+):
+    bound = merge_queue_loop.settings.merge_queue_auto_retries
+    assert bound > 0
+    for spent in range(1, bound + 1):
+        trigger(session, workspace, github, entry)
+        session.refresh(entry)
+        assert entry.state is MergeQueueState.QUEUED, entry.detail
+        assert (entry.auto_retries, entry.stop_reason) == (spent, reason)
+        assert entry.staged_sha == ""
+        assert not session.exec(select(Approval)).all(), "no card while retries remain"
+
+    trigger(session, workspace, github, entry)
+    session.refresh(entry)
+    assert entry.state in (MergeQueueState.FAILED, MergeQueueState.TIMED_OUT)
+    assert (entry.auto_retries, entry.stop_reason) == (bound, reason)
+    card = MergeQueueStopCard.model_validate_json(_card(session, entry).tool_input_json)
+    assert card.stop_reason is reason
+
+
+def test_a_flaky_check_retry_lands_once_the_check_passes(session, workspace, github, entry):
+    _trigger_flaky(session, workspace, github, entry)
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.QUEUED
+
+    _staged(session, workspace, github, entry)
+    github.pass_everything = True
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.MERGED
+    assert not session.exec(select(Approval)).all()
+
+
+def test_a_real_check_failure_beside_a_flaky_one_stops_at_once(session, workspace, github, entry):
+    _staged(session, workspace, github, entry)
+    _fail_checks(github, entry, "Suite time (vs main)", "Server (Python)")
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.FAILED
+    assert (entry.auto_retries, entry.stop_reason) == (0, MergeQueueStopReason.CHECKS_FAILED)
+
+
+def test_a_persons_retry_gives_the_automatic_retries_back(session, workspace, github, entry):
+    with contextlib.ExitStack() as stack:
+        _case_timed_out(session, workspace, github, entry, stack)
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.TIMED_OUT
+
+    retried = retry(session, entry.id)
+
+    assert retried.state is MergeQueueState.QUEUED
+    assert retried.auto_retries == 0
