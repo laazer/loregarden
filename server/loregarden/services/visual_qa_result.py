@@ -541,6 +541,42 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
     return ""
 
 
+def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: str) -> str:
+    """Why the visual lane had nothing to look with for ``ticket``, or "".
+
+    A recorded `not_captured` is the lane's claim about its workspace. This is
+    the server checking that claim: only when the workspace, read for this
+    ticket, really is missing a declaration is the non-capture a fault of the
+    environment. No agent turn on this ticket can commit a file to the
+    workspace's repository, so sending the ticket back for rework spends a
+    round of the loop cap on a re-run that has to come back the same. Any other
+    non-capture (the workspace declares both files, so the lane could have
+    captured) stays the lane's hold in `missing_visual_qa_result`.
+    """
+    if agent_id != VISUAL_QA_AGENT_ID:
+        return ""
+    workspace = workspace_for_ticket(session, ticket)
+    if workspace is None:
+        return ""
+    try:
+        result = latest_visual_qa_result(session, ticket)
+    # silent-ok: missing_visual_qa_result holds the lane on this same error and names the record
+    except ValueError:
+        return ""
+    if result is None or result.captured:
+        return ""
+    _declared, missing = workspace_declarations(session, workspace, ticket)
+    if not missing:
+        return ""
+    files = ", ".join(missing)
+    return (
+        f"{ticket.external_id}'s visual QA lane recorded not_captured: {workspace.slug} is "
+        f"missing {files}, so there is nothing to launch for a visual review. Commit {files} "
+        f"to {workspace.slug}'s repository, then resume the review stage. Re-running the lane "
+        "cannot add them, so this is not sent back for rework."
+    )
+
+
 def _no_user_facing_surface(session: Session, ticket: Ticket) -> bool:
     """Whether the design stage said nobody can see a change in this ticket.
 

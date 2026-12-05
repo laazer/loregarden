@@ -328,6 +328,9 @@ BLOCK_WRITERS: dict[str, str] = {
         "delegates: orchestration_callbacks.block_ticket"
     ),
     "services/parallel_stage.py:_block_on_checkout_failure": "settles",
+    "services/parallel_stage.py:_block_on_environment_fault": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/parallel_stage.py:_route_parallel_stage_failures": "settles",
     "services/parallel_stage.py:reconcile_parallel_stage": "settles",
     "services/run_completion.py:_reroute_or_block_for_rework": "settles",

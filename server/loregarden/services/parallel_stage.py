@@ -26,6 +26,7 @@ from loregarden.models.domain import (
     ArtifactKind,
     BlockKind,
     BlockOrigin,
+    HumanActionTier,
     OrchestrationRun,
     ParallelAgentSpec,
     ReworkStopReason,
@@ -45,6 +46,7 @@ from loregarden.services.git_branch import ensure_ticket_branch
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import ProfileUnreadableError
+from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from loregarden.services.recheck_round import prior_findings
 from loregarden.services.recorded_paths import ticket_recorded_paths
@@ -71,6 +73,7 @@ from loregarden.services.target_branch_memo import target_branch_once
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
+from loregarden.services.visual_qa_result import visual_qa_environment_fault
 from loregarden.services.workflow_routing import apply_stage_route, previous_stage_key
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -103,12 +106,18 @@ class ParallelMemberResult:
     protocol one (a clean exit carrying no readable report). Both mean the
     member's verdict is unknown rather than negative, so both pause for a retry
     instead of rerouting the work upstream and spending a round of the loop cap.
+
+    ``environment_fault`` is the third: the member could not do its job because
+    the workspace is missing something only a person can commit (the visual
+    lane's instance and runner declarations). Its text names the workspace and
+    the files; the stage blocks on it once instead of rerouting.
     """
 
     agent_id: str
     failure: str = ""
     report: StageReport | None = None
     transient: bool = False
+    environment_fault: str = ""
 
 
 def member_result(
@@ -196,6 +205,11 @@ def member_result(
                 # A member that could not have done the work (no tool calls) is
                 # the harness failing, routed to the same pause as an API limit.
                 transient=verdict.block_kind is BlockKind.HARNESS,
+                environment_fault=(
+                    visual_qa_environment_fault(session, ticket, agent_id=agent_id)
+                    if verdict.block_kind is BlockKind.HUMAN_ACTION
+                    else ""
+                ),
             )
         return ParallelMemberResult(agent_id=agent_id, report=report)
     if report.status in _REJECTING_REPORT_STATUSES:
@@ -575,6 +589,52 @@ def _unmet_named(results: list[ParallelMemberResult]) -> list[str]:
     return named
 
 
+def _block_on_environment_fault(
+    session: Session,
+    ticket: Ticket,
+    orch_run: OrchestrationRun,
+    stage_key: str,
+    results: list[ParallelMemberResult],
+    message: str,
+) -> tuple[bool, str]:
+    """Block once, for a person, on what the workspace is missing (lg-tickets-reach-2970).
+
+    Checked before every other route, a genuine rejection from another lane
+    included: rework would re-run this stage into the same missing file, and
+    every round counts toward `MAX_REWORK_REROUTES`. The other lanes' failures
+    ride along in the message, so a resume after the fix still has them. No
+    repair turn either: an agent on this ticket cannot commit to the
+    workspace's repository. The prepared action is what files the one
+    human-action card a control-plane block otherwise never gets.
+    """
+    fault = " ".join(result.environment_fault for result in results if result.environment_fault)
+    others = "; ".join(
+        result.failure for result in results if result.failure and not result.environment_fault
+    )
+    block_message = f"{fault} Other lanes: {others}" if others else fault
+    OrchestrationCallbackService(session).block_ticket(
+        orch_run,
+        ticket,
+        origin=BlockOrigin.CONTROL_PLANE,
+        repair=RepairPolicy.withheld(
+            "the workspace is missing a file only a person can commit; re-running the lane "
+            "cannot add it"
+        ),
+        stage_key=stage_key,
+        message=block_message,
+        prepared_action=PreparedAction(
+            tier=HumanActionTier.MANUAL,
+            attempted=(
+                "The visual QA lane recorded not_captured, and the server re-read the "
+                "workspace's declarations for this ticket and confirmed them missing."
+            ),
+        ),
+        declared=BlockKind.HUMAN_ACTION,
+    )
+    session.refresh(ticket)
+    return False, message
+
+
 def _route_parallel_stage_failures(
     session: Session,
     ticket: Ticket,
@@ -599,6 +659,8 @@ def _route_parallel_stage_failures(
     unlinked = _link_reported_waits(session, ticket, results)
     if unlinked:
         message = f"{message}; prerequisites that could not be linked: {unlinked}"
+    if any(result.environment_fault for result in results):
+        return _block_on_environment_fault(session, ticket, orch_run, stage_key, results, message)
     transient = any(result.transient for result in results)
     transitions = orch._resolve_transitions(ticket)
 
