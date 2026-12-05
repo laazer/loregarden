@@ -1,20 +1,29 @@
-"""The initiative autopilot signs off legacy stage gates on the work it started.
+"""Who answers a stage gate when a person need not: one rule, keyed on risk.
+
+`signer_for_gate` is the only place that decides it. A gate needs a person when
+what it asks, or what the ticket carries, is a person's to judge:
+
+- the gate asks something beyond "may it proceed" (an authored question, an
+  authority grant, a recheck), or a criterion settles at it as a person's
+  judgment (`is_a_persons_gate`);
+- the stage is one a person does (agentless, such as a playtest or an approval
+  review), or the ticket's final gate, and neither the ticket's criteria check
+  at HEAD nor its review kit answered for it;
+- the stage produced a design plan and the run's `approve_design_plans` box
+  was unticked: the operator asked to see the plan;
+- something under the ticket was decided in a person's place
+  (`decided_in_a_persons_place`), so a person reviews it before it proceeds.
+
+Otherwise automation signs it. **How the ticket was run is not an input**
+(lg-tickets-reach-2981): an initiative autopilot or an `auto_approve` run used to
+sign "may it proceed" gates that a builtin run parked for a person. Over the 30
+days to 2026-12-05, a person approved 120 such gates on agent stages and
+rejected none; the 3 rejected gates were authored questions, which still wait.
+The run mode now only decides how the sign-off is recorded.
 
 `legacy-stage-sign-off` is what a pre-exit-actions `gate_required: true` became
 (`migrations_exit_actions`): an operator-judgment "approve this stage" with no
-particular question behind it. On a ticket the initiative autopilot dispatched,
-while the autopilot is still on, the operator has already said who drives — so
-the autopilot answers that gate itself, the way `approve_design_plans` answers a
-design plan's, and says so in the ticket history and in its own log.
-
-An orchestration started with `auto_approve` signs the same gates: the
-operator asked for the run to proceed unattended, and this gate asks nothing
-beyond "may it proceed". Without this, an auto-approve run outside an
-initiative parked at every one for a person.
-
-Deliberately narrow. Every outstanding action on the gate must be the legacy
-sign-off: a gate authored as a real question, an authority grant or a recheck
-stays a person's (AC-6). Turning the autopilot off hands these gates back.
+particular question behind it.
 """
 
 from __future__ import annotations
@@ -34,15 +43,20 @@ from loregarden.models.domain import (
 from loregarden.services.criteria_sign_off import (
     CriteriaBasis,
     criteria_basis,
+    decided_in_a_persons_place,
     record_criteria_sign_off,
 )
+from loregarden.services.criterion_gate_stages import gate_of
+from loregarden.services.design_plan_stages import is_design_plan_stage
 from loregarden.services.exit_action_ledger import (
     gate_is_operator_judgment_only,
     read_gate_resolution,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.person_gate import is_a_persons_gate
+from loregarden.services.studio_routing import is_agentless_stage
 from loregarden.services.unjudged_gates import nothing_to_judge, record_unjudged_sign_off
+from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session, col, select
 
 #: The action key `migrations_exit_actions.legacy_sign_off_action` writes.
@@ -53,6 +67,10 @@ RESOLVED_BY_AUTOPILOT = "autopilot"
 
 #: `Approval.resolved_by` for a gate an orchestration run signed.
 RESOLVED_BY_AUTOMATION = "automation"
+
+#: `Approval.resolved_by` for an agent stage's "may it proceed" gate that no run
+#: mode signed: the gate policy, with nothing on the ticket a person must judge.
+RESOLVED_BY_GATE_POLICY = "gate_policy"
 
 
 def _gate_is_legacy_sign_off_only(approval: Approval) -> bool:
@@ -108,8 +126,12 @@ def autopilot_driving(session: Session, ticket: Ticket) -> InitiativePlan | None
 def autopilot_may_sign_off(
     session: Session, ticket: Ticket, approval: Approval
 ) -> InitiativePlan | None:
-    """The plan that signs this gate off, or None when it waits for a person."""
-    if not automation_may_sign(session, ticket, approval):
+    """The plan that signs this parked gate off, or None when it waits for a person.
+
+    Whether it may be signed is `signer_for_gate`'s answer, the same one a run
+    gets at the park; the plan only says this autopilot is the one to record it.
+    """
+    if signer_for_gate(session, ticket, None, approval) is None:
         return None
     return autopilot_driving(session, ticket)
 
@@ -127,6 +149,9 @@ class GateSignerKind(StrEnum):
     #: The ticket's review kit, which says nothing in the change is a person's
     #: to judge and what proved it instead (`unjudged_gates`).
     NOTHING_TO_JUDGE = "nothing_to_judge"
+    #: The gate policy itself: an agent stage's "may it proceed", with nothing
+    #: on the ticket a person must judge, and no run mode to record it under.
+    GATE_POLICY = "gate_policy"
 
 
 @dataclass(frozen=True)
@@ -146,30 +171,31 @@ class GateSigner:
     proof: str = ""
 
 
-def signer_for_gate(
-    session: Session, ticket: Ticket, orch_run: OrchestrationRun | None, approval: Approval
-) -> GateSigner | None:
-    """The one composite deciding who may sign *this* approval, or None.
+def _held_for_a_person(
+    session: Session, ticket: Ticket, orch_run: OrchestrationRun | None, stage_key: str
+) -> bool:
+    """Whether this stage's gate, with no evidence behind it, is a person's to sign.
 
-    The single place that question is answered, because two copies of it drift
-    and the drift is invisible: one call site would sign a gate the other parks
-    on. `run_completion`, `subtree_auto_run` and `orchestration_capacity` all
-    read this rather than recomputing it.
-
-    Note what it is NOT keyed on: `orchestration_runs.auto_approve` alone. An
-    `auto_approve` run still parks for a person on an authored question, an
-    authority grant, a recheck, a `mark_needs_person` and a block — so the
-    predicate is per park, which is what lets the run-scoped capacity lease be
-    held across the parks automation will resolve and given back at the ones it
-    will not (lg-machine-resource-1923).
+    Two kinds of stage need evidence, never the bare policy: one a person does
+    (agentless: a playtest, an approval review), and the ticket's final gate,
+    which `criteria_sign_off` signs only on a criteria check at HEAD. A design
+    plan is held when the run's `approve_design_plans` box was unticked: the
+    operator asked to see the plan, which is a question, not a run mode.
     """
-    if not automation_may_sign(session, ticket, approval):
-        return None
-    plan = autopilot_driving(session, ticket)
-    if plan is not None:
-        return GateSigner(kind=GateSignerKind.AUTOPILOT, plan=plan)
-    if orch_run is not None and orch_run.auto_approve:
-        return GateSigner(kind=GateSignerKind.AUTO_APPROVE_RUN)
+    _, stages = resolve_ticket_stages(session, ticket)
+    stage = next((s for s in stages if s.key == stage_key), None)
+    if stage is None:
+        return False
+    final_gate = gate_of(stages)
+    if is_agentless_stage(stage) or (final_gate is not None and final_gate.key == stage_key):
+        return True
+    return (
+        orch_run is not None and not orch_run.approve_design_plans and is_design_plan_stage(stage)
+    )
+
+
+def _evidence_signer(session: Session, ticket: Ticket, approval: Approval) -> GateSigner | None:
+    """A signer whose evidence answers for the stage: the criteria check, or the kit."""
     basis = criteria_basis(session, ticket, approval)
     if basis is not None:
         return GateSigner(kind=GateSignerKind.CRITERIA_CHECKED, basis=basis)
@@ -177,6 +203,47 @@ def signer_for_gate(
     if proof:
         return GateSigner(kind=GateSignerKind.NOTHING_TO_JUDGE, proof=proof)
     return None
+
+
+def _run_mode_signer(
+    session: Session, ticket: Ticket, orch_run: OrchestrationRun | None
+) -> GateSigner:
+    """How a sign-off the policy allowed is recorded; never whether it is allowed."""
+    plan = autopilot_driving(session, ticket)
+    if plan is not None:
+        return GateSigner(kind=GateSignerKind.AUTOPILOT, plan=plan)
+    if orch_run is not None and orch_run.auto_approve:
+        return GateSigner(kind=GateSignerKind.AUTO_APPROVE_RUN)
+    return GateSigner(kind=GateSignerKind.GATE_POLICY)
+
+
+def signer_for_gate(
+    session: Session, ticket: Ticket, orch_run: OrchestrationRun | None, approval: Approval
+) -> GateSigner | None:
+    """The one rule deciding who may sign *this* approval, or None for a person.
+
+    The single place that question is answered, because two copies of it drift
+    and the drift is invisible: one call site would sign a gate the other parks
+    on. `run_completion`, `subtree_auto_run` and `orchestration_capacity` all
+    read this rather than recomputing it. The module docstring states the rule.
+
+    ``orch_run`` and the initiative autopilot only choose how an allowed
+    sign-off is recorded (`_run_mode_signer`): the same ticket at the same gate
+    gets the same answer however it was dispatched. The answer is still per
+    park, which is what lets the run-scoped capacity lease be held across the
+    parks automation will resolve and given back at the ones it will not
+    (lg-machine-resource-1923).
+    """
+    if not automation_may_sign(session, ticket, approval):
+        return None
+    evidence = _evidence_signer(session, ticket, approval)
+    if evidence is not None:
+        return evidence
+    if _held_for_a_person(session, ticket, orch_run, approval.stage_key):
+        return None
+    if decided_in_a_persons_place(session, ticket):
+        return None
+    return _run_mode_signer(session, ticket, orch_run)
 
 
 def record_sign_off(
@@ -193,8 +260,29 @@ def record_sign_off(
         record_criteria_sign_off(session, ticket, approval, signer.basis)
     elif signer.proof:
         record_unjudged_sign_off(session, ticket, approval, signer.proof)
-    elif orch_run is not None:
+    elif signer.kind is GateSignerKind.AUTO_APPROVE_RUN and orch_run is not None:
         record_auto_approve_sign_off(session, ticket, orch_run, approval)
+    else:
+        record_gate_policy_sign_off(session, ticket, approval)
+
+
+def record_gate_policy_sign_off(session: Session, ticket: Ticket, approval: Approval) -> None:
+    """Say in the ticket history that the gate policy, not a person, approved."""
+    approval.resolved_by = RESOLVED_BY_GATE_POLICY
+    session.add(approval)
+    record_orchestrator_decision(
+        session,
+        ticket,
+        decision=OrchestratorDecision.APPROVED_LEGACY_SIGN_OFF,
+        stage_key=approval.stage_key,
+        reason=(
+            f"Approved the '{approval.stage_key}' stage gate: it asks only whether the "
+            "agent's stage may proceed, no criterion waits on a person there, and nothing "
+            "under this ticket was decided in a person's place."
+        ),
+        evidence={"approval_id": approval.id},
+    )
+    session.commit()
 
 
 def record_auto_approve_sign_off(
@@ -210,9 +298,9 @@ def record_auto_approve_sign_off(
         decision=OrchestratorDecision.APPROVED_LEGACY_SIGN_OFF,
         stage_key=approval.stage_key,
         reason=(
-            f"Approved the '{approval.stage_key}' stage gate on the run's behalf, as the run "
-            "was started with auto-approve. Start it without auto-approve to approve these "
-            "gates yourself."
+            f"Approved the '{approval.stage_key}' stage gate on the run's behalf: it asks "
+            "only whether the stage may proceed and nothing on the ticket is a person's to "
+            "judge. Author a question on the gate to have it asked."
         ),
         evidence={"orchestration_run_code": orch_run.run_code, "approval_id": approval.id},
     )
@@ -239,8 +327,9 @@ def record_autopilot_sign_off(
         decision=OrchestratorDecision.APPROVED_LEGACY_SIGN_OFF,
         stage_key=approval.stage_key,
         reason=(
-            f"The autopilot approved the '{approval.stage_key}' stage gate on work "
-            "it started. Turn the autopilot off to approve these gates yourself."
+            f"The autopilot approved the '{approval.stage_key}' stage gate on work it "
+            "started: it asks only whether the stage may proceed and nothing on the ticket "
+            "is a person's to judge. Author a question on the gate to have it asked."
         ),
         evidence={"initiative_id": plan.initiative_id, "approval_id": approval.id},
     )

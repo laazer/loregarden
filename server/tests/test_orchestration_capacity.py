@@ -322,7 +322,7 @@ def _autopilot_dispatched(session, ticket) -> InitiativePlan:
 
 
 #: One row per row of the ticket's table. `park` names the row; `hold` is the
-#: lease's fate. The two HOLD rows are the only ones where automation owns the
+#: lease's fate. The three HOLD rows are the only ones where automation owns the
 #: approval; everything else is a person's, and a person has no dead pid.
 PARK_CASES = [
     pytest.param(
@@ -334,7 +334,11 @@ PARK_CASES = [
     pytest.param([AUTHORITY_GRANT], True, True, None, id="authority-grant"),
     pytest.param([RECHECK], True, True, None, id="recheck"),
     pytest.param([LEGACY_SIGN_OFF, AUTHORED_QUESTION], True, True, None, id="mixed-gate"),
-    pytest.param([LEGACY_SIGN_OFF], False, False, None, id="both-automations-off"),
+    # lg-tickets-reach-2981: how the run was started no longer decides; the gate
+    # policy signs an agent stage's legacy sign-off with both automations off.
+    pytest.param(
+        [LEGACY_SIGN_OFF], False, False, GateSignerKind.GATE_POLICY, id="both-automations-off"
+    ),
 ]
 
 

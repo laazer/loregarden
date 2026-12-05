@@ -245,4 +245,6 @@ def test_only_the_gate_the_criteria_were_checked_before_signs_itself(
         db_session, ticket, review.key, review.name, stage_def=review
     )
 
-    assert signer_for_gate(db_session, ticket, None, approval) is None
+    signer = signer_for_gate(db_session, ticket, None, approval)
+    # The review lanes' own sign-off is the gate policy's, not the criteria check's.
+    assert signer is not None and signer.kind is GateSignerKind.GATE_POLICY

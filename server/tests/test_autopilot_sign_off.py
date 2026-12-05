@@ -32,6 +32,8 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services.autopilot_sign_off import RESOLVED_BY_GATE_POLICY
+from loregarden.services.gate_approvals import create_workflow_gate_approval
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.subtree_auto_run import resolve_gate_if_permitted
 from loregarden.services.workflow_state import initial_stages_json
@@ -189,7 +191,9 @@ def test_autopilot_signs_off_break_tests_on_work_it_started(db_session, world):
     assert [e.initiative_id for e in _signed_off_events(db_session, ticket)] == [plan.initiative_id]
 
 
-def test_turned_off_the_gate_waits_for_a_person(db_session, world):
+def test_turned_off_the_gate_policy_signs_it(db_session, world):
+    """lg-tickets-reach-2981: turning the autopilot off no longer hands an agent
+    stage's "may it proceed" to a person; the gate policy signs it, and says so."""
     ticket, plan, orch = world
     _dispatched_by_autopilot(db_session, ticket, plan)
     plan.autopilot = False
@@ -198,18 +202,20 @@ def test_turned_off_the_gate_waits_for_a_person(db_session, world):
 
     gate = _finish_stage(db_session, ticket, orch, BREAK_TESTS)
 
-    assert gate.status is ApprovalStatus.PENDING
-    assert decision_kinds(db_session, ticket.id) == []
+    assert gate.status is ApprovalStatus.APPROVED
+    assert gate.resolved_by == RESOLVED_BY_GATE_POLICY
+    assert decision_kinds(db_session, ticket.id) == ["approved_legacy_sign_off"]
     assert _signed_off_events(db_session, ticket) == []
 
 
-def test_work_the_autopilot_did_not_start_waits_for_a_person(db_session, world):
+def test_work_the_autopilot_did_not_start_is_signed_by_the_gate_policy(db_session, world):
     ticket, _, orch = world
 
     gate = _finish_stage(db_session, ticket, orch, BREAK_TESTS)
 
-    assert gate.status is ApprovalStatus.PENDING
-    assert decision_kinds(db_session, ticket.id) == []
+    assert gate.status is ApprovalStatus.APPROVED
+    assert gate.resolved_by == RESOLVED_BY_GATE_POLICY
+    assert decision_kinds(db_session, ticket.id) == ["approved_legacy_sign_off"]
 
 
 def test_an_authored_judgment_gate_stays_a_persons(db_session, world):
@@ -223,26 +229,23 @@ def test_an_authored_judgment_gate_stays_a_persons(db_session, world):
     assert _signed_off_events(db_session, ticket) == []
 
 
-def test_the_orchestrator_loop_signs_off_a_parked_gate(db_session, world):
-    """A gate already waiting when the loop reaches it — e.g. raised before the
-    autopilot was turned back on — is signed off there too."""
-    ticket, plan, orch = world
-    plan.autopilot = False
-    db_session.add(plan)
-    db_session.commit()
-    _dispatched_by_autopilot(db_session, ticket, plan)
-    gate = _finish_stage(db_session, ticket, orch, BREAK_TESTS)
-    assert gate.status is ApprovalStatus.PENDING
+def _parked_gate(session: Session, ticket: Ticket, stage) -> Approval:
+    """A gate already waiting, as one raised before this policy landed is."""
+    return create_workflow_gate_approval(session, ticket, stage.key, stage.name, stage_def=stage)
 
-    plan.autopilot = True
-    db_session.add(plan)
-    db_session.commit()
+
+def test_the_orchestrator_loop_signs_off_a_parked_gate(db_session, world):
+    """A gate already waiting when the autopilot's loop reaches it is signed there."""
+    ticket, plan, orch = world
+    _dispatched_by_autopilot(db_session, ticket, plan)
+    _finish_stage(db_session, ticket, orch, BREAK_TESTS)
+    gate = _parked_gate(db_session, ticket, BREAK_TESTS)
+    assert gate.status is ApprovalStatus.PENDING
 
     assert resolve_gate_if_permitted(db_session, ticket, orch, BREAK_TESTS, auto_approve=True)
     db_session.refresh(gate)
     assert gate.status is ApprovalStatus.APPROVED
-    assert decision_kinds(db_session, ticket.id) == ["approved_legacy_sign_off"]
-    assert len(_signed_off_events(db_session, ticket)) == 1
+    assert gate.resolved_by == "autopilot"
 
 
 def test_a_gate_on_a_child_of_work_it_started_is_signed(db_session, world):
@@ -300,11 +303,12 @@ def test_an_auto_approve_run_leaves_an_authored_judgment_gate_to_a_person(db_ses
 
 def test_an_auto_approve_loop_signs_off_a_gate_parked_before_it(db_session, world):
     ticket, _, orch = world
-    gate = _finish_stage(db_session, ticket, orch, BREAK_TESTS)
+    _finish_stage(db_session, ticket, orch, BREAK_TESTS)
+    gate = _parked_gate(db_session, ticket, BREAK_TESTS)
     assert gate.status is ApprovalStatus.PENDING
     _auto_approve(db_session, orch)
 
     assert resolve_gate_if_permitted(db_session, ticket, orch, BREAK_TESTS, auto_approve=True)
     db_session.refresh(gate)
     assert gate.status is ApprovalStatus.APPROVED
-    assert decision_kinds(db_session, ticket.id) == ["approved_legacy_sign_off"]
+    assert gate.resolved_by == "automation"
