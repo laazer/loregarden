@@ -54,10 +54,12 @@ honestly write. A hold with no honest way out is not a standard; it is an outage
 from __future__ import annotations
 
 import json
+import logging
 from enum import StrEnum
 
 from loregarden.agents.registry import VISUAL_QA_AGENT_ID
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket, Workspace
+from loregarden.services.instance_launch_record import visual_lane_launch_fault
 from loregarden.services.local_instances import get_template_source
 from loregarden.services.review_config import CONFIG_FILE, readable_config
 from loregarden.services.review_kit import is_capture_id
@@ -69,6 +71,8 @@ from loregarden.services.workspace_instance_templates import (
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlmodel import Session, col, select
+
+logger = logging.getLogger(__name__)
 
 RECORD_TOOL = "loregarden_record_visual_qa_result"
 
@@ -568,13 +572,37 @@ def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: s
         return ""
     _declared, missing = workspace_declarations(session, workspace, ticket)
     if not missing:
-        return ""
+        return _launch_refused(session, ticket)
     files = ", ".join(missing)
     return (
         f"{ticket.external_id}'s visual QA lane recorded not_captured: {workspace.slug} is "
         f"missing {files}, so there is nothing to launch for a visual review. Commit {files} "
         f"to {workspace.slug}'s repository, then resume the review stage. Re-running the lane "
         "cannot add them, so this is not sent back for rework."
+    )
+
+
+def _launch_refused(session: Session, ticket: Ticket) -> str:
+    """The fault when the workspace declares everything and the machine refused the launch.
+
+    Only a refusal the server itself recorded for this round's visual-lane
+    launch counts (`instance_launch_record.visual_lane_launch_fault`). Without
+    one, the non-capture is the lane's word alone, and it stays the lane's hold.
+    """
+    try:
+        refused = visual_lane_launch_fault(session, ticket)
+    except ValueError:
+        # Not a pass: the lane's own hold in `missing_visual_qa_result` still
+        # applies, so an unreadable record costs a rework round, never a green.
+        logger.warning("unreadable instance launch record on %s", ticket.external_id, exc_info=True)
+        return ""
+    if refused is None:
+        return ""
+    return (
+        f"{ticket.external_id}'s visual QA lane recorded not_captured, and the server saw "
+        f"{refused.template} {refused.describe()}: {refused.error}. "
+        "Nothing of the ticket's change ran, so a rework round cannot fix it. Clear the "
+        "machine (free a port, restore the launcher), then resume the review stage."
     )
 
 

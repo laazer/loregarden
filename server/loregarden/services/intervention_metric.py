@@ -28,7 +28,6 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from enum import StrEnum
 
 from loregarden.core.timestamps import as_utc
 from loregarden.models.domain import (
@@ -37,6 +36,8 @@ from loregarden.models.domain import (
     BlockKind,
     DomainEvent,
     EventType,
+    InterventionCause,
+    InterventionSource,
     OrchestratorDecision,
     Ticket,
     TicketState,
@@ -56,37 +57,6 @@ from loregarden.services.reference_survey.queue import ADMISSION_TITLE_PREFIX
 from loregarden.services.tree_ux_section import MISSING_UX_CARD_PREFIX
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, col, select
-
-
-class InterventionCause(StrEnum):
-    """Why a person had to act. One per intervention."""
-
-    #: A workflow gate waited for a person's sign-off.
-    GATE = "gate"
-    #: A choice only a person should make (a block decision, a decision block).
-    DECISION = "decision"
-    #: An agent's question, or a gate held for the questions agents asked.
-    QUESTION = "question"
-    #: Permission to use a tool or admit an outside source.
-    PERMISSION = "permission"
-    #: Landing: the merge queue stopped, a tree could not take main, a publish failed.
-    LANDING = "landing"
-    #: Two siblings would touch the same files.
-    OVERLAP = "overlap"
-    #: The rework loop paused, or a pre-dispatch check parked a stage.
-    ROUTING = "routing"
-    #: The control plane or the environment failed, not the work.
-    HARNESS = "harness"
-    #: The agent stopped on work it could not finish.
-    WORK = "work"
-    #: Work only a person's hands can do (credentials, hardware, a command).
-    HUMAN_WORK = "human_work"
-    #: A block whose kind was never recorded: it cleared before event payloads
-    #: carried the kind, so nothing can say who it waited on.
-    UNRECORDED_BLOCK = "unrecorded_block"
-    #: Recorded, but no rule here maps it. Listed in the report so a rule can be added.
-    UNCLASSIFIED = "unclassified"
-
 
 #: A block cleared sooner than this was the control plane's own repair (a gate
 #: autofix, a retry), not a person's. Measured 2026-12-04 over 30 days: 196 of
@@ -140,11 +110,6 @@ _BLOCK_CAUSES: dict[BlockKind, InterventionCause] = {
     BlockKind.CONFLICT: InterventionCause.LANDING,
     BlockKind.ANSWERS: InterventionCause.QUESTION,
 }
-
-
-class InterventionSource(StrEnum):
-    APPROVAL = "approval"
-    BLOCK = "block"
 
 
 class _BlockPayload(BaseModel):
@@ -232,8 +197,23 @@ def classify_approval(approval: Approval) -> InterventionCause:
     return _KIND_CAUSES.get(approval.kind, InterventionCause.UNCLASSIFIED)
 
 
-def _resolved_by_control_plane(approval: Approval) -> bool:
-    return bool(approval.resolved_by) and approval.resolved_by != RESOLVED_BY_RELAY
+def card_prefix(approval: Approval) -> str:
+    """The writer's title prefix a human-action card was classified by, or ""."""
+    if approval.kind is not ApprovalKind.HUMAN_ACTION:
+        return ""
+    return next((p for p, _ in _HUMAN_ACTION_PREFIXES if approval.title.startswith(p)), "")
+
+
+def block_kind_cause(kind: BlockKind) -> InterventionCause | None:
+    """The cause a block of ``kind`` stands for; None for `TICKETS`, never a person's."""
+    if kind is BlockKind.TICKETS:
+        return None
+    return _BLOCK_CAUSES.get(kind, InterventionCause.UNCLASSIFIED)
+
+
+def resolved_by_a_person(approval: Approval) -> bool:
+    """Whether a person settled it: in the inbox (no resolver named) or through the relay."""
+    return not approval.resolved_by or approval.resolved_by == RESOLVED_BY_RELAY
 
 
 def _legacy_design_sign_offs(session: Session, approvals: list[Approval]) -> set[str]:
@@ -277,7 +257,7 @@ def _approval_interventions(
     found: list[Intervention] = []
     excluded = 0
     for approval in approvals:
-        if _resolved_by_control_plane(approval) or approval.id in legacy:
+        if not resolved_by_a_person(approval) or approval.id in legacy:
             excluded += 1
             continue
         found.append(
@@ -302,9 +282,7 @@ def _block_cause(
         kind = ticket.block_kind
     if kind is None:
         return InterventionCause.UNRECORDED_BLOCK
-    if kind is BlockKind.TICKETS:
-        return None
-    return _BLOCK_CAUSES.get(kind, InterventionCause.UNCLASSIFIED)
+    return block_kind_cause(kind)
 
 
 def _state_histories(
