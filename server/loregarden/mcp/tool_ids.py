@@ -71,6 +71,7 @@ class McpTool(StrEnum):
     CHECK_ORGANIZATION = "loregarden_check_organization"
     DOCTOR = "loregarden_doctor"
     DISK_USAGE = "loregarden_disk_usage"
+    INTERVENTION_METRIC = "loregarden_intervention_metric"
     BRANCH_MOVES = "loregarden_branch_moves"
     DEFER_TICKET = "loregarden_defer_ticket"
     FETCH_REFERENCE = "loregarden_fetch_reference"
@@ -314,6 +315,8 @@ READ_ONLY_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.DOCTOR,
         # Names and sizes from the disk scan; `rescan` walks metadata only.
         McpTool.DISK_USAGE,
+        # Counts over approvals and state-change events; writes nothing.
+        McpTool.INTERVENTION_METRIC,
         # The branch-move ledger's rows; nothing on disk or in git is touched.
         McpTool.BRANCH_MOVES,
         # The per-command push footprints a workspace's hooks read.

@@ -168,3 +168,38 @@ def record_run_evidence(
     record_changed_paths(session, run, repo_root, paths_before)
     record_read_paths(session, run, stdout, repo_root)
     record_usage(session, run, stdout=stdout, invocation=invocation)
+
+
+def record_finished_run_evidence(
+    session: Session,
+    run: AgentRun,
+    *,
+    repo_root: Path,
+    paths_before: set[str],
+    stdout: str,
+    invocation: CliInvocation,
+) -> None:
+    """`record_run_evidence` for a run that has finished, which the recording cannot fail.
+
+    An OSError reading the evidence (an argument the OS will not stat) used to
+    reach the executor's spawn handler, which completed a finished run as
+    FAILED with "Failed to spawn agent CLI" and threw its work away
+    (lg-verdict-outcome-137's two plan lenses). The run keeps its own status;
+    the evidence stamps stay unset, which is how readers tell "nobody looked"
+    from "read nothing", and the failure is logged with its traceback.
+    """
+    try:
+        record_run_evidence(
+            session,
+            run,
+            repo_root=repo_root,
+            paths_before=paths_before,
+            stdout=stdout,
+            invocation=invocation,
+        )
+    except OSError:
+        logger.exception(
+            "Could not record evidence for run %s; it completes with its own status "
+            "and no read/changed paths",
+            run.run_code,
+        )

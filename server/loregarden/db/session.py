@@ -5,6 +5,10 @@ from pathlib import Path
 
 from loregarden.config import settings
 
+# Imported for its side effect: a Ticket's block reason is stored without
+# terminal escape codes, whichever writer sets it.
+from loregarden.db.block_text_guard import store_readable_reason  # noqa: F401
+
 # Same side effect, on every session's flush: a closed ticket's stages are closed.
 from loregarden.db.closed_workflow_guard import CLOSED_WITH_TICKET  # noqa: F401
 from loregarden.db.enum_integrity import report_unreadable_enum_values

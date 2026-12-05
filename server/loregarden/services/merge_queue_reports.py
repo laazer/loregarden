@@ -17,6 +17,7 @@ retries itself once that ticket is done (`merge_queue_loop`).
 
 from __future__ import annotations
 
+import json
 import logging
 
 from loregarden.core.event_bus import event_bus
@@ -28,6 +29,7 @@ from loregarden.models.domain import (
     EventType,
     HumanActionTier,
     MergeQueueEntry,
+    MergeQueueStopReason,
     Ticket,
     TicketState,
     WorkItemType,
@@ -38,6 +40,7 @@ from loregarden.services.merge_queue_cards import (
     pending_cards,
     queue_card_title,
 )
+from loregarden.services.merge_queue_stop_reasons import stop_policy
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.ticket_service import TicketService
 from sqlmodel import Session, select
@@ -52,27 +55,46 @@ def retry_command(entry: MergeQueueEntry) -> str:
     )
 
 
-def report_stopped(session: Session, entry: MergeQueueEntry) -> Approval:
+class MergeQueueStopCard(PreparedAction):
+    """A stopped entry's card payload: the prepared action plus its coded reason.
+
+    A subclass, so `approval_views` still reads it as the `PreparedAction` it is,
+    and the reason stays machine-readable rather than a phrase in ``impact``.
+    """
+
+    stop_reason: MergeQueueStopReason
+
+
+def report_stopped(
+    session: Session, entry: MergeQueueEntry, reason: MergeQueueStopReason
+) -> Approval:
     """File the card for an entry that left the queue unmerged, or refresh the open one."""
+    action_text = stop_policy(reason).action
     impact = (
-        f"PR #{entry.pr_number} ({entry.pr_url or 'no URL'}) left the merge queue "
-        f"{entry.state.value}: {entry.detail}"
+        f"**Why:** `{reason.value}`. PR #{entry.pr_number} ({entry.pr_url or 'no URL'}) left "
+        f"the merge queue {entry.state.value}: {entry.detail}\n\n**What to do:** {action_text}"
     )
+    if entry.auto_retries:
+        impact += f"\n\nThe queue retried it automatically {entry.auto_retries} time(s) first."
     if entry.artifact_ref:
         impact += (
             f"\n\nResolve it through {entry.artifact_ref}; the entry retries once that is done."
         )
     if entry.log_tail:
         impact += f"\n\nFailing log tail:\n\n{entry.log_tail[-4000:]}"
-    action = PreparedAction(
+    action = MergeQueueStopCard(
         tier=HumanActionTier.MANUAL,
-        attempted=f"Landed PR #{entry.pr_number} through the merge queue.",
+        attempted=f"Landed PR #{entry.pr_number} through the merge queue."
+        + (f" Retried {entry.auto_retries} time(s) automatically." if entry.auto_retries else ""),
         command=retry_command(entry),
+        stop_reason=reason,
     )
+    checklist = json.dumps([action_text, f"Then retry: {action.command}"])
     logger.warning(
-        "Merge queue: PR #%s left the queue %s: %s",
+        "Merge queue: PR #%s left the queue %s (%s): %s",
         entry.pr_number,
         entry.state.value,
+        reason.value,
         entry.detail,
     )
     existing = pending_cards(session, entry)
@@ -81,6 +103,7 @@ def report_stopped(session: Session, entry: MergeQueueEntry) -> Approval:
         if card.impact != impact:
             card.impact = impact
             card.tool_input_json = action.model_dump_json()
+            card.checklist_json = checklist
             session.add(card)
             session.commit()
         return card
@@ -93,6 +116,7 @@ def report_stopped(session: Session, entry: MergeQueueEntry) -> Approval:
         impact=impact,
         tool_name=action.command,
         tool_input_json=action.model_dump_json(),
+        checklist_json=checklist,
         status=ApprovalStatus.PENDING,
     )
     session.add(card)
@@ -103,7 +127,11 @@ def report_stopped(session: Session, entry: MergeQueueEntry) -> Approval:
         EventType.APPROVAL_REQUESTED,
         workspace_id=entry.workspace_id,
         ticket_id=entry.ticket_id,
-        payload={"approval_id": card.id, "merge_queue_entry": entry.id},
+        payload={
+            "approval_id": card.id,
+            "merge_queue_entry": entry.id,
+            "stop_reason": reason.value,
+        },
     )
     return card
 

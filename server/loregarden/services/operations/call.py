@@ -15,6 +15,7 @@ from loregarden.services.operations.docker_capacity_operations import DOCKER_CAP
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
 from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
 from loregarden.services.operations.initiatives import INITIATIVES
+from loregarden.services.operations.intervention_operations import INTERVENTION_OPERATIONS
 from loregarden.services.operations.memory_discredit import MEMORY_DISCREDIT
 from loregarden.services.operations.memory_operations import MEMORY_OPERATIONS
 from loregarden.services.operations.merge_queue_ops import MERGE_QUEUE_OPS
@@ -67,6 +68,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *DOCKER_CAPACITY_OPERATIONS,
         *PUSH_FOOTPRINT_OPERATIONS,
         *DISK_OPERATIONS,
+        *INTERVENTION_OPERATIONS,
         *VERSION_OPERATIONS,
         *REVIEW_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,

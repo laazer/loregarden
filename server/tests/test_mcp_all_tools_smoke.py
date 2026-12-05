@@ -353,6 +353,7 @@ def _args_for(
             "question": "Smoke: keep the default?",
             "options": ["Yes", "No"],
             "default": "Yes",
+            "default_changes": {},
             "confidence": "high",
             "reversibility": "easy",
             "affects": stage_key,
@@ -400,6 +401,7 @@ def _args_for(
             "reason": "smoke",
         },
         "loregarden_push_footprints": {"workspace_slug": ws},
+        "loregarden_intervention_metric": {"workspace_slug": ws, "days": 7},
         "loregarden_set_push_footprint": {
             "workspace_slug": ws,
             "command": "smoke",
@@ -663,6 +665,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_prioritize_capacity_lease",
         "loregarden_push_footprints",
         "loregarden_set_push_footprint",
+        "loregarden_intervention_metric",
         "loregarden_list_instances",
         "loregarden_launch_instance",
         "loregarden_instance_status",

@@ -73,6 +73,7 @@ from loregarden.services.run_concurrency import (
 from loregarden.services.run_interruption import (
     blocked_by_interruption,
 )
+from loregarden.services.sibling_overlap_order import order_on_claim
 from loregarden.services.stage_report import Finding
 from loregarden.services.stage_retry_budget import (
     DispatchOrigin,
@@ -941,7 +942,7 @@ class OrchestrationCallbackService:
             ticket_id=ticket.id,
             workspace_id=ticket.workspace_id,
             kind=ApprovalKind.HUMAN_ACTION,
-            title=f"Human action — {ticket.title}",
+            title=f"{HUMAN_ACTION_TITLE_PREFIX}{ticket.title}",
             level="medium",
             stage_key=stage_key,
             impact=message,
@@ -1053,6 +1054,10 @@ class OrchestrationCallbackService:
             artifact_id=artifact.id,
             payload={"kind": kind},
         )
+        if kind == ArtifactKind.PLAN:
+            # Its files are claimed now, so an in-flight sibling claiming the
+            # same ones is ordered ahead of it before either writes.
+            order_on_claim(self.session, ticket)
         return artifact
 
     def request_approval(
@@ -1149,6 +1154,9 @@ class OrchestrationCallbackService:
 
 
 logger = logging.getLogger(__name__)
+
+#: The title of the generic human-action card (`record_human_action`).
+HUMAN_ACTION_TITLE_PREFIX = "Human action — "
 
 
 def _release_execution_lane_impl(session, orch_run) -> None:

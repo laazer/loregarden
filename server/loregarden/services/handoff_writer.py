@@ -36,6 +36,7 @@ from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.git_boundary import read_boundary
 from loregarden.services.handoff_certainty import standing_of, unresolvable_evidence
 from loregarden.services.handoff_committed_work import uncommitted_ticket_work
+from loregarden.services.handoff_pairs import template_runs_pair
 from loregarden.services.handoff_store import (
     HANDOFF_SCRATCH_SUBDIR,
     build_handoff_doc,
@@ -344,22 +345,15 @@ def _only_violation_is(validation: dict[str, Any], rule: str) -> bool:
 def _template_confirms_pair(
     session: Session, ticket: Ticket, from_agent: str, to_agent: str
 ) -> bool:
-    """Whether `from_agent` hands to `to_agent` in this ticket's own stage order.
+    """Whether this ticket's own stage order hands from `from_agent` to `to_agent`.
 
     Read from the ticket's workflow INSTANCE — its pinned template version —
     not the latest template, so a ticket mid-run on an older version is judged
-    by the stages it actually has.
-
-    Consecutive AGENTS, not consecutive stages: `blobert-tdd` runs
-    `implement -> script_review -> ac_gate`, and `script_review` names no agent,
-    so `core_simulation -> ac_gatekeeper` is the real handoff. Skipping
-    agentless stages is what makes that pair recognisable.
+    by the stages it actually has. `handoff_pairs` decides which boundaries the
+    template has and which agents stand on each side of them.
     """
     _, stages = resolve_ticket_stages(session, ticket)
-    agents = [stage.agent_id for stage in sorted(stages, key=lambda s: s.order) if stage.agent_id]
-    # strict=False on purpose: pairing a list with its own tail is unequal by
-    # construction, and the dropped last element has no successor to hand to.
-    return any(a == from_agent and b == to_agent for a, b in zip(agents, agents[1:], strict=False))
+    return template_runs_pair(stages, from_agent, to_agent)
 
 
 def write_handoff(

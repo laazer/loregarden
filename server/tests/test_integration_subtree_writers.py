@@ -225,6 +225,10 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
         _direct_orm_flush,
         "parent is same-workspace by construction (escalates within ticket's workspace); guard verified via ORM flush",
     ),
+    "services/intervention_guard.py": (
+        _direct_orm_flush,
+        "parent is same-workspace by construction (guard filed under its workspace's milestone); guard verified via ORM flush",
+    ),
     "services/merge_queue_reports.py": (
         _direct_orm_flush,
         "parent is same-workspace by construction (report filed in PR's workspace); guard verified via ORM flush",

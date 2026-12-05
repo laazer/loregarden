@@ -216,6 +216,14 @@ class Settings(BaseSettings):
     merge_queue_check_timeout_seconds: float = 5400.0
     # Restages one entry may take (base moved, push refused) before it fails.
     merge_queue_max_attempts: int = 6
+    # Automatic retries one entry may spend on recoverable stops (checks timed
+    # out, a flaky check, a failed base fetch) before its card asks a person
+    # (`merge_queue_stop_reasons`). 2 because, in the 30 days to 2026-12-04,
+    # one PR's suite-time check failed twice on a tree that then landed.
+    merge_queue_auto_retries: int = 2
+    # Checks whose failure alone is retried rather than judged: each failed and
+    # then passed on the same tree every time the queue saw it (4/4 then).
+    merge_queue_flaky_checks: list[str] = ["Suite time (vs main)"]
     # While a queue's head is testing or merging, its cycle also runs this often
     # (`ci_poll_scheduler.run_merge_queue_fast_tick`): the head's own PR is read,
     # never `gh pr list`, so it lands seconds after its last check. 0 disables.

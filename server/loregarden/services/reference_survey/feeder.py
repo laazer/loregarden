@@ -57,6 +57,8 @@ from loregarden.services.reference_survey.areas import SourceAreaContext, source
 from loregarden.services.reference_survey.coverage import map_tree
 from loregarden.services.reference_survey.inbox import (
     CLEARED_BY_DISPATCH,
+    CLONE_FAILED_TITLE_PREFIX,
+    LICENCE_REFUSED_TITLE_PREFIX,
     SurveyCardKey,
     close_cleared,
     report_exception,
@@ -513,7 +515,7 @@ def _dispatch(
                 session,
                 workspace_id=source.workspace_id,
                 key=SurveyCardKey(kind=SurveyCardKind.CLONE_FAILED, source_id=source.id),
-                title=f"Survey clone failed: {source.name}",
+                title=f"{CLONE_FAILED_TITLE_PREFIX}{source.name}",
                 detail=_card_detail(
                     failed=f"Cloning {source.url} failed:\n\n```\n{exc}\n```",
                     did=(
@@ -536,7 +538,7 @@ def _dispatch(
                 session,
                 workspace_id=source.workspace_id,
                 key=SurveyCardKey(kind=SurveyCardKind.LICENCE_REFUSED, source_id=source.id),
-                title=f"Survey source refused by licence: {source.name}",
+                title=f"{LICENCE_REFUSED_TITLE_PREFIX}{source.name}",
                 detail=_card_detail(
                     failed=reason,
                     did=(

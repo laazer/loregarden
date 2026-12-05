@@ -109,16 +109,33 @@ def admitted(
     reason = unadmitted_reason(report.findings)
     if not reason:
         return report, ""
-    return _as_pass(report), reason
+    return _as_pass(report, reason), reason
 
 
-def _as_pass(report: StageReport) -> StageReport:
-    """A reject that did not stand: a pass, with nothing to reroute to and no criteria unmet."""
+def _as_pass(report: StageReport, reason: str) -> StageReport:
+    """A reject that did not stand: a pass, with nothing to reroute to and no criteria unmet.
+
+    The reject's own direction stays in ``reroute_context``, led by why it did
+    not stand. A pass the verdict then holds goes back to this same lane, and
+    that context is all the re-run reads: without the reason, the lane is handed
+    its own redraw direction under "report pass again", re-files the same
+    reject, and the work it named never reaches the stage that produced it
+    (blob-sprite-studio-226 spent two visual-review rounds that way).
+    """
+    asked = report.reroute_to_stage
+    went = f"did not go back to '{asked}'" if asked else "was not sent back"
+    note = (
+        f"Your {report.status} did not stand as a reject ({reason}), so it {went} and "
+        "settled as a pass. To send this work back, report the reject again with what "
+        "that reason says is missing."
+    )
+    existing = (report.reroute_context or "").strip()
     return replace(
         report,
         status=StageReportStatus.PASS.value,
         reroute_to_stage=None,
         reroute_to_agent=None,
+        reroute_context=f"{note}\n\n{existing}" if existing else note,
         unmet_criteria=[],
     )
 
@@ -170,7 +187,7 @@ def rechecked(
     if any(status is RecheckStatus.UNRESOLVED for _, status, _ in recheck_answers(report, priors)):
         return report, ""
     reason = "in a recheck round a reject names a prior finding unresolved, and it named none"
-    return _as_pass(report), reason
+    return _as_pass(report, reason), reason
 
 
 def settle_review(
@@ -290,7 +307,9 @@ def settled_as_recorded(
     for payload in _run_decisions(session, run_id):
         decision = payload.get("decision")
         if decision == OrchestratorDecision.REJECT_NOT_ADMITTED:
-            return _as_pass(report)
+            # Decisions recorded before the reason was stored carry only the sentence.
+            reason = payload.get("unadmitted_reason") or "its recorded decision did not admit it"
+            return _as_pass(report, reason)
         if decision == OrchestratorDecision.REJECT_TESTS_RECORDED:
             refuted = {note.get("test") for note in payload.get("refuted") or []}
             return replace(
@@ -318,7 +337,8 @@ def _test_bar(
     )
     findings = standing(report.findings, check)
     if unadmitted_reason(findings):
-        return _as_pass(replace(report, findings=findings)), check, refuted_reason(check)
+        reason = refuted_reason(check)
+        return _as_pass(replace(report, findings=findings), reason), check, reason
     return replace(report, findings=findings), check, ""
 
 
@@ -350,6 +370,7 @@ def record_unadmitted_reject(
         ),
         evidence={
             "claimed": claimed,
+            "unadmitted_reason": reason,
             "findings": [finding_record(f, run, stage) for f in findings],
         },
     )

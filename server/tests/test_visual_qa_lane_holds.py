@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import textwrap
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -23,9 +24,15 @@ from loregarden.mcp.tool_registry import EXTENDED_TOOLS
 from loregarden.mcp.ux_answers_tools import HANDLERS as UX_HANDLERS
 from loregarden.mcp.visual_qa_tools import HANDLERS, VISUAL_QA_TOOL_DEFINITIONS
 from loregarden.models.domain import (
+    Approval,
+    ApprovalKind,
     Artifact,
     ArtifactKind,
+    BlockKind,
+    OrchestrationRun,
+    OrchestrationRunStatus,
     ParallelAgentSpec,
+    RunStatus,
     StageReportStatus,
     StageStatus,
     Ticket,
@@ -35,6 +42,8 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
+from loregarden.services import parallel_stage
+from loregarden.services.rework_feedback import rework_reroute_count
 from loregarden.services.stage_report import StageReport
 from loregarden.services.stage_verdict import collect_signals, derive_verdict
 from loregarden.services.visual_qa_result import (
@@ -42,9 +51,10 @@ from loregarden.services.visual_qa_result import (
     VisualQaOutcome,
     latest_visual_qa_result,
     missing_visual_qa_result,
+    visual_qa_environment_fault,
 )
 from loregarden.services.workflow_state import initial_stages_json
-from sqlmodel import Session
+from sqlmodel import Session, select
 from tests.test_visual_qa_result_record import _payload
 
 REVIEW = "review"
@@ -249,19 +259,12 @@ def test_a_record_that_fails_a_validator_is_held_rather_than_read_as_absent(
     )
 
 
-def test_a_not_captured_record_does_not_let_the_lane_pass(db_session: Session, ticket: Ticket):
-    """The criterion's reason for existing. tinkercg and loremaker have no
-    runner yet (out of scope), so the lane's first real dispatch there cannot
-    capture — and that must read as an explicit non-pass, never a silent green.
-    """
-    _record(
-        db_session,
+def _record_not_captured(session: Session, ticket: Ticket, missing: list[str]) -> str:
+    return _record(
+        session,
         ticket,
         outcome=VisualQaOutcome.NOT_CAPTURED,
-        not_captured={
-            "workspace_slug": "tinkercg",
-            "missing": [".loregarden/review.yaml", ".loregarden/instances.yaml"],
-        },
+        not_captured={"workspace_slug": "tinkercg", "missing": missing},
         instance_template="",
         reference=None,
         implementation=None,
@@ -273,11 +276,170 @@ def test_a_not_captured_record_does_not_let_the_lane_pass(db_session: Session, t
         severities=[],
     )
 
+
+def _declare_runner(session: Session, ticket: Ticket) -> None:
+    """Commit tinkercg's runner too, so the workspace declares both files."""
+    workspace = session.get(Workspace, ticket.workspace_id)
+    (Path(workspace.repo_path) / ".loregarden" / "review.yaml").write_text(
+        json.dumps({"launch": {"command": ["npm", "run", "dev"]}}), encoding="utf-8"
+    )
+
+
+def test_a_not_captured_record_does_not_let_the_lane_pass(db_session: Session, ticket: Ticket):
+    """The criterion's reason for existing. tinkercg has no runner yet, so the
+    lane's first real dispatch there cannot capture — and that must read as an
+    explicit non-pass, never a silent green. The server confirms the runner is
+    missing, so the non-pass is a block for a person's hands, not a rework
+    round (lg-tickets-reach-2970).
+    """
+    _record_not_captured(
+        db_session, ticket, [".loregarden/review.yaml", ".loregarden/instances.yaml"]
+    )
+
+    verdict = _lane_verdict(db_session, ticket, VISUAL_QA_AGENT_ID)
+
+    assert verdict.status is StageReportStatus.BLOCKED
+    assert verdict.block_kind is BlockKind.HUMAN_ACTION
+    detail = " ".join(item.detail for item in verdict.unresolved)
+    assert "tinkercg" in detail, detail
+    assert ".loregarden/review.yaml" in detail, detail
+    # instances.yaml IS declared: the fault names what the server found
+    # missing, not what the lane claimed.
+    assert ".loregarden/instances.yaml" not in detail, detail
+
+
+def test_a_not_captured_where_the_workspace_declares_both_files_stays_a_rework_hold(
+    db_session: Session, ticket: Ticket
+):
+    """The lane could have captured, so its non-capture is its own to redo."""
+    _declare_runner(db_session, ticket)
+    _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
+
     verdict = _lane_verdict(db_session, ticket, VISUAL_QA_AGENT_ID)
 
     assert verdict.status is StageReportStatus.NEEDS_REWORK
-    detail = " ".join(item.detail for item in verdict.unresolved)
-    assert ".loregarden/review.yaml" in detail, detail
+    assert verdict.block_kind is None
+    assert visual_qa_environment_fault(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID) == ""
+
+
+def test_the_environment_fault_is_scoped_to_the_visual_lane(db_session: Session, ticket: Ticket):
+    _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
+
+    for agent_id in OTHER_LANES:
+        assert visual_qa_environment_fault(db_session, ticket, agent_id=agent_id) == ""
+
+
+# ---- routing the review stage on a non-capture (lg-tickets-reach-2970) ------------------
+
+
+def _pass_stdout() -> str:
+    payload = {"status": "pass", "confidence": 0.9}
+    return f"<<<LOREGARDEN_STAGE_REPORT>>>\n{json.dumps(payload)}\n<<<END_STAGE_REPORT>>>\n"
+
+
+def _members(session: Session, ticket: Ticket, *, rejecting: str = ""):
+    """Every lane of the review stage as reconcile judges it, each claiming pass
+    except ``rejecting``, which sends the work back to implement."""
+    results = []
+    for spec in _review_stage().parallel_agents:
+        if spec.agent_id == rejecting:
+            report = StageReport(
+                status="needs_rework",
+                confidence=0.9,
+                reroute_to_stage="implement",
+                reroute_context="the empty state is unhandled",
+            )
+            results.append(
+                parallel_stage.ParallelMemberResult(
+                    spec.agent_id,
+                    failure=f"{spec.agent_id}: {report.reroute_context}",
+                    report=report,
+                )
+            )
+            continue
+        results.append(
+            parallel_stage.member_result(
+                spec.agent_id,
+                status=RunStatus.SUCCEEDED,
+                stdout=_pass_stdout(),
+                stderr="",
+                session=session,
+                ticket=ticket,
+                stage_def=_review_stage(),
+            )
+        )
+    return results
+
+
+def _reconcile_review(session: Session, ticket: Ticket, results):
+    orch_run = OrchestrationRun(
+        run_code=f"orch_{uuid4().hex[:6]}",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        status=OrchestrationRunStatus.RUNNING,
+    )
+    session.add(orch_run)
+    session.commit()
+    session.refresh(orch_run)
+    return parallel_stage.reconcile_parallel_stage(session, ticket, orch_run, REVIEW, results)
+
+
+def _human_action_cards(session: Session, ticket: Ticket) -> list[Approval]:
+    return list(
+        session.exec(
+            select(Approval).where(
+                Approval.ticket_id == ticket.id, Approval.kind == ApprovalKind.HUMAN_ACTION
+            )
+        ).all()
+    )
+
+
+@pytest.mark.parametrize("rejecting", ["", "static_qa"])
+def test_a_missing_declaration_blocks_once_and_never_spends_a_rework_round(
+    db_session: Session, ticket: Ticket, rejecting: str
+):
+    """AC1 and AC2: no reroute, the counter stays put, one card names the fix.
+
+    With a genuine rejection from another lane too: rework would re-run the
+    review into the same missing file, so the block still comes first and the
+    rejection rides along in its message.
+    """
+    _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
+
+    ok, _ = _reconcile_review(db_session, ticket, _members(db_session, ticket, rejecting=rejecting))
+
+    db_session.refresh(ticket)
+    assert ok is False
+    # Neither the review stage (where a held pass reruns) nor implement (where
+    # a rejection goes) is charged a round.
+    assert rework_reroute_count(db_session, ticket, REVIEW) == 0
+    assert rework_reroute_count(db_session, ticket, "implement") == 0
+    assert ticket.workflow_stage_key == REVIEW
+    assert ticket.state is TicketState.BLOCKED
+    assert ticket.block_kind is BlockKind.HUMAN_ACTION
+    cards = _human_action_cards(db_session, ticket)
+    assert len(cards) == 1, cards
+    assert "tinkercg" in cards[0].impact
+    assert ".loregarden/review.yaml" in cards[0].impact
+    if rejecting:
+        assert rejecting in cards[0].impact, "the other lane's rejection is kept for the resume"
+
+
+def test_a_non_capture_the_workspace_could_have_captured_is_still_sent_back(
+    db_session: Session, ticket: Ticket
+):
+    """AC3: today's behaviour for any other non-capture — the lane's held pass
+    reruns the review stage, and that round is counted."""
+    _declare_runner(db_session, ticket)
+    _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
+
+    ok, _ = _reconcile_review(db_session, ticket, _members(db_session, ticket))
+
+    db_session.refresh(ticket)
+    assert ok is True
+    assert ticket.state is not TicketState.BLOCKED
+    assert rework_reroute_count(db_session, ticket, REVIEW) == 1
+    assert _human_action_cards(db_session, ticket) == []
 
 
 def test_a_conforming_record_lets_the_visual_lane_pass(db_session: Session, ticket: Ticket):
