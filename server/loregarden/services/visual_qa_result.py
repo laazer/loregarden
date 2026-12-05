@@ -445,7 +445,7 @@ def latest_visual_qa_result(session: Session, ticket: Ticket) -> VisualQaResult 
 
 
 def workspace_declarations(
-    session: Session, workspace: Workspace, ticket: Ticket
+    session: Session, workspace: Workspace, ticket: Ticket | None
 ) -> tuple[list[str], list[str]]:
     """What ``workspace`` declares for a visual review of ``ticket``, and what it is missing.
 
@@ -453,7 +453,8 @@ def workspace_declarations(
     instance the lane drives, read from the ticket's own tree first) and
     `.loregarden/review.yaml` (the runner it launches). Returned as (declared,
     missing) so the lane's hold can say which of them to commit rather than
-    "no record".
+    "no record". With no ticket, the instance is read from the primary checkout
+    only, which is what the doctor asks about a workspace.
     """
     declared: list[str] = []
     missing: list[str] = []
