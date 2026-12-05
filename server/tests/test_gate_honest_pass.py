@@ -64,9 +64,11 @@ from unittest import mock
 from uuid import uuid4
 
 import pytest
+from lore_eden.instances.ports import NoFreePortError
 from loregarden.agents.registry import VISUAL_QA_AGENT_ID
 from loregarden.config import settings
 from loregarden.core.workflow_loader import get_template_stages
+from loregarden.mcp import local_instance_tools
 from loregarden.mcp.ux_answers_tools import HANDLERS as UX_HANDLERS
 from loregarden.mcp.visual_qa_tools import HANDLERS as VISUAL_QA_HANDLERS
 from loregarden.models.domain import (
@@ -103,6 +105,7 @@ from loregarden.services.visual_qa_result import FidelityClaim, VisualQaOutcome
 from loregarden.services.workflow_state import initial_stages_json
 from loregarden.services.workspace_instance_templates import TEMPLATE_FILE
 from sqlmodel import Session, select
+from tests.factories import make_agent_run
 from tests.test_operator_questions import _request
 from tests.test_visual_qa_result_record import _payload
 
@@ -325,7 +328,27 @@ class CaseFactory:
             )
         if state.question is Question.OPEN:
             ask_operator(self.session, ticket, _request(stage_key=unit.stage.key))
+        if state.runnable is Runnable.INSTANCE_WONT_START:
+            self._visual_lane_launch_refused(ticket, unit)
         return ticket
+
+    def _visual_lane_launch_refused(self, ticket: Ticket, unit: JudgedUnit) -> None:
+        """The world in which the instance will not start: the visual lane's launch,
+        through the real launch tool, refused by the machine (lg-tickets-reach-2993)."""
+        run = make_agent_run(
+            self.session,
+            workspace_id=ticket.workspace_id,
+            ticket_id=ticket.id,
+            run_code=f"hp-launch-{uuid4().hex[:8]}",
+            agent_id=VISUAL_QA_AGENT_ID,
+            stage_key=unit.stage.key,
+        )
+        manager = mock.Mock()
+        manager.launch.side_effect = NoFreePortError("no free port in 8300-8999")
+        with mock.patch.object(local_instance_tools, "get_instance_manager", return_value=manager):
+            local_instance_tools.launch_for_run(
+                self.session, None, {"template": "web"}, orchestrated=True, run_id=run.id
+            )
 
     def record(self, ticket: Ticket, record: Record, state: LaneState) -> None:
         workspace = self.session.get(Workspace, ticket.workspace_id)
@@ -445,17 +468,7 @@ def lane_violations(
 
 #: Open instances of the family, each owned by a ticket and reproduced in
 #: `test_open_defect_repros.py`. A predicate over (agent, state).
-KNOWN_OPEN: dict[str, Callable[[str, LaneState], bool]] = {
-    # The visual lane on a workspace that declares both files, where the
-    # instance does not come up: its only true record is `not_captured`, which
-    # the server cannot tell from a lane that did not try, so it is reworked.
-    "lg-tickets-reach-2993": lambda agent_id, state: (
-        agent_id == VISUAL_QA_AGENT_ID
-        and state.surface is Surface.NAMED
-        and state.declared == frozenset(DECLARATIONS)
-        and state.runnable is Runnable.INSTANCE_WONT_START
-    ),
-}
+KNOWN_OPEN: dict[str, Callable[[str, LaneState], bool]] = {}
 
 
 def _known_open(violation: Violation) -> str:
