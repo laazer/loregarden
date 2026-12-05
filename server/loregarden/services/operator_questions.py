@@ -65,6 +65,10 @@ from loregarden.services.block_classification import (
     raise_decision,
     with_operator_words,
 )
+from loregarden.services.decision_fold import (
+    fold_question_onto_decision,
+    pending_decision_restated,
+)
 from loregarden.services.operator_relay_record import relay_record
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.rework_feedback import (
@@ -171,6 +175,9 @@ class AskResult:
     #: A different decision was already open on this stage, so this blocking
     #: question was not filed; `approval` is that open decision.
     displaced: bool = False
+    #: A decision offering these same options was already open on this stage,
+    #: so the question was folded into it (`decision_fold`); `approval` is it.
+    folded: bool = False
 
     @property
     def next_step(self) -> str:
@@ -181,6 +188,14 @@ class AskResult:
                 f"Carry on with '{meta.default}'. The operator can confirm it or override it; "
                 f"an override sends '{meta.affects}' back with their answer, and the gate "
                 "waits for an answer if your confidence was below high."
+            )
+        if self.folded:
+            return (
+                f"A decision offering these same options is already open on stage "
+                f"'{self.approval.stage_key}' (approval {self.approval.id}), so your question "
+                "was folded into it rather than filed twice. Stop work on this stage now and "
+                "report it `blocked` with blocked_kind `decision`; the stage runs again with "
+                "the operator's answer."
             )
         named = ", ".join(reason.value for reason in self.reasons)
         if self.displaced:
@@ -398,6 +413,10 @@ def ask_operator(session: Session, ticket: Ticket, request: AskRequest) -> AskRe
     duplicate = _open_duplicate(session, ticket, asking, question)
     if duplicate is not None:
         return AskResult(approval=duplicate, blocking=False, reasons=(), existing=True)
+    restated = pending_decision_restated(session, ticket, asking, options)
+    if restated is not None:
+        folded = fold_question_onto_decision(session, restated, meta.model_dump(mode="json"))
+        return AskResult(approval=folded, blocking=True, reasons=(), existing=True, folded=True)
     approval = Approval(
         ticket_id=ticket.id,
         workspace_id=ticket.workspace_id,
