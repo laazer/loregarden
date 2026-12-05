@@ -20,6 +20,19 @@ class FittedState(str, Enum):
     ABSENT = "absent"
 
 
+class OversizedSkip(str, Enum):
+    """Why a kind yields no oversized candidates, when it yields none.
+
+    An empty list is two different answers, and collapsing them hides the more
+    interesting one. `NO_SAMPLE` is "we have not measured enough of this kind
+    to compare anything"; `NO_COST_SIGNAL` is "we measured it and every figure
+    we have is zero", which is a fact about the runs, not about the sample.
+    """
+
+    NO_SAMPLE = "no-sample"
+    NO_COST_SIGNAL = "no-cost-signal"
+
+
 @dataclass(frozen=True, slots=True)
 class CalibrationRecord:
     """What was measured (or explicitly not), for a threshold a caller may read.

@@ -89,6 +89,12 @@ class OperationId(StrEnum):
     INITIATIVE_AUTOPILOT_SET = "initiative_autopilot_set"
     INITIATIVE_WORK_START = "initiative_work_start"
     INITIATIVE_NEEDS_PERSON = "initiative_needs_person"
+    #: Cycles spent, and the appetite the blueprint is shaped to
+    #: (`lg-cycles-one-2852`). The read is offered to agents on the plan tool;
+    #: the two writes are the dialogs', deliberately not an agent's.
+    INITIATIVE_CYCLES = "initiative_cycles"
+    INITIATIVE_APPETITE_SET = "initiative_appetite_set"
+    INITIATIVE_BASELINE_ACCEPT = "initiative_baseline_accept"
     #: Near-twins unified to the stricter rule (`ticket_requeue.py`,
     #: `memory_discredit.py`, `survey_queue.py`, `research_record.py`).
     TICKET_REQUEUE = "ticket_requeue"
