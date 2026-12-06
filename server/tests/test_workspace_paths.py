@@ -239,9 +239,15 @@ def test_a_workspace_no_test_placed_cannot_reach_the_real_checkout(db_session):
 #: member added, renamed or re-valued fails here instead of agreeing with itself.
 REASON_VALUES = {"ordinary", "empty_repo_path", "root_not_a_directory"}
 
-#: AC-7's home for the vocabulary. NOT `models/domain/enums.py`, which is 1438
-#: lines against `MAX_FILE_LINES = 1500` and is gated on the whole staged file.
-REASON_MODULE = "loregarden.models.domain.workspace_root_enums"
+#: AC-7's home for the vocabulary, as operator question 7e2b4088 settled it
+#: (stage `plan`, resolved 2026-12-06, outcome `overridden`): the shared enums
+#: module, the one address for a domain vocabulary. The earlier topic module
+#: `models/domain/workspace_root_enums.py` is DELETED rather than kept as a
+#: re-export shim — see `test_the_topic_module_is_deleted_not_kept_as_a_shim`.
+REASON_MODULE = "loregarden.models.domain.enums"
+
+#: The module path AC-7 withdraws. No file, and no reference to it, may survive.
+WITHDRAWN_REASON_MODULE = "workspace_root" + "_enums"  # split: this file is not its own hit
 
 #: AC-10's four sites: every function in the tree that answers "why is this
 #: workspace's root what it is". `(module, attribute)`; the fourth is the
@@ -301,6 +307,111 @@ def _workspace_at(repo_path) -> "object":
     return Workspace(slug="reasoned", name="Reasoned", repo_path=str(repo_path))
 
 
+#: AC-7: each member's `#:` comment as it reads today, whitespace-normalised.
+#: AC-7 says the three members keep their value and their own comment "word for
+#: word as they are today", so the move is a relocation a reviewer can diff
+#: rather than re-read. Compared on normalised whitespace, so re-wrapping the
+#: comment to the new file's column is allowed and rewording it is not.
+MEMBER_COMMENTS = {
+    "ORDINARY": (
+        "`repo_path` records a path and the resolved root is a directory. This is also "
+        'loregarden\'s own recorded "." \u2014 a relative path that resolves against the '
+        "primary checkout is still a path (sibling lg-carry-product-823 decides whether "
+        "that rung deserves its own member)."
+    ),
+    "EMPTY_REPO_PATH": (
+        "`repo_path` is empty or whitespace, so resolving it reaches loregarden's own "
+        "checkout: the workspace reads as ready on somebody else's repository."
+    ),
+    "ROOT_NOT_A_DIRECTORY": (
+        "A path is recorded and the resolved root is not a directory \u2014 missing, or a "
+        "regular file. Nothing live hits this rung today (measured read-only on the "
+        "control-plane database 2026-12-06: 0 of 8 active workspaces)."
+    ),
+}
+
+
+#: Where AC-7's deletion grep looks, and what it skips. The criterion's own
+#: instrument is `grep -rn workspace_root_enums server client .lefthook`, which
+#: reads every text file under those trees — so the suffix list is wide rather
+#: than the three extensions the three known references happen to use, and the
+#: vendored trees are excluded because a hit in `.venv` is somebody else's file
+#: and reading 40k of them is not a unit test.
+SEARCHED_SUFFIXES = frozenset(
+    {
+        ".py",
+        ".pyi",
+        ".toml",
+        ".cfg",
+        ".ini",
+        ".sh",
+        ".yaml",
+        ".yml",
+        ".json",
+        ".md",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".cjs",
+        ".txt",
+    }
+)
+SKIPPED_DIRS = frozenset(
+    {
+        ".venv",
+        "node_modules",
+        "__pycache__",
+        ".git",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+    }
+)
+
+
+def _text_files_under(repo: Path, *relative: str) -> list[Path]:
+    found: list[Path] = []
+    for tree in relative:
+        root = repo / tree
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*")):
+            if path.suffix not in SEARCHED_SUFFIXES or not path.is_file():
+                continue
+            if SKIPPED_DIRS & set(path.relative_to(repo).parts):
+                continue
+            found.append(path)
+    return found
+
+
+def _member_comments() -> dict[str, str]:
+    """Each member's `#:` comment text, read from the class block.
+
+    Read from `inspect.getsource(WorkspaceRootReason)` rather than from the
+    module, so the answer is the same in either home and a module carrying 271
+    other `#:` comments cannot stand in for the three this AC is about.
+    """
+    import inspect
+    import re
+
+    from loregarden.models.domain import WorkspaceRootReason
+
+    comments: dict[str, str] = {}
+    pending: list[str] = []
+    for line in inspect.getsource(WorkspaceRootReason).splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#:"):
+            pending.append(stripped[2:].strip())
+            continue
+        member = re.match(r"^([A-Z][A-Z_]*) = ", stripped)
+        if member:
+            comments[member.group(1)] = " ".join(pending)
+        pending = []
+    return comments
+
+
 # ---- AC-7: the enum, its home, and exactly three members -------------------------
 
 
@@ -318,7 +429,14 @@ def test_the_reason_name_imports_from_the_domain_package():
     assert hasattr(domain, "WorkspaceRootReason")
 
 
-def test_the_reason_lives_in_its_own_topic_module():
+def test_the_reason_lives_in_the_shared_enums_module():
+    """AC-7, as amended by operator question 7e2b4088: the vocabulary's home is
+    `models/domain/enums.py`, not a topic module of its own.
+
+    Asserted on `__module__` rather than on an import, because
+    `from loregarden.models.domain import WorkspaceRootReason` is green in both
+    homes — the package star-exports both modules — so the import says nothing
+    about where the class actually lives."""
     from loregarden.models.domain import WorkspaceRootReason
 
     assert WorkspaceRootReason.__module__ == REASON_MODULE
@@ -335,13 +453,136 @@ def test_the_reason_is_a_str_enum_so_its_value_is_a_stable_machine_token():
 def test_each_member_carries_its_own_docstring_comment():
     """Weakness this kills: three members can be declared with no `#:` comment
     at all and every value assertion above still passes, leaving the operator-
-    facing vocabulary undocumented at the one place it is defined."""
-    import importlib
-    import inspect
+    facing vocabulary undocumented at the one place it is defined.
 
-    source = inspect.getsource(importlib.import_module(REASON_MODULE))
+    Scoped to the class block, not the module. The first form of this test
+    counted `#:` over the whole of `REASON_MODULE`, which was a 40-line topic
+    module where that was the same thing. In the home AC-7 settles on it is
+    not: `models/domain/enums.py` carries 271 `#:` comments for 72 other
+    classes, so a module-wide count passes with all three members stripped
+    bare. Per-member, over `inspect.getsource(WorkspaceRootReason)`, is the
+    only form that still fails for the reason it names."""
+    from loregarden.models.domain import WorkspaceRootReason
 
-    assert source.count("#:") >= len(REASON_VALUES), source
+    documented = _member_comments()
+
+    assert set(documented) == {member.name for member in WorkspaceRootReason}
+    assert all(documented.values()), documented
+
+
+def test_each_members_comment_survives_the_move_word_for_word():
+    """AC-7: the three members keep their value and their own `#:` comment word
+    for word, so relocating the class is a diff rather than a rewrite.
+
+    Weakness this kills: the test above passes with all three comments replaced
+    by `#: see the class docstring`, which is the whole operator-facing
+    vocabulary reduced to a pointer at the one place it is defined. It also
+    passes with two members' comments swapped, which is worse than losing
+    them: EMPTY_REPO_PATH's text is what AC-4 forbids printing a resolved path
+    in, and ROOT_NOT_A_DIRECTORY's is what requires it."""
+    assert _member_comments() == MEMBER_COMMENTS
+
+
+def test_the_class_docstring_moves_with_the_class():
+    """AC-7: "the class docstring moves with the class". It carries the one
+    thing neither the member list nor any consumer records — why the two
+    fallbacks are separate members at all — and a relocation that drops it
+    leaves the next reader to re-derive it from sibling 823.
+
+    Weakness this kills: `StrEnum` subclasses inherit a usable `__doc__`
+    (`str(object=...) -> str` on some versions, the parent enum's on others),
+    so `assert WorkspaceRootReason.__doc__` alone passes on a class with no
+    docstring written at all. The distinguishing clause is asserted instead."""
+    from loregarden.models.domain import WorkspaceRootReason
+
+    docstring = " ".join((WorkspaceRootReason.__doc__ or "").split())
+
+    assert "Which rung of the root resolution a workspace landed on." in docstring
+    assert "separate operator" in docstring, docstring
+
+
+def test_the_topic_module_is_deleted_not_kept_as_a_shim():
+    """AC-7: `models/domain/workspace_root_enums.py` is DELETED, and all three
+    references move with it — `pyproject.toml:375`, the
+    `from ... workspace_root_enums import *` line in `models/domain/__init__.py`,
+    and this file's own `REASON_MODULE`.
+
+    Weakness this kills, and the reason this test exists at all: a re-export
+    shim left at the old path
+
+        from loregarden.models.domain.enums import WorkspaceRootReason  # noqa: F401
+
+    type-checks clean, keeps every import green, and makes
+    `test_the_reason_lives_in_the_shared_enums_module` pass — because
+    `__module__` follows the class, not the file it is imported through. It
+    leaves two answers to one question about where the vocabulary lives, which
+    is the same defect AC-1 is written against in a different spelling. Only
+    the file's absence separates a move from a copy.
+
+    Searched over the whole tree rather than the three known lines, because a
+    reference the amendment did not enumerate is exactly the one that keeps the
+    old path alive."""
+    repo = _server_dir().parent
+    assert not (
+        _server_dir() / "loregarden" / "models" / "domain" / f"{WITHDRAWN_REASON_MODULE}.py"
+    ).exists()
+
+    offenders = [
+        f"{path.relative_to(repo)}:{number}"
+        for path in _text_files_under(repo, "server", "client/src", ".lefthook")
+        if path != Path(__file__).resolve()
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if WITHDRAWN_REASON_MODULE in line
+    ]
+    assert offenders == [], offenders
+
+
+def test_the_domain_package_star_imports_the_enums_home_exactly_once():
+    """AC-7: the `from ... workspace_root_enums import *` line in
+    `models/domain/__init__.py` "goes away entirely, not re-pointed".
+
+    Weakness this kills: re-pointing that line at the new home satisfies the
+    deletion grep above — the withdrawn name is gone from it — and leaves a
+    second, duplicate star-import of `enums` beside the one already at `:24`.
+    Two lines importing the same module is the leftover of a move that was
+    edited rather than finished, and nothing else here would say so."""
+    init = (_server_dir() / "loregarden" / "models" / "domain" / "__init__.py").read_text(
+        encoding="utf-8"
+    )
+
+    importers = [
+        line
+        for line in init.splitlines()
+        if line.startswith("from loregarden.models.domain.enums import")
+    ]
+
+    assert len(importers) == 1, importers
+
+
+def test_the_enums_home_stays_under_the_organization_gates_file_cap():
+    """AC-7: the operator settled the home as `models/domain/enums.py` "with a
+    split only if that file crosses 1500 lines", and the spec round measured
+    1443 + 23 = 1466 against `MAX_FILE_LINES = 1500`. That headroom is the
+    reason no split is in scope, so it is asserted here rather than left as a
+    number in a checkpoint.
+
+    Weakness this kills: the gate that owns this cap
+    (`.lefthook/scripts/py_organization_check.py`) is diff-scoped and runs on
+    *staged* files, so a landing that does not stage `enums.py` never checks
+    it, and the next change to that file inherits a gate failure it did not
+    cause. The cap is read from the gate rather than hardcoded, so the two
+    cannot drift."""
+    import re
+
+    gate = (_server_dir().parent / ".lefthook" / "scripts" / "py_organization_check.py").read_text(
+        encoding="utf-8"
+    )
+    cap = int(re.search(r"^MAX_FILE_LINES = (\d+)", gate, re.MULTILINE).group(1))
+
+    home = _server_dir() / Path(*REASON_MODULE.split(".")).with_suffix(".py")
+    measured = len(home.read_text(encoding="utf-8").splitlines())
+
+    assert measured <= cap, f"{home.name} is {measured} lines against MAX_FILE_LINES = {cap}"
 
 
 # ---- AC-8: one producer, three rungs, in one precedence --------------------------
@@ -664,6 +905,27 @@ def test_an_override_re_enables_arg_type_for_the_enum_and_every_consumer():
 
     named = {module for block in enabling for module in block["module"]}
     assert ARG_TYPE_MODULES <= named, ARG_TYPE_MODULES - named
+
+
+def test_the_override_does_not_name_the_four_sites_that_branch_on_a_bool():
+    """The ticket's out-of-scope, asserted: after AC-13's centralisation the
+    four swapped modules hold no `match` over `WorkspaceRootReason`, so
+    `arg-type` there would guard nothing and there is no arm-deletion
+    measurement to run. The block stays exactly the modules that branch on the
+    reason, which is what makes a future member fail type-checking at the sites
+    that must decide it.
+
+    Weakness this kills: `ARG_TYPE_MODULES <= named` above is a subset check,
+    so adding every workspace-touching module to the block — or leaving the
+    withdrawn `workspace_root_enums` entry in it beside the new home — passes
+    it while turning the list into a thing nobody can read a guarantee off.
+    (The withdrawn entry is caught by the deletion grep; these four are not
+    caught by anything else.)"""
+    overrides = _mypy_config().get("overrides", [])
+    enabling = [block for block in overrides if "arg-type" in block.get("enable_error_code", [])]
+    named = {module for block in enabling for module in block["module"]}
+
+    assert named & {module for module, _ in BARE_IS_DIR_SITES} == set(), named
 
 
 # ---------------------------------------------------------------------------------
