@@ -481,3 +481,47 @@ def test_a_check_that_is_genuinely_broken_still_reads_as_a_bug_in_the_check(
 
     assert finding.status is DoctorStatus.FAIL
     assert "bug in the check itself" in finding.remediation
+
+
+# ---- lg-carry-product-2117 AC-4 and AC-10: `_repo_gap` becomes an exhaustive
+# ---- consumer of the reason, and the two fallbacks keep their own words ----------
+
+
+def test_the_doctors_two_fallbacks_still_read_differently(
+    db_session: Session, tmp_path: Path, gates, monkeypatch
+):
+    """AC-4 on the doctor's channel. `_repo_gap` already distinguished the two
+    fallbacks in prose; re-typing it over `WorkspaceRootReason` must not collapse
+    them.
+
+    Weakness this kills: a `match` whose two fallback arms share one
+    `ReadinessGap` is total and type-checks clean. The empty-string finding must
+    name the slug and `repo_path` and NOT the resolved stand-in root; the
+    missing-root finding must name the path it looked at.
+    """
+    stand_in = _standing_in_for_loregarden(tmp_path, monkeypatch)
+    missing = tmp_path / "gone"
+
+    empty_ws = _workspace(db_session, "")
+    empty = _finding(db_session, empty_ws, resolve_workspace_root(empty_ws))
+    absent = _finding(db_session, _workspace(db_session, str(missing)), missing)
+
+    assert empty.status is DoctorStatus.FAIL, empty.finding
+    assert absent.status is DoctorStatus.FAIL, absent.finding
+    assert empty.finding != absent.finding
+    assert str(stand_in) not in f"{empty.finding} {empty.remediation}"
+    assert str(missing) in absent.finding
+
+
+def test_the_doctor_passes_a_workspace_whose_root_is_an_ordinary_repository(
+    db_session: Session, tmp_path: Path, gates, monkeypatch
+):
+    """The ORDINARY arm of the same match, pinned so an exhaustive consumer that
+    returns a gap for every member cannot pass the two fallback tests alone."""
+    _standing_in_for_loregarden(tmp_path, monkeypatch)
+    repo = _git_init(tmp_path / "repo")
+    _declare_both(repo)
+
+    finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
+
+    assert finding.status is DoctorStatus.PASS, finding.finding
