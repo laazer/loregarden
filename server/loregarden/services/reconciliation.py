@@ -92,6 +92,7 @@ from loregarden.services.invariant_registry import (
     LANDINGS_CARRY_THE_WORK,
     LANDINGS_SURVIVE_THEIR_BRANCH,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
+    NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
@@ -516,6 +517,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # requeue, a hand move): every answer on it would move a stage it no longer
     # describes (lg-workflow-integrity-2759). Closed as superseded.
     _invariant(STALE_PARKS_ARE_CLOSED),
+    # An ordering edge a no-diff ticket got from prose its plan wrote
+    # ("server/loregarden/ — UNTOUCHED"), holding it behind siblings it shares
+    # no file with (lg-intervention-guards-3014). Removed.
+    _invariant(NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP),
     # A ticket re-blocked on a report its stage's requeue superseded: the
     # orchestrator's pass read the old run's `report:blocked` (blob-sprite-studio-227).
     # Report-only: running the stage again is the operator's call.

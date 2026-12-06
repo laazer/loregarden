@@ -200,6 +200,13 @@ EFFORT_OPTIONS_BY_ADAPTER: dict[str, list[dict[str, str]]] = {
 }
 
 VALID_CLI_ADAPTERS = {opt["id"] for opt in CLI_ADAPTER_OPTIONS}
+_ADAPTER_LABELS = {opt["id"]: opt["label"] for opt in CLI_ADAPTER_OPTIONS}
+
+
+def adapter_label(adapter: str) -> str:
+    """The adapter's name as the settings UI spells it, or the id when unknown."""
+    return _ADAPTER_LABELS.get(adapter, adapter)
+
 
 #: The adapter id that means "no opinion — inherit from the level below".
 #: Not a provider; it is the absence of a choice, spelled so a stored setting can
@@ -440,12 +447,17 @@ def resolve_model_for_adapter(
     ticket_model: str = "",
     stage_model: str = "",
     agent_model: str = "",
+    fallback_model: str = "",
 ) -> str:
     """Resolve the model id for one concrete adapter.
 
     Precedence (shared by every surface): env → ticket → stage → agent →
     workspace → global settings. Callers must only pass stage/agent pins that
     belong to this adapter (see ``adapter_model_pins_apply``).
+
+    ``fallback_model`` is a fallback-chain entry's own model
+    (`services.provider_fallback`). It takes the workspace tier, ahead of the
+    workspace's own field for this adapter, so env and ticket pins still win.
     """
     if adapter not in MODEL_PIN_ADAPTERS:
         return ""
@@ -457,7 +469,7 @@ def resolve_model_for_adapter(
             ticket_model,
             stage_model,
             agent_model,
-            ws.claude_model,
+            fallback_model or ws.claude_model,
             settings.claude_model,
         )
     if adapter == CliAdapter.CURSOR:
@@ -466,7 +478,7 @@ def resolve_model_for_adapter(
             ticket_model,
             stage_model,
             agent_model,
-            ws.cursor_model,
+            fallback_model or ws.cursor_model,
             settings.cursor_model,
         )
     if adapter == CliAdapter.CODEX:
@@ -475,7 +487,7 @@ def resolve_model_for_adapter(
             ticket_model,
             stage_model,
             agent_model,
-            ws.codex_model,
+            fallback_model or ws.codex_model,
             settings.codex_model,
         )
     if adapter == CliAdapter.OPENCODE:
@@ -484,7 +496,7 @@ def resolve_model_for_adapter(
             ticket_model,
             stage_model,
             agent_model,
-            ws.opencode_model,
+            fallback_model or ws.opencode_model,
             settings.opencode_model,
         )
     # lmstudio
@@ -493,7 +505,7 @@ def resolve_model_for_adapter(
         ticket_model,
         stage_model,
         agent_model,
-        ws.lmstudio_model,
+        fallback_model or ws.lmstudio_model,
         settings.lmstudio_model,
     )
 
@@ -503,8 +515,11 @@ def resolve_effort_for_adapter(
     workspace: Workspace | None,
     *,
     ticket_effort: str = "",
+    fallback_effort: str = "",
 ) -> str:
     """Resolve the reasoning-effort level for one concrete adapter.
+
+    ``fallback_effort`` takes the workspace tier, as ``fallback_model`` does.
 
     Same precedence chain as ``resolve_model_for_adapter`` minus the stage/agent
     tiers, which carry no effort pin. An unsupported level is dropped rather than
@@ -518,24 +533,30 @@ def resolve_effort_for_adapter(
     env_key = f"LOREGARDEN_{adapter.upper()}_EFFORT"
     if adapter == CliAdapter.CLAUDE:
         resolved = _first_set(
-            os.environ.get(env_key, ""), ticket_effort, ws.claude_effort, settings.claude_effort
+            os.environ.get(env_key, ""),
+            ticket_effort,
+            fallback_effort or ws.claude_effort,
+            settings.claude_effort,
         )
     elif adapter == CliAdapter.CURSOR:
         resolved = _first_set(
-            os.environ.get(env_key, ""), ticket_effort, ws.cursor_effort, settings.cursor_effort
+            os.environ.get(env_key, ""),
+            ticket_effort,
+            fallback_effort or ws.cursor_effort,
+            settings.cursor_effort,
         )
     elif adapter == CliAdapter.OPENCODE:
         resolved = _first_set(
             os.environ.get(env_key, ""),
             ticket_effort,
-            ws.opencode_effort,
+            fallback_effort or ws.opencode_effort,
             settings.opencode_effort,
         )
     else:
         resolved = _first_set(
             os.environ.get(env_key, ""),
             ticket_effort,
-            ws.lmstudio_effort,
+            fallback_effort or ws.lmstudio_effort,
             settings.lmstudio_effort,
         )
 
