@@ -1,5 +1,9 @@
-"""Enums for durable memory: the outcome ladder (178), the relation vocabulary,
-and what one retrieval over the memory layer was able to read.
+"""Enums for durable memory: the relation vocabulary, and what one retrieval
+over the memory layer was able to read.
+
+The outcome ladder moved to `outcome_enums.OutcomeRung` when it stopped being
+the memory layer's private answer and became the run's own
+(lg-verdict-outcome-137).
 
 Split out of `enums.py`, which had reached its size cap. The briefing/retrieval
 family joined them for the same reason, and because they belong together:
@@ -11,21 +15,6 @@ them, so every existing importer is unaffected.
 from __future__ import annotations
 
 from enum import Enum
-
-
-class LearningOutcomeRung(str, Enum):
-    """How a run a learning was surfaced into actually ended (lg-improved-memory-178).
-
-    Derived from what the control plane recorded about the run — gate
-    evaluations, reroute ledgers, block classifications — and never from what
-    the run's agent said about itself. Ordered best to worst; when a run earns
-    several, the worst one is its rung.
-    """
-
-    CLEAN_PASS = "clean_pass"
-    PASSED_AFTER_AUTOFIX = "passed_after_autofix"
-    REROUTED = "rerouted"
-    BLOCKED = "blocked"
 
 
 class MemoryRelationType(str, Enum):

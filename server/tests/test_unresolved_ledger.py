@@ -10,8 +10,10 @@ fails until the module exists, which is the intended RED for test-design.
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
+from dataclasses import fields
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -1508,3 +1510,26 @@ def test_proven_evidence_held_open_is_detected_and_repaired(db_session, tmp_path
     assert PROVEN_EVIDENCE_IS_NOT_HELD_OPEN.repair(db_session, found) == 1
     assert EVIDENCE not in _open_names(db_session, ticket)
     assert proven_evidence_held_open(db_session) == []
+
+
+# --------------------------------------------------------------------------- #
+# Module-shape pins carried from lg-verdict-outcome-135/136
+# --------------------------------------------------------------------------- #
+
+
+def test_ledger_payload_models_exist():
+    assert {f.name for f in fields(ledger.LedgerActor)} >= {"agent_id", "stage_key"}
+    assert hasattr(ledger, "UnresolvedOpenPayload")
+    assert hasattr(ledger, "UnresolvedWaiverPayload")
+    assert hasattr(ledger, "UnresolvedClearPayload")
+
+
+def test_no_gate_producer_import_in_ledger_or_stage_verdict():
+    for relative in ("services/unresolved_ledger.py", "services/stage_verdict.py"):
+        tree = ast.parse((_SOURCE_ROOT / relative).read_text(encoding="utf-8"), filename=relative)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert "gate_producer" not in alias.name
+            if isinstance(node, ast.ImportFrom) and node.module:
+                assert "gate_producer" not in node.module
