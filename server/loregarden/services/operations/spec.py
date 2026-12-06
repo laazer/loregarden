@@ -110,6 +110,10 @@ class OperationId(StrEnum):
     #: (`push_footprint_operations.py`).
     PUSH_FOOTPRINTS = "push_footprints"
     PUSH_FOOTPRINT_SET = "push_footprint_set"
+    #: A workspace's provider fallback chain (`fallback_chain_operations.py`).
+    FALLBACK_CHAIN = "fallback_chain"
+    FALLBACK_CHAIN_SET = "fallback_chain_set"
+    PROVIDER_UNAVAILABILITY_CLEAR = "provider_unavailability_clear"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"

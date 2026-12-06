@@ -62,7 +62,6 @@ from loregarden.services.capacity_errors import CapacityUnavailable
 from loregarden.services.capacity_line import renew_orchestration_lease, wait_while_line_moves
 from loregarden.services.cli_settings import (
     get_ticket_orchestration_runtime,
-    resolve_effective_adapter,
 )
 from loregarden.services.docker_leases import (
     DockerReservation,
@@ -70,6 +69,7 @@ from loregarden.services.docker_leases import (
     reserve,
 )
 from loregarden.services.orchestration_capacity import parent_lease_for
+from loregarden.services.provider_fallback import resolve_dispatch_choice
 from loregarden.services.run_cancellation import cancel_requested
 from loregarden.services.run_wait_log import RunWaitLog
 from loregarden.services.stage_docker_capacity import stage_docker_capacity
@@ -105,10 +105,15 @@ class HostCapacityUnavailable(CapacityUnavailable):
 
 
 def runtime_for_run(session: Session, run: AgentRun) -> CliAdapter:
-    """The adapter this run will execute on, resolved the way the executor does."""
+    """The adapter this run will execute on, resolved the way the executor does.
+
+    Through the fallback chain too: a stage moved off a provider is sized as the
+    provider it will actually spawn, or it books the shared host as the wrong one.
+    """
     ticket = session.get(Ticket, run.ticket_id) if run.ticket_id else None
     workspace = session.get(Workspace, run.workspace_id) if run.workspace_id else None
-    adapter = resolve_effective_adapter(
+    adapter = resolve_dispatch_choice(
+        session,
         workspace=workspace,
         ticket_adapter=(
             get_ticket_orchestration_runtime(ticket).cli_adapter
@@ -116,7 +121,9 @@ def runtime_for_run(session: Session, run: AgentRun) -> CliAdapter:
             else CliAdapter.DEFAULT
         ),
         agent_id=run.agent_id,
-    )
+        ticket_id=run.ticket_id or "",
+        stage_key=run.stage_key,
+    ).adapter
     try:
         return CliAdapter(adapter)
     except ValueError:

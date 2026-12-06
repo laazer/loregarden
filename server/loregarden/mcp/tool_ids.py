@@ -92,6 +92,9 @@ class McpTool(StrEnum):
     PRIORITIZE_CAPACITY_LEASE = "loregarden_prioritize_capacity_lease"
     PUSH_FOOTPRINTS = "loregarden_push_footprints"
     SET_PUSH_FOOTPRINT = "loregarden_set_push_footprint"
+    FALLBACK_CHAIN = "loregarden_fallback_chain"
+    SET_FALLBACK_CHAIN = "loregarden_set_fallback_chain"
+    CLEAR_PROVIDER_UNAVAILABLE = "loregarden_clear_provider_unavailable"
     LIST_INSTANCES = "loregarden_list_instances"
     LIST_UI_ACTIONS = "loregarden_list_ui_actions"
     INVOKE_UI_ACTION = "loregarden_invoke_ui_action"
@@ -323,6 +326,8 @@ READ_ONLY_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.BRANCH_MOVES,
         # The per-command push footprints a workspace's hooks read.
         McpTool.PUSH_FOOTPRINTS,
+        # The chain and the live marks; a credential-source probe, no values.
+        McpTool.FALLBACK_CHAIN,
         McpTool.DOCKER_CAPACITY_STATUS,
         # The queue's rows, plus one GitHub read of a testing entry's checks.
         McpTool.MERGE_QUEUE_STATUS,

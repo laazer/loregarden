@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { LedgerVisit } from "../api/types";
 import { duration } from "../lib/duration";
 import { ACTIVE_LEDGER_STATUSES } from "../lib/ledgerStatus";
+import { switchBadgeText } from "../lib/providerFallback";
 import { formatLocalTimestamp } from "../lib/timestamps";
 import { Button } from "./ui/Button";
 import { PaneSkeleton } from "./ui/PaneSkeleton";
@@ -47,34 +48,44 @@ function VisitRow({
         </div>
 
         <ul style={{ margin: "6px 0 0", padding: 0, listStyle: "none" }}>
-          {visit.attempts.map((attempt) => (
-            <li key={attempt.run_id}>
-              <Button
-                variant="plain"
-                disabled={!onOpenRunLog}
-                onClick={() => onOpenRunLog?.(attempt.run_id)}
-                style={{
-                  display: "block",
-                  width: "100%",
-                  textAlign: "left",
-                  fontFamily: "var(--mono)",
-                  fontSize: "var(--fs-micro)",
-                  color: "var(--txl)",
-                  padding: "3px 0",
-                  border: "none",
-                  background: "transparent",
-                  cursor: onOpenRunLog ? "pointer" : "default",
-                }}
-              >
-                {attempt.agent_id}
-                {attempt.skill_name ? ` · ${attempt.skill_name}` : ""} · {attempt.status}
-                {attempt.duration_seconds !== null ? ` · ${duration(attempt.duration_seconds)}` : ""}
-                {/* Duration alone says how long, never when — the ledger is read
-                    to place an attempt against something outside it. */}
-                {attempt.started_at ? ` · ${formatLocalTimestamp(attempt.started_at)}` : ""}
-              </Button>
-            </li>
-          ))}
+          {visit.attempts.map((attempt) => {
+            // Text inside the attempt's own button: no new focus stop, and the
+            // switch is read, never only coloured or hidden in a title.
+            const switched = switchBadgeText(attempt);
+            return (
+              <li key={attempt.run_id}>
+                <Button
+                  variant="plain"
+                  disabled={!onOpenRunLog}
+                  onClick={() => onOpenRunLog?.(attempt.run_id)}
+                  style={{
+                    display: "block",
+                    width: "100%",
+                    textAlign: "left",
+                    fontFamily: "var(--mono)",
+                    fontSize: "var(--fs-micro)",
+                    color: "var(--txl)",
+                    padding: "3px 0",
+                    border: "none",
+                    background: "transparent",
+                    cursor: onOpenRunLog ? "pointer" : "default",
+                  }}
+                >
+                  {attempt.agent_id}
+                  {attempt.skill_name ? ` · ${attempt.skill_name}` : ""} · {attempt.status}
+                  {attempt.duration_seconds !== null ? ` · ${duration(attempt.duration_seconds)}` : ""}
+                  {/* Duration alone says how long, never when — the ledger is read
+                      to place an attempt against something outside it. */}
+                  {attempt.started_at ? ` · ${formatLocalTimestamp(attempt.started_at)}` : ""}
+                  {switched ? (
+                    <span style={{ display: "block", color: "var(--amb, var(--txm))" }}>
+                      {switched}
+                    </span>
+                  ) : null}
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       </div>
     </li>

@@ -4,6 +4,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { api } from "../../api/client";
 import type { LedgerVisit } from "../../api/types";
 import { duration } from "../../lib/duration";
+import ledgerFixture from "../../test/fixtures/prod-shape/ticket-history-ledger.json";
+import type { TicketLedger } from "../../api/types";
 import { RunLedgerPanel } from "../RunLedgerPanel";
 
 jest.mock("../../api/client");
@@ -197,4 +199,37 @@ it("disables attempt buttons and does not throw on click when onOpenRunLog is no
   const button = await screen.findByRole("button", { name: /backend_implementer/ });
   expect(button).toBeDisabled();
   expect(() => fireEvent.click(button)).not.toThrow();
+});
+
+describe("a run that moved providers", () => {
+  it("is badged on its own attempt button, naming both providers and the cause", async () => {
+    // The worked ticket over the prod-shape scenario: one retry moved off Codex.
+    mockApi.ticketLedger.mockResolvedValue(ledgerFixture as unknown as TicketLedger);
+    const onOpenRunLog = jest.fn();
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <RunLedgerPanel ticketId="t1" onOpenRunLog={onOpenRunLog} />
+      </QueryClientProvider>,
+    );
+
+    const badges = await screen.findAllByText("Codex → Claude · out of quota");
+    expect(badges).toHaveLength(1);
+    const button = badges[0].closest("button");
+    expect(button).not.toBeNull();
+    fireEvent.click(button as HTMLButtonElement);
+    expect(onOpenRunLog).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no badge when a provider field is missing", async () => {
+    mockApi.ticketLedger.mockResolvedValue({
+      visits: [visit({ attempts: [attempt({ switched_from: "codex", ran_on: "", switch_cause: "usage_limit" })] })],
+      total_runs: 1,
+      reworked_stages: [],
+      total_seconds: 30,
+    });
+    renderPanel();
+
+    await screen.findByRole("button", { name: /backend_implementer/ });
+    expect(screen.queryByText(/→/)).not.toBeInTheDocument();
+  });
 });
