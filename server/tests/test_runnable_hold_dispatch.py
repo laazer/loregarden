@@ -11,7 +11,12 @@ the autopilot log". So this covers, one test per path:
   * `work_admission.start_orchestration_admitted`
   * `queue_refusals.refused_before_claim`    — the parallel queue, pre-claim
   * `start_ready_work`                       — the board's Start now, structured
+  * `loregarden_start_initiative_work`       — the same answer over MCP (AC6)
   * `OrchestrationCallbackService.start_stage` — NOT held (AC1, out_of_scope)
+  * `loregarden_start_stage` (`_start_stage`)  — NOT held, at the MCP entry
+                                                 point itself (AC9)
+  * `begin_external_stage`, and the external arm of `start_orchestration`
+                                               — NOT held (AC10)
 
 A childless MILESTONE is a leaf here too (operator decision d1dc0dd7), so
 the autopilot section below covers the unscoped assembly as well as the leaf
@@ -28,6 +33,7 @@ test says which fact it is exercising.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -36,8 +42,10 @@ from loregarden.models.domain import (
     AgentSlot,
     AutopilotEvent,
     AutopilotUpdate,
+    ExternalHarness,
     InitiativePlan,
     OrchestrationDriver,
+    OrchestrationRun,
     QueuedRun,
     QueueEntryKind,
     StageStatus,
@@ -46,10 +54,15 @@ from loregarden.models.domain import (
     StartWorkStatus,
     Ticket,
     TicketState,
+    Workspace,
     utcnow,
 )
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.child_readiness import unmet_for
+from loregarden.services.external_harness import (
+    begin_external_stage,
+    start_external_orchestration,
+)
 from loregarden.services.initiative_autopilot import (
     autopilot_view,
     run_autopilot,
@@ -75,6 +88,7 @@ from tests.test_initiative_graph import (  # noqa: F401 - fixtures are used by n
     queue_fixture,
     workspaces_fixture,
 )
+from tests.worktree_helpers import make_repo
 
 
 @pytest.fixture(autouse=True)
@@ -85,6 +99,11 @@ def _state_only_readiness():
         side_effect=lambda session, child, _workspace: unmet_for(session, child, None),
     ):
         yield
+
+
+#: The stage that would add the missing criteria, and therefore the one AC1
+#: and AC10 require to stay reachable for a held leaf.
+CRITERIA_STAGE_KEY = "spec"
 
 
 def _strip_criteria(session: Session, ticket: Ticket) -> Ticket:
@@ -678,3 +697,152 @@ def test_a_queued_single_stage_start_is_not_held_by_the_parallel_queue(db_sessio
         "a queued single-stage start must still reach its lane: "
         f"refused with {entry.failure_reason!r}"
     )
+
+
+# ---- AC6: the MCP reply carries the structured outcome ----------------------
+
+
+def test_the_mcp_start_initiative_work_reply_carries_the_hold(db_session, plan, queue):
+    """AC6: `loregarden_start_initiative_work` is the transport an agent uses for
+    the board's Start now, and it is the one surface AC4/AC5 do not cover.
+
+    Weakness this kills: `_start_work`'s annotation could regress to
+    `dict[str, str]` — or `operation_tools` could stringify the outcome on its
+    way out — and every other test in this file would still pass, because they
+    read the Python object (AC4) or the REST response (AC5). So this asserts on
+    the tool's JSON TEXT, which is the only place that coercion is observable.
+
+    The runnable sibling in the same call is the mutant killer twice over: a
+    reply that carried `start_hold` on every entry, and one that refused every
+    ticket, both pass "the held entry carries the hold".
+    """
+    initiative, held, ready = plan
+
+    reply = json.loads(
+        execute_tool(
+            db_session,
+            "loregarden_start_initiative_work",
+            normalize_tool_arguments(
+                "loregarden_start_initiative_work",
+                {"initiative_id": initiative.external_id, "ticket_ids": [held.id, ready.id]},
+            ),
+        )
+    )
+
+    refusal = reply[held.id]
+    assert refusal["status"] == StartWorkStatus.REFUSED.value
+    assert refusal["start_hold"]["codes"] == [StartHoldCode.NO_CRITERIA.value]
+    assert refusal["start_hold"]["clear_action"] == StartHoldClearAction.ADD_CRITERIA.value
+    assert refusal["start_hold"]["reasons"][StartHoldCode.NO_CRITERIA.value].strip()
+    # The control: the sibling is queued and carries no hold, so neither
+    # "refuse everything" nor "attach a hold to everything" passes.
+    assert reply[ready.id]["status"] == StartWorkStatus.QUEUED.value
+    assert reply[ready.id]["start_hold"] is None
+
+
+# ---- AC9: the MCP single-stage entry point is NOT held ----------------------
+
+
+def test_the_mcp_start_stage_tool_is_not_held_on_a_held_leaf(db_session, plan):
+    """AC9: `loregarden_start_stage` -> `operations.run_callbacks._start_stage`.
+
+    Weakness this kills: `test_starting_one_stage_on_a_held_leaf_is_allowed`
+    reaches `OrchestrationCallbackService.start_stage`, one layer BELOW the
+    named entry point. A `refuse_held_start` added to `_start_stage` (the
+    obvious place, since it sits beside `admit_named_start` and `run_admitted`,
+    which is where `start_orchestration`'s hold lives) passes that test and
+    locks every criteria-less leaf out of the stage that would add criteria.
+    Asserted end to end over `execute_tool`, so the refusal has nowhere to hide.
+    """
+    _, held, _ = plan
+    QueueLaneService(db_session).slots.initialize_slots()
+    run = OrchestrationCallbackService(db_session).start_orchestration_run(
+        held, driver=OrchestrationDriver.EXTERNAL_MCP, profile_slug="default"
+    )
+
+    reply = json.loads(
+        execute_tool(
+            db_session,
+            "loregarden_start_stage",
+            normalize_tool_arguments(
+                "loregarden_start_stage",
+                {"run_id": run.id, "stage_key": held.workflow_stage_key},
+            ),
+        )
+    )
+
+    assert reply["ok"] is True
+    assert reply["stage_key"] == held.workflow_stage_key
+    db_session.refresh(held)
+    assert held.workflow_stage_status is StageStatus.RUNNING
+
+
+# ---- AC10: begin_external_stage is NOT held, and its run can be opened ------
+
+
+def test_the_external_harness_start_opens_a_run_for_a_held_leaf(db_session, plan):
+    """AC10, first half: `_start_orchestration`'s external arm is not refused.
+
+    Weakness this kills: the external arm returns via
+    `start_external_orchestration` BEFORE `start_orchestration_admitted`, which
+    is where `refuse_held_start` lives. An implementer reading AC2 ("start
+    orchestration refuses a held leaf") can close that gap by hoisting the
+    refusal above the `external_harness` branch — and no other test in this file
+    notices, because they all drive the builtin arm. Hoisting it makes AC1's
+    `begin_external_stage` exemption unreachable: that call REQUIRES an
+    orchestration run, and this is the only path that opens one for a held
+    ticket.
+    """
+    _, held, _ = plan
+
+    view = json.loads(
+        execute_tool(
+            db_session,
+            "loregarden_start_orchestration",
+            normalize_tool_arguments(
+                "loregarden_start_orchestration",
+                {"ticket_id": held.external_id, "external_harness": "claude_code"},
+            ),
+        )
+    )
+
+    run = db_session.get(OrchestrationRun, view["id"])
+    assert run is not None
+    assert run.ticket_id == held.id
+    assert run.external_harness is ExternalHarness.CLAUDE_CODE
+
+
+def test_begin_external_stage_hands_out_the_stage_that_would_add_the_criteria(
+    db_session, plan, tmp_path
+):
+    """AC10, second half: `external_harness.begin_external_stage` is not held.
+
+    Weakness this kills: a hold placed in `begin_external_stage` (or in
+    `_begin_external_stage`, beside the `refuse_held_dispatch` already there for
+    prerequisites) is invisible to every other test here — the single-stage
+    tests go through `OrchestrationCallbackService.start_stage` and the queue,
+    never through the external protocol. The assertion is that the view names
+    the asked-for stage and carries a run to execute, not merely that nothing
+    raised: `_begin_external_stage` answers a refusal by RETURNING a view whose
+    `message` explains it and whose `runs` are empty, so "it did not raise" is
+    passed by a hold too.
+
+    The stage is named explicitly because the unnamed arm goes through
+    `before_next_stage`, which answers with `ticket.blocking_issues` rather than
+    a stage view.
+    """
+    _, held, _ = plan
+    # The real repo is the only part of this path that is not about the hold:
+    # checking a stage out renders its prompt against the ticket's worktree, and
+    # `workspaces` points at a `/tmp` path that does not exist.
+    workspace = db_session.get(Workspace, held.workspace_id)
+    workspace.repo_path = str(make_repo(tmp_path / "held-leaf-repo", name="held-leaf"))
+    db_session.add(workspace)
+    db_session.commit()
+    run = start_external_orchestration(db_session, held, harness=ExternalHarness.CLAUDE_CODE)
+
+    view = begin_external_stage(db_session, run, stage_key=CRITERIA_STAGE_KEY)
+
+    assert view.stage_key == CRITERIA_STAGE_KEY
+    assert view.runs, f"the harness got no run to execute: {view.message!r}"
+    assert "criteria" not in (view.message or "").lower()
