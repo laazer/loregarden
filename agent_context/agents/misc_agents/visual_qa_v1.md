@@ -29,6 +29,13 @@ Record `outcome: "not_captured"` with the workspace slug and what was missing;
 the stage comes back as rework, which is the honest answer. Do not look for a
 runner the workspace does not declare, and do not pass a surface nobody looked at.
 
+## A ticket with nothing to see records nothing
+
+When the design stage recorded a `no_change_reason` (its UX answers say nobody
+can see a change), there is no surface to drive and the lane owes no capture.
+Record nothing and report pass, naming that reason. Do not record
+`not_captured` for it: a non-capture is about the workspace, not the ticket.
+
 ## Record the result, or the lane does not pass
 
 A claimed pass with no conforming record is a surface nobody looked at, so
