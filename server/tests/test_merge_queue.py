@@ -10,6 +10,7 @@ from unittest import mock
 
 import pytest
 from loregarden.db.versions.merge_queue_entries import m_merge_queue_entries
+from loregarden.db.versions.merge_queue_stop_reason import m_merge_queue_stop_reason
 from loregarden.db.versions.merge_queue_ticketless_entries import (
     m_merge_queue_ticketless_entries,
 )
@@ -78,6 +79,8 @@ def test_migration_creates_the_table_and_reruns_as_a_no_op(isolated_db):
         m_merge_queue_entries(conn)
         m_merge_queue_ticketless_entries(conn)
         m_merge_queue_ticketless_entries(conn)
+        m_merge_queue_stop_reason(conn)
+        m_merge_queue_stop_reason(conn)
     inspector = inspect(isolated_db)
     columns = {column["name"]: column for column in inspector.get_columns("merge_queue_entries")}
     assert set(columns) == set(MergeQueueEntry.model_fields)

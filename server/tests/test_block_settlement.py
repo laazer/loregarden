@@ -322,12 +322,22 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/gate_recovery.py:_block_after_gate_failure": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
+    "services/gate_recovery.py:_park_on_unrun_gate": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/gate_parked_sweep.py:block_parked": "settles",
+    "services/parent_gate_budget.py:block_spent": "settles",
     "services/unasked_awaits.py:block_unasked_awaits": "settles",
     "services/orchestration_callbacks.py:pause_for_rework_decision": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
     "services/parallel_stage.py:_block_on_checkout_failure": "settles",
+    "services/parallel_stage.py:_block_on_environment_fault": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
+    "services/parallel_stage.py:_park_on_usage_limit": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/parallel_stage.py:_route_parallel_stage_failures": "settles",
     "services/parallel_stage.py:reconcile_parallel_stage": "settles",
     "services/run_completion.py:_reroute_or_block_for_rework": "settles",
@@ -349,6 +359,9 @@ BLOCK_WRITERS: dict[str, str] = {
     ),
     "services/criterion_gate.py:_block": "delegates: orchestration_callbacks.block_ticket",
     "services/readiness_gate.py:block_if_unready": "delegates: orchestration_callbacks.block_ticket",
+    "services/readiness_gate.py:_hold_for_workspace": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/readiness_gate.py:_hold_for_answers": (
         "delegates: orchestration_callbacks.block_ticket"
     ),

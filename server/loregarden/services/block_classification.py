@@ -35,6 +35,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.block_kinds import is_block_pointer
 from loregarden.services import missing_input_decision
 from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.decision_fold import fold_question_into_decision, pending_question_restated
 from loregarden.services.interruption_messages import (
     DISPATCH_REFUSED_TERMINAL_PARENT_PREFIX,
     INTERRUPTED_RUN_MESSAGE,
@@ -193,6 +194,10 @@ def raise_decision(
     decision raised before the stage reports `blocked`; the report that follows
     finds it open and files nothing twice. `annotations` are stored beside the
     question in `tool_input_json` (an operator question's default and target).
+
+    A stage report's decision (no `annotations`) over a pending operator
+    question on the stage offering the same options is the same choice: the
+    question becomes this decision rather than a second card (`decision_fold`).
     """
     existing = session.exec(
         select(Approval).where(
@@ -204,6 +209,13 @@ def raise_decision(
     ).first()
     if existing is not None:
         return existing
+    restated = (
+        pending_question_restated(session, ticket, stage_key, options)
+        if annotations is None
+        else None
+    )
+    if restated is not None:
+        return fold_question_into_decision(session, restated, message)
     rounds = _decision_rounds(session, ticket, stage_key) + 1
     if rounds >= DECISION_ROUNDS_BEFORE_PARK_OFFER and PARK_OPTION not in options:
         options = [*options, PARK_OPTION]

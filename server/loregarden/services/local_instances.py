@@ -191,6 +191,11 @@ def _progress_watcher(
             # failure is raised by `backup` on the calling thread regardless.
             except OSError:
                 continue
+            # The file exists, empty, from the moment the backup opens it, so a
+            # poll that lands before the first spill measures nothing written.
+            # That is not a reading: it would report 0% as if it were measured.
+            if written == 0:
+                continue
             progress(0, max(pagecount - written, 0), pagecount)
 
     thread = threading.Thread(target=watch, name="snapshot-progress", daemon=True)

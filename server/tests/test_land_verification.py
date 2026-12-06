@@ -707,6 +707,9 @@ def test_the_tree_gets_the_checkout_s_client_toolchain_and_leaves_it_intact(
     in a row on `test_ts_org_gate_cache`, none of them about the ticket."""
     from loregarden.services.land_verification import land_verifier
 
+    # A project is a tracked package.json; its node_modules is what gets linked.
+    checked_out = git(Path(repo), "branch", "--show-current").stdout.strip()
+    commit_on(Path(repo), checked_out, "client/package.json", "{}\n")
     modules = Path(repo) / "client" / "node_modules"
     modules.mkdir(parents=True)
     (modules / "marker.txt").write_text("installed\n")

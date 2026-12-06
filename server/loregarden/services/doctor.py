@@ -49,6 +49,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.canary_findings import check_nightly_canary
 from loregarden.services.doctor_dev_server import (
     check_dev_server_reload,
     check_native_git,
@@ -63,6 +64,7 @@ from loregarden.services.doctor_gate_commands import (
 )
 from loregarden.services.doctor_landings import check_landed_files_reach_base
 from loregarden.services.doctor_memory_graphs import check_memory_graphs_readable
+from loregarden.services.doctor_unrun_gates import check_unrun_gates
 from loregarden.services.git_subprocess import (
     GH_USER_ENV,
     GIT_LOCATION_ENV_VARS,
@@ -77,6 +79,7 @@ from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.stage_parking import park_stage
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.workspace_paths import resolve_agent_context_dir
+from loregarden.services.workspace_readiness import check_workspace_readiness
 from sqlmodel import Session, select
 
 #: Checks cheap and decisive enough to run before every agent dispatch. The rest
@@ -758,6 +761,9 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.LANDED_FILES_REACH_BASE: check_landed_files_reach_base,
     DoctorCheck.KEPT_CODE_TICKETS: check_kept_code_tickets,
     DoctorCheck.MEMORY_GRAPHS_READABLE: check_memory_graphs_readable,
+    DoctorCheck.WORKSPACE_READINESS: check_workspace_readiness,
+    DoctorCheck.UNRUN_GATES: check_unrun_gates,
+    DoctorCheck.NIGHTLY_CANARY: check_nightly_canary,
 }
 
 

@@ -36,6 +36,7 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
+from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.merge_queue_cards import close_card
 from sqlalchemy import and_, exists, func, update
 from sqlalchemy.exc import IntegrityError
@@ -245,6 +246,9 @@ def enqueue(
 ) -> Admission:
     """Admit ``candidate`` for ``ticket`` (None for a PR admitted by number), or say why not."""
     label = candidate_label(ticket, candidate.pr_number)
+    refused = canary_refusal(session, ticket, writer="merge_queue.enqueue") if ticket else None
+    if refused is not None:
+        return Admission(MergeQueueAdmission.CANARY, refused)
     if candidate.pr_number <= 0:
         return Admission(
             MergeQueueAdmission.NO_PULL_REQUEST,
@@ -291,6 +295,7 @@ def _take_new_head(session: Session, entry: MergeQueueEntry, candidate: Candidat
         staged_tree="",
         staged_base_sha="",
         testing_started_at=None,
+        auto_retries=0,
         detail=f"new work {candidate.head_sha[:12]} replaced {previous[:12]}; staging again",
     )
     if not moved:
@@ -476,6 +481,8 @@ def retry(session: Session, entry_id: str) -> MergeQueueEntry:
                 staged_base_sha="",
                 testing_started_at=None,
                 artifact_ref="",
+                # A person's retry is a fresh judgment: the automatic budget is back.
+                auto_retries=0,
                 detail="retried; waiting its turn",
             )
         except IntegrityError:

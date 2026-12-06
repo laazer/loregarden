@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
+from loregarden.services.block_cause import reason_from_latest_error
 from loregarden.services.block_settlement import settle_block
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.ticket_state_service import InvalidTicketTransition, choose
@@ -36,8 +37,13 @@ logger = logging.getLogger(__name__)
 #: is how the rows that writer left behind are recognised.
 PARKED_MESSAGE = "Transition gate failed at '{stage}'; rerouted for rework"
 
-#: What the ticket says once blocked: the writer's own pointer.
-PARKED_POINTER = "Transition gate failed at '{stage}' — see the Timeline tab for details."
+#: What the ticket says once blocked when the gate's output was not kept. The
+#: gate's own words are used when they were (lg-tickets-reach-2976): a pointer
+#: alone named no cause, and `db.block_text_guard` refuses one.
+PARKED_REASON = (
+    "Transition gate failed at '{stage}' and its automatic fixes were spent; "
+    "its output was not kept, so requeue the stage to see it again."
+)
 
 _SETTLED = (TicketState.BLOCKED, TicketState.DONE, TicketState.WONT_DO)
 
@@ -115,7 +121,9 @@ def block_parked(session: Session, parked: list[ParkedTicket]) -> int:
         if instance is not None and stages:
             set_stage_status(ticket, instance, stages, stage, StageStatus.BLOCKED)
             session.add(instance)
-        ticket.blocking_issues = PARKED_POINTER.format(stage=stage)
+        ticket.blocking_issues = reason_from_latest_error(
+            session, ticket, stage
+        ) or PARKED_REASON.format(stage=stage)
         ticket.next_status = "Blocked"
         session.add(ticket)
         settle_block(

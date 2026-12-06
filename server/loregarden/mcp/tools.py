@@ -38,8 +38,11 @@ from loregarden.mcp.initiative_membership_tools import (
 from loregarden.mcp.initiative_plan_tools import (
     TOOL_DEFINITIONS as INITIATIVE_PLAN_TOOL_DEFINITIONS,
 )
+from loregarden.mcp.intervention_metric_tool import (
+    TOOL_DEFINITION as INTERVENTION_METRIC_TOOL_DEFINITION,
+)
 from loregarden.mcp.local_instance_tools import TOOL_DEFINITIONS as LOCAL_INSTANCE_TOOL_DEFINITIONS
-from loregarden.mcp.local_instance_tools import launch_for_run
+from loregarden.mcp.local_instance_tools import launch_for_run, list_for_run
 from loregarden.mcp.memory_tool_args import normalize_memory_tool_args
 from loregarden.mcp.memory_tools import execute_memory_tool
 from loregarden.mcp.merge_queue_tools import TOOL_DEFINITIONS as MERGE_QUEUE_TOOL_DEFINITIONS
@@ -693,9 +696,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "back and the violations returned, so you can fix and retry in the same turn. "
             "Where the workspace has no handoff gate, or its gate cannot run, the handoff is "
             "stored with status `stored_unvalidated` and a reason: nothing checked it, which "
-            "is not the same as it passing, and an error artifact says so on the ticket. Use "
-            "the exact item_key/item labels from the frozen catalog for the "
-            "(from_agent → to_agent) pair (see mandatory_workflow_gates_v1.md)."
+            "is not the same as it passing, and an error artifact says so on the ticket. Write "
+            "the (from_agent → to_agent) pair your stage prompt names from the ticket's "
+            "workflow, with the frozen catalog's exact item_key/item labels when the catalog "
+            "has that pair (see mandatory_workflow_gates_v1.md). A pair the workflow runs is "
+            "stored even when the gate's pair table does not know it."
         ),
         "inputSchema": _tool_schema(
             properties={
@@ -798,6 +803,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 TOOL_DEFINITIONS.append(ORGANIZATION_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DOCTOR_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DISK_USAGE_TOOL_DEFINITION)
+TOOL_DEFINITIONS.append(INTERVENTION_METRIC_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(BRANCH_MOVES_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DEFER_TICKET_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(GITHUB_ISSUE_TOOL_DEFINITION)
@@ -848,12 +854,13 @@ def _settle_criterion(
 
 
 #: Tools whose answer depends on which run is calling: whether the caller is the
-#: stage that may decide a finding or settle a criterion, and which run owns an
-#: instance it launches.
+#: stage that may decide a finding or settle a criterion, which run owns an
+#: instance it launches, and which ticket's tree its instance templates come from.
 _RUN_AWARE_HANDLERS = {
     McpTool.DECIDE_FINDING.value: _decide_finding,
     McpTool.SETTLE_CRITERION.value: _settle_criterion,
     McpTool.LAUNCH_INSTANCE.value: launch_for_run,
+    McpTool.LIST_INSTANCES.value: list_for_run,
 }
 
 

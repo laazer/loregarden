@@ -173,11 +173,23 @@ def _commands_from_event(event: TranscriptEvent) -> list[str]:
 
 
 def _existing_in_repo(raw: str, repo_root: Path) -> str | None:
-    """`raw`'s repo-relative form when it names a file in the repo, else None."""
+    """`raw`'s repo-relative form when it names a file in the repo, else None.
+
+    A command's argument is often not a path at all. One the OS cannot stat (a
+    paragraph of prose is over the 255-byte name limit, ENAMETOOLONG) names no
+    file, and Python 3.11's `is_file` raises on it rather than answering False:
+    two finished plan lenses on lg-verdict-outcome-137 were failed as "Failed to
+    spawn agent CLI: File name too long" by exactly that.
+    """
     relative = _relative_to_repo(raw, repo_root)
-    if relative is None or not (repo_root / relative).is_file():
+    if relative is None:
         return None
-    return relative
+    try:
+        is_file = (repo_root / relative).is_file()
+    # silent-ok: an argument the OS cannot stat names no file this run read; it is not a failure
+    except OSError:
+        return None
+    return relative if is_file else None
 
 
 def _paths_from_cursor_event(event: TranscriptEvent) -> list[str]:

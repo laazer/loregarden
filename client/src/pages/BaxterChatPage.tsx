@@ -17,6 +17,7 @@ import {
 import { primitiveGallerySections } from "../components/chat/primitiveGallery";
 import { primitiveHistory } from "../components/chat/primitiveHistory";
 import { PendingApprovalsSection } from "../components/PendingApprovalsSection";
+import { Button } from "../components/ui/Button";
 import { ChatWaitStatus } from "../components/chat/ChatWaitStatus";
 import { StudioChatComposer, StudioChatMessages } from "../components/studio/StudioChat";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
@@ -55,6 +56,32 @@ type ComposerHostOptions = Omit<UseComposerCommandsOptions, "value" | "onChange"
 
 /** Sends a turn: the draft's text and whatever files are attached to it. */
 type ComposerSend = (text: string, files: File[]) => void;
+
+/**
+ * The Home hand-off's failure, kept on the page.
+ *
+ * `content` and `files` are what a Retry re-sends, so nothing is retyped. They
+ * live here and are never re-stashed into sessionStorage: the bootstrap effect
+ * reads the stash on mount, so a re-stashed message would be sent again,
+ * unattended, on the next one. The cost is that navigating away from `/chat`
+ * loses them, which is the trade this ticket chose.
+ *
+ * `leftSessionId` is the thread the hand-off left. It is what lets a Retry tell
+ * a failed POST (the hook bound the session it created, so the open id moved)
+ * from a failed create (it did not), and so leave at most one session behind.
+ * `chat.sessionId` alone cannot: a failed create leaves the previous
+ * conversation's id in place.
+ *
+ * `dismissed` keeps the page owning `chat.error` after Discard, so a failure the
+ * operator has already waved off does not come back as the plain error line.
+ * The next ordinary send hands that ownership back.
+ */
+type KeptHandOff = {
+  content: string;
+  files: File[];
+  leftSessionId: string;
+  dismissed: boolean;
+};
 
 type ChatRole = "user" | "assistant";
 
@@ -292,12 +319,26 @@ export function BaxterChatPage() {
    * mistaken for a saved conversation or write one.
    */
   const [galleryTurns, setGalleryTurns] = useState<ChatTurn[] | null>(null);
+  const [handOff, setHandOff] = useState<KeptHandOff | null>(null);
+  // The hand-off's own window, create through POST. Page state rather than a
+  // read of `chat.isBusy`, which cannot tell this send from an ordinary one —
+  // and only this one must not offer Stop (`stopTurn` still names the previous
+  // conversation's id until the create lands).
+  const [handOffPending, setHandOffPending] = useState(false);
   const initialPromptRef = useRef(takeHomeBaxterPrompt());
   const initialFilesRef = useRef(takeHomeBaxterFiles());
   const resetNonce = useUiStore((s) => s.baxterChatResetNonce);
   const requestChatReset = useUiStore((s) => s.requestBaxterChatReset);
   const toggleHistory = useUiStore((s) => s.toggleBaxterHistory);
   const resetSeenRef = useRef(resetNonce);
+  /**
+   * The last reason `chat.error` reported.
+   *
+   * The hook owns the wording (the API's message, or its own "Failed to send
+   * message" fallback) and clears it the moment a retry starts — but the kept
+   * region has to keep saying what failed while that retry is in flight.
+   */
+  const lastHandOffReason = useRef("");
   const now = useMemo(() => new Date(), []);
 
   // The scope's inbox for the welcome summary / chips — not the interactive
@@ -342,7 +383,11 @@ export function BaxterChatPage() {
   const hasThread = inGallery ? galleryTurns.length > 0 : chat.messages.length > 0;
   // A turn waiting on the operator still owns the thread chrome — don't drop
   // back to the welcome hero while the approval card is the thing to answer.
-  const isEmpty = !hasThread && !busy && turnApprovals.length === 0;
+  // A kept hand-off failure owns the thread chrome too: the welcome hero's
+  // chips invite a different prompt, and the message that failed is the thing
+  // in front of the operator.
+  const keptHandOff = handOff && !handOff.dismissed ? handOff : null;
+  const isEmpty = !hasThread && !busy && turnApprovals.length === 0 && !keptHandOff;
   const research = chat.mode === "research";
   // The garden's vines and composer sit on the thread's column edge, which the
   // thread's scrollbar gutter moves by a platform-dependent amount.
@@ -369,10 +414,47 @@ export function BaxterChatPage() {
     // Sending from the gallery leaves it: the canned thread is a reference, not
     // a conversation to continue.
     setGalleryTurns(null);
+    // A new send supersedes the hand-off's outcome, so this failure gets the
+    // plain line rather than the kept-message region.
+    setHandOff(null);
     void chat.send(content, { skill, files }).catch(() => {
       // silent-ok: `chat.error` renders the failure as `sendError` on this
       // page, and send carries meta.errorTitle so the global toast fires too.
     });
+  };
+
+  /**
+   * The Home hand-off: a prompt stashed on Home, sent into a thread of its own.
+   *
+   * Not `respond()`, which is the continue-this-thread path. `chat.send` reads
+   * the session id the hook closes over, and on arrival that is still the
+   * conversation the operator left — the turn would be appended to it. Only
+   * `chat.sendInNewChat` creates the target first and sends into the created id.
+   *
+   * A Retry re-runs this with the kept copy. It sends into the session the
+   * hand-off already created when there is one, so a failed hand-off leaves at
+   * most one session behind; the open id having moved off `leftSessionId` is
+   * what says the create landed.
+   */
+  const runHandOff = (kept: KeptHandOff) => {
+    setGalleryTurns(null);
+    setHandOffPending(true);
+    const created = chat.sessionId && chat.sessionId !== kept.leftSessionId ? chat.sessionId : "";
+    const sent = created
+      ? chat.send(kept.content, { files: kept.files })
+      : chat.sendInNewChat(kept.content, { files: kept.files });
+    void sent.then(
+      () => {
+        setHandOff(null);
+        setHandOffPending(false);
+      },
+      () => {
+        // Reported on the page by `sendError` below, from `chat.error`, as well
+        // as by the global toast `meta.errorTitle` fires.
+        setHandOff({ ...kept, dismissed: false });
+        setHandOffPending(false);
+      },
+    );
   };
 
   const archive = useMemo<ChatArchive | null>(() => {
@@ -488,7 +570,12 @@ export function BaxterChatPage() {
     if (!scope || approvalsQ.isLoading) return;
     initialPromptRef.current = "";
     initialFilesRef.current = [];
-    respond(handedOff, "", handedOffFiles);
+    runHandOff({
+      content: handedOff,
+      files: handedOffFiles,
+      leftSessionId: chat.sessionId,
+      dismissed: false,
+    });
     // Bootstrap once the scope and its inbox are known.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, approvalsQ.isLoading]);
@@ -587,11 +674,37 @@ export function BaxterChatPage() {
    * the thread server-owned that would be a message Baxter never sent, and it
    * would vanish on the next read anyway.
    */
-  const sendError = chat.error ? (
-    <p className="baxter-chat-error" role="alert">
-      {chat.error}
-    </p>
-  ) : null;
+  if (chat.error) lastHandOffReason.current = chat.error;
+  const handOffReason = chat.error || lastHandOffReason.current || "Failed to send message";
+  let sendError: ReactNode = null;
+  if (keptHandOff) {
+    // The hand-off's message is in no composer — the page is holding it — so
+    // this failure gets the message back and the two things to do with it.
+    sendError = (
+      <div className="baxter-chat-error baxter-chat-error--kept" role="alert">
+        <p>{`Couldn't start that chat: ${handOffReason}. Your message is kept.`}</p>
+        <div className="baxter-chat-error-actions">
+          <Button variant="plain" onClick={() => runHandOff(keptHandOff)} disabled={chat.isBusy}>
+            Retry
+          </Button>
+          <Button
+            variant="plain"
+            onClick={() => setHandOff({ ...keptHandOff, dismissed: true })}
+          >
+            Discard
+          </Button>
+        </div>
+      </div>
+    );
+  } else if (!handOff && chat.error) {
+    // Every other failure: the draft that failed is still in the composer the
+    // operator typed it into, so the line is all this has to add.
+    sendError = (
+      <p className="baxter-chat-error" role="alert">
+        {chat.error}
+      </p>
+    );
+  }
 
   const stopTurn = () =>
     void chat.stop().catch(() => {
@@ -617,7 +730,7 @@ export function BaxterChatPage() {
 
             <BaxterHeroAsk
               onSend={(text, files) => respond(text, "", files)}
-              onStop={stopTurn}
+              onStop={handOffPending ? undefined : stopTurn}
               busy={busy}
               stopping={chat.isStopping}
               blocked={!scope}
@@ -717,7 +830,7 @@ export function BaxterChatPage() {
             {sendError}
             <BaxterReplyDock
               onSend={(text, files) => respond(text, "", files)}
-              onStop={stopTurn}
+              onStop={handOffPending ? undefined : stopTurn}
               busy={busy}
               stopping={chat.isStopping}
               blocked={!scope}
