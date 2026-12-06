@@ -43,7 +43,9 @@ module exists.
 And the ticket with nothing to look at. AC10 settles what a UI ticket is — a
 design output that does NOT carry `no_change_reason` — so an output that DOES
 carry one says nobody can see a change, and the lane is owed no capture. The
-hold stands aside there (`_no_user_facing_surface`), because the alternative is
+hold stands aside there (`_no_user_facing_surface`), whether the lane recorded
+nothing or recorded `not_captured`: both say nobody looked, and on that ticket
+nothing is there to look at. A captured record is still judged. The alternative is
 not a stricter lane but a jammed one: a `not_captured` is false wherever the
 workspace declares an instance template, and a captured verdict is refused for
 citing copy the design stage never decided, so every backend-only ticket's
@@ -504,7 +506,7 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
         result = latest_visual_qa_result(session, ticket)
     except ValueError as exc:
         return _hold(str(exc), session, workspace, ticket)
-    if result is None:
+    if result is None or not result.captured:
         try:
             no_surface = _no_user_facing_surface(session, ticket)
         except ValueError as exc:
@@ -521,6 +523,7 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
             )
         if no_surface:
             return ""
+    if result is None:
         return _hold(
             f"No visual QA result is recorded for {ticket.external_id}", session, workspace, ticket
         )
@@ -568,7 +571,7 @@ def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: s
     # silent-ok: missing_visual_qa_result holds the lane on this same error and names the record
     except ValueError:
         return ""
-    if result is None or result.captured:
+    if result is None or result.captured or _owes_no_capture(session, ticket):
         return ""
     _declared, missing = workspace_declarations(session, workspace, ticket)
     if not missing:
@@ -624,9 +627,14 @@ def _no_user_facing_surface(session: Session, ticket: Ticket) -> bool:
     blast radius was not only the product workspaces: loregarden's own v3 review
     stage has carried this lane since migration 0123.
 
-    Checked only where NO result is recorded. A lane that did record one is
-    still judged on it, so a dishonest record on a no-surface ticket is caught
-    rather than excused.
+    Checked where no result is recorded, and where the recorded one is a
+    `not_captured`: a non-capture claims nothing about the surface, so on a
+    ticket with none it says only what the design stage already said. A
+    CAPTURED record is still judged on it, so a dishonest verdict on a
+    no-surface ticket is caught rather than excused. lg-nightly-canary-3001
+    (2026-12-06) was a backend-only ticket whose lane recorded `not_captured`
+    with "no user-facing surface" as its reason, and was blocked for a
+    review.yaml it never needed.
 
     Raises ``ValueError`` from `latest_ux_answers` when the recorded output no
     longer validates, and does NOT turn that into False: "nobody can see a
@@ -636,6 +644,15 @@ def _no_user_facing_surface(session: Session, ticket: Ticket) -> bool:
     """
     answers = latest_ux_answers(session, ticket)
     return answers is not None and bool(answers.no_change_reason)
+
+
+def _owes_no_capture(session: Session, ticket: Ticket) -> bool:
+    """`_no_user_facing_surface`, with an unreadable design output read as "owed"."""
+    try:
+        return _no_user_facing_surface(session, ticket)
+    # silent-ok: missing_visual_qa_result reads the same record, holds the lane and names it
+    except ValueError:
+        return False
 
 
 def _hold(problem: str, session: Session, workspace: Workspace | None, ticket: Ticket) -> str:

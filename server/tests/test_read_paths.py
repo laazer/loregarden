@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shlex
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,6 +19,7 @@ from loregarden.agents.executors.read_paths import (
     MAX_READ_PATHS,
     extract_read_paths,
     record_read_paths,
+    unwrap_shell,
 )
 from loregarden.agents.executors.run_evidence import record_finished_run_evidence
 from sqlmodel import Session
@@ -226,6 +228,41 @@ def test_files_a_cursor_shell_command_names_are_recovered(repo):
     stdout = _cursor("shellToolCall", command="cat server/loregarden/a.py")
 
     assert extract_read_paths(stdout, repo) == ["server/loregarden/a.py"]
+
+
+def _codex_shell(script: str, event: str = "item.started") -> str:
+    """One Codex shell item, wrapped in a login shell as Codex runs every command."""
+    command = f"/bin/zsh -lc {shlex.quote(script)}"
+    return json.dumps(
+        {"type": event, "item": {"id": "item_1", "type": "command_execution", "command": command}}
+    )
+
+
+def test_files_a_codex_shell_command_names_are_recovered(repo):
+    (repo / "server/loregarden/a.py").write_text("x")
+    (repo / "server/loregarden/b.py").write_text("x")
+    stdout = "\n".join(
+        [
+            _codex_shell("sed -n '1,40p' server/loregarden/a.py"),
+            _codex_shell("cd server && grep -n parse loregarden/b.py", event="item.completed"),
+        ]
+    )
+
+    assert extract_read_paths(stdout, repo) == ["server/loregarden/a.py", "server/loregarden/b.py"]
+
+
+@pytest.mark.parametrize(
+    ("command", "script"),
+    [
+        ("/bin/zsh -lc 'cat a.py'", "cat a.py"),
+        ("bash -c \"sed -n 1p 'b c.py'\"", "sed -n 1p 'b c.py'"),
+        ("cat a.py", "cat a.py"),
+        ("/bin/zsh -lc 'cat a.py' extra", "/bin/zsh -lc 'cat a.py' extra"),
+        ("/bin/zsh -lc 'unbalanced", "/bin/zsh -lc 'unbalanced"),
+    ],
+)
+def test_only_a_shell_wrapping_one_script_is_unwrapped(command, script):
+    assert unwrap_shell(command) == script
 
 
 def test_shell_tokens_that_are_not_files_in_the_repo_are_dropped(repo):
