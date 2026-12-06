@@ -622,3 +622,67 @@ def test_an_unreadable_design_output_holds_the_lane_and_names_the_record(
     assert held, "an unreadable design output must not excuse the lane"
     assert "no longer validate" in held, held
     assert "cannot be read" in held, held
+
+
+def test_a_non_capture_on_a_ticket_with_nothing_to_see_does_not_hold_or_block_the_lane(
+    db_session: Session, ticket: Ticket
+):
+    """lg-nightly-canary-3001, 2026-12-06: a backend-only ticket whose lane recorded
+    `not_captured` ("no user-facing surface") in a workspace with no runner.
+
+    The design stage had already said nobody can see a change, so the lane owed
+    no capture, and a non-capture claims nothing about a surface. It was blocked
+    anyway, for a review.yaml a backend-only ticket never needs.
+    """
+    _record_no_visible_change(db_session, ticket)
+    _record_not_captured(db_session, ticket, ["no user-facing surface on this ticket"])
+
+    assert missing_visual_qa_result(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID) == ""
+    assert visual_qa_environment_fault(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID) == ""
+    verdict = _lane_verdict(db_session, ticket, VISUAL_QA_AGENT_ID)
+    assert verdict.status is StageReportStatus.PASS, verdict
+
+
+def test_the_review_stage_of_a_no_surface_ticket_with_a_non_capture_goes_through(
+    db_session: Session, ticket: Ticket
+):
+    _record_no_visible_change(db_session, ticket)
+    _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
+
+    ok, _ = _reconcile_review(db_session, ticket, _members(db_session, ticket))
+
+    db_session.refresh(ticket)
+    assert ok is True
+    assert ticket.state is not TicketState.BLOCKED
+    assert _human_action_cards(db_session, ticket) == []
+
+
+def test_a_captured_verdict_on_a_ticket_with_nothing_to_see_is_still_judged(
+    db_session: Session, ticket: Ticket
+):
+    """The exemption covers "nobody looked", never a verdict: a captured record
+    on a no-surface ticket is held on what it claims, like any other."""
+    _record_no_visible_change(db_session, ticket)
+    _record(db_session, ticket, instance_template="tinkercg/not-declared-anywhere")
+
+    detail = missing_visual_qa_result(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
+
+    assert "tinkercg/not-declared-anywhere" in detail, detail
+
+
+def test_an_unreadable_design_output_keeps_a_non_capture_a_block(
+    db_session: Session, ticket: Ticket
+):
+    db_session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.UX_ANSWERS,
+            title="UX answers",
+            content_json=json.dumps({"question": "?", "not_a_field": "forbidden by the model"}),
+        )
+    )
+    db_session.commit()
+    _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
+
+    assert visual_qa_environment_fault(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
+    assert missing_visual_qa_result(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
