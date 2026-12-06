@@ -97,7 +97,7 @@
   {
    "attempts": [
     {
-     "agent_id": "ui_design_decision",
+     "agent_id": "ui-design-decision",
      "duration_seconds": 1320.0,
      "error_tail": "",
      "finished_at": "2026-09-11T01:01:00+00:00",

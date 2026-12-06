@@ -19,12 +19,13 @@ from loregarden.models.domain import (
     GateFixTier,
     GateOutcome,
     LearningApplication,
-    LearningOutcomeRung,
     MemoryBriefing,
     MemoryBriefingAssembly,
     OrchestratorDecision,
+    OutcomeRung,
     RunStatus,
     TicketState,
+    UndeterminedReason,
     utcnow,
 )
 from loregarden.services import learning_outcomes
@@ -63,7 +64,7 @@ def _observations(seed: int, count: int) -> list[Observation]:
     rng = random.Random(seed)
     return [
         Observation(
-            rung=rng.choice(list(LearningOutcomeRung)),
+            rung=rng.choice(list(OutcomeRung)),
             observed_at=T0 - timedelta(days=rng.uniform(0, 400)),
         )
         for _ in range(count)
@@ -80,8 +81,8 @@ def test_shuffled_event_order_yields_identical_confidence():
 
 
 def test_confidence_is_sample_size_aware():
-    one = score([Observation(LearningOutcomeRung.CLEAN_PASS, T0)])
-    many = score([Observation(LearningOutcomeRung.CLEAN_PASS, T0)] * 10)
+    one = score([Observation(OutcomeRung.CLEAN_PASS, T0)])
+    many = score([Observation(OutcomeRung.CLEAN_PASS, T0)] * 10)
 
     assert many.lower_bound > one.lower_bound
     # Corroboration gate: one save cannot mint a trusted lesson.
@@ -92,17 +93,17 @@ def test_confidence_is_sample_size_aware():
 def test_a_fresh_negative_outweighs_an_old_positive():
     mixed = score(
         [
-            Observation(LearningOutcomeRung.CLEAN_PASS, T0 - timedelta(days=180)),
-            Observation(LearningOutcomeRung.BLOCKED, T0),
+            Observation(OutcomeRung.CLEAN_PASS, T0 - timedelta(days=180)),
+            Observation(OutcomeRung.BLOCKED, T0),
         ]
     )
     assert mixed.mean < 0.5
 
 
 def test_a_learning_recovers_by_holding_up_after_its_latest_failure():
-    before = [Observation(LearningOutcomeRung.CLEAN_PASS, T0 - timedelta(days=d)) for d in (9, 8)]
-    failure = [Observation(LearningOutcomeRung.BLOCKED, T0 - timedelta(days=5))]
-    after = [Observation(LearningOutcomeRung.CLEAN_PASS, T0 - timedelta(days=d)) for d in (3, 2)]
+    before = [Observation(OutcomeRung.CLEAN_PASS, T0 - timedelta(days=d)) for d in (9, 8)]
+    failure = [Observation(OutcomeRung.BLOCKED, T0 - timedelta(days=5))]
+    after = [Observation(OutcomeRung.CLEAN_PASS, T0 - timedelta(days=d)) for d in (3, 2)]
 
     assert score(before + failure + after).mean > score(after + failure).mean > 0.5
     # Successes after the failure count in full; those before it at half weight.
@@ -111,8 +112,8 @@ def test_a_learning_recovers_by_holding_up_after_its_latest_failure():
 
 def test_evidence_does_not_decay_with_age():
     """Time-based decay is rejected: a fact is invalidated by events, not by a clock."""
-    old = score([Observation(LearningOutcomeRung.CLEAN_PASS, T0 - timedelta(days=1000))])
-    fresh = score([Observation(LearningOutcomeRung.CLEAN_PASS, T0)])
+    old = score([Observation(OutcomeRung.CLEAN_PASS, T0 - timedelta(days=1000))])
+    fresh = score([Observation(OutcomeRung.CLEAN_PASS, T0)])
     assert (old.alpha, old.beta) == (fresh.alpha, fresh.beta)
 
 
@@ -178,7 +179,7 @@ def test_a_run_whose_stage_moved_on_cleanly_is_a_clean_pass(world):
     run = _run(session, workspace, ticket, started=T0)
     _run(session, workspace, ticket, started=T0 + timedelta(hours=1), code="R2")
 
-    assert _settle(session, run).rung is LearningOutcomeRung.CLEAN_PASS
+    assert _settle(session, run).rung is OutcomeRung.CLEAN_PASS
 
 
 def test_a_mechanical_gate_fix_is_passed_after_autofix(world):
@@ -196,7 +197,7 @@ def test_a_mechanical_gate_fix_is_passed_after_autofix(world):
     session.add(ticket)
     session.commit()
 
-    assert _settle(session, run).rung is LearningOutcomeRung.PASSED_AFTER_AUTOFIX
+    assert _settle(session, run).rung is OutcomeRung.PASSED_AFTER_AUTOFIX
 
 
 def test_rework_sent_back_to_this_stage_is_rerouted(world):
@@ -213,7 +214,7 @@ def test_rework_sent_back_to_this_stage_is_rerouted(world):
     session.commit()
     _run(session, workspace, ticket, started=T0 + timedelta(hours=1), code="R2")
 
-    assert _settle(session, run).rung is LearningOutcomeRung.REROUTED
+    assert _settle(session, run).rung is OutcomeRung.REROUTED
 
 
 def test_a_block_settles_immediately_and_outranks_everything(world):
@@ -236,7 +237,7 @@ def test_a_block_settles_immediately_and_outranks_everything(world):
     )
 
     assert _settle(session, run) == learning_outcomes.Settlement(
-        settled=True, rung=LearningOutcomeRung.BLOCKED
+        settled=True, rung=OutcomeRung.BLOCKED
     )
 
 
@@ -252,7 +253,7 @@ def test_a_signal_after_the_stage_reran_belongs_to_the_rerun(world):
         decision=OrchestratorDecision.CLASSIFIED_BLOCK.value,
     )
 
-    assert _settle(session, run).rung is LearningOutcomeRung.CLEAN_PASS
+    assert _settle(session, run).rung is OutcomeRung.CLEAN_PASS
 
 
 def test_a_gate_failure_for_another_stage_is_not_this_runs(world):
@@ -269,7 +270,7 @@ def test_a_gate_failure_for_another_stage_is_not_this_runs(world):
     session.commit()
     _run(session, workspace, ticket, started=T0 + timedelta(hours=1), code="R2")
 
-    assert _settle(session, run).rung is LearningOutcomeRung.CLEAN_PASS
+    assert _settle(session, run).rung is OutcomeRung.CLEAN_PASS
 
 
 def test_a_cancelled_run_settles_with_no_rung(world):
@@ -341,8 +342,8 @@ def test_the_pass_grades_a_run_its_stage_moved_past_and_confidence_reads_it(worl
     assert _grade(session) == 1
 
     by_run = {(r.run_id, r.node_id): r for r in _applications(session)}
-    assert by_run[first.id, "n-a"].outcome is LearningOutcomeRung.CLEAN_PASS
-    assert by_run[first.id, "n-b"].outcome is LearningOutcomeRung.CLEAN_PASS
+    assert by_run[first.id, "n-a"].outcome is OutcomeRung.CLEAN_PASS
+    assert by_run[first.id, "n-b"].outcome is OutcomeRung.CLEAN_PASS
     assert by_run[second.id, "n-a"].settled_at is None
     confidence = learning_outcomes.confidence_for(session, ["n-a", "n-unseen"])
     assert confidence["n-a"].observations == 1
@@ -515,7 +516,7 @@ def graph_memory(tmp_path) -> tuple[AgentMemoryService, dict[str, str]]:
 
 
 def _trusted() -> LearningConfidence:
-    return score([Observation(LearningOutcomeRung.CLEAN_PASS, T0)] * 8)
+    return score([Observation(OutcomeRung.CLEAN_PASS, T0)] * 8)
 
 
 def test_briefing_orders_by_confidence_and_annotates_it(graph_memory):
@@ -548,3 +549,137 @@ def test_a_failed_confidence_lookup_degrades_visibly(graph_memory):
     assert result.confidence_unavailable is True
     assert "Rate limiting" in result.text
     assert "observed" not in result.text
+
+
+# ---------------------------------------------------------------------------
+# S6 — `learning_outcomes` becomes a consumer of the run-level disposition.
+#
+# The ladder moved to `services/observed_outcome`, where the stats layer can
+# read it without claiming a false coupling to the memory layer. What stays
+# here is the copy from the run onto its learnings, and the posterior.
+# ---------------------------------------------------------------------------
+
+
+def test_settle_runs_copies_the_rung_the_run_was_graded_with(world):
+    """It reads the persisted disposition rather than deriving a second one. Two
+    derivations of the same fact drift, and the drift surfaces as an agent the
+    stats call rerouted whose learnings were credited with a clean pass."""
+    session, workspace, ticket = world
+    run = _run(session, workspace, ticket, started=T0)
+    _record(session, run, ticket, ["n-copy"])
+    run.observed_outcome = OutcomeRung.BLOCKED
+    run.observed_outcome_at = utcnow()
+    session.add(run)
+    session.commit()
+
+    assert learning_outcomes.settle_runs(session, [run.id]) == 1
+    session.commit()
+
+    rows = _applications(session)
+    assert [row.outcome for row in rows] == [OutcomeRung.BLOCKED]
+    assert all(row.settled_at is not None for row in rows)
+
+
+def test_a_run_not_graded_yet_leaves_its_learnings_ungraded(world):
+    """Pending is not a rung. A copy that defaulted to a clean pass would be a
+    measurement nobody took, on the top rung."""
+    session, workspace, ticket = world
+    run = _run(session, workspace, ticket, started=T0)
+    _record(session, run, ticket, ["n-pending"])
+
+    assert learning_outcomes.settle_runs(session, [run.id]) == 0
+    session.commit()
+
+    assert [row.settled_at for row in _applications(session)] == [None]
+
+
+def test_an_undetermined_run_settles_its_learnings_with_no_rung(world):
+    """Settled, so the invariant stops finding it, and contributing nothing."""
+    session, workspace, ticket = world
+    run = _run(session, workspace, ticket, started=T0, status=RunStatus.CANCELLED)
+    _record(session, run, ticket, ["n-undetermined"])
+    run.observed_undetermined = UndeterminedReason.NOTHING_TO_MEASURE
+    run.observed_outcome_at = utcnow()
+    session.add(run)
+    session.commit()
+
+    assert learning_outcomes.settle_runs(session, [run.id]) == 1
+    session.commit()
+
+    row = _applications(session)[0]
+    assert (row.outcome, row.settled_at is not None) == (None, True)
+
+
+def test_the_learning_applications_schema_is_untouched():
+    """The unscored/refusal-reason column belongs to lg-verdict-outcome-1155 and
+    -1184, from the writer's and the reader's side. This ticket adds columns to
+    `agent_runs` only."""
+    assert set(LearningApplication.model_fields) == {
+        "id",
+        "run_id",
+        "briefing_id",
+        "node_id",
+        "workspace_id",
+        "ticket_id",
+        "stage_key",
+        "position",
+        "outcome",
+        "settled_at",
+        "created_at",
+    }
+
+
+def test_the_fitted_confidence_constants_are_carried_over_unchanged():
+    """All fitted, or declared unfitted with a `CalibrationRecord`. Re-arguing
+    any of them is out of scope; fitting `TRUST_THRESHOLD` needs held-out data."""
+    from loregarden.services import learning_confidence as lc
+
+    assert (lc.PRIOR_SUCCESS, lc.PRIOR_FAILURE) == (1.0, 1.0)
+    assert lc.SUPERSEDED_SUCCESS_WEIGHT == 0.5
+    assert lc._Z == 1.645
+    assert lc.TRUST_THRESHOLD == 0.5
+    assert lc.RUNG_EVIDENCE == {
+        OutcomeRung.CLEAN_PASS: (1.0, 0.0),
+        OutcomeRung.PASSED_AFTER_AUTOFIX: (0.75, 0.25),
+        OutcomeRung.REROUTED: (0.25, 0.75),
+        OutcomeRung.BLOCKED: (0.0, 1.0),
+    }
+
+
+def test_the_calibration_version_string_is_byte_identical():
+    """Not a module path — it is the IDENTITY of a recorded claim in
+    `services/asserted_not_proven`. Renaming it orphans the claim, so do not
+    'fix' it to match a renamed module."""
+    from loregarden.services.learning_confidence import TRUST_THRESHOLD_CALIBRATION
+
+    assert TRUST_THRESHOLD_CALIBRATION.version == "learning-confidence-trust-v1-unfitted"
+
+
+def test_the_posterior_still_reads_its_evidence_the_same_way(world):
+    """`confidence_for` and `ladder_counts` behave unchanged: the move is where
+    the rung comes from, never what it is worth."""
+    session, workspace, ticket = world
+    for index, rung in enumerate(
+        [OutcomeRung.CLEAN_PASS, OutcomeRung.CLEAN_PASS, OutcomeRung.BLOCKED]
+    ):
+        run = _run(
+            session, workspace, ticket, started=T0 + timedelta(hours=index), code=f"C{index}"
+        )
+        _record(session, run, ticket, ["n-read"])
+        run.observed_outcome = rung
+        run.observed_outcome_at = utcnow()
+        session.add(run)
+        session.commit()
+        learning_outcomes.settle_runs(session, [run.id])
+    session.commit()
+
+    counts = learning_outcomes.ladder_counts(session, "n-read")
+    confidence = learning_outcomes.confidence_for(session, ["n-read"])["n-read"]
+
+    assert counts[OutcomeRung.CLEAN_PASS] == 2
+    assert counts[OutcomeRung.BLOCKED] == 1
+    assert confidence.observations == 3
+    # Prior 1/1, a block (1.0 failure), and two clean passes that were both
+    # recorded BEFORE it, so each counts at SUPERSEDED_SUCCESS_WEIGHT (0.5):
+    # a fresh negative outweighs an old positive, by events and not by a clock.
+    assert (confidence.alpha, confidence.beta) == (2.0, 2.0)
