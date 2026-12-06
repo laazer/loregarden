@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -478,6 +479,177 @@ def test_the_record_tools_prevention_description_names_both_spellings():
     assert JEST_SPELLING in prevention, prevention
     description = definition["description"]
     assert PYTHON_SPELLING in description and JEST_SPELLING in description, description
+
+
+# ---- AC14: the module is handed over by path, not through interpreter globals
+
+
+#: Seeded under the canonical name *before* `loregarden.services.fix_coverage`
+#: imports, so the service's own `load_refs` meets an entry it must both reject (it
+#: was loaded from elsewhere) and replace (the check reads this name, not the
+#: service's variable). A process that can seed this is not the threat model; the
+#: single-instance mechanism AC2/AC3 built claiming to hold in every branch is.
+_SEEDED_IDENTITY_PROBE = """
+import importlib.util, json, sys, types
+
+check_path, foreign_file = sys.argv[1], sys.argv[2]
+foreign = types.ModuleType("fix_coverage_refs")
+if foreign_file:
+    foreign.__file__ = foreign_file
+sys.modules["fix_coverage_refs"] = foreign
+
+from loregarden.services import fix_coverage as service
+
+spec = importlib.util.spec_from_file_location("check_under_seed", check_path)
+check = importlib.util.module_from_spec(spec)
+result = {"check_error": "", "shares_every_object": None}
+try:
+    spec.loader.exec_module(check)
+except Exception as exc:
+    result["check_error"] = type(exc).__name__ + ": " + str(exc)
+else:
+    held = service._REFS
+    result["shares_every_object"] = (
+        check.PY_TEST_REF is held.PY_TEST_REF
+        and check.JEST_TEST_REF is held.JEST_TEST_REF
+        and check.JEST_UNQUOTED_REF is held.JEST_UNQUOTED_REF
+        and check.PREVENTION_SHAPE == held.PREVENTION_SHAPE
+    )
+registered = sys.modules["fix_coverage_refs"]
+result["registered_is_the_one_held"] = registered is service._REFS
+result["registered_file"] = getattr(registered, "__file__", "")
+print(json.dumps(result))
+"""
+
+
+def _probe_under_a_foreign_registration(foreign_file: str) -> dict:
+    """The child's report, run in its own interpreter.
+
+    A subprocess rather than `monkeypatch`: the seed has to be in place *before* the
+    service imports, and this process imported it long ago. Reloading it in place
+    would rebind `FixCoverage` for every other test holding the class.
+    """
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", _SEEDED_IDENTITY_PROBE, str(CHECK), foreign_file],
+        cwd=str(OWN_CHECKOUT_ROOT / "server"),
+        env={**os.environ, "PYTHONPATH": str(OWN_CHECKOUT_ROOT / "server")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, f"the probe itself failed:\n{done.stderr}"
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize(
+    "foreign_file",
+    [
+        pytest.param("/tmp/not-this-checkout/fix_coverage_refs.py", id="loaded-from-elsewhere"),
+        pytest.param("", id="no-__file__-at-all"),
+    ],
+)
+def test_a_foreign_registration_is_replaced_by_the_module_the_service_loaded(foreign_file):
+    """AC14(a): `load_refs` registers what it loaded unconditionally.
+
+    `sys.modules.setdefault` is a no-op in precisely the branch that has just
+    rejected the cached entry, so the name the PR check imports keeps pointing at the
+    foreign module while the service holds the real one. Break pass: the second
+    parameter seeds a module with no `__file__` at all, which is the shape a rejection
+    read as a bare `cached.__file__` would raise `AttributeError` on rather than
+    reject.
+    """
+    report = _probe_under_a_foreign_registration(foreign_file)
+
+    assert report["registered_is_the_one_held"], (
+        "sys.modules['fix_coverage_refs'] is still the foreign module "
+        f"({report['registered_file']!r}) after the service rejected it; register what "
+        "was loaded unconditionally, never with setdefault"
+    )
+    assert report["check_error"] == "", report["check_error"]
+    assert report["shares_every_object"], (
+        "the PR check imported a different instance than the record holds"
+    )
+
+
+def test_load_refs_hands_back_the_registered_instance_rather_than_a_new_one():
+    """AC14(a). Break pass: an unconditional registration that also skips the cache
+    read would hand every caller a fresh instance, so the objects the check imported
+    at its own load time would stop being the objects the record holds."""
+    first = service.load_refs(SERVICE)
+
+    assert service.load_refs(SERVICE) is first
+    assert sys.modules[CANONICAL_NAME] is first
+
+
+@pytest.fixture(name="scripts_dir_off_sys_path")
+def scripts_dir_off_sys_path_fixture(monkeypatch):
+    """`sys.path` without `.github/scripts`, and the sibling not already imported.
+
+    Break pass: the check inserts its directory only when it is absent, so a test
+    that merely compares `sys.path` across a load passes vacuously in any process
+    where an earlier test already loaded the check and left the entry behind -- which
+    is the leak being asserted gone. Evicting `fix_coverage_refs` as well makes the
+    load genuinely reach for the sibling instead of finding it already registered.
+    """
+    monkeypatch.delitem(sys.modules, CANONICAL_NAME, raising=False)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if Path(str(p)) != _SCRIPTS])
+    assert not any(Path(str(p)) == _SCRIPTS for p in sys.path)
+
+
+def test_loading_the_check_leaves_sys_path_as_it_found_it(scripts_dir_off_sys_path):
+    """AC14(b): a permanent `sys.path` entry makes every other module in
+    `.github/scripts/` importable by bare name for the rest of the process."""
+    before = list(sys.path)
+
+    loaded = _load(CHECK, "pr_fix_coverage_check_sys_path_probe")
+
+    assert set(_patterns_by_role(loaded)) == {"python", "jest", "jest_unquoted"}
+    assert list(sys.path) == before, (
+        "loading the PR check changed sys.path: "
+        f"{[p for p in sys.path if p not in before]} added, "
+        f"{[p for p in before if p not in sys.path]} removed"
+    )
+
+
+def test_loading_the_check_keeps_a_scripts_directory_sys_path_already_had(
+    scripts_dir_off_sys_path,
+):
+    """AC14(b). Break pass: a `finally` that removes the directory unconditionally
+    restores nothing -- it takes away an entry the process put there on purpose."""
+    sys.path.insert(0, str(_SCRIPTS))
+    before = list(sys.path)
+
+    _load(CHECK, "pr_fix_coverage_check_kept_path_probe")
+
+    assert list(sys.path) == before, f"sys.path is now {sys.path[:3]}, was {before[:3]}"
+
+
+def test_the_check_reaches_the_sibling_through_sys_modules(scripts_dir_off_sys_path):
+    """AC14(b). Break pass: the obvious way to stop touching `sys.path` is a second
+    `spec_from_file_location` in the check, which builds an instance of its own and
+    makes the identity AC2 and AC3 ask for unreachable.
+
+    Measured, and the reason this asserts the *registration* rather than comparing
+    patterns across two loads of the check: `re.compile` caches, so two separately
+    loaded copies of the shared module often hand out the very same `Pattern` object
+    and an identity assertion over patterns alone passes under exactly that wrong
+    implementation. The cache is evictable, so whether it passes depends on how many
+    regexes the session compiled in between -- it can only ever false-pass, but that
+    is the direction that matters. One instance per process is what `sys.modules` is
+    for, and its registration is the thing that cannot be faked by a cache hit.
+    """
+    loaded = _load(CHECK, "pr_fix_coverage_check_registration_probe")
+
+    assert CANONICAL_NAME in sys.modules, (
+        f"loading the check left no {CANONICAL_NAME} in sys.modules, so it reached the "
+        "sibling by path and built an instance only it holds"
+    )
+    registered = sys.modules[CANONICAL_NAME]
+    assert registered.__file__ == str(REFS), registered.__file__
+    for role, pattern in _patterns_by_role(loaded).items():
+        assert pattern is _patterns_by_role(registered)[role], (
+            f"the check's {role} pattern is not the registered module's own object"
+        )
 
 
 # ---- the root these tests read is the branch's own, not whatever the process
