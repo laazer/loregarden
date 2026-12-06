@@ -23,6 +23,8 @@ from loregarden.models.domain import (
     AgentRun,
     DockerLease,
     DockerLeaseStatus,
+    ProviderUnavailability,
+    ProviderUnavailableCause,
     RunStatus,
     Ticket,
 )
@@ -418,6 +420,9 @@ def _args_for(
             "command": "smoke",
             "footprint": "light",
         },
+        "loregarden_fallback_chain": {"workspace_slug": ws},
+        "loregarden_set_fallback_chain": {"workspace_slug": ws, "entries": []},
+        "loregarden_clear_provider_unavailable": {"workspace_slug": ws, "adapter": "codex"},
         # hooks_status only reads: the smoke test must not rewrite a real repo's
         # lefthook.yml, and `check` would shell out to both checkers over the
         # whole workspace.
@@ -563,6 +568,13 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
                     stage_key=stage_key,
                     status=RunStatus.SUCCEEDED,
                 ),
+                # A live mark, so clear_provider_unavailable has one to clear.
+                ProviderUnavailability(
+                    workspace_id=seeded.workspace_id,
+                    adapter="codex",
+                    cause=ProviderUnavailableCause.AUTH_FAILURE,
+                    detail="smoke",
+                ),
                 DockerLease(
                     id=SETTLED_LEASE_ID, holder_label="smoke", status=DockerLeaseStatus.RELEASED
                 ),
@@ -676,6 +688,9 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_prioritize_capacity_lease",
         "loregarden_push_footprints",
         "loregarden_set_push_footprint",
+        "loregarden_fallback_chain",
+        "loregarden_set_fallback_chain",
+        "loregarden_clear_provider_unavailable",
         "loregarden_intervention_metric",
         "loregarden_list_instances",
         "loregarden_launch_instance",

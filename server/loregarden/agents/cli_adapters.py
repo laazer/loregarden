@@ -1125,8 +1125,15 @@ def resolve_cli_invocation(
     workspace_slug: str = "",
     granted_tools: list[str] | None = None,
     db_session=None,
+    selected_adapter: str = "",
+    fallback_model: str = "",
+    fallback_effort: str = "",
 ) -> CliInvocation:
-    """Resolve subprocess argv. Agents are adapters — no orchestration logic here."""
+    """Resolve subprocess argv. Agents are adapters — no orchestration logic here.
+
+    ``selected_adapter`` is the provider a stage dispatch already chose, with its
+    chain-entry pins (`provider_fallback.resolve_dispatch_choice`); "" resolves here.
+    """
     override = _env_command_override(
         agent_id=agent_id,
         prompt=prompt,
@@ -1137,7 +1144,7 @@ def resolve_cli_invocation(
     if override is not None:
         return _as_supervised(override, run_id)
 
-    selected = resolve_effective_adapter(
+    selected = selected_adapter or resolve_effective_adapter(
         workspace=workspace, ticket_adapter=ticket_adapter, agent_id=agent_id
     )
     _warn_if_stash_unguarded(selected)
@@ -1155,6 +1162,7 @@ def resolve_cli_invocation(
         ),
         stage_model=stage_model if pins_apply else "",
         agent_model=agent_model if pins_apply else "",
+        fallback_model=fallback_model,
     )
     effort = resolve_effort_for_adapter(
         selected,
@@ -1166,6 +1174,7 @@ def resolve_cli_invocation(
             lmstudio_effort=ticket_lmstudio_effort,
             opencode_effort=ticket_opencode_effort,
         ),
+        fallback_effort=fallback_effort,
     )
 
     if selected == CliAdapter.LOCAL:

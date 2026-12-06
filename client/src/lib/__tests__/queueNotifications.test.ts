@@ -8,6 +8,24 @@ beforeEach(() => {
 });
 
 describe("queueEventToToast", () => {
+  test("says a run moved providers, naming both and why", () => {
+    const toast = queueEventToToast({
+      type: "provider_switched",
+      data: {
+        runId: "run-abc12345",
+        ticketTitle: "Bootstrap vertical slice",
+        stageKey: "implement",
+        fromAdapter: "codex",
+        toAdapter: "claude",
+        cause: "usage_limit",
+      },
+    });
+    expect(toast).toMatchObject({ tone: "warning", title: "Provider switched" });
+    expect(toast.message).toBe(
+      "Bootstrap vertical slice · implement moved from Codex to Claude (Codex out of quota).",
+    );
+  });
+
   test("names the ticket and stage on a completed run", () => {
     const toast = queueEventToToast({
       type: "run_completed",
