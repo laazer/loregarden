@@ -3,6 +3,15 @@
 The only module that may persist, drop, or waive a named unresolved item.
 persist never shrinks. clear (producer + live gone; for a missing-evidence
 name, its stage + live gone) and waive (non-empty reason) are the only drops. Do not import gate_producer.
+
+Durable names carry forward, never backward: a stage is not held by a name a
+later stage raised (`_item_visible`'s `later_stages`). A missing-evidence name
+is owed by a later stage (blob-sprite-studio-227). A handoff item raised later
+is a complaint the later stage sent back to be answered, and only it may judge
+the answer: lg-carry-product-2917's spec answered test-design's
+`spec_gaps_reported` and was held on it twice while test-design, the one agent
+that could clear it, never ran. Either name stays open and holds its own stage
+again when the workflow reaches it.
 """
 
 from __future__ import annotations
@@ -24,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 HUMAN_AGENT_ID = "human"
 EVIDENCE_PREFIX = "evidence:"
+HANDOFF_PREFIX = "handoff:"
 
 
 @dataclass(frozen=True)
@@ -142,6 +152,7 @@ def visible_unresolved(
             actor=actor,
             durable=item.durable or _is_durable(item.name),
             later_stages=later,
+            live=item.name in live_by_name,
         ):
             fresh = live_by_name.get(item.name)
             by_name[item.name] = UnresolvedItem(
@@ -162,6 +173,7 @@ def visible_unresolved(
             actor=actor,
             durable=_is_durable(item.name),
             later_stages=later,
+            live=True,
         ):
             by_name[item.name] = item
     return tuple(by_name[name] for name in sorted(by_name))
@@ -338,7 +350,7 @@ def repair_unaudited_open_shrink(session: Session, ticket_ids: Sequence[str]) ->
 
 
 def _is_durable(name: str) -> bool:
-    return name.startswith("handoff:") or is_evidence_name(name)
+    return is_handoff_name(name) or is_evidence_name(name)
 
 
 def _open_item_from_live(
@@ -363,12 +375,19 @@ def _item_visible(
     actor: LedgerActor | None,
     durable: bool,
     later_stages: frozenset[str],
+    live: bool,
 ) -> bool:
     # A missing-evidence name is owed by the stage whose required_evidence names
     # it, and that stage re-derives it live at its own exit. Shown to a stage
     # ordered before it (a ticket sent back to test-design), it is a debt that
     # stage can neither pay nor clear, so it would hold that stage forever.
     if is_evidence_name(name) and stage_key in later_stages:
+        return False
+    # A handoff item a later stage raised is its request to this stage, and
+    # only its producer may judge the answer (`_producer_matches`). Once the
+    # latest handoff stops reporting it, holding this stage on it sends the
+    # stage back to itself, and the producer never runs to clear it.
+    if is_handoff_name(name) and stage_key in later_stages and not live:
         return False
     if durable or _is_durable(name):
         return True
@@ -393,6 +412,10 @@ def _stages_after(session: Session, ticket: Ticket, current_stage_key: str) -> f
 
 def is_evidence_name(name: str) -> bool:
     return name.startswith(EVIDENCE_PREFIX)
+
+
+def is_handoff_name(name: str) -> bool:
+    return name.startswith(HANDOFF_PREFIX)
 
 
 def _may_clear(item: UnresolvedOpenItem, actor: LedgerActor) -> bool:
