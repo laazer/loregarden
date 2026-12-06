@@ -357,6 +357,12 @@ def execute_memory_tool(
             origin_kind=origin_kind,
             origin_ref=origin_ref,
             anchors=anchors,
+            # Who replaced the version this upsert overwrites. `origin_ref` is
+            # the `agent_runs.id` `_write_origin` checked against the control
+            # plane, so an absent, unsupervised or unknown run is None here and
+            # the version records NULL — never the `run_code` the agent CLI
+            # prints, which names no run log the operator could open.
+            attribution=origin_ref,
         )
         return json.dumps(result, indent=2)
 

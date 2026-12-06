@@ -48,9 +48,20 @@ class Discredited:
     node: dict[str, Any]
 
 
+#: Who changed the flag, as the node's history records it. A constant, because
+#: REST is the only transport that reaches this handler: the operation declares
+#: `unavailable_on` for MCP and CLI below, `Transport` is a closed three-value
+#: enum (`operations/spec.py`), and `operations/call.py` enforces the declaration
+#: centrally before the handler runs. There is no run to name, so the `"agent"`
+#: arm this replaced was unreachable — and it was a fourth kind of writer,
+#: outside the three `ChangeAttribution.writer` is allowed to carry.
+_DISCREDIT_WRITER = "operator"
+
+
 def _writer(caller: Caller) -> str:
-    """Who changed the flag, as the node's history records it."""
-    return "operator" if caller.transport is Transport.REST else "agent"
+    """Who changed the flag, as the node's history records it (`_DISCREDIT_WRITER`)."""
+    del caller  # every transport that reaches this handler is an operator over REST
+    return _DISCREDIT_WRITER
 
 
 def _discredit(session: Session, call: DiscreditCall, caller: Caller) -> Discredited:
