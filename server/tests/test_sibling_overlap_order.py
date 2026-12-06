@@ -27,6 +27,10 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.overlap_order_invariant import (
+    remove_unfounded_overlap_orders,
+    unfounded_overlap_orders,
+)
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.sibling_overlap_order import (
     ORDER_CREATED_BY,
@@ -157,6 +161,26 @@ def test_planning_two_overlapping_siblings_orders_them_and_parks_neither(
     assert _edges(db_session) == {(second.id, first.id, ORDER_CREATED_BY)}
 
 
+def test_a_ticket_whose_branch_changes_nothing_here_is_never_ordered_on_its_plan(
+    db_session, siblings
+):
+    """A `no_diff_reason` ticket's plan names files elsewhere or what it leaves
+    alone; read as claims, "server/loregarden/ — UNTOUCHED" held
+    lg-carry-product-887 behind every sibling touching server code."""
+    first, second = siblings
+    _plan(db_session, first, [LAND])
+    second.no_diff_reason = "The deliverable is another repository; this branch changes nothing."
+    db_session.add(second)
+    db_session.commit()
+
+    _plan(db_session, second, ["tinkercg/AGENTS.md — NEW", "server/loregarden/ — UNTOUCHED"])
+
+    assert unordered_overlaps(db_session, second) == []
+    assert unordered_overlaps(db_session, first) == []
+    assert _edges(db_session) == set()
+    refuse_held_dispatch(db_session, second, stage_key="plan")
+
+
 def test_a_sibling_in_the_backlog_is_not_ordered_ahead(db_session, siblings):
     """It claims nothing in flight; it is ordered when it plans, behind this one."""
     first, second = siblings
@@ -242,3 +266,47 @@ def test_a_failing_order_at_plan_time_keeps_the_plan_and_logs(db_session, siblin
 
     assert [o.sibling.id for o in unordered_overlaps(db_session, second)] == [first.id]
     assert any(r.levelname == "ERROR" and r.exc_info for r in caplog.records)
+
+
+def test_an_ordering_edge_a_no_diff_ticket_got_from_its_plan_is_found_and_removed(
+    db_session, siblings
+):
+    """The 887 shape: an edge linked before the guard, on prose its plan wrote."""
+    first, second = siblings
+    _plan(db_session, first, [LAND])
+    TicketDependencyService(db_session).add_dependency(
+        second.id, first.id, created_by=ORDER_CREATED_BY
+    )
+    second.no_diff_reason = "The deliverable is another repository."
+    db_session.add(second)
+    db_session.commit()
+
+    [violation] = unfounded_overlap_orders(db_session)
+    assert violation.ticket_id == second.id
+    assert remove_unfounded_overlap_orders(db_session, [violation]) == 1
+    assert _edges(db_session) == set()
+
+
+def test_an_ordering_edge_a_no_diff_ticket_earned_by_writing_is_kept(db_session, siblings):
+    first, second = siblings
+    _plan(db_session, first, [LAND])
+    TicketDependencyService(db_session).add_dependency(
+        second.id, first.id, created_by=ORDER_CREATED_BY
+    )
+    second.no_diff_reason = "The deliverable is another repository."
+    db_session.add(second)
+    db_session.add(
+        AgentRun(
+            run_code="run-wrote",
+            ticket_id=second.id,
+            workspace_id=second.workspace_id,
+            agent_id="backend_implementer",
+            stage_key="implement",
+            status=RunStatus.SUCCEEDED,
+            changed_paths_json=json.dumps([LAND]),
+            changed_paths_recorded_at=utcnow(),
+        )
+    )
+    db_session.commit()
+
+    assert unfounded_overlap_orders(db_session) == []
