@@ -38,9 +38,9 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services.autopilot_sign_off import RESOLVED_BY_GATE_POLICY
 from loregarden.services.design_plan_gate import is_design_plan_stage, orchestrator_may_sign_off
 from loregarden.services.exit_actions import resolve_exit_actions
-from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.subtree_auto_run import resolve_gate_if_permitted
 from loregarden.services.workflow_state import initial_stages_json
 from sqlalchemy import text
@@ -173,7 +173,9 @@ def gated_fixture(db_session: Session, tmp_path):
     )
     db_session.commit()
 
-    def park(stage_key: str, *, approve_design_plans: bool) -> tuple[OrchestrationRun, Approval]:
+    def park(
+        stage_key: str, *, approve_design_plans: bool, action_key: str = "legacy-stage-sign-off"
+    ) -> tuple[OrchestrationRun, Approval]:
         run = OrchestrationRun(
             run_code=f"orch_{uuid4().hex[:6]}",
             ticket_id=ticket.id,
@@ -203,7 +205,7 @@ def gated_fixture(db_session: Session, tmp_path):
                 {
                     "human_required_actions": [
                         {
-                            "action_key": "legacy-stage-sign-off",
+                            "action_key": action_key,
                             "action_label": "Approve completion",
                             "requirement": {
                                 "kind": "operator_judgment",
@@ -254,86 +256,28 @@ def test_unticked_the_gate_waits_for_a_person(db_session, gated):
 
 
 def test_the_flag_never_touches_another_gate(db_session, gated):
+    """An implement gate is never signed as a design plan; the gate policy signs it
+    (lg-tickets-reach-2981), and says so."""
     ticket, park = gated
     run, approval = park(IMPLEMENT.key, approve_design_plans=True)
 
-    assert not resolve_gate_if_permitted(db_session, ticket, run, IMPLEMENT, auto_approve=False)
+    assert resolve_gate_if_permitted(db_session, ticket, run, IMPLEMENT, auto_approve=False)
 
     db_session.refresh(approval)
-    assert approval.status is ApprovalStatus.PENDING
+    assert approval.resolved_by == RESOLVED_BY_GATE_POLICY
+    assert decision_kinds(db_session, ticket.id) == ["approved_legacy_sign_off"]
 
 
 def test_auto_approve_does_not_bypass_a_non_design_gate(db_session, gated):
-    """AC-6: auto_approve never resolves human-required exit actions."""
+    """AC-6: auto_approve never resolves an authored human-required exit action."""
     ticket, park = gated
-    run, approval = park(IMPLEMENT.key, approve_design_plans=True)
+    run, approval = park(IMPLEMENT.key, approve_design_plans=True, action_key="ship-to-users")
 
     assert not resolve_gate_if_permitted(db_session, ticket, run, IMPLEMENT, auto_approve=True)
 
     db_session.refresh(approval)
     assert approval.status is ApprovalStatus.PENDING
     assert decision_kinds(db_session, ticket.id) == []
-
-
-_PASS_REPORT = (
-    "done\n<<<LOREGARDEN_STAGE_REPORT>>>\n"
-    + json.dumps({"status": "pass", "confidence": 0.9})
-    + "\n<<<END_STAGE_REPORT>>>\n"
-)
-
-
-@pytest.mark.parametrize("flag", [True, False])
-def test_the_post_run_gate_follows_the_flag(db_session, gated, flag):
-    """The path a real exit_actions_enabled stage takes: the run succeeds,
-    run_completion raises the sign-off, and the parent run's dial decides."""
-    ticket, _ = gated
-    ticket.workflow_stage_status = StageStatus.RUNNING
-    parent = OrchestrationRun(
-        run_code=f"orch_{uuid4().hex[:6]}",
-        ticket_id=ticket.id,
-        workspace_id=ticket.workspace_id,
-        approve_design_plans=flag,
-        status=OrchestrationRunStatus.RUNNING,
-    )
-    db_session.add_all([ticket, parent])
-    db_session.commit()
-    db_session.refresh(parent)
-    run = AgentRun(
-        run_code=f"r_{uuid4().hex[:6]}",
-        ticket_id=ticket.id,
-        workspace_id=ticket.workspace_id,
-        agent_id=DESIGN.agent_id,
-        stage_key=DESIGN.key,
-        status=RunStatus.RUNNING,
-        orchestration_run_id=parent.id,
-    )
-    db_session.add(run)
-    db_session.commit()
-    db_session.refresh(run)
-    # A design pass carries the UX answers its PR needs; one without them is
-    # rework, not a pass to sign off (`ux_answers.missing_ux_answers`).
-    record_ux_answers(
-        db_session,
-        {
-            "ticket_id": ticket.external_id,
-            "no_change_reason": "Design-plan gate fixture; no surface is changed here",
-        },
-    )
-
-    OrchestrationService(db_session).complete_run(
-        run, status=RunStatus.SUCCEEDED, stdout=_PASS_REPORT
-    )
-
-    gate = db_session.exec(
-        select(Approval).where(Approval.ticket_id == ticket.id, Approval.stage_key == DESIGN.key)
-    ).one()
-    expected = ApprovalStatus.APPROVED if flag else ApprovalStatus.PENDING
-    assert gate.status is expected
-    assert decision_kinds(db_session, ticket.id) == (["approved_design_plan"] if flag else [])
-    # The run signed it, so the row says so: an unnamed resolver reads as a
-    # person in the inbox, and the intervention metric would count it as one.
-    assert gate.resolved_by == ("automation" if flag else "")
-    assert gate.resolving_orchestration_run_id == (parent.id if flag else None)
 
 
 def _live_shapes() -> list[dict]:

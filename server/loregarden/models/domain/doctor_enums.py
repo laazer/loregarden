@@ -118,3 +118,10 @@ class DoctorCheck(str, Enum):
     #: visual lane needs. The same checks hold a ticket before its first stage;
     #: see `services.workspace_readiness`.
     WORKSPACE_READINESS = "workspace_readiness"
+    #: How the workspace's last nightly canary ended: the stage and cause when
+    #: it failed, and what it cost. See `services.canary_findings`.
+    NIGHTLY_CANARY = "nightly_canary"
+    #: A stage parked on a transition gate the environment would not let run:
+    #: retrying by itself, or out of retries and waiting for a person
+    #: (`services.doctor_unrun_gates`).
+    UNRUN_GATES = "unrun_gates"

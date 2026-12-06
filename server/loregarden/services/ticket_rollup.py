@@ -29,7 +29,9 @@ What this will not touch:
   module has nothing to say about it.
 
 And it will not close a parent whose own branch carries work that landed
-nowhere (`parent_own_work`): it holds it blocked for a person instead.
+nowhere (`parent_own_work`): it holds it blocked for a person instead. One that
+ran its own stages through review owes its gate and landing first, so it is held
+in progress while those run (`parent_gate_dispatch`).
 
 An initiative is the one parent whose "children" are not only its children: it
 summarizes every top-level ticket it covers, members included
@@ -52,7 +54,7 @@ from loregarden.services.initiative_coverage import (
     initiatives_tracking,
     member_initiative_ids,
 )
-from loregarden.services.parent_own_work import unlanded_own_work
+from loregarden.services.parent_own_work import owes_own_stages, unlanded_own_work
 from loregarden.services.ticket_state_service import RESOLVED_STATES, derive
 from sqlmodel import Session, col, select
 
@@ -113,9 +115,15 @@ def reconcile_parent(session: Session, parent: Ticket) -> bool:
     target = derive_parent_state(_child_states(session, parent.id))
     if target is None:
         return False
-    held = _held_open(session, parent, target)
-    if held:
-        target = TicketState.BLOCKED
+    held = ""
+    if _runs_its_own_stages_next(session, parent, target):
+        # Its own gate and landing run next (`parent_gate_dispatch` starts them):
+        # owed work, not a person's.
+        target = TicketState.IN_PROGRESS
+    else:
+        held = _held_open(session, parent, target)
+        if held:
+            target = TicketState.BLOCKED
     # `derive` owns the state_locked / wont_do guards and the bookkeeping; a
     # parent's state is a function of its children, not a move anyone chose.
     moved = derive(parent, target, actor="rollup")
@@ -127,6 +135,33 @@ def reconcile_parent(session: Session, parent: Ticket) -> bool:
 #: How a rollup note holding a parent open over its own unlanded work starts,
 #: so the rollup only ever clears a note it wrote.
 OWN_WORK_NOTE = "Not closed: "
+
+
+def _runs_its_own_stages_next(session: Session, parent: Ticket, target: TicketState) -> bool:
+    """Whether a parent the rollup would close owes its own gate and landing instead.
+
+    It ran its own stages through review before tickets were filed under it, so
+    its gate checks work of its own (`parent_own_work.owes_own_stages`). Holding
+    it blocked for a person to start that gate left lg-milestone-that-1428 and
+    -1429 waiting three weeks (lg-tickets-reach-2980). A block its own run
+    recorded (the gate failed, it asked something) is that run's, and stays.
+    """
+    if target is not TicketState.DONE or parent.state is TicketState.DONE:
+        return False
+    if parent.state_locked or parent.state in (TicketState.WONT_DO, TicketState.PARKED):
+        return False
+    if blocked_by_its_own_run(parent):
+        return False
+    return owes_own_stages(session, parent)
+
+
+def blocked_by_its_own_run(parent: Ticket) -> bool:
+    """Whether a parent's block is one its own run recorded, not the rollup's."""
+    if parent.state is not TicketState.BLOCKED or parent.blocking_issues.startswith(OWN_WORK_NOTE):
+        return False
+    if parent.block_kind is BlockKind.TICKETS:
+        return False
+    return bool(parent.blocking_issues) or parent.block_kind is not None
 
 
 def _held_open(session: Session, parent: Ticket, target: TicketState) -> str:

@@ -397,4 +397,16 @@ describe("historyLines — findings that do not block", () => {
 
     expect(line.tone).toBe("normal");
   });
+
+  it("reads being ordered after a sibling claiming the same files as normal", () => {
+    const [line] = historyLines([
+      decision(
+        "ordered_after_overlapping_sibling",
+        "lg-x-2 waits for lg-x-1 to land before it writes.",
+        "plan",
+      ),
+    ]);
+
+    expect(line.tone).toBe("normal");
+  });
 });

@@ -40,7 +40,7 @@ from loregarden.services.ticket_rollup import (
     reconcile_parent,
 )
 from loregarden.services.workflow_service import resolve_ticket_stages
-from loregarden.services.workflow_state import set_stage_status
+from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlmodel import Session
 from tests.worktree_helpers import commit_on, git, make_repo, make_tree_ticket
 
@@ -250,10 +250,14 @@ def test_no_closing_path_retires_a_reviewed_parents_gate(session, repo, family, 
 
     close(session, source, child)
 
+    # Not retired, and not left to a person either: its gate runs next
+    # (`parent_gate_dispatch`, lg-tickets-reach-2980).
     session.refresh(source)
-    assert source.state is TicketState.BLOCKED
-    assert source.blocking_issues.startswith(OWN_WORK_NOTE)
-    assert gates[0] in source.blocking_issues
+    assert source.state is TicketState.IN_PROGRESS
+    assert (source.block_kind, source.blocking_issues) == (None, "")
+    instance = OrchestrationService(session).get_workflow_instance(source.id)
+    _, stages = resolve_ticket_stages(session, source)
+    assert parse_stage_map(instance, stages)[gates[0]] is StageStatus.PENDING
 
 
 def test_a_parent_that_only_planned_before_it_split_still_closes(session, repo, family):

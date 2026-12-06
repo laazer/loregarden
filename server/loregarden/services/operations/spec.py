@@ -128,6 +128,12 @@ class OperationId(StrEnum):
     ORGANIZATION_CHECK = "organization_check"
     WORKSPACE_INTEGRATION = "workspace_integration"
     WORKSPACE_INTEGRATION_INSTALL = "workspace_integration_install"
+    #: Registering a workspace, and making its repository runnable
+    #: (`workspace_operations.py`): the row, the button's one-shot creation, and
+    #: the re-runnable ladder an agent or the CLI drives.
+    WORKSPACE_CREATE = "workspace_create"
+    WORKSPACE_REPOSITORY_CREATE = "workspace_repository_create"
+    WORKSPACE_BOOTSTRAP = "workspace_bootstrap"
     #: Filing a ticket and editing one (`ticket_writes.py`), and merging its PR
     #: (`pull_request_merges.py`).
     TICKET_CREATE = "ticket_create"

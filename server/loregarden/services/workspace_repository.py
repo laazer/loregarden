@@ -135,8 +135,13 @@ def _git(root: Path, args: list[str]) -> None:
         )
 
 
-def _activate_hooks(root: Path) -> str:
-    """Run ``lefthook install``, or say why it did not run. Returns the follow-up, if any."""
+def activate_hooks(root: Path) -> str:
+    """Run ``lefthook install``, or say why it did not run. Returns the follow-up, if any.
+
+    The only producer of a workspace's ``follow_up``: empty when the gates are
+    live, otherwise the line naming what the operator must still run. The
+    bootstrap ladder's hooks rung reads the same answer from here.
+    """
     lefthook = shutil.which("lefthook")
     if lefthook is None:
         return f"lefthook is not on loregarden's PATH, so the gates will not run on commit until you run `lefthook install` in {root}."
@@ -200,4 +205,4 @@ def initialize_repository(workspace: Workspace) -> InitializedRepository:
         logger.warning("initializing %s for workspace %s failed: %s", root, workspace.slug, exc)
         _roll_back(root, created)
         raise RepositoryInitError(str(exc)) from exc
-    return InitializedRepository(root, _activate_hooks(root))
+    return InitializedRepository(root, activate_hooks(root))

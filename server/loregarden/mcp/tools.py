@@ -696,9 +696,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "back and the violations returned, so you can fix and retry in the same turn. "
             "Where the workspace has no handoff gate, or its gate cannot run, the handoff is "
             "stored with status `stored_unvalidated` and a reason: nothing checked it, which "
-            "is not the same as it passing, and an error artifact says so on the ticket. Use "
-            "the exact item_key/item labels from the frozen catalog for the "
-            "(from_agent → to_agent) pair (see mandatory_workflow_gates_v1.md)."
+            "is not the same as it passing, and an error artifact says so on the ticket. Write "
+            "the (from_agent → to_agent) pair your stage prompt names from the ticket's "
+            "workflow, with the frozen catalog's exact item_key/item labels when the catalog "
+            "has that pair (see mandatory_workflow_gates_v1.md). A pair the workflow runs is "
+            "stored even when the gate's pair table does not know it."
         ),
         "inputSchema": _tool_schema(
             properties={
@@ -794,6 +796,30 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.CREATE_MEMORY_RELATION,
         "description": "Link two memory graph nodes in the workspace-scoped SQLite memory store.",
+    },
+    {
+        "name": McpTool.CREATE_WORKSPACE,
+        "description": (
+            "Register a workspace for a project. Records the slug, name and repo_path "
+            "and nothing on disk: repo_path need not exist yet, and the reply's "
+            "repo_state says whether it holds a repository. Follow with "
+            "loregarden_bootstrap_workspace to make it runnable."
+        ),
+    },
+    {
+        "name": McpTool.BOOTSTRAP_WORKSPACE,
+        "description": (
+            "Make a registered workspace's repository runnable, and report every step. "
+            "Creates it at the recorded repo_path on `main` with an initial commit, "
+            "installs loregarden's hook and AGENTS.md blocks, and activates the hooks. "
+            "Re-runnable: a step already satisfied reads `already` and changes nothing, "
+            "and a step that fails names itself while the ones before it stay done. "
+            "With create_github=true it also creates the private GitHub repository as "
+            "the named github_account (that account's own token, never whichever `gh` "
+            "account is active), sets `origin` and pushes `main`; that argument is "
+            "refused to orchestrated agent runs, so it comes from a person — the CLI, "
+            "a chat turn, or an operator's decision."
+        ),
     },
 ]
 
