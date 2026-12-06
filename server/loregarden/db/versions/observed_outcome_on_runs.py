@@ -22,7 +22,15 @@ from sqlalchemy import Connection
 MIGRATION_ID = "20261206_observed_outcome_on_runs"
 
 
-@migration(MIGRATION_ID, after="20261205_workspace_canary_runs")
+# The id is written out again rather than passed as `MIGRATION_ID`, and that is
+# not a slip: `migration_registry.ids_declared_in_source` reads these modules
+# with `ast` and matches only a literal first argument, so a `Name` node makes
+# the whole module declare nothing. `db/shared_database_guard` builds
+# `shipped_migration_ids(origin/main)` with that same reader, so the constant
+# form would leave the guard refusing a worktree build over a migration main
+# already ships — and `test_migration_registry` exists to catch exactly that.
+# Every other module here does the same; `MIGRATION_ID` stays for importers.
+@migration("20261206_observed_outcome_on_runs", after="20261205_workspace_canary_runs")
 def m_observed_outcome_on_runs(conn: Connection) -> None:
     add_columns_if_missing(
         conn,
