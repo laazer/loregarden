@@ -239,3 +239,283 @@ def test_unavailable_gate_is_distinguished_from_a_failing_one():
     assert could_not_run.message.startswith("could not run")
     assert failed.ok is False
     assert failed.message.startswith("failed")
+
+
+# --------------------------------------------------------------------------- #
+# lg-carry-product-2117 — the reason reaches the reply, with a remedy
+#
+# AC-3 every member has its own remedy, and none falls through to a generic one
+# AC-4 the two fallbacks stay distinguishable in the words the operator reads
+# AC-5 the reason is additive in the payload and does not move `ok`
+#
+# `check_workspace` is mocked (it shells out to the gate scripts — a real
+# external boundary); the reason, the remedy and the payload shape are produced
+# for real, so nothing here can pass against a stubbed-out reason.
+# --------------------------------------------------------------------------- #
+
+#: AC-3: a remedy names the act that recovers. These are the words that mean it
+#: did not — the exact failure the reference case shipped ("Unexpected mount
+#: error… retry", told to an agent about a categorically forbidden path).
+GENERIC_REMEDIES = (
+    "retry",
+    "try again",
+    "check your configuration",
+    "unexpected",
+    "unknown",
+    "something went wrong",
+)
+
+#: AC-3: and these are what naming the act looks like — a setting to change, a
+#: tool to run, or a checkout to point at. Every remedy must reach for one.
+ACTIONABLE = ("repo_path", "loregarden_bootstrap_workspace", "git init", "checkout", "settings")
+
+#: AC-5: the keys `as_payload()` carries today. The reason is ADDITIVE — two new
+#: siblings of `workspace_root`, and nothing else moves or disappears.
+PAYLOAD_KEYS_TODAY = frozenset(
+    {"action", "workspace_slug", "workspace_root", "ok", "finding_count", "results"}
+)
+
+NEW_PAYLOAD_KEYS = frozenset({"reason", "reason_remedy"})
+
+
+@pytest.fixture(name="stand_in_root")
+def stand_in_root_fixture(tmp_path, monkeypatch):
+    """A throwaway directory standing in for `settings.repo_root`.
+
+    `resolve_repo_path("")` maps the empty string onto `settings.repo_root`,
+    which under pytest is this checkout. AC-4 asserts the empty-`repo_path`
+    remedy does NOT contain that resolved path, so the test must not run
+    against the real one — a mutant that prints it would otherwise be invisible.
+    """
+    from loregarden.config import settings
+
+    root = tmp_path / "loregarden-stand-in"
+    root.mkdir()
+    monkeypatch.setattr(settings, "repo_root", root)
+    return root
+
+
+def _at(repo_path) -> Workspace:
+    return Workspace(slug="reasoned", name="Reasoned", repo_path=str(repo_path))
+
+
+def _payload(workspace: Workspace, *, results=None) -> dict:
+    with mock.patch.object(
+        service,
+        "check_workspace",
+        return_value=results if results is not None else [CheckerResult("python", ok=True)],
+    ):
+        return run_organization_gate(workspace, OrganizationAction.CHECK).as_payload()
+
+
+# ---- AC-3: the mapping is total, and no remedy is generic ------------------------
+
+
+def test_every_member_of_the_vocabulary_has_its_own_remedy(tmp_path):
+    """AC-3's runtime totality test (pattern: tests/test_chat_mode.py:60).
+
+    It is load-bearing and not redundant with the mypy override:
+    `.lefthook/scripts/mypy-changed.sh` is staged-files-only with
+    `follow_imports = silent`, so a member added alone re-checks no consumer.
+    """
+    from loregarden.models.domain import WorkspaceRootReason
+    from loregarden.services.organization_gate_service import remedy_for_reason
+
+    produced = {
+        reason: remedy_for_reason(reason, _at(tmp_path), tmp_path) for reason in WorkspaceRootReason
+    }
+
+    assert set(produced) == set(WorkspaceRootReason)
+    assert all(remedy.strip() for remedy in produced.values()), produced
+
+
+def test_no_two_members_share_a_remedy(tmp_path):
+    """Weakness this kills: a `match` whose arms collapse two members into one
+    sentence is total, type-checks clean, and tells the operator nothing that
+    distinguishes the two states it just went to the trouble of separating."""
+    from loregarden.models.domain import WorkspaceRootReason
+    from loregarden.services.organization_gate_service import remedy_for_reason
+
+    remedies = [
+        remedy_for_reason(reason, _at(tmp_path), tmp_path) for reason in WorkspaceRootReason
+    ]
+
+    assert len(set(remedies)) == len(list(WorkspaceRootReason)), remedies
+
+
+def test_no_remedy_tells_the_reader_to_retry_or_check_their_configuration(tmp_path):
+    """AC-3: a remedy names the act that actually recovers, never "retry" and
+    never "check your configuration". This is the reference defect verbatim."""
+    from loregarden.models.domain import WorkspaceRootReason
+    from loregarden.services.organization_gate_service import remedy_for_reason
+
+    offenders = [
+        (reason.value, phrase)
+        for reason in WorkspaceRootReason
+        for phrase in GENERIC_REMEDIES
+        if phrase in remedy_for_reason(reason, _at(tmp_path), tmp_path).lower()
+    ]
+
+    assert offenders == [], offenders
+
+
+def test_every_remedy_names_a_setting_a_tool_or_a_checkout(tmp_path):
+    """Weakness this kills: a remedy that avoids every forbidden phrase above and
+    still says nothing an operator can act on ("the workspace root is unusable")."""
+    from loregarden.models.domain import WorkspaceRootReason
+    from loregarden.services.organization_gate_service import remedy_for_reason
+
+    silent = [
+        reason.value
+        for reason in WorkspaceRootReason
+        if not any(
+            token in remedy_for_reason(reason, _at(tmp_path), tmp_path) for token in ACTIONABLE
+        )
+    ]
+
+    assert silent == [], silent
+
+
+# ---- AC-4: the two fallbacks stay distinguishable in the words read -------------
+
+
+def test_the_empty_repo_path_remedy_names_the_slug_and_the_token_repo_path(stand_in_root):
+    """AC-4, first half. The same three conditions
+    `test_the_doctor_fails_a_workspace_whose_repo_path_is_the_empty_string` and
+    the bootstrap refusal already assert, now on the gate's own reply."""
+    payload = _payload(_at(""))
+
+    assert payload["reason"] == "empty_repo_path", payload
+    assert "reasoned" in payload["reason_remedy"], payload["reason_remedy"]
+    assert "repo_path" in payload["reason_remedy"], payload["reason_remedy"]
+
+
+def test_the_empty_repo_path_remedy_does_not_print_loregardens_own_root(stand_in_root):
+    """AC-4, and the reason the fixture exists: resolving the empty string
+    reaches loregarden's own checkout, and printing that path is exactly how the
+    message tells the operator their workspace is fine when it is not."""
+    payload = _payload(_at(""))
+
+    assert str(stand_in_root) not in payload["reason_remedy"], payload["reason_remedy"]
+
+
+def test_the_not_a_directory_remedy_names_the_path_it_looked_at(tmp_path):
+    """AC-4, second half. The other fallback must print its resolved path — the
+    opposite requirement from the one above, which is what keeps a `match` from
+    collapsing the two arms into one sentence."""
+    missing = tmp_path / "gone"
+
+    payload = _payload(_at(missing))
+
+    assert payload["reason"] == "root_not_a_directory", payload
+    assert str(missing.resolve()) in payload["reason_remedy"], payload["reason_remedy"]
+
+
+def test_the_two_fallbacks_do_not_read_the_same(stand_in_root, tmp_path):
+    """Weakness this kills: both fallbacks mapped to one shared sentence still
+    satisfies totality, and the enum then distinguishes two states that the
+    operator cannot."""
+    empty = _payload(_at(""))
+    not_a_dir = _payload(_at(tmp_path / "gone"))
+
+    assert empty["reason"] != not_a_dir["reason"]
+    assert empty["reason_remedy"] != not_a_dir["reason_remedy"]
+
+
+# ---- AC-5: additive in the payload, and `ok` does not move ----------------------
+
+
+def test_both_keys_are_present_on_every_rung_including_the_ordinary_one(stand_in_root, tmp_path):
+    """AC-5: "Both are always present; neither is omitted when the reason is the
+    ordinary one." An agent that has to handle a missing key cannot branch on it.
+
+    Weakness this kills: emitting the pair only when the reason is interesting
+    (`if reason is not ORDINARY`) passes every fallback test above."""
+    for recorded, expected in (("", "empty_repo_path"), (tmp_path, "ordinary")):
+        payload = _payload(_at(recorded))
+        assert NEW_PAYLOAD_KEYS <= set(payload), (recorded, payload)
+        assert payload["reason"] == expected, payload
+        assert payload["reason_remedy"].strip(), payload
+
+
+def test_the_reason_is_a_plain_string_in_the_payload(tmp_path):
+    """AC-5: `reason` is the enum's `.value`, a stable machine token.
+
+    Weakness this kills: emitting the member itself. A `StrEnum` member compares
+    equal to its value, so every `== "ordinary"` assertion passes either way —
+    only the type separates them, and only one of the two survives a reply the
+    caller re-reads from JSON."""
+    payload = _payload(_at(tmp_path))
+
+    assert type(payload["reason"]) is str, type(payload["reason"])
+    assert json.loads(json.dumps(payload))["reason"] == "ordinary"
+
+
+def test_the_reason_keys_are_additive_and_nothing_else_moved(tmp_path):
+    """AC-5: two siblings beside `workspace_root`, and the rest of the payload
+    is what it is today — `organization_check` is the only channel this reaches,
+    and a renamed or dropped key is a silent break for every agent reading it."""
+    payload = _payload(_at(tmp_path))
+
+    assert set(payload) == PAYLOAD_KEYS_TODAY | NEW_PAYLOAD_KEYS, set(payload)
+
+
+def test_ok_is_not_recomputed_from_the_reason(stand_in_root):
+    """AC-5: `ok` keeps exactly its current meaning — every checker passed. Whether
+    a worktree-versus-primary-checkout mismatch should make it false is sibling
+    lg-carry-product-823's question, and this ticket must not decide it.
+
+    Weakness this kills: `ok = all(...) and reason is ORDINARY`, which reads as an
+    improvement, passes every other assertion here, and silently answers 823."""
+    payload = _payload(_at(""), results=[CheckerResult("python", ok=True)])
+
+    assert payload["reason"] == "empty_repo_path", payload
+    assert payload["ok"] is True, payload
+
+
+def test_a_not_a_directory_root_does_not_move_ok_either(tmp_path):
+    """The other fallback, same rule — a mutant keyed on only one member."""
+    payload = _payload(_at(tmp_path / "gone"), results=[CheckerResult("python", ok=True)])
+
+    assert payload["reason"] == "root_not_a_directory", payload
+    assert payload["ok"] is True, payload
+
+
+def test_ok_still_falls_when_a_checker_fails_on_an_ordinary_workspace(tmp_path):
+    """The inverse guard: `ok` must not become reason-shaped in the other
+    direction either, pinning a failing checker to a passing report."""
+    payload = _payload(
+        _at(tmp_path), results=[CheckerResult("python", ok=False, findings=["a.py:1: bad"])]
+    )
+
+    assert payload["reason"] == "ordinary", payload
+    assert payload["ok"] is False, payload
+    assert payload["finding_count"] == 1, payload
+
+
+def test_the_reason_reaches_an_mcp_caller_through_the_operation(db_session, tmp_path):
+    """Integration, not interaction: the payload the operator and the agent read
+    comes back through `execute_tool`, the way an MCP client calls it — so a
+    reason produced correctly inside the service but dropped by the operation
+    layer fails here rather than passing two unit tests."""
+    from loregarden.mcp.tool_ids import McpTool
+    from loregarden.mcp.tools import execute_tool
+    from loregarden.services.operations import Transport
+
+    db_session.add(_at(tmp_path))
+    db_session.commit()
+
+    with mock.patch.object(
+        service, "check_workspace", return_value=[CheckerResult("python", ok=True)]
+    ):
+        reply = json.loads(
+            execute_tool(
+                db_session,
+                McpTool.CHECK_ORGANIZATION.value,
+                {"workspace_slug": "reasoned", "action": "check"},
+                transport=Transport.MCP,
+            )
+        )
+
+    assert reply["reason"] == "ordinary", reply
+    assert reply["reason_remedy"].strip(), reply
