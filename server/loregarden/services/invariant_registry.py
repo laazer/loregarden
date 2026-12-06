@@ -76,6 +76,9 @@ from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_liv
 from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
 from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
+from loregarden.services.merge_turn_usage_record import (
+    INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
+)
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.parallel_queue import (
@@ -162,7 +165,7 @@ from loregarden.services.unresolved_ledger import (
 )
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
-from loregarden.services.worktree_invariants import (
+from loregarden.services.worktree_row_invariants import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
@@ -1450,4 +1453,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     PARKED_STARTS_KEEP_THEIR_KEY,
+    INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
 )

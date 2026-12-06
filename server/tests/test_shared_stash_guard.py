@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents import cli_adapters, shared_stash_guard
+from loregarden.agents import cli_hook_settings, shared_stash_guard
 from loregarden.agents.cli_adapters import (
     STASH_GUARD_UNSUPPORTED,
     build_interactive_invocation,
@@ -442,7 +442,9 @@ def test_every_adapter_says_whether_a_hook_reaches_its_shell():
 @pytest.mark.parametrize("adapter", [a for a, why in STASH_GUARD_UNSUPPORTED.items() if why])
 @pytest.mark.parametrize("build", [_stage, _triage])
 def test_an_adapter_no_hook_reaches_is_named_when_it_runs(build, adapter, tmp_path):
-    with mock.patch.object(cli_adapters.logger, "warning") as warning:
+    # `cli_hook_settings`, not `cli_adapters`: the warning moved with
+    # `warn_if_stash_unguarded` when that module was split out of it.
+    with mock.patch.object(cli_hook_settings.logger, "warning") as warning:
         build(tmp_path, adapter.value)
     assert STASH_GUARD_UNSUPPORTED[adapter] in warning.call_args.args
 

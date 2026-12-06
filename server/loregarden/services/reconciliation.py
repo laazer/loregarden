@@ -83,6 +83,7 @@ from loregarden.services.invariant_registry import (
     HELD_REPAIRS_READ_IN_PROGRESS,
     HELD_TICKETS_RESUME,
     IDLE_TICKETS_ARE_HELD,
+    INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     LAND_VERIFICATION_RAN,
     LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN,
     LANDED_WORK_IS_COMMITTED,
@@ -533,6 +534,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # walked around one (lg-milestone-that-2250). Report-only — only a person
     # decides what a too-large ticket splits into.
     _invariant(TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS),
+    # An integration merge run that recorded neither the model it ran on nor why
+    # it could not be priced: nothing tried (lg-milestone-that-1428). Report-only
+    # — a finished run's figures are gone, and only a code fix stops the next one.
+    _invariant(INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE),
     # The nightly canary starts here, after the settle at the head of the pass;
     # see that step. Not at startup: the timer's first tick is a minute away.
     SweepStep("start_nightly_canaries", start_due_canaries, at_startup=False),

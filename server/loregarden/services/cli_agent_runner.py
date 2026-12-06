@@ -154,6 +154,42 @@ def resolve_agent_timeout(agent: dict, env_var: str) -> int:
     return int(agent.get("timeout", settings.triage_timeout_seconds))
 
 
+#: Handed the invocation and the stdout the exit had. Evidence, not the turn.
+UsageSink = Callable[[CliInvocation, str], None]
+
+
+def _price(sink: UsageSink | None, invocation: CliInvocation, stdout_text: str) -> None:
+    """Hand this exit to the usage recorder, and never let it become the exit.
+
+    `integration_merge_agent._attempt` reads a turn's outcome off the exception's
+    TYPE — a `CliTurnTimeout` kept the agent's partial reply and spends an
+    attempt, a `ValueError` means the CLI never started and spends none, and the
+    two reach different `BlockKind`s. A recorder raising inside one of the
+    handlers below would replace that diagnosis with its own, and the merge
+    agent would report a harness failure for a turn that ran for forty minutes.
+
+    So the failure is reported rather than raised. It is bookkeeping about a turn
+    that has already happened; the turn's own answer outranks it.
+
+    That holds for a recorder whose *commit* fails only because the sink leaves
+    its own Session usable: a driver error inside `session.commit()` deactivates
+    that transaction, and swallowing it here would make the caller's next write
+    raise `PendingRollbackError` instead. `integration_merge_agent`'s `price`
+    closure rolls back before re-raising for exactly that reason; a sink that
+    does not is a sink whose failure this swallow cannot contain
+    (lg-milestone-that-1428 AC9).
+    """
+    if sink is None:
+        return
+    try:
+        sink(invocation, stdout_text)
+    except Exception:
+        logger.exception(
+            "Could not record usage for a %s turn; the turn's own outcome stands",
+            invocation.adapter,
+        )
+
+
 def _drain_to_sink(
     proc: subprocess.Popen,
     sink: RunStreamSink,
@@ -214,7 +250,16 @@ def _collect_cli_stdout(
     assistant_label: str,
     on_timeout_output: Callable[[str], None] | None,
 ) -> tuple[str, str]:
-    """Drain the process pipes; fire ``on_timeout_output`` before raising timeout."""
+    """Drain the process pipes; fire ``on_timeout_output`` before raising timeout.
+
+    Isolates the two ways a turn's output is collected (streamed to
+    `thinking_sink` versus buffered via `communicate()`) so the timeout
+    handling for each — which must hand the partial output to the caller's
+    recorder before re-raising — does not add its branching to the caller's
+    own. The callback is what keeps this function free of the usage sink: the
+    caller routes it through `_price`, so a recorder that raises cannot become
+    the turn's outcome.
+    """
     if thinking_sink is not None:
         try:
             stdout_text = _drain_to_sink(
@@ -224,9 +269,16 @@ def _collect_cli_stdout(
                 assistant_label=assistant_label,
             )
         except CliTurnTimeout as exc:
+            # `exc.output`, not "": a turn killed after its `result` event
+            # already said what it cost, and a merge turn that resolved the
+            # conflicts and then ran out of time is the most expensive run
+            # this control plane produces.
             if on_timeout_output is not None:
                 on_timeout_output(exc.output)
             raise
+        # Process already exited and stdout is drained; only stderr remains.
+        # Do not call ``communicate()`` — same closed-stdin trap, and it would
+        # also try to re-read stdout. Match the stage print-mode runner.
         stderr_text = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
         return stdout_text, stderr_text
 
@@ -234,6 +286,7 @@ def _collect_cli_stdout(
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
+        # Collect what it wrote before the kill; the pipes close with the process.
         stdout, _stderr = proc.communicate()
         stdout_text = stdout.decode("utf-8", errors="replace")
         if on_timeout_output is not None:
@@ -261,10 +314,10 @@ def run_cli_agent_turn(
     read_only: bool = False,
     extra_dirs: Sequence[Path | str] = (),
     thinking_sink: RunStreamSink | None = None,
+    usage_sink: UsageSink | None = None,
     workspace_root: Path | None = None,
     surface: ChatSurface = ChatSurface.HOME,
     adapter: str = "",
-    usage_sink: Callable[[CliInvocation, str], None] | None = None,
 ) -> str:
     """Run one turn to completion and return the assistant's reply.
 
@@ -283,11 +336,14 @@ def run_cli_agent_turn(
     items as the turn progresses. Other adapters may leave the sink empty,
     which is why it is safe to pass one unconditionally.
 
-    ``usage_sink`` receives ``(invocation, stdout)`` at every exit — success,
-    non-zero returncode, empty reply, and ``CliTurnTimeout`` with partial
-    stdout — so a chat/merge owner_run can record usage before the turn's
-    outcome is settled (lg-cycles-one-2849; same signature as
-    lg-milestone-that-1428).
+    `usage_sink` is handed the invocation and the stdout each exit had, for a
+    caller that keeps a run row to price (`integration_merge_agent`, and the
+    chat/merge `owner_run` of lg-cycles-one-2849). It fires at EVERY exit past
+    the point the invocation exists, not just the happy one: success, a non-zero
+    returncode, an empty reply, and a `CliTurnTimeout` carrying partial stdout.
+    A turn that timed out or exited non-zero still wrote a run row, and is
+    precisely the run whose cost you want (lg-milestone-that-1428). See
+    `_price` for why its own failure cannot become the turn's outcome.
     """
     repo_root = workspace_root or resolve_workspace_root(workspace)
     if not repo_root.is_dir():
@@ -314,6 +370,11 @@ def run_cli_agent_turn(
             skill_name="",
             workspace_root=repo_root,
             workspace=workspace,
+            # The one pin tier a one-shot turn has. `agent` is already in hand
+            # for the timeout and the tool list; before lg-milestone-that-1428
+            # this call asked the resolver a shorter question than every other
+            # caller did, so `repair`'s Sonnet pin never reached argv.
+            agent_model=agent.get("default_model", ""),
             user_prompt=user_prompt,
             run_id=run_id,
             workspace_slug=workspace_slug or workspace.slug or "",
@@ -328,19 +389,25 @@ def run_cli_agent_turn(
         )
 
         def _fire_usage(stdout: str) -> None:
-            if usage_sink is None:
-                return
-            usage_sink(invocation, stdout)
+            _price(usage_sink, invocation, stdout)
 
-        proc = subprocess.Popen(
-            invocation.argv,
-            cwd=invocation.cwd or str(repo_root),
-            env=invocation_env(invocation),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.PIPE if invocation.stdin_prompt else None,
-            bufsize=0,
-        )
+        try:
+            proc = subprocess.Popen(
+                invocation.argv,
+                cwd=invocation.cwd or str(repo_root),
+                env=invocation_env(invocation),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.PIPE if invocation.stdin_prompt else None,
+                bufsize=0,
+            )
+        except OSError:
+            # The binary is not installed, or the cwd is gone. A caller keeping a
+            # run row still has one, and it is unmeasurable for good — so record
+            # that nothing could be measured rather than leaving the row silent,
+            # which is the shape a report-only detector can never clear.
+            _fire_usage("")
+            raise
         if invocation.stdin_prompt and proc.stdin:
             proc.stdin.write(invocation.stdin_prompt.encode("utf-8"))
             proc.stdin.close()

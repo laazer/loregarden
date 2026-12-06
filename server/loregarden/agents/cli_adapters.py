@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 import shlex
@@ -8,6 +7,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from loregarden.agents.cli_hook_settings import (
+    CURSOR_GUARD_PLUGIN,
+    STAGE_REPORT_HOOK_TIMEOUT_SECONDS,
+    STASH_GUARD_UNSUPPORTED,
+    chat_hook_settings,
+    claude_permission_mode,
+    permission_bypass_enabled,
+    stage_report_hook_settings,
+    stage_run_hook_settings,
+    warn_if_stash_unguarded,
+)
 from loregarden.agents.cli_tool_ids import STAGE_ASK_CLI_TOOLS
 from loregarden.agents.mcp_context import (
     append_mcp_cli_args,
@@ -16,7 +26,6 @@ from loregarden.agents.mcp_context import (
     resolve_api_base_url,
     resolve_mcp_url,
     supervised_run_env,
-    unverified_api_base_url,
 )
 from loregarden.agents.tool_grants import claude_tool_flags
 from loregarden.config import settings
@@ -42,9 +51,17 @@ from loregarden.services.git_subprocess import (
     configured_gh_token,
     linked_worktree_git_dirs,
 )
-from loregarden.services.path_resolve import resolve_sqlite_path
 
 logger = logging.getLogger(__name__)
+
+__all__ = [  # re-exported from cli_hook_settings; see its docstring
+    "STAGE_REPORT_HOOK_TIMEOUT_SECONDS",
+    "STASH_GUARD_UNSUPPORTED",
+    "chat_hook_settings",
+    "permission_bypass_enabled",
+    "stage_report_hook_settings",
+    "stage_run_hook_settings",
+]
 
 DEFAULT_CLAUDE_USER_PROMPT = (
     "Execute the Loregarden stage task described in the appended system prompt. "
@@ -152,133 +169,6 @@ def _bin(name: str, env_key: str) -> str:
         return override
     found = shutil.which(name)
     return found or name
-
-
-def permission_bypass_enabled() -> bool:
-    raw = os.environ.get("LOREGARDEN_ALLOW_PERMISSION_BYPASS")
-    if raw is None:
-        return False
-    return raw.lower() in {"1", "true", "yes"}
-
-
-def _claude_permission_mode() -> str:
-    if permission_bypass_enabled():
-        return os.environ.get("LOREGARDEN_CLAUDE_PERMISSION_MODE", "bypassPermissions")
-    return os.environ.get("LOREGARDEN_CLAUDE_PERMISSION_MODE", settings.claude_permission_mode)
-
-
-#: Long enough for the reject check to run the reviewer's tests from a cold
-#: `uv run` (`stage_report_reject`). Claude Code's default is 60s, and a hook
-#: past its timeout lets the stop through, so a slow test is checked at
-#: completion instead, never trapping the turn.
-STAGE_REPORT_HOOK_TIMEOUT_SECONDS = 600
-
-
-def stage_report_hook_settings() -> str:
-    """``--settings`` JSON installing the stage-report ``Stop`` hook.
-
-    A stage run is one headless turn; this refuses the turn's end until the stage
-    report is out (see ``agents/stage_report_stop_hook``). Run by this server's own
-    interpreter, so the hook parses reports with the same code completion does.
-    """
-    return json.dumps({"hooks": {"Stop": [_stage_report_stop_hook()]}})
-
-
-def _stage_report_stop_hook() -> dict[str, object]:
-    """The ``Stop`` hook, naming this server's own database for its criteria check.
-
-    Named here rather than inherited: the agent's environment carries no database
-    binding (``STATE_BINDING_ENV_VARS``), and a sandbox server must name its own
-    copy. The hook opens it read-only (``agents/stage_report_criteria``).
-    """
-    db_path = resolve_sqlite_path(settings.database_url, settings.repo_root)
-    command = (
-        f"{shlex.quote(sys.executable)} -m loregarden.agents.stage_report_stop_hook "
-        f"--db {shlex.quote(str(db_path))}"
-    )
-    return {
-        "hooks": [
-            {"type": "command", "command": command, "timeout": STAGE_REPORT_HOOK_TIMEOUT_SECONDS}
-        ]
-    }
-
-
-def _control_plane_http_hook() -> dict[str, object]:
-    command = (
-        f"{shlex.quote(sys.executable)} -m loregarden.agents.control_plane_http_hook "
-        f"{shlex.quote(unverified_api_base_url())}"
-    )
-    return {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
-
-
-_STASH_GUARD = Path(__file__).with_name("shared_stash_guard.py")
-_SUITE_GUARD = Path(__file__).with_name("unleased_suite_guard.py")
-_HOOK_BYPASS_GUARD = Path(__file__).with_name("hook_bypass_guard.py")
-
-#: The cursor plugin whose ``beforeShellExecution`` hooks run the shell guards.
-#: cursor-agent takes no settings flag; ``--plugin-dir`` is the one way to hand
-#: it a hook per run, without writing into the workspace or the home directory.
-#: A `git` shim on PATH does not reach it: cursor runs commands in `zsh -ilc`,
-#: and macOS's /etc/zprofile puts the real git back in front.
-_CURSOR_GUARD_PLUGIN = Path(__file__).with_name("cursor_plugin")
-
-#: Why no hook keeps each adapter's shell off the shared stash stack, or "" when
-#: one does or the adapter has no shell. The same hooks carry every shell guard
-#: (`_shell_guard_hooks`), so an adapter named here also runs `git commit
-#: --no-verify` / `LEFTHOOK=0` and unleased parallel suites unrefused: its prompt
-#: is the only thing between it and them. `test_shared_stash_guard` fails when a
-#: new adapter declares neither.
-STASH_GUARD_UNSUPPORTED: dict[CliAdapter, str] = {
-    CliAdapter.CLAUDE: "",
-    CliAdapter.CURSOR: "",
-    CliAdapter.LMSTUDIO: "",  # its tools are this server's MCP tools; it has no shell
-    CliAdapter.LOCAL: "",  # runs no model and no commands
-    CliAdapter.CODEX: "codex exec is given no pre-command hook",
-    CliAdapter.OPENCODE: "opencode run is given no pre-command hook",
-}
-
-
-def _warn_if_stash_unguarded(adapter: str) -> None:
-    reason = STASH_GUARD_UNSUPPORTED[CliAdapter(adapter)]
-    if reason:
-        logger.warning(
-            "%s; `git stash` is forbidden to this %s agent by its prompt only", reason, adapter
-        )
-
-
-def _shell_guard_hooks() -> list[dict[str, object]]:
-    commands = [
-        f"{shlex.quote(sys.executable)} {shlex.quote(str(_STASH_GUARD))} --agent-run",
-        f"{shlex.quote(sys.executable)} {shlex.quote(str(_SUITE_GUARD))}",
-        f"{shlex.quote(sys.executable)} {shlex.quote(str(_HOOK_BYPASS_GUARD))}",
-    ]
-    return [
-        {"matcher": "Bash", "hooks": [{"type": "command", "command": command, "timeout": 10}]}
-        for command in commands
-    ]
-
-
-def chat_hook_settings() -> str:
-    """``--settings`` JSON for a chat turn: the shell guards and nothing else."""
-    return json.dumps({"hooks": {"PreToolUse": _shell_guard_hooks()}})
-
-
-def stage_run_hook_settings(*, stage_report: bool) -> str:
-    """``--settings`` JSON for a run this control plane supervises.
-
-    Every supervised run gets the ``PreToolUse`` hooks that keep its Bash off
-    this control plane's HTTP API (``agents/control_plane_http_hook``), off the
-    shared stash stack (``agents/shared_stash_guard``), from running a
-    parallel suite without a lease (``agents/unleased_suite_guard``), and from
-    skipping git hooks (``agents/hook_bypass_guard``); a stage run
-    also gets the stage-report ``Stop`` hook.
-    """
-    hooks: dict[str, list[dict[str, object]]] = {
-        "PreToolUse": [_control_plane_http_hook(), *_shell_guard_hooks()]
-    }
-    if stage_report:
-        hooks["Stop"] = [_stage_report_stop_hook()]
-    return json.dumps({"hooks": hooks})
 
 
 def _append_model_flag(argv: list[str], model: str) -> None:
@@ -438,7 +328,7 @@ def build_interactive_invocation(
             "stream-json",
             "--verbose",
             "--permission-mode",
-            _claude_permission_mode(),
+            claude_permission_mode(),
             "--permission-prompt-tool",
             "stdio",
             "--add-dir",
@@ -684,7 +574,7 @@ def _claude_print_invocation(
         "--output-format",
         output_format,
         "--permission-mode",
-        _claude_permission_mode(),
+        claude_permission_mode(),
         "--add-dir",
         str(workspace_root),
         "--append-system-prompt-file",
@@ -743,7 +633,7 @@ def _cursor_print_invocation(
         "--workspace",
         str(workspace_root),
         "--plugin-dir",
-        str(_CURSOR_GUARD_PLUGIN),
+        str(CURSOR_GUARD_PLUGIN),
     ]
     # Partial deltas only apply with print + stream-json; skip when the operator
     # forces text (or another format) via LOREGARDEN_CURSOR_OUTPUT_FORMAT.
@@ -1140,7 +1030,7 @@ def resolve_cli_invocation(
     selected = resolve_effective_adapter(
         workspace=workspace, ticket_adapter=ticket_adapter, agent_id=agent_id
     )
-    _warn_if_stash_unguarded(selected)
+    warn_if_stash_unguarded(selected)
     pins_apply = adapter_model_pins_apply(pin_adapter=CliAdapter.CLAUDE, selected_adapter=selected)
     model = resolve_model_for_adapter(
         selected,
@@ -1322,6 +1212,14 @@ def _claude_triage_invocation(
         use_prompt_file=True,
         adapter="claude",
         cwd=str(workspace_root),
+        # `triage_model`, not `model`: the fallback chain above runs AFTER the
+        # resolver, so these are the two values a run row can carry and they
+        # differ. `record_usage` writes `invocation.model` as fact when the CLI
+        # reported no usage event, and a turn killed before its `result` event
+        # has nothing else — so this has to be what `_append_model_flag` put in
+        # argv, including the `"haiku"` literal this builder chose itself.
+        model=triage_model,
+        effort=effort,
     )
 
 
@@ -1334,6 +1232,7 @@ def build_triage_invocation(
     skill_name: str,
     workspace_root: Path,
     workspace=None,
+    agent_model: str = "",
     user_prompt: str | None = None,
     run_id: str = "",
     workspace_slug: str = "",
@@ -1360,6 +1259,10 @@ def build_triage_invocation(
     completed-message granularity). Other adapters may treat it as a no-op, so
     callers still treat streaming as a bonus rather than something to depend on.
 
+    ``agent_model`` is the agent's own `default_model`, passed by the caller
+    because this is an adapter layer and must not read agent storage. It is the
+    only pin tier a one-shot turn has. See the resolver call below for why.
+
     ``run_id`` / ``granted_tools`` matter for LM Studio only: that runner has no
     native MCP, so the subprocess needs the control-plane endpoint + tool grant.
     Claude/Cursor CLIs configure MCP themselves.
@@ -1379,10 +1282,32 @@ def build_triage_invocation(
         return override
 
     selected = (adapter or "").strip() or resolve_effective_adapter(workspace=workspace)
-    _warn_if_stash_unguarded(selected)
+    warn_if_stash_unguarded(selected)
     # `adapter` is the already-selected harness (chat callers resolve first).
     # Empty means re-resolve: env → ticket → workspace → process default.
-    model = resolve_model_for_adapter(selected, workspace)
+    #
+    # Workspace already carries any triage/studio runtime overrides. The AGENT
+    # tier is threaded, the stage and ticket tiers are not, and the asymmetry is
+    # not an omission: an agent's `default_model` is a claim about every lane
+    # that runs that agent, and a one-shot turn runs one (lg-milestone-that-1428
+    # — `repair`'s Sonnet pin reached stage runs and never the integration merge
+    # turns, which ran on the workspace's Opus with nothing recording it). A
+    # one-shot turn has no stage and no ticket runtime, so those two tiers stay
+    # empty BY CONSTRUCTION rather than by exemption — which is also what keeps
+    # the Ticket Studio scoper on the workspace model, since the pin aimed at
+    # its v3 lane lives on that template's stage.
+    #
+    # Gated the way `resolve_cli_invocation` gates it (`:1034`), with the same
+    # `pin_adapter`: since lg-protocol-executors-1612 an agent declares no CLI,
+    # so the remaining `default_model` pins are Claude-authored by construction
+    # and there is no per-agent provider to read. The gate still earns its place
+    # — an operator who switches the workspace to cursor must not have a claude
+    # model id handed to `cursor-agent --model`, and that run drops the pin and
+    # takes the workspace's own cursor model instead.
+    pins_apply = adapter_model_pins_apply(pin_adapter=CliAdapter.CLAUDE, selected_adapter=selected)
+    model = resolve_model_for_adapter(
+        selected, workspace, agent_model=agent_model if pins_apply else ""
+    )
     effort = resolve_effort_for_adapter(selected, workspace)
     triage_user_prompt = user_prompt or os.environ.get(
         "LOREGARDEN_TRIAGE_USER_PROMPT", DEFAULT_TRIAGE_USER_PROMPT
@@ -1440,16 +1365,25 @@ def build_triage_invocation(
                 "--workspace",
                 str(workspace_root),
                 "--plugin-dir",
-                str(_CURSOR_GUARD_PLUGIN),
+                str(CURSOR_GUARD_PLUGIN),
                 f"{triage_user_prompt}\n\n{prompt}",
             ]
         )
-        _append_model_flag(argv, apply_cursor_effort(model, effort))
+        # Cursor has no `--effort` flag and folds the level into the id, so this
+        # one value is what argv carries and what the run row records.
+        cursor_model = apply_cursor_effort(model, effort)
+        _append_model_flag(argv, cursor_model)
         extra = os.environ.get("LOREGARDEN_CURSOR_AGENT_ARGS")
         if extra:
             argv[2:2] = shlex.split(extra)
         append_mcp_cli_args(argv, adapter="cursor", orchestrated=False)
-        return CliInvocation(argv=argv, adapter="cursor", cwd=str(workspace_root))
+        return CliInvocation(
+            argv=argv,
+            adapter="cursor",
+            cwd=str(workspace_root),
+            model=cursor_model,
+            effort=effort,
+        )
 
     if selected == CliAdapter.CODEX:
         invocation = _codex_invocation(

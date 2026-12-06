@@ -13,6 +13,7 @@ import ast
 import json
 import logging
 import re
+import sys
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +22,7 @@ from unittest.mock import patch
 import pytest
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
+    AgentRun,
     AgentSlot,
     Artifact,
     BlockKind,
@@ -33,6 +35,8 @@ from loregarden.models.domain import (
     OrchestratorDecision,
     QueuedRun,
     QueuePosition,
+    RunStatus,
+    RunUsageStatus,
     Ticket,
     TicketState,
     WorkItemType,
@@ -50,7 +54,12 @@ from loregarden.services.queue_slot_claims import RESERVATION_GRACE
 from loregarden.services.reconciliation import PERIODIC_STEPS
 from loregarden.testing.factories import make_ticket
 from sqlmodel import Session, col, select
-from tests.repo_paths import REPO_ROOT
+
+# REPO_ROOT is imported for its absence: the prevention-pointer check must NOT
+# follow the override, and `test_a_prevention_pointer_resolves_in_the_branch_that_wrote_it`
+# patches this module attribute to prove it. Removing the import would make that
+# regression test raise instead of assert (lg-milestone-that-1428).
+from tests.repo_paths import OWN_CHECKOUT_ROOT, REPO_ROOT  # noqa: F401
 
 #: A ticket named by external id, never by a bare number (`ticket_ids.resolve_one`).
 EXTERNAL_ID = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)+-\d+$")
@@ -116,7 +125,12 @@ def test_every_defect_invariant_points_at_a_prevention_test_that_exists(invarian
     which a rename would otherwise make silently.
     """
     path, _, name = invariant.prevented_by.partition("::")
-    file = REPO_ROOT / path
+    # OWN_CHECKOUT_ROOT, not REPO_ROOT: a new invariant's prevention test is new,
+    # so the pointer always names a file this branch wrote. The pre-gate criteria
+    # check runs with `LOREGARDEN_REPO_ROOT` naming the PRIMARY checkout while cwd
+    # is the ticket's worktree, and resolving through the override reported this
+    # branch's own prevention test as missing (lg-milestone-that-1428).
+    file = OWN_CHECKOUT_ROOT / path
     assert file.is_file(), f"{invariant.name}: {path} does not exist"
     assert name in _test_functions(file), f"{invariant.name}: {path} has no {name}"
 
@@ -832,3 +846,192 @@ def test_the_parent_lease_invariant_detects_and_releases_a_terminal_runs_hold(
     assert db_session.get(DockerLease, held["orch_dead"]).status is DockerLeaseStatus.RELEASED
     assert db_session.get(DockerLease, held["orch_live"]).status is DockerLeaseStatus.HELD
     assert list(invariant.detect(db_session)) == [], "one pass must leave nothing for the next"
+
+
+# ---- 1428: an integration merge run records what it ran on ------------------
+
+MERGE_USAGE_INVARIANT = "integration_merge_runs_record_their_usage"
+#: The test the invariant's guard stands on, named literally — a renamed test is
+#: a `prevented_by` pointing at nothing, which
+#: `test_every_defect_invariant_points_at_a_prevention_test_that_exists` catches.
+MERGE_USAGE_PREVENTED_BY = (
+    "server/tests/test_integration_merge_usage.py"
+    "::test_a_merge_turn_records_its_model_and_tokens_on_every_exit"
+)
+
+
+def _merge_usage_invariant() -> Invariant:
+    invariant = next((item for item in INVARIANTS if item.name == MERGE_USAGE_INVARIANT), None)
+    assert invariant is not None, (
+        "lg-milestone-that-1428 ships a usage recorder with no invariant watching it; "
+        "a new one-shot caller that skips the sink is the re-entry shape"
+    )
+    return invariant
+
+
+def test_integration_merge_runs_record_their_usage_is_registered():
+    """AC7. Report-only, because a finished run's figures cannot be recovered:
+    only a code fix stops the next one."""
+    invariant = _merge_usage_invariant()
+
+    assert invariant.ticket == "lg-milestone-that-1428"
+    assert invariant.reentry is InvariantReentry.DEFECT
+    assert invariant.repair is None
+    assert invariant.unrepaired_action
+    assert invariant.prevented_by == MERGE_USAGE_PREVENTED_BY
+    assert [step.name for step in PERIODIC_STEPS].count(MERGE_USAGE_INVARIANT) == 1
+
+
+def _merge_run(
+    session: Session,
+    ticket: Ticket,
+    *,
+    run_code: str,
+    model: str | None,
+    usage_status: RunUsageStatus | None,
+    stage_key: str = "integration-merge",
+) -> AgentRun:
+    run = AgentRun(
+        run_code=run_code,
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id="repair",
+        stage_key=stage_key,
+        status=RunStatus.SUCCEEDED,
+        started_at=utcnow(),
+        finished_at=utcnow(),
+        model=model,
+        usage_status=usage_status,
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    return run
+
+
+def test_a_merge_run_that_recorded_nothing_is_a_violation(db_session: Session, probe_tickets):
+    """The predicate reads the per-run record — `model` and `usage_status` on the
+    row — never a config key. A detector whose predicate reads a setting reports
+    zero forever once the setting is armed, while the state it was built to catch
+    is still reachable.
+
+    Both halves are required, and that is deliberate: a recorded model that
+    merely *disagrees* with the agent pin is indistinguishable from a legitimate
+    higher tier (`LOREGARDEN_TRIAGE_CLAUDE_MODEL`), so a detector written that
+    way would false-positive on a correct run. `model IS NULL` **and**
+    `usage_status IS NULL` means nothing even tried.
+    """
+    invariant = _merge_usage_invariant()
+    _, ticket = probe_tickets
+    unrecorded = _merge_run(
+        db_session, ticket, run_code="run_unrecorded", model=None, usage_status=None
+    )
+    _merge_run(
+        db_session,
+        ticket,
+        run_code="run_measured",
+        model="sonnet",
+        usage_status=RunUsageStatus.MEASURED,
+    )
+    _merge_run(
+        db_session,
+        ticket,
+        run_code="run_tried_and_failed",
+        model=None,
+        usage_status=RunUsageStatus.UNAVAILABLE,
+    )
+    _merge_run(
+        db_session,
+        ticket,
+        run_code="run_other_lane",
+        model=None,
+        usage_status=None,
+        stage_key="implement",
+    )
+
+    violations = list(invariant.detect(db_session))
+
+    assert [item.subject_id for item in violations] == [unrecorded.id], (
+        "a run that recorded why it could not be priced has tried; another lane is "
+        "not this invariant's subject"
+    )
+    assert violations[0].entered_at is not None, (
+        "a violation must be datable, or every backlog run reads as re-entry"
+    )
+
+
+def test_the_unrecorded_shape_the_detector_meets_is_the_empty_string_not_null(
+    db_session: Session, probe_tickets
+):
+    """The test above passes `usage_status=None`, and its docstring reads the
+    predicate as `model IS NULL AND usage_status IS NULL`. Neither is the shape
+    on disk. `agent_runs.usage_status` is declared `RunUsageStatus` with default
+    `UNKNOWN`, which is the empty string, so the ORM writes `''` for that `None`
+    — asserted below rather than assumed — and every row a recorder never
+    touched carries `''` too. All 138 live `integration-merge` rows do.
+
+    So the half of the predicate that catches a real un-wired caller is the
+    `in_(_UNRECORDED)` arm, and it was only ever exercised by accident through
+    a `None` the ORM coerced. A detector whose own test cannot distinguish the
+    arm it needs from the arm it does not is one refactor away from matching
+    nothing for the rest of its life, which is what `merge_turn_usage_record`'s
+    module docstring says this one narrowly avoided being.
+
+    This states the enum value the writer actually leaves, so narrowing the
+    predicate to `usage_status IS NULL` fails here on the shape it would miss.
+    """
+    invariant = _merge_usage_invariant()
+    _, ticket = probe_tickets
+    untouched = _merge_run(
+        db_session,
+        ticket,
+        run_code="run_untouched",
+        model=None,
+        usage_status=RunUsageStatus.UNKNOWN,
+    )
+
+    assert RunUsageStatus.UNKNOWN.value == "", "UNKNOWN is the column's stored default"
+    stored = db_session.exec(
+        select(AgentRun.usage_status).where(col(AgentRun.id) == untouched.id)
+    ).one()
+    assert stored is RunUsageStatus.UNKNOWN, (
+        "a row the recorder never wrote reads back as UNKNOWN, never as NULL"
+    )
+
+    violations = list(invariant.detect(db_session))
+
+    assert [item.subject_id for item in violations] == [untouched.id], (
+        "a merge turn whose recorder never ran carries the empty string, and that "
+        "is the shape an un-wired one-shot caller leaves"
+    )
+
+
+# ---- a prevention pointer names a file on the branch, not on another checkout ----
+
+
+def test_a_prevention_pointer_resolves_in_the_branch_that_wrote_it(tmp_path: Path):
+    """`prevented_by` names a test in THIS branch's tree, so resolving it must not
+    follow `LOREGARDEN_REPO_ROOT`.
+
+    The check that settles acceptance criteria before the gate runs with that
+    variable naming the PRIMARY checkout while `cwd` is the ticket's worktree —
+    `tests/repo_paths` says so in as many words, and `test_branch_owned_test_paths`
+    guards one other suite against the same trap. So a branch registering an
+    invariant whose prevention test is NEW sees
+    `test_every_defect_invariant_points_at_a_prevention_test_that_exists` fail on a
+    file sitting in its own tree. That is what lg-milestone-that-1428's gate
+    reported: `server/tests/test_integration_merge_usage.py does not exist`, while
+    the file was present and its 428 lines of tests passing in the worktree.
+
+    Patching the module global is the whole gate in one call: `REPO_ROOT` is
+    resolved once at import, and the check reads it at call time, so pointing it at
+    another checkout is exactly what the pre-gate environment does. Resolving from
+    `OWN_CHECKOUT_ROOT` instead makes this pass without weakening the check — a
+    pointer that names nothing in its own tree still fails.
+    """
+    another_checkout = tmp_path / "another-checkout"
+    another_checkout.mkdir()
+    invariant = _merge_usage_invariant()
+
+    with patch.object(sys.modules[__name__], "REPO_ROOT", another_checkout):
+        test_every_defect_invariant_points_at_a_prevention_test_that_exists(invariant)
