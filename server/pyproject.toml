@@ -372,7 +372,7 @@ exclude = [
 # re-checks none of the consumers below.
 [[tool.mypy.overrides]]
 module = [
-    "loregarden.models.domain.workspace_root_enums",
+    "loregarden.models.domain.enums",
     "loregarden.services.workspace_paths",
     "loregarden.services.organization_gate_service",
     "loregarden.services.workspace_readiness",
