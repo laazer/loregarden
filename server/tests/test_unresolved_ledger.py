@@ -286,6 +286,90 @@ def test_durable_names_carry_across_stages_ephemeral_do_not(db_session, tmp_path
     assert EPHEMERAL not in at_implement
 
 
+OWED_BY_IMPLEMENT = "evidence:real_surface missing"
+
+
+def _implementer() -> ledger.LedgerActor:
+    return ledger.LedgerActor(agent_id="backend_implementer", stage_key="implement")
+
+
+def test_evidence_owed_by_a_later_stage_is_not_shown_to_an_earlier_one(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [
+            _named(OWED_BY_IMPLEMENT, agent_id="backend_implementer", stage_key="implement"),
+            _named(DURABLE, agent_id="backend_implementer", stage_key="implement"),
+        ],
+        _implementer(),
+    )
+
+    at_spec = _visible_names(db_session, ticket, (), current_stage_key="spec", actor=_spec())
+    at_implement = _visible_names(
+        db_session, ticket, (), current_stage_key="implement", actor=_implementer()
+    )
+
+    assert OWED_BY_IMPLEMENT not in at_spec
+    assert DURABLE in at_spec
+    assert OWED_BY_IMPLEMENT in at_implement
+    assert OWED_BY_IMPLEMENT in _open_names(db_session, ticket)
+
+
+def test_evidence_is_shown_everywhere_when_the_current_stage_is_not_in_the_workflow(
+    db_session, tmp_path
+):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(OWED_BY_IMPLEMENT, agent_id="backend_implementer", stage_key="implement")],
+        _implementer(),
+    )
+
+    names = _visible_names(db_session, ticket, (), current_stage_key="not-a-stage")
+
+    assert OWED_BY_IMPLEMENT in names
+
+
+def test_a_stage_sent_back_to_passes_beside_evidence_a_later_stage_owes(db_session, tmp_path):
+    """blob-sprite-studio-227: implement's missing real_surface pinned test-design."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(OWED_BY_IMPLEMENT, agent_id="backend_implementer", stage_key="implement")],
+        _implementer(),
+    )
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+    assert OWED_BY_IMPLEMENT in _open_names(db_session, ticket)
+
+
+def test_evidence_the_current_stage_owes_still_holds_it(db_session, tmp_path):
+    ticket, orch, stage, _ = _running_ticket(
+        db_session, tmp_path, required_evidence=["real_surface"]
+    )
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is not StageStatus.DONE
+
+
 def test_ephemeral_names_are_isolated_to_producing_parallel_member(db_session, tmp_path):
     reviewer = ledger.LedgerActor(agent_id="architecture_reviewer", stage_key="review")
     sibling = ledger.LedgerActor(agent_id="static_qa", stage_key="review")
