@@ -65,6 +65,7 @@ from loregarden.services.invariant_registry import (
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
@@ -416,6 +417,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Its stage cards close with it: an answer to one would re-run a stage a
     # closed ticket refuses (lg-carry-product-887's verify decision).
     _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_CARDS),
+    # So do its stage-bound handovers: the stage they hand work to will not run
+    # again (lg-durable-remote-3003's review.yaml handover).
+    _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS),
     # One choice is one inbox item: a question and a decision offering the same
     # options on one stage are folded by their writers (lg-tickets-reach-2972).
     _invariant(QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM),
