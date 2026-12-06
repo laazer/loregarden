@@ -481,3 +481,67 @@ def test_a_check_that_is_genuinely_broken_still_reads_as_a_bug_in_the_check(
 
     assert finding.status is DoctorStatus.FAIL
     assert "bug in the check itself" in finding.remediation
+
+
+# ---- lg-carry-product-2709 R2: `_capture_owed` answers the same -------------------
+
+
+def test_a_design_output_carrying_the_new_surface_fields_holds_exactly_as_before(
+    db_session: Session, tmp_path: Path, gates
+):
+    """R2: `workspace_readiness._capture_owed` "still answers the same for every
+    stored shape".
+
+    It is the fourth reader of the design record and the one an earlier plan
+    pass missed, so it gets its own assertion rather than being assumed to
+    follow `missing_ux_answers`. It reads `no_change_reason` and nothing else,
+    and a record carrying the mode, the targets and the authority bound is still
+    a record that names a surface — so the hold is unchanged.
+    """
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+    UX_HANDLERS["loregarden_record_ux_answers"](
+        db_session,
+        {
+            "ticket_id": ticket.external_id,
+            "question": "Which lanes have looked at this ticket in a browser?",
+            "action": "Open the lane's captures from the review row",
+            "real_data": "4 lanes over 204 recorded visual_qa runs",
+            "primary_target": "client/src/pages/Review.tsx",
+            "mode": "operate",
+            "signature_move": ["the lane strip's severity gradient"],
+            "standard_components": ["Button", "Select"],
+            "global_system_effect": "scoped_adaptation",
+            "global_system_note": "Approved against revision 11; the review page only.",
+        },
+    )
+
+    assert _hold(db_session, ticket) is True
+
+    _assert_held_once(db_session, ticket, "instances.yaml", "review.yaml", "Commit")
+
+
+@pytest.mark.parametrize("built_surface", [None, object()], ids=["not-amended", "amended"])
+def test_capture_owed_gives_the_same_answer_whether_the_record_is_amended(
+    db_session: Session, tmp_path: Path, gates, built_surface
+):
+    """`_capture_owed` reads `no_change_reason` and nothing else, before and after.
+
+    The mutant this kills: `_capture_owed` growing a `built_surface` clause and
+    deciding a capture is owed until the record is amended. That hold would land
+    at INTAKE, before any stage ran, for a block only the review stage can
+    discharge — and the readiness gate cannot tell the operator to go and run a
+    stage it is holding.
+    """
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        answers.return_value.built_surface = built_surface
+        assert workspace_readiness._capture_owed(db_session, ticket) is True
+
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = "Control-plane only; nothing on screen moves"
+        answers.return_value.built_surface = built_surface
+        assert workspace_readiness._capture_owed(db_session, ticket) is False
