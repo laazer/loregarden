@@ -1,11 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException
+from loregarden.api.operation_inputs import OperationBody
+from loregarden.api.operation_routes import run_rest_operation
 from loregarden.db.session import get_session
 from loregarden.models.domain import (
     Ticket,
     TicketState,
     WorkflowTemplate,
     Workspace,
-    WorkspaceCreate,
     WorkspaceRuntimeSettings,
     WorkspaceRuntimeUpdate,
     WorkspaceTemplateUpdate,
@@ -18,6 +19,7 @@ from loregarden.services.cli_settings import (
     workspace_cli_settings,
 )
 from loregarden.services.codex_model_availability import require_available_codex_model
+from loregarden.services.operations import OperationId
 from loregarden.services.runtime_options import runtime_options_payload
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import WorkflowService, resolve_workspace_stages
@@ -26,9 +28,7 @@ from loregarden.services.workspace_paths import (
     workspace_repo_exists,
 )
 from loregarden.services.workspace_repository import (
-    RepositoryInitError,
     RepositoryInspection,
-    initialize_repository,
     inspect_repo_path,
     inspect_workspace,
 )
@@ -87,12 +87,17 @@ def probe_repository(path: str) -> dict:
 
 @router.post("/{slug}/repository")
 def create_workspace_repository(slug: str, session: Session = Depends(get_session)) -> dict:
-    """Create, populate and commit the workspace's repository at its missing or empty path."""
+    """Create, populate and commit the workspace's repository at its missing or empty path.
+
+    One atomic creation, not the bootstrap ladder: the button that calls this is
+    offered only on a row that says the repository is missing, so a second click
+    keeps getting the 409 with what is actually at the path. The re-runnable
+    report is `loregarden_bootstrap_workspace`'s answer to its MCP/CLI caller.
+    """
     ws = _workspace_or_404(session, slug)
-    try:
-        created = initialize_repository(ws)
-    except RepositoryInitError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    created = run_rest_operation(
+        session, OperationId.WORKSPACE_REPOSITORY_CREATE, {"workspace_slug": slug}
+    )
     return {**_summary(session, ws), "follow_up": created.follow_up}
 
 
@@ -211,28 +216,23 @@ def update_workspace_runtime(
     return WorkspaceRuntimeSettings(**workspace_cli_settings(ws).__dict__)
 
 
+class WorkspaceCreateBody(OperationBody, operation=OperationId.WORKSPACE_CREATE):
+    """A workspace to register: its slug, name, checkout path and workflow.
+
+    Cut from the operation's own args model, so the modal cannot send a field
+    the operation drops — and cannot grow one it does not have. There is no
+    GitHub account here and no `create_github`: opting in is
+    `loregarden_bootstrap_workspace`'s, from MCP or the CLI.
+    """
+
+
 @router.post("", status_code=201)
 def create_workspace(
-    body: WorkspaceCreate,
+    body: WorkspaceCreateBody,
     session: Session = Depends(get_session),
 ) -> dict:
-    svc = WorkflowService(session)
-    try:
-        ws = svc.create_workspace(
-            slug=body.slug,
-            name=body.name,
-            workflow_template_slug=body.workflow_template_slug,
-            repo_path=body.repo_path,
-            orchestration_profile_slug=body.orchestration_profile_slug,
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {
-        "id": ws.id,
-        "slug": ws.slug,
-        "name": ws.name,
-        "workflow_template_slug": body.workflow_template_slug,
-    }
+    """Register a workspace. Writes nothing on disk; `repo_path` need not exist yet."""
+    return run_rest_operation(session, OperationId.WORKSPACE_CREATE, body.model_dump())
 
 
 @router.patch("/{slug}/workflow")
