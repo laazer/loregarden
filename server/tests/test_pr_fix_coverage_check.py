@@ -6,9 +6,9 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _spec = importlib.util.spec_from_file_location(
     "pr_fix_coverage_check", _ROOT / ".github" / "scripts" / "pr_fix_coverage_check.py"
 )

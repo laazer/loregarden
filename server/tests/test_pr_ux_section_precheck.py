@@ -17,10 +17,10 @@ from unittest import mock
 
 import pytest
 from loregarden.services.git_subprocess import scrubbed_git_env
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.repo_templates import from_template
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _HOOK = _ROOT / ".claude" / "hooks" / "pr_ux_section_precheck.py"
 _spec = importlib.util.spec_from_file_location("pr_ux_section_precheck", _HOOK)
 hook = importlib.util.module_from_spec(_spec)

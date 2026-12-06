@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import os
 import re
 import subprocess
 import sys
@@ -47,10 +48,10 @@ from types import ModuleType
 import pytest
 from loregarden.mcp.fix_coverage_tools import FIX_COVERAGE_TOOL_DEFINITIONS
 from loregarden.services import fix_coverage as service
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.test_fix_coverage import ANSWERS
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _SCRIPTS = _ROOT / ".github" / "scripts"
 REFS = _SCRIPTS / "fix_coverage_refs.py"
 #: The name both consumers must import it under, so the process holds one instance.
@@ -477,3 +478,99 @@ def test_the_record_tools_prevention_description_names_both_spellings():
     assert JEST_SPELLING in prevention, prevention
     description = definition["description"]
     assert PYTHON_SPELLING in description and JEST_SPELLING in description, description
+
+
+# ---- the root these tests read is the branch's own, not whatever the process
+# ---- was told about (lg-carry-product-1384 AC1-AC3, AC10, AC12, AC13) -------
+
+#: Every test module asserting something about a file THIS BRANCH changed:
+#: `fix_coverage_refs.py` is new here, and `pr_fix_coverage_check.py`'s
+#: `PREVENTION_SHAPE` and sibling import and `pr_ux_section_precheck.py`'s split
+#: guard are added here. Each must therefore read *this* tree.
+#: `test_tree_fix_section.py` is not listed: the only file it reads through its
+#: own root that this branch does not touch is `pr_ux_section_check.py`, and its
+#: fix-coverage module is already bound to the own checkout.
+MODULES_READING_THIS_TREE = (
+    "tests.test_fix_coverage_refs",
+    "tests.test_pr_ux_section_precheck",
+    "tests.test_fix_coverage",
+    "tests.test_pr_fix_coverage_check",
+)
+
+#: The scripts as they stood before this branch, so the skew is the real one the
+#: gate hit rather than an empty directory no checkout ever looks like.
+_BEFORE_THIS_BRANCH = "870a70580^"
+
+
+@pytest.fixture(name="another_checkout")
+def another_checkout_fixture(tmp_path: Path) -> Path:
+    """A checkout shaped like `main`: the scripts as they stood before this branch.
+
+    Built in a fixture rather than in the test body so a build that stops working
+    is an ERROR and not a silent pass. It holds `lefthook.yml`, which is what
+    `tests.repo_paths.find_repo_root` demands of an override, and the two check
+    scripts at `870a70580^` -- where `fix_coverage_refs.py` does not exist and
+    `pr_fix_coverage_check.py` has no `PREVENTION_SHAPE`. That is exactly what the
+    criteria check read when it reran these tests against the primary checkout.
+    """
+    other = tmp_path / "another-checkout"
+    scripts = other / ".github" / "scripts"
+    scripts.mkdir(parents=True)
+    (other / "lefthook.yml").write_text("# a checkout predating this branch\n")
+    for name in ("pr_ux_section_check.py", "pr_fix_coverage_check.py"):
+        source = subprocess.run(  # noqa: S603
+            ["git", "show", f"{_BEFORE_THIS_BRANCH}:.github/scripts/{name}"],
+            cwd=str(OWN_CHECKOUT_ROOT),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        (scripts / name).write_text(source)
+    assert not (scripts / "fix_coverage_refs.py").exists()
+    assert "PREVENTION_SHAPE" not in (scripts / "pr_fix_coverage_check.py").read_text()
+    return other
+
+
+def _root_seen_by(module: str, override: Path) -> str:
+    """``module._ROOT`` as imported in a process told to use ``override``."""
+    done = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-c",
+            f"import importlib; print(importlib.import_module({module!r})._ROOT)",
+        ],
+        cwd=str(OWN_CHECKOUT_ROOT / "server"),
+        env={**os.environ, "LOREGARDEN_REPO_ROOT": str(override)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        return f"import failed: {(done.stderr.strip().splitlines() or [''])[-1]}"
+    return done.stdout.strip()
+
+
+def test_these_tests_read_their_own_checkout_whatever_the_process_was_told(another_checkout):
+    """The criteria check that runs before the gate inherits ``LOREGARDEN_REPO_ROOT``
+    naming the primary checkout while ``cwd`` is the ticket's worktree
+    (``tests/repo_paths.py`` docstring names this exact case as why
+    ``OWN_CHECKOUT_ROOT`` exists). A module that reads a file *this branch* committed
+    through ``REPO_ROOT`` follows that override and reads the other tree, where the
+    file is absent -- so it goes red the moment the gate reruns it, after passing
+    locally where no override is set.
+
+    This asserts the pattern rather than one module, so a fix cannot land on the two
+    that go red and leave the two that do not. Those two are the worse case: the file
+    they read exists in the other checkout too, just without this branch's change, so
+    their conformance assertion passes while comparing this branch's record against a
+    different checkout's PR check.
+    """
+    expected = str(OWN_CHECKOUT_ROOT)
+
+    seen = {module: _root_seen_by(module, another_checkout) for module in MODULES_READING_THIS_TREE}
+
+    wrong = {module: root for module, root in seen.items() if root != expected}
+    assert not wrong, (
+        f"these modules followed LOREGARDEN_REPO_ROOT={another_checkout} instead of "
+        f"reading their own checkout {expected}; bind _ROOT to OWN_CHECKOUT_ROOT: {wrong}"
+    )

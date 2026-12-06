@@ -40,10 +40,10 @@ from loregarden.services.rework_feedback import MAX_REWORK_REROUTES, render_rewo
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from pydantic import ValidationError
 from sqlmodel import Session
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.test_pr_fix_coverage_check import REAL_JEST_TEST
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _spec = importlib.util.spec_from_file_location(
     "pr_fix_coverage_check", _ROOT / ".github" / "scripts" / "pr_fix_coverage_check.py"
 )
