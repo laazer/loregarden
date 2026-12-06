@@ -38,7 +38,10 @@ from loregarden.models.domain import (
     WorkflowInstance,
 )
 from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE
-from loregarden.services.closed_ticket_cards import CLOSED_TICKETS_HOLD_NO_PENDING_CARDS
+from loregarden.services.closed_ticket_cards import (
+    CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
+)
 from loregarden.services.done_ticket_blocks import (
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
@@ -423,13 +426,15 @@ def test_a_superseded_tickets_reason_is_not_a_violation(db_session: Session, stu
 # ---- a closed ticket's stage cards close with it -----------------------------
 
 
-def _card(session: Session, ticket: Ticket, kind: ApprovalKind) -> Approval:
+def _card(
+    session: Session, ticket: Ticket, kind: ApprovalKind, *, stage_key: str | None = None
+) -> Approval:
     approval = Approval(
         ticket_id=ticket.id,
         workspace_id=ticket.workspace_id,
         kind=kind,
         title="decide",
-        stage_key=ticket.workflow_stage_key,
+        stage_key=ticket.workflow_stage_key if stage_key is None else stage_key,
     )
     session.add(approval)
     session.commit()
@@ -487,5 +492,54 @@ def test_the_card_invariant_repairs_a_card_raised_after_the_close(
 
     assert (first.found, first.repaired) == (1, 1)
     assert second.found == 0
+    db_session.refresh(card)
+    assert card.status == ApprovalStatus.IGNORED
+
+
+# ---- a closed ticket's stage-bound handovers close with it -------------------
+
+
+@pytest.mark.parametrize("writer", WRITERS.values(), ids=WRITERS.keys())
+def test_every_writer_that_closes_a_ticket_closes_its_stage_bound_handovers(
+    db_session: Session, stuck: Ticket, writer: Callable[[Session, Ticket], None]
+):
+    """lg-durable-remote-3003 was done with "commit review.yaml before 'spec'" still pending."""
+    card = _card(db_session, stuck, ApprovalKind.HUMAN_ACTION, stage_key="spec")
+
+    writer(db_session, stuck)
+
+    db_session.refresh(card)
+    assert card.status == ApprovalStatus.IGNORED
+    assert card.resolved_by == CARD_CLOSED_WITH_TICKET
+    reason = json.loads(card.response_json)["ignored_reason"]
+    assert stuck.external_id in reason
+    assert "'spec'" in reason
+
+
+def test_a_handover_with_no_stage_outlives_the_close(db_session: Session, stuck: Ticket):
+    """A root's failed-publish card matters most once the root is done."""
+    card = _card(db_session, stuck, ApprovalKind.HUMAN_ACTION, stage_key="")
+
+    _operator_closes(db_session, stuck)
+
+    db_session.refresh(card)
+    assert card.status == ApprovalStatus.PENDING
+    assert run_invariant(db_session, CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS).found == 0
+
+
+def test_the_handover_invariant_repairs_one_raised_after_the_close(
+    db_session: Session, stuck: Ticket
+):
+    """A run that outlived its ticket hands work over on a ticket already done."""
+    _operator_closes(db_session, stuck)
+    card = _card(db_session, stuck, ApprovalKind.HUMAN_ACTION, stage_key="spec")
+    db_session.expire_all()
+
+    first = run_invariant(db_session, CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS)
+    second = run_invariant(db_session, CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS)
+
+    assert (first.found, first.repaired) == (1, 1)
+    assert second.found == 0
+    assert run_invariant(db_session, CLOSED_TICKETS_HOLD_NO_PENDING_CARDS).found == 0
     db_session.refresh(card)
     assert card.status == ApprovalStatus.IGNORED
