@@ -340,27 +340,20 @@ _RAISING_CHECK = (
 
 @pytest.fixture(name="sibling_unreachable")
 def sibling_unreachable_fixture(monkeypatch):
-    """Close every route by which a skewed check could still reach the real sibling.
+    """Close the route by which a skewed check could still reach the real sibling.
 
-    There are two, and either one is enough for the missing-sibling skew to import
-    cleanly, in which case there is no skew left to degrade from:
-
-    - `services/fix_coverage.py` registers the real module under exactly the bare
-      name `fix_coverage_refs`, and inside pytest that entry is already there;
-    - `pr_fix_coverage_check.py` puts its own directory on `sys.path` when it loads,
-      so any other test that loaded the real script leaves the real
-      `.github/scripts/` importable for the rest of the process.
-
-    Measured both ways: with neither route closed the check runs normally and the
-    skew tests fail on the absent note rather than passing silently, so the harm is
-    a confusing red rather than a false green. The two asserts below are still the
-    cheaper report — they name the route that is open.
+    `services/fix_coverage.py` registers the real module under exactly the bare
+    name `fix_coverage_refs`, and inside pytest that entry is already there, so
+    the missing-sibling skew's own `from fix_coverage_refs import ...` would
+    import the real module instead of raising. The second route this fixture
+    once closed — `pr_fix_coverage_check.py` leaving its own directory on
+    `sys.path` after loading, so a later load finds the sibling importable by
+    bare name — no longer exists: loading the check now restores `sys.path`
+    (lg-carry-product-1384 AC14(b)), so there is nothing left on that route to
+    evict.
     """
     monkeypatch.delitem(sys.modules, "fix_coverage_refs", raising=False)
-    scripts = os.path.join(".github", "scripts")
-    monkeypatch.setattr(sys, "path", [p for p in sys.path if not str(p).endswith(scripts)])
     assert "fix_coverage_refs" not in sys.modules
-    assert not any(str(p).endswith(scripts) for p in sys.path)
 
 
 def _skew_repo(tmp_path: Path, touched: str, check_source: str, *, sibling: bool = False) -> Path:

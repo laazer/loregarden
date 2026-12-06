@@ -54,17 +54,23 @@ from pathlib import Path
 # this check nor the record tool, so both read it from one sibling module
 # (lg-carry-product-1384). Loaded by file path in four places and copied into a
 # synthetic repository by one test, so the sibling is resolved from this file and
-# never from `--root`.
+# never from `--root`. `sys.path` is restored after the import: a permanent entry
+# would make every other module in this directory importable by bare name for the
+# rest of the process.
 _HERE = str(Path(__file__).resolve().parent)
-if _HERE not in sys.path:
+_HERE_WAS_ON_PATH = _HERE in sys.path
+if not _HERE_WAS_ON_PATH:
     sys.path.insert(0, _HERE)
-
-from fix_coverage_refs import (  # noqa: E402
-    JEST_TEST_REF,
-    JEST_UNQUOTED_REF,
-    PREVENTION_SHAPE,
-    PY_TEST_REF,
-)
+try:
+    from fix_coverage_refs import (  # noqa: E402
+        JEST_TEST_REF,
+        JEST_UNQUOTED_REF,
+        PREVENTION_SHAPE,
+        PY_TEST_REF,
+    )
+finally:
+    if not _HERE_WAS_ON_PATH:
+        sys.path.remove(_HERE)
 
 FIELDS = ("Existing", "Re-entry", "Prevention", "Learning")
 WAIVER = "not a state bug"

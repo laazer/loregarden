@@ -50,9 +50,11 @@ _ROOT_MARKERS = (".git", "lefthook.yml")
 #: `.github/scripts/` because that is the only directory the toolchain holds to
 #: py39/stdlib, which the CI script needs and this package does not.
 _REFS_RELATIVE = Path(".github") / "scripts" / "fix_coverage_refs.py"
-#: The name `pr_fix_coverage_check.py` imports it under. Registering it here too
-#: keeps one instance per process, so the record and the check hold the *same*
-#: pattern objects rather than equal copies that can drift apart again.
+#: The name `pr_fix_coverage_check.py` imports it under. Registered here
+#: unconditionally on every load that reaches `exec_module` below, so a foreign
+#: entry under this name (seeded before this module ever imported) is replaced
+#: rather than kept: `setdefault` would be a no-op in exactly the branch that has
+#: just rejected that entry as loaded from elsewhere.
 _REFS_MODULE = "fix_coverage_refs"
 
 
@@ -92,7 +94,7 @@ def load_refs(start: Path) -> ModuleType:
         spec.loader.exec_module(module)
     except SyntaxError as exc:
         raise RuntimeError(f"{path} could not be loaded: {exc}") from exc
-    sys.modules.setdefault(_REFS_MODULE, module)
+    sys.modules[_REFS_MODULE] = module
     return module
 
 
