@@ -6,11 +6,17 @@ outside. `lg-workflow-integrity-499` needs the difference: a lens that passed an
 whose subject the rework did not touch has nothing to re-derive.
 
 The reads were never missing, only unlooked-for. They are in the retained
-transcript, in two schemas, and this module reads both:
+transcript, in three schemas, and this module reads all of them:
 
   Claude   {"type":"assistant","message":{"content":[{"type":"tool_use",
             "name":"Read","input":{"file_path":"..."}}]}}
   Cursor   {"type":"tool_call","tool_call":{"readToolCall":{"args":{...}}}}
+  Codex    {"type":"item.started","item":{"id":"item_1",
+            "type":"command_execution","command":"/bin/zsh -lc \"sed -n ...\""}}
+
+Codex has no read tool: everything it reads goes through `command_execution`,
+each wrapped in a login shell (`/bin/zsh -lc "<script>"`), which is unwrapped
+before the script is read for paths.
 
 Measured before this was written, because a signal nobody has read from a real
 run is a guess: of 60 Claude-schema runs, 58 used Read and all 58 yielded paths
@@ -32,6 +38,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shlex
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -57,6 +64,17 @@ CURSOR_READ_CALLS = frozenset({"readToolCall"})
 #: Claude's shell tool, and the wrapper Cursor nests its shell call under.
 CLAUDE_SHELL_TOOL = "Bash"
 CURSOR_SHELL_CALL = "shellToolCall"
+
+#: Codex writes each item twice, `item.started` and `item.completed`, under one id.
+CODEX_ITEM_EVENTS = frozenset({"item.started", "item.completed"})
+#: Codex's shell item; the only way it reads a file.
+CODEX_SHELL_ITEM = "command_execution"
+#: Codex items that are tool calls. Not `agent_message`, `reasoning` or
+#: `todo_list`, which are the model talking, not acting.
+CODEX_TOOL_ITEMS = frozenset({CODEX_SHELL_ITEM, "mcp_tool_call", "file_change", "web_search"})
+#: Shells Codex wraps a command in, and the flags that take the script next.
+_WRAPPING_SHELLS = frozenset({"sh", "bash", "zsh"})
+_SCRIPT_FLAGS = frozenset({"-c", "-lc", "-ilc"})
 
 #: Argument keys that carry a path in either schema.
 PATH_KEYS = ("file_path", "notebook_path", "path")
@@ -105,6 +123,14 @@ class TranscriptMessage(BaseModel):
     content: list[ContentBlock] = Field(default_factory=list)
 
 
+class CodexItem(BaseModel):
+    """The item a Codex `item.*` event carries; only what the readers need."""
+
+    id: str = ""
+    type: str = ""
+    command: str = ""
+
+
 class TranscriptEvent(BaseModel):
     """One line of the transcript, in whichever schema the adapter writes.
 
@@ -118,6 +144,38 @@ class TranscriptEvent(BaseModel):
     subtype: str = ""
     message: TranscriptMessage | None = None
     tool_call: dict[str, object] = Field(default_factory=dict)
+    #: Codex's payload on `item.started` / `item.completed`.
+    item: CodexItem | None = None
+
+    def codex_tool_item(self) -> CodexItem | None:
+        """The Codex tool call this event reports, or None when it reports none."""
+        if self.type not in CODEX_ITEM_EVENTS or self.item is None:
+            return None
+        return self.item if self.item.type in CODEX_TOOL_ITEMS else None
+
+
+def unwrap_shell(command: str) -> str:
+    """The script inside `/bin/zsh -lc "<script>"`, or `command` unchanged.
+
+    Codex runs every command that way. Read as it stands, the whole script is one
+    quoted token of the shell's argv, and the reads inside it are lost to
+    quoting rather than seen.
+    """
+    try:
+        argv = shlex.split(command)
+    except ValueError:  # silent-ok: unbalanced quotes; the raw command is still scanned below
+        return command
+    if len(argv) == 3 and Path(argv[0]).name in _WRAPPING_SHELLS and argv[1] in _SCRIPT_FLAGS:
+        return argv[2]
+    return command
+
+
+def codex_command(event: TranscriptEvent) -> str:
+    """The shell script a Codex event ran, unwrapped, or "" when it ran none."""
+    item = event.codex_tool_item()
+    if item is None or item.type != CODEX_SHELL_ITEM:
+        return ""
+    return unwrap_shell(item.command)
 
 
 class ShellArgs(BaseModel):
@@ -154,7 +212,7 @@ def _paths_from_claude_event(event: TranscriptEvent) -> list[str]:
 
 
 def _commands_from_event(event: TranscriptEvent) -> list[str]:
-    """Shell commands this event ran, in either schema."""
+    """Shell commands this event ran, in any of the three schemas."""
     commands: list[str] = []
     if event.message is not None:
         commands += [
@@ -169,6 +227,7 @@ def _commands_from_event(event: TranscriptEvent) -> list[str]:
                 commands.append(shell_command(CursorCallBody.model_validate(body).args))
             except ValidationError:
                 logger.warning("ignoring an unparseable cursor shell call", exc_info=True)
+    commands.append(codex_command(event))
     return [command for command in commands if command]
 
 
