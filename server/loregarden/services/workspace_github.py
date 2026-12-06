@@ -233,13 +233,24 @@ def push_main(root: Path, *, token: str) -> GhResult:
     to: a push that authenticated as another account lands in that account's
     repository and still exits 0. So the remote's `main` is read back and
     compared with the local one.
+
+    `--no-verify` because git runs the *target* repository's `pre-push` hook as
+    a child of this command, which does two things neither this function nor its
+    caller wants. It hands `GH_TOKEN` — the named account's credential, scoped
+    this carefully on purpose — to a hook loregarden does not own and did not
+    write. And it runs that repository's pre-push gates, whose verdict is about
+    the code somebody will later push there, not about this first commit
+    landing; a red one would strand the workspace with `origin` set and nothing
+    on it. Suppressed for this one command only: nothing is written into the
+    target's hook wiring, so its own pushes stay gated. `ls-remote` needs none
+    of this, because it spawns no hook.
     """
     local = run_git(["rev-parse", MAIN], cwd=root, capture_output=True, text=True, check=False)
     if local.returncode != 0:
         return GhResult(ok=False, detail=f"no local `{MAIN}` to push: {local.stderr.strip()}")
     try:
         pushed = run_git(
-            [*PUSH_CREDENTIAL_CONFIG, "push", "-u", "origin", MAIN],
+            [*PUSH_CREDENTIAL_CONFIG, "push", "--no-verify", "-u", "origin", MAIN],
             cwd=root,
             gh_token=token,
             capture_output=True,

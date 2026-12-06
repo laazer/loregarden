@@ -35,7 +35,7 @@ from loregarden.models.domain import Workspace
 from loregarden.services import workspace_github as github
 from loregarden.services import workspace_integration as integration
 from loregarden.services.git_subprocess import run_git
-from loregarden.services.organization_gate_service import install_guarded
+from loregarden.services.organization_gate_service import HOOK_CONFIG_FILE, install_guarded
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from loregarden.services.workspace_github import GithubTarget
 from loregarden.services.workspace_integration import Installer, InstallerError, InstallState
@@ -186,7 +186,15 @@ def _blocks(workspace: Workspace, root: Path) -> _Outcome:
     `install_guarded`, never `workspace_integration.install`: the hook
     installer rewrites `lefthook.yml`, and on a re-run that file may hold
     somebody's uncommitted edits.
+
+    The seed is written **before** the installers are asked whether they can
+    run, because "this repository has no `lefthook.yml`" is the one thing the
+    seed exists to fix: `install-workspace-hooks.sh` reports `skip: … has no
+    lefthook.yml` for the by-hand or cloned product repository, and answering
+    that with `failed` reports this tool's own ordering as the workspace's
+    problem — and skips every rung behind it, GitHub included.
     """
+    seeded = _seed_hook_config(root)
     statuses = [integration.installer_status(workspace, installer) for installer in Installer]
     outstanding = [status for status in statuses if status.state not in _SATISFIED]
     if not outstanding:
@@ -195,24 +203,58 @@ def _blocks(workspace: Workspace, root: Path) -> _Outcome:
         )
     unavailable = [s for s in outstanding if s.state is InstallState.UNAVAILABLE]
     if unavailable:
+        # Nothing was installed, so the seed this run wrote is now litter at a
+        # path the repository's owner never asked for. Take it back.
+        _unseed_hook_config(root, seeded)
         return _Outcome(
             StepState.FAILED,
             "; ".join(f"{s.installer} cannot be installed: {s.detail}" for s in unavailable),
         )
-    # F-A on lg-carry-product-817: the hooks installer needs a pre-commit
-    # commands map to insert into, and an empty repository has no lefthook.yml.
-    # Written only when absent, so it cannot overwrite a person's config.
-    config = root / "lefthook.yml"
-    if not config.exists():
-        config.write_text(SEED_LEFTHOOK, encoding="utf-8")
     installed = []
     for status in outstanding:
         try:
-            now = install_guarded(workspace, status.installer)
+            now = install_guarded(workspace, status.installer, ignoring=seeded)
         except (InstallerError, DirtyPrimaryCheckoutError) as exc:
             return _Outcome(StepState.FAILED, f"installing {status.installer} failed: {exc}")
         installed.append(f"{status.installer}: {now.detail}")
     return _Outcome(StepState.DONE, "; ".join(installed))
+
+
+def _seed_hook_config(root: Path) -> tuple[str, ...]:
+    """Write `SEED_LEFTHOOK` if the repository has no lefthook config, and return
+    the repo-relative paths this run created.
+
+    F-A on lg-carry-product-817: the hooks installer needs a pre-commit commands
+    map to insert into, and neither an empty repository nor somebody's clone has
+    one. Written only when absent, so it cannot overwrite a person's config.
+
+    The return value is what `install_guarded` may excuse from its clean-checkout
+    guard. It is deliberately the paths *written here* rather than the constant
+    `lefthook.yml`: to `git status` a file this function just created and a
+    person's uncommitted edit to the same path look the same, and only the first
+    is ours to overwrite.
+    """
+    config = root / HOOK_CONFIG_FILE
+    if config.exists():
+        return ()
+    config.write_text(SEED_LEFTHOOK, encoding="utf-8")
+    return (HOOK_CONFIG_FILE,)
+
+
+def _unseed_hook_config(root: Path, seeded: tuple[str, ...]) -> None:
+    """Remove a seed this run wrote, when it went unused.
+
+    Only a file still holding exactly `SEED_LEFTHOOK` is removed: between the
+    write and here an installer could have edited it, and a half-installed block
+    is the owner's to read rather than ours to delete.
+    """
+    for name in seeded:
+        path = root / name
+        try:
+            if path.read_text(encoding="utf-8") == SEED_LEFTHOOK:
+                path.unlink()
+        except OSError as exc:
+            logger.warning("could not remove the unused %s seed in %s: %s", name, root, exc)
 
 
 def _hooks_are_active(root: Path) -> bool:
