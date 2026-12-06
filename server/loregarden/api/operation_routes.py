@@ -12,8 +12,8 @@ from loregarden.services.docker_leases import UnknownLease
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.initiative_autopilot import AutopilotRefusedError
 from loregarden.services.initiative_membership import MembershipConflictError
+from loregarden.services.memory_errors import MemoryGraphNotConfiguredError
 from loregarden.services.memory_links import MemoryRelationError
-from loregarden.services.memory_store import MemoryGraphNotConfiguredError
 from loregarden.services.merge_queue import QueueNotFound, QueueRefusal
 from loregarden.services.operations import (
     Caller,

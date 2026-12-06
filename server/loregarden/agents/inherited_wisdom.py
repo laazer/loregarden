@@ -32,10 +32,8 @@ from loregarden.models.domain.symbol_map_enums import GroundingVerdict
 from loregarden.services import term_overlap
 from loregarden.services.checkpoint_logs import ticket_checkpoint_logs
 from loregarden.services.learning_confidence import UNOBSERVED, LearningConfidence, describe
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryStoreReadError,
-)
+from loregarden.services.memory_errors import MemoryStoreReadError
+from loregarden.services.memory_store import AgentMemoryService
 
 if TYPE_CHECKING:  # The lookup is INJECTED; this module opens no database.
     from loregarden.services.symbol_map.grounding import ClaimGrounding

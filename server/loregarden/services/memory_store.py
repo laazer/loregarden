@@ -35,6 +35,12 @@ from loregarden.services.memory_agent_search import (
     graph_rows_for_terms,
     vault_notes_for_terms,
 )
+from loregarden.services.memory_errors import (
+    MemoryGraphNotConfiguredError,
+    MemoryNodeNotFoundError,
+    MemoryStoreReadError,
+    MemoryWriteNotAppliedError,
+)
 from loregarden.services.memory_export import export_node_to_vault
 from loregarden.services.memory_graph_schema import (
     BASE_SCHEMA,
@@ -106,20 +112,6 @@ RECALL_CANDIDATE_CAP = 500
 CHECKPOINT_ENTRY_DELIMITER = "<!-- checkpoint-entry -->"
 
 
-class MemoryStoreReadError(Exception):
-    """A store read failed, labelled with the store that failed it.
-
-    Raised at the read itself rather than derived by a caller: by the time an
-    exception has crossed `recall_related`, "the vault would not open" and "the
-    graph would not open" look identical, and a briefing that cannot name the
-    failing store sends an operator at the wrong system.
-    """
-
-    def __init__(self, store: MemoryStoreKind) -> None:
-        super().__init__(f"{store.value} read failed")
-        self.store = store
-
-
 def clean_aliases(aliases: list[str], title: str) -> list[str]:
     """Distinct, non-blank aliases that are not the title itself, in given order."""
     seen = {title.casefold()}
@@ -130,29 +122,6 @@ def clean_aliases(aliases: list[str], title: str) -> list[str]:
             seen.add(name.casefold())
             kept.append(name)
     return kept
-
-
-class MemoryNodeNotFoundError(LookupError):
-    """No graph node has this id in this workspace's shard."""
-
-
-class MemoryGraphNotConfiguredError(StoreUnconfigured):
-    """This installation has no memory graph for the workspace: a setup state,
-    not a bad request.
-
-    Named so `operation_routes` can answer it 409 rather than the generic 400
-    a bare `ValueError` gets; a `StoreUnconfigured` so the same raise reaches
-    an agent over MCP as a shaped reply with a remedy instead of `isError`.
-    Still a `ValueError` through that base, as it was before it had a name.
-    """
-
-
-class MemoryWriteNotAppliedError(RuntimeError):
-    """A write returned but the row read back does not carry it.
-
-    Raised rather than returning the unchanged row: a 200 describing a flag
-    that was never set is the failure an operator can least afford to miss.
-    """
 
 
 logger = logging.getLogger(__name__)
@@ -702,6 +671,7 @@ class MemoryGraphStore:
         node_type: str = "memory",
         discredited: bool | None = None,
         attribution: ChangeAttribution | None = None,
+        attributed_run: str | None = None,
         aliases: list[str] | None = None,
         origin_kind: MemoryOriginKind | None = None,
         origin_ref: str | None = None,
@@ -763,7 +733,9 @@ class MemoryGraphStore:
                         aliases_json=aliases_json,
                     ),
                     superseded_at=now,
-                    attribution=attribution or ChangeAttribution(),
+                    # A caller knowing the whole story passes `attribution`; one
+                    # knowing only its run passes `attributed_run`.
+                    attribution=attribution or ChangeAttribution(writer=attributed_run),
                 )
             conn.execute(
                 """
@@ -1172,7 +1144,17 @@ class AgentMemoryService:
         origin_kind: MemoryOriginKind | None = None,
         origin_ref: str | None = None,
         anchors: list[dict[str, Any]] | None = None,
+        attribution: str | None = None,
     ) -> dict[str, Any]:
+        """Create or replace a memory node, naming the writer of the replacement.
+
+        `attribution` is the `agent_runs.id` of the run making this write — a
+        scalar, so the three values `ChangeAttribution.writer` may hold stay
+        decided in this module. The MCP tool hands over the id
+        `_write_origin` checked against the control plane, and None for an
+        absent, unsupervised or unknown run. It names the write and not the
+        node, so a create and a no-change upsert still write no version row.
+        """
         graph = self.graph_for_workspace(workspace_slug)
         if not graph:
             raise StoreUnconfigured(
@@ -1195,6 +1177,7 @@ class AgentMemoryService:
             origin_kind=origin_kind,
             origin_ref=origin_ref,
             anchors=anchors,
+            attributed_run=attribution,
         )
         result["graph"] = node
         if self.obsidian:
