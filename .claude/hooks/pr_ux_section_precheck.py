@@ -209,8 +209,13 @@ def _load_check(root: Path, relative: Path = _CHECK) -> ModuleType | None:
     return module
 
 
-def _fix_coverage_problems(root: Path, args: list[str], body: str) -> list[str]:
-    """The fix coverage check's findings, or [] where this checkout has no such check.
+def _fix_coverage_problems(root: Path, args: list[str], body: str) -> tuple[list[str], str]:
+    """(findings, the accepted Prevention shape) for the fix coverage check.
+
+    ([], "") where this checkout has no such check. The shape is read off the
+    check module rather than worded here, so this hint cannot teach a spelling
+    the check refuses the way its python-only `path::test_name` did
+    (lg-carry-product-1384).
 
     The title comes from `--title`; an edit that sends none can only be checked
     on a section it already carries, which is also what CI checks it on unless
@@ -218,8 +223,9 @@ def _fix_coverage_problems(root: Path, args: list[str], body: str) -> list[str]:
     """
     check = _load_check(root, _FIX_CHECK)
     if check is None:
-        return []
-    return check.problems(_option(args, "--title", "-t") or "", body, root)
+        return [], ""
+    found = check.problems(_option(args, "--title", "-t") or "", body, root)
+    return found, check.PREVENTION_SHAPE
 
 
 def decide(payload: dict) -> tuple[str | None, str] | None:
@@ -245,7 +251,7 @@ def decide(payload: dict) -> tuple[str | None, str] | None:
         if body is None:
             return None
         found = check.problems(body, _changed(workdir, args))
-        fix_found = _fix_coverage_problems(root, args, body)
+        fix_found, prevention_shape = _fix_coverage_problems(root, args, body)
     except NeedsLiteral as exc:
         return "deny", (
             f"The PR description precheck cannot read `{exc}`: it is a shell variable or "
@@ -275,8 +281,9 @@ def decide(payload: dict) -> tuple[str | None, str] | None:
             "The 'PR fix coverage' CI check would fail on this description:\n- "
             + "\n- ".join(fix_found)
             + "\n\nAdd a '## Fix coverage' section with **Existing:**, **Re-entry:** (a "
-            "registered invariant in backticks), **Prevention:** (`path::test_name`) and "
-            "**Learning:**, or **Not a state bug:** <reason>. See CLAUDE.md 'Fixing a bad state'."
+            "registered invariant in backticks), **Prevention:** (a test, "
+            f"{prevention_shape}) and **Learning:**, or **Not a state bug:** <reason>. "
+            "See CLAUDE.md 'Fixing a bad state'."
         )
     if not messages:
         return None
