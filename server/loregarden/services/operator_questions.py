@@ -144,10 +144,20 @@ class _StoredQuestion(BaseModel):
     question: str = ""
 
 
-class _StoredPayload(BaseModel):
+class _StoredQuestions(BaseModel):
+    """Any decision payload, read only for its question text.
+
+    A block decision a stage report raised carries `questions` but no
+    `operator_question`; reading its text through `_StoredPayload` raised, and
+    the gate's hold check crashed the orchestrator on lg-carry-product-887.
+    """
+
     model_config = ConfigDict(extra="ignore")
 
     questions: list[_StoredQuestion] = []
+
+
+class _StoredPayload(_StoredQuestions):
     operator_question: OperatorQuestionMeta
 
 
@@ -482,7 +492,7 @@ def question_meta(approval: Approval) -> OperatorQuestionMeta:
 
 
 def question_text(approval: Approval) -> str:
-    payload = _StoredPayload.model_validate_json(approval.tool_input_json or "{}")
+    payload = _StoredQuestions.model_validate_json(approval.tool_input_json or "{}")
     return payload.questions[0].question if payload.questions else ""
 
 
