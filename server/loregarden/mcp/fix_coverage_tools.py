@@ -16,7 +16,7 @@ from sqlmodel import Session
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tool_schemas import string_prop, tool_schema
 from loregarden.models.domain import ArtifactKind
-from loregarden.services.fix_coverage import parse_fix_coverage
+from loregarden.services.fix_coverage import PREVENTION_SHAPE, parse_fix_coverage
 from loregarden.services.memory_store import AgentMemoryService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
@@ -32,8 +32,9 @@ FIX_COVERAGE_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "and repaired, or the query showing none), reentry (the invariant in "
             "services/invariant_registry.py, in backticks, that catches the state coming back, "
             "or 'no detector: <reason>'), prevention (the test proving the state cannot be "
-            "entered, as path::test_name) and learning (why the state was reachable, as a rule "
-            "the next change can use). Or not_a_state_bug when the fix leaves no state behind. "
+            f"entered, given {PREVENTION_SHAPE}) and learning (why the state was reachable, "
+            "as a rule the next change can use). Or not_a_state_bug when the fix leaves no "
+            "state behind. "
             "Required before a bug ticket's spec stage passes. Writes the learning to memory, "
             "then the record; the latest record wins."
         ),
@@ -49,7 +50,9 @@ FIX_COVERAGE_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "'no detector: <reason>'."
                 ),
                 "prevention": string_prop(
-                    "The test proving the state cannot be entered: path/to/test_file.py::test_name."
+                    "The test proving the state cannot be entered, given "
+                    f"{PREVENTION_SHAPE}. A server guard is a pytest test; a client guard "
+                    "is a jest test, named by the exact string it was given."
                 ),
                 "learning": string_prop("Why the state was reachable, as a reusable rule."),
                 "not_a_state_bug": string_prop(
