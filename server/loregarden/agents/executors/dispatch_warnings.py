@@ -22,6 +22,7 @@ from loregarden.services.cli_settings import (
     resolve_model_for_adapter,
     weak_mcp_model_warning,
 )
+from loregarden.services.provider_fallback import RuntimeChoice, switch_note
 from loregarden.services.run_log_stream import RunLogStreamer
 from loregarden.services.symbol_map import RefreshReport
 
@@ -48,6 +49,7 @@ def warn_before_run(
     prints, its states and its budget are lg-code-knowledge-2731's; 284's job
     is that the number exists and travels this far.
     """
+    maybe_warn_provider_switch(streamer=streamer, run=run, invocation=invocation)
     maybe_warn_symbol_map_refresh(streamer=streamer, run=run, refresh_report=refresh_report)
     maybe_warn_dispatch_waiver(streamer=streamer, run=run)
     maybe_warn_adapter_override(
@@ -69,6 +71,22 @@ def warn_before_run(
     maybe_warn_image_reroute(
         streamer=streamer, run=run, workspace=workspace, ticket_runtime=ticket_runtime
     )
+
+
+def maybe_warn_provider_switch(
+    *, streamer: RunLogStreamer, run: AgentRun, invocation: CliInvocation
+) -> None:
+    """Say, first in the run's log, that this run is on a fallback provider and why."""
+    if not run.fallback_from_adapter or run.fallback_cause is None:
+        return
+    message = switch_note(
+        RuntimeChoice(
+            adapter=invocation.adapter,
+            switched_from=run.fallback_from_adapter,
+            cause=run.fallback_cause,
+        )
+    )
+    streamer.append("WARN", message, force=True)
 
 
 def maybe_warn_image_reroute(

@@ -1,0 +1,27 @@
+"""Vocabulary for the provider fallback chain (`services.provider_fallback`)."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class ProviderUnavailableCause(StrEnum):
+    """Why a provider refused a stage run in a way that says nothing about the work.
+
+    A closed set on purpose: a run whose provider is unavailable for one of these
+    may move to the next provider in its workspace's fallback chain, and nothing
+    else may. A failure in the work itself (`BlockKind.WORK`) or a checkout
+    conflict (`BlockKind.CONFLICT`) is never one of these.
+    """
+
+    #: The provider's usage or quota limit (`usage_limits.detect_usage_limit`).
+    USAGE_LIMIT = "usage_limit"
+    #: The adapter's CLI could not be spawned on this machine.
+    BINARY_MISSING = "binary_missing"
+    #: The CLI ran but could not authenticate (`cli_auth_errors`).
+    AUTH_FAILURE = "auth_failure"
+    #: The stage's transient-retry budget ran out on harness failures.
+    TRANSIENT_BUDGET_EXHAUSTED = "transient_budget_exhausted"
+
+
+__all__ = ["ProviderUnavailableCause"]

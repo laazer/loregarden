@@ -508,6 +508,11 @@ class StageBudgetArtifactKind(StrEnum):
     #: The ticket is parked until a provider's usage limit resets, and the
     #: reconcile pass resumes it then. See `services.usage_limit_wait`.
     USAGE_LIMIT_WAIT = "stage_usage_limit_wait"
+    #: One row per provider a stage moved off, keyed to the run that died, so a
+    #: (ticket, stage) never tries the same provider twice for the same cause,
+    #: and the orchestrator re-dispatches the stage it re-armed. See
+    #: `services.provider_fallback`.
+    PROVIDER_FALLBACK_TRIED = "stage_provider_fallback_tried"
 
 
 class GateFaultAttribution(StrEnum):

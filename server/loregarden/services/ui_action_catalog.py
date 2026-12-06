@@ -16,6 +16,7 @@ from enum import StrEnum
 from typing import Any
 
 from loregarden.models.domain.enums import TicketState
+from loregarden.models.domain.provider_fallback_schemas import FallbackChainEntry
 from loregarden.models.domain.schemas import WorkspaceRuntimeUpdate
 from loregarden.models.domain.view_layout import ViewLayout
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
@@ -38,6 +39,8 @@ class UiAction(StrEnum):
     TICKET_SET_RUNTIME = "ticket.set_runtime"
     TRIAGE_SET_RUNTIME = "triage.set_runtime"
     WORKSPACE_SET_RUNTIME = "workspace.set_runtime"
+    WORKSPACE_SET_FALLBACK_CHAIN = "workspace.set_fallback_chain"
+    WORKSPACE_CLEAR_ADAPTER_UNAVAILABLE = "workspace.clear_adapter_unavailable"
     WORKSPACE_CREATE = "workspace.create"
     WORKSPACE_CREATE_REPOSITORY = "workspace.create_repository"
     RUN_SEND_MESSAGE = "run.send_message"
@@ -135,6 +138,18 @@ class TicketMergePullRequestArgs(_Args):
 
 class WorkspaceArgs(_Args):
     workspace_slug: str = Field(min_length=1)
+
+
+class WorkspaceFallbackChainArgs(_Args):
+    workspace_slug: str = Field(min_length=1)
+    entries: list[FallbackChainEntry] = Field(
+        description="The whole ordered chain, replacing the current one. [] removes it."
+    )
+
+
+class WorkspaceClearUnavailableArgs(_Args):
+    workspace_slug: str = Field(min_length=1)
+    adapter: str = Field(min_length=1, description="The provider whose mark to clear.")
 
 
 class WorkspaceSetWorkflowArgs(_Args):
@@ -397,6 +412,20 @@ CATALOG: dict[UiAction, UiActionSpec] = {
             UiActionEffect.WRITE,
             "Change a workspace's default runtime. Only the fields given change.",
             WorkspaceRuntimeArgs,
+            offered="in every open tab",
+        ),
+        UiActionSpec(
+            UiAction.WORKSPACE_SET_FALLBACK_CHAIN,
+            UiActionEffect.WRITE,
+            "Replace a workspace's provider fallback order, whole.",
+            WorkspaceFallbackChainArgs,
+            offered="in every open tab",
+        ),
+        UiActionSpec(
+            UiAction.WORKSPACE_CLEAR_ADAPTER_UNAVAILABLE,
+            UiActionEffect.WRITE,
+            "Clear a provider's unavailability mark so dispatches use it again.",
+            WorkspaceClearUnavailableArgs,
             offered="in every open tab",
         ),
         UiActionSpec(

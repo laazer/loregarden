@@ -5,7 +5,7 @@ import { api } from "../api/client";
 import type { TicketDetail } from "../api/client";
 import type { Delivery, MonitorFinding, StartHold } from "../api/types";
 import { clearActionLabel, startHoldRows } from "../lib/startHold";
-import { formatRelativeAge } from "../lib/timestamps";
+import { formatRelativeAge, localizeIsoTimes } from "../lib/timestamps";
 import { navigateToTicketTab } from "../lib/useAppNavigation";
 import { openReader } from "../state/readerStore";
 import { resolveConceptual } from "../state/resolveConceptualStore";
@@ -147,7 +147,8 @@ export function TicketAttention({
     enabled: Boolean(ticket.id),
   });
 
-  const block = failureShown ? "" : (ticket.blocking_issues?.trim() ?? "");
+  // A reset time in the block ("waiting until …") reads in the operator's own zone.
+  const block = failureShown ? "" : localizeIsoTimes(ticket.blocking_issues?.trim() ?? "");
   const runFailed = hasRunErrors && !failureShown;
   const waiting = (ticket.waiting_on?.length ?? 0) > 0 || (ticket.dependencies ?? []).some(
     (dep) => dep.unmet_reason === "not_landed" && !dep.overridden,

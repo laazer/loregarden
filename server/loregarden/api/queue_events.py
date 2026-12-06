@@ -46,7 +46,9 @@ REFRESH_INTERVAL_SECONDS = 5.0
 #: ``execution_update`` is deliberately absent: it means "the queue changed",
 #: which is what the snapshot already says, and forwarding it would fire a
 #: toast for every reorder.
-NOTIFIABLE_EVENTS = frozenset({"queue_promoted", "run_completed", "error"})
+#: ``provider_switched`` is here so a run that moved onto a fallback provider is
+#: announced as one, not mistaken for an ordinary dispatch.
+NOTIFIABLE_EVENTS = frozenset({"queue_promoted", "run_completed", "provider_switched", "error"})
 
 
 def _read_snapshot() -> dict:
