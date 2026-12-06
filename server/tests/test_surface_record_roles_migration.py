@@ -43,7 +43,6 @@ from loregarden.db.versions import REGISTRY
 from loregarden.db.versions import surface_record_roles as roles_migration
 from loregarden.db.versions.visual_lane_records_its_result import ROLES as LAST_ROUND_MARKERS
 from loregarden.models.domain import StudioAgent
-from loregarden.services.studio_service import seed_builtin_agents
 from sqlmodel import Session, select
 from tests.role_refresh_helpers import strip_role_marker
 
@@ -154,25 +153,36 @@ def test_each_marker_is_text_the_previous_rounds_markers_are_not():
         )
 
 
-def test_each_marker_is_absent_from_the_role_body_as_it_stands_today(isolated_db):
-    """The same claim, measured rather than reasoned.
+def test_each_marker_is_text_this_change_added_rather_than_text_the_file_reused():
+    """The same claim as the test above, measured in a way that can hold.
 
-    A marker chosen from the new text but already present in the seeded body —
-    a phrase the file happened to use elsewhere — gates the refresh on a
-    satisfied condition just as effectively. This reads the body the seeder
-    writes from the CURRENT tree, so it only fails if the marker is genuinely
-    not new.
+    **This test was written in the red phase as
+    `test_each_marker_is_absent_from_the_role_body_as_it_stands_today`, seeding
+    the agents and failing if the marker was in the seeded body.** That form
+    cannot pass once the rules are written: `seed_builtin_agents` reads the
+    CURRENT tree, so the body it writes IS the new text, and every valid marker
+    is in it by construction. It measured the prompt's absence, not the marker's
+    newness, and it was green only while there was nothing to refresh.
+
+    The claim it was reaching for is in its own docstring: a marker must not be
+    "a phrase the file happened to use elsewhere", because such a marker is
+    already in every live row and gates the refresh on a satisfied condition.
+    That is measurable without a live row: the sentinel occurs exactly ONCE in
+    its own seed and in no other refreshed seed, and (next test) it is not one
+    of the markers a previous migration already satisfied. A marker the file
+    used before this change would appear twice — once where it already was, once
+    where the new section repeats it.
     """
-    with Session(isolated_db) as session:
-        seed_builtin_agents(session)
-        for slug, role_file, marker in _refreshes():
-            body = _agent(session, slug).role_body
-            if marker in _seed(role_file) and marker in body:
-                pytest.fail(
-                    f"{slug}: {marker!r} is already in the live role body, so "
-                    "`refresh_role_from_seed` will skip the row. Pick a sentinel from the "
-                    "new section."
-                )
+    seeds = {role_file: _seed(role_file) for _slug, role_file, _marker in _refreshes()}
+    for slug, role_file, marker in _refreshes():
+        assert seeds[role_file].count(marker) == 1, (
+            f"{slug}: {marker!r} occurs {seeds[role_file].count(marker)} times in {role_file}. "
+            "A sentinel the file already used is satisfied in every live row, so the refresh "
+            "writes nothing. Pick one from the new section."
+        )
+        for other_file, other_seed in seeds.items():
+            if other_file != role_file:
+                assert marker not in other_seed, f"{slug}: {marker!r} is also in {other_file}"
 
 
 # ---- it writes, once, and respects a person's edit ----------------------------------

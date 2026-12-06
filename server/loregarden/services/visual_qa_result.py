@@ -546,7 +546,46 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
             workspace,
             ticket,
         )
-    return ""
+    return _amendment_owed(session, ticket)
+
+
+def _amendment_owed(session: Session, ticket: Ticket) -> str:
+    """Why the surface record still owes its as-built block, or "".
+
+    Last of the holds, deliberately: a record that breaks an older rule must be
+    told about THAT, or the lane is sent to amend a record whose template does
+    not even resolve and the real fault goes unsaid for a round.
+
+    Owed only where there is a design output that names a surface. A ticket with
+    none owes nothing: `amend_with_built_surface` raises when there is no record
+    to amend and the `ui-design` stage can be skipped, so firing here would ask
+    the lane for something no tool could give it — the shape of the outage this
+    check already carries one correction for. A ticket whose output carries
+    `no_change_reason` owes nothing either, which is the same agreement
+    `_no_user_facing_surface` already keeps with `missing_ux_answers`.
+    """
+    try:
+        answers = latest_ux_answers(session, ticket)
+    except ValueError as exc:
+        # Not a pass, and not this hold either: the record cannot be read, so
+        # whether an amendment is owed is unknown. Named, so the lane is told
+        # the real cause rather than asked to amend an unreadable row.
+        return (
+            f"{exc}, and this lane amends that record with what it measured: re-record the "
+            "design answers, then report pass again."
+        )
+    if answers is None or answers.no_change_reason or answers.built_surface is not None:
+        return ""
+    return (
+        f"{ticket.external_id}'s surface record carries no `built_surface`, so the design "
+        "output says what would be built and nothing says what was. This lane cannot pass "
+        f"without it: call `{RECORD_TOOL}` again with a `built_surface` block — the file you "
+        "rendered from, the values you measured (name and value, the unit in the value), your "
+        "one-word disposition (ship, ship_with_fixes or do_not_ship) with requested_fixes "
+        "whenever it is not `ship`, and on an operate surface whether it is built from the "
+        "platform's standard components. It is amended onto the design record, at one address "
+        "with the promise it reports on."
+    )
 
 
 def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: str) -> str:

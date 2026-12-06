@@ -25,6 +25,7 @@ from loregarden.mcp.tool_schemas import (
 )
 from loregarden.models.domain import ArtifactKind
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.ux_answers import BuiltSurface, amend_with_built_surface
 from loregarden.services.visual_qa_result import VisualQaResult
 
 #: Everything the record carries, so a field the model validates is a field the
@@ -49,6 +50,42 @@ _RECORD_FIELDS = (
     "evidence_capture_ids",
     "not_captured",
 )
+
+_BUILT_SURFACE = {
+    "type": "object",
+    "properties": {
+        "recorded_from": string_prop("The repo-relative file the surface was rendered from."),
+        "measured_values": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": string_prop("What was measured, e.g. 'content max width'."),
+                    "value": string_prop("What it measured, with its unit, e.g. '90rem'."),
+                },
+                "required": ["name", "value"],
+            },
+        },
+        "disposition": string_prop("ship, ship_with_fixes or do_not_ship."),
+        "requested_fixes": string_list_prop(
+            "What must change. Required whenever the disposition is not `ship`."
+        ),
+        "standard_components_only": boolean_prop(
+            "Whether the surface is built from the platform's standard components. Owed on an "
+            "operate surface: a comp an engineer could not build from them is a picture of the "
+            "tool, not the tool."
+        ),
+        "non_standard_found": string_list_prop(
+            "What was found instead, named, whenever standard_components_only is false."
+        ),
+    },
+    "required": ["recorded_from", "measured_values", "disposition"],
+}
+
+#: Everything this tool takes. An argument outside it is refused rather than
+#: dropped: the lane amends the record a reader judges it by, so a design field
+#: silently ignored here would read as accepted.
+_KNOWN_ARGUMENTS = frozenset({"ticket_id", "built_surface", *_RECORD_FIELDS})
 
 _VIEWPORT = {
     "type": "object",
@@ -110,7 +147,11 @@ VISUAL_QA_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "capture_ids a review kit stored — never a filesystem path. When the workspace "
             "declares no instance template or runner, send outcome=not_captured with "
             "not_captured naming the slug and what is missing: that is reported as a non-pass, "
-            "never as a green. Validated on write; the latest record wins."
+            "never as a green. On a ticket whose design output names a surface, send built_surface "
+            "too: it amends that design record with what you measured and your one-word "
+            "disposition, so the promise and the build sit at one address. This tool takes "
+            "no design field — those are the design stage's. Validated on write; the "
+            "latest record wins."
         ),
         "inputSchema": tool_schema(
             properties={
@@ -184,6 +225,7 @@ VISUAL_QA_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     },
                     "required": ["workspace_slug", "missing"],
                 },
+                "built_surface": _BUILT_SURFACE,
             },
             required=["ticket_id"],
         ),
@@ -194,14 +236,35 @@ VISUAL_QA_TOOL_DEFINITIONS: list[dict[str, Any]] = [
 def _record_visual_qa_result(session: Session, arguments: dict[str, Any]) -> str:
     svc = OrchestrationCallbackService(session)
     ticket = svc.resolve_ticket(ticket_id=arguments["ticket_id"])
+    _refuse_foreign_arguments(ticket, arguments)
     payload = {name: arguments[name] for name in _RECORD_FIELDS if name in arguments}
     try:
         result = VisualQaResult.model_validate(payload)
+        built = (
+            BuiltSurface.model_validate(arguments["built_surface"])
+            if arguments.get("built_surface") is not None
+            else None
+        )
     except ValidationError as exc:
         reasons = "; ".join(str(error["msg"]) for error in exc.errors())
         raise ValueError(
             f"Visual QA result for {ticket.external_id} not recorded: {reasons}"
         ) from exc
+    # Amended before the verdict is stored, so a built block the surface record
+    # refuses leaves neither row: the lane is told in the same turn, and nothing
+    # reads a verdict whose amendment never landed.
+    if built is not None:
+        try:
+            amend_with_built_surface(session, ticket, built)
+        except ValidationError as exc:
+            # The composed record refused it — the operate buildability rule
+            # reads the design output's mode and this block together, so it can
+            # only fail here. Shaped like every other refusal of this tool, or
+            # the lane is handed a bare pydantic dump with no ticket in it.
+            reasons = "; ".join(str(error["msg"]) for error in exc.errors())
+            raise ValueError(
+                f"Visual QA result for {ticket.external_id} not recorded: {reasons}"
+            ) from exc
     artifact = svc.attach_artifact(
         ticket,
         kind=ArtifactKind.VISUAL_QA_RESULT,
@@ -211,6 +274,26 @@ def _record_visual_qa_result(session: Session, arguments: dict[str, Any]) -> str
     return json.dumps(
         {"ok": True, "artifact_id": artifact.id, "ticket": ticket.external_id}, indent=2
     )
+
+
+def _refuse_foreign_arguments(ticket, arguments: dict[str, Any]) -> None:
+    """Refuse an argument this tool does not take, naming it.
+
+    `ux_answers` is a writer-owned kind precisely so the agent a reader judges
+    cannot mint the row that satisfies it. The lane legitimately writes that
+    kind now, so what stands between it and editing the contract it reports on
+    is that its door carries no design field — and a field dropped in silence
+    is one the lane believes it recorded.
+    """
+    foreign = sorted(set(arguments) - _KNOWN_ARGUMENTS)
+    if foreign:
+        raise ValueError(
+            f"Visual QA result for {ticket.external_id} not recorded: "
+            f"{', '.join(foreign)} is not an argument of this tool. The as-built block is "
+            "`built_surface`; every design field (the three answers, the targets, the mode, "
+            "the signature move, the authority bound) belongs to the design stage and is "
+            "written with `loregarden_record_ux_answers`."
+        )
 
 
 #: Registered in `tool_registry.EXTENDED_TOOLS`, not `execute_tool`'s chain.
