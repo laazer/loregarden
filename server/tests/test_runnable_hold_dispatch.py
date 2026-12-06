@@ -29,6 +29,13 @@ would add the criteria.
 `_item` in `tests.test_initiative_graph` gives its work items a criterion by
 default for this reason; the held tickets here clear it explicitly, so each
 test says which fact it is exercising.
+
+The last section (AC12) is about the two AC10 tests themselves: the one line
+that can make either of them read as a refusal is `_aggregator_view` at
+`services/external_harness.py:548`, and it needs three facts about the ticket
+row that the `plan` fixture never writes. It is reproduced there with no
+concurrency, and asserted against in both AC10 tests, so a row this process did
+not write fails them by name instead of intermittently.
 """
 
 from __future__ import annotations
@@ -59,6 +66,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.child_readiness import unmet_for
+from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.external_harness import (
     begin_external_stage,
     start_external_orchestration,
@@ -104,6 +112,47 @@ def _state_only_readiness():
 #: The stage that would add the missing criteria, and therefore the one AC1
 #: and AC10 require to stay reachable for a held leaf.
 CRITERIA_STAGE_KEY = "spec"
+
+#: The `ExternalStageView.message` the two AC10 tests below came back with, once
+#: each, during the review session that filed lg-work-model-3023 (folded into
+#: this ticket as AC12). No server source composes this string: `grep` over the
+#: checkout finds it only in two docstrings and as a client section label
+#: (`client/src/components/TicketAttention.tsx:175`). It reaches a view through
+#: exactly one line — `_aggregator_view` in `services/external_harness.py:548`,
+#: which returns `ticket.blocking_issues` verbatim — and only when the ticket
+#: read there owns a child AND is BLOCKED. `_cross` reproduces that
+#: deterministically; `_assert_fixture_row_isolated` proves the AC10 tests never
+#: build any of it themselves.
+CROSSED_MESSAGE = "Needs attention: No criteria"
+
+
+def _assert_fixture_row_isolated(session: Session, ticket: Ticket) -> None:
+    """AC12(c): the isolation the AC10 tests rely on, read back at the call.
+
+    Each of the three facts below is one the `plan` fixture never writes, and
+    together they are the only way `begin_external_stage` answers with
+    `ticket.blocking_issues` instead of a run (see `CROSSED_MESSAGE`). Asserted
+    immediately before the call, so a row this process did not write fails the
+    test by NAME rather than by making the exemption look broken.
+    """
+    fresh = session.get(Ticket, ticket.id)
+    assert fresh is not None, f"the fixture's ticket {ticket.external_id!r} is gone from the row"
+    assert fresh.external_id == ticket.external_id, (
+        f"ticket id {ticket.id} now holds {fresh.external_id!r}, not "
+        f"{ticket.external_id!r}: this is not the row the `plan` fixture created"
+    )
+    assert fresh.blocking_issues == "", (
+        f"{ticket.external_id} carries blocking_issues this test never wrote: "
+        f"{fresh.blocking_issues!r}"
+    )
+    assert fresh.state is not TicketState.BLOCKED, (
+        f"{ticket.external_id} is BLOCKED, which this test never set: the "
+        "aggregator arm would answer with its blocking_issues"
+    )
+    assert not has_owned_children(session, fresh.id), (
+        f"{ticket.external_id} owns children this test never created, so it is "
+        "no longer the held LEAF the hold is about"
+    )
 
 
 def _strip_criteria(session: Session, ticket: Ticket) -> Ticket:
@@ -780,6 +829,25 @@ def test_the_mcp_start_stage_tool_is_not_held_on_a_held_leaf(db_session, plan):
 # ---- AC10: begin_external_stage is NOT held, and its run can be opened ------
 
 
+@pytest.fixture(name="external_run")
+def external_run_fixture(db_session: Session, plan, tmp_path):
+    """The held leaf with a repository on disk and an open external run.
+
+    The repository is the only part of this path that is not about the hold:
+    checking a stage out renders its prompt against the ticket's worktree, and
+    `workspaces` points at a `/tmp` path that does not exist. Shared by the AC10
+    second half and the AC12 reproduction so the two act on identically built
+    state and differ only in what AC12 then crosses.
+    """
+    _, held, _ = plan
+    workspace = db_session.get(Workspace, held.workspace_id)
+    workspace.repo_path = str(make_repo(tmp_path / "held-leaf-repo", name="held-leaf"))
+    db_session.add(workspace)
+    db_session.commit()
+    run = start_external_orchestration(db_session, held, harness=ExternalHarness.CLAUDE_CODE)
+    return held, run
+
+
 def test_the_external_harness_start_opens_a_run_for_a_held_leaf(db_session, plan):
     """AC10, first half: `_start_orchestration`'s external arm is not refused.
 
@@ -794,6 +862,7 @@ def test_the_external_harness_start_opens_a_run_for_a_held_leaf(db_session, plan
     ticket.
     """
     _, held, _ = plan
+    _assert_fixture_row_isolated(db_session, held)
 
     view = json.loads(
         execute_tool(
@@ -813,7 +882,7 @@ def test_the_external_harness_start_opens_a_run_for_a_held_leaf(db_session, plan
 
 
 def test_begin_external_stage_hands_out_the_stage_that_would_add_the_criteria(
-    db_session, plan, tmp_path
+    db_session, external_run
 ):
     """AC10, second half: `external_harness.begin_external_stage` is not held.
 
@@ -831,18 +900,119 @@ def test_begin_external_stage_hands_out_the_stage_that_would_add_the_criteria(
     `before_next_stage`, which answers with `ticket.blocking_issues` rather than
     a stage view.
     """
-    _, held, _ = plan
-    # The real repo is the only part of this path that is not about the hold:
-    # checking a stage out renders its prompt against the ticket's worktree, and
-    # `workspaces` points at a `/tmp` path that does not exist.
-    workspace = db_session.get(Workspace, held.workspace_id)
-    workspace.repo_path = str(make_repo(tmp_path / "held-leaf-repo", name="held-leaf"))
-    db_session.add(workspace)
-    db_session.commit()
-    run = start_external_orchestration(db_session, held, harness=ExternalHarness.CLAUDE_CODE)
+    held, run = external_run
+    _assert_fixture_row_isolated(db_session, held)
 
     view = begin_external_stage(db_session, run, stage_key=CRITERIA_STAGE_KEY)
 
     assert view.stage_key == CRITERIA_STAGE_KEY
     assert view.runs, f"the harness got no run to execute: {view.message!r}"
     assert "criteria" not in (view.message or "").lower()
+
+
+# ---- AC12: the crossed row that produced the message, deterministically -----
+
+
+def _cross(session: Session, held: Ticket, *, child: bool, blocked: bool) -> None:
+    """Make the held leaf the row a crossed read would hand back.
+
+    Three facts, each written here and nowhere in the `plan` fixture: a child
+    (so `_aggregator_view` does not return None), `BLOCKED` with a stage still
+    RUNNING on the stage being asked for (so it takes the held-open arm at
+    `external_harness.py:548` instead of being finalized, which clears the note
+    on the way past), and UI text in `blocking_issues`, which that arm returns
+    verbatim as the view's `message`. A row crossed in mid-run is exactly a row
+    whose own stage is RUNNING, and naming the asked-for stage keeps the two
+    controls below on the ordinary checkout path rather than on "cannot advance
+    past a running stage", which is a different refusal.
+    """
+    if child:
+        _item(
+            session,
+            session.get(Workspace, held.workspace_id),
+            held,
+            f"crossed-child-{held.external_id}",
+            state=TicketState.DONE,
+        )
+    if blocked:
+        held.state = TicketState.BLOCKED
+        held.state_locked = True
+        held.workflow_stage_key = CRITERIA_STAGE_KEY
+        held.workflow_stage_status = StageStatus.RUNNING
+    held.blocking_issues = CROSSED_MESSAGE
+    session.add(held)
+    session.commit()
+
+
+def test_a_crossed_row_is_what_makes_the_external_checkout_say_no_criteria(
+    db_session, external_run
+):
+    """AC12(a) and (b): the producer of `CROSSED_MESSAGE`, named and reproduced
+    with no concurrency at all.
+
+    `_aggregator_view` (services/external_harness.py:548) is the one line that
+    can put arbitrary text in this view's `message`, and the view it builds
+    carries no `stage_name`, no `runs` and `parallel=False` — the exact shape
+    lg-work-model-3023 captured, `stage_shape` included, because
+    `begin_external_stage` stamps that last on any view with a `stage_key`. The
+    sibling candidate, the `before_next_stage` arm at :593, is ruled out twice
+    over: it needs a falsy `stage_key` these tests never pass, and it returns
+    BEFORE `stage_shape` is stamped, so its view could not have carried one.
+
+    Weakness this kills: without it, the only evidence for what produced that
+    message is one unreproduced failure under load, and "flaky" is the reading
+    every later reader reaches for. With it, the message has exactly one cause
+    on record — a ticket row carrying three facts the `plan` fixture never
+    writes — which is precisely what `_assert_fixture_row_isolated` now checks
+    for in the two AC10 tests. If a later change gives that message a SECOND
+    producer, this test still passes and those guards go stale, so the pair is
+    read together.
+    """
+    held, run = external_run
+    _cross(db_session, held, child=True, blocked=True)
+
+    view = begin_external_stage(db_session, run, stage_key=CRITERIA_STAGE_KEY)
+
+    assert view.message == CROSSED_MESSAGE
+    assert view.runs == [], "the crossed row refuses the checkout the AC10 exemption requires"
+    # The whole captured shape, not just the message: a different arm answering
+    # with the same text would be a different defect.
+    assert view.stage_key == CRITERIA_STAGE_KEY
+    assert view.stage_name == ""
+    assert view.parallel is False
+    assert view.stage_shape.startswith(f"{CRITERIA_STAGE_KEY}:")
+
+
+def test_the_crossed_text_alone_does_not_refuse_the_checkout(db_session, external_run):
+    """AC12(a), control 1: `blocking_issues` is not read on the leaf path.
+
+    Weakness this kills: "the message came from blocking_issues" is only half an
+    explanation, and a guard built on that half would assert the wrong fact. A
+    held LEAF carrying the same text is still handed its stage, because
+    `_aggregator_view` returns None for a ticket with no children — so the
+    crossed child is load-bearing, and the AC10 guard has to check for it.
+    """
+    held, run = external_run
+    _cross(db_session, held, child=False, blocked=True)
+
+    view = begin_external_stage(db_session, run, stage_key=CRITERIA_STAGE_KEY)
+
+    assert view.runs, f"the harness got no run to execute: {view.message!r}"
+    assert view.message != CROSSED_MESSAGE
+
+
+def test_a_crossed_child_without_the_block_does_not_carry_the_text(db_session, external_run):
+    """AC12(a), control 2: the BLOCKED state is load-bearing too.
+
+    Weakness this kills: an implementer closing AC12 could assert only "a child
+    crossed in", and a parent that is NOT blocked takes a different arm of
+    `_aggregator_view` entirely — it reports the aggregator rule or its finish,
+    never the ticket's own `blocking_issues`. Both facts are needed, so the
+    isolation guard asserts both.
+    """
+    held, run = external_run
+    _cross(db_session, held, child=True, blocked=False)
+
+    view = begin_external_stage(db_session, run, stage_key=CRITERIA_STAGE_KEY)
+
+    assert view.message != CROSSED_MESSAGE
