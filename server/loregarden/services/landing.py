@@ -72,6 +72,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.artifact_service import block_ticket_for_unresolved_blocker
 from loregarden.services.block_repair import repair_turns_spent
+from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.land_ticket import LandResult, LandSkip, land_ticket
 from loregarden.services.land_verification import LAND_BLOCK_LEAD, VerifyOutcome
@@ -114,7 +115,26 @@ def land_before_done(
 
     False means this function blocked the ticket at ``stage_key`` and the
     workflow must not be reconciled to done.
+
+    A nightly canary lands nothing: reaching its terminal stage is the pass it
+    ran to show, so it goes on to done with its work left on its own branch.
     """
+    refused = canary_refusal(session, ticket, writer="land_before_done")
+    if refused is not None:
+        logger.info("%s", refused)
+        return True
+    return _land_unless_blocked(session, ticket, instance, stages, stage_key=stage_key)
+
+
+def _land_unless_blocked(
+    session: Session,
+    ticket: Ticket,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    *,
+    stage_key: str,
+) -> bool:
+    """`land_before_done` for a ticket that may land."""
     workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         # Nothing ran without a workspace; there is no repository to land in.

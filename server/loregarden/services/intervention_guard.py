@@ -312,7 +312,7 @@ def _file_guard(session: Session, resolved: _Resolved) -> GuardLinkResult:
         session.add(link[0])
 
     try:
-        milestone = _ensure_milestone(session, workspace)
+        milestone = ensure_guard_milestone(session, workspace)
         TicketService(session).create_ticket(
             workspace_slug=workspace.slug,
             title=_guard_title(resolved),
@@ -338,7 +338,8 @@ def _failed(resolved: _Resolved, error: str) -> GuardLinkResult:
     return GuardLinkResult(outcome=GuardLinkOutcome.FAILED, cause=resolved.cause, error=error)
 
 
-def _ensure_milestone(session: Session, workspace: Workspace) -> Ticket:
+def ensure_guard_milestone(session: Session, workspace: Workspace) -> Ticket:
+    """The workspace's report-only "Intervention guards" milestone, created on first use."""
     existing = resolve_ticket_id(session, MILESTONE_LEGACY_ID, workspace_id=workspace.id)
     if existing is not None:
         return existing

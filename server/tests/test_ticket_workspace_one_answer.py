@@ -126,9 +126,12 @@ MIN_FILES_SCANNED = 500
 #: 37 on `claude/intervention-ends-in-guard` (2026-12-05): one site added,
 #: `services/intervention_guard.py` `_file_guard`, a `_Resolved` receiver
 #: (`workspace_id: str`, not nullable): the workspace a guard bug is filed in.
-#: The other 36 sites unchanged, so this is package growth, not reach.
+#: 40 with the nightly canary: three sites added, all on `WorkspaceCanaryRun`
+#: (`workspace_id: str`, `models/domain/canary_tables.py`, not nullable):
+#: `nightly_canary.fail`, `nightly_canary._pass` and `canary_purge.purge_canary`
+#: read the workspace the canary ran in. Package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 37
+NON_NULLABLE_RECEIVER_LOOKUPS = 40
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

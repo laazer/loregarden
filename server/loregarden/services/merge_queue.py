@@ -36,6 +36,7 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
+from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.merge_queue_cards import close_card
 from sqlalchemy import and_, exists, func, update
 from sqlalchemy.exc import IntegrityError
@@ -245,6 +246,9 @@ def enqueue(
 ) -> Admission:
     """Admit ``candidate`` for ``ticket`` (None for a PR admitted by number), or say why not."""
     label = candidate_label(ticket, candidate.pr_number)
+    refused = canary_refusal(session, ticket, writer="merge_queue.enqueue") if ticket else None
+    if refused is not None:
+        return Admission(MergeQueueAdmission.CANARY, refused)
     if candidate.pr_number <= 0:
         return Admission(
             MergeQueueAdmission.NO_PULL_REQUEST,
