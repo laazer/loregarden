@@ -40,6 +40,7 @@ from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from loregarden.services.workspace_github import GithubTarget
 from loregarden.services.workspace_integration import Installer, InstallerError, InstallState
 from loregarden.services.workspace_paths import empty_repo_path_reason, resolve_workspace_root
+from loregarden.services.workspace_remote import web_url_for
 from loregarden.services.workspace_repository import (
     SEED_LEFTHOOK,
     RepositoryInitError,
@@ -322,7 +323,7 @@ def _origin(root: Path, url: str) -> _Outcome:
     )
     if current.returncode == 0:
         existing = current.stdout.strip()
-        if existing == url:
+        if _same_repository(existing, url):
             return _Outcome(StepState.ALREADY, f"origin is {existing}", url=url)
         return _Outcome(
             StepState.FAILED,
@@ -340,6 +341,21 @@ def _origin(root: Path, url: str) -> _Outcome:
             url=url,
         )
     return _Outcome(StepState.DONE, f"origin set to {url}", url=url)
+
+
+def _same_repository(existing: str, url: str) -> bool:
+    """Whether two remote URLs name one repository, in either spelling.
+
+    gh answers with the https URL, but an operator may switch a workspace to
+    SSH (`git@github.com:owner/repo.git`) as every other workspace uses: over
+    https the server's background `git ls-remote` asked the macOS keychain
+    for credentials, and the keychain kept showing a password dialog (tinkercg,
+    2026-12-06). Owner and name compare case-blind, as GitHub resolves them.
+    """
+    if existing == url:
+        return True
+    ours = web_url_for(existing)
+    return bool(ours) and ours.casefold() == web_url_for(url).casefold()
 
 
 def _push(root: Path, target: GithubTarget) -> _Outcome:
