@@ -12,6 +12,7 @@ from loregarden.agents.unleased_suite_guard import denial as unleased_suite_deni
 from loregarden.mcp.tool_ids import (
     ARGUMENT_GATED_MCP_TOOLS,
     AUTO_APPROVED_MCP_TOOLS,
+    ORCHESTRATED_DENIAL_REASONS,
     ORCHESTRATED_DENIED_MCP_ARGUMENTS,
     ORCHESTRATED_DENIED_MCP_TOOLS,
     TICKET_SCOPED_MCP_TOOLS,
@@ -322,9 +323,24 @@ def reject_orchestrated_argument_denial(
         if arguments.get(argument):
             raise ValueError(
                 f"{name} may not be called with {argument}={arguments[argument]!r} by an "
-                "orchestrated pipeline agent: it would clear the circuit breaker that "
-                "stopped this stage. Ask a human to force it."
+                f"orchestrated pipeline agent: {_denial_reason(name)}"
             )
+
+
+def _denial_reason(tool_name: str) -> str:
+    """Why this tool's denied arguments are denied, in the refused caller's words."""
+    bare = bare_mcp_tool_name(tool_name) or tool_name
+    tool = McpTool.try_parse(bare)
+    return (
+        ORCHESTRATED_DENIAL_REASONS.get(tool, _UNSTATED_DENIAL_REASON)
+        if tool
+        else _UNSTATED_DENIAL_REASON
+    )
+
+
+#: A denied argument whose table entry has no reason. Should not happen —
+#: `test_mcp_tool_ids` pairs the two tables — and says so rather than inventing one.
+_UNSTATED_DENIAL_REASON = "a person authorizes it, not an orchestrated run."
 
 
 def enrich_mcp_tool_input(

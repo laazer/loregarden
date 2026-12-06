@@ -26,6 +26,7 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.services.block_cause import BLOCK_REASONS_NAME_A_CAUSE
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
+from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.capacity_block_resume import (
     cleared_capacity_violations,
     resume_cleared_capacity_blocks,
@@ -365,7 +366,8 @@ def _landed_with_uncommitted_work(session: Session) -> list[Violation]:
     found: list[Violation] = []
     for ticket, worktree in rows:
         workspace = workspace_for_ticket(session, ticket)
-        if workspace is None:
+        # A nightly canary lands nothing; its settle removes the tree whole.
+        if workspace is None or canary_run_for(session, ticket) is not None:
             continue
         try:
             paths = uncommitted_at_landing(session, ticket, workspace)

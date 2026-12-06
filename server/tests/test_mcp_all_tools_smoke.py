@@ -59,6 +59,17 @@ SPAWNS_AGENTS_WITH_BUILTIN_DRIVER = "loregarden_start_orchestration"
 #   workspace, so there is no well-formed call to make here; test_mcp_ticket_ops
 #   builds the destination and covers it.
 NEEDS_A_SECOND_WORKSPACE = "loregarden_move_ticket_workspace"
+#   loregarden_create_workspace / loregarden_bootstrap_workspace -> the first
+#   registers a workspace for a path and the second `git init`s, installs two
+#   managed blocks into and commits in whatever is at that path. Neither is
+#   bookkeeping, and a smoke call would either write a repository onto this
+#   machine or (worse, with a slug whose repo_path is empty) reach loregarden's
+#   own checkout. test_workspace_bootstrap and test_workspace_github drive both
+#   through this same `execute_tool`, against directories in `tmp_path`.
+WRITES_A_REPOSITORY_ON_DISK = (
+    "loregarden_create_workspace",
+    "loregarden_bootstrap_workspace",
+)
 #   loregarden_decide_finding -> decides a finding a run filed, so it needs a run-filed,
 #   still-undecided ticket, which this seed never produces. test_scope_round drives it
 #   end to end through execute_tool, as the spec run and as an operator.
@@ -679,6 +690,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     exempt = {
         SPAWNS_AGENTS_WITH_BUILTIN_DRIVER,
         NEEDS_A_SECOND_WORKSPACE,
+        *WRITES_A_REPOSITORY_ON_DISK,
         NEEDS_AN_UNDECIDED_FINDING,
         NEEDS_A_TICKET_CHECKOUT,
         NEEDS_A_WRITTEN_ARTIFACT,

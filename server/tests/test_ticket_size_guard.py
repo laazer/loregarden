@@ -938,6 +938,7 @@ GUARDED_WRITERS: frozenset[str] = frozenset(
         "loregarden/services/ticket_service.py::_create_ticket_impl",
         "loregarden/services/finalize_hierarchy.py::_build_ticket",
         "loregarden/services/monitor_escalation.py::_refresh_bug",
+        "loregarden/services/intervention_review.py::_update",
     }
 )
 
