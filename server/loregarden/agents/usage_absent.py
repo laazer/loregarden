@@ -14,7 +14,16 @@ from sqlmodel import Session
 
 #: Statuses that say why a settle had no figures. ``mark_usage_absent`` accepts
 #: only these — MEASURED/UNAVAILABLE/UNSUPPORTED come from ``record_usage``.
-_ABSENT_USAGE_STATUSES = frozenset({RunUsageStatus.NOT_RUN, RunUsageStatus.INTERRUPTED})
+#: ``NO_TURN`` is the third: a lane that settles a run it never meant to spend a
+#: turn on (the integration merge lane's own `git merge`, a stubbed profile)
+#: stamps it in `integration_merge_agent._finish_run`, and it belongs here for
+#: the same reason as the other two — `test_run_usage_recording` enumerates
+#: every module that assigns `usage_status` and allows only these writers, so a
+#: status with no writer here is a status written behind the census's back
+#: (lg-milestone-that-1428).
+_ABSENT_USAGE_STATUSES = frozenset(
+    {RunUsageStatus.NOT_RUN, RunUsageStatus.INTERRUPTED, RunUsageStatus.NO_TURN}
+)
 
 
 def run_has_cli_evidence(run: AgentRun) -> bool:
@@ -34,14 +43,16 @@ def run_has_cli_evidence(run: AgentRun) -> bool:
 
 
 def mark_usage_absent(session: Session, run: AgentRun, *, why: RunUsageStatus) -> None:
-    """Stamp NOT_RUN or INTERRUPTED on a settle that has no usage figures.
+    """Stamp NOT_RUN, INTERRUPTED or NO_TURN on a settle that has no figures.
 
     The only writer of those two statuses. Callers that parse a CLI transcript
     use ``record_usage`` instead; inventing a third absent status here is how
     UNKNOWN re-enters under a new name.
     """
     if why not in _ABSENT_USAGE_STATUSES:
-        raise ValueError(f"mark_usage_absent only accepts NOT_RUN or INTERRUPTED, got {why!r}")
+        raise ValueError(
+            f"mark_usage_absent only accepts NOT_RUN, INTERRUPTED or NO_TURN, got {why!r}"
+        )
     run.usage_status = why
     session.add(run)
     session.commit()
