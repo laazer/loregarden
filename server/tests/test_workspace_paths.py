@@ -664,3 +664,386 @@ def test_an_override_re_enables_arg_type_for_the_enum_and_every_consumer():
 
     named = {module for block in enabling for module in block["module"]}
     assert ARG_TYPE_MODULES <= named, ARG_TYPE_MODULES - named
+
+
+# ---------------------------------------------------------------------------------
+# AC-13 — the four sites that asked the same question with a bare `is_dir()`
+#
+# They never see `WorkspaceRootReason`: each resolves the root and calls
+# `is_dir()` on it directly, so the vocabulary is closed at AC-10's four
+# branching consumers and open in a fifth spelling at these. Each must call
+# `workspace_repo_exists(workspace)` — the consumer that already carries the
+# `match`, the `assert_never` and the `# ceiling:` — so the class is closed in
+# ONE place and these four branch on a bool.
+#
+# BEHAVIOUR IS IDENTICAL AT ALL FOUR BY CONSTRUCTION: `workspace_repo_exists`
+# returns `resolve_workspace_root(ws).is_dir()` for all three members (AC-12
+# pinned EMPTY_REPO_PATH to True for exactly that reason). So a purely
+# behavioral test cannot distinguish the swap from the code it replaces, and
+# the verification of AC-13 is necessarily structural. The behavioral tests
+# here carry the other half of the criterion — that the centralisation moved no
+# answer at any of the four — and would go red on a swap that also flipped a
+# sense, dropped the archived filter, or changed which candidate wins.
+# ---------------------------------------------------------------------------------
+
+#: AC-13's four sites. `(module, attribute)`. The planner's is the public
+#: `planner_workspace`; `:205` is inside it.
+BARE_IS_DIR_SITES = (
+    ("loregarden.services.baxter_chat_scope", "_checked_out"),
+    ("loregarden.services.initiative_planner_service", "planner_workspace"),
+    ("loregarden.services.initiative_suggestion_agent", "_runnable_workspace"),
+    ("loregarden.services.reference_survey.area_suggest", "_runnable_workspace"),
+)
+
+#: The three AC-13 modules whose ONLY use of the bare resolver is the
+#: `.is_dir()` it replaces, so after the swap they must not import it at all.
+#: `baxter_chat_scope` is deliberately absent: it keeps a second, legitimate
+#: use at `:98` (`resolve_workspace_root(workspace) == control_plane`), which is
+#: a path comparison rather than the usability question.
+MODULES_THAT_DROP_THE_BARE_RESOLVER = (
+    "loregarden.services.initiative_planner_service",
+    "loregarden.services.initiative_suggestion_agent",
+    "loregarden.services.reference_survey.area_suggest",
+)
+
+#: Both spellings of "resolve a workspace root". `resolve_repo_path` is the
+#: inner one `resolve_workspace_root` delegates to, and asking it the usability
+#: question is the same open vocabulary one call deeper.
+ROOT_PRODUCERS = frozenset({"resolve_workspace_root", "resolve_repo_path"})
+
+
+def _server_dir() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def _is_dir_on_a_resolved_root(source: str) -> list[int]:
+    """Line numbers where this module calls `.is_dir()` on a resolved workspace root.
+
+    Both spellings, because the one-line form is what AC-13's own grep matches
+    and the two-line form (`root = resolve_workspace_root(ws)` then
+    `root.is_dir()`) is what it misses.
+    """
+    import ast
+
+    tree = ast.parse(source)
+    bound: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            func = node.value.func
+            if isinstance(func, ast.Name) and func.id in ROOT_PRODUCERS:
+                bound.update(t.id for t in node.targets if isinstance(t, ast.Name))
+
+    hits: list[int] = []
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "is_dir"
+        ):
+            continue
+        receiver = node.func.value
+        direct = (
+            isinstance(receiver, ast.Call)
+            and isinstance(receiver.func, ast.Name)
+            and receiver.func.id in ROOT_PRODUCERS
+        )
+        if direct or (isinstance(receiver, ast.Name) and receiver.id in bound):
+            hits.append(node.lineno)
+    return hits
+
+
+def test_ac13s_own_grep_finds_no_module_but_the_producer():
+    """AC-13's completeness instrument, run as the criterion writes it.
+
+    `grep -rn 'resolve_workspace_root(.*)\\.is_dir()' server/loregarden` must
+    name no file but `services/workspace_paths.py`. It returns ZERO lines once
+    the four swaps land rather than one, because the producer's own rung is
+    written `if not root.is_dir()` on a bound name — a stricter outcome than
+    the criterion's words, not a looser one, and the spec round of 2026-12-06
+    recorded that the right reading is "no other file" rather than "exactly one
+    line". Nothing may insert a decoy `.is_dir()` call to make the count come out at
+    one.
+    """
+    import re
+
+    pattern = re.compile(r"resolve_workspace_root\(.*\)\.is_dir\(\)")
+    server = _server_dir()
+    offenders = [
+        f"{path.relative_to(server)}:{number}"
+        for path in sorted((server / "loregarden").rglob("*.py"))
+        if path != server / "loregarden" / "services" / "workspace_paths.py"
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if pattern.search(line)
+    ]
+    assert offenders == [], offenders
+
+
+@pytest.mark.parametrize("module_name", [module for module, _ in BARE_IS_DIR_SITES])
+def test_no_ac13_module_asks_the_usability_question_with_an_is_dir_at_all(module_name):
+    """Weakness this kills: the criterion's grep is a one-line regex, so
+
+        root = resolve_workspace_root(workspace)
+        if root.is_dir():
+
+    satisfies it exactly while leaving the question open at that site. Ten
+    sites in the tree already spell it that way (`agents/executors/cli.py:259`,
+    `services/gate_runner.py:486`, …) and AC-13 names none of them, so this is
+    scoped to AC-13's own four modules rather than the tree: it proves the swap
+    happened, not that an unrelated module is wrong.
+    """
+    import importlib
+    import inspect
+
+    source = inspect.getsource(importlib.import_module(module_name))
+    hits = _is_dir_on_a_resolved_root(source)
+
+    assert hits == [], f"{module_name} still calls is_dir() on a resolved root at {hits}"
+
+
+@pytest.mark.parametrize(("module_name", "attribute"), BARE_IS_DIR_SITES)
+def test_each_of_the_four_sites_reaches_the_one_closed_consumer(module_name, attribute):
+    """AC-13: each must call `workspace_repo_exists(workspace)`.
+
+    Weakness this kills: deleting the `.is_dir()` satisfies the test above on
+    its own — a site that drops the check entirely, or reimplements it with
+    `os.path.isdir`, `Path(workspace.repo_path).exists()` or a `try: chdir`,
+    passes every grep AC-13 names while the vocabulary stays open.
+    """
+    import importlib
+    import inspect
+
+    source = inspect.getsource(getattr(importlib.import_module(module_name), attribute))
+
+    assert "workspace_repo_exists(" in source, source
+
+
+@pytest.mark.parametrize("module_name", [module for module, _ in BARE_IS_DIR_SITES])
+def test_each_site_reaches_the_real_consumer_and_not_a_local_copy_of_it(module_name):
+    """AC-13's whole point is that the vocabulary is closed in ONE place.
+
+    Weakness this kills: every other test here is satisfied by a module-local
+
+        def workspace_repo_exists(workspace) -> bool:
+            return resolve_workspace_root(workspace).is_dir()
+
+    which passes the name check, passes the no-`is_dir()` check if written with
+    `resolve_repo_path` or `os.path`, keeps behaviour identical so every
+    agreement test stays green — and is the open vocabulary again in a fifth
+    spelling. Identity is the only assertion that separates reaching the
+    closed consumer from reimplementing it, which is why it is asserted rather
+    than inferred from the import line.
+    """
+    import importlib
+
+    from loregarden.services import workspace_paths
+
+    module = importlib.import_module(module_name)
+
+    assert getattr(module, "workspace_repo_exists", None) is workspace_paths.workspace_repo_exists
+
+
+@pytest.mark.parametrize("module_name", MODULES_THAT_DROP_THE_BARE_RESOLVER)
+def test_the_three_modules_with_no_other_use_drop_the_bare_resolver(module_name):
+    """AC-13: one import edit and one call swap, with no new import edge.
+
+    Weakness this kills: an import left behind is the next bare `is_dir()`
+    waiting to be written, and it also hides a half-done swap — a module that
+    still imports the resolver may still be reaching it on another path.
+    """
+    import importlib
+    import inspect
+
+    module = importlib.import_module(module_name)
+    source = inspect.getsource(module)
+
+    assert "resolve_workspace_root" not in source, source
+    assert hasattr(module, "workspace_repo_exists"), f"{module_name} never imported the consumer"
+
+
+def test_baxter_keeps_the_resolved_root_only_for_its_path_comparison():
+    """The one deliberate survivor, recorded so it is not read as a missed site.
+
+    `baxter_chat_scope:98` compares the resolved root against the control-plane
+    root. That is a path *comparison*, not "is this workspace usable", so
+    AC-13's grep does not match it and `workspace_repo_exists` (a bool) cannot
+    answer it. It stays.
+
+    Weakness this kills: asserting the module simply still imports the resolver
+    would pass if `_checked_out` were never swapped at all. This pins both
+    halves — the comparison is still there, and no `is_dir()` is.
+    """
+    import inspect
+
+    from loregarden.services import baxter_chat_scope
+
+    source = inspect.getsource(baxter_chat_scope)
+
+    assert "resolve_workspace_root(workspace) == control_plane" in source, source
+    assert _is_dir_on_a_resolved_root(source) == [], source
+
+
+# ---- AC-13: behaviour is identical at all four, measured per member --------------
+
+
+@pytest.fixture(name="only_workspace")
+def only_workspace_fixture(db_session):
+    """Make the workspace under test the sole live candidate.
+
+    Two of the four predicates scan every non-archived workspace and return the
+    first that is usable, so the seeded `loregarden` row would answer for them
+    and the test would measure that row instead of the one it placed.
+    """
+    from loregarden.models.domain import Workspace
+    from loregarden.models.domain.enums import utcnow
+    from sqlmodel import select
+
+    def place(repo_path: str):
+        from tests.factories import make_workspace
+
+        for existing in db_session.exec(select(Workspace)).all():
+            existing.archived_at = utcnow()
+            db_session.add(existing)
+        db_session.commit()
+        workspace = make_workspace(db_session, slug="ac13", repo_path=repo_path)
+        workspace.archived_at = None
+        db_session.add(workspace)
+        db_session.commit()
+        db_session.refresh(workspace)
+        return workspace
+
+    return place
+
+
+def _four_answers(db_session, workspace) -> dict[str, bool]:
+    """Each of AC-13's four predicates, reduced to the bool it is gating on.
+
+    Driven through the real functions against a real session rather than
+    mocked: the whole claim of AC-13 is that routing them through
+    `workspace_repo_exists` changes no answer, and a mock of that call would
+    assert the swap against itself.
+    """
+    from loregarden.models.domain import Ticket, WorkItemType
+    from loregarden.services import baxter_chat_scope, initiative_planner_service
+    from loregarden.services import initiative_suggestion_agent as suggestion_agent
+    from loregarden.services.reference_survey import area_suggest
+    from tests.factories import make_ticket
+
+    initiative = make_ticket(
+        db_session,
+        workspace_id=None,
+        external_id="ac13-init",
+        title="AC-13 initiative",
+        work_item_type=WorkItemType.INITIATIVE,
+    )
+    make_ticket(
+        db_session,
+        workspace_id=workspace.id,
+        external_id="ac13-milestone",
+        title="AC-13 milestone",
+        work_item_type=WorkItemType.MILESTONE,
+        parent_ticket_id=initiative.id,
+    )
+
+    def found(call) -> bool:
+        try:
+            return call() is not None
+        except (ValueError, area_suggest.AreaMapperRunError):
+            return False
+
+    assert isinstance(initiative, Ticket)
+    return {
+        "baxter_checked_out": baxter_chat_scope._checked_out(workspace),
+        "planner_workspace": found(
+            lambda: initiative_planner_service.planner_workspace(db_session, initiative)
+        ),
+        "suggestion_runnable": found(
+            lambda: suggestion_agent._runnable_workspace(db_session, [workspace.slug])
+        ),
+        "area_suggest_runnable": found(lambda: area_suggest._runnable_workspace(db_session)),
+    }
+
+
+def test_all_four_predicates_agree_with_the_consumer_on_an_empty_repo_path(
+    db_session, only_workspace, stand_in_root
+):
+    """AC-13's own named case: `repo_path` is the empty string.
+
+    This is the member whose answer is wrong for the operator and pinned to
+    today's True by AC-12's `# ceiling:`, so it is the one a centralisation
+    could quietly move. The empty string resolves against `settings.repo_root`,
+    which `stand_in_root` repoints at a throwaway directory first — resolving
+    it against the real checkout is what the AC forbids.
+
+    Weakness this kills: a swap that "fixed" the empty rung while centralising
+    it would make Baxter decline to host an initiative chat for `ws` and give
+    each of the other three its own "nothing is checked out" error. That is
+    sibling lg-carry-product-823's decision, not this ticket's.
+    """
+    from loregarden.services.workspace_paths import workspace_repo_exists
+
+    workspace = only_workspace("")
+
+    assert workspace_repo_exists(workspace) is True
+    assert _four_answers(db_session, workspace) == dict.fromkeys(
+        ("baxter_checked_out", "planner_workspace", "suggestion_runnable", "area_suggest_runnable"),
+        True,
+    )
+
+
+def test_all_four_predicates_agree_with_the_consumer_on_an_ordinary_root(
+    db_session, only_workspace, tmp_path
+):
+    """The ordinary member: a recorded directory is usable at all four."""
+    from loregarden.services.workspace_paths import workspace_repo_exists
+
+    root = tmp_path / "ordinary-checkout"
+    root.mkdir()
+    workspace = only_workspace(str(root))
+
+    assert workspace_repo_exists(workspace) is True
+    assert all(_four_answers(db_session, workspace).values())
+
+
+def test_all_four_predicates_agree_with_the_consumer_on_a_root_that_is_not_a_directory(
+    db_session, only_workspace, tmp_path
+):
+    """The third member, and the one that proves the predicates still refuse.
+
+    Weakness this kills: `return True`, `or True`, or a dropped check at any of
+    the four passes every agreement test that only ever places a usable
+    workspace. Only a row that must be refused separates "routed through the
+    consumer" from "stopped asking".
+    """
+    from loregarden.services.workspace_paths import workspace_repo_exists
+
+    workspace = only_workspace(str(tmp_path / "no-such-checkout"))
+
+    assert workspace_repo_exists(workspace) is False
+    assert not any(_four_answers(db_session, workspace).values())
+
+
+def test_a_file_at_the_recorded_root_is_refused_at_all_four(db_session, only_workspace, tmp_path):
+    """Weakness this kills: `exists()` reintroduced at any of the four while
+    centralising. A regular file at the recorded path reads as usable, and the
+    CLI is then started in whatever directory contains it."""
+    from loregarden.services.workspace_paths import workspace_repo_exists
+
+    not_a_dir = tmp_path / "a-file"
+    not_a_dir.write_text("not a checkout\n", encoding="utf-8")
+    workspace = only_workspace(str(not_a_dir))
+
+    assert workspace_repo_exists(workspace) is False
+    assert not any(_four_answers(db_session, workspace).values())
+
+
+def test_baxter_still_refuses_a_workspace_that_is_absent(db_session):
+    """`_checked_out` takes `Workspace | None` and must keep its None guard.
+
+    Weakness this kills: rewriting the body as a bare
+    `workspace_repo_exists(workspace)` drops `workspace is not None` and raises
+    `AttributeError` instead of answering False — on the path that picks a host
+    for a global chat thread, where no host is a legitimate outcome.
+    """
+    from loregarden.services import baxter_chat_scope
+
+    assert baxter_chat_scope._checked_out(None) is False
