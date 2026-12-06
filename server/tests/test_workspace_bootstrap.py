@@ -50,6 +50,16 @@ DONE, ALREADY, SKIPPED, FAILED = "done", "already", "skipped", "failed"
 
 #: The local steps. The GitHub three live in `test_workspace_github.py`.
 REPO_STEP = "repo"
+BLOCKS_STEP = "blocks"
+HOOKS_STEP = "hooks_active"
+
+#: The rungs criterion 11 requires to be *reached* rather than skipped behind a
+#: failed `blocks`. Named here because what distinguishes the two is the skip's
+#: own reason, not the state alone.
+AFTER_BLOCKS = (HOOKS_STEP, "github_repo", "origin", "push")
+
+#: How the ladder says a rung never ran because an earlier one failed.
+NOT_REACHED = "not reached"
 
 GIT_IDENTITY = {
     "GIT_AUTHOR_NAME": "T",
@@ -621,3 +631,141 @@ def test_the_add_is_not_undone_when_creating_its_repository_fails(
     listed = {workspace["slug"] for workspace in client.get("/api/workspaces").json()}
     assert "tinker" in listed
     assert sorted(p.name for p in busy.iterdir()) == ["notes.txt"]
+
+
+# ---- criterion 11: an existing repository with no lefthook.yml --------------------
+#
+# The by-hand or cloned product repository: its `repo` rung reads `already`, and
+# the `blocks` rung is then the one that has to seed `lefthook.yml` before it can
+# decide whether the hooks installer is available. At HEAD it decides first and
+# fails, which skips every rung after it.
+
+
+#: A lefthook config of somebody's own, with no loregarden block in it.
+SOMEBODY_ELSES_LEFTHOOK = "pre-commit:\n  commands:\n    mine:\n      run: true\n"
+
+
+def _repo_by_hand(root: Path, *files: str) -> str:
+    """A repository somebody else made: on `main`, one commit, no managed blocks."""
+    root.mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    (root / "README.md").write_text("mine\n", encoding="utf-8")
+    for name in files:
+        (root / name).write_text(SOMEBODY_ELSES_LEFTHOOK, encoding="utf-8")
+    _git(root, "add", "--all")
+    _git(root, "commit", "-q", "-m", "mine")
+    return _git(root, "rev-parse", "HEAD")
+
+
+def test_an_existing_repository_with_no_lefthook_yml_gets_both_blocks_installed(
+    client: TestClient, db_session: Session, tmp_path: Path
+) -> None:
+    """Criterion 11. The `blocks` rung must seed `SEED_LEFTHOOK` *before* it
+    decides the hooks installer is unavailable: an empty-of-lefthook repository
+    is the case the seed exists for, and reporting `failed` there is reporting
+    the tool's own ordering as the workspace's problem."""
+    root = tmp_path / "cloned" / "tinker"
+    head = _repo_by_hand(root)
+    _register(db_session, "tinker", root)
+
+    report = _bootstrap(db_session, "tinker")
+
+    states = _states(report)
+    assert states[REPO_STEP] == ALREADY, report
+    assert states[BLOCKS_STEP] == DONE, report
+    assert report["failed_step"] is None, report
+    assert report["ok"] is True, report
+    assert (root / "lefthook.yml").is_file()
+    assert (root / "AGENTS.md").is_file()
+    # Nothing of theirs was rewritten, and no commit was made on their behalf.
+    assert _git(root, "rev-parse", "HEAD") == head
+    assert (root / "README.md").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_the_rungs_after_blocks_are_reached_rather_than_skipped_behind_it(
+    client: TestClient, db_session: Session, tmp_path: Path
+) -> None:
+    """Criterion 11's second half, asserted on the skip's *reason* rather than
+    its state: the GitHub rungs are legitimately `skipped` without the opt-in,
+    so a ladder that failed `blocks` and skipped the rest would still show three
+    skips here. What must not appear is `not reached`."""
+    root = tmp_path / "reached" / "tinker"
+    _repo_by_hand(root)
+    _register(db_session, "tinker", root)
+
+    report = _bootstrap(db_session, "tinker")
+
+    details = {step["step"]: step["detail"] for step in report["steps"]}
+    for step in AFTER_BLOCKS:
+        assert NOT_REACHED not in details[step], (step, details[step])
+    assert "lefthook" in details[HOOKS_STEP].lower(), details[HOOKS_STEP]
+
+
+def test_a_rerun_on_that_repository_reads_already_and_changes_nothing(
+    client: TestClient, db_session: Session, tmp_path: Path
+) -> None:
+    """Criterion 11: `done` on the first run, `already` on the second — and the
+    seeded `lefthook.yml` must not read as a dirty watched path on the way, or
+    the second run would be refused by the guard the first run armed.
+
+    `git status --porcelain` is deliberately *not* asserted empty here: on a
+    repository the tool did not create, the blocks it installs are left
+    uncommitted for its owner to review. What must not change is their content.
+    """
+    root = tmp_path / "rerun" / "tinker"
+    head = _repo_by_hand(root)
+    _register(db_session, "tinker", root)
+    first = _states(_bootstrap(db_session, "tinker"))
+    assert first[BLOCKS_STEP] == DONE, first
+    installed = {
+        name: (root / name).read_text(encoding="utf-8") for name in ("lefthook.yml", "AGENTS.md")
+    }
+
+    second = _states(_bootstrap(db_session, "tinker"))
+
+    assert second[BLOCKS_STEP] == ALREADY, second
+    assert DONE not in second.values(), second
+    assert FAILED not in second.values(), second
+    assert {name: (root / name).read_text(encoding="utf-8") for name in installed} == installed
+    assert _git(root, "rev-parse", "HEAD") == head
+
+
+def test_an_uncommitted_edit_to_an_existing_lefthook_yml_is_still_refused(
+    client: TestClient, db_session: Session, tmp_path: Path
+) -> None:
+    """The mutant the criterion-11 fix invites. Seeding before the availability
+    check makes a freshly written untracked `lefthook.yml` look exactly like a
+    person's uncommitted edit to `install_guarded`'s watched path, and the
+    cheapest way to stop the guard complaining is to pass `lefthook.yml` as
+    `ignoring` unconditionally — which also silently overwrites the edit this
+    test makes. Only the path *this run seeded* may be excused.
+    """
+    root = tmp_path / "edited" / "tinker"
+    _repo_by_hand(root, "lefthook.yml")
+    _register(db_session, "tinker", root)
+    edited = SOMEBODY_ELSES_LEFTHOOK + "\n# work in progress\n"
+    (root / "lefthook.yml").write_text(edited, encoding="utf-8")
+
+    report = _bootstrap(db_session, "tinker")
+
+    assert _states(report)[BLOCKS_STEP] == FAILED, report
+    assert report["ok"] is False, report
+    assert (root / "lefthook.yml").read_text(encoding="utf-8") == edited
+    assert "lefthook.yml" in json.dumps(report), report
+
+
+def test_a_committed_lefthook_yml_with_no_block_is_installed_into_not_replaced(
+    client: TestClient, db_session: Session, tmp_path: Path
+) -> None:
+    """The other half of the seed's guard: where a lefthook config already
+    exists and is clean, the seed must not be written over it. A `blocks` rung
+    that wrote `SEED_LEFTHOOK` unconditionally would pass every assertion
+    above while discarding the owner's own hooks."""
+    root = tmp_path / "theirs" / "tinker"
+    _repo_by_hand(root, "lefthook.yml")
+    _register(db_session, "tinker", root)
+
+    report = _bootstrap(db_session, "tinker")
+
+    assert _states(report)[BLOCKS_STEP] == DONE, report
+    assert "mine" in (root / "lefthook.yml").read_text(encoding="utf-8")

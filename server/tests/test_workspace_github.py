@@ -614,3 +614,198 @@ def test_the_cli_can_opt_in_too(
     assert report["ok"] is True, report
     assert _states(report)[GITHUB_STEP] == DONE, report
     assert {call["token"] for call in gh.of("repo", "create")} == {f"tok-{ACCOUNT}"}
+
+
+# ---- criterion 12: the push neither leaks the token nor runs the target's gates ---
+#
+# `push_main` runs `git push -u origin main` with the named account's token in
+# the child's environment, and git spawns the target repository's `pre-push`
+# hook as a child of that command. So the hook inherits `GH_TOKEN` — a product
+# repository's own hook, which loregarden does not own, reading the account
+# token this ticket went to such lengths to scope. The same spawn runs that
+# repository's pre-push gates, whose verdict is not this push's business.
+#
+# The token must still reach the push itself: an https `origin` authenticates
+# through it (`test_the_push_carries_the_named_accounts_token`). It is the hook
+# that must not see it.
+
+#: A `pre-push` hook that records what it was given, then exits with
+#: `PRE_PUSH_EXIT` (default 0).
+PRE_PUSH_HOOK = """#!/usr/bin/env python3
+import json, os, sys
+
+with open(os.environ["PRE_PUSH_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"gh_token": os.environ.get("GH_TOKEN", "")}) + "\\n")
+raise SystemExit(int(os.environ.get("PRE_PUSH_EXIT", "0")))
+"""
+
+
+def _hooks_dir(root: Path) -> Path:
+    """Where git would run this repository's hooks from."""
+    found = Path(_git(root, "rev-parse", "--git-path", "hooks").strip())
+    return found if found.is_absolute() else root / found
+
+
+def _install_pre_push(root: Path, log: Path, monkeypatch, *, exit_code: int = 0) -> None:
+    """A stub `pre-push` in the *target* repository, in the directory git runs."""
+    hooks = _hooks_dir(root)
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / "pre-push"
+    hook.write_text(PRE_PUSH_HOOK, encoding="utf-8")
+    hook.chmod(0o755)
+    monkeypatch.setenv("PRE_PUSH_LOG", str(log))
+    monkeypatch.setenv("PRE_PUSH_EXIT", str(exit_code))
+
+
+def _hook_runs(log: Path) -> list[dict[str, Any]]:
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
+
+
+@pytest.fixture(name="bootstrapped")
+def bootstrapped_fixture(db_session: Session, workspace_root: Path, gh: GhStub) -> Path:
+    """The local repository, made but never pushed — so a `pre-push` hook can be
+    installed into it before the push rung ever runs."""
+    report = _bootstrap(db_session, "tinker")
+    assert report["ok"] is True, report
+    assert _git(workspace_root, "remote").strip() == ""
+    return workspace_root
+
+
+def test_the_bootstrap_push_does_not_hand_the_account_token_to_the_targets_pre_push(
+    client: TestClient,
+    db_session: Session,
+    bootstrapped: Path,
+    gh: GhStub,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Criterion 12. The hook belongs to the product repository, not to
+    loregarden, and a push that lets it read `GH_TOKEN` hands the named
+    account's credential to code this tool did not write."""
+    log = tmp_path / "pre-push.jsonl"
+    _install_pre_push(bootstrapped, log, monkeypatch)
+
+    report = _bootstrap(db_session, "tinker", **_opted_in())
+
+    assert _states(report)[PUSH_STEP] == DONE, report
+    assert [run["gh_token"] for run in _hook_runs(log)] == [], _hook_runs(log)
+    # It really was pushed: a push that never happened also leaks nothing.
+    assert (
+        _git(gh.remote, "rev-parse", "main").strip()
+        == _git(bootstrapped, "rev-parse", "HEAD").strip()
+    )
+
+
+def test_a_failing_pre_push_in_the_target_does_not_fail_the_push_rung(
+    client: TestClient,
+    db_session: Session,
+    bootstrapped: Path,
+    gh: GhStub,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Criterion 12's other half: bootstrapping a product repository must not
+    run that repository's own pre-push gates. Their verdict is about the code
+    somebody will later push there, not about this first commit landing, and a
+    red one would strand the workspace with `origin` set and nothing on it."""
+    log = tmp_path / "pre-push.jsonl"
+    _install_pre_push(bootstrapped, log, monkeypatch, exit_code=1)
+
+    report = _bootstrap(db_session, "tinker", **_opted_in())
+
+    states = _states(report)
+    assert states[PUSH_STEP] == DONE, report
+    assert report["ok"] is True, report
+    assert _hook_runs(log) == [], _hook_runs(log)
+    assert (
+        _git(gh.remote, "rev-parse", "main").strip()
+        == _git(bootstrapped, "rev-parse", "HEAD").strip()
+    )
+
+
+def test_ls_remote_still_carries_the_token_and_the_read_back_still_happens(
+    client: TestClient,
+    db_session: Session,
+    bootstrapped: Path,
+    gh: GhStub,
+    git_calls: list[dict[str, Any]],
+) -> None:
+    """The mutant the criterion-12 fix invites. `ls-remote` needs the token and
+    spawns no hook, so stripping the token from every git call — or dropping the
+    read-back that proves `main` landed in *this* repository — would pass both
+    tests above while undoing criterion 4's identity guarantee."""
+    _bootstrap(db_session, "tinker", **_opted_in())
+
+    reads = [call for call in git_calls if "ls-remote" in call["args"]]
+    pushes = [call for call in git_calls if "push" in call["args"]]
+    assert pushes, [call["args"] for call in git_calls]
+    assert reads, [call["args"] for call in git_calls]
+    assert [call["env"].get("GH_TOKEN") for call in reads] == [f"tok-{ACCOUNT}"] * len(reads)
+    assert [call["env"].get("GH_TOKEN") for call in pushes] == [f"tok-{ACCOUNT}"] * len(pushes)
+
+    # The read-back is after the push, not instead of it.
+    def positions(wanted: str) -> list[int]:
+        return [at for at, call in enumerate(git_calls) if wanted in call["args"]]
+
+    assert max(positions("ls-remote")) > max(positions("push")), [
+        call["args"] for call in git_calls
+    ]
+
+
+def test_the_push_rung_leaves_the_targets_own_hook_wiring_alone(
+    client: TestClient,
+    db_session: Session,
+    bootstrapped: Path,
+    gh: GhStub,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """A repointed hooks directory, or a deleted hook, written into the target to
+    silence its gates would pass the two tests above and leave the product
+    repository permanently ungated — the opposite of what bootstrap is for. The
+    push must be quiet for its own command only."""
+    log = tmp_path / "pre-push.jsonl"
+    _install_pre_push(bootstrapped, log, monkeypatch)
+
+    _bootstrap(db_session, "tinker", **_opted_in())
+
+    configured = subprocess.run(
+        ["git", "config", "--local", "--get-all", "core.hooksPath"],
+        cwd=bootstrapped,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert configured.stdout.strip() == "", configured.stdout
+    assert (_hooks_dir(bootstrapped) / "pre-push").is_file()
+
+
+# ---- criterion 11 beside criterion 4: the GitHub rungs are actually reached -------
+
+
+def test_an_existing_repository_with_no_lefthook_yml_still_reaches_the_github_rungs(
+    client: TestClient, db_session: Session, tmp_path: Path, gh: GhStub
+) -> None:
+    """Criterion 11's last clause, proved by running them rather than by reading
+    a skip reason: on the by-hand or cloned product repository the `blocks` rung
+    must not fail, because everything that reaches GitHub sits behind it. At HEAD
+    `blocks` fails on a repository with no `lefthook.yml` and all three are
+    skipped with `not reached`, so the repository is never created."""
+    root = tmp_path / "cloned" / "tinker"
+    root.mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    (root / "README.md").write_text("mine\n", encoding="utf-8")
+    _git(root, "add", "--all")
+    _git(root, "commit", "-q", "-m", "mine")
+    _register(db_session, "tinker", root)
+
+    report = _bootstrap(db_session, "tinker", **_opted_in())
+
+    states = _states(report)
+    assert report["ok"] is True, report
+    assert states["blocks"] == DONE, report
+    assert [states[step] for step in GITHUB_STEPS] == [DONE] * 3, report
+    assert gh.of("repo", "create"), gh.calls()
+    assert _git(root, "rev-parse", "main").strip() == _git(gh.remote, "rev-parse", "main").strip()
