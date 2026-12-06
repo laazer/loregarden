@@ -849,6 +849,17 @@ def run_checks(
 
     A check that raises becomes a FAIL naming the exception, and the rest still
     run. Reporting six results and one broken check beats reporting a traceback.
+
+    What it is reported *as* depends on whether the repository is there. Every
+    check but the first reads the workspace's tree, so on a workspace whose
+    repository does not exist yet they raise — and the old wording blamed each
+    of them. Measured on `tinkercg` before its repository existed, five of six
+    failures were a check raising `FileNotFoundError` and carrying "a bug in
+    the check itself, not in the workspace" (finding F-B on
+    lg-carry-product-817), which is false and is what an operator read five
+    times. A check that raises while `repo_root` is absent names the missing
+    repository; a check that raises with the repository there is still a bug in
+    the check.
     """
     selected = checks if checks is not None else tuple(CHECKS)
     findings: list[DoctorFinding] = []
@@ -856,12 +867,26 @@ def run_checks(
         try:
             findings.append(CHECKS[check](session, workspace, repo_root))
         except Exception as exc:  # noqa: BLE001 - a broken check must not hide the others
-            findings.append(
-                DoctorFinding(
-                    check=check,
-                    status=DoctorStatus.FAIL,
-                    finding=f"Check raised {type(exc).__name__}: {exc}",
-                    remediation="This is a bug in the check itself, not in the workspace.",
-                )
-            )
+            findings.append(_raised(check, exc, workspace, repo_root))
     return findings
+
+
+def _raised(
+    check: DoctorCheck, exc: Exception, workspace: Workspace, repo_root: Path
+) -> DoctorFinding:
+    """A raising check as a finding, blaming the missing repository where that is the cause."""
+    if not repo_root.is_dir():
+        return DoctorFinding(
+            check=check,
+            status=DoctorStatus.FAIL,
+            finding=f"{check.value} could not run: workspace {workspace.slug}'s repository "
+            f"does not exist at {repo_root} ({type(exc).__name__}: {exc}).",
+            remediation="Create the repository at that path with "
+            "loregarden_bootstrap_workspace, or point the workspace at an existing checkout.",
+        )
+    return DoctorFinding(
+        check=check,
+        status=DoctorStatus.FAIL,
+        finding=f"Check raised {type(exc).__name__}: {exc}",
+        remediation="This is a bug in the check itself, not in the workspace.",
+    )
