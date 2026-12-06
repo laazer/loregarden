@@ -9,6 +9,7 @@ import {
   optionsNeedingWords,
   stagedAnswers,
 } from "../lib/operatorQuestions";
+import { ignoreNeedsConfirm, suggestIgnoreReason } from "../lib/ignoreReason";
 import { parkRejectLabel } from "../utils/approvalCriteria";
 import { BringInChangesButton } from "./BringInChangesButton";
 import { CloseOnlyActions } from "./CloseOnlyActions";
@@ -250,6 +251,13 @@ export function ApprovalCard({
   const [ignoreModalOpen, setIgnoreModalOpen] = useState(false);
   const [waiveModalOpen, setWaiveModalOpen] = useState(false);
   const retryLock = useRef(false);
+  // Ignoring needs no human reason: one click closes the card with one written
+  // from its facts. Only a card something still waits on asks first, to say what
+  // ignoring will answer it with.
+  const ignoreConfirms = ignoreNeedsConfirm(approval);
+  const requestIgnore = onIgnore
+    ? () => (ignoreConfirms ? setIgnoreModalOpen(true) : onIgnore(suggestIgnoreReason(approval, { hasDuplicate })))
+    : undefined;
 
   const routeOptions = isGate ? approval.route_options ?? [] : [];
   // On a human action the checklist carries the handover findings, which the
@@ -749,11 +757,11 @@ export function ApprovalCard({
           <CloseOnlyActions
             approval={approval}
             isSubmitting={isSubmitting}
-            dismissOpensDialog={Boolean(onIgnore)}
+            dismissOpensDialog={Boolean(onIgnore) && ignoreConfirms}
             dismissDialogOpen={ignoreModalOpen}
             // Without an Ignore flow on this surface, Reject is the close: on a
             // card nothing acts on, it only closes it, which is what Dismiss says.
-            onDismiss={onIgnore ? () => setIgnoreModalOpen(true) : () => onReject()}
+            onDismiss={requestIgnore ?? (() => onReject())}
           />
         ) : (
         <>
@@ -832,14 +840,14 @@ export function ApprovalCard({
             {isQuestion ? "Decline" : isPermission ? "Deny" : isPark ? parkRejectLabel(approval) : "Reject"}
           </Button>
         )}
-        {onIgnore && (
+        {requestIgnore && (
           <Button
             variant="secondary"
             style={{ flex: 1, borderRadius: 0 }}
             disabled={isSubmitting}
-            aria-haspopup="dialog"
-            aria-expanded={ignoreModalOpen}
-            onClick={() => setIgnoreModalOpen(true)}
+            aria-haspopup={ignoreConfirms ? "dialog" : undefined}
+            aria-expanded={ignoreConfirms ? ignoreModalOpen : undefined}
+            onClick={requestIgnore}
           >
             Ignore
           </Button>

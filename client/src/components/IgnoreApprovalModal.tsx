@@ -24,11 +24,13 @@ function waiterWarning(effect: IgnoreEffect | undefined, approval: Approval): st
 }
 
 /**
- * Close an approval nobody needs to decide — finished ticket, duplicate, a
- * test — with a reason, instead of approving or rejecting something stale.
+ * Confirm ignoring a card something still waits on (`ignoreNeedsConfirm`); any
+ * other card ignores in one click without this dialog. The reason is optional:
+ * left blank, the one `suggestIgnoreReason` writes from the card's facts is
+ * sent, and shown as the placeholder so the operator sees what will be kept.
  *
  * Five states: nothing loads (the card is in hand); empty is a blank reason,
- * which keeps Ignore disabled; the server's refusal reaches the toast through
+ * which sends the written one; the server's refusal reaches the toast through
  * the resolve mutation's `errorTitle`; in flight disables every control and the
  * dismiss so a second click cannot fire; the shell traps focus, Escape closes,
  * and focus starts in the reason box.
@@ -62,7 +64,9 @@ export function IgnoreApprovalModal({
   }
 
   const trimmed = reason.trim();
-  const canSubmit = trimmed.length > 0 && trimmed.length <= MAX_REASON;
+  const written = suggestIgnoreReason(approval, { hasDuplicate });
+  const sent = trimmed || written;
+  const canSubmit = sent.length <= MAX_REASON;
   const warning = waiterWarning(approval.ignore_effect, approval);
 
   return (
@@ -103,18 +107,10 @@ export function IgnoreApprovalModal({
               {preset.label}
             </Button>
           ))}
-          <Button
-            variant="secondary"
-            compact
-            disabled={isSubmitting}
-            onClick={() => setReason(suggestIgnoreReason(approval, { hasDuplicate }))}
-          >
-            Write one for me
-          </Button>
         </div>
 
         <div id={`${fieldId}-reason`} className="modal-section-title" style={{ marginTop: 14 }}>
-          Reason
+          Reason (optional)
         </div>
         <Textarea
           aria-labelledby={`${fieldId}-reason`}
@@ -123,13 +119,13 @@ export function IgnoreApprovalModal({
           disabled={isSubmitting}
           maxLength={MAX_REASON}
           onChange={(e) => setReason(e.target.value)}
-          placeholder="Why does this card not need a decision?"
+          placeholder={written}
           rows={3}
           autoFocus
           className="ignore-approval-reason"
         />
         <p id={`${fieldId}-hint`} className="modal-hint" style={{ marginTop: 6 }}>
-          Kept on the approval's history. A card the control plane files itself comes back if
+          Left blank, the reason above is kept. It goes on the approval's history. A card the control plane files itself comes back if
           its cause is still there.
         </p>
       </div>
@@ -142,7 +138,7 @@ export function IgnoreApprovalModal({
           variant="primary"
           disabled={!canSubmit || isSubmitting}
           onClick={() => {
-            if (canSubmit) onConfirm(trimmed);
+            if (canSubmit) onConfirm(sent);
           }}
         >
           {isSubmitting ? "Ignoring…" : "Ignore"}
