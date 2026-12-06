@@ -40,6 +40,7 @@ from loregarden.services.ticket_ids import TicketNotFound
 from loregarden.services.ticket_revision_guard import TicketRevisionConflict
 from loregarden.services.work_admission import WorkQueued
 from loregarden.services.workspace_integration import InstallerError
+from loregarden.services.workspace_repository import RepositoryInitError
 from pydantic import ValidationError
 from sqlmodel import Session
 
@@ -89,6 +90,9 @@ _STATUSES: Mapping[type[Exception], _Status] = {
     MemoryRelationError: _Status(422),
     MemoryGraphNotConfiguredError: _Status(409),
     InstallerError: _Status(409),
+    # Nothing was created: the detail is what is actually at the path, which is
+    # what the Workspaces table renders inline in its open confirm dialog.
+    RepositoryInitError: _Status(409),
     DiskScanUnreadable: _Status(500),
     # A merge: nothing was attempted; GitHub was asked to merge and did not.
     MergeRefused: _Status(409),

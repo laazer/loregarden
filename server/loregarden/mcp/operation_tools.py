@@ -65,6 +65,9 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.INTERVENTION_METRIC.value: OperationId.INTERVENTION_METRIC,
     McpTool.SYNC_GITHUB_ISSUES.value: OperationId.GITHUB_ISSUES,
     McpTool.CHECK_ORGANIZATION.value: OperationId.ORGANIZATION_CHECK,
+    # Registering a workspace and making its repository runnable.
+    McpTool.CREATE_WORKSPACE.value: OperationId.WORKSPACE_CREATE,
+    McpTool.BOOTSTRAP_WORKSPACE.value: OperationId.WORKSPACE_BOOTSTRAP,
     # Filing and editing a ticket, and merging its pull request.
     McpTool.CREATE_TICKET.value: OperationId.TICKET_CREATE,
     McpTool.UPDATE_TICKET.value: OperationId.TICKET_UPDATE,
