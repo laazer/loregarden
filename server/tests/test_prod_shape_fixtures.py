@@ -116,6 +116,12 @@ ENDPOINTS = {
     "merge-queue-loregarden.json": ("/api/merge-queue/loregarden", {}),
     # Home and the Lanes page: every workspace's queue that has held an entry.
     "merge-queue-overview.json": ("/api/merge-queue", {}),
+    # Agent Studio's Agents index: every agent, and the observed-outcome
+    # posterior it is ranked by. Two reads, as the page makes them — the stats
+    # are a second query so a failure there still leaves the editor one click
+    # away (lg-verdict-outcome-137, U4).
+    "studio-agents.json": ("/api/studio/agents", {}),
+    "studio-agent-run-stats.json": ("/api/studio/agent-run-stats", {}),
 }
 
 #: Fixtures whose timestamps the scenario stamps itself, so they are reproducible
