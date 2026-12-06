@@ -37,7 +37,10 @@ from loregarden.services.capacity_blocks import (
 )
 from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
-from loregarden.services.closed_ticket_cards import CLOSED_TICKETS_HOLD_NO_PENDING_CARDS
+from loregarden.services.closed_ticket_cards import (
+    CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
+)
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.codex_pin_invariant import NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL
 from loregarden.services.decision_fold_invariant import QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM
@@ -77,6 +80,7 @@ from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRE
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
 from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.overlap_order_invariant import NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.parallel_queue import (
     last_lane_entry,
@@ -1408,6 +1412,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     BLOCK_REASONS_NAME_A_CAUSE,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     AWAITING_STAGES_ARE_ASKED,
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
@@ -1450,4 +1455,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     PARKED_STARTS_KEEP_THEIR_KEY,
+    NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
 )

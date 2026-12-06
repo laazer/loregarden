@@ -28,6 +28,7 @@ from loregarden.models.domain import (
     BlockKind,
     EventType,
     OrchestrationRun,
+    ProviderUnavailableCause,
     ReworkStopReason,
     RunStatus,
     StageReportStatus,
@@ -50,6 +51,10 @@ from loregarden.services.autopilot_sign_off import (
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.block_repair import conflict_refusal, record_repair_outcome
 from loregarden.services.block_settlement import BlockSettlement, settle_block
+from loregarden.services.cli_settings import (
+    adapter_for_command,
+    get_ticket_orchestration_runtime,
+)
 from loregarden.services.criterion_split import split_instead_of_pausing
 from loregarden.services.dependency_hold import (
     holding_prerequisites,
@@ -63,6 +68,7 @@ from loregarden.services.design_plan_gate import (
 from loregarden.services.exit_action_ledger import (
     gate_is_operator_judgment_only,
     outstanding_exit_actions,
+    stored_run_adapter,
 )
 from loregarden.services.exit_actions import attest_assigned_actions
 from loregarden.services.finding_bar import admit_run_report
@@ -83,6 +89,13 @@ from loregarden.services.operation_criteria import (
 from loregarden.services.operator_questions import apply_queued_overrides
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.orchestration_resume import resume_orchestration
+from loregarden.services.provider_fallback import (
+    Refusal,
+    classify_refusal,
+    clear_tried,
+    exhausted_message,
+    plan_switch,
+)
 from loregarden.services.read_evidence import record_read_evidence
 from loregarden.services.recheck_round import prior_findings
 from loregarden.services.rework_brief import rework_context
@@ -599,6 +612,93 @@ def _missing_report_evidence(run: AgentRun) -> str:
     )
 
 
+def _settled_by_provider_fallback(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    instance,
+    stages,
+    *,
+    status: RunStatus,
+    stdout: str,
+    stderr: str,
+    refusal: Refusal | None = None,
+) -> bool:
+    """Move the stage to the next provider in the workspace's chain; True if it settled the run.
+
+    False hands the run back to the branches that existed before the chain: no
+    chain, a forced provider, or a failure that is not the provider's. When the
+    chain is exhausted the run is settled here, parked until the earliest reset
+    any provider named or blocked naming each provider and why, because only
+    this module knows which providers it tried.
+
+    Re-arming clears `blocking_issues` with the PENDING, for the reason
+    `_rearmed_for_transient_retry` gives: stale blocking prose re-blocks the
+    ticket on the next reconcile and the switch would run nothing.
+    """
+    adapter = stored_run_adapter(run) or adapter_for_command(run.command)
+    if refusal is None:
+        refusal = classify_refusal(
+            run, adapter=adapter, status=status, stdout=stdout, stderr=stderr, report=None
+        )
+    if refusal is None:
+        return False
+    workspace = workspace_for_ticket(orch.session, ticket)
+    if workspace is None:
+        return False
+    plan = plan_switch(
+        orch.session,
+        workspace=workspace,
+        ticket_id=ticket.id,
+        ticket_adapter=get_ticket_orchestration_runtime(ticket).cli_adapter,
+        run=run,
+        from_adapter=adapter,
+        refusal=refusal,
+    )
+    if plan is None:
+        return False
+    if plan.next_adapter:
+        # A new provider starts with a fresh transient budget: the retries spent
+        # were spent against the provider it is leaving.
+        clear_transient_retries(orch.session, ticket.id, run.stage_key)
+        ticket.blocking_issues = ""
+        set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.PENDING)
+        logger.warning(
+            "Stage %r on ticket %s moves from %s to %s (%s)",
+            run.stage_key,
+            ticket.external_id,
+            plan.from_adapter,
+            plan.next_adapter,
+            refusal.cause.value,
+        )
+        return True
+    message = exhausted_message(plan, run.stage_key)
+    ticket.blocking_issues = _blocking_issue(orch.session, ticket, run, message)
+    set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
+    choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
+    no_repair_reason = ""
+    if plan.earliest_reset is not None:
+        record_usage_limit_wait(
+            orch.session, ticket.id, run.stage_key, run_id=run.id, reset_at=plan.earliest_reset
+        )
+        no_repair_reason = (
+            f"Every provider for '{run.stage_key}' is unavailable; the stage resumes "
+            "automatically at the earliest reset, so no repair turn and no person is needed."
+        )
+    _settle_block(
+        orch,
+        ticket,
+        run,
+        instance,
+        stages,
+        message=message,
+        declared=BlockKind.HARNESS,
+        repairable=False,
+        no_repair_reason=no_repair_reason,
+    )
+    return True
+
+
 def _block_for_usage_limit(
     orch: OrchestrationService,
     ticket: Ticket,
@@ -682,7 +782,9 @@ def _advance_clean_exit(
     # The stage produced a verdict, so whatever infrastructure trouble it had on
     # the way is behind it. A rework round or a re-run months later must not
     # inherit retries spent on a server reload that had nothing to do with it.
+    # Nor a provider switch: the next episode starts from the workspace provider.
     clear_transient_retries(orch.session, ticket.id, run.stage_key)
+    clear_tried(orch.session, ticket.id, run.stage_key)
 
     gate_approval: Approval | None = None
     stage_status = StageStatus.DONE
@@ -740,6 +842,7 @@ def _held_for_operation_criteria(
     if not pending:
         return False
     clear_transient_retries(orch.session, ticket.id, run.stage_key)
+    clear_tried(orch.session, ticket.id, run.stage_key)
     attest_assigned_actions(run, report_status=report.status)
     orch.session.add(run)
     message = operation_criteria_message(pending)
@@ -865,6 +968,18 @@ def _rearmed_for_transient_retry(
     spent = count_transient_retries(orch.session, ticket.id, run.stage_key)
 
     if spent >= config.max_transient_retries:
+        if _settled_by_provider_fallback(
+            orch,
+            ticket,
+            run,
+            instance,
+            stages,
+            status=status,
+            stdout=stdout,
+            stderr=stderr,
+            refusal=Refusal(ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED, None, detail),
+        ):
+            return True
         message = retry_exhausted_message(run.stage_key, spent, detail)
         ticket.blocking_issues = _blocking_issue(orch.session, ticket, run, message)
         set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
@@ -1078,14 +1193,11 @@ def advance_stage_after_run(
     if stop:
         return report
 
-    # Only when the agent produced no outcome of its own: a run that emitted a
-    # stage report reached a verdict, and that verdict outranks anything the
-    # provider printed on the way out.
-    limit = run_usage_limit(status, stdout, stderr) if report is None else None
-
     gate_approval: Approval | None = None
-    if limit is not None:
-        _block_for_usage_limit(orch, ticket, run, instance, stages, status, limit)
+    if _settled_by_provider_refusal(
+        orch, ticket, run, report, instance, stages, status=status, stdout=stdout, stderr=stderr
+    ):
+        pass
     elif _settled_pessimistic_report(orch, ticket, run, report, instance, stages, stderr):
         pass
     elif report is None and _rearmed_for_transient_retry(
@@ -1133,6 +1245,39 @@ def advance_stage_after_run(
         _sign_off_gate_if_permitted(orch, ticket, run, stages, gate_approval)
         orch.session.refresh(ticket)
     return report
+
+
+def _settled_by_provider_refusal(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    report: StageReport | None,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    *,
+    status: RunStatus,
+    stdout: str,
+    stderr: str,
+) -> bool:
+    """Settle a run its provider refused: onto the next provider, or parked/blocked.
+
+    Only when the agent produced no outcome of its own: a run that emitted a
+    stage report reached a verdict, and that verdict outranks anything the
+    provider printed on the way out. The fallback chain is consulted first (a
+    quota, a missing CLI, a failed sign-in, with another provider to move to);
+    a usage limit with nowhere to go parks or blocks as it always has.
+    """
+    if report is not None:
+        return False
+    if _settled_by_provider_fallback(
+        orch, ticket, run, instance, stages, status=status, stdout=stdout, stderr=stderr
+    ):
+        return True
+    limit = run_usage_limit(status, stdout, stderr)
+    if limit is None:
+        return False
+    _block_for_usage_limit(orch, ticket, run, instance, stages, status, limit)
+    return True
 
 
 _FINISHED_STAGE_STATUSES = frozenset(
@@ -1211,6 +1356,7 @@ def _settled_pessimistic_report(
         return True
     if report.status in (StageReportStatus.FAIL, StageReportStatus.NEEDS_REWORK):
         clear_transient_retries(orch.session, ticket.id, run.stage_key)
+        clear_tried(orch.session, ticket.id, run.stage_key)
         _reroute_or_block_for_rework(orch, ticket, run, report, instance, stages, stderr)
         return True
     return False

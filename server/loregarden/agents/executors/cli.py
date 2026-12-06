@@ -71,10 +71,7 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.agent_group_runs import group_run_env
 from loregarden.services.branch_takes_target import MergeTurnSeat
-from loregarden.services.cli_settings import (
-    get_ticket_orchestration_runtime,
-    resolve_effective_adapter,
-)
+from loregarden.services.cli_settings import get_ticket_orchestration_runtime
 from loregarden.services.code_map import code_map_reference
 from loregarden.services.compatibility_posture import resolve_compatibility_posture
 from loregarden.services.dispatch_key import executed_once
@@ -94,6 +91,11 @@ from loregarden.services.orchestration_callbacks import OrchestrationCallbackSer
 from loregarden.services.orchestration_profile import ProfileUnreadableError
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
+from loregarden.services.provider_fallback import (
+    RuntimeChoice,
+    choice_for_run,
+    stamp_provider_switch,
+)
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.rework_resume import plan_rework_resume
 from loregarden.services.run_errors import (
@@ -298,6 +300,8 @@ class CliAgentExecutor:
         # and a guard here would read as a promise that relaxes its contract.
         refresh_report = refresh_at_run_entry(self.session, workspace.id, repo_root, tree=before)
 
+        choice = choice_for_run(self.session, run, workspace, ticket_runtime.cli_adapter)
+        stamp_provider_switch(self.session, run, choice)
         try:
             prompt = self._build_prompt(
                 ticket,
@@ -308,6 +312,7 @@ class CliAgentExecutor:
                 stage_def,
                 assembly_source=MemoryBriefingAssembly.DISPATCH,
                 tree=before,
+                choice=choice,
             )
             record_prompt_size(self.session, run, prompt)
             stamp_run_spec(self.session, run, ticket)
@@ -346,6 +351,9 @@ class CliAgentExecutor:
                     workspace_slug=workspace.slug,
                     granted_tools=agent.get("mcp_tools") or [],
                     db_session=self.session,
+                    selected_adapter=choice.adapter,
+                    fallback_model=choice.model,
+                    fallback_effort=choice.effort,
                 )
             except ValueError as exc:
                 return self.orchestration.complete_run(
@@ -968,6 +976,7 @@ class CliAgentExecutor:
         *,
         assembly_source: MemoryBriefingAssembly,
         tree: TreeSnapshot | None = None,
+        choice: RuntimeChoice | None = None,
     ) -> str:
         # The tree this run will work in — the ticket's worktree once it has
         # one. A prompt built from the shared checkout would describe a repo
@@ -996,11 +1005,8 @@ class CliAgentExecutor:
             )
         ac = json.loads(ticket.acceptance_criteria_json or "[]")
 
-        adapter = resolve_effective_adapter(
-            workspace=workspace,
-            ticket_adapter=get_ticket_orchestration_runtime(ticket).cli_adapter,
-            agent_id=run.agent_id,
-        )
+        pinned = get_ticket_orchestration_runtime(ticket).cli_adapter
+        adapter = (choice or choice_for_run(self.session, run, workspace, pinned)).adapter
         assigned_exit_actions = assign_dispatch_exit_actions(
             self.session,
             run=run,

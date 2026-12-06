@@ -12,6 +12,7 @@ from loregarden.services.operations.asserted_claims import ASSERTED_CLAIMS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
+from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
 from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
 from loregarden.services.operations.initiatives import INITIATIVES
@@ -68,6 +69,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *MEMORY_OPERATIONS,
         *DOCKER_CAPACITY_OPERATIONS,
         *PUSH_FOOTPRINT_OPERATIONS,
+        *FALLBACK_CHAIN_OPERATIONS,
         *DISK_OPERATIONS,
         *INTERVENTION_OPERATIONS,
         *VERSION_OPERATIONS,

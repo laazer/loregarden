@@ -65,6 +65,7 @@ from loregarden.services.invariant_registry import (
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
@@ -92,6 +93,7 @@ from loregarden.services.invariant_registry import (
     LANDINGS_CARRY_THE_WORK,
     LANDINGS_SURVIVE_THEIR_BRANCH,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
+    NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
@@ -415,6 +417,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Its stage cards close with it: an answer to one would re-run a stage a
     # closed ticket refuses (lg-carry-product-887's verify decision).
     _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_CARDS),
+    # So do its stage-bound handovers: the stage they hand work to will not run
+    # again (lg-durable-remote-3003's review.yaml handover).
+    _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS),
     # One choice is one inbox item: a question and a decision offering the same
     # options on one stage are folded by their writers (lg-tickets-reach-2972).
     _invariant(QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM),
@@ -516,6 +521,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # requeue, a hand move): every answer on it would move a stage it no longer
     # describes (lg-workflow-integrity-2759). Closed as superseded.
     _invariant(STALE_PARKS_ARE_CLOSED),
+    # An ordering edge a no-diff ticket got from prose its plan wrote
+    # ("server/loregarden/ — UNTOUCHED"), holding it behind siblings it shares
+    # no file with (lg-intervention-guards-3014). Removed.
+    _invariant(NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP),
     # A ticket re-blocked on a report its stage's requeue superseded: the
     # orchestrator's pass read the old run's `report:blocked` (blob-sprite-studio-227).
     # Report-only: running the stage again is the operator's call.
