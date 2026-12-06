@@ -1,0 +1,479 @@
+"""One shared Prevention-shape parser, read by both the record and the PR check.
+
+`loregarden_record_fix_coverage` refused a well-formed jest Prevention that
+`.github/scripts/pr_fix_coverage_check.py` already accepted, because each side
+carried its own copy of the accepted shape and only one of them grew a jest
+branch. These tests pin the extraction (lg-carry-product-1384 AC1-AC4, AC10,
+AC11):
+
+- the shared module is `.github/scripts/fix_coverage_refs.py`, parsable under
+  Python 3.9, importable with the standard library alone, and touching no
+  filesystem;
+- both sides use *the same objects*, not equal copies, so a later copy-paste
+  reds a test rather than drifting for the life of a feature;
+- `services/fix_coverage.py` finds the checkout by walking up for a repository
+  marker, and raises naming the path it looked for when the module is absent.
+
+What is deliberately *not* shared is existence: at spec time the prevention
+test is planned, not written (`services/fix_coverage.py` docstring), so the
+record checks shape only and the PR check proves existence later. See
+`test_fix_coverage.py` for that asymmetry and why it is not a conformance case.
+
+Contract the implementation must expose — nothing at HEAD does yet, so every
+test here fails on a missing name until it is built:
+
+- `.github/scripts/fix_coverage_refs.py`, exposing (under any names) the three
+  compiled patterns — python ref, quoted jest ref, unquoted jest ref — and the
+  one refusal string naming both accepted spellings;
+- `loregarden.services.fix_coverage.find_checkout_root(start: Path) -> Path`;
+- `loregarden.services.fix_coverage.load_refs(start: Path) -> ModuleType`,
+  raising `RuntimeError` naming the file it looked for.
+
+The patterns are resolved here by what they match, not by their names, so the
+implementation is free to name them: what is pinned is that there is exactly
+one of each role and that both consumers hold that very object.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import re
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from loregarden.mcp.fix_coverage_tools import FIX_COVERAGE_TOOL_DEFINITIONS
+from loregarden.services import fix_coverage as service
+from tests.repo_paths import REPO_ROOT
+from tests.test_fix_coverage import ANSWERS
+
+_ROOT = REPO_ROOT
+_SCRIPTS = _ROOT / ".github" / "scripts"
+REFS = _SCRIPTS / "fix_coverage_refs.py"
+#: The name both consumers must import it under, so the process holds one instance.
+CANONICAL_NAME = "fix_coverage_refs"
+CHECK = _SCRIPTS / "pr_fix_coverage_check.py"
+SERVICE = _ROOT / "server" / "loregarden" / "services" / "fix_coverage.py"
+
+#: Probes that separate the three accepted shapes from each other.
+PY_REF = "server/tests/test_x.py::test_name"
+JEST_REF = 'client/src/lib/__tests__/u.test.ts::"a jest name"'
+JEST_UNQUOTED_REF = "client/src/lib/__tests__/u.test.ts::aJestName"
+
+#: Both accepted spellings, as every refusal about Prevention must name them.
+PYTHON_SPELLING = ".py::"
+JEST_SPELLING = ".test.ts::"
+
+#: Modules that would make the shared parser a filesystem reader rather than a
+#: shape; the PR check owns existence, and the record must not import its way
+#: into doing the same (AC1, AC6).
+FILESYSTEM_MODULES = {
+    "os",
+    "pathlib",
+    "io",
+    "shutil",
+    "glob",
+    "tempfile",
+    "subprocess",
+    "fileinput",
+}
+FILESYSTEM_CALLS = {"open", "read_text", "read_bytes", "is_file", "exists", "iterdir", "glob"}
+
+
+def _load(path: Path, name: str) -> ModuleType:
+    """A fresh copy of a file-path module, under a name nothing else holds."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None, f"{path} is not loadable"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _role(pattern: re.Pattern) -> str | None:
+    """Which accepted shape ``pattern`` recognises, by what it matches."""
+    hits = (
+        bool(pattern.search(PY_REF)),
+        bool(pattern.search(JEST_REF)),
+        bool(pattern.search(JEST_UNQUOTED_REF)),
+    )
+    return {
+        (True, False, False): "python",
+        (False, True, False): "jest",
+        (False, False, True): "jest_unquoted",
+    }.get(hits)
+
+
+def _patterns_by_role(module: ModuleType) -> dict[str, re.Pattern]:
+    """The module's compiled ref patterns, keyed by the shape each recognises.
+
+    A role claimed twice is a failure, not a last-one-wins: two patterns for
+    one shape is the duplication this ticket removes.
+    """
+    found: dict[str, re.Pattern] = {}
+    for value in vars(module).values():
+        if value.__class__ is not re.Pattern:
+            continue
+        role = _role(value)
+        if role is None:
+            continue
+        assert role not in found, (
+            f"{module.__name__} has two patterns for the {role} ref shape: "
+            f"{found[role].pattern!r} and {value.pattern!r}"
+        )
+        found[role] = value
+    return found
+
+
+def _refusals(module: ModuleType) -> list[str]:
+    """The module's strings naming both accepted spellings.
+
+    Dunders are skipped: `__doc__` is a module attribute too, and a docstring that
+    documents both spellings is documentation, not a second copy of the refusal.
+    """
+    return [
+        value
+        for name, value in vars(module).items()
+        if not name.startswith("__")
+        and value.__class__ is str
+        and PYTHON_SPELLING in value
+        and JEST_SPELLING in value
+    ]
+
+
+def _string_literals(source: str) -> list[str]:
+    """Every string literal a module uses, docstrings excluded.
+
+    A docstring documenting both accepted spellings is documentation, not a second
+    copy of the refusal: the check's own module docstring says what the section asks
+    for, and must keep saying it.
+    """
+    tree = ast.parse(source)
+    documented = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if node.__class__ in (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        and node.body
+        and node.body[0].__class__ is ast.Expr
+        and node.body[0].value.__class__ is ast.Constant
+        and node.body[0].value.value.__class__ is str
+    }
+    return [
+        node.value
+        for node in ast.walk(tree)
+        if node.__class__ is ast.Constant
+        and node.value.__class__ is str
+        and id(node) not in documented
+    ]
+
+
+def _compiled_literals(source: str) -> list[str]:
+    """Every string literal a module passes to `re.compile(...)`, inlined or not."""
+    literals = []
+    for node in ast.walk(ast.parse(source)):
+        if node.__class__ is not ast.Call:
+            continue
+        func = node.func
+        name = getattr(func, "attr", None) or getattr(func, "id", None)
+        if name != "compile" or not node.args:
+            continue
+        for part in ast.walk(node.args[0]):
+            if part.__class__ is ast.Constant and part.value.__class__ is str:
+                literals.append(part.value)
+    return literals
+
+
+@pytest.fixture(name="refs")
+def refs_fixture() -> ModuleType:
+    """The one instance of the shared module this process holds.
+
+    Identity is the whole point of AC2/AC3, so this fixture must not hand back a
+    private copy: it registers the module under its canonical name, the way a
+    consumer importing it does, and every consumer must reach that same object.
+    A second instance in the process is a drift path of its own, so a cached
+    module loaded from somewhere else fails here rather than being used.
+    """
+    assert REFS.is_file(), f"the shared shape parser is missing: {REFS}"
+    cached = sys.modules.get(CANONICAL_NAME)
+    if cached is None:
+        sys.modules.setdefault(CANONICAL_NAME, _load(REFS, CANONICAL_NAME))
+        cached = sys.modules[CANONICAL_NAME]
+    assert cached.__file__ == str(REFS), (
+        f"{CANONICAL_NAME} in this process was loaded from {cached.__file__}, not {REFS}"
+    )
+    return cached
+
+
+@pytest.fixture(name="check")
+def check_fixture() -> ModuleType:
+    return _load(CHECK, "pr_fix_coverage_check_under_test")
+
+
+# ---- AC1: one shared shape parser, stdlib-only and filesystem-free ----------
+
+
+def test_the_shared_module_exposes_one_pattern_per_accepted_shape(refs):
+    """AC1: the three accepted Prevention shapes, each recognised by exactly one pattern."""
+    assert set(_patterns_by_role(refs)) == {"python", "jest", "jest_unquoted"}
+
+
+def test_the_shared_module_exposes_one_refusal_naming_both_spellings(refs):
+    """AC1/AC10: the single refusal text, so three callers cannot word it three ways."""
+    assert len(_refusals(refs)) == 1, (
+        "expected exactly one refusal string naming both `.py::` and `.test.ts::`; "
+        f"found {len(_refusals(refs))}"
+    )
+
+
+def test_the_shared_module_parses_under_python_39():
+    """AC1: `.github/scripts/` is graded at py39 (`.lefthook/scripts/py-staged-paths.sh`),
+    and the CI check imports its sibling under the system python3."""
+    ast.parse(REFS.read_text(encoding="utf-8"), filename=str(REFS), feature_version=(3, 9))
+
+
+def test_the_shared_module_declares_no_non_stdlib_import():
+    """AC1: no `loregarden` import and no third-party import, or the CI script cannot load it."""
+    tree = ast.parse(REFS.read_text(encoding="utf-8"))
+    roots = set()
+    for node in ast.walk(tree):
+        if node.__class__ is ast.Import:
+            roots |= {alias.name.split(".")[0] for alias in node.names}
+        elif node.__class__ is ast.ImportFrom and node.level == 0 and node.module:
+            roots.add(node.module.split(".")[0])
+    outside = sorted(root for root in roots if root not in sys.stdlib_module_names)
+    assert outside == [], f"{REFS.name} imports outside the standard library: {outside}"
+
+
+def test_the_shared_module_touches_no_filesystem():
+    """AC1: it is a shape, not a reader. Existence stays the PR check's job (AC6)."""
+    source = REFS.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imported = set()
+    for node in ast.walk(tree):
+        if node.__class__ is ast.Import:
+            imported |= {alias.name.split(".")[0] for alias in node.names}
+        elif node.__class__ is ast.ImportFrom and node.module:
+            imported.add(node.module.split(".")[0])
+    assert imported & FILESYSTEM_MODULES == set(), (
+        f"{REFS.name} imports a filesystem module: {sorted(imported & FILESYSTEM_MODULES)}"
+    )
+    called = {
+        getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+        for node in ast.walk(tree)
+        if node.__class__ is ast.Call
+    }
+    assert called & FILESYSTEM_CALLS == set(), (
+        f"{REFS.name} reads the filesystem: {sorted(called & FILESYSTEM_CALLS)}"
+    )
+
+
+def test_the_shared_module_imports_in_isolation(tmp_path):
+    """AC1: imported with only its own directory importable — no loregarden install,
+    no server package, no site-packages of this repo's venv on the path."""
+    program = (
+        "import re\n"
+        "import fix_coverage_refs as m\n"
+        "names = [k for k, v in vars(m).items() if v.__class__ is re.Pattern]\n"
+        "assert names, 'no compiled patterns exposed'\n"
+        "try:\n"
+        "    import loregarden\n"
+        "except ImportError:\n"
+        "    pass\n"
+        "else:\n"
+        "    raise AssertionError('loregarden was importable; this proves nothing')\n"
+        "print('ok')\n"
+    )
+    script = tmp_path / "probe.py"
+    script.write_text(program, encoding="utf-8")
+    done = subprocess.run(
+        # -S: no site-packages, so this repo's venv (pydantic, sqlmodel) is unreachable
+        # and only the standard library plus `.github/scripts/` is importable.
+        [sys.executable, "-S", str(script)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            "PYTHONPATH": str(_SCRIPTS),
+            "PYTHONNOUSERSITE": "1",
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_path),
+        },
+    )
+    assert done.returncode == 0, f"{done.stdout}\n{done.stderr}"
+    assert done.stdout.strip() == "ok"
+
+
+#: Every file spelling jest's `testMatch` collects, which the shared shape must take.
+JEST_FILE_SPELLINGS = (
+    "client/src/lib/__tests__/u.test.ts",
+    "client/src/lib/__tests__/u.test.tsx",
+    "client/src/lib/__tests__/u.spec.ts",
+    "client/src/lib/__tests__/u.spec.tsx",
+)
+#: Values the python shape must not take: a client ref, a non-test function, no `::`.
+NOT_A_PYTEST_REF = (
+    'client/src/lib/__tests__/u.test.ts::"a name"',
+    "server/tests/test_u.py::helper",
+    "server/tests/test_u.py",
+    "server/tests/notes.txt::test_u",
+)
+
+
+def test_the_shared_jest_shape_covers_every_jest_file_spelling(refs):
+    """Break pass: a jest pattern narrowed to `.test.ts` satisfies every identity and
+    role assertion here while silently refusing `.spec.tsx`, which jest does collect —
+    which is this ticket's own defect in miniature."""
+    jest = _patterns_by_role(refs)["jest"]
+    for path in JEST_FILE_SPELLINGS:
+        assert jest.search(f'{path}::"a name"'), path
+
+
+def test_the_shared_python_shape_takes_only_a_pytest_function(refs):
+    """Break pass: a python pattern loosened to any `path::name` would make the record
+    accept a client reference through the *python* branch, so the jest rules the PR
+    check applies (placement, skipped, runtime-named) would never be reached."""
+    python = _patterns_by_role(refs)["python"]
+    for value in NOT_A_PYTEST_REF:
+        assert python.search(value) is None, value
+
+
+# ---- AC2 / AC3: both sides use the same objects ----------------------------
+
+
+def test_the_pr_check_uses_the_shared_patterns_themselves(refs, check):
+    """AC2: identity, not equality — a copy-paste makes new objects and reds this."""
+    shared = _patterns_by_role(refs)
+    used = _patterns_by_role(check)
+    assert set(used) == set(shared), f"the check recognises {sorted(used)}, shared {sorted(shared)}"
+    for role, pattern in used.items():
+        assert pattern is shared[role], (
+            f"the check's {role} ref pattern is a copy of the shared one, not the shared one"
+        )
+
+
+def test_the_pr_check_uses_the_shared_refusal_itself(refs, check):
+    """AC2/AC10: one wording, held in one place."""
+    assert _refusals(check) == _refusals(refs)
+
+
+def test_the_pr_check_defines_no_ref_shape_of_its_own():
+    """AC2: a re-inlined ref pattern must spell `::`, and a re-inlined refusal must
+    name both spellings — neither may appear in the check's own source again."""
+    source = CHECK.read_text(encoding="utf-8")
+    inlined = [literal for literal in _compiled_literals(source) if "::" in literal]
+    assert inlined == [], f"{CHECK.name} compiles a ref pattern of its own: {inlined}"
+    reworded = [
+        literal
+        for literal in _string_literals(source)
+        if PYTHON_SPELLING in literal and JEST_SPELLING in literal
+    ]
+    assert reworded == [], f"{CHECK.name} spells the refusal itself: {reworded}"
+
+
+def test_the_record_uses_the_same_objects_as_the_pr_check(check):
+    """AC3: `services/fix_coverage.py` loads the shared module and uses its objects,
+    so the record and the check cannot disagree about shape."""
+    shared = _patterns_by_role(check)
+    used = _patterns_by_role(service.load_refs(SERVICE))
+    assert set(used) == set(shared)
+    for role, pattern in used.items():
+        assert pattern is shared[role], (
+            f"the record's {role} ref pattern is not the object the PR check uses; "
+            "both sides must reach one module instance (register it in sys.modules)"
+        )
+
+
+def test_the_record_defines_no_ref_shape_of_its_own():
+    """AC3: `_TEST_REF` is gone, and nothing replaced it in place."""
+    source = SERVICE.read_text(encoding="utf-8")
+    assert re.search(r"(?<![\w.])_TEST_REF\b", source) is None, (
+        "_TEST_REF must be gone, not kept beside the shared module"
+    )
+    inlined = [literal for literal in _compiled_literals(source) if "::" in literal]
+    assert inlined == [], f"fix_coverage.py compiles a ref pattern of its own: {inlined}"
+
+
+# ---- AC4: the loader walks for a marker, and fails loudly ------------------
+
+
+def test_the_checkout_is_found_by_marker_walk_not_by_depth():
+    """AC4: mutmut runs the suite from a copy at `server/mutants/`, where a depth-based
+    root names `server/` — which holds `pyproject.toml`, so the marker cannot be that."""
+    nested = _ROOT / "server" / "mutants" / "tests" / "one" / "deeper" / "fix_coverage.py"
+    assert service.find_checkout_root(nested) == _ROOT
+
+
+def test_the_checkout_is_found_from_the_service_itself():
+    """AC4: the ordinary case, from where the module actually lives."""
+    assert service.find_checkout_root(SERVICE) == _ROOT
+
+
+def test_a_checkout_without_the_shared_module_raises_naming_the_path(tmp_path):
+    """AC4: no fallback to a python-only pattern and no silent accept-everything —
+    the loader raises, and names the file it looked for so the reader can fix it."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "lefthook.yml").write_text("", encoding="utf-8")
+    start = tmp_path / "server" / "loregarden" / "services" / "fix_coverage.py"
+
+    with pytest.raises(RuntimeError) as refused:
+        service.load_refs(start)
+
+    message = str(refused.value)
+    assert REFS.name in message, message
+    assert str(tmp_path) in message, f"the raise must name the path it looked for: {message}"
+
+
+def test_a_checkout_whose_shared_module_cannot_be_loaded_raises(tmp_path):
+    """AC4: an unloadable module is as loud as an absent one — never a quiet fallback."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "lefthook.yml").write_text("", encoding="utf-8")
+    scripts = tmp_path / ".github" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / REFS.name).write_text("this is not python(\n", encoding="utf-8")
+
+    with pytest.raises((RuntimeError, SyntaxError)) as refused:
+        service.load_refs(tmp_path / "server" / "loregarden" / "services" / "fix_coverage.py")
+
+    assert REFS.name in str(refused.value), str(refused.value)
+
+
+def test_a_path_above_every_marker_raises_rather_than_reading_another_tree(tmp_path):
+    """AC4: the walk running out is a failure, not a default."""
+    with pytest.raises(RuntimeError):
+        service.find_checkout_root(tmp_path / "nothing" / "here.py")
+
+
+# ---- AC10 / AC11: what a person reads, before and after the refusal --------
+
+
+def test_the_pr_checks_own_no_test_text_names_both_spellings(refs, check):
+    """AC10: the refusal a reviewer meets in CI is the shared constant."""
+    found = check._prevention_problems("a sentence naming no test at all", _ROOT)
+    assert len(found) == 1, found
+    assert PYTHON_SPELLING in found[0] and JEST_SPELLING in found[0], found
+    assert _refusals(refs)[0] in found[0]
+
+
+def test_the_records_refusal_is_the_shared_text_itself(refs):
+    """AC10. Break pass: three refusals that each name both spellings in their own words
+    drift again the moment one is edited. The wording is one constant, used verbatim."""
+    with pytest.raises(ValueError) as refused:
+        service.parse_fix_coverage({**ANSWERS, "prevention": "the new guard covers it"})
+
+    assert _refusals(refs)[0] in str(refused.value), str(refused.value)
+
+
+def test_the_record_tools_prevention_description_names_both_spellings():
+    """AC11: the text an agent reads immediately *before* writing the value. A parser
+    that accepts jest while the schema teaches only python leaves the defect reachable."""
+    definition = next(
+        d for d in FIX_COVERAGE_TOOL_DEFINITIONS if str(d["name"]).endswith("record_fix_coverage")
+    )
+    prevention = definition["inputSchema"]["properties"]["prevention"]["description"]
+    assert PYTHON_SPELLING in prevention, prevention
+    assert JEST_SPELLING in prevention, prevention
+    description = definition["description"]
+    assert PYTHON_SPELLING in description and JEST_SPELLING in description, description

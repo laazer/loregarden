@@ -29,7 +29,11 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.fix_coverage import FixCoverage, latest_fix_coverage
+from loregarden.services.fix_coverage import (
+    FixCoverage,
+    latest_fix_coverage,
+    missing_fix_coverage,
+)
 from loregarden.services.memory_store import AgentMemoryService
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.rework_feedback import MAX_REWORK_REROUTES, render_rework_feedback
@@ -37,6 +41,7 @@ from loregarden.services.workflow_state import initial_stages_json, parse_stage_
 from pydantic import ValidationError
 from sqlmodel import Session
 from tests.repo_paths import REPO_ROOT
+from tests.test_pr_fix_coverage_check import REAL_JEST_TEST
 
 _ROOT = REPO_ROOT
 _spec = importlib.util.spec_from_file_location(
@@ -238,6 +243,71 @@ def test_a_bad_record_is_refused_with_every_reason(db_session, bug):
     assert latest_fix_coverage(db_session, bug) is None
 
 
+# ---- a client test is a Prevention too (lg-carry-product-1384) --------------
+
+
+def _pr_body(coverage: FixCoverage) -> str:
+    """The record's answers as the "Fix coverage" section a tree PR carries."""
+    return "## Fix coverage\n" + "\n".join(coverage.lines) + "\n"
+
+
+def test_the_record_accepts_a_jest_prevention(db_session, bug):
+    """AC5. This exact value raises `prevention names no test` at HEAD, while
+    `.github/scripts/pr_fix_coverage_check.py` already accepts it, so a client-side
+    `fix:` PR had no spelling that passed both."""
+    answers = {**ANSWERS, "prevention": REAL_JEST_TEST}
+
+    _record(db_session, bug, **answers)
+
+    assert latest_fix_coverage(db_session, bug) == FixCoverage(**answers)
+    assert pr_check.problems("fix: x", _pr_body(FixCoverage(**answers)), _ROOT) == []
+
+
+@pytest.mark.parametrize(
+    "prevention",
+    [
+        "server/tests/test_no_such_file.py::test_nothing_here",
+        'client/src/lib/__tests__/no_such_file.test.ts::"no such test"',
+    ],
+)
+def test_the_record_does_no_existence_checking(db_session, bug, prevention):
+    """AC6/AC8. At spec time the prevention test is planned, not written
+    (`services/fix_coverage.py` docstring), so the record checks shape only and the PR
+    check proves existence later. That is also why this case is not a CASES entry
+    below: that assertion is a record-rejects-iff-check-rejects biconditional, and
+    here the record accepts exactly what the check rejects.
+    """
+    answers = {**ANSWERS, "prevention": prevention}
+
+    _record(db_session, bug, **answers)
+
+    recorded = latest_fix_coverage(db_session, bug)
+    assert recorded is not None and recorded.prevention == prevention
+    rejected = pr_check.problems("fix: x", _pr_body(recorded), _ROOT)
+    assert any("does not exist in this checkout" in p for p in rejected), rejected
+
+
+def test_the_records_refusal_names_both_accepted_spellings():
+    """AC10. A parser that accepts the jest spelling while its refusal teaches only the
+    python one leaves the defect reachable from the side a person reads."""
+    with pytest.raises(ValidationError) as refused:
+        FixCoverage(**{**ANSWERS, "prevention": "the new guard in run_completion covers it"})
+
+    message = str(refused.value)
+    assert ".py::" in message, message
+    assert ".test.ts::" in message, message
+
+
+def test_the_spec_stage_rejection_names_both_accepted_spellings(db_session, bug):
+    """AC10. The refusal the spec agent itself reads, which is where a prevention value
+    is most likely to be written in the first place."""
+    told = missing_fix_coverage(db_session, bug, agent_id=SPEC_AGENT_ID)
+
+    assert told, "a bug with no record cannot pass its spec stage"
+    assert ".py::" in told, told
+    assert ".test.ts::" in told, told
+
+
 # ---- the record and the PR check agree ---------------------------------------
 
 CASES = [
@@ -248,6 +318,14 @@ CASES = [
     {**ANSWERS, "reentry": "no detector: the state lives in git refs nothing scans"},
     {**ANSWERS, "reentry": "no detector: n/a lol"},
     {**ANSWERS, "prevention": "the new guard in run_completion covers it"},
+    # AC9: the jest spelling, so the two cannot drift on it again. Both the accepted
+    # form and the unquoted one the check refuses by name.
+    {**ANSWERS, "prevention": REAL_JEST_TEST},
+    {**ANSWERS, "prevention": "client/src/lib/__tests__/usabilityCheck.test.ts::passesAName"},
+    # A server guard and a client guard in one answer: the shapes are searched for, not
+    # `fullmatch`-anchored the way `asserted_not_proven/schemas.py` deliberately is, and
+    # neither side may require exactly one of them.
+    {**ANSWERS, "prevention": f"{ANSWERS['prevention']}, and {REAL_JEST_TEST}"},
     {"not_a_state_bug": "A wrong label on a toast; nothing is persisted"},
     {"not_a_state_bug": "typo"},
 ]

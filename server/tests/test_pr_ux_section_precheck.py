@@ -229,15 +229,26 @@ x
 """
 
 
+#: A client Prevention, and the test file in the synthetic repo that it names.
+FIX_JEST_FILE = "client/src/lib/__tests__/guard.test.ts"
+FIX_JEST_TEST = f'{FIX_JEST_FILE}::"refuses a write with no owner"'
+
+
 @pytest.fixture(name="fix_repo")
 def fix_repo_fixture(tmp_path: Path) -> Path:
     repo = _repo(tmp_path, "server/tests/test_x.py")
     (repo / "server" / "tests" / "test_x.py").write_text(
         "def test_no_writer_skips_the_guard():\n    pass\n"
     )
-    shutil.copy(
-        _ROOT / ".github" / "scripts" / "pr_fix_coverage_check.py", repo / ".github" / "scripts"
-    )
+    jest = repo / FIX_JEST_FILE
+    jest.parent.mkdir(parents=True)
+    jest.write_text('it("refuses a write with no owner", () => {});\n')
+    # lg-carry-product-1384 AC12: the check script now imports a sibling, so the
+    # sibling travels with it into the synthetic repository. The script resolves it
+    # from its own `__file__`, never from `--root`, which the jest fixtures in
+    # test_pr_fix_coverage_check.py pass as a tmp_path holding no scripts at all.
+    for script in ("pr_fix_coverage_check.py", "fix_coverage_refs.py"):
+        shutil.copy(_ROOT / ".github" / "scripts" / script, repo / ".github" / "scripts")
     registry = repo / "server" / "loregarden" / "services" / "invariant_registry.py"
     registry.parent.mkdir(parents=True)
     registry.write_text('X = Invariant(name="every_block_is_settled")\n')
@@ -260,3 +271,31 @@ def test_a_fix_titled_create_with_fix_coverage_runs(fix_repo):
 
 def test_a_feature_title_needs_no_fix_coverage(fix_repo):
     assert _decide(f"gh pr create --title 'feat: y' --body '{BARE}'", fix_repo) is None
+
+
+def test_a_jest_prevention_present_in_the_repo_is_not_denied(fix_repo):
+    """AC12 (lg-carry-product-1384): the hook still runs after the shared parser is
+    extracted, and it accepts the client spelling the PR check already accepted."""
+    (fix_repo / "body.md").write_text(
+        FIX_FILLED.replace("server/tests/test_x.py::test_no_writer_skips_the_guard", FIX_JEST_TEST)
+    )
+
+    assert _decide("gh pr create --title 'fix(x): y' --body-file body.md", fix_repo) is None
+
+
+def test_the_deny_message_names_both_accepted_prevention_spellings(fix_repo):
+    """AC10: the hint read ``**Prevention:** (`path::test_name`)``, teaching only the
+    python spelling, so an agent fixing a client bug was pointed at a value the PR
+    check refuses."""
+    (fix_repo / "body.md").write_text(
+        FIX_FILLED.replace(
+            "- **Prevention:** server/tests/test_x.py::test_no_writer_skips_the_guard\n", ""
+        )
+    )
+
+    decision, reason = _decide("gh pr create --title 'fix(x): y' --body-file body.md", fix_repo)
+
+    assert decision == "deny"
+    assert "'PR fix coverage'" in reason
+    assert ".py::" in reason, reason
+    assert ".test.ts::" in reason, reason
