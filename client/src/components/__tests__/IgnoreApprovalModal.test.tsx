@@ -57,9 +57,8 @@ describe("IgnoreApprovalModal", () => {
   it("sends the typed reason, trimmed", () => {
     const onConfirm = renderModal(approval());
     const confirm = screen.getByRole("button", { name: "Ignore" });
-    expect(confirm).toBeDisabled();
 
-    fireEvent.change(screen.getByRole("textbox", { name: "Reason" }), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Reason (optional)" }), {
       target: { value: "  filed by a test run  " },
     });
     fireEvent.click(confirm);
@@ -67,14 +66,14 @@ describe("IgnoreApprovalModal", () => {
     expect(onConfirm).toHaveBeenCalledWith("filed by a test run");
   });
 
-  it("writes a reason from the card's facts", () => {
-    renderModal(approval(), jest.fn(), true);
+  it("needs no reason: a blank one sends the reason written from the card's facts", () => {
+    const onConfirm = renderModal(approval(), jest.fn(), true);
+    const confirm = screen.getByRole("button", { name: "Ignore" });
+    expect(confirm).toBeEnabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Write one for me" }));
+    fireEvent.click(confirm);
 
-    expect((screen.getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement).value).toMatch(
-      /^Duplicate: .*lg-ms-1/,
-    );
+    expect(onConfirm).toHaveBeenCalledWith(expect.stringMatching(/^Duplicate: .*lg-ms-1/));
   });
 
   it.each([
