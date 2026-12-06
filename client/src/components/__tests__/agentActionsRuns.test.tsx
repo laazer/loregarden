@@ -29,6 +29,8 @@ const api = {
   setTicketRuntime: jest.fn(),
   workspaceRuntime: jest.fn(),
   setWorkspaceRuntime: jest.fn(),
+  setFallbackChain: jest.fn(),
+  clearProviderUnavailable: jest.fn(),
 };
 
 jest.mock("../../api/client", () => ({
@@ -196,6 +198,23 @@ describe("workspace.set_runtime", () => {
     await expect(uiActionRegistry.run("workspace.set_runtime", { workspace_slug: "alpha" })).rejects.toThrow(
       "no runtime fields to change",
     );
+    view.unmount();
+  });
+});
+
+describe("workspace fallback order", () => {
+  it("sets the order and clears a mark from any page", async () => {
+    const chain = { entries: [], unavailable: [] };
+    api.setFallbackChain.mockResolvedValue(chain);
+    api.clearProviderUnavailable.mockResolvedValue(chain);
+    const view = wrap(<AgentActionHost />);
+    const entries = [{ adapter: "codex", model: "", effort: "" }];
+    await act(() => uiActionRegistry.run("workspace.set_fallback_chain", { workspace_slug: "alpha", entries }));
+    expect(api.setFallbackChain).toHaveBeenCalledWith("alpha", entries);
+    await act(() =>
+      uiActionRegistry.run("workspace.clear_adapter_unavailable", { workspace_slug: "alpha", adapter: "codex" }),
+    );
+    expect(api.clearProviderUnavailable).toHaveBeenCalledWith("alpha", "codex");
     view.unmount();
   });
 });

@@ -127,6 +127,8 @@ export const API_WRITE_COVERAGE = {
   restoreWorkspace: { kind: "agent_action", action: "workspace.restore" },
   setWorkspaceTemplate: { kind: "agent_action", action: "workspace.set_workflow" },
   setWorkspaceRuntime: { kind: "agent_action", action: "workspace.set_runtime" },
+  setFallbackChain: { kind: "agent_action", action: "workspace.set_fallback_chain" },
+  clearProviderUnavailable: { kind: "agent_action", action: "workspace.clear_adapter_unavailable" },
   updateWorkspaceGates: { kind: "human_only", reason: OVERSIGHT },
   testWorkspaceGates: { kind: "not_a_write", reason: DRAFT },
   updateGitAutomation: { kind: "human_only", reason: OVERSIGHT },

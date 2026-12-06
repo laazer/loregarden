@@ -344,6 +344,7 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/run_completion.py:settle_stage_after_failed_completion": "settles",
     "services/run_completion.py:_block_for_usage_limit": "settles",
     "services/run_completion.py:_parked_for_network": "settles",
+    "services/run_completion.py:_settled_by_provider_fallback": "settles",
     "services/run_completion.py:_advance_clean_exit": "settles",
     "services/run_completion.py:_held_for_operation_criteria": "settles",
     "services/run_completion.py:_rearmed_for_transient_retry": "settles",

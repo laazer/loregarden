@@ -245,7 +245,7 @@ export interface QueueStatusSnapshot {
  * alongside each snapshot — see NOTIFIABLE_EVENTS in `queue_events.py`.
  */
 export interface QueueEvent {
-  type: "queue_promoted" | "run_completed" | "error";
+  type: "queue_promoted" | "run_completed" | "provider_switched" | "error";
   timestamp?: string;
   data?: {
     runId?: string;
@@ -257,6 +257,10 @@ export interface QueueEvent {
     ticketTitle?: string;
     stageKey?: string;
     agentId?: string;
+    /** `provider_switched` only: the provider the stage moved off, onto, and why. */
+    fromAdapter?: string;
+    toAdapter?: string;
+    cause?: string;
   };
 }
 

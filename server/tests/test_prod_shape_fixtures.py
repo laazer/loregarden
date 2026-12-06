@@ -27,7 +27,8 @@ from loregarden.db.session import get_session
 from loregarden.main import app
 from loregarden.models.domain import AgentRun, Artifact, Ticket
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import initiative_suggestions
+from loregarden.models.domain.enums_exit_actions import RuntimeAvailability
+from loregarden.services import initiative_suggestions, provider_fallback_settings
 from loregarden.testing.prod_shape import (
     CALIBRATION,
     ci_history_ticket,
@@ -58,6 +59,8 @@ _VOLATILE = {
     "since",
     "enqueued_at",
     "state_changed_at",
+    "recorded_at",
+    "reset_at",
 }
 _PINNED = "2026-09-28T00:00:00Z"
 
@@ -78,6 +81,8 @@ ENDPOINTS = {
     # The scenario's worked ticket, at the live p90 of runs and artifact rows.
     "ticket-history-artifacts.json": ("/api/tickets/{worked_ticket}/artifacts", {}),
     "ticket-history-ledger.json": ("/api/tickets/{worked_ticket}/ledger", {}),
+    # Settings → Agent runtime: the fallback order and the providers out now.
+    "fallback-chain-loregarden.json": ("/api/workspaces/loregarden/fallback-chain", {}),
     # The Baxter dock's Handoffs tab: the worked ticket's chain, and the
     # workspace's newest handoffs.
     "handoffs-worked-ticket.json": ("/api/handoffs", {"ticket_id": "{worked_ticket}"}),
@@ -133,6 +138,19 @@ _STAMPED = {
 #: with the clock pinned. The scenario's own timestamps are stamped at build
 #: time, after the pin, so pace still measures every completion in the window.
 _CLOCKED = {"initiative-suggestions.json"}
+
+#: Fixtures that report what this machine has installed and signed in to,
+#: recorded against a fixed machine so CI and a laptop record the same file:
+#: LM Studio absent, Codex with no credential the probe can read.
+_PROBED = {"fallback-chain-loregarden.json"}
+
+
+def _probed_credentials() -> dict[str, RuntimeAvailability]:
+    return {
+        "claude_profile": RuntimeAvailability.AVAILABLE,
+        "cursor_profile": RuntimeAvailability.AVAILABLE,
+        "codex_profile": RuntimeAvailability.UNAVAILABLE,
+    }
 
 
 def _pin_ids(value):
@@ -194,6 +212,19 @@ def test_fixture_matches_the_api(api, isolated_db, name):
             pinned = datetime.fromisoformat(_PINNED.replace("Z", "+00:00")).astimezone(timezone.utc)
             stack.enter_context(
                 mock.patch.object(initiative_suggestions, "clock", return_value=pinned)
+            )
+        if name in _PROBED:
+            stack.enter_context(
+                mock.patch.object(
+                    provider_fallback_settings,
+                    "adapter_available",
+                    side_effect=lambda adapter: adapter != "lmstudio",
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    provider_fallback_settings, "probe_credentials", _probed_credentials
+                )
             )
         response = api.get(
             path.format(

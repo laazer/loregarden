@@ -18,7 +18,7 @@
 
 import type { AppPage } from "../appNavigation";
 import type { ViewLayout } from "../viewsApi";
-import type { TicketState, WorkspaceRuntimeSettings } from "../../api/types";
+import type { FallbackChainEntry, TicketState, WorkspaceRuntimeSettings } from "../../api/types";
 
 export interface UiActionArgs {
   "navigate.page": { page: AppPage };
@@ -45,6 +45,8 @@ export interface UiActionArgs {
   "workspace.set_runtime": { workspace_slug: string } & Partial<WorkspaceRuntimeSettings>;
   "workspace.create": { slug: string; name: string; repo_path?: string; workflow_template_slug?: string };
   "workspace.create_repository": { workspace_slug: string };
+  "workspace.set_fallback_chain": { workspace_slug: string; entries: FallbackChainEntry[] };
+  "workspace.clear_adapter_unavailable": { workspace_slug: string; adapter: string };
   "run.send_message": { run_id: string; message: string };
   "run.cancel": { run_id: string };
   "queue.promote": { run_id: string };
@@ -90,6 +92,8 @@ export const UI_ACTION_LABELS: Record<UiActionName, string> = {
   "workspace.set_runtime": "Changed a workspace's runtime",
   "workspace.create": "Added a workspace",
   "workspace.create_repository": "Created a workspace's repository",
+  "workspace.set_fallback_chain": "Changed a workspace's fallback order",
+  "workspace.clear_adapter_unavailable": "Cleared a provider's unavailable mark",
   "run.send_message": "Sent a steering message",
   "run.cancel": "Stopped a run",
   "queue.promote": "Moved a run to the front of the queue",
