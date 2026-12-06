@@ -71,6 +71,7 @@ from loregarden.api import (
     workflow_monitor,
     workflows,
     workspace_dashboard,
+    workspace_fallback,
     workspace_integration,
     workspaces,
 )
@@ -382,6 +383,7 @@ app.include_router(initiatives.router, prefix="/api")
 app.include_router(living_map.router, prefix="/api")
 app.include_router(diff_review.router, prefix="/api")
 app.include_router(workspaces.router, prefix="/api")
+app.include_router(workspace_fallback.router, prefix="/api")
 app.include_router(workspace_dashboard.router, prefix="/api")
 app.include_router(calendar_events.router, prefix="/api")
 app.include_router(editor.router, prefix="/api")

@@ -49,6 +49,9 @@ from loregarden.models.domain.outcome_enums import *  # noqa: F401,F403
 from loregarden.models.domain.path_claim_tables import *  # noqa: F401,F403
 from loregarden.models.domain.plan_enums import *  # noqa: F401,F403
 from loregarden.models.domain.process_enums import *  # noqa: F401,F403
+from loregarden.models.domain.provider_fallback_enums import *  # noqa: F401,F403
+from loregarden.models.domain.provider_fallback_schemas import *  # noqa: F401,F403
+from loregarden.models.domain.provider_fallback_tables import *  # noqa: F401,F403
 from loregarden.models.domain.pull_request_enums import *  # noqa: F401,F403
 from loregarden.models.domain.queue_tables import *  # noqa: F401,F403
 from loregarden.models.domain.read_evidence_enums import *  # noqa: F401,F403

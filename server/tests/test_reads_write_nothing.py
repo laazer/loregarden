@@ -464,6 +464,7 @@ def _mcp_args(ids: dict[str, str]) -> dict[McpTool, dict[str, str]]:
         McpTool.DISK_USAGE: {},
         McpTool.DOCKER_CAPACITY_STATUS: {},
         McpTool.DOCTOR: {"workspace_slug": slug},
+        McpTool.FALLBACK_CHAIN: {"workspace_slug": slug},
         McpTool.GET_INITIATIVE_PLAN: {"initiative_id": ids["initiative_id"]},
         McpTool.GET_TICKET: {"ticket_id": ids["ticket_id"]},
         McpTool.GET_TICKET_BY_EXTERNAL: {
