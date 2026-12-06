@@ -6,9 +6,9 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _spec = importlib.util.spec_from_file_location(
     "pr_fix_coverage_check", _ROOT / ".github" / "scripts" / "pr_fix_coverage_check.py"
 )
@@ -220,3 +220,20 @@ def test_a_jest_reference_does_not_need_the_test_prefix_or_a_def(jest_root):
     """The Python branch still wants a `def test_…`; a jest name is just its string."""
     found = _jest_problems(jest_root, "server/tests/test_invariants.py::refuses_a_write")
     assert any("names no test" in p for p in found)
+
+
+def test_a_client_test_absent_from_this_checkout_is_rejected(tmp_path):
+    """AC7/AC8 (lg-carry-product-1384): existence is the PR check's job alone.
+
+    The record accepts this value, because at spec time the prevention test is planned
+    and not yet written, so this case cannot go in `test_fix_coverage.py`'s `CASES` —
+    that assertion is a record-rejects-iff-check-rejects biconditional a correct
+    implementation would fail on it. It is asserted here, over the real checkout and
+    over a root that is not it, so the rejection follows `--root` rather than cwd.
+    """
+    missing = 'client/src/lib/__tests__/no_such_file.test.ts::"no such test"'
+
+    for root in (_ROOT, tmp_path):
+        found = check.problems("fix: x", _body(reentry=_NO_DETECTOR, prevention=missing), root)
+        assert any("does not exist in this checkout" in p for p in found), (root, found)
+        assert any(missing.split("::")[0] in p for p in found), found
