@@ -58,6 +58,7 @@ from loregarden.services.operator_questions import (
     resolve_operator_question,
 )
 from loregarden.services.orchestration_resume import resume_orchestration
+from loregarden.services.provider_fallback import clear_tried
 from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
 from loregarden.services.run_completion import (
@@ -441,6 +442,7 @@ class OrchestrationService:
             # transient one spent would hand the re-run a stage that blocks on
             # the first server reload, which is the reset failing to reset.
             clear_transient_retries(self.session, ticket.id, stage_key)
+            clear_tried(self.session, ticket.id, stage_key)
         if blocked_on_stage_retry_budget(self.session, ticket, stage_key):
             ticket.blocking_issues = ""
             clear_stage_retry_block(self.session, ticket.id, stage_key)

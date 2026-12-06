@@ -61,6 +61,11 @@ class LedgerAttempt:
     status: str
     started_at: datetime | None
     finished_at: datetime | None
+    #: The provider this run moved off, the one it ran on, and why; all "" for a
+    #: run that did not switch (`services.provider_fallback`).
+    switched_from: str = ""
+    ran_on: str = ""
+    switch_cause: str = ""
 
     @property
     def duration_seconds(self) -> float | None:
@@ -107,6 +112,9 @@ def _attempt(run: AgentRun) -> LedgerAttempt:
         status=run.status.value if hasattr(run.status, "value") else str(run.status),
         started_at=run.started_at,
         finished_at=run.finished_at,
+        switched_from=run.fallback_from_adapter,
+        ran_on=run.fallback_to_adapter,
+        switch_cause=run.fallback_cause.value if run.fallback_cause else "",
     )
 
 
@@ -357,6 +365,9 @@ def ledger_payload(
                         "finished_at": iso_utc(a.finished_at),
                         "duration_seconds": a.duration_seconds,
                         "error_tail": tails.get(a.run_id, ""),
+                        "switched_from": a.switched_from,
+                        "ran_on": a.ran_on,
+                        "switch_cause": a.switch_cause,
                     }
                     for a in visit.attempts
                 ],

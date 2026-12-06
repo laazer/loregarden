@@ -1,0 +1,747 @@
+"""A seeded canary ticket runs each active workspace's workflow nightly, and never lands.
+
+lg-tickets-reach-2987. The agent dispatch is a fake throughout (`dispatch=`):
+nothing here queues a lane, starts an orchestration or spawns an agent. Each
+workspace is a throwaway git repository under ``tmp_path``.
+
+- AC1: one canary per active workspace per night, in its own worktree, through
+  the lanes (which hold the capacity leases), and refused by every writer on
+  the land / publish / pull-request / merge-queue path.
+- AC2: a failure names its stage and cause in a doctor finding and an inbox
+  card; a pass leaves no ticket, checkout or branch behind.
+- AC3: runs, tokens and wall time are recorded per night; a profile turns it off.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import inspect
+import json
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
+
+import pytest
+from loregarden.config import settings
+from loregarden.models.domain import (
+    AgentRun,
+    AgentSlot,
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
+    BaxterChatScope,
+    BaxterChatSession,
+    CanaryFailurePoint,
+    CanaryStatus,
+    ChatThreadMode,
+    DoctorCheck,
+    DoctorStatus,
+    MergeQueueAdmission,
+    RunStatus,
+    StageStatus,
+    Ticket,
+    TicketState,
+    WorkflowStageDef,
+    WorkflowTemplate,
+    WorkItemType,
+    Workspace,
+    WorkspaceCanaryRun,
+    Worktree,
+    utcnow,
+)
+from loregarden.services import (
+    canary_findings,
+    canary_guard,
+    landing,
+    merge_queue,
+    nightly_canary,
+    workspace_readiness,
+)
+from loregarden.services.canary_purge import PurgeOutcome, purge_ticket_rows
+from loregarden.services.github_pr_service import create_ticket_pull_request
+from loregarden.services.invariant_registry import LANDED_WORK_IS_COMMITTED
+from loregarden.services.land_ticket import land_ticket
+from loregarden.services.landing_carried_work import done_tickets_that_landed_nothing
+from loregarden.services.landing_uncommitted import uncommitted_at_landing
+from loregarden.services.merge_queue import Candidate
+from loregarden.services.orchestration_profile import OrchestrationProfile, load_profile_from_path
+from loregarden.services.publish_tree import publish_tree
+from loregarden.services.reconciliation import PERIODIC_STEPS
+from loregarden.services.worktree_service import WorktreeService
+from sqlmodel import Session, select
+
+SERVER = Path(__file__).resolve().parents[1]
+
+STAGES = [
+    WorkflowStageDef(key="implement", name="Implement", order=1, agent_id="backend_implementer"),
+    WorkflowStageDef(key="done", name="Done", order=2, terminal=True),
+]
+
+#: 07:30 UTC on 2026-12-05: half an hour into the default window.
+IN_WINDOW = datetime(2026, 12, 5, 7, 30, tzinfo=timezone.utc)
+NIGHT = "2026-12-05"
+
+
+@pytest.fixture(name="profile")
+def profile_fixture():
+    """One profile for every reader, with no gate commands to resolve."""
+    profile = OrchestrationProfile(slug="canary-test")
+    with (
+        patch.object(nightly_canary, "resolve_orchestration_profile", return_value=profile),
+        patch.object(workspace_readiness, "resolve_orchestration_profile", return_value=profile),
+        patch.object(canary_findings, "resolve_orchestration_profile", return_value=profile),
+    ):
+        yield profile
+
+
+@pytest.fixture(name="canary_on")
+def canary_on_fixture(monkeypatch):
+    monkeypatch.setattr(settings, "nightly_canary_enabled", True)
+    monkeypatch.setattr(settings, "sandbox", False)
+
+
+def _workspace(session: Session, repo_path: str) -> Workspace:
+    template = WorkflowTemplate(
+        slug=f"canary-{uuid4()}",
+        name="Canary",
+        stages_json=json.dumps([stage.model_dump(mode="json") for stage in STAGES]),
+        transitions_json="[]",
+    )
+    session.add(template)
+    session.commit()
+    workspace = Workspace(
+        slug=f"canary-{uuid4().hex[:8]}",
+        name="Canary",
+        repo_path=repo_path,
+        workflow_template_id=template.id,
+    )
+    session.add(workspace)
+    session.commit()
+    session.refresh(workspace)
+    return workspace
+
+
+@pytest.fixture(name="workspace")
+def workspace_fixture(db_session: Session, git_repo: Path) -> Workspace:
+    return _workspace(db_session, str(git_repo))
+
+
+class _Dispatch:
+    """Records what would have been queued. Never queues anything."""
+
+    def __init__(self, error: str = "") -> None:
+        self.queued: list[str] = []
+        self.error = error
+
+    def __call__(self, _session: Session, ticket: Ticket) -> None:
+        if self.error:
+            raise ValueError(self.error)
+        self.queued.append(ticket.id)
+
+
+def _start(session: Session, workspace: Workspace, dispatch=None) -> WorkspaceCanaryRun:
+    run = nightly_canary.start_canary(session, workspace, NIGHT, dispatch=dispatch or _Dispatch())
+    assert run is not None
+    return run
+
+
+def _cards(session: Session, workspace: Workspace, status=ApprovalStatus.PENDING) -> list[Approval]:
+    return list(
+        session.exec(
+            select(Approval).where(
+                Approval.workspace_id == workspace.id,
+                Approval.kind == ApprovalKind.HUMAN_ACTION,
+                Approval.status == status,
+                Approval.tool_name == canary_findings.CANARY_CARD_TOOL,
+            )
+        ).all()
+    )
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+# ---- AC1: one canary per active workspace per night ---------------------------
+
+
+def test_a_canary_is_a_marked_milestone_and_feature_queued_once(
+    db_session: Session, workspace: Workspace, profile
+):
+    dispatch = _Dispatch()
+    run = _start(db_session, workspace, dispatch)
+
+    assert run.status is CanaryStatus.RUNNING
+    root = db_session.get(Ticket, run.canary_root_ticket_id)
+    feature = db_session.get(Ticket, run.canary_ticket_id)
+    assert root is not None and feature is not None
+    assert root.work_item_type is WorkItemType.MILESTONE and root.parent_ticket_id is None
+    assert feature.parent_ticket_id == root.id
+    assert feature.work_item_type is WorkItemType.FEATURE
+    assert run.canary_ticket_external_id == feature.external_id
+    assert dispatch.queued == [feature.id], "only the feature runs the workflow"
+
+    again = nightly_canary.start_canary(db_session, workspace, NIGHT, dispatch=dispatch)
+    assert again is None and dispatch.queued == [feature.id], "one canary per night"
+
+
+def test_a_running_canary_is_not_stacked_under_the_next_night(
+    db_session: Session, workspace: Workspace, profile
+):
+    _start(db_session, workspace)
+    dispatch = _Dispatch()
+    assert (
+        nightly_canary.start_canary(db_session, workspace, "2026-12-06", dispatch=dispatch) is None
+    )
+    assert dispatch.queued == []
+
+
+def test_every_active_workspace_gets_one_and_archived_or_unpointed_ones_none(
+    db_session: Session, git_repo: Path, profile, canary_on
+):
+    active = _workspace(db_session, str(git_repo))
+    archived = _workspace(db_session, str(git_repo))
+    archived.archived_at = utcnow()
+    unpointed = _workspace(db_session, "")
+    db_session.add_all([archived, unpointed])
+    db_session.commit()
+
+    slugs = {w.slug for w in nightly_canary.active_workspaces(db_session)}
+    assert active.slug in slugs
+    assert archived.slug not in slugs and unpointed.slug not in slugs
+
+    with patch.object(nightly_canary, "start_canary", return_value=None) as start:
+        nightly_canary.start_due_canaries(db_session, IN_WINDOW, dispatch=_Dispatch())
+    started = {call.args[1].slug for call in start.call_args_list}
+    assert started == slugs
+    assert {call.args[2] for call in start.call_args_list} == {NIGHT}
+
+
+@pytest.mark.parametrize(
+    ("now", "night"),
+    [
+        (datetime(2026, 12, 5, 7, 0, tzinfo=timezone.utc), NIGHT),
+        (datetime(2026, 12, 5, 10, 59, tzinfo=timezone.utc), NIGHT),
+        (datetime(2026, 12, 5, 11, 0, tzinfo=timezone.utc), None),
+        (datetime(2026, 12, 5, 6, 59, tzinfo=timezone.utc), None),
+        (datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc), None),
+    ],
+)
+def test_a_night_opens_at_its_hour_for_its_window(now, night, monkeypatch):
+    monkeypatch.setattr(settings, "nightly_canary_utc_hour", 7)
+    monkeypatch.setattr(settings, "nightly_canary_window_hours", 4)
+    assert nightly_canary.open_night(now) == night
+
+
+def test_a_window_spanning_midnight_names_the_night_it_opened(monkeypatch):
+    monkeypatch.setattr(settings, "nightly_canary_utc_hour", 23)
+    monkeypatch.setattr(settings, "nightly_canary_window_hours", 4)
+    assert nightly_canary.open_night(datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc)) == NIGHT
+
+
+@pytest.mark.parametrize("switch", ["global", "sandbox"])
+def test_the_global_switch_and_a_sandbox_start_nothing(
+    db_session: Session, workspace: Workspace, profile, canary_on, monkeypatch, switch
+):
+    if switch == "global":
+        monkeypatch.setattr(settings, "nightly_canary_enabled", False)
+    else:
+        monkeypatch.setattr(settings, "sandbox", True)
+    dispatch = _Dispatch()
+    assert nightly_canary.start_due_canaries(db_session, IN_WINDOW, dispatch=dispatch) == []
+    assert dispatch.queued == []
+
+
+def test_the_default_dispatch_queues_the_whole_workflow_unattended_through_a_lane(
+    db_session: Session,
+):
+    """The lane's orchestration takes the standing capacity lease; this is that path."""
+    ticket = MagicMock(id="t-1")
+    lanes = MagicMock()
+    with (
+        patch.object(nightly_canary, "QueueLaneService", return_value=lanes),
+        patch.object(nightly_canary, "least_busy_lane", return_value=2),
+    ):
+        nightly_canary.queue_canary(db_session, ticket)
+    lanes.add_to_lane.assert_called_once_with(ticket_id="t-1", slot_number=2, auto_approve=True)
+
+
+def test_the_reconciliation_pass_settles_first_and_starts_later_and_not_at_boot():
+    names = [step.name for step in PERIODIC_STEPS]
+    assert names[0] == "settle_nightly_canaries", "before the done-ticket invariants read it"
+    assert names.index("settle_nightly_canaries") < names.index("start_nightly_canaries")
+    by_name = {step.name: step for step in PERIODIC_STEPS}
+    assert by_name["settle_nightly_canaries"].run is nightly_canary.settle_canaries
+    assert by_name["start_nightly_canaries"].run is nightly_canary.start_due_canaries
+    assert not by_name["settle_nightly_canaries"].at_startup
+    assert not by_name["start_nightly_canaries"].at_startup
+
+
+def test_a_profile_without_worktrees_is_refused_at_setup(
+    db_session: Session, workspace: Workspace, profile
+):
+    profile.git.worktree = False
+    dispatch = _Dispatch()
+    run = _start(db_session, workspace, dispatch)
+    assert run.status is CanaryStatus.FAILED and run.failed_at is CanaryFailurePoint.SETUP
+    assert "git.worktree: false" in run.cause
+    assert dispatch.queued == [] and not run.canary_ticket_id
+
+
+# ---- AC1: no writer lands, publishes, or opens a PR for a canary ------------
+
+
+@pytest.fixture(name="canary")
+def canary_fixture(db_session: Session, workspace: Workspace, profile) -> Ticket:
+    run = _start(db_session, workspace)
+    feature = db_session.get(Ticket, run.canary_ticket_id)
+    assert feature is not None
+    return feature
+
+
+def test_finishing_a_canary_lands_nothing(db_session: Session, canary: Ticket):
+    with (
+        patch.object(landing, "land_ticket") as land,
+        patch.object(landing, "publish_and_settle") as publish,
+    ):
+        assert landing.land_before_done(db_session, canary, MagicMock(), STAGES, stage_key="done")
+    land.assert_not_called()
+    publish.assert_not_called()
+
+
+def test_land_ticket_refuses_a_canary(db_session: Session, canary: Ticket, workspace: Workspace):
+    result = land_ticket(db_session, canary, workspace)
+    assert not result.ok
+    assert "nightly canary" in result.detail
+
+
+@pytest.mark.parametrize("which", ["root", "feature"])
+def test_publish_tree_refuses_a_canary(
+    db_session: Session, canary: Ticket, workspace: Workspace, which
+):
+    ticket = db_session.get(Ticket, canary.parent_ticket_id) if which == "root" else canary
+    outcome = publish_tree(db_session, ticket, workspace)
+    assert not outcome.ok and "nightly canary" in outcome.detail
+
+
+def test_the_merge_queue_refuses_a_canary(
+    db_session: Session, canary: Ticket, workspace: Workspace
+):
+    candidate = Candidate(
+        pr_number=7,
+        pr_url="https://example.invalid/pull/7",
+        pr_head_branch="publish/x",
+        source_branch="x",
+        head_sha="a" * 40,
+        base_branch="main",
+    )
+    admission = merge_queue.enqueue(db_session, canary, workspace, candidate)
+    assert admission.outcome is MergeQueueAdmission.CANARY
+    assert not admission.admitted and admission.entry is None
+
+
+def test_no_pull_request_is_opened_for_a_canary(db_session: Session, canary: Ticket):
+    with pytest.raises(ValueError, match="nightly canary"):
+        create_ticket_pull_request(db_session, canary)
+
+
+def test_real_tickets_are_not_canaries(db_session: Session, canary: Ticket, workspace: Workspace):
+    real = Ticket(
+        external_id=f"real-{uuid4().hex[:6]}",
+        workspace_id=workspace.id,
+        title="Real work",
+        work_item_type=WorkItemType.MILESTONE,
+    )
+    db_session.add(real)
+    db_session.commit()
+    assert canary_guard.canary_refusal(db_session, real, writer="w") is None
+
+
+def _function(qualified: str):
+    module, name = qualified.split(":")
+    return getattr(importlib.import_module(module), name)
+
+
+def test_every_named_writer_refuses_a_canary_in_its_source():
+    for qualified in canary_guard.CANARY_REFUSING_WRITERS:
+        source = inspect.getsource(inspect.unwrap(_function(qualified)))
+        assert "canary_refusal(" in source, f"{qualified} no longer asks canary_guard"
+
+
+#: Functions that run `gh pr create` but cannot be reached with a canary's work,
+#: each with the reason. A new `gh pr create` site must be guarded or listed here.
+_PR_CREATORS_REACHED_ONLY_THROUGH_A_GUARD = {
+    "loregarden.services.git_automation._open_pr": (
+        "ticket work reaches it only through publish_tree -> publish_branch (guarded); "
+        "publish_run publishes chat turns, which are not tickets"
+    ),
+    "loregarden.services.change_pr.open_change_pr": (
+        "opens a hook-refresh PR per workspace repository, from a fresh worktree off the "
+        "remote's default branch; no ticket is involved"
+    ),
+}
+
+
+def _pr_create_sites() -> set[str]:
+    sites: set[str] = set()
+    for path in sorted((SERVER / "loregarden").rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if '"create"' not in source:  # parse only the files that could hold a site
+            continue
+        tree = ast.parse(source)
+        module = ".".join(path.relative_to(SERVER).with_suffix("").parts)
+        for func in ast.walk(tree):
+            if not isinstance(func, ast.FunctionDef):  # py-org: allow-isinstance
+                continue
+            for node in ast.walk(func):
+                if not isinstance(node, ast.List) or len(node.elts) < 2:  # py-org: allow-isinstance
+                    continue
+                words = [getattr(elt, "value", None) for elt in node.elts[:2]]
+                if words == ["pr", "create"]:
+                    sites.add(f"{module}.{func.name}")
+    return sites
+
+
+def test_every_pull_request_creator_is_guarded_or_unreachable_by_a_canary():
+    guarded = {qualified.replace(":", ".") for qualified in canary_guard.CANARY_REFUSING_WRITERS}
+    sites = _pr_create_sites()
+    assert "loregarden.services.github_pr_service.create_ticket_pull_request" in sites, (
+        "the scan found no known site, so it is examining nothing"
+    )
+    unexplained = sites - guarded - set(_PR_CREATORS_REACHED_ONLY_THROUGH_A_GUARD)
+    assert not unexplained, f"gh pr create with no canary guard: {sorted(unexplained)}"
+
+
+def test_a_done_canary_is_not_reported_as_a_ticket_that_landed_nothing(
+    db_session: Session, workspace: Workspace, canary: Ticket
+):
+    """Between done and its purge, the done-ticket invariant must not read it as lost work.
+
+    The real ticket beside it, in the same shape, is the control: it is reported.
+    """
+    real = Ticket(
+        external_id=f"real-{uuid4().hex[:6]}",
+        workspace_id=workspace.id,
+        title="Real work",
+        work_item_type=WorkItemType.MILESTONE,
+    )
+    db_session.add(real)
+    db_session.commit()
+    for ticket in (canary, real):
+        ticket.state = TicketState.DONE
+        ticket.resolved_at = utcnow()
+        db_session.add(ticket)
+        db_session.add(
+            AgentRun(
+                run_code=f"R-{uuid4().hex[:6]}",
+                ticket_id=ticket.id,
+                workspace_id=workspace.id,
+                agent_id="backend_implementer",
+                status=RunStatus.SUCCEEDED,
+                changed_paths_json='[".loregarden/canary.txt"]',
+            )
+        )
+    db_session.commit()
+    since = utcnow() - timedelta(days=1)
+
+    reported = {found.ticket.id for found in done_tickets_that_landed_nothing(db_session, since)}
+    assert real.id in reported, "the control: this shape is reported for a real ticket"
+    assert canary.id not in reported
+
+
+# ---- AC2: a failure names its stage and cause; a pass leaves nothing ---------
+
+
+def _block(session: Session, ticket: Ticket, stage: str, cause: str) -> None:
+    ticket.state = TicketState.BLOCKED
+    ticket.workflow_stage_key = stage
+    ticket.workflow_stage_status = StageStatus.BLOCKED
+    ticket.blocking_issues = cause
+    session.add(ticket)
+    session.commit()
+
+
+def _doctor(session: Session, workspace: Workspace):
+    return canary_findings.check_nightly_canary(session, workspace, Path(workspace.repo_path))
+
+
+def test_a_blocked_canary_names_its_stage_and_cause_in_the_doctor_and_the_inbox(
+    db_session: Session, workspace: Workspace, canary: Ticket
+):
+    _block(db_session, canary, "implement", "instances.yaml is not on the base branch")
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.FAILED
+    assert run.failed_at is CanaryFailurePoint.STAGE and run.failed_stage == "implement"
+    assert run.cause == "instances.yaml is not on the base branch"
+
+    finding = _doctor(db_session, workspace)
+    assert finding.check is DoctorCheck.NIGHTLY_CANARY and finding.status is DoctorStatus.FAIL
+    assert "`implement`" in finding.finding and run.cause in finding.finding
+
+    (card,) = _cards(db_session, workspace)
+    assert card.ticket_id is None, "against the workspace, not the throwaway ticket"
+    assert "`implement`" in card.impact and run.cause in card.impact
+    assert db_session.get(Ticket, canary.id) is not None, "a failed canary is kept to diagnose"
+
+
+def test_a_second_failure_refreshes_the_card_instead_of_stacking(
+    db_session: Session, workspace: Workspace, profile
+):
+    first = _start(db_session, workspace, _Dispatch(error="no agent slots"))
+    second = nightly_canary.start_canary(
+        db_session, workspace, "2026-12-06", dispatch=_Dispatch(error="queue is paused")
+    )
+    assert first.failed_at is CanaryFailurePoint.DISPATCH and second is not None
+    (card,) = _cards(db_session, workspace)
+    assert "queue is paused" in card.impact
+
+
+def test_a_readiness_gap_fails_the_canary_before_any_ticket(
+    db_session: Session, tmp_path: Path, profile
+):
+    workspace = _workspace(db_session, str(tmp_path / "not-a-repo"))
+    dispatch = _Dispatch()
+    run = _start(db_session, workspace, dispatch)
+
+    assert run.status is CanaryStatus.FAILED and run.failed_at is CanaryFailurePoint.READINESS
+    assert "repo path does not exist" in run.cause
+    assert not run.canary_ticket_id and dispatch.queued == []
+    assert run.runs == 0 and run.total_tokens is None, "nothing ran, and nothing was measured"
+    assert _cards(db_session, workspace)
+
+
+@pytest.mark.parametrize("state", [TicketState.PARKED, TicketState.WONT_DO])
+def test_a_canary_parked_for_a_person_or_closed_short_fails(
+    db_session: Session, workspace: Workspace, canary: Ticket, state
+):
+    canary.state = state
+    canary.workflow_stage_key = "implement"
+    db_session.add(canary)
+    db_session.commit()
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.failed_at is CanaryFailurePoint.STAGE and run.failed_stage == "implement"
+    assert state.value in run.cause
+
+
+def test_a_canary_still_running_past_its_timeout_fails_naming_the_stage(
+    db_session: Session, workspace: Workspace, canary: Ticket, monkeypatch
+):
+    monkeypatch.setattr(settings, "nightly_canary_timeout_hours", 8.0)
+    canary.state = TicketState.IN_PROGRESS
+    canary.workflow_stage_key = "implement"
+    canary.workflow_stage_status = StageStatus.RUNNING
+    db_session.add(canary)
+    db_session.commit()
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+
+    nightly_canary.settle_canaries(db_session, comparable(run.started_at) + timedelta(hours=7))
+    db_session.refresh(run)
+    assert run.status is CanaryStatus.RUNNING, "inside its time it is left alone"
+
+    nightly_canary.settle_canaries(db_session, comparable(run.started_at) + timedelta(hours=8))
+    db_session.refresh(run)
+    assert run.failed_at is CanaryFailurePoint.TIMEOUT and run.failed_stage == "implement"
+    assert "8 hours" in run.cause
+
+
+def comparable(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _base_branch(repo: Path) -> str:
+    return _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+
+def _run_with_tokens(session: Session, ticket: Ticket, tokens: int) -> AgentRun:
+    run = AgentRun(
+        run_code=f"R-{uuid4().hex[:6]}",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id="backend_implementer",
+        stage_key="implement",
+        status=RunStatus.SUCCEEDED,
+        input_tokens=tokens,
+        output_tokens=0,
+        cache_read_tokens=0,
+        cache_write_tokens=0,
+    )
+    session.add(run)
+    session.commit()
+    return run
+
+
+@pytest.fixture(name="passed_canary")
+def passed_canary_fixture(
+    db_session: Session, workspace: Workspace, git_repo: Path, canary: Ticket
+):
+    """A canary that ran one stage in its own worktree and reached done."""
+    agent_run = _run_with_tokens(db_session, canary, 1200)
+    worktree = WorktreeService(db_session, str(git_repo)).get_or_create_for_ticket(
+        canary, agent_run.id, parent_branch=_base_branch(git_repo)
+    )
+    assert worktree is not None and Path(worktree.worktree_path).is_dir()
+    (Path(worktree.worktree_path) / "canary.txt").write_text("canary\n")
+    _git(Path(worktree.worktree_path), "add", "-A")
+    _git(Path(worktree.worktree_path), "commit", "-q", "-m", "canary")
+    canary.state = TicketState.DONE
+    db_session.add(canary)
+    db_session.commit()
+    return canary, worktree
+
+
+def test_a_passing_canary_leaves_no_ticket_checkout_or_branch_behind(
+    db_session: Session, workspace: Workspace, git_repo: Path, passed_canary
+):
+    canary, worktree = passed_canary
+    branch, path = worktree.branch, Path(worktree.worktree_path)
+    canary_id, root_id = canary.id, canary.parent_ticket_id
+    assert branch in _git(git_repo, "branch", "--list", branch)
+    stale_card = Approval(
+        workspace_id=workspace.id,
+        kind=ApprovalKind.HUMAN_ACTION,
+        title=canary_findings.card_title(workspace),
+        tool_name=canary_findings.CANARY_CARD_TOOL,
+    )
+    db_session.add(stale_card)
+    db_session.commit()
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.PASSED and run.purged_at is not None, run.purge_error
+    assert db_session.get(Ticket, canary_id) is None
+    assert db_session.get(Ticket, root_id) is None
+    assert not db_session.exec(select(AgentRun).where(AgentRun.ticket_id == canary_id)).all()
+    assert not db_session.exec(select(Worktree).where(Worktree.ticket_id == canary_id)).all()
+    assert not path.exists()
+    assert _git(git_repo, "branch", "--list", branch) == ""
+    assert not _cards(db_session, workspace), "a pass closes the workspace's failure card"
+    assert _doctor(db_session, workspace).status is DoctorStatus.PASS
+
+
+def test_a_done_canary_with_a_dirty_tree_is_not_reported_as_uncommitted_landed_work(
+    db_session: Session, workspace: Workspace, passed_canary
+):
+    canary, worktree = passed_canary
+    (Path(worktree.worktree_path) / "canary.txt").write_text("edited, not committed\n")
+    assert uncommitted_at_landing(db_session, canary, workspace), (
+        "the control: the tree really is dirty, so only the canary skip keeps it out"
+    )
+    reported = {v.ticket_id for v in LANDED_WORK_IS_COMMITTED.detect(db_session)}
+    assert canary.id not in reported
+
+
+def test_a_purge_that_cannot_finish_is_recorded_and_retried(
+    db_session: Session, workspace: Workspace, passed_canary
+):
+    canary, _ = passed_canary
+    canary_id = canary.id
+    with patch.object(
+        nightly_canary, "purge_canary", return_value=PurgeOutcome(False, "checkout busy")
+    ):
+        nightly_canary.settle_canaries(db_session, IN_WINDOW)
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.PASSED and run.purge_error == "checkout busy"
+    assert run.purged_at is None and db_session.get(Ticket, canary_id) is not None
+    assert _doctor(db_session, workspace).status is DoctorStatus.WARN
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+    db_session.refresh(run)
+    assert run.purged_at is not None and run.purge_error == ""
+    assert db_session.get(Ticket, canary_id) is None
+
+
+def test_the_row_purge_clears_references_it_does_not_own(
+    db_session: Session, workspace: Workspace, canary: Ticket
+):
+    """A lane and a chat that pointed at the canary keep their rows; the canary's go."""
+    agent_run = _run_with_tokens(db_session, canary, 5)
+    slot = AgentSlot(slot_number=9001, current_run_id=agent_run.id)
+    chat = BaxterChatSession(
+        workspace_id=workspace.id,
+        scope=BaxterChatScope.WORKSPACE,
+        mode=ChatThreadMode.GENERAL,
+        feature_ticket_id=canary.id,
+    )
+    filed = Ticket(
+        external_id=f"filed-{uuid4().hex[:6]}",
+        workspace_id=workspace.id,
+        title="Filed under the canary by one of its runs",
+        work_item_type=WorkItemType.FEATURE,
+        parent_ticket_id=canary.id,
+    )
+    db_session.add_all([slot, chat, filed])
+    db_session.commit()
+    ids = [canary.id, canary.parent_ticket_id]
+    run_id, slot_id, chat_id, filed_id = agent_run.id, slot.id, chat.id, filed.id
+
+    purge_ticket_rows(db_session, ids)
+
+    assert db_session.get(Ticket, ids[0]) is None
+    assert db_session.get(AgentRun, run_id) is None
+    kept_slot = db_session.get(AgentSlot, slot_id)
+    assert kept_slot is not None and kept_slot.current_run_id is None
+    kept_chat = db_session.get(BaxterChatSession, chat_id)
+    assert kept_chat is not None and kept_chat.feature_ticket_id is None
+    kept_filed = db_session.get(Ticket, filed_id)
+    assert kept_filed is not None and kept_filed.parent_ticket_id is None
+
+
+# ---- AC3: cost per night, and the per-workspace switch ----------------------
+
+
+def test_cost_is_recorded_per_night(db_session: Session, workspace: Workspace, canary: Ticket):
+    _run_with_tokens(db_session, canary, 1000)
+    _run_with_tokens(db_session, canary, 500)
+    unmeasured = AgentRun(
+        run_code="R-unmeasured",
+        ticket_id=canary.id,
+        workspace_id=workspace.id,
+        agent_id="backend_implementer",
+        status=RunStatus.FAILED,
+    )
+    db_session.add(unmeasured)
+    db_session.commit()
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    _block(db_session, canary, "implement", "tests fail")
+
+    finished = comparable(run.started_at) + timedelta(minutes=42)
+    nightly_canary.settle_canaries(db_session, finished)
+    db_session.refresh(run)
+
+    assert run.night == NIGHT
+    assert (run.runs, run.measured_runs, run.total_tokens) == (3, 2, 1500)
+    assert run.wall_seconds == pytest.approx(42 * 60)
+    assert (
+        "3 run(s), 1,500 tokens over 2 measured run(s), 42 min"
+        in _doctor(db_session, workspace).finding
+    )
+
+
+def test_a_profile_switches_the_canary_off_for_its_workspace(
+    db_session: Session, workspace: Workspace, profile
+):
+    profile.canary.enabled = False
+    dispatch = _Dispatch()
+    assert nightly_canary.start_canary(db_session, workspace, NIGHT, dispatch=dispatch) is None
+    assert dispatch.queued == []
+    assert not db_session.exec(
+        select(WorkspaceCanaryRun).where(WorkspaceCanaryRun.workspace_id == workspace.id)
+    ).all()
+    finding = _doctor(db_session, workspace)
+    assert finding.status is DoctorStatus.PASS and "off" in finding.finding
+
+
+def test_the_profile_switch_is_read_from_yaml(tmp_path: Path):
+    path = tmp_path / "ws.yaml"
+    path.write_text("slug: ws\ncanary:\n  enabled: false\n", encoding="utf-8")
+    assert load_profile_from_path(path).canary.enabled is False
+    assert OrchestrationProfile(slug="d").canary.enabled is True

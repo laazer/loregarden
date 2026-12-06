@@ -70,4 +70,23 @@ class GuardLinkOutcome(StrEnum):
     FAILED = "failed"
 
 
-__all__ = ["GUARDED_CAUSES", "GuardLinkOutcome", "InterventionCause", "InterventionSource"]
+class ReviewOutcome(StrEnum):
+    """What one weekly intervention review (`services.intervention_review`) did."""
+
+    #: No open ticket covered its largest recurring cause, so one was filed.
+    FILED = "filed"
+    #: An open ticket already covered that cause; its counts were brought up to date.
+    UPDATED = "updated"
+    #: No cause recurred above the threshold; nothing was filed.
+    NOTHING_RECURRING = "nothing_recurring"
+    #: The ticket could not be filed or updated; the reason is on the run.
+    FAILED = "failed"
+
+
+__all__ = [
+    "GUARDED_CAUSES",
+    "GuardLinkOutcome",
+    "InterventionCause",
+    "InterventionSource",
+    "ReviewOutcome",
+]

@@ -229,6 +229,10 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
         _direct_orm_flush,
         "parent is same-workspace by construction (guard filed under its workspace's milestone); guard verified via ORM flush",
     ),
+    "services/intervention_review.py": (
+        _direct_orm_flush,
+        "parent is same-workspace by construction (review ticket filed under its workspace's guard milestone); guard verified via ORM flush",
+    ),
     "services/merge_queue_reports.py": (
         _direct_orm_flush,
         "parent is same-workspace by construction (report filed in PR's workspace); guard verified via ORM flush",
@@ -288,6 +292,10 @@ WAIVED_FILES: dict[str, str] = {
     "testing/prod_shape_tree.py": "prod-shape tree fixture builder",
     "testing/prod_shape_initiatives.py": "prod-shape initiative fixture builder",
     "db/versions/ticket_work_model.py": "migration backfill reads parentage in SQL; it writes only kind and is_integration_point",
+    "services/nightly_canary.py": (
+        "passes parent_ticket_id to TicketService.create_ticket (a PARENT_WRITER, so guarded "
+        "there); the parent is the canary's own milestone, created by the call before"
+    ),
 }
 
 #: Writers in `PARENT_WRITERS` that reparent via delegation rather than a literal `parent_ticket_id =`.

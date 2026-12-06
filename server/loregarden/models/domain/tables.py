@@ -36,6 +36,7 @@ from loregarden.models.domain.enums import (
     utcnow,
 )
 from loregarden.models.domain.process_enums import AgentTransport
+from loregarden.models.domain.provider_fallback_enums import ProviderUnavailableCause
 from loregarden.models.domain.work_item_types import WorkItemType
 from loregarden.models.domain.work_kinds import WorkKind
 from sqlalchemy import CheckConstraint, Column, Index, UniqueConstraint
@@ -77,6 +78,10 @@ class Workspace(SQLModel, table=True):
     lmstudio_effort: str = ""
     opencode_effort: str = ""
     permission_allowlist_json: str = "[]"
+    #: The ordered providers a stage run moves to when its own is unavailable:
+    #: a JSON list of `FallbackChainEntry`. "[]" keeps one provider, then park
+    #: or block. See `services.provider_fallback`.
+    cli_fallback_chain_json: str = "[]"
     # Workspace-wide default; a ticket or any of its ancestors may override it.
     compatibility_posture: str = DEFAULT_COMPATIBILITY_POSTURE.value
     created_at: datetime = Field(default_factory=utcnow)
@@ -519,6 +524,15 @@ class AgentRun(SQLModel, table=True):
     failure_kind: BlockKind | None = Field(
         default=None,
         sa_column=str_enum_column(BlockKind, nullable=True),
+    )
+    #: Set on a run dispatched on a fallback-chain provider: the provider its
+    #: stage moved off, the one it moved to, and why (`services.provider_fallback`).
+    #: "" / None on a run that did not switch.
+    fallback_from_adapter: str = ""
+    fallback_to_adapter: str = ""
+    fallback_cause: ProviderUnavailableCause | None = Field(
+        default=None,
+        sa_column=str_enum_column(ProviderUnavailableCause, nullable=True),
     )
     #: The CLI session this run's turn ran in, read from its `result` envelope
     #: (claude, cursor). "" when it reported none. A rework round may resume it.

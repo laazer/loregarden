@@ -61,10 +61,16 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.PRIORITIZE_CAPACITY_LEASE.value: OperationId.DOCKER_LEASE_PRIORITIZE,
     McpTool.PUSH_FOOTPRINTS.value: OperationId.PUSH_FOOTPRINTS,
     McpTool.SET_PUSH_FOOTPRINT.value: OperationId.PUSH_FOOTPRINT_SET,
+    McpTool.FALLBACK_CHAIN.value: OperationId.FALLBACK_CHAIN,
+    McpTool.SET_FALLBACK_CHAIN.value: OperationId.FALLBACK_CHAIN_SET,
+    McpTool.CLEAR_PROVIDER_UNAVAILABLE.value: OperationId.PROVIDER_UNAVAILABILITY_CLEAR,
     McpTool.DISK_USAGE.value: OperationId.DISK_USAGE,
     McpTool.INTERVENTION_METRIC.value: OperationId.INTERVENTION_METRIC,
     McpTool.SYNC_GITHUB_ISSUES.value: OperationId.GITHUB_ISSUES,
     McpTool.CHECK_ORGANIZATION.value: OperationId.ORGANIZATION_CHECK,
+    # Registering a workspace and making its repository runnable.
+    McpTool.CREATE_WORKSPACE.value: OperationId.WORKSPACE_CREATE,
+    McpTool.BOOTSTRAP_WORKSPACE.value: OperationId.WORKSPACE_BOOTSTRAP,
     # Filing and editing a ticket, and merging its pull request.
     McpTool.CREATE_TICKET.value: OperationId.TICKET_CREATE,
     McpTool.UPDATE_TICKET.value: OperationId.TICKET_UPDATE,

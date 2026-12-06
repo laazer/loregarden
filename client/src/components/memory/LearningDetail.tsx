@@ -10,11 +10,25 @@ import { api } from "../../api/client";
 import type { MemoryNode } from "../../api/memoryApi";
 import { formatLocalTimestamp } from "../../lib/timestamps";
 import { describeError, pushToast } from "../../state/toastStore";
+import { RunLogModal } from "../RunLogModal";
+import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { DiscreditConfirmModal } from "./DiscreditConfirmModal";
 import { LearningConfidenceReadout } from "./LearningConfidenceReadout";
 import { LearningLineage } from "./LearningLineage";
 import { LearningRelations } from "./LearningRelations";
+
+/**
+ * The run code inside a resolved writer label, for the button's name.
+ *
+ * The label is `"<agent_id> · <run_code>"`, or the run code alone when the run
+ * recorded no agent (`services.memory_browser`, AC6) — so the code is the last
+ * ` · `-separated segment either way. The raw `writer_run_id` is deliberately
+ * not used: a uuid read out loud is the same dead end as one on screen.
+ */
+function runCodeOf(writerLabel: string): string {
+  return writerLabel.split(" · ").at(-1) ?? writerLabel;
+}
 
 export function LearningDetail({
   node,
@@ -27,6 +41,7 @@ export function LearningDetail({
 }) {
   const qc = useQueryClient();
   const [confirming, setConfirming] = useState(false);
+  const [logRunId, setLogRunId] = useState<string | null>(null);
   const detail = useQuery({
     queryKey: ["memory-node", workspaceSlug, node.id],
     queryFn: () => api.memoryNode(node.id, workspaceSlug),
@@ -56,6 +71,9 @@ export function LearningDetail({
   });
 
   const lastChange = detail.data?.versions.at(-1);
+  // Null on every form but a supervised run, which is the only one with a log
+  // to open. The words always come from the server; the client picks the control.
+  const writerRunId = lastChange?.writer_run_id ?? null;
   const inLineage = detail.data?.relations.some((edge) => edge.relation_type === "supersedes");
 
   return (
@@ -107,11 +125,28 @@ export function LearningDetail({
           )}
           <h4 className="memory-section-title">Last change</h4>
           <p className="memory-muted">
-            {lastChange
-              ? `${formatLocalTimestamp(lastChange.superseded_at)} by ${lastChange.superseded_by ?? "an unrecorded writer"}${
-                  lastChange.change_note ? ` — ${lastChange.change_note}` : ""
-                }`
-              : "Never changed since it was written."}
+            {lastChange ? (
+              <>
+                {formatLocalTimestamp(lastChange.superseded_at)} by{" "}
+                {writerRunId ? (
+                  <Button
+                    variant="plain"
+                    className="memory-link-button"
+                    aria-haspopup="dialog"
+                    aria-expanded={logRunId === writerRunId}
+                    aria-label={`Open run log for ${runCodeOf(lastChange.writer_label)}`}
+                    onClick={() => setLogRunId(writerRunId)}
+                  >
+                    {lastChange.writer_label}
+                  </Button>
+                ) : (
+                  lastChange.writer_label
+                )}
+                {lastChange.change_note ? ` — ${lastChange.change_note}` : ""}
+              </>
+            ) : (
+              "Never changed since it was written."
+            )}
           </p>
         </>
       ) : (
@@ -120,6 +155,7 @@ export function LearningDetail({
           {describeError(detail.error, "the request failed")}.
         </p>
       )}
+      <RunLogModal runId={logRunId} onClose={() => setLogRunId(null)} />
       <DiscreditConfirmModal
         key={confirming ? node.id : "closed"}
         node={confirming ? current : null}

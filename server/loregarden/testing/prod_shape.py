@@ -52,6 +52,7 @@ from loregarden.testing.factories import (
 )
 from loregarden.testing.prod_shape_activity import add_activity
 from loregarden.testing.prod_shape_cycles import CycleSummary, add_cycle_history
+from loregarden.testing.prod_shape_fallback import add_fallback_shape
 from loregarden.testing.prod_shape_findings import add_invariant_findings
 from loregarden.testing.prod_shape_handoffs import handoff_doc
 from loregarden.testing.prod_shape_initiatives import InitiativesSummary, add_initiatives
@@ -497,6 +498,11 @@ def build_prod_shape(
     # Its own stream, so adding the history did not reshuffle every row drawn after it.
     worked_runs, worked_artifacts = _add_worked_history(
         session, all_tickets, random.Random(_RNG_SEED + 1)
+    )
+    add_fallback_shape(
+        session,
+        make_workspace(session, slug=PRIMARY_WORKSPACE).id,
+        lambda n: prod_shape_id("worked-run", n),
     )
     landings = _add_landings(session, all_tickets)
     ci_attempts = _add_ci_history(session, all_tickets)

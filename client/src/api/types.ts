@@ -375,6 +375,11 @@ export interface LedgerAttempt {
   duration_seconds: number | null;
   /** The end of a failed run's stderr, where its error is; "" for any other run. */
   error_tail: string;
+  /** A run moved onto a fallback provider: the one it moved off, the one it ran
+   *  on, and why (a `ProviderUnavailableCause`). All "" on a run that did not switch. */
+  switched_from?: string;
+  ran_on?: string;
+  switch_cause?: string;
 }
 
 /** One contiguous stretch of work on a stage. */
@@ -1136,3 +1141,38 @@ export interface WorkflowReassignmentPreview {
 export type * from "./gateTypes";
 export type * from "./editorTypes";
 export type * from "./studioTypes";
+
+/** Why a provider is refusing work (server `ProviderUnavailableCause`). */
+export type ProviderUnavailableCause =
+  | "usage_limit"
+  | "binary_missing"
+  | "auth_failure"
+  | "transient_budget_exhausted";
+
+/** One entry of a workspace's provider fallback order, as saved. */
+export interface FallbackChainEntry {
+  adapter: string;
+  model: string;
+  effort: string;
+}
+
+/** A saved entry with what this machine can see about it. */
+export interface FallbackChainEntryStatus extends FallbackChainEntry {
+  installed: boolean;
+  /** null: this process has no credential source to read for that provider. */
+  sign_in_detected: boolean | null;
+}
+
+/** A live mark that a provider is refusing work in the workspace. */
+export interface ProviderUnavailabilityView {
+  adapter: string;
+  cause: ProviderUnavailableCause;
+  reset_at: string | null;
+  detail: string;
+  recorded_at: string;
+}
+
+export interface FallbackChainState {
+  entries: FallbackChainEntryStatus[];
+  unavailable: ProviderUnavailabilityView[];
+}

@@ -12,6 +12,7 @@ from loregarden.services.operations.asserted_claims import ASSERTED_CLAIMS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
+from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
 from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
 from loregarden.services.operations.initiatives import INITIATIVES
@@ -44,6 +45,7 @@ from loregarden.services.operations.ticket_reads import TICKET_READS
 from loregarden.services.operations.ticket_requeue import TICKET_REQUEUE
 from loregarden.services.operations.ticket_writes import TICKET_WRITES
 from loregarden.services.operations.version_operations import VERSION_OPERATIONS
+from loregarden.services.operations.workspace_operations import WORKSPACE_OPERATIONS
 from pydantic import BaseModel
 from sqlalchemy import event
 from sqlmodel import Session
@@ -67,12 +69,14 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *MEMORY_OPERATIONS,
         *DOCKER_CAPACITY_OPERATIONS,
         *PUSH_FOOTPRINT_OPERATIONS,
+        *FALLBACK_CHAIN_OPERATIONS,
         *DISK_OPERATIONS,
         *INTERVENTION_OPERATIONS,
         *VERSION_OPERATIONS,
         *REVIEW_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
         *ORGANIZATION_OPERATIONS,
+        *WORKSPACE_OPERATIONS,
         *TICKET_WRITES,
         *PULL_REQUEST_MERGES,
         *OPERATOR_QUESTIONS,
