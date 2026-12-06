@@ -797,6 +797,30 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": McpTool.CREATE_MEMORY_RELATION,
         "description": "Link two memory graph nodes in the workspace-scoped SQLite memory store.",
     },
+    {
+        "name": McpTool.CREATE_WORKSPACE,
+        "description": (
+            "Register a workspace for a project. Records the slug, name and repo_path "
+            "and nothing on disk: repo_path need not exist yet, and the reply's "
+            "repo_state says whether it holds a repository. Follow with "
+            "loregarden_bootstrap_workspace to make it runnable."
+        ),
+    },
+    {
+        "name": McpTool.BOOTSTRAP_WORKSPACE,
+        "description": (
+            "Make a registered workspace's repository runnable, and report every step. "
+            "Creates it at the recorded repo_path on `main` with an initial commit, "
+            "installs loregarden's hook and AGENTS.md blocks, and activates the hooks. "
+            "Re-runnable: a step already satisfied reads `already` and changes nothing, "
+            "and a step that fails names itself while the ones before it stay done. "
+            "With create_github=true it also creates the private GitHub repository as "
+            "the named github_account (that account's own token, never whichever `gh` "
+            "account is active), sets `origin` and pushes `main`; that argument is "
+            "refused to orchestrated agent runs, so it comes from a person — the CLI, "
+            "a chat turn, or an operator's decision."
+        ),
+    },
 ]
 
 # Tools that live in their own module rather than in this file's chain.

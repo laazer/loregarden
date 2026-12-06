@@ -18,12 +18,14 @@ from uuid import uuid4
 
 import pytest
 from loregarden.agents.registry import VISUAL_QA_AGENT_ID
+from loregarden.config import settings
 from loregarden.mcp.ux_answers_tools import HANDLERS as UX_HANDLERS
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     BlockKind,
     DoctorCheck,
+    DoctorFinding,
     DoctorStatus,
     OrchestrationRun,
     OrchestrationRunStatus,
@@ -41,6 +43,7 @@ from loregarden.services.doctor import CHECKS, run_checks
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.readiness_gate import block_if_unready
 from loregarden.services.workflow_state import initial_stages_json
+from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, select
 
 pytestmark = pytest.mark.workspace_preflight
@@ -381,3 +384,100 @@ def test_the_doctor_passes_a_ready_workspace(db_session: Session, tmp_path: Path
     finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
 
     assert finding.status is DoctorStatus.PASS, finding.finding
+
+
+# ---- lg-carry-product-822 criteria 8 and 9: the doctor on a workspace whose
+# ---- repository is missing, and on the empty string that is not a path ------------
+
+
+def _standing_in_for_loregarden(tmp_path: Path, monkeypatch) -> Path:
+    """A throwaway repository standing in for `settings.repo_root`.
+
+    `resolve_repo_path("")` maps the empty string onto `settings.repo_root`,
+    which under pytest is the real project checkout. The two tests below are
+    about exactly that resolution, so they must not run against it.
+    """
+    root = _git_init(tmp_path / "loregarden-stand-in")
+    monkeypatch.setattr(settings, "repo_root", root)
+    return root
+
+
+def test_the_doctor_fails_a_workspace_whose_repo_path_is_the_empty_string(
+    db_session: Session, tmp_path: Path, gates, monkeypatch
+):
+    """Measured read-only on the live database 2026-12-05: `ws` and `other-tenant`
+    are active with repo_path = "", and resolve to loregarden's own root — which
+    is a git repository, so today they are reported ready. An empty repo_path is
+    not a path, and the finding has to name it rather than pass on it."""
+    stand_in = _standing_in_for_loregarden(tmp_path, monkeypatch)
+    workspace = _workspace(db_session, "")
+
+    finding = _finding(db_session, workspace, resolve_workspace_root(workspace))
+
+    assert finding.status is DoctorStatus.FAIL, finding.finding
+    assert workspace.slug in finding.finding
+    assert "repo_path" in f"{finding.finding} {finding.remediation}"
+    assert str(stand_in) not in f"{finding.finding} {finding.remediation}"
+
+
+def test_a_recorded_dot_is_still_a_path_to_the_doctor(
+    db_session: Session, tmp_path: Path, gates, monkeypatch
+):
+    """Only the empty string is refused. loregarden's own recorded "." means its
+    own root, and a check that refused every relative path would fail it."""
+    _standing_in_for_loregarden(tmp_path, monkeypatch)
+    workspace = _workspace(db_session, ".")
+
+    finding = _finding(db_session, workspace, resolve_workspace_root(workspace))
+
+    assert finding.status is not DoctorStatus.FAIL, finding.finding
+
+
+class _AbsentRepoCheck:
+    """A check that reads the repo root and dies on it, as five of tinkercg's did."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def __call__(self, _session, _workspace, _root):
+        raise FileNotFoundError(f"No such file or directory: {self.root / 'AGENTS.md'}")
+
+
+def _only(session: Session, workspace: Workspace, root: Path, check) -> DoctorFinding:
+    with patch.dict(CHECKS, {DoctorCheck.WORKSPACE_READINESS: check}):
+        (finding,) = run_checks(session, workspace, root, checks=(DoctorCheck.WORKSPACE_READINESS,))
+    return finding
+
+
+def test_a_check_that_raises_on_an_absent_repo_blames_the_missing_repository(
+    db_session: Session, tmp_path: Path, gates
+):
+    """Measured on tinkercg before its repository existed: five of six failures
+    were a check raising FileNotFoundError and carrying "This is a bug in the
+    check itself, not in the workspace." — which is false, and what an operator
+    read five times (finding F-B)."""
+    missing = tmp_path / "gone"
+    workspace = _workspace(db_session, str(missing))
+
+    finding = _only(db_session, workspace, missing, _AbsentRepoCheck(missing))
+
+    assert finding.status is DoctorStatus.FAIL
+    assert str(missing) in finding.finding
+    assert "bug in the check itself" not in f"{finding.finding} {finding.remediation}"
+
+
+def test_a_check_that_is_genuinely_broken_still_reads_as_a_bug_in_the_check(
+    db_session: Session, tmp_path: Path, gates
+):
+    """The repository is there; the check is the problem. The old wording is
+    right here, and a change that dropped it would misreport this case instead."""
+    repo = _git_init(tmp_path / "repo")
+    workspace = _workspace(db_session, str(repo))
+
+    def broken(_session, _workspace, _root):
+        raise TypeError("unsupported operand type(s)")
+
+    finding = _only(db_session, workspace, repo, broken)
+
+    assert finding.status is DoctorStatus.FAIL
+    assert "bug in the check itself" in finding.remediation

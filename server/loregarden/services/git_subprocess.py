@@ -203,6 +203,7 @@ def run_git(
     cwd: str | Path | None = None,
     env: Mapping[str, str] | None = None,
     index_file: Path | None = None,
+    gh_token: str | None = None,
     **kwargs,
 ) -> subprocess.CompletedProcess:
     """Run `git *args` with the repo-binding env vars removed.
@@ -218,6 +219,15 @@ def run_git(
     A command that writes the worktree admin area runs under
     `worktree_admin_lock`, since git itself does not serialize those.
 
+    *gh_token* acts as that GitHub account for this command. A command that
+    talks to an https remote resolves its credential through a helper, so
+    without this a `push` or `ls-remote` authenticates as whatever the ambient
+    `gh auth git-credential` answers — whichever account is active on the
+    machine, which is not a choice anybody made for this repository. The token
+    goes in the child's environment and never into an argv, so it reaches
+    neither `ps` nor a log; the helper that reads it is
+    `workspace_github.PUSH_CREDENTIAL_CONFIG`.
+
     The binary is `native_git.git_binary()`: PATH's git, unless that runs under
     Rosetta on Apple silicon and a native one is installed. It goes in as
     `executable`, so argv[0] stays `git` for everything that reads the argv.
@@ -225,6 +235,8 @@ def run_git(
     child_env = scrubbed_git_env(env)
     if index_file is not None:
         child_env["GIT_INDEX_FILE"] = str(index_file)
+    if gh_token is not None:
+        child_env[GH_TOKEN_ENV] = gh_token
     common_dir = None
     if writes_worktree_admin(args):
         common_dir = git_common_dir(cwd, _split_global_options(args)[0])

@@ -44,6 +44,7 @@ from loregarden.services.operations.ticket_reads import TICKET_READS
 from loregarden.services.operations.ticket_requeue import TICKET_REQUEUE
 from loregarden.services.operations.ticket_writes import TICKET_WRITES
 from loregarden.services.operations.version_operations import VERSION_OPERATIONS
+from loregarden.services.operations.workspace_operations import WORKSPACE_OPERATIONS
 from pydantic import BaseModel
 from sqlalchemy import event
 from sqlmodel import Session
@@ -73,6 +74,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *REVIEW_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
         *ORGANIZATION_OPERATIONS,
+        *WORKSPACE_OPERATIONS,
         *TICKET_WRITES,
         *PULL_REQUEST_MERGES,
         *OPERATOR_QUESTIONS,

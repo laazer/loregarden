@@ -57,6 +57,7 @@ from loregarden.services.orchestration_profile import resolve_orchestration_prof
 from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.visual_qa_result import latest_visual_qa_result, workspace_declarations
 from loregarden.services.workflow_service import resolve_workspace_stages
+from loregarden.services.workspace_paths import empty_repo_path_reason
 from sqlmodel import Session
 
 #: Stage statuses after which a stage needs nothing more from the workspace.
@@ -94,6 +95,18 @@ class ReadinessGap:
 
 
 def _repo_gap(workspace: Workspace, root: Path) -> ReadinessGap | None:
+    # An empty `repo_path` is refused by name, before `root` is believed:
+    # `resolve_repo_path` maps the empty string onto loregarden's own checkout,
+    # which is a git repository, so reading `root` here would report the
+    # workspace ready on somebody else's repository (`empty_repo_path_reason`).
+    empty = empty_repo_path_reason(workspace)
+    if empty is not None:
+        return ReadinessGap(
+            ReadinessCheck.REPO,
+            empty,
+            "Set repo_path in workspace settings to this project's checkout, then "
+            "bootstrap it with loregarden_bootstrap_workspace.",
+        )
     if not root.is_dir():
         return ReadinessGap(
             ReadinessCheck.REPO,

@@ -81,6 +81,19 @@ Writing real source code and real test files is still the job. The rule is about
 
 ### Setting up another workspace
 
+**Registering one, and making its repository runnable, are two MCP tools.**
+`loregarden_create_workspace` records the slug, name and `repo_path` and writes
+nothing on disk; `loregarden_bootstrap_workspace` then creates the repository at
+that path on `main` with its first commit, installs both blocks below, and
+activates the hooks — reporting each step as done now, already done, skipped or
+failed, so running it twice changes nothing and says so. Add
+`create_github=true github_account=<account>` to also create the private GitHub
+repository as that account (its own token, never whichever `gh` account is
+active), set `origin` and push `main`; that argument is refused to orchestrated
+agent runs, so it comes from you, from `./scripts/loregarden-cli.sh mcp call`.
+Neither the add-workspace modal nor the Workspaces table's *Create repository*
+button can reach GitHub.
+
 There are two installers, `scripts/install-workspace-hooks.sh` and
 `scripts/install-workspace-docs.sh`, wrapped by these tasks. Both are idempotent and
 marker-delimited, and both take `--check` for a read-only report:
