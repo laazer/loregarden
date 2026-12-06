@@ -703,6 +703,23 @@ def test_the_gate_holds_unspawned_for_an_open_question_and_releases_on_the_last_
     assert scheduled.called
 
 
+def test_an_unanswered_stage_report_decision_holds_the_gate_by_name_without_crashing(
+    db_session, ticket
+):
+    """A block decision a stage report raised has no `operator_question`
+    annotation. Reading its text to name it at the gate raised a ValidationError
+    and stopped the orchestrator (lg-carry-product-887, 2026-12-06)."""
+    decision = _pending_of_kind(db_session, ticket, ApprovalKind.BLOCK_DECISION)
+    orch = _at_gate(db_session, ticket)
+
+    assert block_if_unready(db_session, orch, ticket)
+
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
+    assert decision.id in ticket.blocking_issues
+    assert "Which way?" in ticket.blocking_issues
+
+
 def test_a_high_confidence_question_does_not_hold_the_gate(db_session, ticket):
     ask_operator(db_session, ticket, _request(confidence=QuestionConfidence.HIGH))
     orch = _at_gate(db_session, ticket)
