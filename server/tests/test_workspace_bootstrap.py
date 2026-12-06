@@ -40,6 +40,7 @@ from loregarden.models.domain import Workspace
 from loregarden.services import workspace_repository
 from loregarden.services.operations import Transport
 from sqlmodel import Session, select
+from tests.repo_paths import REPO_ROOT
 
 CREATE_TOOL = "loregarden_create_workspace"
 BOOTSTRAP_TOOL = "loregarden_bootstrap_workspace"
@@ -67,8 +68,6 @@ GIT_IDENTITY = {
     "GIT_COMMITTER_NAME": "T",
     "GIT_COMMITTER_EMAIL": "t@example.com",
 }
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(autouse=True)
