@@ -65,6 +65,7 @@ from sqlmodel import Session, col, select
 from tests.factories import make_agent_run, make_ticket, make_workspace
 from tests.import_scan import imported_names
 from tests.prod_shape_templates import build_prod_shape_template, restore_prod_shape
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 T0 = utcnow() - timedelta(days=2)
 STAGE = "implement"
@@ -121,7 +122,10 @@ def test_the_old_symbol_is_gone_from_the_tree():
     itself the last occurrence it would find.
     """
     retired = "Learning" + "OutcomeRung"
-    root = Path(observed_outcome.__file__).resolve().parents[2]
+    # This branch's own tree, not whatever checkout `LOREGARDEN_REPO_ROOT`
+    # names: the symbol is retired *here*, and reading another checkout would
+    # report its occurrences as this branch's (`tests.repo_paths`).
+    root = OWN_CHECKOUT_ROOT / "server"
     offenders = sorted(
         str(path.relative_to(root))
         for pattern in ("loregarden/**/*.py", "tests/**/*.py")
@@ -297,6 +301,11 @@ def _rung_counts(session: Session) -> dict[OutcomeRung | None, int]:
     return counts
 
 
+@pytest.mark.slow(
+    reason="the settle pass is driven over the whole scenario — 7,334 finished runs at the "
+    "measured volume — and the point of the test is that the rungs come from those recorded "
+    "inputs rather than from a fixture small enough to be fast"
+)
 @pytest.mark.parametrize("rung", list(OutcomeRung))
 def test_every_rung_is_reached_from_the_scenarios_recorded_inputs(graded_scenario, rung):
     """Not a hand-built signal: events, artifacts, runs and ticket states as the
