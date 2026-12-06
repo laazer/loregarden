@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from uuid import uuid4
 
@@ -72,6 +73,34 @@ def _cursor(*calls: tuple[str, dict]) -> str:
                 )
             )
     return "\n".join(lines)
+
+
+def _codex(*items: tuple[str, dict]) -> str:
+    """A Codex `exec --json` transcript: each item written started then completed, one id.
+
+    The shape is copied from blob-nightly-canary-234's verifier (run_df7447),
+    whose 7 shell commands and 4 MCP calls the read check counted as none.
+    """
+    lines = [json.dumps({"type": "thread.started", "thread_id": "t"})]
+    for index, (kind, fields) in enumerate(items):
+        for event in ("item.started", "item.completed"):
+            lines.append(
+                json.dumps({"type": event, "item": {"id": f"item_{index}", "type": kind, **fields}})
+            )
+    lines.append(
+        json.dumps(
+            {
+                "type": "item.completed",
+                "item": {"id": "item_last", "type": "agent_message", "text": "done"},
+            }
+        )
+    )
+    return "\n".join(lines)
+
+
+def _zsh(script: str) -> tuple[str, dict]:
+    """A Codex shell item, wrapped in a login shell the way Codex runs every command."""
+    return ("command_execution", {"command": f"/bin/zsh -lc {shlex.quote(script)}"})
 
 
 def _bash(command: str) -> tuple[str, dict]:
@@ -206,6 +235,37 @@ def test_cursor_reads_count_and_each_call_is_counted_once():
     status, _, tools, _ = judge(stdout, REPO, CHANGED)
     assert status is ReadEvidenceStatus.OK
     assert tools == 2
+
+
+def test_codex_shell_reads_count_and_each_item_is_counted_once():
+    stdout = _codex(
+        _zsh("git status --short && git diff main -- server"),
+        _zsh("sed -n '1,80p' client/src/App.tsx"),
+        ("mcp_tool_call", {"server": "loregarden", "tool": "loregarden_attach_evidence"}),
+    )
+    status, read, tools, _ = judge(stdout, REPO, CHANGED)
+    assert status is ReadEvidenceStatus.OK
+    assert set(read) == set(CHANGED)
+    assert tools == 3
+
+
+def test_a_codex_run_that_read_none_of_the_diff_reads_nothing_not_no_tools():
+    stdout = _codex(_zsh("pwd && ls"), _zsh("cat AGENTS.md"))
+    status, read, tools, _ = judge(stdout, REPO, CHANGED)
+    assert status is ReadEvidenceStatus.NONE
+    assert (read, tools) == ((), 2)
+
+
+def test_codex_messages_and_reasoning_are_not_tool_calls():
+    stdout = _codex(("reasoning", {"text": "thinking"}), ("agent_message", {"text": "hi"}))
+    assert _status(stdout) is ReadEvidenceStatus.NO_TOOLS
+
+
+def test_a_codex_command_cut_off_before_it_completed_still_counts():
+    stdout = _codex(_zsh("git diff main...HEAD")).split("\n")
+    started_only = "\n".join(line for line in stdout if '"item.completed"' not in line)
+    status, _, tools, whole = judge(started_only, REPO, CHANGED)
+    assert (status, tools, whole) == (ReadEvidenceStatus.OK, 1, True)
 
 
 def test_a_transcript_cut_off_mid_line_keeps_the_reads_before_the_cut():

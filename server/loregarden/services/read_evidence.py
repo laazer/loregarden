@@ -8,7 +8,8 @@ cannot set:
 
 - the Read tool and Cursor's `readToolCall` (`read_paths`), and
 - shell commands that read (`shell_reads`), since reviewers mostly read
-  through `git diff -- path`, `sed -n` and `grep`.
+  through `git diff -- path`, `sed -n` and `grep`. That includes Codex's
+  `command_execution` items, its only way of reading anything.
 
 Measured before the refusal was wired, over 482 passing review, verify and gate
 runs since 2026-10-20 (412 without `visual_qa`): 164 read every changed file or
@@ -39,6 +40,7 @@ from loregarden.agents.executors.read_paths import (
     CursorCallBody,
     ReadArgs,
     TranscriptEvent,
+    codex_command,
     shell_command,
 )
 from loregarden.agents.executors.shell_reads import ShellReads, shell_reads
@@ -90,6 +92,8 @@ class TranscriptReads:
     pathspecs: set[str] = field(default_factory=set)
     whole_diff: bool = False
     tool_calls: int = 0
+    #: Codex reports each tool call twice under one item id; counted once.
+    codex_items: set[str] = field(default_factory=set)
     #: Lines that parsed as transcript events. Zero means there is no
     #: transcript to judge (a harness that writes plain text), not "read nothing".
     events: int = 0
@@ -178,8 +182,20 @@ def _add_cursor_event(reads: TranscriptReads, event: TranscriptEvent) -> None:
             reads.add_shell(shell_reads(shell_command(_cursor_args(body))))
 
 
+def _add_codex_event(reads: TranscriptReads, event: TranscriptEvent) -> None:
+    item = event.codex_tool_item()
+    if item is None:
+        return
+    if item.id not in reads.codex_items:
+        reads.codex_items.add(item.id)
+        reads.tool_calls += 1
+    command = codex_command(event)
+    if command:
+        reads.add_shell(shell_reads(command))
+
+
 def transcript_reads(stdout: str) -> TranscriptReads:
-    """Every read in a transcript, in either the Claude or the Cursor schema.
+    """Every read in a transcript, in the Claude, Cursor or Codex schema.
 
     Unparseable lines are skipped, as `read_paths` does: a transcript cut off
     mid-line by a kill should not lose every read before the cut.
@@ -200,6 +216,7 @@ def transcript_reads(stdout: str) -> TranscriptReads:
         reads.events += 1
         _add_claude_event(reads, event)
         _add_cursor_event(reads, event)
+        _add_codex_event(reads, event)
     return reads
 
 
