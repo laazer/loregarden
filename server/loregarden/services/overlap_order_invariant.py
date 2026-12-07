@@ -1,9 +1,13 @@
 """Invariant: a no-diff ticket waits on no sibling for files only its plan named.
 
 `sibling_overlap_order` links a ticket to wait for an in-flight sibling whose
-files it claims. A ticket with a `no_diff_reason` changes nothing in its own
-repository, so its plan's `modules_touched` predicts no write there
-(`path_claims._planned_paths`). Before that guard, lg-carry-product-887's
+files it claims. A ticket with a `no_diff_reason` has declared that its branch
+carries no change, whichever of the two reasons holds — its deliverable is
+control-plane state in this repository (an artifact revision, a ticket edit, a
+workflow-template change), or it lands in another repository — so its plan's
+`modules_touched` predicts no write to this tree (`path_claims._planned_paths`,
+which reads the field and not its prose). Before that guard,
+lg-carry-product-887's
 "server/loregarden/ — UNTOUCHED" was read as a claim on every server file, and
 887 was linked to wait on three unrelated siblings. This finds any such edge
 whose overlap no longer stands and removes it.

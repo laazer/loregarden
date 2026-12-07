@@ -15,7 +15,12 @@ So a missing diff now offers answers the control plane carries out:
   stage that found nothing to read;
 - continue without a diff: record why on the ticket (`no_diff_reason`) and run
   the refused stage, so verify and review still judge the criteria (the stage
-  check passes once the reason is set);
+  check passes once the reason is set). There are two reasons an empty branch
+  is correct, and the picks name both: the deliverable is control-plane state
+  in this repository (an artifact revision, a ticket edit, a workflow-template
+  change), or it lands in another repository. lg-code-knowledge-2647 was the
+  first case, every string on this route described only the second, and a
+  person hand-closed it;
 - close the ticket as done, when the work needed no change on this branch;
 - park it (`PARK_OPTION`), as every decision may.
 
@@ -41,13 +46,18 @@ from loregarden.services.requeue import requeue_stage
 from loregarden.services.ticket_stage_control import StageControl
 from sqlmodel import Session
 
+#: Both picks are matched by string equality below, so each has exactly one
+#: spelling: a second accepted one would be the only thing keeping the
+#: "another repository" framing on an operator's screen.
 CONTINUE_OPTION = (
-    "Continue without a diff: its work lands outside this branch by design "
-    "(record that as the ticket's no_diff_reason, then run the refused stage)"
+    "Continue without a diff: this ticket's deliverable is not the tree — "
+    "control-plane state, or another repository (record which as the ticket's "
+    "no_diff_reason, then run the refused stage)"
 )
 CLOSE_DONE_OPTION = (
-    "Close it as done: the work needed no change on this branch "
-    "(it lives in another repository, or nothing here needed changing) and its criteria are met"
+    "Close it as done: the work needed no change on this branch (its deliverable is "
+    "control-plane state, it lives in another repository, or nothing here needed "
+    "changing) and its criteria are met"
 )
 _RERUN_OPTION = "Re-run '{stage}': it should have changed this branch"
 _RERUN_PATTERN = re.compile(r"^Re-run '(?P<stage>[^']+)': it should have changed this branch$")
@@ -95,12 +105,15 @@ def outcome_of(choice: str) -> OrchestratorDecision:
 def _no_diff_reason(approval: Approval, words: str) -> str:
     """Why the branch is empty: the decision taken, and the operator's words when given.
 
-    The pick alone says where; their words ("it is the tinkercg repo") say what,
-    and a bare "yes" relayed from a chat is not a reason on its own.
+    The pick offers two cases and does not say which, so neither may this: it
+    records that the deliverable is not the tree, naming both. Their words ("it
+    is the tinkercg repo") are what say which, and a bare "yes" relayed from a
+    chat is not a reason on its own.
     """
     reason = (
         f"The operator answered the missing-diff decision on '{approval.stage_key}': "
-        "this ticket's work lands outside its branch by design."
+        "this ticket's deliverable is not the tree — control-plane state in this "
+        "repository, or another repository."
     )
     said = words.strip()
     return f"{reason} In their words: {said}" if said else reason
