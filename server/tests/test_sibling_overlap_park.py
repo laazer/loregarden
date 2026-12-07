@@ -387,6 +387,12 @@ def dispatch_fixture(db_session: Session, pair, tmp_path):
     workspace.repo_path = str(repo)
     db_session.add(workspace)
     db_session.commit()
+    # Where `start_run` leaves a dispatched stage: the ticket's cursor is on the
+    # stage its run carries, and the status is RUNNING. Without that the park
+    # lands on a stage the ticket is not sitting on, so it never reaches
+    # AWAITING and `refuse_answering_a_stale_park` refuses the answer — which
+    # no real dispatch can produce.
+    _stage_running(db_session, ticket)
     stage_key = ticket.workflow_stage_key or "implement"
 
     def check(*, waiver: str = "") -> AgentRun | None:
