@@ -112,13 +112,15 @@ PROSE_BODY_EDITS: tuple[BodyEdit, ...] = (
     BodyEdit(
         slug="gatekeeper",
         source_path="agent_context/agents/15_gatekeeper_review/gatekeeper_review_v1.md",
-        before=(
-            "It takes ~640s that way against\n~110s under `-n auto`, which does not fit this "
-            "agent's run budget"
-        ),
+        # The narrowest needle that is unique on each side, rather than a
+        # wrapped multi-line sentence: this paragraph has now been rewrapped
+        # twice by unrelated prose edits, and each rewrap silently stopped the
+        # UPDATE from matching anything.
+        before="budget: two gate runs were killed mid-suite and lost the review with it.",
         after=(
-            "\nMeasured 2026-07-24, it takes ~640s that way against ~110s under `-n auto`.\n"
-            "That does not fit this agent's run budget"
+            "budget: measured 2026-07-24, the server suite serially takes ~640s against "
+            "~110s under `-n auto`.\nTwo gate runs have already been killed mid-suite by "
+            "the run timeout, losing the review with them."
         ),
     ),
     BodyEdit(
