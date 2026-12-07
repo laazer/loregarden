@@ -166,6 +166,7 @@ from loregarden.services.unresolved_ledger import (
 )
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
+from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
 from loregarden.services.worktree_invariants import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     CHECKOUTS_KEEP_THEIR_BRANCH,
@@ -1417,6 +1418,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     AWAITING_STAGES_ARE_ASKED,
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
     HELD_TICKETS_RESUME,
+    WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,

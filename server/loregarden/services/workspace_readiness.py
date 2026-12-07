@@ -15,8 +15,9 @@ Three checks:
 - **Gate commands.** Every command the orchestration profile configures can
   start (`doctor_gate_commands`, the same resolver the doctor's
   `gate_commands_resolve` uses).
-- **Visual declarations.** `.loregarden/instances.yaml` and
-  `.loregarden/review.yaml`, which the visual QA lane needs to drive anything.
+- **Visual declarations.** A launchable instance template, which the visual
+  QA lane needs to drive anything (`visual_qa_result.workspace_declarations`;
+  `.loregarden/review.yaml` is the Review page's runner and is not owed).
   Owed only when the ticket is owed a capture, and that is decided by the
   design stage's own record (`visual_qa_result._no_user_facing_surface`), not
   before. Asking at intake would hold every backend ticket in every workspace
