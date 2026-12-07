@@ -14,6 +14,7 @@ import ast
 import inspect
 import json
 import logging
+from dataclasses import fields
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -2089,3 +2090,26 @@ def test_the_parallel_lane_reads_the_order_off_the_tickets_own_workflow(db_sessi
 
     assert seen == [expected]
     assert "review" in expected and "implement" in expected
+
+
+# --------------------------------------------------------------------------- #
+# Module-shape pins carried from lg-verdict-outcome-135/136
+# --------------------------------------------------------------------------- #
+
+
+def test_ledger_payload_models_exist():
+    assert {f.name for f in fields(ledger.LedgerActor)} >= {"agent_id", "stage_key"}
+    assert hasattr(ledger, "UnresolvedOpenPayload")
+    assert hasattr(ledger, "UnresolvedWaiverPayload")
+    assert hasattr(ledger, "UnresolvedClearPayload")
+
+
+def test_no_gate_producer_import_in_ledger_or_stage_verdict():
+    for relative in ("services/unresolved_ledger.py", "services/stage_verdict.py"):
+        tree = ast.parse((_SOURCE_ROOT / relative).read_text(encoding="utf-8"), filename=relative)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert "gate_producer" not in alias.name
+            if isinstance(node, ast.ImportFrom) and node.module:
+                assert "gate_producer" not in node.module

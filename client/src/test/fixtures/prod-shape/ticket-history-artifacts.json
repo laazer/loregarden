@@ -1452,7 +1452,7 @@
      "required_items_met": 1,
      "schema_version": "1.0",
      "ticket_id": "lg-m5-220",
-     "to_agent": "ui_design_decision",
+     "to_agent": "ui-design-decision",
      "total_required_items": 1
     }
    },
@@ -1464,7 +1464,7 @@
    "run_id": null,
    "stage_key": null,
    "system": false,
-   "title": "handoff planner \u2192 ui_design_decision"
+   "title": "handoff planner \u2192 ui-design-decision"
   },
   {
    "commit_sha": "",
@@ -2392,7 +2392,7 @@
        "status": "complete"
       }
      ],
-     "from_agent": "ui_design_decision",
+     "from_agent": "ui-design-decision",
      "required_items_met": 3,
      "schema_version": "1.0",
      "ticket_id": "lg-m5-220",
@@ -2408,7 +2408,7 @@
    "run_id": null,
    "stage_key": null,
    "system": false,
-   "title": "handoff ui_design_decision \u2192 planner"
+   "title": "handoff ui-design-decision \u2192 planner"
   },
   {
    "commit_sha": "",
@@ -2425,7 +2425,7 @@
    "run_id": "181ec12c-6994-52ca-8b34-6933c0194e8c",
    "stage_key": "ui-design",
    "system": false,
-   "title": "Stage report \u2014 ui-design (ui_design_decision)"
+   "title": "Stage report \u2014 ui-design (ui-design-decision)"
   },
   {
    "commit_sha": "",
@@ -2517,7 +2517,7 @@
      "required_items_met": 3,
      "schema_version": "1.0",
      "ticket_id": "lg-m5-220",
-     "to_agent": "ui_design_decision",
+     "to_agent": "ui-design-decision",
      "total_required_items": 3
     }
    },
@@ -2529,7 +2529,7 @@
    "run_id": null,
    "stage_key": null,
    "system": false,
-   "title": "handoff planner \u2192 ui_design_decision"
+   "title": "handoff planner \u2192 ui-design-decision"
   },
   {
    "commit_sha": "",
@@ -2636,7 +2636,7 @@
        "status": "complete"
       }
      ],
-     "from_agent": "ui_design_decision",
+     "from_agent": "ui-design-decision",
      "required_items_met": 1,
      "schema_version": "1.0",
      "ticket_id": "lg-m5-220",
@@ -2652,7 +2652,7 @@
    "run_id": null,
    "stage_key": null,
    "system": false,
-   "title": "handoff ui_design_decision \u2192 planner"
+   "title": "handoff ui-design-decision \u2192 planner"
   },
   {
    "commit_sha": "",
