@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ChatArtifactsList } from "../ChatArtifactsList";
+import { cardItems } from "../chatVisuals";
 import type { ChatMessageView } from "../chatUtils";
 import { primitiveHistory } from "../primitiveHistory";
 
@@ -32,7 +33,8 @@ function renderArtifacts(messages: ChatMessageView[]) {
   return render(
     <MemoryRouter>
       <ChatArtifactsList
-        entries={primitiveHistory(messages)}
+        items={cardItems(primitiveHistory(messages))}
+        emptyText=""
         onShowInChat={() => {}}
         onSubmit={() => {}}
       />

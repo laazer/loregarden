@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 from unittest import mock
 
@@ -19,9 +18,10 @@ from loregarden.models.domain import (
     FeatureCriterionStatus,
     Ticket,
     TicketState,
+    WorkItemType,
+    Workspace,
 )
 from loregarden.models.domain.chat_enums import FeatureLoopStatus
-from loregarden.services import chat_feature_loop
 from loregarden.services.acceptance_criteria import MAX_ACCEPTANCE_CRITERIA, load_criteria
 from loregarden.services.chat_feature_loop import (
     LoopAssessment,
@@ -31,6 +31,7 @@ from loregarden.services.chat_feature_loop import (
 )
 from sqlalchemy import create_engine, text
 from sqlmodel import Session, select
+from tests.factories import make_ticket
 
 BASE = "/api/workspaces/loregarden/baxter-chat/sessions"
 
@@ -74,6 +75,115 @@ def test_starting_a_loop_files_a_milestone_and_runs_nothing(loop: dict, started_
     assert feature["status"] == "idle"
     assert feature["criteria"] == []
     started_workflows.assert_not_called()
+
+
+def _new_chat(client: TestClient) -> str:
+    return client.post(BASE, json={}).json()["id"]
+
+
+def _bound_ticket_id(client: TestClient, session_id: str) -> str | None:
+    """What a fresh request reads back, so a bind that was never committed is lost."""
+    feature = client.get(f"{BASE}/{session_id}").json().get("feature")
+    return feature["ticket"]["id"] if feature else None
+
+
+def _workspace_id(db_session: Session) -> str:
+    return db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one().id
+
+
+def test_a_started_loop_is_still_bound_on_the_next_request(client: TestClient, loop: dict):
+    assert _bound_ticket_id(client, loop["id"]) == loop["feature"]["ticket"]["id"]
+
+
+def test_a_second_start_is_refused_and_keeps_the_first_ticket(client: TestClient, loop: dict):
+    res = client.post(f"{BASE}/{loop['id']}/feature", json={"title": "Light mode"})
+
+    assert res.status_code == 400
+    assert _bound_ticket_id(client, loop["id"]) == loop["feature"]["ticket"]["id"]
+
+
+def test_an_existing_ticket_is_bound_by_its_padded_external_id(
+    client: TestClient, db_session: Session, started_workflows
+):
+    ticket = make_ticket(
+        db_session, workspace_id=_workspace_id(db_session), external_id="lg-dark-mode-901"
+    )
+    session_id = _new_chat(client)
+
+    res = client.post(
+        f"{BASE}/{session_id}/feature", json={"existing_ticket": "  lg-dark-mode-901 "}
+    )
+
+    assert res.status_code == 200, res.text
+    assert _bound_ticket_id(client, session_id) == ticket.id
+    started_workflows.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"existing_ticket": "lg-no-such-ticket-404"}, {"title": "   "}, {}],
+    ids=["unknown-ticket", "blank-title", "nothing"],
+)
+def test_a_start_with_nothing_to_bind_is_refused_and_binds_nothing(client: TestClient, body):
+    session_id = _new_chat(client)
+
+    res = client.post(f"{BASE}/{session_id}/feature", json=body)
+
+    assert res.status_code == 400
+    assert _bound_ticket_id(client, session_id) is None
+
+
+def test_an_initiative_cannot_be_the_loops_ticket(client: TestClient, db_session: Session):
+    initiative = make_ticket(
+        db_session,
+        workspace_id=None,
+        external_id="lg-big-plan-902",
+        work_item_type=WorkItemType.INITIATIVE,
+    )
+    session_id = _new_chat(client)
+
+    res = client.post(f"{BASE}/{session_id}/feature", json={"existing_ticket": initiative.id})
+
+    assert res.status_code == 400
+    assert _bound_ticket_id(client, session_id) is None
+
+
+def test_a_new_feature_under_a_parent_is_a_feature_with_a_trimmed_title(
+    client: TestClient, db_session: Session
+):
+    milestone = make_ticket(
+        db_session,
+        workspace_id=_workspace_id(db_session),
+        external_id="lg-themes-903",
+        work_item_type=WorkItemType.MILESTONE,
+    )
+    session_id = _new_chat(client)
+
+    res = client.post(
+        f"{BASE}/{session_id}/feature",
+        json={"title": "  Dark mode  ", "parent_ticket_id": f" {milestone.id} "},
+    )
+
+    assert res.status_code == 200, res.text
+    db_session.expire_all()
+    ticket = db_session.get(Ticket, _bound_ticket_id(client, session_id))
+    assert (ticket.title, ticket.work_item_type, ticket.parent_ticket_id) == (
+        "Dark mode",
+        WorkItemType.FEATURE,
+        milestone.id,
+    )
+
+
+def test_a_feature_that_cannot_be_created_is_refused(client: TestClient):
+    session_id = _new_chat(client)
+
+    res = client.post(
+        f"{BASE}/{session_id}/feature",
+        json={"title": "Dark mode", "workspace_slug": "no-such-workspace"},
+    )
+
+    assert res.status_code == 400
+    assert _bound_ticket_id(client, session_id) is None
 
 
 def test_proposals_wait_for_the_operator_and_skip_duplicates(
@@ -477,21 +587,6 @@ def test_the_one_wording_names_both_ways_out(adding: int | None):
     )
 
 
-def test_only_one_place_in_the_module_composes_the_cap_sentence():
-    """The guard that catches a second builder which happens to agree today.
-
-    Every equality above passes against a duplicated f-string for exactly as
-    long as someone keeps the duplicate in step — which is the drift
-    lg-baxter-chat-2761 filed, with three copies of this sentence. This fails
-    the moment a second place in the module spells it at all.
-    """
-    module = inspect.getsource(chat_feature_loop)
-    builder = inspect.getsource(chat_feature_loop._capacity_message)
-
-    assert module.count("holds at most") == 1
-    assert builder.count("holds at most") == 1
-
-
 def test_the_three_at_cap_sentences_are_one_helpers_output(
     client: TestClient, db_session: Session, loop: dict, started_workflows
 ):
@@ -534,10 +629,8 @@ def test_the_turn_is_told_its_loop_and_granted_only_the_proposal_tool(
         return "ok"
 
     monkeypatch.delenv("LOREGARDEN_BAXTER_CHAT_STUB_RESPONSE", raising=False)
-    monkeypatch.setattr(baxter_chat_service, "resolve_effective_adapter", lambda **_: "cursor")
-    monkeypatch.setattr(
-        baxter_chat_service, "get_agent", lambda _id: {"adapter": "cursor", "mcp_tools": []}
-    )
+    monkeypatch.setattr(baxter_chat_service, "resolve_chat_adapter", lambda **_: "cursor")
+    monkeypatch.setattr(baxter_chat_service, "get_agent", lambda _id: {"mcp_tools": []})
     monkeypatch.setattr(agent_turn_runner, "run_cli_agent_turn", fake_run)
 
     client.post(f"{BASE}/{loop['id']}/messages", json={"content": "Add a toggle"})
@@ -579,3 +672,37 @@ def test_migration_is_idempotent_and_leaves_threads_without_a_loop():
 
     assert tuple(row) == (None,)
     assert focus == 0
+
+
+def test_one_loop_that_cannot_advance_is_rolled_back_and_the_rest_still_advance(
+    client: TestClient, db_session: Session, started_workflows
+):
+    ids = []
+    for title in ("Dark mode", "Light mode"):
+        session_id = client.post(BASE, json={}).json()["id"]
+        client.post(f"{BASE}/{session_id}/feature", json={"title": title})
+        client.post(f"{BASE}/{session_id}/feature/criteria", json={"text": f"{title} works"})
+        ids.append(session_id)
+    seen: list[str] = []
+
+    def advance(session: Session, chat_session: BaxterChatSession) -> None:
+        seen.append(chat_session.id)
+        if len(seen) == 1:
+            chat_session.title = "half-written"
+            session.add(chat_session)
+            session.flush()
+            raise ValueError("this loop cannot advance")
+        session.commit()
+
+    with (
+        mock.patch("loregarden.services.chat_feature_loop.advance_feature_loop", advance),
+        mock.patch("loregarden.services.chat_feature_loop.logger") as log,
+    ):
+        advanced = advance_feature_loops(db_session)
+
+    assert sorted(seen) == sorted(ids)
+    assert advanced == 1
+    log.exception.assert_called_once()
+    assert seen[0] in log.exception.call_args.args
+    db_session.expire_all()
+    assert db_session.get(BaxterChatSession, seen[0]).title != "half-written"

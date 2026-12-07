@@ -60,8 +60,12 @@ def canonical_url(kind: SurveySourceKind, raw: str) -> str:
     return raw.strip()
 
 
+#: Every admission card's title starts with this (`services.intervention_metric`).
+ADMISSION_TITLE_PREFIX = "Admit reference source: "
+
+
 def admission_title(source: SurveySource) -> str:
-    return f"Admit reference source: {source.url}"
+    return f"{ADMISSION_TITLE_PREFIX}{source.url}"
 
 
 @dataclass

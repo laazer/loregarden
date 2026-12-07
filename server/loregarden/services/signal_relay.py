@@ -27,6 +27,13 @@ class Terminated(BaseException):
         self.signum = signum
 
 
+#: What `SignalRelay.run` returns for a command stopped at its timeout: the
+#: status coreutils' `timeout` uses, so a hook reads it the way it reads that.
+EXIT_TIMED_OUT = 124
+#: How long a timed-out command has between SIGTERM and SIGKILL.
+TIMEOUT_GRACE_SECONDS = 10.0
+
+
 class SignalRelay:
     """Who a SIGTERM, SIGHUP or SIGINT is for, across the whole run.
 
@@ -44,6 +51,12 @@ class SignalRelay:
     def __init__(self) -> None:
         self._child: subprocess.Popen | None = None
         self._previous: dict[int, Any] = {}
+        #: The last signal this process forwarded to the command, if any. A
+        #: command that then dies of it was stopped by whoever sent it here,
+        #: not by the host running out of room.
+        self.forwarded: int | None = None
+        #: Whether `run` stopped the command for outliving its timeout.
+        self.timed_out = False
 
     def __enter__(self) -> SignalRelay:
         for sig in (*self._FORWARDED, signal.SIGINT):
@@ -59,10 +72,36 @@ class SignalRelay:
     def _on_signal(self, number: int, _frame: object) -> None:
         if self._child is None:
             raise Terminated(number)
+        self.forwarded = number
         self._child.send_signal(number)
 
-    def run(self, command: Sequence[str], env: Mapping[str, str], cwd: Path | None) -> int:
+    def run(
+        self,
+        command: Sequence[str],
+        env: Mapping[str, str],
+        cwd: Path | None,
+        *,
+        timeout: float | None = None,
+    ) -> int:
+        """The command's status (128+N for signal N).
+
+        `timeout` bounds how long it runs, not how long anything waited before
+        it: past it the command gets SIGTERM, then SIGKILL after
+        `TIMEOUT_GRACE_SECONDS`, and the status is `EXIT_TIMED_OUT`. Recorded as
+        forwarded, since it was this process that stopped it.
+        """
         signal.signal(signal.SIGINT, lambda _number, _frame: None)
         self._child = subprocess.Popen(list(command), env=dict(env), cwd=cwd)  # noqa: S603 — the caller's command
-        code = self._child.wait()
+        try:
+            code = self._child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.timed_out = True
+            self.forwarded = signal.SIGTERM
+            self._child.terminate()
+            try:
+                self._child.wait(timeout=TIMEOUT_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                self._child.kill()
+                self._child.wait()
+            return EXIT_TIMED_OUT
         return 128 - code if code < 0 else code

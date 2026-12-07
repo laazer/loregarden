@@ -212,6 +212,35 @@ export function asRecordTable(value: unknown): RecordTable | null {
   return { columns: shown, rows };
 }
 
+export interface CapturedShot {
+  captureId: string;
+  caption: string;
+  scene: string;
+}
+
+/** A stored capture's file name — the server's `review_kit._CAPTURE_ID`. */
+const CAPTURE_ID = /^[0-9a-f]{32}\.(png|jpg|gif|webp)$/;
+const SHOT_KEYS = new Set(["capture_id", "caption", "scene"]);
+
+/**
+ * `[{capture_id, caption, scene?}, …]` — a review kit's screenshots. As a table
+ * it showed the file name where the picture belongs.
+ */
+export function asCapturedShots(value: unknown): CapturedShot[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const shots: CapturedShot[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.capture_id !== "string" || !CAPTURE_ID.test(item.capture_id)) return null;
+    if (Object.keys(item).some((key) => !SHOT_KEYS.has(key))) return null;
+    shots.push({
+      captureId: item.capture_id,
+      caption: typeof item.caption === "string" ? item.caption : "",
+      scene: typeof item.scene === "string" ? item.scene : "",
+    });
+  }
+  return shots;
+}
+
 export interface DiffLine {
   /** `h` hunk header, `a` added, `d` deleted, `c` context — the diff artifact's encoding. */
   type: string;

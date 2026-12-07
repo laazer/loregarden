@@ -43,6 +43,28 @@ def resolve_run_root(session: Session, run: AgentRun, workspace_root: Path) -> P
     return path
 
 
+def empty_repo_path_reason(workspace: Workspace) -> str | None:
+    """Why `workspace` records no path at all, or None when it records one.
+
+    The empty string is not a path. `resolve_repo_path` maps it onto
+    loregarden's own checkout, which is a git repository — so a workspace
+    recorded that way reads as ready, and anything that writes at a workspace
+    root would write into loregarden itself and report it already done. Two
+    *active* workspaces (`ws`, `other-tenant`) are recorded that way, measured
+    read-only on the live database 2026-12-05.
+
+    `loregarden`'s own recorded "." is a path and keeps meaning its own root;
+    only the empty string is refused.
+    """
+    if workspace.repo_path.strip():
+        return None
+    return (
+        f"Workspace {workspace.slug} records an empty repo_path, so it has no repository: "
+        "the empty string is not a path, and resolving it would reach loregarden's own "
+        "checkout. Set repo_path to this project's checkout."
+    )
+
+
 def resolve_repo_path(raw: str) -> Path:
     """Where a workspace ``repo_path`` points: relative paths are from loregarden's own root."""
     path = Path(raw.strip() or ".")

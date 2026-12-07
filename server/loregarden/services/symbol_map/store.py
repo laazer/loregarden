@@ -127,6 +127,8 @@ class SymbolLocation:
     line: int
     parent: str
     extractor_tier: ExtractorTier
+    #: `sym1:<32 hex>`, or "" for a tier that produces none (368).
+    fingerprint: str = ""
 
 
 @dataclass(frozen=True)
@@ -164,11 +166,10 @@ def extraction_for(repo_root: Path, path: str) -> FileExtraction:
 
     A file of an unsupported language is NEVER read — which is also why a
     binary path cannot raise a decode error. A supported one is, and git
-    lists paths the filesystem will not produce bytes for: a file deleted but
-    not yet committed as deleted (every mid-edit working tree) and a symlink
-    whose target is gone. A read failure is a parse failure, recorded on the
-    row and counted on the report; the alternative loses the whole map over
-    one path.
+    lists paths the filesystem will not produce bytes for: a symlink whose
+    target is gone, a file without read permission, one deleted since it was
+    listed. A read failure is a parse failure, recorded on the row and counted
+    on the report; the alternative loses the whole map over one path.
     """
     language = detect(path)
     if language is SourceLanguage.OTHER:
@@ -344,6 +345,7 @@ def apply_extractions(
                 kind=symbol.kind,
                 line=symbol.line,
                 parent=symbol.parent,
+                fingerprint=symbol.fingerprint,
             )
             for symbol in extraction.symbols
         )
@@ -362,6 +364,7 @@ def _location(row: SymbolMapSymbol, path: str, tier: ExtractorTier) -> SymbolLoc
         line=row.line,
         parent=row.parent,
         extractor_tier=tier,
+        fingerprint=row.fingerprint,
     )
 
 

@@ -4,6 +4,13 @@
 into items given the data. This module is the half that has to touch the
 workspace — reading the ticket's branch diff to find the scenes a playtest gate
 should tell the operator to open — and keeps that git work out of the core.
+
+It also decides *whose* checklist a gate shows. A stage's checklist is written
+once for every ticket the workflow will ever run; the review kit is written by
+the agent that just looked at this change. On blobert-sprite-studio-189 the
+sprite-batch gate asked the operator to "play each loop" of a style sheet that
+had no frames, while the visual-review kit beside it said exactly what to judge.
+Where a kit has steps, they are the checklist.
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ from loregarden.models.domain import Ticket
 from loregarden.services.artifact_service import git_base_ref
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.review_kit import ReviewStep, TicketReviewKit
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
@@ -50,6 +58,12 @@ def resolve_playtest_scenes(session: Session, ticket: Ticket) -> list[str] | Non
     base ref was unavailable, and the caller must keep the play-the-scenes step
     in generic form rather than dropping it.
     """
+    files = _branch_files(session, ticket)
+    return None if files is None else _scene_files(files)
+
+
+def _branch_files(session: Session, ticket: Ticket) -> list[str] | None:
+    """Files the ticket's branch changes and keeps, or None if that can't be read."""
     workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         return None
@@ -67,21 +81,28 @@ def resolve_playtest_scenes(session: Session, ticket: Ticket) -> list[str] | Non
     proc = _git(repo_root, "diff", "--name-only", "--diff-filter=d", f"{base}...{branch}")
     if proc.returncode != 0:
         return None
-    return _scene_files(proc.stdout or "")
+    return _file_names(proc.stdout or "")
 
 
-def _scene_files(names: str) -> list[str]:
-    return sorted(
-        line.strip() for line in names.splitlines() if line.strip().endswith(SCENE_SUFFIXES)
-    )
+def _file_names(output: str) -> list[str]:
+    return sorted(line.strip() for line in output.splitlines() if line.strip())
 
 
-def resolve_review_scenes(session: Session, ticket: Ticket) -> list[str] | None:
-    """Scenes a reviewer should open for ``ticket``, read from its own change set.
+def _scene_files(names: list[str]) -> list[str]:
+    return [name for name in names if name.endswith(SCENE_SUFFIXES)]
+
+
+def review_scenes(files: list[str] | None) -> list[str] | None:
+    """The scenes among a ticket's changed files, keeping "could not read" apart from none."""
+    return None if files is None else _scene_files(files)
+
+
+def resolve_review_files(session: Session, ticket: Ticket) -> list[str] | None:
+    """Files ``ticket`` changes, read from its own change set; None when git could not say.
 
     A landed ticket's branch diff against the base goes empty once its
     integration branch reaches the base, which is exactly when a reviewer of
-    the combined build still needs the scene list. A landing merge
+    the combined build still needs the list. A landing merge
     (``landed_sha`` with two parents) holds the ticket's change set on its own:
     ``landed_sha^1..landed_sha``. A fast-forward landing has no such boundary,
     so it falls back to the branch diff, as an unlanded ticket does.
@@ -100,12 +121,12 @@ def resolve_review_scenes(session: Session, ticket: Ticket) -> list[str] | None:
                 ticket.landed_sha,
             )
             if proc.returncode == 0:
-                return _scene_files(proc.stdout or "")
+                return _file_names(proc.stdout or "")
             logger.warning(
                 "could not diff landing %s of %s: %s",
                 ticket.landed_sha[:10], ticket.external_id, proc.stderr.strip(),
             )  # fmt: skip
-    return resolve_playtest_scenes(session, ticket)
+    return _branch_files(session, ticket)
 
 
 def expand_gate_checklist_for_ticket(
@@ -121,3 +142,27 @@ def expand_gate_checklist_for_ticket(
     if any(item.strip() == PLAYTEST_SCENES_PLACEHOLDER for item in checklist):
         scenes = resolve_playtest_scenes(session, ticket)
     return expand_gate_checklist(ticket, checklist, scenes=scenes)
+
+
+def review_step_item(step: ReviewStep) -> str:
+    """One review-kit step as a checklist line: what to do, what right looks like, and wrong."""
+    item = f"{step.action.strip()} Expect: {step.expect.strip()}"
+    if step.wrong_if.strip():
+        item += f" Wrong if: {step.wrong_if.strip()}"
+    return item
+
+
+def gate_checklist_for_ticket(
+    session: Session,
+    ticket: Ticket,
+    checklist: list[str],
+    kit: TicketReviewKit | None,
+) -> list[str]:
+    """What a human gate on ``ticket`` asks the operator to judge.
+
+    The ticket's review kit steps when it has any, since they were written for
+    this change; otherwise the stage's own checklist, expanded for the ticket.
+    """
+    if kit is not None and kit.steps:
+        return [review_step_item(step) for step in kit.steps]
+    return expand_gate_checklist_for_ticket(session, ticket, checklist)

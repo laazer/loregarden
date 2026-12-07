@@ -27,7 +27,7 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.services.autopilot_schedule import _tick, run_schedule
-from loregarden.services.autopilot_timing import load_schedule, load_stops
+from loregarden.services.autopilot_timing import load_schedule, load_stops, stops_at
 from loregarden.services.initiative_autopilot import (
     AutopilotRefusedError,
     run_autopilot,
@@ -256,6 +256,30 @@ def test_a_window_turns_it_on_and_closes_the_run_it_opened(db_session, workspace
     assert not plan.autopilot
     assert not plan.autopilot_window_owns
     assert _actions(db_session, root)[-1][0] == AutopilotAction.STOPPED
+
+
+def test_a_run_its_window_opened_stops_when_the_window_closes(db_session, workspaces, queue):
+    root = _parent(db_session, workspaces[0])
+    _windowed(db_session, root, OVERNIGHT_WEEKDAYS)
+    run_schedule(db_session, root.id, TUE_2300)
+    plan = _plan(db_session, root)
+
+    assert stops_at(plan, TUE_2300) == TUE_2300 + timedelta(hours=7)
+    # Asked between occurrences, the window ends nothing.
+    assert stops_at(plan, TUE_2300 + timedelta(hours=8)) is None
+
+
+def test_a_plan_that_is_off_stops_at_nothing(db_session, workspaces, queue):
+    root = _parent(db_session, workspaces[0])
+    deadline = utcnow() + timedelta(hours=3)
+    set_autopilot(
+        db_session, root.id, AutopilotUpdate(stops=[DeadlineStop(at=deadline)]), actor="t"
+    )
+    plan = _plan(db_session, root)
+    assert not plan.autopilot
+    assert load_stops(plan)
+
+    assert stops_at(plan, utcnow()) is None
 
 
 def test_turning_it_off_mid_window_is_not_overruled(db_session, workspaces, queue):

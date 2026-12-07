@@ -57,6 +57,7 @@ class _HandoffBody(BaseModel):
     from_agent: str
     to_agent: str
     required_items_met: int | None = None
+    required_items_proven: int | None = None
     total_required_items: int | None = None
     checklist: list[HandoffItem] = []
     note: str = ""
@@ -79,6 +80,9 @@ class HandoffEntry(BaseModel):
     from_agent: str
     to_agent: str
     required_items_met: int | None
+    #: Required items whose claim still stands; None on a handoff written before
+    #: the count had its own field, when `required_items_met` was that count.
+    required_items_proven: int | None
     total_required_items: int | None
     checklist: list[HandoffItem]
     note: str
@@ -147,6 +151,7 @@ def _entry(artifact: Artifact, ticket: Ticket, workspace_slug: str) -> HandoffEn
         from_agent=body.from_agent if body else "",
         to_agent=body.to_agent if body else "",
         required_items_met=body.required_items_met if body else None,
+        required_items_proven=body.required_items_proven if body else None,
         total_required_items=body.total_required_items if body else None,
         checklist=body.checklist if body else [],
         note=body.note if body else "",

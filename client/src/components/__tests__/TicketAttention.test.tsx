@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 
 import type { TicketDetail } from "../../api/client";
 import type { MonitorFinding } from "../../api/types";
-import { formatRelativeAge } from "../../lib/timestamps";
+import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
 import { navigateToTicketTab } from "../../lib/useAppNavigation";
 import { useReaderStore } from "../../state/readerStore";
 import { TicketAttention } from "../TicketAttention";
@@ -111,6 +111,31 @@ describe("the block", () => {
 
     await waitFor(() => expect(monitorFindings).toHaveBeenCalled());
     expect(screen.queryByRole("region", { name: "Needs attention" })).not.toBeInTheDocument();
+  });
+});
+
+describe("every fallback provider unavailable", () => {
+  it("parked: names the earliest reset in the reader's own date and time", async () => {
+    const block =
+      "Every provider is unavailable — waiting until 2026-12-07T14:20:00Z. Stage 'implement' could not move to another provider:\n- Codex CLI: out of quota, until 2026-12-07T14:20:00Z";
+    renderStrip(ticket({ state: "blocked", blocking_issues: block }));
+
+    const local = formatLocalTimestamp("2026-12-07T14:20:00Z");
+    expect(await screen.findByText(`Every provider is unavailable — waiting until ${local}. Stage 'implement' could not move to another provider:`)).toBeInTheDocument();
+    expect(screen.queryByText(/2026-12-07T14:20:00Z/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Timeline" })).toBeInTheDocument();
+  });
+
+  it("blocked: names each provider and why on one line, the detail one Read away", async () => {
+    const block =
+      "Every provider is unavailable — Codex CLI out of quota, Claude Code not signed in. Stage 'implement' could not move to another provider:\n- Codex CLI: out of quota, until someone clears it\n- Claude Code: not signed in, until someone clears it";
+    renderStrip(ticket({ state: "blocked", blocking_issues: block }));
+
+    expect(
+      await screen.findByText(/^Every provider is unavailable — Codex CLI out of quota, Claude Code not signed in\./),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Read" }));
+    expect(String(useReaderStore.getState().document?.content)).toContain("Claude Code: not signed in, until someone clears it");
   });
 });
 

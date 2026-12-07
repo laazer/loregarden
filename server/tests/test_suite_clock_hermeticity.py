@@ -25,12 +25,28 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from tests.source_ast import parse_source
+
 TESTS_DIR = Path(__file__).parent
 
 #: Identifier fragments that mark a value as a *measured* quantity rather than a
 #: configured one. A bound on `DISCOVERY_TIMEOUT_SECONDS` is an assertion about a
 #: constant and cannot fail under load; a bound on `elapsed` can.
-MEASURED = ("elapsed", "duration", "_ms", "seconds", "secs", "took", "latency", "runtime", "wall")
+MEASURED = (
+    "elapsed",
+    "duration",
+    "_ms",
+    "seconds",
+    "secs",
+    "took",
+    "latency",
+    "runtime",
+    "wall",
+    "waited",
+    "spread",
+    "monotonic",
+    "perf_counter",
+)
 
 #: Bounds that must stay real, with the reason each one does. AC4 of the ticket:
 #: named here so a future blanket clock fixture cannot disable them silently.
@@ -87,6 +103,8 @@ def _identifier(node: ast.expr) -> str:
             return name
         case ast.Attribute(attr=attr):
             return attr
+        case ast.Call(func=ast.Name(id="max" | "min" | "round"), args=[first, *_]):
+            return _identifier(first)
         case ast.Subscript(value=inner) | ast.Call(func=inner):
             return _identifier(inner)
         case ast.BinOp(left=left, right=right):
@@ -149,7 +167,7 @@ def _caps_a_duration(comparison: ast.Compare) -> bool:
 def _bounds_in(source: str) -> list[str]:
     """Every `assert` that caps a measured duration with a numeric literal."""
     found: list[str] = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(parse_source(source)):
         if not isinstance(node, ast.Assert):  # py-org: allow-isinstance
             continue
         for comparison in ast.walk(node.test):
@@ -160,15 +178,33 @@ def _bounds_in(source: str) -> list[str]:
     return found
 
 
-def test_no_unreviewed_absolute_bound_on_a_measured_duration():
-    """Every such bound is either gone or named in ALLOWED with its reason."""
-    unreviewed: list[str] = []
+def _flagged() -> list[tuple[str, str]]:
+    """(file name, expression) for every flagged bound in the suite but this file.
+
+    A flagged bound names its quantity, so its file's text holds a MEASURED
+    fragment; files without one are not parsed. Parsing every test module was
+    most of a 10s test on CI. `test_the_allowlist_has_no_stale_entries` reads
+    the same list, so a filter that dropped a real bound fails it.
+    """
+    found: list[tuple[str, str]] = []
     for path in sorted(TESTS_DIR.rglob("test_*.py")):
         if path.name == Path(__file__).name:
             continue
-        for expression in _bounds_in(path.read_text()):
-            if (path.name, expression) not in ALLOWED:
-                unreviewed.append(f"{path.name}: {expression}")
+        source = path.read_text()
+        lowered = source.lower()
+        if "assert" not in source or not any(f in lowered for f in MEASURED):
+            continue
+        found.extend((path.name, expression) for expression in _bounds_in(source))
+    return found
+
+
+def test_no_unreviewed_absolute_bound_on_a_measured_duration():
+    """Every such bound is either gone or named in ALLOWED with its reason."""
+    unreviewed = [
+        f"{name}: {expression}"
+        for name, expression in _flagged()
+        if (name, expression) not in ALLOWED
+    ]
 
     assert not unreviewed, (
         "These assertions bound a measured duration by an absolute literal, so they "
@@ -188,6 +224,13 @@ def test_the_scan_finds_the_defect_it_was_built_from():
         "def test_x():\n    _assemble(session)\n    assert _rows(db, run.id)[0].elapsed_ms < 250\n"
     )
     assert _bounds_in(regressed) == ["_rows(db, run.id)[0].elapsed_ms < 250"]
+
+
+def test_a_duration_is_seen_under_the_other_names_it_goes_by():
+    """Four shapes the first scan missed, two of which failed a push under load."""
+    bounds = ["waited < 1.0", "spread < 0.75", "max(elapsed) < 10.0", "time.monotonic() - t < 1.0"]
+    for bound in bounds:
+        assert _bounds_in(f"def test_x():\n    assert {bound}\n") == [bound]
 
 
 def test_a_configured_constant_is_not_a_measured_duration():
@@ -212,11 +255,7 @@ def test_the_allowlist_has_no_stale_entries():
     """An entry that no longer matches anything is fiction, and fiction in a
     waiver table is how the table stops being read. If a bound was fixed or
     rewritten, its reason goes with it."""
-    flagged = set()
-    for path in sorted(TESTS_DIR.rglob("test_*.py")):
-        if path.name == Path(__file__).name:
-            continue
-        flagged.update((path.name, expression) for expression in _bounds_in(path.read_text()))
+    flagged = set(_flagged())
 
     stale = sorted(set(ALLOWED) - flagged)
     assert not stale, (

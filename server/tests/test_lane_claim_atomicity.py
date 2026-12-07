@@ -31,6 +31,7 @@ from loregarden.services.parallel_queue import claim_free_slot
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.ticket_service import TicketService
 from sqlmodel import select
+from tests.factories import make_runnable
 
 
 @pytest.fixture(name="lanes")
@@ -46,11 +47,16 @@ def lanes_fixture(db_session) -> QueueLaneService:
 
 
 def _ticket(db_session, title: str) -> Ticket:
-    return TicketService(db_session).create_ticket(
+    ticket = TicketService(db_session).create_ticket(
         workspace_slug="loregarden",
         title=title,
         work_item_type=WorkItemType.MILESTONE,
     )
+    # A leaf with no acceptance criteria is held at every work driver
+    # (lg-work-model-2853 AC1), and this suite is about lane dispatch, not
+    # about the hold, so its tickets say they are runnable work.
+    make_runnable(db_session, ticket)
+    return ticket
 
 
 def _free_lane_one(db_session) -> AgentSlot:

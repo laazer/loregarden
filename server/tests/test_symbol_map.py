@@ -28,6 +28,7 @@ import difflib
 import logging
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 from unittest import mock
@@ -36,6 +37,7 @@ import pytest
 from loregarden.config import settings
 from loregarden.db.migrations import MIGRATIONS
 from loregarden.db.versions import symbol_map as symbol_map_migration
+from loregarden.db.versions import symbol_map_fingerprint as fingerprint_migration
 from loregarden.models.domain import (
     ExtractorTier,
     Freshness,
@@ -61,6 +63,7 @@ from loregarden.services.symbol_map import (
 )
 from loregarden.services.symbol_map import extract as extract_module
 from loregarden.services.symbol_map import partitions as partitions_module
+from loregarden.services.symbol_map import refresh as refresh_module
 from loregarden.services.symbol_map import sources as sources_module
 from loregarden.services.symbol_map import store as store_module
 from loregarden.services.symbol_map.checkout_identity import identify
@@ -70,6 +73,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from tests.import_scan import imported_names
+from tests.repo_templates import from_template
 from tests.symbol_map_repos import (  # noqa: F401 - fixtures resolved by name
     BARREL_MODULE,
     OVERLOAD_MODULE,
@@ -200,9 +204,15 @@ def test_the_migration_builds_all_three_tables_and_exactly_five_named_indexes(mi
 def test_the_models_index_set_equals_the_migrations_index_set(migrated_engine):
     """AC3 wants equality, not containment: a model index the migration never
     builds exists in every test database and in no live one, so the query it
-    was declared for is a table scan only in production."""
+    was declared for is a table scan only in production.
+
+    Both migrations run, because the models carry the union: 368 added
+    `ix_symbol_map_symbol_fingerprint` in its own append-only module rather
+    than editing this one, and the equality is over what a live database
+    actually ends up with."""
     with migrated_engine.begin() as conn:
         symbol_map_migration.m_symbol_map(conn)
+        fingerprint_migration.m_symbol_map_fingerprint(conn)
 
     declared = {
         name for model in MODELS_BY_TABLE.values() for name in _declared_constraint_names(model)
@@ -210,6 +220,7 @@ def test_the_models_index_set_equals_the_migrations_index_set(migrated_engine):
     built = {name for table in EXPECTED_INDEXES for name in _indexes(migrated_engine, table)}
 
     assert declared == built
+    assert "ix_symbol_map_symbol_fingerprint" in built
 
 
 def test_running_the_migration_twice_is_a_no_op(migrated_engine):
@@ -242,6 +253,9 @@ def test_the_migration_is_registered_once_after_the_code_signals_migration():
     follows. The id is permanent: the database records it, and renaming it
     runs the body again under the new name.
 
+    lg-code-knowledge-368 appends `20261118_symbol_map_fingerprint` beside it,
+    for the same reason and under the same rule.
+
     lg-code-knowledge-284 appends `20261118_symbol_map_refresh` beside it.
     That one is its own ticket's test (`test_symbol_map_refresh.py` asserts it
     is registered AFTER this one, which is the ordering that matters); what
@@ -255,10 +269,15 @@ def test_the_migration_is_registered_once_after_the_code_signals_migration():
 
 
 def test_the_symbol_set_is_relational_and_carries_no_source_text(migrated_engine):
-    """AC2: a row per symbol, and none of the four columns the ticket rules
-    out. A JSON blob makes both primary operations a deserialize-and-scan."""
+    """AC2: a row per symbol, and none of the columns the ticket rules out. A
+    JSON blob makes both primary operations a deserialize-and-scan.
+
+    368 added `fingerprint` — a 36-character scheme-prefixed digest, not source
+    text — and deliberately did NOT add `end_line`: `ast.unparse` needs no
+    extent, so the row stays as narrow as 281 left it plus one key."""
     with migrated_engine.begin() as conn:
         symbol_map_migration.m_symbol_map(conn)
+        fingerprint_migration.m_symbol_map_fingerprint(conn)
 
     for table in EXPECTED_INDEXES:
         columns = _columns(migrated_engine, table)
@@ -277,6 +296,7 @@ def test_the_symbol_set_is_relational_and_carries_no_source_text(migrated_engine
         "kind",
         "line",
         "parent",
+        "fingerprint",
     }
     for forbidden in ("source", "body", "text", "end_line", "content_hash"):
         assert forbidden not in symbols
@@ -354,10 +374,14 @@ def test_the_identity_is_derived_in_exactly_one_module():
     """AC4 / AC2.2. A second derivation is where a correct-looking answer gets
     reported: the two spellings disagree and nothing says which one wrote the
     row."""
+    # `fingerprint.py` (368) also hashes, but it hashes a symbol's unparsed
+    # SOURCE and never a path — it is the other content hash in the package,
+    # not a second spelling of the checkout identity. Excluded by name so a
+    # third hashing module still reds this test.
     deriving = [
         module.name
         for module in _package_modules()
-        if "sha256" in module.read_text(encoding="utf-8")
+        if "sha256" in module.read_text(encoding="utf-8") and module.name != "fingerprint.py"
     ]
 
     assert deriving == ["checkout_identity.py"]
@@ -708,6 +732,13 @@ def test_extract_answers_for_every_input_and_raises_for_none(path, data):
     assert isinstance(result.symbols, list)  # py-org: allow-isinstance - shape of a return value
 
 
+def test_a_language_no_tier_claims_is_unsupported_even_when_it_reads_like_code():
+    result = extract("notes.txt", b"export function looksLikeTypeScript() {}\n")
+
+    assert result.parse_status is ParseStatus.UNSUPPORTED_LANGUAGE
+    assert result.symbols == []
+
+
 def test_extract_knows_nothing_about_a_session_git_or_the_filesystem():
     """AC12 / AC4.8. The dispatcher is pure; reading happens in the build loop,
     which hands it the path and the bytes."""
@@ -1009,14 +1040,16 @@ def test_the_package_never_reads_the_workspaces_recorded_repo_path():
         assert "repo_path" not in module.read_text(encoding="utf-8"), module.name
 
 
-def test_the_public_surface_is_exactly_eight_functions():
-    """R5, widened by lg-code-knowledge-284: consumers (282, 283, 300, 304,
-    385) import from here and nothing deeper, so the seam is worth pinning.
-    284 adds the writer that keeps the map current and renames the verdict
-    reader; the old spelling is gone rather than aliased (internal posture).
-
-    lg-code-knowledge-1335 adds `unparsed_files`, the enumeration of what the
-    index could not read, so no consumer walks `SymbolMapFile` itself."""
+def test_the_public_surface_is_exactly_ten_functions():
+    """R5, widened by lg-code-knowledge-284, -368 and -1335: consumers (282,
+    283, 300, 304, 385) import from here and nothing deeper, so the seam is
+    worth pinning. 284 adds the writer that keeps the map current and renames
+    the verdict reader (the old spelling is gone rather than aliased, an
+    internal posture); 368 adds the write-time half and the read paths' entry
+    point; 1335 adds `unparsed_files`, the enumeration of what the index could
+    not read, so no consumer walks `SymbolMapFile` itself. `verdicts_for` is
+    deliberately not here: `claim_verdicts` calls it and nothing outside the
+    package does."""
     exported = {
         name
         for name in getattr(symbol_map_package, "__all__", [])
@@ -1025,8 +1058,10 @@ def test_the_public_surface_is_exactly_eight_functions():
 
     assert exported == {
         "build_symbol_map",
+        "claim_verdicts",
         "definitions_for",
         "outline_for",
+        "resolve_anchors",
         "suggest_names",
         "unparsed_files",
         "map_status",
@@ -1553,6 +1588,12 @@ def test_nothing_builds_or_schedules_the_map(surface):
 
     `services/invariant_registry.py` is deliberately not in this list: the
     invariant entry is the one reference 281 is supposed to add.
+
+    What is forbidden is a BUILD or a schedule, so the needle is the builder's
+    own name rather than the package's. 368 reads the map from
+    `mcp/memory_tools.py` to annotate a claim with a verdict — a read of
+    whatever 284 eventually builds, which cannot make the map exist and
+    changes nothing about this sentence.
     """
     if not surface.exists():
         pytest.skip(f"{surface} is not present in this checkout")
@@ -1561,7 +1602,12 @@ def test_nothing_builds_or_schedules_the_map(surface):
     offenders = [
         path.name
         for path in sources
-        if path.is_file() and "symbol_map" in path.read_text(encoding="utf-8", errors="ignore")
+        # A recorded fixture is data, not a caller: client/src/test/fixtures/
+        # hive-runs/failing.json quotes a run's `git status` naming symbol_map.py.
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and "fixtures" not in path.parts
+        and "build_symbol_map" in path.read_text(encoding="utf-8", errors="ignore")
     ]
 
     assert offenders == []
@@ -1685,13 +1731,16 @@ export const real = 1;
 def rich_repo_fixture(tmp_path: Path) -> Path:
     """Decorated Python, the TypeScript shapes this repo really uses, and the
     declarations that only look like declarations."""
-    root = _init(tmp_path / "rich")
+    return from_template(tmp_path / "rich", "test_symbol_map_rich_repo", _build_rich_rich_repo)
+
+
+def _build_rich_rich_repo(root: Path) -> None:
+    root = _init(root)
     _write(root, "pkg/decorated.py", DECORATED_MODULE)
     _write(root, "pkg/stub.pyi", "def stubbed() -> int: ...\n")
     _write(root, "web/shapes.ts", TS_REAL_SHAPES)
     _write(root, "web/ghosts.ts", TS_GHOSTS)
     _commit(root, "feat: the shapes the first fixture does not hold")
-    return root
 
 
 @pytest.fixture(name="awkward_paths_repo")
@@ -1704,29 +1753,43 @@ def awkward_paths_repo_fixture(tmp_path: Path) -> Path:
     that splits the output into lines and opens what it finds records a
     parse failure for a file that parses, under a path nothing can look up.
     """
-    root = _init(tmp_path / "awkward")
+    return from_template(
+        tmp_path / "awkward",
+        "test_symbol_map_awkward_paths_repo",
+        _build_awkward_awkward_paths_repo,
+    )
+
+
+def _build_awkward_awkward_paths_repo(root: Path) -> None:
+    root = _init(root)
     _write(root, "pkg/ascii.py", "def plain():\n    return 1\n")
     _write(root, "pkg/omega_Ω.py", "def omega():\n    return 1\n")
     _write(root, "web/with space.ts", "export const SPACED = 1;\n")
     _commit(root, "feat: paths git does not print verbatim")
-    return root
 
 
 @pytest.fixture(name="unreadable_source_repo")
-def unreadable_source_repo_fixture(tmp_path: Path) -> Path:
-    """Two tracked, *supported* paths that cannot be read.
+def unreadable_source_repo_fixture(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
+    """Tracked, *supported* paths that cannot be read, and two that are deleted.
 
-    Both are reachable without doing anything exotic: `git rm --cached` is
-    rare, but deleting a file without committing the delete is what every
-    working tree looks like mid-edit, and a symlink whose target is gone is
-    an ordinary state of a tree that tracks links.
+    All are reachable without doing anything exotic: deleting a file without
+    committing the delete is what every working tree looks like mid-edit, and a
+    symlink whose target is gone is an ordinary state of a tree that tracks
+    links. `pkg` became a file, so the path under it is gone by another error,
+    and `locked` may not be entered, so nothing can say whether its file is.
     """
     root = _init(tmp_path / "unreadable-source")
     _write(root, "survivor.py", "def survivor():\n    return 1\n")
     _write(root, "deleted.py", "def deleted():\n    return 1\n")
+    _write(root, "pkg/replaced.py", "def replaced():\n    return 1\n")
     (root / "dangling.ts").symlink_to(root / "nowhere.ts")
-    _commit(root, "feat: two supported paths that will not read")
+    _write(root, "locked/inside.py", "def inside():\n    return 1\n")
+    _commit(root, "feat: supported paths that will not read")
     (root / "deleted.py").unlink()
+    shutil.rmtree(root / "pkg")
+    _write(root, "pkg", "a file where a directory was\n")
+    (root / "locked").chmod(0)
+    request.addfinalizer(lambda: (root / "locked").chmod(0o755))
     return root
 
 
@@ -1737,13 +1800,20 @@ def duplicate_names_repo_fixture(tmp_path: Path) -> Path:
     `a_b.py` and `axb.py` differ by one character, and that character is
     `LIKE`'s single-character wildcard.
     """
-    root = _init(tmp_path / "dupes")
+    return from_template(
+        tmp_path / "dupes",
+        "test_symbol_map_duplicate_names_repo",
+        _build_dupes_duplicate_names_repo,
+    )
+
+
+def _build_dupes_duplicate_names_repo(root: Path) -> None:
+    root = _init(root)
     for n in range(3):
         _write(root, f"pkg/mod{n}.py", "def calculate_total_price():\n    return 0\n")
     _write(root, "pkg/a_b.py", "def underscored():\n    return 1\n")
     _write(root, "pkg/axb.py", "def crossed():\n    return 1\n")
     _commit(root, "feat: one name, three sites")
-    return root
 
 
 @pytest.fixture(name="window_repo")
@@ -1757,7 +1827,13 @@ def window_repo_fixture(tmp_path: Path) -> Path:
     any narrower window an implementer might reach for instead — a length
     delta of +-5, say, which looks reasonable and silently loses them.
     """
-    root = _init(tmp_path / "window")
+    return from_template(
+        tmp_path / "window", "test_symbol_map_window_repo", _build_window_window_repo
+    )
+
+
+def _build_window_window_repo(root: Path) -> None:
+    root = _init(root)
     _write(
         root,
         "edges.py",
@@ -1765,7 +1841,6 @@ def window_repo_fixture(tmp_path: Path) -> Path:
     )
     _write(root, "other.py", "def wholly_unrelated_identifier():\n    return 3\n")
     _commit(root, "feat: both window edges")
-    return root
 
 
 def _source_line(root: Path, path: str, line: int) -> str:
@@ -1955,13 +2030,16 @@ def test_an_untracked_or_ignored_file_is_not_in_the_map(session, workspace, mapp
     assert "untracked_symbol" not in names
 
 
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root enters a mode-000 directory, so the permission cannot prove the rule",
+)
 def test_a_tracked_source_that_cannot_be_read_is_recorded_rather_than_fatal(
     session, workspace, unreadable_source_repo
 ):
     """R3.3 proves an *unsupported* file is never opened. A supported one is,
-    and git lists paths the filesystem will not produce bytes for: a file
-    deleted but not yet committed as deleted, and a symlink whose target is
-    gone. An unguarded `read_bytes()` raises `FileNotFoundError` out of the
+    and git lists paths the filesystem will not produce bytes for: a symlink
+    whose target is gone, a directory that may not be entered. An unguarded `read_bytes()` raises `FileNotFoundError` out of the
     build loop, so one mid-edit working tree loses the whole map rather than
     one file — and the failure arrives as a traceback from a cache refresh,
     which is the shape 'No silent failures' asks to be a recorded result.
@@ -1971,12 +2049,43 @@ def test_a_tracked_source_that_cannot_be_read_is_recorded_rather_than_fatal(
     rows = _file_rows(session, partition.id)
 
     assert [r.name for r in _symbols_in(session, partition.id, "survivor.py")] == ["survivor"]
-    for path in ("deleted.py", "dangling.ts"):
+    for path in ("dangling.ts", "locked/inside.py"):
         assert rows[path].parse_status == ParseStatus.PARSE_FAILED, path
         assert rows[path].parse_error, path
         assert _symbols_in(session, partition.id, path) == []
     assert report.parse_failures == 2
     assert report.files_seen == len(rows)
+
+
+def test_a_file_deleted_but_not_committed_is_absent_and_not_a_parse_failure(
+    session, workspace, unreadable_source_repo
+):
+    """The refresh calls such a path deleted and holds no row for it. A full
+    build that kept one answered differently about the same tree, and counted a
+    file nobody can read as one that failed to parse."""
+    build_symbol_map(session, workspace.id, unreadable_source_repo)
+    partition = _partition(session, workspace.id, unreadable_source_repo)
+
+    assert not {"deleted.py", "pkg/replaced.py"} & set(_file_rows(session, partition.id))
+
+
+def test_a_full_build_and_a_refresh_agree_on_a_tree_with_deletions(session, workspace, tmp_path):
+    root = _init(tmp_path / "agree")
+    _write(root, "kept.py", "def kept():\n    return 1\n")
+    _write(root, "gone.py", "def gone():\n    return 1\n")
+    _write(root, "gone.bin", "unsupported")
+    _commit(root, "feat: three files")
+    build_symbol_map(session, workspace.id, root)
+    partition = _partition(session, workspace.id, root)
+    (root / "gone.py").unlink()
+    (root / "gone.bin").unlink()
+
+    refresh_module.refresh_symbol_map(session, workspace.id, root)
+    refreshed = set(_file_rows(session, partition.id))
+    report = build_symbol_map(session, workspace.id, root)
+
+    assert set(_file_rows(session, partition.id)) == refreshed == {"kept.py"}
+    assert (report.files_seen, report.unsupported_files, report.parse_failures) == (1, 0, 0)
 
 
 def test_a_tree_with_no_supported_source_is_an_empty_map_not_a_missing_one(

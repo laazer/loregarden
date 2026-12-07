@@ -58,3 +58,9 @@ def test_a_cut_with_no_code_before_it_stays_where_it_was():
 
 def test_a_cut_never_moves_to_the_start_so_a_slicing_loop_advances():
     assert safe_cut(CODE + "cd", 4) == 4
+
+
+def test_a_sequence_cut_off_inside_the_text_goes_and_the_rest_stays():
+    """A truncation that appends to its cut leaves `ESC[38;2;23;` mid-text, as
+    lmkr-execution-leaves-91's stored reason did; the words after it are text."""
+    assert strip_ansi("ok \x1b[38;2;23;… (see the Timeline)") == "ok … (see the Timeline)"

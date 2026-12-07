@@ -1,0 +1,572 @@
+"""A ticket is held before its first stage when its workspace cannot run it.
+
+lg-tickets-reach-2984. Each check gets its own hold test (AC2), the doctor gets
+the same checks per workspace (AC3), and the visual declarations are proven NOT
+to hold a ticket nobody has said has a user-facing surface: four of five live
+workspaces declare no instance, and holding their backend tickets at intake
+would be an outage.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import textwrap
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from loregarden.agents.registry import VISUAL_QA_AGENT_ID
+from loregarden.config import settings
+from loregarden.mcp.ux_answers_tools import HANDLERS as UX_HANDLERS
+from loregarden.models.domain import (
+    Approval,
+    ApprovalKind,
+    BlockKind,
+    DoctorCheck,
+    DoctorFinding,
+    DoctorStatus,
+    OrchestrationRun,
+    OrchestrationRunStatus,
+    ParallelAgentSpec,
+    StageStatus,
+    Ticket,
+    TicketState,
+    WorkflowInstance,
+    WorkflowStageDef,
+    WorkflowTemplate,
+    Workspace,
+)
+from loregarden.services import workspace_readiness
+from loregarden.services.doctor import CHECKS, run_checks
+from loregarden.services.invariant_registry import INVARIANTS
+from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
+from loregarden.services.readiness_gate import block_if_unready
+from loregarden.services.workflow_state import initial_stages_json
+from loregarden.services.workspace_hold_invariant import (
+    WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+    stale_workspace_holds,
+)
+from loregarden.services.workspace_paths import resolve_workspace_root
+from sqlmodel import Session, select
+
+pytestmark = pytest.mark.workspace_preflight
+
+STAGES = [
+    WorkflowStageDef(key="ui-design", name="UI Design", order=1, agent_id="ui-design-decision"),
+    WorkflowStageDef(key="implement", name="Implement", order=2, agent_id="backend_implementer"),
+    WorkflowStageDef(
+        key="review",
+        name="Code Review",
+        order=3,
+        stage_type="parallel",
+        agent_id="architecture_reviewer",
+        parallel_agents=[
+            ParallelAgentSpec(agent_id="architecture_reviewer"),
+            ParallelAgentSpec(agent_id=VISUAL_QA_AGENT_ID),
+        ],
+    ),
+    WorkflowStageDef(key="done", name="Done", order=4, terminal=True),
+]
+
+INSTANCES_YAML = """
+version: 1
+templates:
+  - name: web
+    kind: server
+    command: ["python3", "-m", "http.server", "{port}"]
+"""
+
+
+def _git_init(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path
+
+
+def _declare_instance(repo: Path) -> None:
+    (repo / ".loregarden").mkdir(exist_ok=True)
+    (repo / ".loregarden" / "instances.yaml").write_text(
+        textwrap.dedent(INSTANCES_YAML), encoding="utf-8"
+    )
+
+
+def _declare_both(repo: Path) -> None:
+    _declare_instance(repo)
+    (repo / ".loregarden" / "review.yaml").write_text(
+        json.dumps({"launch": {"command": ["npm", "run", "dev"]}}), encoding="utf-8"
+    )
+
+
+def _profile(*commands: str) -> OrchestrationProfile:
+    return OrchestrationProfile(slug="t", gates=GatesConfig(commands=list(commands)))
+
+
+@pytest.fixture(name="gates")
+def gates_fixture():
+    """The orchestration profile each test reads, with no gate commands by default."""
+    with patch.object(
+        workspace_readiness, "resolve_orchestration_profile", return_value=_profile()
+    ) as resolve:
+        yield resolve
+
+
+def _workspace(session: Session, repo_path: str) -> Workspace:
+    template = WorkflowTemplate(
+        slug=f"ready-{uuid4()}",
+        name="Ready",
+        stages_json=json.dumps([stage.model_dump(mode="json") for stage in STAGES]),
+        transitions_json="[]",
+    )
+    session.add(template)
+    session.commit()
+    workspace = Workspace(
+        slug=f"ready-{uuid4().hex[:8]}",
+        name="Ready",
+        repo_path=repo_path,
+        workflow_template_id=template.id,
+    )
+    session.add(workspace)
+    session.commit()
+    session.refresh(workspace)
+    return workspace
+
+
+def _ticket(session: Session, workspace: Workspace, *, done: tuple[str, ...] = ()) -> Ticket:
+    ticket = Ticket(
+        external_id=f"rdy-{uuid4().hex[:8]}",
+        workspace_id=workspace.id,
+        title="A ticket",
+        state=TicketState.IN_PROGRESS,
+        workflow_stage_key="ui-design",
+        workflow_stage_status=StageStatus.PENDING,
+    )
+    session.add(ticket)
+    session.commit()
+    session.refresh(ticket)
+    statuses = json.loads(initial_stages_json(STAGES))
+    for entry in statuses:
+        if entry["key"] in done:
+            entry["status"] = StageStatus.DONE.value
+    session.add(
+        WorkflowInstance(
+            ticket_id=ticket.id,
+            template_id=workspace.workflow_template_id,
+            current_stage_key="ui-design",
+            stages_json=json.dumps(statuses),
+        )
+    )
+    session.commit()
+    return ticket
+
+
+def _hold(session: Session, ticket: Ticket) -> bool:
+    orch_run = OrchestrationRun(
+        run_code=f"orch_{uuid4().hex[:6]}",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        status=OrchestrationRunStatus.RUNNING,
+    )
+    session.add(orch_run)
+    session.commit()
+    session.refresh(orch_run)
+    return block_if_unready(session, orch_run, ticket)
+
+
+def _cards(session: Session, ticket: Ticket) -> list[Approval]:
+    return list(
+        session.exec(
+            select(Approval).where(
+                Approval.ticket_id == ticket.id, Approval.kind == ApprovalKind.HUMAN_ACTION
+            )
+        ).all()
+    )
+
+
+def _assert_held_once(session: Session, ticket: Ticket, *expected: str) -> str:
+    """Blocked for a person, one card, every expected fragment in the reason."""
+    session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
+    assert ticket.block_kind is BlockKind.HUMAN_ACTION
+    cards = _cards(session, ticket)
+    assert len(cards) == 1, [card.title for card in cards]
+    reason = f"{ticket.blocking_issues}\n{cards[0].title}\n{cards[0].impact}"
+    for fragment in expected:
+        assert fragment in reason, reason
+    return reason
+
+
+# ---- AC2: one hold test per check ------------------------------------------------
+
+
+def test_a_missing_repo_path_holds_the_ticket_before_anything_runs(
+    db_session: Session, tmp_path: Path, gates
+):
+    missing = tmp_path / "gone"
+    ticket = _ticket(db_session, _workspace(db_session, str(missing)))
+
+    assert _hold(db_session, ticket) is True
+
+    _assert_held_once(db_session, ticket, str(missing), "does not exist", "workspace settings")
+
+
+def test_a_repo_path_that_is_not_a_git_repository_holds_the_ticket(
+    db_session: Session, tmp_path: Path, gates
+):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    ticket = _ticket(db_session, _workspace(db_session, str(plain)))
+
+    assert _hold(db_session, ticket) is True
+
+    _assert_held_once(db_session, ticket, "not a git repository", "git init")
+
+
+def test_a_gate_command_that_cannot_start_holds_the_ticket(
+    db_session: Session, tmp_path: Path, gates
+):
+    repo = _git_init(tmp_path / "repo")
+    gates.return_value = _profile("sh ci/missing-gate.sh")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)))
+
+    assert _hold(db_session, ticket) is True
+
+    _assert_held_once(db_session, ticket, "ci/missing-gate.sh", "Gate command cannot start")
+
+
+def test_missing_declarations_hold_a_ticket_whose_design_names_a_surface(
+    db_session: Session, tmp_path: Path, gates
+):
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        assert _hold(db_session, ticket) is True
+
+    reason = _assert_held_once(db_session, ticket, "instances.yaml", "Commit")
+    # The Review page's runner: no agent launches it, so it is never owed.
+    assert "review.yaml" not in reason, reason
+
+
+# ---- what must NOT hold -----------------------------------------------------------
+
+
+def test_a_ready_workspace_holds_nothing(db_session: Session, tmp_path: Path, gates):
+    repo = _git_init(tmp_path / "repo")
+    (repo / "ci").mkdir()
+    (repo / "ci" / "gate.sh").write_text("exit 0\n", encoding="utf-8")
+    gates.return_value = _profile("sh ci/gate.sh")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)))
+
+    assert _hold(db_session, ticket) is False
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.IN_PROGRESS
+    assert _cards(db_session, ticket) == []
+
+
+def test_an_undecided_ticket_is_not_held_on_declarations(
+    db_session: Session, tmp_path: Path, gates
+):
+    """No design output yet: nobody knows whether the ticket has a surface, and
+    holding it would hold every backend ticket in a workspace with no instance."""
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)))
+
+    assert _hold(db_session, ticket) is False
+
+
+def test_a_ticket_whose_design_says_nothing_is_visible_is_not_held(
+    db_session: Session, tmp_path: Path, gates
+):
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+    UX_HANDLERS["loregarden_record_ux_answers"](
+        db_session,
+        {"ticket_id": ticket.external_id, "no_change_reason": "Adds a server-side validator only"},
+    )
+
+    assert _hold(db_session, ticket) is False
+
+
+def test_declarations_are_not_owed_once_the_visual_lane_is_behind_the_ticket(
+    db_session: Session, tmp_path: Path, gates
+):
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(
+        db_session,
+        _workspace(db_session, str(repo)),
+        done=("ui-design", "implement", "review"),
+    )
+
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        assert _hold(db_session, ticket) is False
+
+
+def test_declared_files_satisfy_the_visual_check(db_session: Session, tmp_path: Path, gates):
+    repo = _git_init(tmp_path / "repo")
+    _declare_both(repo)
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        assert _hold(db_session, ticket) is False
+
+
+def test_an_instance_with_no_review_runner_satisfies_the_visual_check(
+    db_session: Session, tmp_path: Path, gates
+):
+    """loregarden's own shape: launchable instance templates and no review.yaml.
+
+    Owing the runner held lg-work-model-2925, lg-reference-sources-358 and
+    lg-reference-sources-1912 on 2026-12-06, although loregarden's lane had
+    captured eleven times through its instances with no review.yaml.
+    """
+    repo = _git_init(tmp_path / "repo")
+    _declare_instance(repo)
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        assert _hold(db_session, ticket) is False
+    assert _cards(db_session, ticket) == []
+
+
+def test_repo_and_gate_commands_are_asked_before_the_first_stage_only(
+    db_session: Session, tmp_path: Path, gates
+):
+    """Nothing a stage does changes them, and the dispatch preflight covers the
+    checkout per stage; asking again mid-run would hold verified work."""
+    repo = _git_init(tmp_path / "repo")
+    gates.return_value = _profile("sh ci/missing-gate.sh")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+
+    assert _hold(db_session, ticket) is False
+
+
+def test_every_missing_piece_lands_on_one_card(db_session: Session, tmp_path: Path, gates):
+    """The operator fixes them in one pass, not one stage at a time."""
+    repo = _git_init(tmp_path / "repo")
+    gates.return_value = _profile("sh ci/missing-gate.sh")
+    workspace = _workspace(db_session, str(repo))
+    ticket = _ticket(db_session, workspace)
+
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        assert _hold(db_session, ticket) is True
+
+    _assert_held_once(db_session, ticket, "ci/missing-gate.sh", "instances.yaml", workspace.slug)
+
+
+# ---- AC3: the doctor reports the same checks --------------------------------------
+
+
+def _finding(session: Session, workspace: Workspace, root: Path):
+    (finding,) = run_checks(session, workspace, root, checks=(DoctorCheck.WORKSPACE_READINESS,))
+    return finding
+
+
+def test_the_doctor_runs_the_readiness_check_by_default():
+    assert DoctorCheck.WORKSPACE_READINESS in CHECKS
+
+
+def test_the_doctor_fails_a_workspace_whose_repo_path_is_missing(
+    db_session: Session, tmp_path: Path, gates
+):
+    missing = tmp_path / "gone"
+    finding = _finding(db_session, _workspace(db_session, str(missing)), missing)
+
+    assert finding.status is DoctorStatus.FAIL
+    assert str(missing) in finding.finding
+    assert "workspace settings" in finding.remediation
+
+
+def test_the_doctor_fails_a_gate_command_that_cannot_start(
+    db_session: Session, tmp_path: Path, gates
+):
+    repo = _git_init(tmp_path / "repo")
+    gates.return_value = _profile("sh ci/missing-gate.sh")
+
+    finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
+
+    assert finding.status is DoctorStatus.FAIL
+    assert "ci/missing-gate.sh" in finding.finding
+
+
+def test_the_doctor_warns_on_missing_declarations_for_a_visual_workflow(
+    db_session: Session, tmp_path: Path, gates
+):
+    """A WARN, not a FAIL: they hold only a ticket whose design names a surface."""
+    repo = _git_init(tmp_path / "repo")
+
+    finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
+
+    assert finding.status is DoctorStatus.WARN
+    assert "instances.yaml" in finding.finding
+    assert "review.yaml" not in finding.finding
+
+
+def test_the_doctor_passes_a_workspace_with_an_instance_and_no_review_runner(
+    db_session: Session, tmp_path: Path, gates
+):
+    repo = _git_init(tmp_path / "repo")
+    _declare_instance(repo)
+
+    finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
+
+    assert finding.status is DoctorStatus.PASS, finding.finding
+
+
+def test_the_doctor_passes_a_ready_workspace(db_session: Session, tmp_path: Path, gates):
+    repo = _git_init(tmp_path / "repo")
+    _declare_both(repo)
+
+    finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
+
+    assert finding.status is DoctorStatus.PASS, finding.finding
+
+
+# ---- lg-carry-product-822 criteria 8 and 9: the doctor on a workspace whose
+# ---- repository is missing, and on the empty string that is not a path ------------
+
+
+def _standing_in_for_loregarden(tmp_path: Path, monkeypatch) -> Path:
+    """A throwaway repository standing in for `settings.repo_root`.
+
+    `resolve_repo_path("")` maps the empty string onto `settings.repo_root`,
+    which under pytest is the real project checkout. The two tests below are
+    about exactly that resolution, so they must not run against it.
+    """
+    root = _git_init(tmp_path / "loregarden-stand-in")
+    monkeypatch.setattr(settings, "repo_root", root)
+    return root
+
+
+def test_the_doctor_fails_a_workspace_whose_repo_path_is_the_empty_string(
+    db_session: Session, tmp_path: Path, gates, monkeypatch
+):
+    """Measured read-only on the live database 2026-12-05: `ws` and `other-tenant`
+    are active with repo_path = "", and resolve to loregarden's own root — which
+    is a git repository, so today they are reported ready. An empty repo_path is
+    not a path, and the finding has to name it rather than pass on it."""
+    stand_in = _standing_in_for_loregarden(tmp_path, monkeypatch)
+    workspace = _workspace(db_session, "")
+
+    finding = _finding(db_session, workspace, resolve_workspace_root(workspace))
+
+    assert finding.status is DoctorStatus.FAIL, finding.finding
+    assert workspace.slug in finding.finding
+    assert "repo_path" in f"{finding.finding} {finding.remediation}"
+    assert str(stand_in) not in f"{finding.finding} {finding.remediation}"
+
+
+def test_a_recorded_dot_is_still_a_path_to_the_doctor(
+    db_session: Session, tmp_path: Path, gates, monkeypatch
+):
+    """Only the empty string is refused. loregarden's own recorded "." means its
+    own root, and a check that refused every relative path would fail it."""
+    _standing_in_for_loregarden(tmp_path, monkeypatch)
+    workspace = _workspace(db_session, ".")
+
+    finding = _finding(db_session, workspace, resolve_workspace_root(workspace))
+
+    assert finding.status is not DoctorStatus.FAIL, finding.finding
+
+
+class _AbsentRepoCheck:
+    """A check that reads the repo root and dies on it, as five of tinkercg's did."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def __call__(self, _session, _workspace, _root):
+        raise FileNotFoundError(f"No such file or directory: {self.root / 'AGENTS.md'}")
+
+
+def _only(session: Session, workspace: Workspace, root: Path, check) -> DoctorFinding:
+    with patch.dict(CHECKS, {DoctorCheck.WORKSPACE_READINESS: check}):
+        (finding,) = run_checks(session, workspace, root, checks=(DoctorCheck.WORKSPACE_READINESS,))
+    return finding
+
+
+def test_a_check_that_raises_on_an_absent_repo_blames_the_missing_repository(
+    db_session: Session, tmp_path: Path, gates
+):
+    """Measured on tinkercg before its repository existed: five of six failures
+    were a check raising FileNotFoundError and carrying "This is a bug in the
+    check itself, not in the workspace." — which is false, and what an operator
+    read five times (finding F-B)."""
+    missing = tmp_path / "gone"
+    workspace = _workspace(db_session, str(missing))
+
+    finding = _only(db_session, workspace, missing, _AbsentRepoCheck(missing))
+
+    assert finding.status is DoctorStatus.FAIL
+    assert str(missing) in finding.finding
+    assert "bug in the check itself" not in f"{finding.finding} {finding.remediation}"
+
+
+def test_a_check_that_is_genuinely_broken_still_reads_as_a_bug_in_the_check(
+    db_session: Session, tmp_path: Path, gates
+):
+    """The repository is there; the check is the problem. The old wording is
+    right here, and a change that dropped it would misreport this case instead."""
+    repo = _git_init(tmp_path / "repo")
+    workspace = _workspace(db_session, str(repo))
+
+    def broken(_session, _workspace, _root):
+        raise TypeError("unsupported operand type(s)")
+
+    finding = _only(db_session, workspace, repo, broken)
+
+    assert finding.status is DoctorStatus.FAIL
+    assert "bug in the check itself" in finding.remediation
+
+
+# ---- lg-intervention-guards-3027: a hold whose gap is gone is reported -------------
+
+
+def test_a_hold_whose_gap_closes_is_reported_until_the_ticket_is_resumed(
+    db_session: Session, tmp_path: Path, gates
+):
+    """Held by the real writer for a missing instance; the file is then committed.
+
+    Nothing re-asks once the gap closes, so the ticket waits on a card whose fix
+    is already in. lg-work-model-2925 and lg-reference-sources-1912 sat there for
+    a review.yaml the check no longer owes.
+    """
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        assert _hold(db_session, ticket) is True
+
+        assert stale_workspace_holds(db_session) == [], "the gap is real while it stands"
+
+        _declare_instance(repo)
+        (violation,) = stale_workspace_holds(db_session)
+
+    assert violation.ticket_id == ticket.id
+    assert ticket.external_id in violation.detail
+
+
+def test_a_block_that_is_not_a_workspace_hold_is_not_reported(
+    db_session: Session, tmp_path: Path, gates
+):
+    repo = _git_init(tmp_path / "repo")
+    _declare_instance(repo)
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)))
+    ticket.state = TicketState.BLOCKED
+    ticket.block_kind = BlockKind.HUMAN_ACTION
+    ticket.blocking_issues = "Workspace keys need rotating before this can ship."
+    db_session.add(ticket)
+    db_session.commit()
+
+    assert stale_workspace_holds(db_session) == []
+
+
+def test_the_stale_hold_invariant_is_registered_report_only():
+    assert WORKSPACE_HOLDS_NAME_A_LIVE_GAP in INVARIANTS
+    assert WORKSPACE_HOLDS_NAME_A_LIVE_GAP.repair is None

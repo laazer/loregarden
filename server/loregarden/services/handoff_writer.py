@@ -23,7 +23,7 @@ import logging
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from loregarden.models.domain import (
     ArtifactKind,
@@ -36,6 +36,7 @@ from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.git_boundary import read_boundary
 from loregarden.services.handoff_certainty import standing_of, unresolvable_evidence
 from loregarden.services.handoff_committed_work import uncommitted_ticket_work
+from loregarden.services.handoff_pairs import template_runs_pair
 from loregarden.services.handoff_store import (
     HANDOFF_SCRATCH_SUBDIR,
     build_handoff_doc,
@@ -151,28 +152,40 @@ def _certainty(entry: dict[str, Any], *, index: int) -> str:
         ) from exc
 
 
-def _counters(session: Session, ticket: Ticket, checklist: list[dict[str, Any]]) -> tuple[int, int]:
-    """Derive (required_items_met, total_required_items) from the checklist so the
-    agent never hand-counts. The gate compares these against its catalog; they match
-    when the supplied checklist covers exactly the pair's required catalog items
-    (which the frozen-catalog docs instruct agents to do).
+class HandoffCounters(NamedTuple):
+    """The handoff's counts, derived from its checklist so no agent hand-counts them."""
 
-    "Met" used to mean the item's `evidence` string was non-empty, which any
-    sentence satisfies. It now means the claim still stands: VERIFIED or
-    USER_CONFIRMED, and not stale against the current commit. Handoffs whose
-    agents wrote prose where an artifact belonged will count lower than they did,
-    which is the correction, not a regression.
+    #: Required items marked complete with evidence: the workspace gate's own
+    #: definition, which it recomputes and must agree with.
+    met: int
+    #: Required, complete items whose claim still stands (`standing_of(...).proves`).
+    proven: int
+    total: int
+
+
+def _counters(session: Session, ticket: Ticket, checklist: list[dict[str, Any]]) -> HandoffCounters:
+    """Count the checklist two ways, for the two readers that need different answers.
+
+    `met` is the number the workspace gate checks. The gate recomputes it from the
+    exported YAML (`handoff_counter_mismatch`) as a required item that is complete
+    with non-empty evidence, and refuses a handoff whose declared figure differs.
+
+    `proven` is the stricter count #157 introduced: a claim that still stands,
+    VERIFIED or USER_CONFIRMED and not stale against the current commit. #157 put it
+    in `met`, so the gate recounted complete items and refused every handoff whose
+    evidence was a path or a statement: 215 runs on 46 blobert tickets, ending in
+    blob-sprite-studio-227. The two now live in their own fields.
     """
     head_sha = resolve_head_sha(session, ticket)
-    total = sum(1 for it in checklist if it["required"])
-    met = sum(
-        1
-        for it in checklist
-        if it["required"]
-        and it["status"] == "complete"
-        and standing_of(session, ticket, it, head_sha=head_sha).proves
+    required = [it for it in checklist if it["required"]]
+    complete = [it for it in required if it["status"] == "complete"]
+    return HandoffCounters(
+        met=sum(1 for it in complete if it["evidence"].strip()),
+        proven=sum(
+            1 for it in complete if standing_of(session, ticket, it, head_sha=head_sha).proves
+        ),
+        total=len(required),
     )
-    return met, total
 
 
 def _validate_via_workspace_gate(
@@ -269,7 +282,7 @@ def _record_unvalidated_handoff(
     from_agent: str,
     to_agent: str,
     reason: str,
-    met: int,
+    proven: int,
     total: int,
 ) -> None:
     """Put an unchecked handoff where a person will see it.
@@ -292,7 +305,7 @@ def _record_unvalidated_handoff(
             "message": (
                 f"A handoff was stored for {from_agent} → {to_agent} and no gate checked "
                 f"it: {reason}\n\n"
-                f"Required items met: {met} of {total}. Nothing was violated, because "
+                f"Required items proven: {proven} of {total}. Nothing was violated, because "
                 "this workspace has no catalog to violate — but nothing confirmed it "
                 "either, and an unvalidated handoff reads as a passed one wherever it is "
                 "consumed. Handoff artifact: {artifact}."
@@ -332,22 +345,15 @@ def _only_violation_is(validation: dict[str, Any], rule: str) -> bool:
 def _template_confirms_pair(
     session: Session, ticket: Ticket, from_agent: str, to_agent: str
 ) -> bool:
-    """Whether `from_agent` hands to `to_agent` in this ticket's own stage order.
+    """Whether this ticket's own stage order hands from `from_agent` to `to_agent`.
 
     Read from the ticket's workflow INSTANCE — its pinned template version —
     not the latest template, so a ticket mid-run on an older version is judged
-    by the stages it actually has.
-
-    Consecutive AGENTS, not consecutive stages: `blobert-tdd` runs
-    `implement -> script_review -> ac_gate`, and `script_review` names no agent,
-    so `core_simulation -> ac_gatekeeper` is the real handoff. Skipping
-    agentless stages is what makes that pair recognisable.
+    by the stages it actually has. `handoff_pairs` decides which boundaries the
+    template has and which agents stand on each side of them.
     """
     _, stages = resolve_ticket_stages(session, ticket)
-    agents = [stage.agent_id for stage in sorted(stages, key=lambda s: s.order) if stage.agent_id]
-    # strict=False on purpose: pairing a list with its own tail is unequal by
-    # construction, and the dropped last element has no successor to hand to.
-    return any(a == from_agent and b == to_agent for a, b in zip(agents, agents[1:], strict=False))
+    return template_runs_pair(stages, from_agent, to_agent)
 
 
 def write_handoff(
@@ -416,7 +422,7 @@ def write_handoff(
         }
 
     external_id = ticket.external_id
-    met, total = _counters(session, ticket, normalized)
+    counters = _counters(session, ticket, normalized)
     # Read here rather than accepted from the caller: an agent reporting the tree
     # it worked in is the claim, not the evidence for it. The ticket's worktree,
     # not `workspace_root` above — the agent's edits are in the tree the stages ran
@@ -442,8 +448,9 @@ def write_handoff(
         from_agent=from_agent,
         to_agent=to_agent,
         checklist=normalized,
-        required_items_met=met,
-        total_required_items=total,
+        required_items_met=counters.met,
+        total_required_items=counters.total,
+        required_items_proven=counters.proven,
         boundary=boundary,
     )
 
@@ -464,8 +471,9 @@ def write_handoff(
         "artifact_id": artifact.id,
         "from_agent": from_agent,
         "to_agent": to_agent,
-        "required_items_met": met,
-        "total_required_items": total,
+        "required_items_met": counters.met,
+        "required_items_proven": counters.proven,
+        "total_required_items": counters.total,
     }
 
     if not validation["ran"]:
@@ -508,8 +516,8 @@ def write_handoff(
             from_agent=from_agent,
             to_agent=to_agent,
             reason=str(validation["reason"]),
-            met=met,
-            total=total,
+            proven=counters.proven,
+            total=counters.total,
         )
         session.commit()
         return {

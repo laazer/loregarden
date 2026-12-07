@@ -20,25 +20,9 @@ function sectionActive(sectionKey: string, sections: string[] | undefined): bool
   return sections.includes(sectionKey);
 }
 
-function formatProviderLabel(provider: string): string {
-  switch (provider) {
-    case "claude":
-      return "Claude Code";
-    case "cursor":
-      return "Cursor Agent";
-    case "lmstudio":
-      return "LM Studio";
-    case "local":
-      return "Local runner";
-    default:
-      return provider || "—";
-  }
-}
-
 function AgentPreviewIdentity({ preview }: { preview: StudioAgentPreview }) {
   const { profile } = preview;
   const metaItems = [
-    { label: "Provider", value: formatProviderLabel(profile.provider) },
     { label: "Skill", value: profile.default_skill || "—", mono: true },
     ...(profile.model ? [{ label: "Model", value: profile.model, mono: true }] : []),
     ...(profile.timeout ? [{ label: "Timeout", value: `${profile.timeout}s`, mono: true }] : []),
@@ -71,44 +55,36 @@ export function AgentPreviewContent({
   preview,
   loading,
   slug,
-  compact = false,
-  showMeta = true,
 }: {
   preview: StudioAgentPreview | undefined;
   loading: boolean;
   slug?: string;
-  compact?: boolean;
-  showMeta?: boolean;
 }) {
   const fileLabel = slug ? `${slug}.system.md` : "agent.system.md";
 
   return (
     <>
-      {showMeta ? (
-        <>
-          <p className="studio-preview-hint">role + MCP + gates + hand-offs</p>
-          {preview?.sections && preview.sections.length > 0 && (
-            <div className="studio-preview-chips">
-              {PREVIEW_SECTIONS.map(({ key, label }) => {
-                const active = sectionActive(key, preview.sections);
-                return (
-                  <span
-                    key={key}
-                    className={`studio-preview-chip${active ? " studio-preview-chip--active" : ""}`}
-                  >
-                    {label}
-                  </span>
-                );
-              })}
-            </div>
-          )}
-        </>
-      ) : null}
+      <p className="studio-preview-hint">role + MCP + gates + hand-offs</p>
+      {preview?.sections && preview.sections.length > 0 && (
+        <div className="studio-preview-chips">
+          {PREVIEW_SECTIONS.map(({ key, label }) => {
+            const active = sectionActive(key, preview.sections);
+            return (
+              <span
+                key={key}
+                className={`studio-preview-chip${active ? " studio-preview-chip--active" : ""}`}
+              >
+                {label}
+              </span>
+            );
+          })}
+        </div>
+      )}
       <div className="studio-preview-card">
         <div className="studio-preview-card-bar">
           <span className="studio-preview-card-title">{fileLabel}</span>
         </div>
-        <div className={`studio-preview-card-body${compact ? " studio-preview-card-body--compact" : ""}`}>
+        <div className="studio-preview-card-body">
           {loading && <p className="studio-preview-hint studio-preview-hint--inline">Updating preview…</p>}
           {!loading && preview && (preview.name || preview.profile.description) ? (
             <AgentPreviewIdentity preview={preview} />

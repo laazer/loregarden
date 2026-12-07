@@ -14,8 +14,11 @@ The caller decides whether to resume the orchestration.
 from __future__ import annotations
 
 import json
+import logging
+from datetime import datetime
 
 from loregarden.models.domain import (
+    AgentRun,
     Artifact,
     ArtifactKind,
     OrchestratorDecision,
@@ -28,7 +31,116 @@ from loregarden.services.orchestrator_decisions import record_orchestrator_decis
 from loregarden.services.ticket_stage_control import StageControl
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map
-from sqlmodel import Session
+from sqlmodel import Session, col, select, true
+
+logger = logging.getLogger(__name__)
+
+
+def requeue_artifact_title(stage_key: str) -> str:
+    """The title of the record a requeue writes; the reader below finds it by it."""
+    return f"Requeued — {stage_key}"
+
+
+def _latest_requeue(session: Session, ticket_id: str, stage_key: str) -> Artifact | None:
+    """The newest requeue record of `stage_key`: the one cutoff every reader compares to."""
+    return session.exec(
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket_id)
+        .where(Artifact.kind == ArtifactKind.CONTEXT)
+        .where(Artifact.title == requeue_artifact_title(stage_key))
+        .order_by(col(Artifact.created_at).desc())
+    ).first()
+
+
+def requeued_since(session: Session, ticket: Ticket, stage_key: str, since: datetime) -> bool:
+    """Whether a person requeued `stage_key` after `since`: a decision later than it."""
+    record = _latest_requeue(session, ticket.id, stage_key)
+    return record is not None and record.created_at > since
+
+
+def _stage_order(session: Session, ticket: Ticket) -> list[tuple[str, StageStatus]]:
+    """The ticket's stages in workflow order with their statuses; [] with no workflow."""
+    instance = workflow_instance_for(session, ticket.id)
+    _, stages = resolve_ticket_stages(session, ticket)
+    if instance is None or not stages:
+        return []
+    return list(parse_stage_map(instance, stages).items())
+
+
+def _stages_through(session: Session, ticket: Ticket, stage_key: str) -> list[str]:
+    """`stage_key` and every stage before it; just `stage_key` off the workflow."""
+    keys = [key for key, _ in _stage_order(session, ticket)]
+    return keys[: keys.index(stage_key) + 1] if stage_key in keys else [stage_key]
+
+
+def live_stage_run(
+    session: Session, ticket: Ticket, stage_key: str, *, agent_id: str = ""
+) -> AgentRun | None:
+    """The newest run of `stage_key` (by `agent_id`, when given), unless a requeue
+    at or before the stage came after it started.
+
+    A requeue is a person's decision that the stage runs again, so a report
+    from a run that started before it is no longer a live claim. Read as one,
+    a `blocked` report outlived the requeue that cleared it: the orchestrator's
+    pass on blob-sprite-studio-227 (2026-12-04) derived `report:blocked` and
+    re-blocked the ticket the operator had just unblocked. A requeue of an
+    earlier stage counts too: `requeue_stage` resets the BLOCKED stages after
+    it, and each runs again once the requeued one has (`_blocked_after`).
+    """
+    run = session.exec(
+        select(AgentRun)
+        .where(AgentRun.ticket_id == ticket.id, AgentRun.stage_key == stage_key)
+        .where(AgentRun.agent_id == agent_id if agent_id else true())
+        .order_by(col(AgentRun.created_at).desc())
+    ).first()
+    if run is None:
+        return None
+    titles = [requeue_artifact_title(key) for key in _stages_through(session, ticket, stage_key)]
+    superseded = session.exec(
+        select(Artifact.id)
+        .where(Artifact.ticket_id == ticket.id)
+        .where(Artifact.kind == ArtifactKind.CONTEXT)
+        .where(col(Artifact.title).in_(titles))
+        .where(Artifact.created_at > run.created_at)
+        .limit(1)
+    ).first()
+    return None if superseded is not None else run
+
+
+def pending_requeue_reason(session: Session, ticket: Ticket, stage_key: str, run: AgentRun) -> str:
+    """The reason a person requeued `stage_key`, for the first run after it; else "".
+
+    A requeue clears `blocking_issues`, the brief's fallback, so without this
+    the run it dispatches read nothing of why. lg-milestone-that-1424 was
+    requeued on 2026-11-27 naming the one jest test its landing failed, and its
+    implementer reported a zero diff, never told. Only the first run after the
+    requeue reads it: a later run of the stage was dispatched for its own
+    reason, which the requeue does not describe.
+    """
+    record = _latest_requeue(session, ticket.id, stage_key)
+    if record is None:
+        return ""
+    later_run = session.exec(
+        select(AgentRun.id)
+        .where(AgentRun.ticket_id == ticket.id)
+        .where(AgentRun.stage_key == stage_key)
+        .where(AgentRun.id != run.id)
+        .where(AgentRun.created_at > record.created_at)
+        .limit(1)
+    ).first()
+    if later_run is not None:
+        return ""
+    try:
+        rows = json.loads(record.content_json or "{}").get("rows", [])
+    except json.JSONDecodeError:
+        logger.warning(
+            "Unparseable requeue record %s on %s; its reason is not shown to the agent",
+            record.id,
+            ticket.external_id,
+            exc_info=True,
+        )
+        return ""
+    return next((row["v"] for row in rows if row.get("k") == "Reason"), "")
 
 
 def _blocked_after(session: Session, ticket: Ticket, stage_key: str) -> list[str]:
@@ -40,11 +152,7 @@ def _blocked_after(session: Session, ticket: Ticket, stage_key: str) -> list[str
     clear to run (lg-milestone-that-1423). A BLOCKED stage *before* it is a
     separate block and is left for `requeue_outcome` to report.
     """
-    instance = workflow_instance_for(session, ticket.id)
-    _, stages = resolve_ticket_stages(session, ticket)
-    if instance is None or not stages:
-        return []
-    order = list(parse_stage_map(instance, stages).items())
+    order = _stage_order(session, ticket)
     keys = [key for key, _ in order]
     if stage_key not in keys:
         return []
@@ -101,10 +209,10 @@ def requeue_stage(
         Artifact(
             ticket_id=ticket.id,
             kind=ArtifactKind.CONTEXT,
-            title=f"Requeued — {stage_key}",
+            title=requeue_artifact_title(stage_key),
             content_json=json.dumps(
                 {
-                    "title": f"Requeued — {stage_key}",
+                    "title": requeue_artifact_title(stage_key),
                     "rows": [
                         {"k": "Stage", "v": stage_key},
                         {"k": "Reason", "v": reason},

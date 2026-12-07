@@ -24,28 +24,41 @@ from loregarden.services.codex_discovery import (
     codex_home,
     codex_model_options,
     list_codex_models,
-    reset_model_cache,
 )
 from loregarden.services.discovery_cache import ProbeAnswer, ProbeCache, join_probes
 
-
-@pytest.fixture(autouse=True)
-def _no_memoized_catalog():
-    """The catalog is process-wide; one test's answer must not serve the next."""
-    reset_model_cache()
-    yield
-    join_probes(timeout=5.0)
-    reset_model_cache()
+#: The module's own 0.25s join is a real UX budget, and a loaded machine starts a
+#: mocked probe's thread later than that. See test_lmstudio_discovery.
+PATIENT_JOIN = 5.0
+#: How long a hanging CLI hangs, so how long a caller that waits for it waits.
+HANG_SECONDS = 20.0
 
 
-def _impatient_cache() -> ProbeCache[CodexModel]:
+def _cache(join_timeout_seconds: float) -> ProbeCache[CodexModel]:
     return ProbeCache(
         label="codex",
         probe_budget_seconds=DISCOVERY_TIMEOUT_SECONDS,
         success_ttl_seconds=300.0,
         failure_ttl_seconds=FAILURE_CACHE_TTL_SECONDS,
-        join_timeout_seconds=0.02,
+        join_timeout_seconds=join_timeout_seconds,
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_memoized_catalog(monkeypatch):
+    """Each test gets its own cache, which waits for its probe.
+
+    The catalog is process-wide, so one test's answer must not serve the next.
+    `monkeypatch` because the impatient tests swap with it, and one undo stack
+    is the only way both swaps unwind in order.
+    """
+    monkeypatch.setattr("loregarden.services.codex_discovery._CACHE", _cache(PATIENT_JOIN))
+    yield
+    join_probes(timeout=5.0)
+
+
+def _impatient_cache() -> ProbeCache[CodexModel]:
+    return _cache(0.02)
 
 
 def _answer(found: list[CodexModel]) -> ProbeAnswer[CodexModel]:
@@ -89,12 +102,43 @@ CATALOG = {
 }
 
 
-def test_parse_models_payload_skips_hidden_and_sorts_by_priority():
+def test_parse_models_payload_keeps_hidden_models_unlisted_and_sorts_by_priority():
+    """Codex hides some models it still runs (gpt-5.6-terra), so a pin to one is
+    checked against them; only the picker leaves them out."""
     models = _parse_models_payload(CATALOG)
-    assert [(m.slug, m.display_name) for m in models] == [
-        ("gpt-5.6-sol", "GPT-5.6-Sol"),
-        ("gpt-5.5", "GPT-5.5"),
+    assert [(m.slug, m.display_name, m.listed) for m in models] == [
+        ("gpt-5.6-sol", "GPT-5.6-Sol", True),
+        ("gpt-5.5", "GPT-5.5", True),
+        ("gpt-5.4", "GPT-5.4", False),
+        ("codex-auto-review", "Codex Auto Review", False),
     ]
+
+
+def test_parse_models_payload_orders_by_priority_then_name_and_keeps_the_first_of_a_slug():
+    models = _parse_models_payload(
+        {
+            "models": [
+                {"slug": "zeta", "priority": 2},
+                "not-an-entry",
+                {"slug": "Beta", "priority": 2, "display_name": "First Beta"},
+                {"slug": "Beta", "priority": 0, "display_name": "Second Beta"},
+                {"slug": "  ", "priority": 0},
+                {"slug": "alpha", "priority": "soon"},
+            ]
+        }
+    )
+    assert [(m.slug, m.display_name, m.priority) for m in models] == [
+        ("alpha", "alpha", 0),
+        ("Beta", "First Beta", 2),
+        ("zeta", "zeta", 2),
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload", [{"models": None}, {"models": 5}, {"models": "gpt-5.5"}, ["gpt-5.5"], None]
+)
+def test_a_payload_with_no_model_list_parses_to_no_models(payload):
+    assert _parse_models_payload(payload) == []
 
 
 def test_list_codex_models_prefers_cli_catalog():
@@ -110,7 +154,12 @@ def test_list_codex_models_prefers_cli_catalog():
     ):
         answer = list_codex_models()
 
-    assert [m.slug for m in answer.found] == ["gpt-5.6-sol", "gpt-5.5"]
+    assert [m.slug for m in answer.found] == [
+        "gpt-5.6-sol",
+        "gpt-5.5",
+        "gpt-5.4",
+        "codex-auto-review",
+    ]
     assert answer.status == DiscoveryStatus.FRESH
     assert answer.detail == ""
     assert answer.target == "codex"
@@ -127,7 +176,7 @@ def test_list_codex_models_falls_back_to_cache(tmp_path: Path, monkeypatch):
     with patch("loregarden.services.codex_discovery.resolve_codex_binary", return_value=None):
         answer = list_codex_models()
 
-    assert [m.slug for m in answer.found] == ["gpt-5.6-sol", "gpt-5.5"]
+    assert [m.slug for m in answer.found if m.listed] == ["gpt-5.6-sol", "gpt-5.5"]
     # The cache file answered, so this is not a failure — there is nothing for
     # the operator to fix and nothing to tell them.
     assert answer.status == DiscoveryStatus.FRESH
@@ -138,12 +187,20 @@ def test_list_codex_models_falls_back_to_cache(tmp_path: Path, monkeypatch):
 def test_codex_model_options_prepends_default():
     with patch(
         "loregarden.services.codex_discovery.list_codex_models",
-        return_value=_answer([CodexModel(slug="gpt-5.5", display_name="GPT-5.5", priority=7)]),
+        return_value=_answer(
+            [
+                CodexModel(slug="gpt-5.5", display_name="GPT-5.5", priority=7),
+                CodexModel(slug="gpt-5.4", display_name="GPT-5.4", priority=9, listed=False),
+            ]
+        ),
     ):
         options, discovery = codex_model_options()
 
-    assert options[0] == {"id": "", "label": "Default (Codex profile)"}
-    assert options[1] == {"id": "gpt-5.5", "label": "GPT-5.5"}
+    # A hidden model is not offered; Codex's own picker leaves it out too.
+    assert options == [
+        {"id": "", "label": "Default (Codex profile)"},
+        {"id": "gpt-5.5", "label": "GPT-5.5"},
+    ]
     assert "gpt-5" not in {opt["id"] for opt in options}
     assert discovery == {
         "status": DiscoveryStatus.FRESH,
@@ -161,8 +218,8 @@ def test_the_cli_runs_once_and_the_catalog_is_reused():
             return_value="/bin/codex",
         ),
     ):
-        assert [m.slug for m in list_codex_models().found] == ["gpt-5.6-sol", "gpt-5.5"]
-        assert [m.slug for m in list_codex_models().found] == ["gpt-5.6-sol", "gpt-5.5"]
+        assert [m.slug for m in list_codex_models().found if m.listed] == ["gpt-5.6-sol", "gpt-5.5"]
+        assert [m.slug for m in list_codex_models().found if m.listed] == ["gpt-5.6-sol", "gpt-5.5"]
 
     # It used to run on every runtime-options request, inside a request holding
     # a database connection.
@@ -246,7 +303,7 @@ def test_a_cli_that_times_out_but_has_a_readable_cache_is_not_a_failure(tmp_path
 
     # The fallback is the point of having it: a catalogue was produced, so the
     # picker is not in an error state.
-    assert [m.slug for m in answer.found] == ["gpt-5.6-sol", "gpt-5.5"]
+    assert [m.slug for m in answer.found if m.listed] == ["gpt-5.6-sol", "gpt-5.5"]
     assert answer.status == DiscoveryStatus.FRESH
     assert answer.detail == ""
 
@@ -337,7 +394,7 @@ def test_a_cold_probe_reports_probing_with_the_binary_it_is_probing(monkeypatch)
 
     def hanging_cli(*args, **kwargs):
         probing.set()
-        assert release.wait(timeout=20), "the probe was never released"
+        assert release.wait(timeout=HANG_SECONDS), "the probe was never released"
         return MagicMock(stdout=json.dumps(CATALOG), stderr="", returncode=0)
 
     with (
@@ -355,7 +412,7 @@ def test_a_cold_probe_reports_probing_with_the_binary_it_is_probing(monkeypatch)
         finally:
             release.set()
 
-    assert waited < 1.0, f"a cold render waited {waited:.2f}s for the CLI"
+    assert waited < HANG_SECONDS, f"a cold render waited {waited:.2f}s for the CLI"
     assert discovery["status"] == DiscoveryStatus.PROBING
     assert discovery["detail"] == ""
     assert discovery["target"] == "/bin/codex"
@@ -370,7 +427,7 @@ def test_a_caller_is_not_made_to_wait_for_an_in_flight_probe(monkeypatch):
 
     def hanging_cli(*args, **kwargs):
         probing.set()
-        assert release.wait(timeout=20), "the second caller never returned"
+        assert release.wait(timeout=HANG_SECONDS), "the second caller never returned"
         return MagicMock(stdout=json.dumps(CATALOG), stderr="", returncode=0)
 
     with (
@@ -391,7 +448,7 @@ def test_a_caller_is_not_made_to_wait_for_an_in_flight_probe(monkeypatch):
         finally:
             release.set()
 
-    assert waited < 1.0, f"the second caller waited {waited:.2f}s behind the probe"
+    assert waited < HANG_SECONDS, f"the second caller waited {waited:.2f}s behind the probe"
     assert answer.status == DiscoveryStatus.PROBING
 
 

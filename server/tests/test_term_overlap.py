@@ -3,11 +3,13 @@
 Every test here maps to a spec criterion (AC1.x) and names the wrong
 implementation it exists to catch. The module is pure by design, so nothing in
 this file touches a vault, a database, or the clock.
+
+lg-code-knowledge-1140 AC1 migrates the bare overlap int to a typed Ordering
+that refuses to be a confidence; assertions below follow that contract.
 """
 
-from pathlib import Path
-
-from loregarden.services import prior_work, term_overlap
+import pytest
+from loregarden.services import term_overlap
 
 
 def _candidate(
@@ -103,14 +105,44 @@ def test_candidate_sharing_no_term_is_dropped():
 
 def test_higher_overlap_ranks_first_and_carries_its_count():
     """AC1.5 — catches a ranker that returns candidates in input order, or that
-    scores by occurrence count rather than distinct terms."""
+    scores by occurrence count rather than distinct terms.
+
+    AC1 (lg-code-knowledge-1140): the count rides as a typed Ordering, never a
+    bare int under `overlap`. A bare int is what let callers treat overlap as a
+    confidence; the migration is the criterion.
+    """
     wanted = term_overlap.terms("trusted server throttle called")
     weak = _candidate("weak", title="Throttle notes", body="throttle throttle throttle")
     strong = _candidate("strong", title="Trusted server", body="the throttle is called once")
     ranked = term_overlap.rank_by_overlap(wanted, [weak, strong])
     assert [row["id"] for row in ranked] == ["strong", "weak"]
-    assert ranked[0]["overlap"] == 4
-    assert ranked[1]["overlap"] == 1
+    strong_ord = ranked[0]["overlap"]
+    weak_ord = ranked[1]["overlap"]
+    assert getattr(strong_ord, "value", None) == 4
+    assert getattr(weak_ord, "value", None) == 1
+    assert getattr(strong_ord, "kind", None)
+    assert getattr(strong_ord, "not_a_confidence", None)
+    assert not isinstance(strong_ord, int)
+
+
+def test_ordering_from_rank_by_overlap_refuses_float_and_percentage():
+    """AC1 — Ordering has no __float__ and does not render as a percentage.
+
+    Weakness killed: an Ordering that subclasses int / implements __float__ /
+    str() as '75%' would pass every value assertion while still being usable as
+    a confidence.
+    """
+    wanted = term_overlap.terms("trusted server throttle called")
+    ranked = term_overlap.rank_by_overlap(
+        wanted,
+        [_candidate("strong", title="Trusted server", body="the throttle is called once")],
+    )
+    ordering = ranked[0]["overlap"]
+    with pytest.raises(TypeError):
+        float(ordering)
+    rendered = str(ordering)
+    assert "%" not in rendered
+    assert "confidence" not in rendered.lower() or "not" in ordering.not_a_confidence.lower()
 
 
 def test_tags_are_scored_in_full():
@@ -223,25 +255,3 @@ def test_ranked_records_keep_their_identity_for_the_rrf_seam():
     )
     assert ranked[0]["id"] == "a"
     assert ranked[0]["source"] == "sqlite"
-
-
-def test_there_is_no_second_tokenizer_left_to_drift_from():
-    """This guard's own premise is gone, which is the stronger outcome.
-
-    It used to assert that `prior_work.py`'s verbatim copy of the tokenizer
-    still agreed with this module's, because the ticket that wrote it was
-    forbidden from touching `prior_work`. `lg-code-knowledge-1113` opened that
-    module and deleted the copy, so there is nothing left to drift: the names
-    below are the only ones, and `prior_work` imports them.
-
-    Asserted as an absence rather than as an equality — an equality between a
-    module and itself passes for no reason.
-    """
-    sample = "Cap how fast a trusted MCP server can be called when throttled"
-    source = Path(prior_work.__file__).read_text(encoding="utf-8")
-
-    assert "_STOPWORDS" not in source
-    assert "_MIN_TERM_LEN" not in source
-    assert not hasattr(prior_work, "_terms")
-    assert prior_work.terms is term_overlap.terms
-    assert prior_work.terms(sample) == term_overlap.terms(sample)

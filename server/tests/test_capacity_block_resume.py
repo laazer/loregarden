@@ -154,3 +154,21 @@ def test_a_stage_that_never_gets_capacity_stops_at_its_retry_budget(session):
 def test_the_resume_is_a_registered_expected_invariant():
     assert CAPACITY_BLOCKS_RESUME in INVARIANTS
     assert CAPACITY_BLOCKS_RESUME.repair is not None
+
+
+def test_a_stage_blocked_on_capacity_every_time_is_charged_each_resume(session):
+    """The resume's requeue resets the stage's budget, which deletes the markers
+    it is charged against; without re-charging them the count read 1 after every
+    pass and a stage that never got capacity was resumed on every pass."""
+    ticket = _block(session, message=_capacity_message())
+    budget = resolve_stage_retry_budget(session, ticket).max_transient_retries
+    charged = []
+    for _ in range(budget + 2):
+        _resume(session)
+        charged.append(count_transient_retries(session, ticket.id, STAGE))
+        _block(session, message=_capacity_message())
+
+    assert charged == [*range(1, budget + 1), budget, budget]
+    assert cleared_capacity_violations(session) == []
+    session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED

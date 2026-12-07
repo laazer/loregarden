@@ -249,8 +249,9 @@ def test_an_unknown_certainty_is_rejected_at_the_boundary(session, ticket):
         )
 
 
-def test_verified_items_count_toward_the_met_counter(session, ticket, repo):
-    """The counter now tracks claims that stand, not strings that are non-empty."""
+def test_verified_items_count_toward_the_proven_counter(session, ticket, repo):
+    """`required_items_proven` tracks claims that stand, not strings that are non-empty;
+    `required_items_met` stays the workspace gate's complete-with-evidence count."""
     artifact = _evidence(session, ticket, commit_sha=_head(repo))
 
     result = write_handoff(
@@ -265,7 +266,8 @@ def test_verified_items_count_toward_the_met_counter(session, ticket, repo):
         ],
     )
 
-    assert result["required_items_met"] == 1
+    assert result["required_items_proven"] == 1
+    assert result["required_items_met"] == 2
     assert result["total_required_items"] == 2
 
 
@@ -282,7 +284,7 @@ def test_stale_evidence_stops_counting(session, ticket, repo):
         checklist=[_item(certainty="verified", evidence_artifact_id=artifact.id)],
     )
 
-    assert result["required_items_met"] == 0
+    assert result["required_items_proven"] == 0
 
 
 def test_the_stored_document_carries_the_certainty(session, ticket):

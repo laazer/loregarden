@@ -57,6 +57,8 @@ from loregarden.services.reference_survey.areas import SourceAreaContext, source
 from loregarden.services.reference_survey.coverage import map_tree
 from loregarden.services.reference_survey.inbox import (
     CLEARED_BY_DISPATCH,
+    CLONE_FAILED_TITLE_PREFIX,
+    LICENCE_REFUSED_TITLE_PREFIX,
     SurveyCardKey,
     close_cleared,
     report_exception,
@@ -90,6 +92,7 @@ from loregarden.services.reference_survey.rereview import (
 from loregarden.services.reference_survey.research_context import brief_lines, source_research
 from loregarden.services.reference_survey.upstream import UpstreamUnavailable, refresh_stale
 from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.ticket_growth_guard import MAX_DESCRIPTION_CHARS
 from loregarden.services.ticket_service import TicketService
 from loregarden.services.ticket_tags import load_tags
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
@@ -97,6 +100,13 @@ from loregarden.services.workflow_service import WorkflowService
 from sqlmodel import Session, col, or_, select
 
 logger = logging.getLogger(__name__)
+
+#: The share of the carrier's description its slice listing may take. A scoped
+#: pass's slice is the whole map (`_widen_slice`), which for a large repository
+#: is thousands of paths: ComfyUI_frontend's took the description to 24,812
+#: characters and every tick's dispatch failed on the description cap. The
+#: description is a pointer; the full slice is in `loregarden_survey_pass action=brief`.
+SLICE_LISTING_CHARS = 4_000
 
 #: One dispatch at a time in this process: the loop's tick and a person's
 #: "Review now" must not both pick the same queued pass while a clone runs.
@@ -302,7 +312,7 @@ def _brief(
         if clone
         else f"Read at: {source.url}"
     )
-    return "\n".join(
+    text = "\n".join(
         [
             f"Reference-survey pass {survey_pass.ordinal} ({survey_pass.mode.value}) on {source.url}.",
             "",
@@ -334,15 +344,45 @@ def _brief(
             f"**Licence:** {source.licence_constraint or 'unclassified'}",
             where + (f" @ `{source.pinned_commit[:12]}`" if source.pinned_commit else ""),
             f"**Slice ({len(slice_paths)} map paths, budget {survey_pass.file_budget} files):** "
-            + (
-                ", ".join(f"`{p}`" for p in slice_paths)
-                or "chosen against the question from the map"
-            ),
+            + (_slice_listing(slice_paths) or "chosen against the question from the map"),
             "",
             "Follow `agent_context/skills/reference-survey/SKILL.md`. Findings land through "
             "`loregarden_survey_write`; the pass ends with `loregarden_survey_pass action=finish`.",
         ]
     )
+    return _fit_description(text, survey_pass.id)
+
+
+def _slice_listing(paths: list[str]) -> str:
+    """The slice's paths, as many as fit in `SLICE_LISTING_CHARS`, naming what it left out."""
+    listed: list[str] = []
+    used = 0
+    for path in paths:
+        item = f"`{path}`"
+        if used + len(item) + 2 > SLICE_LISTING_CHARS:
+            return ", ".join(listed) + (
+                f" and {len(paths) - len(listed)} more (the full slice is in the brief)"
+            )
+        listed.append(item)
+        used += len(item) + 2
+    return ", ".join(listed)
+
+
+def _fit_description(text: str, pass_id: str) -> str:
+    """Cut a brief still over the description cap, saying where the rest is.
+
+    Every other section is bounded or short, but the question and the research
+    lines are not; a pass whose carrier cannot be created blocks the head of the
+    queue on every tick, so the description must always fit. It is machine-built
+    and nobody's only copy: `action=brief` serves all of it.
+    """
+    if len(text) <= MAX_DESCRIPTION_CHARS:
+        return text
+    notice = (
+        f"\n\n… cut to fit the {MAX_DESCRIPTION_CHARS:,}-character description cap; read the "
+        f"rest with `loregarden_survey_pass action=brief pass_id={pass_id}`."
+    )
+    return text[: MAX_DESCRIPTION_CHARS - len(notice)].rstrip() + notice
 
 
 def carrier_type(parent: Ticket) -> WorkItemType:
@@ -475,7 +515,7 @@ def _dispatch(
                 session,
                 workspace_id=source.workspace_id,
                 key=SurveyCardKey(kind=SurveyCardKind.CLONE_FAILED, source_id=source.id),
-                title=f"Survey clone failed: {source.name}",
+                title=f"{CLONE_FAILED_TITLE_PREFIX}{source.name}",
                 detail=_card_detail(
                     failed=f"Cloning {source.url} failed:\n\n```\n{exc}\n```",
                     did=(
@@ -498,7 +538,7 @@ def _dispatch(
                 session,
                 workspace_id=source.workspace_id,
                 key=SurveyCardKey(kind=SurveyCardKind.LICENCE_REFUSED, source_id=source.id),
-                title=f"Survey source refused by licence: {source.name}",
+                title=f"{LICENCE_REFUSED_TITLE_PREFIX}{source.name}",
                 detail=_card_detail(
                     failed=reason,
                     did=(

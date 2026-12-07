@@ -320,14 +320,22 @@ def _annotation_is_optional(annotation: ast.expr | None) -> bool:
 
 
 def _handler_owners(tree: ast.AST) -> dict[int, ast.AST]:
-    """Map each handler to the innermost function containing it."""
+    """Map each handler to the innermost function containing it.
+
+    One walk, carrying the innermost def down. Walking each def's whole body
+    again, nested defs once per def around them, was half of this gate's time
+    over this repository (14.5s of 27s profiled, 2026-11-29).
+    """
     owners: dict[int, ast.AST] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):  # py-org: allow-isinstance
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.ExceptHandler):  # py-org: allow-isinstance
-                    # ast.walk is breadth-first, so the innermost def writes last.
-                    owners[id(inner)] = node
+    stack: list[tuple[ast.AST, ast.AST | None]] = [(tree, None)]
+    while stack:
+        node, owner = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            kind = type(child)
+            if kind is ast.ExceptHandler and owner is not None:
+                owners[id(child)] = owner
+            inner = child if kind in (ast.FunctionDef, ast.AsyncFunctionDef) else owner
+            stack.append((child, inner))
     return owners
 
 

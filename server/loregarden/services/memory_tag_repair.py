@@ -75,6 +75,14 @@ def repair_split_json_tags(conn: sqlite3.Connection) -> int:
             repaired = _rejoin(items)
             if repaired == items:
                 continue
+            # The one stated exception to copy-on-write history, and the reason:
+            # this re-encodes a value nobody changed. `_rejoin` puts the tags
+            # back the way the writer meant them, so there is no superseded
+            # version to keep — a `memory_node_versions` row here would claim an
+            # edit that never happened, and claim one on every shard open
+            # (`memory_store` opens the shard through this repair). Anything
+            # that starts changing what a node *says* here belongs in
+            # `upsert_node`, where `record_superseded` runs.
             conn.execute(
                 f"UPDATE memory_nodes SET {column} = ? WHERE id = ?",  # noqa: S608 - column from a fixed tuple
                 (json.dumps(repaired), node_id),

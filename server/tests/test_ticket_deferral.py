@@ -36,6 +36,7 @@ from loregarden.services.ticket_dependencies import TicketDependencyService
 from loregarden.services.ticket_rollup import BLOCKED_UNDER_NOTE, DEFERRED_NOTE, reconcile_parent
 from loregarden.services.ticket_service import TicketService
 from sqlmodel import Session, select
+from tests.factories import make_runnable
 from tests.test_initiative_graph import (  # noqa: F401 - fixtures are used by name
     NOW,
     _queued,
@@ -67,6 +68,10 @@ def tree(db_session: Session, workspaces):
     blocker.state = TicketState.BLOCKED
     db_session.add(blocker)
     db_session.commit()
+    # Both are runnable work: a criteria-less leaf is never picked by the
+    # autopilot at all (lg-work-model-2853 AC1), and the sweeps below are about
+    # what a DEFERRAL does to the pick order, not about the start hold.
+    make_runnable(db_session, blocker, dependent)
     TicketDependencyService(db_session).add_dependency(dependent.id, blocker.id, created_by="t")
     return root, blocker, dependent, here
 
@@ -267,6 +272,7 @@ def test_a_sweep_that_finished_something_starts_the_next_until_the_bound(db_sess
         ticket.state = TicketState.BLOCKED
         db_session.add(ticket)
         db_session.commit()
+        make_runnable(db_session, ticket)
         defer_ticket(db_session, ticket, REASON, actor="t")
         extra.append(ticket)
     for ticket in (blocker, dependent):

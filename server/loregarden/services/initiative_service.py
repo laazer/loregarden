@@ -21,6 +21,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.work_item_types import VALID_HIERARCHY
+from loregarden.services.initiative_activity import InitiativeActivity, initiative_activity
 from loregarden.services.initiative_coverage import (
     InitiativeRoots,
     initiative_roots,
@@ -87,6 +88,7 @@ def _initiative_view(
     roots: InitiativeRoots,
     slugs: dict[str, str],
     homes: dict[str, Ticket],
+    activity: InitiativeActivity,
 ) -> InitiativeView:
     views = [
         milestone_view(
@@ -110,6 +112,9 @@ def _initiative_view(
             total=len(roots.roots),
         ),
         workspaces=sorted({v.workspace_slug for v in views if v.workspace_slug}),
+        autopilot=activity.autopilot,
+        agents_running=activity.agents_running,
+        active_tickets=activity.active_tickets,
     )
 
 
@@ -120,7 +125,10 @@ def _initiative_views(session: Session, initiatives: list[Ticket]) -> list[Initi
     members = [t for roots in by_initiative.values() for t in roots.roots if roots.is_member(t.id)]
     slugs = workspace_slugs(session, every_root)
     homes = home_milestones(session, members)
-    return [_initiative_view(i, by_initiative[i.id], slugs, homes) for i in initiatives]
+    activity = initiative_activity(session, [i.id for i in initiatives])
+    return [
+        _initiative_view(i, by_initiative[i.id], slugs, homes, activity[i.id]) for i in initiatives
+    ]
 
 
 def milestones_under(session: Session, initiative_id: str) -> list[Ticket]:

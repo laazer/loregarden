@@ -22,6 +22,7 @@ import {
   statusText,
   stopped,
   type Tone,
+  waitText,
 } from './garden-data'
 
 const PANE = 'loregarden-garden'
@@ -128,6 +129,16 @@ async function use($: EngineInterface, serverUrl: string, force: boolean): Promi
   if (force || !g || now - g.heavyAt >= HEAVY_STALE_MS) await refresh($, serverUrl, true)
 }
 
+/** The panel opened with the session: nobody asked, so a refusal is a toast, not a command's answer. */
+async function openPanel($: EngineInterface, serverUrl: string): Promise<void> {
+  try {
+    await $.ui.open({ id: PANE, title: TITLE })
+  } catch (err) {
+    $.ui.toast(`🥀 The Loregarden panel did not open: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  await use($, serverUrl, true)
+}
+
 /** Home's greeting, from the local hour. */
 function greeting(now: number): string {
   const hour = new Date(now).getHours()
@@ -149,6 +160,7 @@ export const register: Register = (on, options) => {
   const serverUrl = String(options.serverUrl ?? 'http://127.0.0.1:8000').replace(/\/+$/, '')
   // localhost, not 127.0.0.1: desktop makes links only of https: and http://localhost.
   const appUrl = String(options.appUrl ?? 'http://localhost:5173').replace(/\/+$/, '')
+  const openOnStart = options.openOnStart === true
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -157,7 +169,7 @@ export const register: Register = (on, options) => {
     })
     $.clock.every(POLL_MS, () => void refresh($, serverUrl))
     // After the session has started, not during it: the first read takes about a second.
-    $.clock.after(0, () => void refresh($, serverUrl))
+    $.clock.after(0, () => void (openOnStart ? openPanel($, serverUrl) : refresh($, serverUrl)))
     return next(e)
   })
 
@@ -354,13 +366,24 @@ export const register: Register = (on, options) => {
 
     // ── Running now ──
     const holders = g.capacity?.holders ?? []
-    /** What a held command last said, or how long it has been silent. */
+    /**
+     * What a held command last said. An old report alone is not a hang: a suite
+     * that reports once, or whose file a test overwrote, goes quiet and works on.
+     */
     const saying = (l: Lease) => {
-      const quiet = quietSeconds(l, now)
-      if (quiet !== null && quiet >= QUIET_SECONDS) {
+      const last = l.progress ? ` · last: ${l.progress.summary}` : ''
+      if (l.looksHung) {
         return (
           <Text color={RED} wrap="wrap">
-            ⚠ silent for {span(quiet)}, still holding · last: {l.progress?.summary}
+            ⚠ no CPU or progress for {span(l.idleSeconds ?? 0)}, may be hung{last}
+          </Text>
+        )
+      }
+      const quiet = quietSeconds(l, now)
+      if (l.idleSeconds === null && quiet !== null && quiet >= QUIET_SECONDS) {
+        return (
+          <Text color={AMBER} wrap="wrap">
+            no report for {span(quiet)}, CPU use not measured{last}
           </Text>
         )
       }
@@ -505,8 +528,7 @@ export const register: Register = (on, options) => {
           {c.holders.length === 0 ? empty('☀️ Nothing holds the machine.') : null}
           {onLanes.size ? <Text dimColor>{onLanes.size} held by running tickets, on their cards above.</Text> : null}
           {loose.map(l => {
-            const quiet = quietSeconds(l, now)
-            const stuck = quiet !== null && quiet >= QUIET_SECONDS
+            const stuck = l.looksHung
             return (
               <Box
                 key={`holder-${l.id}`}
@@ -549,7 +571,7 @@ export const register: Register = (on, options) => {
                   <Text wrap="truncate">{w.what}</Text>
                   <Text color={w.pollStalled ? RED : undefined} dimColor={!w.pollStalled}>
                     {w.footprint}
-                    {w.waitSeconds === null ? '' : ` · ~${span(w.waitSeconds)}`}
+                    {waitText(w) ? ` · ${waitText(w)}` : ''}
                     {w.pollStalled ? ' · stopped asking' : ''}
                   </Text>
                 </Box>

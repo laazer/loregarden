@@ -323,6 +323,18 @@ class MonitorConfig(BaseModel):
         return value
 
 
+class CanaryConfig(BaseModel):
+    """The nightly canary (`services.nightly_canary`) for a workspace on this profile.
+
+    On by default: the canary exists to find a broken workspace before a real
+    ticket does, and a check every workspace must opt into is one the broken
+    workspace never got. `enabled: false` is the per-workspace off switch; a
+    workspace with no profile of its own gets one by copying `default.yaml`.
+    """
+
+    enabled: bool = True
+
+
 class SubagentsConfig(BaseModel):
     spawn_via: str = "cli"
 
@@ -366,6 +378,7 @@ class OrchestrationProfile(BaseModel):
     boundary: BoundaryConfig = Field(default_factory=BoundaryConfig)
     retry_budget: RetryBudgetConfig = Field(default_factory=RetryBudgetConfig)
     monitor: MonitorConfig = Field(default_factory=MonitorConfig)
+    canary: CanaryConfig = Field(default_factory=CanaryConfig)
     approvals: ApprovalPolicyConfig = Field(default_factory=ApprovalPolicyConfig)
     subagents: SubagentsConfig = Field(default_factory=SubagentsConfig)
     #: Where this profile was read from, repo-relative POSIX — stamped by

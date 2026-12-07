@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import signal
+import subprocess
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from loregarden.models.domain import Workspace
+from loregarden.services import review_launcher as review_launcher_module
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.review_config import LaunchError, LaunchKind, config_status
 from loregarden.services.review_launcher import (
-    LaunchError,
     LaunchPhase,
     LaunchState,
     ReviewLauncher,
-    config_status,
     review_worktree_path,
 )
+from tests.repo_templates import from_template
 
 TERMINAL = {LaunchPhase.EXITED, LaunchPhase.FAILED, LaunchPhase.STOPPED}
 
@@ -29,8 +35,12 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from loregarden.config import settings
 
     monkeypatch.setattr(settings, "repo_root", tmp_path)
-    root = tmp_path / "ws" / "game"
-    root.mkdir(parents=True)
+    (tmp_path / "ws").mkdir()
+    return from_template(tmp_path / "ws" / "game", "review_launcher_repo", _build_repo)
+
+
+def _build_repo(root: Path) -> None:
+    root.mkdir()
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "user.email", "t@example.com")
     _git(root, "config", "user.name", "t")
@@ -41,7 +51,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "marker.txt").write_text("integration\n")
     _git(root, "commit", "-q", "-am", "integration")
     _git(root, "checkout", "-q", "main")
-    return root
 
 
 def _workspace(root: Path, config: str | None) -> Workspace:
@@ -180,9 +189,89 @@ def test_stop_kills_a_running_build(repo: Path):
     assert state.phase is LaunchPhase.STOPPED
 
 
-def test_stop_kills_a_running_prepare(repo: Path):
+def test_stop_returns_once_its_sigterm_has_ended_the_build(repo: Path, caplog):
+    workspace = _workspace(repo, 'launch:\n  command: ["sleep", "60"]\n')
+    launcher = ReviewLauncher()
+    launcher.launch(workspace, ref="main")
+    _wait_for_pid(launcher, "game")
+    pid = launcher.status("game").pid
+
+    with caplog.at_level(logging.WARNING, logger=review_launcher_module.logger.name):
+        launcher.stop("game")
+
+    # Read at once, not polled: stop waited for the exit, so the build is at most
+    # a zombie its reaper has not collected yet.
+    assert _exited_now(pid)
+    assert not [r for r in caplog.records if r.name == review_launcher_module.logger.name], (
+        "the SIGKILL fallback was not needed"
+    )
+
+
+def test_a_build_that_ignores_sigterm_is_killed(repo: Path, caplog, request):
     workspace = _workspace(
-        repo, 'launch:\n  prepare: ["sleep", "60"]\n  command: ["sh", "-c", "echo started"]\n'
+        repo, 'launch:\n  command: ["sh", "-c", "trap \'\' TERM; while :; do sleep 0.1; done"]\n'
+    )
+    launcher = ReviewLauncher()
+    launcher.launch(workspace, ref="main")
+    _wait_for_pid(launcher, "game")
+    pid = launcher.status("game").pid
+    # A build that ignores SIGTERM outlives a failing run of this test; reap it.
+    request.addfinalizer(lambda: _kill_group(pid))
+    time.sleep(0.2)  # let the shell install its trap
+    real_wait = subprocess.Popen.wait
+
+    def wait(self, timeout=None):
+        if timeout == 10:  # stop's grace period: pretend it ran out
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        return real_wait(self, timeout)
+
+    with (
+        mock.patch.object(subprocess.Popen, "wait", wait),
+        caplog.at_level(logging.WARNING, logger=review_launcher_module.logger.name),
+    ):
+        launcher.stop("game")
+    state = _settle(launcher, "game")
+
+    assert state.phase is LaunchPhase.STOPPED
+    assert not _alive(pid)
+    assert [r for r in caplog.records if r.name == review_launcher_module.logger.name]
+
+
+def test_stopping_a_workspace_with_no_launch_is_no_answer():
+    assert ReviewLauncher().stop("never-launched") is None
+
+
+def _exited_now(pid: int) -> bool:
+    """Gone, or a zombie: either way the process has ended."""
+    ps = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    stat = ps.stdout.strip()
+    return stat == "" or stat.startswith("Z")
+
+
+def _kill_group(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:  # silent-ok: the test already stopped it, the usual case
+        pass
+
+
+def _alive(pid: int) -> bool:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def test_stop_kills_a_running_prepare(repo: Path):
+    prepare_seconds = 60
+    workspace = _workspace(
+        repo,
+        f'launch:\n  prepare: ["sleep", "{prepare_seconds}"]\n'
+        '  command: ["sh", "-c", "echo started"]\n',
     )
     launcher = ReviewLauncher()
     launcher.launch(workspace, ref="main")
@@ -192,9 +281,94 @@ def test_stop_kills_a_running_prepare(repo: Path):
     launcher.stop("game")
     state = _settle(launcher, "game")
 
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < prepare_seconds
     assert state.phase is LaunchPhase.STOPPED
     assert "started" not in state.log_tail
+
+
+TWO_TARGETS = """
+targets:
+  - name: game
+    paths: ["scenes/*"]
+    command: ["echo", "the game"]
+    scene_command: ["echo", "scene={scene}"]
+  - name: backend tests
+    kind: check
+    paths: ["backend/*"]
+    command: ["sh", "-c", "echo the tests"]
+"""
+
+
+def test_a_named_target_is_the_one_that_runs(repo: Path):
+    launcher = ReviewLauncher()
+
+    launcher.launch(_workspace(repo, TWO_TARGETS), ref="main", target="backend tests")
+    state = _settle(launcher, "game")
+
+    assert (state.phase, state.target, state.kind) == (
+        LaunchPhase.EXITED, "backend tests", LaunchKind.CHECK,
+    )  # fmt: skip
+    assert "the tests" in state.log_tail
+    assert "the game" not in state.log_tail
+
+
+def test_a_scene_opens_in_the_target_that_opens_scenes(repo: Path):
+    launcher = ReviewLauncher()
+
+    launcher.launch(_workspace(repo, TWO_TARGETS), ref="main", scene="scenes/a.tscn")
+    state = _settle(launcher, "game")
+
+    assert state.target == "game"
+    assert "scene=scenes/a.tscn" in state.log_tail
+
+
+def test_a_target_runs_in_its_own_directory(repo: Path):
+    (repo / "backend").mkdir()
+    (repo / "backend" / "here.txt").write_text("backend dir\n")
+    _git(repo, "add", "backend")
+    _git(repo, "commit", "-q", "-m", "backend")
+    launcher = ReviewLauncher()
+
+    launcher.launch(
+        _workspace(
+            repo,
+            'launch:\n  cwd: backend\n  prepare: ["test", "-f", "here.txt"]\n'
+            '  command: ["cat", "here.txt"]\n',
+        ),
+        ref="main",
+    )
+    state = _settle(launcher, "game")
+
+    assert state.phase is LaunchPhase.EXITED, state
+    assert "backend dir" in state.log_tail
+
+
+def test_a_directory_the_ref_lacks_is_a_failure_naming_it(repo: Path):
+    launcher = ReviewLauncher()
+
+    launcher.launch(_workspace(repo, 'launch:\n  cwd: backend\n  command: ["true"]\n'), ref="main")
+    state = _settle(launcher, "game")
+
+    assert state.phase is LaunchPhase.FAILED
+    assert "backend is not a directory at this ref" in state.error
+
+
+@pytest.mark.parametrize(
+    ("kind", "phase"), [("check", LaunchPhase.FAILED), ("app", LaunchPhase.EXITED)]
+)
+def test_only_a_check_fails_on_a_late_non_zero_exit(repo: Path, kind: str, phase: LaunchPhase):
+    """A suite that runs a minute and fails is a failure; an app closed after one is not."""
+    launcher = ReviewLauncher()
+
+    with mock.patch("loregarden.services.review_launcher.STARTUP_GRACE_SECONDS", 0):
+        launcher.launch(
+            _workspace(repo, f'launch:\n  kind: {kind}\n  command: ["sh", "-c", "exit 1"]\n'),
+            ref="main",
+        )
+        state = _settle(launcher, "game")
+
+    assert (state.phase, state.exit_code) == (phase, 1)
+    assert bool(state.error) is (phase is LaunchPhase.FAILED)
 
 
 @pytest.mark.parametrize(
@@ -209,6 +383,21 @@ def test_stop_kills_a_running_prepare(repo: Path):
             {"ref": "main", "scene": "../../etc/passwd.tscn"},
             "not a scene path",
         ),
+        (TWO_TARGETS, {"ref": "main"}, "name a target to launch: game, backend tests"),
+        (TWO_TARGETS, {"ref": "main", "target": "editor"}, "has no target 'editor'"),
+        (
+            TWO_TARGETS,
+            {"ref": "main", "target": "backend tests", "scene": "a.tscn"},
+            "no scene_command",
+        ),
+        ("targets: []\n", {"ref": "main"}, "name something to run"),
+        (
+            TWO_TARGETS.replace("backend tests", "game"),
+            {"ref": "main"},
+            "target names repeat: game",
+        ),
+        ('launch:\n  cwd: ../x\n  command: ["true"]\n', {"ref": "main"}, "inside the repository"),
+        ('launch:\n  cwd: /etc\n  command: ["true"]\n', {"ref": "main"}, "inside the repository"),
         ("launch: [1, 2]\n", {"ref": "main"}, "not a valid review config"),
     ],
 )

@@ -68,6 +68,21 @@ class DockerLeaseStatus(StrEnum):
     ORPHANED = "orphaned"
 
 
+class CapacityClass(StrEnum):
+    """What kind of work a lease holds, beyond its size.
+
+    ``SWEEP`` is a timing or mutation sweep: heavy, optional, and run many
+    times over. On 2026-11-25 several sessions each ran one beside the pushes
+    and held load at 60-77 on 10 cores, slowing every suite on the box. So at
+    most one sweep per repository holds at a time (`services/sweep_limit.py`);
+    everything else, pushes and landings included, is ``ORDINARY`` and never
+    waits on that rule.
+    """
+
+    ORDINARY = "ordinary"
+    SWEEP = "sweep"
+
+
 class DockerHolderKind(StrEnum):
     """Who a lease belongs to, which decides how its liveness is judged.
 
@@ -113,6 +128,12 @@ class DockerLeaseEndReason(StrEnum):
     #: The shell could not find or execute the held command (exit 126/127), so
     #: its hold time measures nothing and must not teach the wait estimator.
     COMMAND_NOT_RUN = "command_not_run"
+    #: The held command was killed by the host (a SIGKILL or SIGTERM nobody in
+    #: this process relayed), or failed while the host was out of memory or
+    #: every cpu was busy. Its status says nothing about the code it ran, and
+    #: its hold time measures nothing either; the lease records the exit status
+    #: and the host reading that put it here.
+    CAPACITY_KILLED = "capacity_killed"
 
 
 class DockerProbeOutcome(StrEnum):
@@ -183,7 +204,7 @@ class DockerWaitBasis(StrEnum):
     Collapsing the two would make the second look like the first.
     """
 
-    #: Median of what leases of this footprint have actually cost here.
+    #: Projected from what work like it has actually cost here.
     HISTORY = "history"
     #: Nothing has been measured yet, so the holder's remaining TTL stands in.
     #: An upper bound, not a forecast.

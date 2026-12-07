@@ -6,6 +6,7 @@ import json
 
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket, Workspace
+from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.git_subprocess import run_gh, run_git
 from loregarden.services.target_branch import landing_target
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
@@ -58,6 +59,10 @@ def _refuse_tree_member(session: Session, ticket: Ticket, workspace: Workspace) 
 
 
 def create_ticket_pull_request(session: Session, ticket: Ticket) -> dict:
+    refused = canary_refusal(session, ticket, writer="create_ticket_pull_request")
+    if refused is not None:
+        raise ValueError(refused)
+
     workspace = workspace_for_ticket(session, ticket)
     if not workspace:
         raise UnknownWorkspaceSlug(ticket.external_id)

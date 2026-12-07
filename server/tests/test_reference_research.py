@@ -125,7 +125,7 @@ def _turn(session, world, thread, adapter="claude"):
 
     with (
         mock.patch.object(baxter_chat_service, "run_agent_turn", side_effect=fake_run),
-        mock.patch.object(baxter_chat_service, "resolve_effective_adapter", return_value=adapter),
+        mock.patch.object(baxter_chat_service, "resolve_chat_adapter", return_value=adapter),
     ):
         outcome = invoke_baxter_chat_model(
             session, workspace, content="find auto-riggers", chat_session=thread
@@ -313,6 +313,14 @@ def test_a_new_agent_claim_replaces_the_agents_earlier_one_and_reruns_mark_new(c
     assert view.run_count == 2
     assert [(c.name, c.new) for c in view.candidates] == [("Rigger", False), ("Other", True)]
     assert view.candidates[0].claims[SKELETON].status is ClaimStatus.VERIFIED
+    rows = session.exec(
+        select(SurveyCapabilityClaim).where(SurveyCapabilityClaim.capability == SKELETON)
+    ).all()
+    by_status = {row.status: row for row in rows}
+    assert len(rows) == 2
+    later = by_status[ClaimStatus.VERIFIED]
+    assert by_status[ClaimStatus.DOCS_ONLY].superseded_by == later.id
+    assert later.superseded_by is None
 
 
 def test_a_candidate_already_in_the_library_links_to_its_source(ctx):

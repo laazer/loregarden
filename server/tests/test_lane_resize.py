@@ -20,6 +20,7 @@ from loregarden.services.lane_resize import resize_lanes
 from loregarden.services.parallel_queue import ParallelQueueService
 from loregarden.services.queue_lanes import QueueLaneService, least_busy_lane
 from sqlmodel import Session, select
+from tests.factories import make_runnable
 
 
 @pytest.fixture(name="session")
@@ -77,6 +78,10 @@ def _ticket(session: Session, workspace: Workspace, code: str) -> Ticket:
     ticket = Ticket(external_id=code, workspace_id=workspace.id, title=code)
     session.add(ticket)
     session.commit()
+    # A leaf with no acceptance criteria is held at every work driver
+    # (lg-work-model-2853 AC1), and this suite is about lane dispatch, not
+    # about the hold, so its tickets say they are runnable work.
+    make_runnable(session, ticket)
     return ticket
 
 

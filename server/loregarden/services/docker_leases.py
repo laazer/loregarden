@@ -37,6 +37,7 @@ from datetime import datetime, timedelta, timezone
 
 from loregarden.config import settings
 from loregarden.models.domain import (
+    CapacityClass,
     CapacityPool,
     DockerCapacityPool,
     DockerFootprint,
@@ -65,6 +66,7 @@ from loregarden.services.docker_ledger import (
     load_gate_cpus,
     load_pool,
     pool_ceiling,
+    priority_position,
     shortfalls,
 )
 from loregarden.services.docker_subprocess import run_docker
@@ -80,6 +82,7 @@ from loregarden.services.host_capacity import (
     resolve_host_ceiling,
 )
 from loregarden.services.run_lease import pid_alive
+from loregarden.services.sweep_limit import first_grantable
 from sqlalchemy import bindparam, func, text, update
 from sqlmodel import Session, col, select
 
@@ -127,12 +130,10 @@ class DockerReservation:
     cpus: float = 0.0
     memory_mb: int = 0
     expires_at: datetime | None = None
-    #: Seconds until this claim is expected to start, or None when nothing
-    #: on record can predict it. Never a stand-in constant — see
-    #: `docker_wait_estimate`.
-    estimated_wait_seconds: int | None = None
-    #: Whether the estimate above is a forecast or an upper bound.
-    estimate_basis: DockerWaitBasis = DockerWaitBasis.UNKNOWN
+    #: When this claim is expected to start, and what kind of number that is.
+    #: Unknown when nothing on record can predict it, never a stand-in
+    #: constant — see `docker_wait_estimate`.
+    estimate: WaitEstimate = UNKNOWN_WAIT
     #: When the caller should ask again, scaled to the wait above.
     poll_after_seconds: int = 0
     message: str = ""
@@ -194,8 +195,7 @@ class DockerReservation:
             "cpus": self.cpus,
             "memory_mb": self.memory_mb,
             "expires_at": self.expires_at.isoformat() if self.expires_at else None,
-            "estimated_wait_seconds": self.estimated_wait_seconds,
-            "estimate_basis": self.estimate_basis.value,
+            **self.estimate.as_dict(),
             "poll_after_seconds": self.poll_after_seconds or None,
             "renew_after_seconds": None,
             "message": self.message,
@@ -413,7 +413,7 @@ def _return_capacity(session: Session, lease: DockerLease) -> None:
 # ---- the queue ---------------------------------------------------------
 
 
-def _take_position(session: Session) -> int:
+def take_position(session: Session) -> int:
     """The next place in line, incremented and read in one statement.
 
     `UPDATE … RETURNING` rather than compare-and-set on the value read first.
@@ -532,7 +532,8 @@ def _refresh_stale_host_load(session: Session) -> None:
     The reaper re-measures every sweep while anything is on the board, but it
     returns early on an idle ledger, so the first claim after a quiet hour would
     otherwise be judged by the load of an hour ago. Reading it is in-process
-    (`getloadavg`, `sysctlbyname`), so this costs a row write, not a fork.
+    (cpu tick counters, `sysctlbyname`), so this costs a row write and at most
+    a two-second sample (usually none), not a fork.
     Only a measured ceiling carries a load reading; an override has none.
     """
     if not settings.host_load_aware:
@@ -555,14 +556,13 @@ def _head_waiter(session: Session) -> DockerLease | None:
     The pool and the queue move under this session whenever anything else
     grants or releases; a promotion decided from a cached read would compare
     against state that no longer exists.
+
+    A sweep whose repository already has one holding or ahead is passed over,
+    not waited behind (`sweep_limit`), so this reads the whole line — tens of
+    rows at the deepest it has been — and takes the first that rule lets through.
     """
     session.expire_all()
-    return session.exec(
-        select(DockerLease)
-        .where(DockerLease.status == DockerLeaseStatus.WAITING)
-        .order_by(DockerLease.position)
-        .limit(1)
-    ).first()
+    return first_grantable(session, _waiters(session))
 
 
 def _claim_promotion(session: Session, lease: DockerLease) -> bool:
@@ -705,6 +705,9 @@ def reserve(
     holder_pid: int | None = None,
     pool: CapacityPool = CapacityPool.DOCKER,
     takes_slot: bool = True,
+    capacity_class: CapacityClass = CapacityClass.ORDINARY,
+    repo_key: str = "",
+    priority_reason: str = "",
     invoke: DockerInvoke = run_docker,
 ) -> DockerReservation:
     """Claim capacity in `pool`, take a place in line, or be told why neither.
@@ -712,7 +715,13 @@ def reserve(
     Refusals are returned, not raised, and each carries an `error_kind` — an
     agent that cannot tell "wait your turn" from "this will never fit" will do
     the wrong one of the two.
+
+    A `priority_reason` puts a new waiter in the priority tier, ahead of every
+    normal waiter and behind earlier priority ones; it never preempts a holder.
+    A retried priority reservation that finds its pending duplicate keeps the
+    place that duplicate already has.
     """
+    priority_reason = priority_reason.strip()
     if not settings.docker_capacity_enabled:
         return DockerReservation(
             state=DockerGrantState.REJECTED,
@@ -778,10 +787,16 @@ def reserve(
         holder_pid=holder_pid,
         pool=pool,
         takes_slot=takes_slot,
+        capacity_class=capacity_class,
+        repo_key=repo_key,
         footprint=footprint,
         cpus=price_cpus,
         memory_mb=price_memory,
-        position=_take_position(session),
+        position=(
+            priority_position(take_position(session)) if priority_reason else take_position(session)
+        ),
+        priority_reason=priority_reason,
+        prioritized_at=_now() if priority_reason else None,
         ttl_seconds=ttl,
     )
     session.add(lease)
@@ -900,8 +915,7 @@ def _queued_reservation(
         ahead=ahead,
         cpus=lease.cpus,
         memory_mb=lease.memory_mb,
-        estimated_wait_seconds=estimate.seconds,
-        estimate_basis=estimate.basis,
+        estimate=estimate,
         poll_after_seconds=poll_interval_for(estimate),
         message=(
             f"{lease.pool.value.capitalize()} capacity is full. This claim is{already} "
@@ -919,17 +933,10 @@ def _wait_note(estimate: WaitEstimate) -> str:
         return " Nothing on record can predict the wait yet."
     if estimate.basis is DockerWaitBasis.TTL_BOUND:
         return (
-            f" No history yet, so at most {_humanise(estimate.seconds)} — the holder's "
+            f" No history yet, so {estimate.describe()} — the holder's "
             "remaining TTL, which it will probably beat."
         )
-    return f" Expected to start in about {_humanise(estimate.seconds)}."
-
-
-def _humanise(seconds: int) -> str:
-    if seconds < 90:
-        return f"{seconds}s"
-    minutes = seconds / 60
-    return f"{minutes:.0f} minutes" if minutes < 90 else f"{minutes / 60:.1f} hours"
+    return f" Expected to start in {estimate.describe()}."
 
 
 def _clamp_ttl(ttl_seconds: int | None) -> int:

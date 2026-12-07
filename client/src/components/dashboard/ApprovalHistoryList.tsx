@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import type { ApprovalHistoryItem } from "../../api/chatTypes";
+import type { ApprovalHistoryItem, ApprovalRelay } from "../../api/chatTypes";
 import { api } from "../../api/client";
 import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
 import { navigateToTicketTab } from "../../lib/useAppNavigation";
@@ -31,6 +31,17 @@ function groupDecisions(items: ApprovalHistoryItem[]): DecisionGroup[] {
     else groups.set(key, { latest: item, count: 1 });
   }
   return [...groups.values()];
+}
+
+/** Who answered for the operator, and the words they answered with: the answer is only theirs because of these. */
+function RelayNote({ relay }: { relay: ApprovalRelay }) {
+  const where = relay.source === "outside_loregarden" ? ", said outside Loregarden" : "";
+  const text = `${relay.relayed_by} relayed “${relay.operator_words}”${where}`;
+  return (
+    <span className="approval-history-meta approval-history-relay" title={text}>
+      {text}
+    </span>
+  );
 }
 
 function outcomeLabel(item: ApprovalHistoryItem): string {
@@ -85,6 +96,7 @@ export function ApprovalHistoryList({ ticketId }: { ticketId: string }) {
                 {outcomeLabel(latest)}
               </span>
               <span className="approval-history-title">{latest.title}</span>
+              {latest.relay ? <RelayNote relay={latest.relay} /> : null}
               {count > 1 ? <span className="approval-history-meta">×{count}</span> : null}
               {latest.ticket_id !== ticketId && latest.ticket_external_id ? (
                 <span className="approval-history-meta approval-history-scope">{latest.ticket_external_id}</span>

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -64,6 +64,16 @@ function bind(overrides: Partial<ReturnType<typeof useActiveChatSession>>) {
   } as ReturnType<typeof useActiveChatSession>;
 }
 
+/** The dock reads a ticket's screenshots itself, so every render needs a query client. */
+function Providers({ children }: { children: ReactNode }) {
+  const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  return (
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>{children}</MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
 function renderDock(ui: ReactElement = <CopilotDock />) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>, {
@@ -104,7 +114,7 @@ it("draws nothing while collapsed — the action bar is the collapsed state", ()
   // Two bars stacked was the pre-v6 shape. The dock is now only the panels.
   mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
 
-  const { container } = render(<CopilotDock />, { wrapper: MemoryRouter });
+  const { container } = render(<CopilotDock />, { wrapper: Providers });
 
   expect(container).toBeEmptyDOMElement();
 });
@@ -115,7 +125,7 @@ it("tells the layout whether a panel is showing, so a right dock can collapse", 
   mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
   useUiStore.setState({ copilotOpen: true, dockPanelsVisible: false });
 
-  const { rerender } = render(<CopilotDock />, { wrapper: MemoryRouter });
+  const { rerender } = render(<CopilotDock />, { wrapper: Providers });
   expect(useUiStore.getState().dockPanelsVisible).toBe(true);
 
   act(() => useUiStore.setState({ copilotOpen: false }));
@@ -127,7 +137,7 @@ it("opens an empty thread on where to start, not a blank pane", () => {
   mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
   useUiStore.setState({ copilotOpen: true });
 
-  render(<CopilotDock />, { wrapper: MemoryRouter });
+  render(<CopilotDock />, { wrapper: Providers });
 
   expect(screen.getByRole("group", { name: "Suggested prompts" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "What is blocking this ticket?" })).toBeEnabled();
@@ -138,7 +148,7 @@ describe("the empty thread", () => {
     mockResolver.mockReturnValue(bind({ session: session({ isLoading: true }), label: "Ticket triage" }));
     useUiStore.setState({ copilotOpen: true });
 
-    const { container } = render(<CopilotDock />, { wrapper: MemoryRouter });
+    const { container } = render(<CopilotDock />, { wrapper: Providers });
 
     expect(container.querySelector(".dock-welcome")).toBeNull();
     expect(screen.queryByRole("group", { name: "Suggested prompts" })).not.toBeInTheDocument();
@@ -148,7 +158,7 @@ describe("the empty thread", () => {
     mockResolver.mockReturnValue(bind({ session: session({ loadError: true }), label: "Ticket triage" }));
     useUiStore.setState({ copilotOpen: true });
 
-    render(<CopilotDock />, { wrapper: MemoryRouter });
+    render(<CopilotDock />, { wrapper: Providers });
 
     expect(screen.getByRole("alert")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Suggested prompts" })).not.toBeInTheDocument();
@@ -160,7 +170,7 @@ describe("the empty thread", () => {
     );
     useUiStore.setState({ copilotOpen: true });
 
-    render(<CopilotDock />, { wrapper: MemoryRouter });
+    render(<CopilotDock />, { wrapper: Providers });
 
     expect(screen.getByText("Attach a milestone first")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Suggested prompts" })).not.toBeInTheDocument();
@@ -172,7 +182,7 @@ describe("the empty thread", () => {
     );
     useUiStore.setState({ copilotOpen: true });
 
-    const { container } = render(<CopilotDock />, { wrapper: MemoryRouter });
+    const { container } = render(<CopilotDock />, { wrapper: Providers });
 
     expect(container.querySelector(".dock-welcome")).toBeNull();
   });
@@ -207,7 +217,7 @@ describe("the empty thread", () => {
     mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
     useUiStore.setState({ copilotOpen: true });
 
-    render(<CopilotDock />, { wrapper: MemoryRouter });
+    render(<CopilotDock />, { wrapper: Providers });
 
     expect(screen.queryByRole("button", { name: "Pick up a past conversation" })).not.toBeInTheDocument();
   });
@@ -252,7 +262,7 @@ it("renders pending approvals as an in-thread agent ask, not dock chrome, off a 
   );
   useUiStore.setState({ copilotOpen: true });
 
-  render(<CopilotDock />, { wrapper: MemoryRouter });
+  render(<CopilotDock />, { wrapper: Providers });
 
   const ask = screen.getByLabelText("Agent is asking");
   expect(ask).toBeInTheDocument();
@@ -277,7 +287,7 @@ it("pins a ticket's approvals above the thread, keeping the walker in it", () =>
   );
   useUiStore.setState({ copilotOpen: true });
 
-  render(<CopilotDock />, { wrapper: MemoryRouter });
+  render(<CopilotDock />, { wrapper: Providers });
 
   const pane = screen.getByRole("complementary", { name: /Waiting on you/ });
   const ask = screen.getByLabelText("Agent is asking");
@@ -297,7 +307,7 @@ it("draws no approvals pane on a ticket with nothing pending", () => {
   );
   useUiStore.setState({ copilotOpen: true });
 
-  render(<CopilotDock />, { wrapper: MemoryRouter });
+  render(<CopilotDock />, { wrapper: Providers });
 
   expect(screen.queryByRole("complementary", { name: /Waiting on you/ })).not.toBeInTheDocument();
 });
@@ -306,7 +316,7 @@ it("stays empty when no screen owns a conversation and no shell was asked for", 
   mockResolver.mockReturnValue(bind({ session: null, label: "" }));
   useUiStore.setState({ copilotOpen: true });
 
-  const { container } = render(<CopilotDock />, { wrapper: MemoryRouter });
+  const { container } = render(<CopilotDock />, { wrapper: Providers });
 
   expect(container).toBeEmptyDOMElement();
 });
@@ -318,7 +328,7 @@ it("sends an opener through the bound session rather than filling a composer", (
   mockResolver.mockReturnValue(bind({ session: bound, label: "Ticket triage" }));
   useUiStore.setState({ copilotOpen: true });
 
-  render(<CopilotDock />, { wrapper: MemoryRouter });
+  render(<CopilotDock />, { wrapper: Providers });
   fireEvent.click(screen.getByRole("button", { name: "What is blocking this ticket?" }));
 
   expect(bound.send).toHaveBeenCalledWith("What is blocking this ticket?", {
@@ -330,7 +340,7 @@ it("keeps the openers in the thread, not in a rail a sidebar is too narrow to sh
   mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
   useUiStore.setState({ copilotOpen: true });
 
-  const { container } = render(<CopilotDock />, { wrapper: MemoryRouter });
+  const { container } = render(<CopilotDock />, { wrapper: Providers });
 
   expect(container.querySelector(".copilot-dock-rail")).toBeNull();
   expect(container.querySelector(".copilot-dock-chat-main")).toContainElement(
@@ -347,7 +357,7 @@ it("offers no openers once the thread has turns", () => {
   );
   useUiStore.setState({ copilotOpen: true });
 
-  render(<CopilotDock />, { wrapper: MemoryRouter });
+  render(<CopilotDock />, { wrapper: Providers });
 
   expect(screen.queryByText("Try asking")).not.toBeInTheDocument();
 });
@@ -651,7 +661,7 @@ describe("the terminal pane", () => {
     openDock();
     useUiStore.setState({ copilotOpen: true, terminalOpen: false });
 
-    render(<CopilotDock />, { wrapper: MemoryRouter });
+    render(<CopilotDock />, { wrapper: Providers });
 
     expect(screen.queryByTestId("terminal-panel")).not.toBeInTheDocument();
   });
@@ -661,7 +671,7 @@ describe("the terminal pane", () => {
     openDock();
     useUiStore.setState({ copilotOpen: true, terminalOpen: true });
 
-    render(<CopilotDock />, { wrapper: MemoryRouter });
+    render(<CopilotDock />, { wrapper: Providers });
 
     expect(screen.getByTestId("terminal-panel")).toHaveTextContent("loregarden");
   });
@@ -671,7 +681,7 @@ describe("the terminal pane", () => {
     openDock();
     useUiStore.setState({ copilotOpen: true, terminalOpen: true });
 
-    render(<CopilotDock />, { wrapper: MemoryRouter });
+    render(<CopilotDock />, { wrapper: Providers });
 
     expect(screen.getByTestId("terminal-panel")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Suggested prompts" })).toBeInTheDocument();
@@ -684,7 +694,7 @@ describe("the terminal pane", () => {
     mockTerminal.mockReturnValue({ workspaceSlug: "", agent: "" });
     useUiStore.setState({ copilotOpen: true, terminalOpen: true });
 
-    render(<CopilotDock />, { wrapper: MemoryRouter });
+    render(<CopilotDock />, { wrapper: Providers });
 
     expect(screen.queryByTestId("terminal-panel")).not.toBeInTheDocument();
   });
@@ -694,7 +704,7 @@ describe("the terminal pane", () => {
     // Reaping it here is what made "just a terminal" impossible.
     openDock();
     useUiStore.setState({ copilotOpen: true, terminalOpen: true });
-    const { rerender } = render(<CopilotDock />, { wrapper: MemoryRouter });
+    const { rerender } = render(<CopilotDock />, { wrapper: Providers });
     expect(screen.getByTestId("terminal-panel")).toBeInTheDocument();
 
     act(() => useUiStore.setState({ copilotOpen: false }));
@@ -710,7 +720,7 @@ describe("the terminal pane", () => {
     // a different workspace.
     openDock();
     useUiStore.setState({ copilotOpen: true, terminalOpen: true });
-    const { rerender, container } = render(<CopilotDock />, { wrapper: MemoryRouter });
+    const { rerender, container } = render(<CopilotDock />, { wrapper: Providers });
     expect(screen.getByTestId("terminal-panel")).toBeInTheDocument();
 
     act(() => useUiStore.setState({ terminalOpen: false }));
@@ -723,7 +733,7 @@ describe("the terminal pane", () => {
   it("reaps the kept shell when the screen names a different workspace", () => {
     openDock();
     useUiStore.setState({ copilotOpen: false, terminalOpen: true });
-    const { rerender } = render(<CopilotDock />, { wrapper: MemoryRouter });
+    const { rerender } = render(<CopilotDock />, { wrapper: Providers });
     expect(screen.getByTestId("terminal-panel")).toHaveTextContent("loregarden");
 
     act(() => {
@@ -742,7 +752,7 @@ describe("the terminal pane", () => {
     mockResolver.mockReturnValue(bind({ session: null, label: "" }));
     useUiStore.setState({ copilotOpen: false, terminalOpen: true });
 
-    render(<CopilotDock />, { wrapper: MemoryRouter });
+    render(<CopilotDock />, { wrapper: Providers });
 
     expect(screen.getByTestId("terminal-panel")).toHaveTextContent("loregarden");
   });

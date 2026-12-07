@@ -16,6 +16,7 @@ so this cannot drift from what they enforce.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -243,7 +244,9 @@ def check_repo(root: Path, scope: OrganizationScope, *, base: str = "") -> list[
 HOOK_CONFIG_FILE = "lefthook.yml"
 
 
-def install_guarded(workspace: Workspace, installer: Installer) -> InstallerStatus:
+def install_guarded(
+    workspace: Workspace, installer: Installer, *, ignoring: Iterable[str] = ()
+) -> InstallerStatus:
     """Install or refresh one block, refusing to overwrite uncommitted edits to
     the file it rewrites.
 
@@ -251,11 +254,19 @@ def install_guarded(workspace: Workspace, installer: Installer) -> InstallerStat
     The hook installer rewrites `lefthook.yml`, so it refuses
     (`DirtyPrimaryCheckoutError`) only when that file holds uncommitted edits,
     and leaves unrelated work-in-progress alone (864).
+
+    `ignoring` are paths the *caller* wrote in this operation and therefore owns.
+    `workspace_bootstrap` seeds `lefthook.yml` into a repository that has none,
+    and an untracked file it just created is indistinguishable, to `git status`,
+    from a person's uncommitted edit to the same path. Only the path the caller
+    actually seeded may be named: passing `lefthook.yml` unconditionally would
+    make this overwrite exactly the edit it exists to protect.
     """
     if installer is Installer.HOOKS:
         require_clean_checkout(
             resolve_workspace_root(workspace),
             use=PrimaryCheckoutUse.HOOK_INSTALL,
+            ignoring=ignoring,
             watching=(HOOK_CONFIG_FILE,),
         )
     return integration.install(workspace, installer)

@@ -28,6 +28,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.branch_names import resolve_ticket_branch
+from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.git_automation_config import base_branch
 from loregarden.services.git_merge_noco import (
     describe_signing,
@@ -35,6 +36,7 @@ from loregarden.services.git_merge_noco import (
     is_ancestor,
     merge_preview,
     merge_without_checkout,
+    read_branch_tips,
     rev,
 )
 from loregarden.services.git_subprocess import run_git
@@ -46,7 +48,7 @@ from loregarden.services.land_verification import (
     record_land_verification,
 )
 from loregarden.services.landing_carried_work import empty_landing
-from loregarden.services.landing_refused import refused_at_tips
+from loregarden.services.landing_refused import Refusal, refusal_at_tips
 from loregarden.services.landing_uncommitted import describe_uncommitted, uncommitted_at_landing
 from loregarden.services.target_branch import (
     IntegrationConflictError,
@@ -89,6 +91,11 @@ class LandResult:
     detail: str = ""
     skipped: LandSkip | None = None
     conflicted_files: tuple[str, ...] = field(default_factory=tuple)
+    #: The land verification's refusal when that is why nothing landed: this
+    #: pass's verdict, or the standing one it met at unchanged tips. `landing`
+    #: reads its `outcome` to decide between a repair turn (FAILED) and a person
+    #: (UNAVAILABLE), so a refusal must never ride back as bare `detail` text.
+    verification_refusal: VerifyOutcome | None = None
 
     @property
     def conflicted(self) -> bool:
@@ -172,6 +179,21 @@ def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandR
     anything and `landing` blocks the terminal stage with the verification's own
     words (lg-milestone-that-1238).
     """
+    # Before the receipt's writer: a canary is refused before anything is
+    # attempted, so there is no landing for a receipt to record.
+    refused = canary_refusal(session, ticket, writer="land_ticket")
+    if refused is not None:
+        return LandResult(
+            ok=False,
+            branch=resolve_ticket_branch(ticket),
+            target=target_branch_name(session, ticket, workspace),
+            detail=refused,
+        )
+    return _land(session, ticket, workspace)
+
+
+def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
+    """`land_ticket` for a ticket that may land."""
     repo_root = resolve_workspace_root(workspace)
     branch = resolve_ticket_branch(ticket)
     base = base_branch(workspace)
@@ -241,12 +263,16 @@ def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandR
             ),
         )
         if not outcome.ok:
+            verdict = verification.verdict
             return LandResult(
                 ok=False,
                 branch=branch,
                 target=target,
                 detail=outcome.detail,
                 conflicted_files=outcome.conflicted_files,
+                verification_refusal=(
+                    verdict[1] if verdict is not None and not verdict[1].ok else None
+                ),
             )
 
         if outcome.already_contained:
@@ -313,13 +339,13 @@ def _refusal_standing(
     four times in an hour. Checked here, after both refreshes, on the exact tips
     the candidate merge would be made from. No receipt is owed: nothing ran.
     """
-    target_sha = rev(repo_root, f"refs/heads/{target}")
-    source_sha = rev(repo_root, f"refs/heads/{branch}")
+    target_sha, source_sha = _tips(repo_root, target, branch)
     if not target_sha or not source_sha:
         return None
-    if not refused_at_tips(
+    standing = refusal_at_tips(
         session, ticket, repo_root, target_sha=target_sha, source_sha=source_sha
-    ):
+    )
+    if standing is None:
         return None
     return LandResult(
         ok=False,
@@ -332,6 +358,19 @@ def _refusal_standing(
             "target move) and land again; re-running the suite on the same tree cannot "
             "answer differently."
         ),
+        verification_refusal=_standing_verdict(standing),
+    )
+
+
+def _standing_verdict(standing: Refusal) -> VerifyOutcome:
+    """The standing refusal as the verdict it recorded, so `landing` routes a
+    retry at unchanged tips exactly as it routed the first refusal."""
+    return VerifyOutcome(
+        ok=False,
+        outcome=standing.outcome,
+        command=standing.command,
+        exit_code=standing.exit_code,
+        output=standing.output,
     )
 
 
@@ -379,8 +418,7 @@ def landing_would_succeed(session: Session, ticket: Ticket, workspace: Workspace
     if target == base_branch(workspace):
         return False
     branch = resolve_ticket_branch(ticket)
-    source_sha = rev(repo_root, f"refs/heads/{branch}")
-    target_sha = rev(repo_root, f"refs/heads/{target}")
+    source_sha, target_sha = _tips(repo_root, branch, target)
     if not source_sha or not target_sha:
         return False
     if _uncommitted(session, ticket, workspace) is not None:
@@ -393,7 +431,10 @@ def landing_would_succeed(session: Session, ticket: Ticket, workspace: Workspace
         # The same: a branch that carries none of the ticket's work previews
         # clean, and `land_ticket` would refuse it again.
         return False
-    if refused_at_tips(session, ticket, repo_root, target_sha=target_sha, source_sha=source_sha):
+    standing = refusal_at_tips(
+        session, ticket, repo_root, target_sha=target_sha, source_sha=source_sha
+    )
+    if standing is not None:
         # The same again (2284): land verification already refused this exact
         # merge. It previews clean, and re-running the suite on unchanged tips
         # only holds a heavy lease to refuse it once more.
@@ -454,9 +495,9 @@ def _held_without_shared_history(
     (lg-milestone-that-1419).
     """
     branch, target = landing.branch, landing.target
-    branch_sha = rev(repo_root, f"refs/heads/{branch}")
+    branch_sha, target_sha = _tips(repo_root, branch, target)
     try:
-        holder = landing_commit(repo_root, branch_sha, rev(repo_root, f"refs/heads/{target}"))
+        holder = landing_commit(repo_root, branch_sha, target_sha)
     except RuntimeError as exc:
         return LandResult(
             ok=False,
@@ -628,6 +669,19 @@ def _stale(branch: str, path: str, words: str) -> str:
         f"refreshing {branch} left the worktree at {path} stale "
         f"and it could not be brought into line: {words}"
     )
+
+
+def _tips(repo_root: Path, *branches: str) -> list[str]:
+    """Each branch's tip, "" for one that does not exist, read in one git call.
+
+    A listing git refused reads every branch as missing, which is what a
+    refused per-branch `rev` answered; the refusal is logged rather than left
+    to look like absent branches.
+    """
+    tips = read_branch_tips(repo_root, *branches)
+    if tips.error:
+        logger.warning("Could not read branch tips in %s: %s", repo_root, tips.error)
+    return [tips.of(branch) for branch in branches]
 
 
 def _git(cwd: Path, *args: str):

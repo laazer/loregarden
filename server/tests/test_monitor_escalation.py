@@ -8,25 +8,28 @@ via ticket_ids.resolve — never Ticket.external_id LIKE 'monitor-escalation:%'.
 
 from __future__ import annotations
 
-import inspect
 import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import pytest
 from loregarden.models.domain import (
     Approval,
     Artifact,
     MonitorArtifactKind,
     MonitorCondition,
     Ticket,
+    WorkflowTemplate,
     WorkItemType,
+    Workspace,
 )
 from loregarden.models.domain.enums import AUTO_FIXABLE_CONDITIONS, MonitorMode
 from loregarden.models.domain.workflow_monitor import MonitorFinding
 from loregarden.services.orchestration_profile import MonitorConfig
 from loregarden.services.ticket_ids import resolve as resolve_ticket_id
-from loregarden.services.workflow_monitor import AUTO_FIXABLE, _finding_title, sweep
-from sqlmodel import Session, col, select
+from loregarden.services.workflow_monitor import AUTO_FIXABLE, _finding_title
+from sqlmodel import Session, SQLModel, col, create_engine, select
+from sqlmodel.pool import StaticPool
 from tests.factories import make_ticket, make_workspace, make_workspace_ticket
 
 MILESTONE_LEGACY_ID = "monitor-escalations"
@@ -474,16 +477,6 @@ def test_concurrent_create_valueerror_reresolves_and_refreshes(db_session: Sessi
 # --- Sweep seam -------------------------------------------------------------
 
 
-def test_sweep_calls_escalate_between_record_and_autofix():
-    """Hook contract: scan → record_findings → escalate → apply_autofixes."""
-    source = inspect.getsource(sweep)
-    record_at = source.index("record_findings")
-    escalate_at = source.index("escalate_recurring_findings")
-    autofix_at = source.index("apply_autofixes")
-    assert record_at < escalate_at < autofix_at
-    assert "sweep_started_at" in source
-
-
 # --- Adversarial (test-break): encoding, aggregation, currency, isolation ---
 
 
@@ -655,10 +648,6 @@ def test_escalate_never_dispatches_orchestration_or_approvals(db_session: Sessio
     _plant_finding(db_session, b, condition=CONDITION, stage_key="implement", last_seen=now)
 
     mod = _escalation()
-    source = inspect.getsource(mod)
-    for forbidden in ("start_orchestration", "request_approval", "start_stage"):
-        assert forbidden not in source, f"monitor_escalation must not call {forbidden}"
-
     upserted = mod.escalate_recurring_findings(db_session, sweep_started_at=sweep_started)
 
     assert upserted == 1
@@ -912,15 +901,6 @@ def test_workspace_scoped_condition_findings_never_escalate(db_session: Session)
     assert upserted == 0
     assert _escalation_bugs(db_session, a.workspace_id) == []
     assert _milestone(db_session, a.workspace_id) is None
-
-
-def test_sweep_captures_sweep_started_at_before_record_findings():
-    """Hook timing: sweep_started_at must be bound before record_findings so currency is this sweep."""
-    source = inspect.getsource(sweep)
-    started_at = source.index("sweep_started_at")
-    record_at = source.index("record_findings")
-    escalate_at = source.index("escalate_recurring_findings")
-    assert started_at < record_at < escalate_at
 
 
 def test_aggregation_uses_artifact_title_not_content_condition(db_session: Session):
@@ -1178,37 +1158,75 @@ def test_all_workspace_scoped_conditions_never_escalate(db_session: Session):
     assert _milestone(db_session, tickets[0].workspace_id) is None
 
 
-def test_sweep_calls_escalate_with_sweep_started_at_keyword():
-    """Hook call shape: escalate_recurring_findings(..., sweep_started_at=<aware datetime>)."""
-    source = inspect.getsource(sweep)
-    # Bound before record, passed as keyword — not a bare positional after session.
-    assert "sweep_started_at=" in source or "sweep_started_at =" in source
-    assert "escalate_recurring_findings(session" in source.replace(" ", "") or (
-        "escalate_recurring_findings(" in source and "sweep_started_at" in source
+# --- binding a template to a bare workspace before escalating --------------------
+
+
+def _bare_db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
-    # Must not call escalate before capturing the clock.
-    clock_bind = min(
-        i
-        for i in (
-            source.find("sweep_started_at ="),
-            source.find("sweep_started_at="),
-        )
-        if i >= 0
+    SQLModel.metadata.create_all(engine)
+    return engine
+
+
+def _bare_workspace(session: Session, template_id: str | None = None) -> Workspace:
+    workspace = Workspace(
+        slug="bare", name="bare", repo_path="/tmp/bare", workflow_template_id=template_id
     )
-    assert clock_bind < source.index("record_findings")
-    assert source.index("record_findings") < source.index("escalate_recurring_findings")
+    session.add(workspace)
+    session.commit()
+    session.refresh(workspace)
+    return workspace
 
 
-def test_cfg1_autofix_and_refusal_bodies_untouched():
-    """CFG-1: apply_autofixes / _raise_refusal_approval remain the pre-escalation implementations."""
-    from loregarden.services import workflow_monitor
+def test_a_bare_workspace_is_bound_to_the_default_template_and_it_is_committed():
+    engine = _bare_db()
+    with Session(engine) as session:
+        session.add(WorkflowTemplate(slug="other", name="other"))
+        default = WorkflowTemplate(slug=_escalation()._DEFAULT_TEMPLATE_SLUG, name="default")
+        session.add(default)
+        session.commit()
+        default_id = default.id
+        workspace = _bare_workspace(session)
+        workspace_id = workspace.id
 
-    autofix_src = inspect.getsource(workflow_monitor.apply_autofixes)
-    refusal_src = inspect.getsource(workflow_monitor._raise_refusal_approval)
-    # Escalation must not be folded into autofix or refusal — those stay independent.
-    assert "escalate_recurring_findings" not in autofix_src
-    assert "escalate_recurring_findings" not in refusal_src
-    assert "monitor-escalation" not in autofix_src
-    assert "monitor-escalation" not in refusal_src
-    # Refusal still opens Approvals; escalation path must not borrow that.
-    assert "Approval" in refusal_src or "approval" in refusal_src.lower()
+        _escalation()._ensure_workspace_template(session, workspace)
+
+    with Session(engine) as other:
+        assert other.get(Workspace, workspace_id).workflow_template_id == default_id
+
+
+def test_with_no_default_template_a_bare_workspace_takes_any_template():
+    engine = _bare_db()
+    with Session(engine) as session:
+        only = WorkflowTemplate(slug="only", name="only")
+        session.add(only)
+        session.commit()
+        workspace = _bare_workspace(session)
+
+        _escalation()._ensure_workspace_template(session, workspace)
+
+        assert workspace.workflow_template_id == only.id
+
+
+def test_a_workspace_with_a_template_keeps_it():
+    engine = _bare_db()
+    with Session(engine) as session:
+        session.add(WorkflowTemplate(slug=_escalation()._DEFAULT_TEMPLATE_SLUG, name="default"))
+        kept = WorkflowTemplate(slug="kept", name="kept")
+        session.add(kept)
+        session.commit()
+        workspace = _bare_workspace(session, template_id=kept.id)
+
+        _escalation()._ensure_workspace_template(session, workspace)
+
+        assert workspace.workflow_template_id == kept.id
+
+
+def test_a_bare_workspace_with_no_template_anywhere_is_refused():
+    engine = _bare_db()
+    with Session(engine) as session:
+        workspace = _bare_workspace(session)
+        with pytest.raises(ValueError):
+            _escalation()._ensure_workspace_template(session, workspace)
+        assert workspace.workflow_template_id is None

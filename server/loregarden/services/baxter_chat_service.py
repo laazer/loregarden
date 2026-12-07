@@ -55,7 +55,6 @@ from loregarden.services.agent_turn_runner import (
     AgentTurnRequest,
     AgentTurnResult,
     adapter_capabilities,
-    capabilities_for_workspace,
     resolve_chat_intent,
     run_agent_turn,
 )
@@ -107,12 +106,13 @@ from loregarden.services.chat_primitives import (
 from loregarden.services.chat_wait import outstanding_for, wait_payload
 from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_settings import (
+    CHAT_SURFACE_DEFAULT,
     VALID_CLI_ADAPTERS,
-    apply_runtime_overrides,
     parse_runtime_settings,
-    resolve_effective_adapter,
+    resolve_chat_adapter,
     validated_effort_pins,
 )
+from loregarden.services.codex_model_availability import require_available_codex_model
 from loregarden.services.run_concurrency import find_active_chat_thread_run
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import ticket_stage_agent
@@ -657,8 +657,7 @@ def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> 
         "steer": True,
     }
     if workspace:
-        effective = apply_runtime_overrides(workspace, chat_session.runtime_json)
-        caps = capabilities_for_workspace(effective, agent_adapter="claude").as_dict()
+        caps = adapter_capabilities(home_chat_adapter(workspace, chat_session)).as_dict()
     return {
         "id": chat_session.id,
         "workspace_id": chat_session.workspace_id,
@@ -714,7 +713,7 @@ def set_chat_runtime(
         "cli_adapter": runtime.cli_adapter,
         "claude_model": runtime.claude_model.strip(),
         "cursor_model": runtime.cursor_model.strip(),
-        "codex_model": runtime.codex_model.strip(),
+        "codex_model": require_available_codex_model(runtime.codex_model),
         "lmstudio_base_url": runtime.lmstudio_base_url.strip(),
         "lmstudio_model": runtime.lmstudio_model.strip(),
         **validated_effort_pins(runtime),
@@ -960,11 +959,15 @@ class BaxterChatConflictError(ValueError):
 
 
 def home_chat_adapter(workspace: Workspace, chat_session: BaxterChatSession) -> str:
-    """The adapter this conversation's next turn would run on."""
-    agent = get_agent(TRIAGE_AGENT_ID) or {}
-    return resolve_effective_adapter(
-        agent_adapter=agent.get("adapter", "claude"),
-        workspace=apply_runtime_overrides(workspace, chat_session.runtime_json),
+    """The adapter this conversation's next turn would run on.
+
+    ``workspace`` is the thread's host; chat does not inherit its pipeline
+    ``cli_adapter`` (see ``resolve_chat_adapter``).
+    """
+    _ = workspace
+    return resolve_chat_adapter(
+        surface_default=CHAT_SURFACE_DEFAULT,
+        override_json=chat_session.runtime_json,
     )
 
 
@@ -1039,8 +1042,9 @@ def invoke_baxter_chat_model(
         return ChatTurnOutcome(reply=stub, run_id="", acting=False)
 
     agent = get_agent(TRIAGE_AGENT_ID) or {}
-    selected = resolve_effective_adapter(
-        agent_adapter=agent.get("adapter", "claude"), workspace=workspace
+    selected = resolve_chat_adapter(
+        surface_default=CHAT_SURFACE_DEFAULT,
+        override_json=chat_session.runtime_json if chat_session else "",
     )
     caps = adapter_capabilities(selected)
     # Same as ticket triage: execute-capable adapters act. Cursor/Codex have no

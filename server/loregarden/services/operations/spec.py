@@ -48,6 +48,10 @@ class OperationId(StrEnum):
     ARTIFACT_INDEX = "artifact_index"
     #: Every artifact on one ticket, newest first, for the Artifacts tab.
     ARTIFACT_FEED = "artifact_feed"
+    #: One artifact of one ticket with its whole content, past the feed's bound.
+    ARTIFACT_DETAIL = "artifact_detail"
+    #: The screenshots agents attached as evidence on one ticket, for chat's Artifacts tab.
+    TICKET_VISUALS = "ticket_visuals"
     #: Start a ticket's orchestration on the profile's driver, admitted to a lane.
     ORCHESTRATION_START = "orchestration_start"
     #: The calls a run makes back as it works (`run_callbacks.py`).
@@ -62,6 +66,9 @@ class OperationId(StrEnum):
     PATHS_CLAIM = "paths_claim"
     TICKET_SIBLING_CLAIMS = "ticket_sibling_claims"
     HANDOFF_FEED = "handoff_feed"
+    #: A piece's conceptual flag, set or cleared (`conceptual.py`): the
+    #: recorded "resolved" moment, which is why it is not part of the patch.
+    PIECE_CONCEPTUAL_SET = "piece_conceptual_set"
     #: The edges between tickets (`ticket_links.py`).
     TICKET_DEPENDENCY_ADD = "ticket_dependency_add"
     TICKET_DEPENDENCY_REMOVE = "ticket_dependency_remove"
@@ -95,12 +102,27 @@ class OperationId(StrEnum):
     MEMORY_STATUS = "memory_status"
     MEMORY_RELATION_CREATE = "memory_relation_create"
     DOCKER_CAPACITY_STATUS = "docker_capacity_status"
+    #: The board as the page reads it: no poll, no measuring; a read.
+    DOCKER_CAPACITY_BOARD = "docker_capacity_board"
     DOCKER_LEASE_FORCE_RELEASE = "docker_lease_force_release"
+    DOCKER_LEASE_PRIORITIZE = "docker_lease_prioritize"
+    #: What each pre-push command of a workspace reserves
+    #: (`push_footprint_operations.py`).
+    PUSH_FOOTPRINTS = "push_footprints"
+    PUSH_FOOTPRINT_SET = "push_footprint_set"
+    #: A workspace's provider fallback chain (`fallback_chain_operations.py`).
+    FALLBACK_CHAIN = "fallback_chain"
+    FALLBACK_CHAIN_SET = "fallback_chain_set"
+    PROVIDER_UNAVAILABILITY_CLEAR = "provider_unavailability_clear"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
     DISK_SCAN = "disk_scan"
     DISK_TREE = "disk_tree"
+    #: Operator interventions per finished ticket, by cause (`intervention_operations.py`).
+    INTERVENTION_METRIC = "intervention_metric"
+    #: Which commit the server booted on and the page loaded (`version_operations.py`).
+    RUNNING_VERSION = "running_version"
     #: The `loregarden_sync_github_issues` tool, dispatching on its action.
     GITHUB_ISSUES = "github_issues"
     GITHUB_ISSUE_LINK = "github_issue_link"
@@ -110,6 +132,12 @@ class OperationId(StrEnum):
     ORGANIZATION_CHECK = "organization_check"
     WORKSPACE_INTEGRATION = "workspace_integration"
     WORKSPACE_INTEGRATION_INSTALL = "workspace_integration_install"
+    #: Registering a workspace, and making its repository runnable
+    #: (`workspace_operations.py`): the row, the button's one-shot creation, and
+    #: the re-runnable ladder an agent or the CLI drives.
+    WORKSPACE_CREATE = "workspace_create"
+    WORKSPACE_REPOSITORY_CREATE = "workspace_repository_create"
+    WORKSPACE_BOOTSTRAP = "workspace_bootstrap"
     #: Filing a ticket and editing one (`ticket_writes.py`), and merging its PR
     #: (`pull_request_merges.py`).
     TICKET_CREATE = "ticket_create"
@@ -120,6 +148,12 @@ class OperationId(StrEnum):
     #: (`operator_questions.py`), and the list a ticket shows of them.
     OPERATOR_QUESTION_ASK = "operator_question_ask"
     OPERATOR_QUESTION_LIST = "operator_question_list"
+    #: An agent answering an inbox item with the operator's own words.
+    APPROVAL_RELAY = "approval_relay"
+    #: The asserted-not-proven debt class (`asserted_claims.py`): write one
+    #: member, and read the class.
+    ASSERTED_CLAIM_RECORD = "asserted_claim_record"
+    ASSERTED_CLAIMS_OPEN = "asserted_claims_open"
     #: A stage run's question to an earlier stage on its ticket (`stage_asks.py`).
     STAGE_ASK = "stage_ask"
     #: The Review page: the queue, a capture, and the build launcher and try-it

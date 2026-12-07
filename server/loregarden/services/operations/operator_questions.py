@@ -1,7 +1,7 @@
 """Operator questions: an agent asks (`ask`), and anyone reads them back (`list`).
 
-Answering is not here: it is the approval inbox's resolve, a person's act that
-no agent is offered (`ui_action_catalog` keeps resolving `human_only`).
+Answering is not here: a person answers in the inbox, and an agent passing on
+their words answers through `operator_relay`.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from loregarden.services.operator_questions import (
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.organization_gate_service import workspace_for_slug
+from loregarden.services.question_default_scope import DefaultChanges
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, col, select
 
@@ -54,8 +55,15 @@ class AskOperatorCall(BaseModel):
     """2-6 distinct choices; the default must be one of them."""
     default: str
     """The option you are proceeding with if nobody answers."""
+    default_changes: DefaultChanges
+    """What taking the default writes: `files` (repo-relative), `branch` (empty for this
+    ticket's branch) and `repo` (a workspace slug, empty for this ticket's). Shown to the
+    operator beside the default. A default writing to another branch or workspace stops the
+    stage and is never applied without an answer. Name changes nothing as `{}`."""
     confidence: QuestionConfidence
-    """How sure you are of the default. 'low' stops the stage."""
+    """How sure you are of the default. 'low' stops the stage unless `default_changes` shows
+    the default stays on this ticket's branch; then you carry on with it as an assumption and
+    the gate waits for the operator's answer."""
     reversibility: QuestionReversibility
     """What undoing the default costs: easy (a stage re-runs), costly (redo a stage's work or
     rewrite tests), irreversible (stops the stage)."""
@@ -63,10 +71,16 @@ class AskOperatorCall(BaseModel):
     """The stage whose work would change if the operator picks another option, at or before
     yours. An override sends the ticket back to it."""
     blocking: bool = False
-    """True to stop the stage until answered. Low confidence, an irreversible default, or an
-    answer that changes criteria, scope or tests stops it regardless."""
+    """True to stop the stage until answered. An irreversible default, a default writing
+    outside this ticket's branch, or an answer that changes criteria, scope or tests stops it
+    regardless, as does low confidence in a default that does not stay on this branch."""
     context: str = ""
     """What you saw that raised the question: the file, the criterion, the conflict."""
+    needs_words: list[str] = []
+    """Options that mean nothing without the operator's own words, such as "Reject — say what
+    is wrong". The operator cannot pick one without typing what. Never the default. If you
+    offer an option asking the operator to explain, list it here: otherwise it can arrive with
+    nothing said, and you would have to guess."""
     stage_key: str = ""
     """The asking stage, when the call is not made from a stage run. Defaults to the run's
     stage, then the ticket's current stage."""
@@ -98,6 +112,8 @@ def _ask(session: Session, call: AskOperatorCall, caller: Caller) -> dict[str, A
             affects=call.affects.strip(),
             blocking=call.blocking,
             context=call.context,
+            needs_words=tuple(call.needs_words),
+            default_changes=call.default_changes,
             stage_key=call.stage_key.strip(),
             run_id=caller.run_id,
         ),
@@ -126,6 +142,10 @@ def question_row(approval: Approval) -> dict[str, Any]:
         "question": meta.question or question_text(approval),
         "options": [str(option.get("label", "")) for option in options],
         "default": meta.default,
+        "default_changes": (
+            meta.default_changes.model_dump(mode="json") if meta.default_changes else None
+        ),
+        "default_scope": meta.default_scope.value,
         "confidence": meta.confidence.value,
         "reversibility": meta.reversibility.value,
         "affects": meta.affects,

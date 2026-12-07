@@ -165,6 +165,25 @@ def find_active_stage_run(session: Session, ticket_id: str) -> AgentRun | None:
     ).first()
 
 
+def find_stage_run_beside_chat(session: Session, ticket_id: str) -> AgentRun | None:
+    """The in-flight stage run a ticket chat turn would collide with, if any.
+
+    ``find_active_stage_run`` less the runs that chat checked out itself
+    (`AgentRun.checked_out_by_run_id`): the chat is the writer behind those, so
+    they are not something it could collide with. Every in-flight run counts,
+    not only the first, so a chat-held member of a parallel stage cannot hide a
+    real agent running beside it.
+    """
+    return session.exec(
+        select(AgentRun).where(
+            AgentRun.ticket_id == ticket_id,
+            AgentRun.stage_key != TRIAGE_STAGE_KEY,
+            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+            AgentRun.checked_out_by_run_id == "",
+        )
+    ).first()
+
+
 def find_active_orchestration_run(session: Session, ticket_id: str) -> OrchestrationRun | None:
     """The orchestration in flight for this ticket, claimed or executing.
 

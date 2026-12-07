@@ -20,6 +20,7 @@ from loregarden.services.branch_triage_service import (
     branch_triage_snapshot,
 )
 from sqlmodel import Session, select
+from tests.slow_test_ceiling import load_factor
 
 RUN_GH = "loregarden.services.github_pr_listing.run_gh"
 #: This repository's scale on 2026-10-21, when the fan-out was found.
@@ -220,9 +221,10 @@ def test_an_incomplete_listing_is_logged(repo, caplog):
 def test_a_complete_listing_is_cached_and_a_failed_one_is_retried(repo):
     complete = _gh_ok(_pages([_pr(1, "feature/a")], total=1, last_has_next=False))
     with patch(RUN_GH, return_value=complete) as run_gh:
-        branch_triage_service._pr_listing(repo)
-        branch_triage_service._pr_listing(repo)
+        first = branch_triage_service._pr_listing(repo)
+        second = branch_triage_service._pr_listing(repo)
     assert run_gh.call_count == 1
+    assert second == first, "the cached read is what a cache hit serves"
 
     branch_triage_service._pr_listing_cache.clear()
     failed = subprocess.CompletedProcess(args=["gh"], returncode=1, stdout="", stderr="down")
@@ -313,4 +315,8 @@ def test_the_branch_snapshot_makes_no_remote_call_and_fits_its_budget(repo, work
     assert len(snapshot["branches"]) == MEASURED_BRANCH_COUNT + 1
     assert sum(1 for b in snapshot["branches"] if b["ahead"]) == MEASURED_BRANCH_COUNT
     assert "pr" not in snapshot["branches"][0]
-    assert elapsed < SNAPSHOT_BUDGET_SECONDS, f"snapshot took {elapsed:.2f}s"
+    # Scaled by the run queue per core, as the per-test ceiling is: the budget is
+    # what the snapshot may cost on an idle machine, and a landing at load 165 on
+    # 10 cores measured 24.0s for a snapshot that takes ~5s idle.
+    budget = SNAPSHOT_BUDGET_SECONDS * load_factor()
+    assert elapsed < budget, f"snapshot took {elapsed:.2f}s of a {budget:.1f}s budget"

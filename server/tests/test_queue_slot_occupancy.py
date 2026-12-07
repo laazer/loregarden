@@ -28,6 +28,7 @@ from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.queue_slot_claims import RESERVATION_GRACE
 from loregarden.services.queue_status import build_queue_status
 from sqlmodel import Session, select
+from tests.factories import make_runnable
 
 
 @pytest.fixture(name="session")
@@ -50,6 +51,10 @@ def _ticket(session: Session, workspace_id: str, code: str) -> Ticket:
     session.add(ticket)
     session.commit()
     session.refresh(ticket)
+    # A leaf with no acceptance criteria is held at every work driver
+    # (lg-work-model-2853 AC1), and this suite is about lane dispatch, not
+    # about the hold, so its tickets say they are runnable work.
+    make_runnable(session, ticket)
     return ticket
 
 
@@ -391,7 +396,8 @@ def test_nested_slot_claims_are_released_when_ancestor_holds_a_lane(session, wor
     grand_orch = _orch(session, grandchild, "orch_grand", status=OrchestrationRunStatus.RUNNING)
     _occupy(session, 1, current_orchestration_run_id=parent_orch.id)
     _occupy(session, 2, current_orchestration_run_id=child_orch.id)
-    _occupy(session, 3, current_orchestration_run_id=grand_orch.id)
+    grand_run = _run(session, grandchild, "run_grand", status=RunStatus.RUNNING)
+    _occupy(session, 3, current_orchestration_run_id=grand_orch.id, current_run_id=grand_run.id)
 
     freed = lanes.reconcile_lanes()
     assert set(freed) == {2, 3}
@@ -405,6 +411,7 @@ def test_nested_slot_claims_are_released_when_ancestor_holds_a_lane(session, wor
     assert slot2.current_orchestration_run_id is None
     assert slot3.is_available is True
     assert slot3.current_orchestration_run_id is None
+    assert (slot3.current_run_id, slot3.assigned_at) == (None, None), "a freed slot names no one"
 
 
 def test_a_slot_release_survives_a_failing_completion_tail(session, workspace):

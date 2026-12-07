@@ -56,6 +56,7 @@ from loregarden.services.chat_feature_loop import (
     decide_criteria,
     start_feature_loop,
 )
+from loregarden.services.chat_question_answer import QuestionAlreadyAnsweredError
 from loregarden.services.initiative_service import load_initiative
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
@@ -117,6 +118,9 @@ class BaxterChatMessageCreate(BaseModel):
     #: Ids returned by the attachments endpoint for this conversation. With
     #: one, `content` may be empty; `start_baxter_chat_turn` refuses only a turn with neither.
     attachment_ids: list[str] = Field(default_factory=list)
+    #: The assistant message holding the question card this turn answers.
+    #: Refused when that card is not a question here or is already answered.
+    answers_question: str | None = None
 
 
 def _chat_owner(
@@ -475,8 +479,9 @@ def send_baxter_chat_message(
             body.content,
             skill_name=body.skill,
             attachments=attachments,
+            answers_question=body.answers_question,
         )
-    except BaxterChatConflictError as exc:
+    except (BaxterChatConflictError, QuestionAlreadyAnsweredError) as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

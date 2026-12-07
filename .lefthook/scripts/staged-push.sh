@@ -2,7 +2,12 @@
 # lefthook `skip` condition for the pre-push test suites: exits 0 — skip the
 # suite — only for a merge-queue staging push, and 1 for every other push.
 #
-#   bash .lefthook/scripts/staged-push.sh <suite name>
+#   bash .lefthook/scripts/staged-push.sh <suite name> [<repository>]
+#
+# <repository> is the checkout the push fired from; it defaults to the one this
+# script lives in. capacity-run.sh passes another workspace's root when it wraps
+# that workspace's pre-push command (--push-command), so a staging push there
+# skips the same way without the workspace carrying a copy of this script.
 #
 # A staging push is one commit cut directly on the remote base's tip
 # (`git_merge_noco.squash_onto`), pushed as `publish/<branch>` by the control
@@ -27,7 +32,7 @@ sha="${LOREGARDEN_PUSH_STAGED:-}"
 base="${LOREGARDEN_PUSH_STAGED_BASE:-main}"
 [ -n "$sha" ] || exit 1
 
-root="$(cd "$(dirname "$0")/../.." && pwd)"
+root="${2:-$(cd "$(dirname "$0")/../.." && pwd)}"
 if ! parents="$(git -C "$root" rev-list --parents -n 1 "$sha" 2>/dev/null)"; then
   echo "pre-push: LOREGARDEN_PUSH_STAGED names $sha, not a commit here; running $suite" >&2
   exit 1

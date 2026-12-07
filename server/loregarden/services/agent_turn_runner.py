@@ -12,6 +12,7 @@ That keeps switching providers a runtime choice instead of a per-surface fork.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -21,9 +22,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from loregarden.agents.cli_adapters import build_interactive_invocation, permission_bypass_enabled
+from loregarden.agents.cli_adapters import (
+    CliInvocation,
+    build_interactive_invocation,
+    permission_bypass_enabled,
+)
 from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
 from loregarden.agents.tool_grants import agent_tool_grants
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.agents.usage_record import record_usage
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatMessage,
@@ -63,8 +70,30 @@ from loregarden.services.ticket_worktree import resolve_execution_root, resolve_
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
+logger = logging.getLogger(__name__)
+
 TurnIntent = Literal["advisory", "execute"]
 TurnStrategy = Literal["permission_bridge", "writable_oneshot", "advisory_oneshot"]
+
+
+def _record_owner_usage(
+    session: Session, run: AgentRun, *, stdout: str, invocation: CliInvocation
+) -> None:
+    """Write usage onto the run being settled; never become the turn's outcome.
+
+    A shared Session must stay usable after a recorder failure — rollback here
+    so the settle that follows can still commit the turn's real status
+    (lg-cycles-one-2849).
+    """
+    try:
+        record_usage(session, run, stdout=stdout, invocation=invocation)
+    except Exception:  # noqa: BLE001 — recorder must not become the turn's outcome
+        session.rollback()
+        logger.warning(
+            "Failed to record usage for chat run %s; turn continues without figures",
+            run.id,
+            exc_info=True,
+        )
 
 
 @dataclass(frozen=True)
@@ -152,10 +181,8 @@ def adapter_capabilities(adapter: str) -> AdapterCapabilities:
     )
 
 
-def capabilities_for_workspace(
-    workspace: Workspace, *, agent_adapter: str = "claude"
-) -> AdapterCapabilities:
-    selected = resolve_effective_adapter(agent_adapter=agent_adapter, workspace=workspace)
+def capabilities_for_workspace(workspace: Workspace) -> AdapterCapabilities:
+    selected = resolve_effective_adapter(workspace=workspace)
     return adapter_capabilities(selected)
 
 
@@ -262,16 +289,15 @@ class AgentTurnResult:
 def run_agent_turn(request: AgentTurnRequest) -> AgentTurnResult:
     """Execute one turn with the shared adapter strategy map."""
     selected = (request.adapter or "").strip() or resolve_effective_adapter(
-        agent_adapter=request.agent.get("adapter", "claude"),
         workspace=request.workspace,
     )
     strategy = resolve_turn_strategy(selected, request.intent)
     if strategy == "permission_bridge":
         reply, run_id = _run_permission_bridge(request)
     elif strategy == "writable_oneshot":
-        reply, run_id = _run_oneshot(request, read_only=False)
+        reply, run_id = _run_oneshot(request, read_only=False, adapter=selected)
     else:
-        reply, run_id = _run_oneshot(request, read_only=True)
+        reply, run_id = _run_oneshot(request, read_only=True, adapter=selected)
     return AgentTurnResult(reply=reply, strategy=strategy, adapter=selected, run_id=run_id)
 
 
@@ -384,6 +410,9 @@ def _finish_run(session: Session, run_id: str, *, status: RunStatus, stderr: str
     run = session.get(AgentRun, run_id)
     if not run:
         return
+    # Chat settles skip orchestration.complete_run, so the NOT_RUN backstop
+    # lives here for never-spawned / recorder-failed turns.
+    ensure_terminal_usage_status(session, run)
     set_run_status(run, status, failure_text=stderr)
     run.stderr = stderr[:4000]
     run.finished_at = datetime.now(timezone.utc)
@@ -459,6 +488,8 @@ def _run_permission_bridge(request: AgentTurnRequest) -> tuple[str, str]:
                     db_session=request.session,
                     # Chat surfaces — not pipeline stages. Keep interactive MCP open.
                     orchestrated=False,
+                    # ...and name this turn, so a stage it checks out is its own.
+                    chat_run_id=run.id,
                     tool_grants=agent_tool_grants(request.agent),
                     mcp_tools=list(request.agent.get("mcp_tools") or []),
                     mcp_enabled=bool(request.agent.get("mcp_enabled", True)),
@@ -489,6 +520,23 @@ def _run_permission_bridge(request: AgentTurnRequest) -> tuple[str, str]:
             if thinking:
                 thinking.close()
 
+        # Record before settle on every exit path that has stdout, including
+        # failure / empty reply — the partial envelope is still the bill.
+        # Named `record_usage` here so the writer census sees the call (AC5).
+        try:
+            record_usage(
+                request.session,
+                run,
+                stdout=result.stdout or "",
+                invocation=invocation,
+            )
+        except Exception:  # noqa: BLE001 — recorder must not become the turn's outcome
+            request.session.rollback()
+            logger.warning(
+                "Failed to record usage for chat run %s; turn continues without figures",
+                run.id,
+                exc_info=True,
+            )
         reply = cap_reply(
             extract_triage_reply(result.stdout),
             request.profile.reply_cap,
@@ -504,7 +552,7 @@ def _run_permission_bridge(request: AgentTurnRequest) -> tuple[str, str]:
         return reply, run.id
 
 
-def _run_oneshot(request: AgentTurnRequest, *, read_only: bool) -> tuple[str, str]:
+def _run_oneshot(request: AgentTurnRequest, *, read_only: bool, adapter: str) -> tuple[str, str]:
     run: AgentRun | None = None
     run_id = request.run_id
     if request.manage_run and not read_only:
@@ -526,6 +574,12 @@ def _run_oneshot(request: AgentTurnRequest, *, read_only: bool) -> tuple[str, st
 
         root = _resolve_turn_root(request, owner_run)
         thinking = ChatTurnThinkingSink(request.turn_id) if request.turn_id else None
+
+        def usage_sink(invocation: CliInvocation, stdout: str) -> None:
+            if owner_run is None:
+                return
+            _record_owner_usage(request.session, owner_run, stdout=stdout, invocation=invocation)
+
         try:
             reply = run_cli_agent_turn(
                 request.profile,
@@ -540,6 +594,8 @@ def _run_oneshot(request: AgentTurnRequest, *, read_only: bool) -> tuple[str, st
                 workspace_root=root,
                 surface=request.surface,
                 extra_dirs=request.extra_dirs,
+                adapter=adapter,
+                usage_sink=usage_sink if owner_run is not None else None,
             )
         except Exception as exc:
             if run is not None:

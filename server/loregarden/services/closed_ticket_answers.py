@@ -9,8 +9,13 @@ from __future__ import annotations
 
 from datetime import date
 
-from loregarden.models.domain import Approval, ApprovalStatus, InvariantReentry, Ticket
-from loregarden.services.approval_resolution import STAGE_RERUNNING_APPROVAL_KINDS
+from loregarden.models.domain import (
+    STAGE_RERUNNING_APPROVAL_KINDS,
+    Approval,
+    ApprovalStatus,
+    InvariantReentry,
+    Ticket,
+)
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.ticket_state_service import RESOLVED_STATES
 from sqlmodel import Session, col, select

@@ -25,6 +25,8 @@ function drift(overrides: Partial<StudioWorkflowDrift> = {}): StudioWorkflowDrif
     template_transition_count: 2,
     template_version: 3,
     stranded: { count: 0, stage_keys: [], ticket_ids: [] },
+    ungated_edges: [],
+    unreadable_profiles: [],
     ...overrides,
   };
 }
@@ -61,6 +63,42 @@ describe("WorkflowDriftNotice", () => {
     expect(
       await screen.findByText(/3 live ticket\(s\) are on a stage this would remove/i),
     ).toBeInTheDocument();
+  });
+
+  it("names the edges a workspace transition script may not gate", async () => {
+    studioWorkflowDrift.mockResolvedValue(
+      drift({
+        stages_added: ["implement"],
+        ungated_edges: [
+          {
+            workspace_slug: "blobert",
+            from_stage: "implement",
+            to_stage: "verify",
+            reason: "new_edge",
+          },
+          {
+            workspace_slug: "blobert",
+            from_stage: "plan",
+            to_stage: "spec",
+            reason: "last_unmodeled",
+          },
+        ],
+      }),
+    );
+    renderNotice();
+
+    expect(await screen.findByText(/gates may not run on 2 edge/i)).toBeInTheDocument();
+    expect(screen.getByText("implement_to_verify")).toBeInTheDocument();
+    expect(screen.getByText("plan_to_spec")).toBeInTheDocument();
+  });
+
+  it("says when a workspace's profile could not be read", async () => {
+    studioWorkflowDrift.mockResolvedValue(
+      drift({ stages_added: ["x"], unreadable_profiles: ["blobert: bad yaml"] }),
+    );
+    renderNotice();
+
+    expect(await screen.findByText("blobert: bad yaml")).toBeInTheDocument();
   });
 
   it("renders nothing when the draft matches its template", async () => {

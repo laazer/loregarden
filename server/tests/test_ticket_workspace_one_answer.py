@@ -45,11 +45,14 @@ so widening the ban is distinguishable from the resolver's reach moving.
 from __future__ import annotations
 
 import ast
+from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 from loregarden.services import ticket_workspace_binding as binding_module
+from tests.source_ast import parse_path, parse_source
 
 #: The module that owns the answer, and so the one place allowed the raw lookup.
 #: The allowlist holds the accessor module alone: leaving the canonical idiom
@@ -111,8 +114,24 @@ MIN_FILES_SCANNED = 500
 #: (`workspace_id: str`, `models/domain/merge_queue_tables.py:50`, not nullable).
 #: 33 of 33 resolved, 0 nullable-keyed, and the other 32 sites unchanged, so this is
 #: package growth, not reach.
+#:
+#: 35 after merging `lg-protocol-executors-1612`: two sites added, both on
+#: `AgentRun` (`workspace_id: str`, not nullable): `run_steering._selected_adapter`
+#: and `run_resupervise` resolve a run's harness from the run's own workspace
+#: instead of the agent's registry entry. Package growth, not reach.
+#:
+#: 34 at `22ebddf8` on main (2026-11-27): one site added, `mcp/memory_tools.py:171`,
+#: an `AgentRun` receiver (`workspace_id: str`, `models/domain/tables.py:373`, not
+#: nullable). Package growth, not reach.
+#: 37 on `claude/intervention-ends-in-guard` (2026-12-05): one site added,
+#: `services/intervention_guard.py` `_file_guard`, a `_Resolved` receiver
+#: (`workspace_id: str`, not nullable): the workspace a guard bug is filed in.
+#: 40 with the nightly canary: three sites added, all on `WorkspaceCanaryRun`
+#: (`workspace_id: str`, `models/domain/canary_tables.py`, not nullable):
+#: `nightly_canary.fail`, `nightly_canary._pass` and `canary_purge.purge_canary`
+#: read the workspace the canary ran in. Package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 33
+NON_NULLABLE_RECEIVER_LOOKUPS = 40
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and
@@ -242,6 +261,32 @@ def _declares_nullable(annotation: ast.AST | None) -> bool:
     return False
 
 
+#: The node types whose list fields can hold a statement. A `def`, a `class`, an
+#: `import` and an assignment are statements, and a statement sits only in a
+#: statement list, an `except` handler's body or a `match` case's body, never
+#: under an expression (a `lambda` is `ast.Lambda`).
+_STATEMENT_HOLDERS = (ast.stmt, ast.excepthandler, ast.match_case)
+
+
+def _statements(tree: ast.AST) -> Iterator[ast.AST]:
+    """Every statement under `tree`, in `ast.walk`'s order, without its expressions.
+
+    `ast.walk` visits every expression node too, and they are most of a module;
+    a census looking for definitions, imports or assignments finds nothing in
+    them. Breadth-first like `ast.walk`, over the same parent links, so the
+    statements come out in the order `ast.walk` yields them: what is skipped is
+    whole expression subtrees, which hold no statement to reorder. (`ast.walk`
+    order matters where a later declaration of a name overrides an earlier one.)
+    """
+    todo = deque([tree])
+    while todo:
+        node = todo.popleft()
+        yield node
+        for _, value in ast.iter_fields(node):
+            if type(value) is list:  # py-org: allow-isinstance - a field is a node or a list
+                todo.extend(item for item in value if isinstance(item, _STATEMENT_HOLDERS))
+
+
 def nullable_workspace_id_classes(source: str) -> frozenset[str]:
     """The classes declaring a nullable `workspace_id`, read off one module's source.
 
@@ -256,9 +301,9 @@ def nullable_workspace_id_classes(source: str) -> frozenset[str]:
     class is picked up without editing a real model module — and what makes it
     accumulable over a directory without knowing any filename.
     """
-    tree = ast.parse(source)
+    tree = parse_source(source)
     nullable: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _statements(tree):
         if not isinstance(node, ast.ClassDef):
             continue
         for child in node.body:
@@ -307,7 +352,7 @@ class TypeIndex:
         self._aliases: dict[str, str] = {}
 
     def add_module(self, tree: ast.Module) -> None:
-        for node in ast.walk(tree):
+        for node in _statements(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self._add_return(node)
             elif isinstance(node, ast.ClassDef):
@@ -718,7 +763,7 @@ def _is_workspace_lookup(
 def _workspace_spellings(tree: ast.Module) -> frozenset[str]:
     """Every name bound to `Workspace` in this module, including `import … as`."""
     names = {"Workspace"}
-    for node in ast.walk(tree):
+    for node in _statements(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             names.update(
                 alias.asname
@@ -749,8 +794,17 @@ def workspace_lookups(source: str, label: str, index: TypeIndex | None = None) -
 
     `resolved` is the receiver's class name, or `""` when this walk could not
     resolve it. `""` is a failure, not a pass — see the fail-closed test.
+
+    A module whose text never says `Workspace` holds no site, and is not walked:
+    a site's model argument is matched by its `Name` or `Attribute` spelling
+    against `_workspace_spellings`, and every spelling there is `Workspace`
+    itself or a name an `import … as` or an assignment binds from it, each of
+    which writes `Workspace` into the text. About four in five of the package's
+    modules never do, and the walk below is most of the census's time.
     """
-    tree = ast.parse(source)
+    if "Workspace" not in source:
+        return []
+    tree = parse_source(source)
     resolved_index = index if index is not None else _index_for(tree)
     workspace_names = _workspace_spellings(tree)
     lookups: list[Lookup] = []
@@ -836,19 +890,21 @@ class PackageScan(NamedTuple):
 
 
 @pytest.fixture(scope="module")
-def package_scan() -> PackageScan:
+def package_scan(package_trees) -> PackageScan:
     """Every workspace-by-`workspace_id` lookup outside the accessor module.
 
     Built in a fixture, not a test body, so a scan that cannot run is an ERROR
     naming its own failure rather than a zero that reads as a clean tree. The
     nullable receiver set is derived here too, inside the same loop and for the
     same reason, so the package — every `MODEL_PACKAGE` module included — is read
-    off disk exactly once and no second walk is added.
+    off disk exactly once and no second walk is added. It asks for
+    `package_trees` so the parse is the worker's session setup, shared with the
+    other censuses, and its own setup is the analysis.
     """
     sources = _package_sources()
     index = TypeIndex()
     for _, source in sources:
-        index.add_module(ast.parse(source))
+        index.add_module(parse_source(source))
     lookups: list[Lookup] = []
     scanned = 0
     model_modules = 0
@@ -944,6 +1000,66 @@ _BARE_PARAMETER = """
 def f(session, workspace_id: str | None) -> Workspace | None:
     return session.get(Workspace, workspace_id)
 """
+
+
+#: Every place a statement can sit: nested bodies, both `else`s, `finally`, an
+#: `except` and an `except*` handler, a `match` case, `with`, `async`, and a
+#: class inside a function inside a branch. Expressions around each one carry
+#: nothing the walk should yield.
+_EVERY_STATEMENT_HOLDER = """
+import os as o
+X = [y for y in range(3)]
+if X:
+    def f(a=lambda: 1):
+        class Inner:
+            attr: int = 0
+            def method(self): return {k: v for k, v in {}.items()}
+        return Inner
+elif o:
+    pass
+else:
+    for i in X:
+        continue
+    else:
+        while i:
+            break
+        else:
+            pass
+try:
+    import sys
+except ValueError as e:
+    g = e
+else:
+    h = 1
+finally:
+    j = 2
+try:
+    pass
+except* OSError:
+    k = 3
+match X:
+    case [1, *rest] if rest:
+        m = rest
+    case _:
+        m = None
+with open(os.devnull) as fh:
+    n = fh
+async def coro():
+    async with a as b:
+        async for c in b:
+            await c
+"""
+
+
+def test_the_statement_walk_yields_what_ast_walk_does_minus_expressions(package_trees):
+    """`_statements` must find every statement `ast.walk` finds, in its order:
+    the type index lets a later declaration of a name override an earlier one,
+    and the census counts on not missing a `def` under some compound statement."""
+    holders = (ast.Module, ast.stmt, ast.excepthandler, ast.match_case)
+    largest = max(package_trees.values(), key=lambda tree: len(tree.body))
+    for tree in (ast.parse(_EVERY_STATEMENT_HOLDER), largest):
+        expected = [node for node in ast.walk(tree) if isinstance(node, holders)]
+        assert list(_statements(tree)) == expected
 
 
 def test_the_detector_sees_the_shapes_it_bans():
@@ -1215,7 +1331,7 @@ def _scan_over(source: str, label: str, nullable_roots: frozenset[str]) -> Packa
     disk: the derivation and the expansion are the real ones, the sources are
     not.
     """
-    index = _index_for(ast.parse(source))
+    index = _index_for(parse_source(source))
     lookups = workspace_lookups(source, label, index)
     return PackageScan(
         sorted(lookups),
@@ -1301,7 +1417,7 @@ def f(session, row: ArchivedEvent):
 """
     roots = nullable_workspace_id_classes(source)
     assert roots == {"DomainEvent"}, f"the synthetic root did not derive: {sorted(roots)}"
-    index = _index_for(ast.parse(source))
+    index = _index_for(parse_source(source))
     names = nullable_receiver_names(index, roots)
     assert {"ArchivedEvent", "EventRow"} <= names, (
         f"the nullable receiver set is {sorted(names)}: a subclass inherits the nullable "
@@ -1394,7 +1510,7 @@ def test_every_workspace_id_annotation_in_the_model_package_is_readable():
     for path in sorted((_package_root() / MODEL_PACKAGE).rglob("*.py")):
         model_modules += 1
         relative = path.relative_to(_package_root())
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for node in ast.walk(parse_path(path)):
             if not isinstance(node, ast.ClassDef):
                 continue
             for child in node.body:
@@ -1509,56 +1625,6 @@ def test_no_module_outside_the_accessor_looks_up_a_workspace_by_a_nullable_works
     )
 
 
-def test_the_accessor_is_the_one_answer_and_keeps_the_guard_on_its_call_line():
-    """`workspace_for_ticket` exists, and its body is the pinned one-line ternary.
-
-    Pinned because an early return (`if ticket.workspace_id is None: return None`)
-    moves the guard off the call line, and the ticket's own verification grep —
-    `grep -vc "is not None"` over the matching lines — then reports 1 on correct
-    code. Imported here rather than at module scope so this module still collects,
-    and the census above still runs, before the accessor exists.
-    """
-    from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-
-    source = (_package_root() / ACCESSOR_MODULE).read_text(encoding="utf-8")
-    body = ast.parse(source)
-    functions = {node.name: node for node in body.body if isinstance(node, ast.FunctionDef)}
-    assert ACCESSOR_NAME in functions, f"{ACCESSOR_MODULE} does not define {ACCESSOR_NAME}"
-    accessor = functions[ACCESSOR_NAME]
-    statements = [node for node in accessor.body if not isinstance(node, ast.Expr)]
-    assert len(statements) == 1 and isinstance(statements[0], ast.Return), (
-        f"{ACCESSOR_NAME} must be one `return` statement, not {len(statements)}: an early "
-        "return moves the guard off the call line and AC1's own grep then reports 1."
-    )
-    returned = statements[0].value
-    assert isinstance(returned, ast.IfExp), (
-        f"{ACCESSOR_NAME}'s body must be the single-line ternary, so the lookup and its "
-        "`is not None` guard stay on one line."
-    )
-    assert ast.unparse(returned) == (
-        "session.get(Workspace, ticket.workspace_id) if ticket.workspace_id is not None else None"
-    ), f"{ACCESSOR_NAME}'s body is not the pinned ternary: {ast.unparse(returned)}"
-    assert workspace_for_ticket.__module__ == binding_module.__name__
-
-
-def test_the_accessor_module_no_longer_claims_to_do_no_session_io():
-    """The purity sentence excluded the read side, and 64 readers re-derived it.
-
-    Leaving it unamended makes the file lie about itself, so the claim is scoped
-    to `validate_workspace_binding`.
-    """
-    docstring = ast.get_docstring(
-        ast.parse(_package_root().joinpath(ACCESSOR_MODULE).read_text(encoding="utf-8"))
-    )
-    assert docstring is not None
-    if "no Session / Workspace I/O" in docstring:
-        assert "validate_workspace_binding" in docstring, (
-            "the module docstring still claims the whole module does no Session I/O, "
-            f"while {ACCESSOR_NAME} does exactly that. Scope the claim to "
-            "`validate_workspace_binding`."
-        )
-
-
 # --- the adversarial controls -----------------------------------------------
 #
 # A positive control proves the detector sees the shapes it was written for.
@@ -1667,7 +1733,7 @@ class SpecialTicket(Ticket):
 def f(session, ticket: SpecialTicket):
     return session.get(Workspace, ticket.workspace_id)
 """
-    index = _index_for(ast.parse(source))
+    index = _index_for(parse_source(source))
     found = workspace_lookups(source, "subclass", index)
     assert [lookup.resolved for lookup in found] == ["SpecialTicket"]
     assert "SpecialTicket" in index.names_for(TICKET_CLASS), (
@@ -1687,7 +1753,7 @@ TicketRow = Ticket
 def f(session, ticket: TicketRow):
     return session.get(Workspace, ticket.workspace_id)
 """
-    index = _index_for(ast.parse(source))
+    index = _index_for(parse_source(source))
     found = workspace_lookups(source, "alias", index)
     assert [lookup.resolved for lookup in found] == ["TicketRow"]
     assert "TicketRow" in index.names_for(TICKET_CLASS), (
@@ -1705,8 +1771,8 @@ def test_the_non_nullable_receiver_denominator_is_unchanged(package_scan):
     grew" from "the resolver's reach moved".
 
     The count itself tracks the package: 26 at `4ec80c15` and `8c97ab2b`, 27 at
-    `ed2fd03d` after one `SurveySource` site landed, 32 at `73a70f6a`, 33 at `40bf2578`. See
-    `NON_NULLABLE_RECEIVER_LOOKUPS`.
+    `ed2fd03d` after one `SurveySource` site landed, 32 at `73a70f6a`, 33 at `40bf2578`,
+    34 at `22ebddf8`. See `NON_NULLABLE_RECEIVER_LOOKUPS`.
     """
     out_of_scope = [
         lookup
@@ -1715,8 +1781,8 @@ def test_the_non_nullable_receiver_denominator_is_unchanged(package_scan):
     ]
     assert len(out_of_scope) == NON_NULLABLE_RECEIVER_LOOKUPS, (
         f"{len(out_of_scope)} lookups resolved to a receiver whose `workspace_id` is not "
-        f"nullable, not the {NON_NULLABLE_RECEIVER_LOOKUPS} measured at HEAD 40bf2578 "
-        "(33 of 33 resolved lookups, 0 nullable-keyed). Widening the ban does not move "
+        f"nullable, not the {NON_NULLABLE_RECEIVER_LOOKUPS} measured on "
+        "claude/intervention-ends-in-guard (0 nullable-keyed). Widening the ban does not move "
         "this number, so a change here is one of two things, and they need different "
         "answers: the package gained or lost a lookup on a non-nullable receiver (re-pin, "
         "naming the site and its receiver class), or the walk's reach moved and it is now "

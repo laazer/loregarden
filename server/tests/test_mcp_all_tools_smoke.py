@@ -23,6 +23,8 @@ from loregarden.models.domain import (
     AgentRun,
     DockerLease,
     DockerLeaseStatus,
+    ProviderUnavailability,
+    ProviderUnavailableCause,
     RunStatus,
     Ticket,
 )
@@ -31,6 +33,9 @@ from sqlmodel import Session
 
 #: A docker lease the smoke test seeds already released.
 SETTLED_LEASE_ID = "smoke-settled-lease"
+#: A docker lease the smoke test seeds still in line, for the one tool that
+#: refuses anything else (prioritizing changes only the line).
+WAITING_LEASE_ID = "smoke-waiting-lease"
 
 MCP_DIR = Path(__file__).resolve().parents[1] / "loregarden" / "mcp"
 #: Every module that owns dispatch for some slice of the tool surface. tools.py
@@ -56,6 +61,17 @@ SPAWNS_AGENTS_WITH_BUILTIN_DRIVER = "loregarden_start_orchestration"
 #   workspace, so there is no well-formed call to make here; test_mcp_ticket_ops
 #   builds the destination and covers it.
 NEEDS_A_SECOND_WORKSPACE = "loregarden_move_ticket_workspace"
+#   loregarden_create_workspace / loregarden_bootstrap_workspace -> the first
+#   registers a workspace for a path and the second `git init`s, installs two
+#   managed blocks into and commits in whatever is at that path. Neither is
+#   bookkeeping, and a smoke call would either write a repository onto this
+#   machine or (worse, with a slug whose repo_path is empty) reach loregarden's
+#   own checkout. test_workspace_bootstrap and test_workspace_github drive both
+#   through this same `execute_tool`, against directories in `tmp_path`.
+WRITES_A_REPOSITORY_ON_DISK = (
+    "loregarden_create_workspace",
+    "loregarden_bootstrap_workspace",
+)
 #   loregarden_decide_finding -> decides a finding a run filed, so it needs a run-filed,
 #   still-undecided ticket, which this seed never produces. test_scope_round drives it
 #   end to end through execute_tool, as the spec run and as an operator.
@@ -93,11 +109,24 @@ NEEDS_A_DISPATCHED_SURVEY_PASS = frozenset(
 #   blocked, and its honest answer here is a refusal. test_ticket_deferral.py drives
 #   it over MCP against a blocked ticket.
 NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
+#   loregarden_set_ticket_conceptual -> both directions need a piece in the opposite
+#   state with its work model already whole: clearing needs a CONCEPTUAL piece with
+#   criteria, an estimate range and a validation reference naming a done ticket or an
+#   artifact on it; re-setting needs a RESOLVED one carrying both estimate bounds and
+#   all three risk parts. The seed ticket has none of that, so its honest answer here
+#   is a refusal. test_conceptual_transitions.py drives both directions over REST and
+#   through the service.
+NEEDS_A_CONCEPTUAL_PIECE = "loregarden_set_ticket_conceptual"
 #   loregarden_ask_earlier_stage -> resumes an earlier stage's claude session in a
 #   subprocess, so a well-formed call needs a stage run, an earlier one with a session
 #   and a checkout, and a claude CLI. test_stage_ask.py drives it through execute_tool
 #   with the subprocess mocked.
 NEEDS_A_CLAUDE_SESSION = "loregarden_ask_earlier_stage"
+#   loregarden_relay_operator_answer -> answers a pending inbox item, so it needs the id
+#   of one raised earlier in the same run, and every call here is built before any tool
+#   runs. test_operator_relay.py drives it through execute_tool, as a chat caller and as
+#   a refused pipeline stage.
+NEEDS_A_PENDING_INBOX_ITEM = "loregarden_relay_operator_answer"
 
 
 def _rpc(client: TestClient, method: str, params: dict | None = None, rpc_id: int = 1) -> dict:
@@ -242,10 +271,35 @@ def _args_for(
             "ticket_id": ticket_id,
             "no_change_reason": "smoke: the ticket changes nothing a person can see",
         },
+        "loregarden_record_visual_qa_result": {
+            "ticket_id": ticket_id,
+            "workspace_slug": "smoke",
+            "instance_template": "",
+            "outcome": "not_captured",
+            # The honest smoke shape: this workspace declares no instance
+            # template and no runner, so the lane captured nothing and says so.
+            "not_captured": {
+                "workspace_slug": "smoke",
+                "missing": [".loregarden/instances.yaml", ".loregarden/review.yaml"],
+            },
+            "console_errors": [],
+        },
         "loregarden_record_fix_coverage": {
             "ticket_id": ticket_id,
             "not_a_state_bug": "smoke: the fix leaves nothing persisted behind",
         },
+        "loregarden_record_asserted_not_proven": {
+            "ticket_id": ticket_id,
+            "operation": "record",
+            "claim": "the smoke suite reaches every advertised tool over JSON-RPC",
+            "member_kind": "behaviour",
+            "qualifies_because": "smoke: recorded here to prove the write tool is wired",
+            "owed_artifact": "server/tests/test_mcp_all_tools_smoke.py::test_every_advertised_tool_is_callable",
+            "fallback": "list the tools by hand in review — named, not built",
+            "upstream_id": "lg-code-knowledge-1055",
+            "citation": "spec 6d686e57 §R10.9",
+        },
+        "loregarden_open_claims": {"workspace_slug": ws},
         "loregarden_pin_stage_agent": {
             "ticket_id": ticket_id,
             "agent_id": "backend_implementer",
@@ -312,6 +366,7 @@ def _args_for(
             "question": "Smoke: keep the default?",
             "options": ["Yes", "No"],
             "default": "Yes",
+            "default_changes": {},
             "confidence": "high",
             "reversibility": "easy",
             "affects": stage_key,
@@ -354,6 +409,20 @@ def _args_for(
             "lease_id": SETTLED_LEASE_ID,
             "reason": "smoke",
         },
+        "loregarden_prioritize_capacity_lease": {
+            "lease_id": WAITING_LEASE_ID,
+            "reason": "smoke",
+        },
+        "loregarden_push_footprints": {"workspace_slug": ws},
+        "loregarden_intervention_metric": {"workspace_slug": ws, "days": 7},
+        "loregarden_set_push_footprint": {
+            "workspace_slug": ws,
+            "command": "smoke",
+            "footprint": "light",
+        },
+        "loregarden_fallback_chain": {"workspace_slug": ws},
+        "loregarden_set_fallback_chain": {"workspace_slug": ws, "entries": []},
+        "loregarden_clear_provider_unavailable": {"workspace_slug": ws, "adapter": "codex"},
         # hooks_status only reads: the smoke test must not rewrite a real repo's
         # lefthook.yml, and `check` would shell out to both checkers over the
         # whole workspace.
@@ -499,8 +568,25 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
                     stage_key=stage_key,
                     status=RunStatus.SUCCEEDED,
                 ),
+                # A live mark, so clear_provider_unavailable has one to clear.
+                ProviderUnavailability(
+                    workspace_id=seeded.workspace_id,
+                    adapter="codex",
+                    cause=ProviderUnavailableCause.AUTH_FAILURE,
+                    detail="smoke",
+                ),
                 DockerLease(
                     id=SETTLED_LEASE_ID, holder_label="smoke", status=DockerLeaseStatus.RELEASED
+                ),
+                # Bigger than any machine, so no drain a tool sets off grants it:
+                # the startup sweep measures the ceiling, so a claim of nothing fits.
+                DockerLease(
+                    id=WAITING_LEASE_ID,
+                    holder_label="smoke waiting",
+                    status=DockerLeaseStatus.WAITING,
+                    position=1,
+                    cpus=1_000_000.0,
+                    memory_mb=1_000_000_000,
                 ),
             ]
         )
@@ -551,7 +637,10 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_upsert_blog_post",
         "loregarden_attach_artifact",
         "loregarden_record_ux_answers",
+        "loregarden_record_visual_qa_result",
         "loregarden_record_fix_coverage",
+        "loregarden_record_asserted_not_proven",
+        "loregarden_open_claims",
         "loregarden_write_document",
         "loregarden_list_artifacts",
         "loregarden_ask_operator",
@@ -596,6 +685,13 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_release_docker_capacity",
         "loregarden_docker_capacity_status",
         "loregarden_force_release_docker_lease",
+        "loregarden_prioritize_capacity_lease",
+        "loregarden_push_footprints",
+        "loregarden_set_push_footprint",
+        "loregarden_fallback_chain",
+        "loregarden_set_fallback_chain",
+        "loregarden_clear_provider_unavailable",
+        "loregarden_intervention_metric",
         "loregarden_list_instances",
         "loregarden_launch_instance",
         "loregarden_instance_status",
@@ -609,6 +705,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     exempt = {
         SPAWNS_AGENTS_WITH_BUILTIN_DRIVER,
         NEEDS_A_SECOND_WORKSPACE,
+        *WRITES_A_REPOSITORY_ON_DISK,
         NEEDS_AN_UNDECIDED_FINDING,
         NEEDS_A_TICKET_CHECKOUT,
         NEEDS_A_WRITTEN_ARTIFACT,
@@ -617,7 +714,9 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         *NEEDS_A_DISPATCHED_SURVEY_PASS,
         *NEEDS_A_QUEUED_PULL_REQUEST,
         NEEDS_A_BLOCKED_TICKET,
+        NEEDS_A_CONCEPTUAL_PIECE,
         NEEDS_A_CLAUDE_SESSION,
+        NEEDS_A_PENDING_INBOX_ITEM,
     }
     assert set(ordered) | exempt >= advertised, (
         f"tool advertised but not covered here: {sorted(advertised - (set(ordered) | exempt))}"

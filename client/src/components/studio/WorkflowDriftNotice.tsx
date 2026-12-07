@@ -53,6 +53,31 @@ export function WorkflowDriftNotice({ slug }: WorkflowDriftNoticeProps) {
             {drift.template_transition_count} live
           </li>
         )}
+        {drift.ungated_edges.length > 0 && (
+          <li>
+            <strong>
+              Workspace gates may not run on {drift.ungated_edges.length} edge(s):
+            </strong>{" "}
+            a transition script that does not recognise an edge by name passes it with none
+            of its gates run. Update the script to handle these before publishing.
+            <ul>
+              {drift.ungated_edges.map((edge) => (
+                <li key={`${edge.workspace_slug}:${edge.from_stage}:${edge.to_stage}`}>
+                  {edge.workspace_slug}: <code>{edge.from_stage}_to_{edge.to_stage}</code>{" "}
+                  {edge.reason === "new_edge"
+                    ? "(new here; the script has never seen it)"
+                    : "(the script rejected it the last time it ran)"}
+                </li>
+              ))}
+            </ul>
+          </li>
+        )}
+        {drift.unreadable_profiles.length > 0 && (
+          <li>
+            Gate coverage unknown — the orchestration profile could not be read for:{" "}
+            <code>{drift.unreadable_profiles.join("; ")}</code>
+          </li>
+        )}
         {drift.stranded.count > 0 && (
           <li>
             <strong>

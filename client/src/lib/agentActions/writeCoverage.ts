@@ -1,3 +1,4 @@
+// used-by: client/src/lib/agentActions/__tests__/writeCoverage.test.ts - the write surfaces that test checks for agent actions
 /**
  * How an agent reaches every write the UI can make — or why it may not.
  *
@@ -100,6 +101,7 @@ export const API_WRITE_COVERAGE = {
   buildTerminalHandoffCommand: { kind: "not_a_write", reason: DRAFT },
   buildExternalHarnessPrompt: { kind: "not_a_write", reason: DRAFT },
   setTicketRuntime: { kind: "agent_action", action: "ticket.set_runtime" },
+  setTicketConceptual: { kind: "mcp_tool", tool: "loregarden_set_ticket_conceptual" },
   setTriageRuntime: { kind: "agent_action", action: "triage.set_runtime" },
   sendTriageMessage: { kind: "not_agent_driven", reason: CONVERSATION },
   stopTriageTurn: { kind: "not_agent_driven", reason: CONVERSATION },
@@ -125,6 +127,8 @@ export const API_WRITE_COVERAGE = {
   restoreWorkspace: { kind: "agent_action", action: "workspace.restore" },
   setWorkspaceTemplate: { kind: "agent_action", action: "workspace.set_workflow" },
   setWorkspaceRuntime: { kind: "agent_action", action: "workspace.set_runtime" },
+  setFallbackChain: { kind: "agent_action", action: "workspace.set_fallback_chain" },
+  clearProviderUnavailable: { kind: "agent_action", action: "workspace.clear_adapter_unavailable" },
   updateWorkspaceGates: { kind: "human_only", reason: OVERSIGHT },
   testWorkspaceGates: { kind: "not_a_write", reason: DRAFT },
   updateGitAutomation: { kind: "human_only", reason: OVERSIGHT },

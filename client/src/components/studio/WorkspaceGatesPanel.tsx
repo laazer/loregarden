@@ -451,9 +451,9 @@ function TestSummary({
       </button>
       <span className="gate-test-status" aria-live="polite">
         {pending
-          ? "Running each check against the shared checkout — this can take a minute."
+          ? "Running each check on a clean copy of the last commit — this can take a minute."
           : !report
-            ? "Runs the checks above, unsaved edits included, against the shared checkout with sample ticket values. Nothing is saved."
+            ? "Runs the checks above, unsaved edits included, on a clean copy of the workspace's last commit with sample ticket values. Nothing is saved, and your checkout is never touched."
             : stale
               ? "Checks changed since the last test — run it again."
               : [
@@ -463,7 +463,10 @@ function TestSummary({
                   counts?.timeout && `${counts.timeout} timed out`,
                 ]
                   .filter(Boolean)
-                  .join(" · ") + ` — in ${report.repo_root}`}
+                  .join(" · ") +
+                (report.head
+                  ? ` — on a clean copy of ${report.repo_root} at ${report.head.slice(0, 12)}`
+                  : ` — nothing ran in ${report.repo_root}`)}
       </span>
     </div>
   );

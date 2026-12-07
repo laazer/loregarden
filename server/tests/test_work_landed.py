@@ -26,6 +26,7 @@ from unittest import mock
 import pytest
 from loregarden.services import git_merge_noco, work_landed
 from loregarden.services.work_landed import landing_commit
+from tests.source_ast import parse_path
 
 SERVICES = Path(__file__).resolve().parents[1] / "loregarden"
 
@@ -223,6 +224,7 @@ _BUILDING_BLOCKS = frozenset({"superseding_commit", "adds_nothing"})
 _OWNERS = frozenset({"services/git_merge_noco.py", "services/work_landed.py"})
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_surface_asks_the_question_any_other_way():
     """Every surface goes through `landing_commit`, so none can learn squash on
     its own again. A new surface that reaches for a building block instead
@@ -232,7 +234,7 @@ def test_no_surface_asks_the_question_any_other_way():
         relative = path.relative_to(SERVICES).as_posix()
         if relative in _OWNERS:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = parse_path(path)
         for node in ast.walk(tree):
             names = []
             if isinstance(node, ast.ImportFrom):  # py-org: allow-isinstance
@@ -263,6 +265,7 @@ def test_git_failing_to_answer_is_not_remembered(tmp_path):
     work_landed._landing_commit.cache_clear()
     with (
         mock.patch.object(work_landed, "is_ancestor", return_value=False),
+        mock.patch.object(work_landed, "merge_base", return_value="f" * 40),
         mock.patch.object(
             work_landed, "superseding_commit", side_effect=[RuntimeError("bad object"), "c" * 40]
         ),

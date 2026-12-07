@@ -31,6 +31,7 @@ export const PRIMITIVE_SIZES: Record<PrimitiveKind, PrimitiveSize> = {
   qa: "regular",
   btw: "regular",
   giphy: "regular",
+  review_shots: "wide",
   research_candidates: "wide",
   research_claim: "wide",
   research_project: "wide",

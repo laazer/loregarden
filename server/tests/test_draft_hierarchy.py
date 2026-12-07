@@ -206,6 +206,13 @@ class TestTopoSortDraftItems:
         assert {item.ref for item in items} == {"f1", "a", "b"}
         assert items[0].ref == "f1"
 
+    def test_cycle_members_trail_in_their_original_order(self):
+        items = topo_sort_draft_items(
+            [_item("a", "capability", "b"), _item("b", "capability", "a"), _item("f1", "feature")]
+        )
+
+        assert [item.ref for item in items] == ["f1", "a", "b"]
+
 
 class TestFindHierarchyViolations:
     def test_a_cycle_is_reported(self):

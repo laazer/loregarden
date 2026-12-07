@@ -113,9 +113,135 @@ def _source_paths(root: str, haystack: str) -> set[str]:
     return set(re.findall(pattern, haystack))
 
 
+#: A directory segment that names a specialty at ANY depth. `backend`/`frontend`
+#: are unambiguous wherever they sit (`asset_generation/web/backend/app.py` is
+#: backend code), unlike `server`/`client`, which only mean the specialty as the
+#: repo root: `vendor/client/src/a.ts` is a library's client module.
+_SPECIALTY_PATH_SEGMENTS: dict[str, str] = {"backend": "backend", "frontend": "frontend"}
+
+#: A whitespace-delimited run that could be a path, before it is judged one.
+_PATH_CANDIDATE = re.compile(r"[^\s,;:()\[\]\"'`]*/[^\s,;:()\[\]\"'`]*")
+_FILE_SEGMENT = re.compile(r"[\w-]+\.[a-z0-9]+")
+
+
+def _path_tokens(haystack: str) -> list[str]:
+    """Tokens in *haystack* that name a file or directory rather than prose.
+
+    A slash alone does not make a path: "api/cli" and "page/component/route" are
+    prose shorthand for a list of words, and those words are evidence. A token is
+    a path when its last segment is a file (`style.png`, `app.py`), it ends with
+    `/`, a segment is a code identifier (contains `_`), or it starts at a
+    specialty root (`server/…`). Globs and `node_modules` are tooling, never paths.
+    """
+    tokens = []
+    for raw in _PATH_CANDIDATE.findall(haystack):
+        token = raw.rstrip(".")
+        if "*" in token or "node_modules" in token or not token.strip("/"):
+            continue
+        segments = token.strip("/").split("/")
+        if (
+            _FILE_SEGMENT.fullmatch(segments[-1])
+            or token.endswith("/")
+            or any("_" in segment for segment in segments)
+            or segments[0] in _SPECIALTY_PATH_ROOTS.values()
+        ):
+            tokens.append(token)
+    return tokens
+
+
+def _segment_paths(segment: str, haystack: str) -> set[str]:
+    """Distinct path tokens with a directory segment named *segment*."""
+    found = set()
+    for token in _path_tokens(haystack):
+        segments = token.strip("/").split("/")
+        directories = segments[:-1] if _FILE_SEGMENT.fullmatch(segments[-1]) else segments
+        if segment in directories:
+            found.add(token)
+    return found
+
+
+def _specialty_paths(specialty: str, haystack: str) -> set[str]:
+    """Distinct paths in *haystack* that are direct evidence for *specialty*."""
+    paths: set[str] = set()
+    root = _SPECIALTY_PATH_ROOTS.get(specialty)
+    if root:
+        paths |= _source_paths(root, haystack)
+    segment = _SPECIALTY_PATH_SEGMENTS.get(specialty)
+    if segment:
+        paths |= _segment_paths(segment, haystack)
+    return paths
+
+
+def _prose(haystack: str) -> str:
+    """*haystack* with every path that credits a specialty blanked out.
+
+    A word inside such a path is the path's evidence, not prose: `web` in
+    `asset_generation/web/backend/app.py` must not vote for a frontend lane that
+    declares `web` while the path itself credits backend. A path that credits
+    nothing (`api/client.ts`, relative to the client tree) keeps its words, since
+    they are then the only evidence it carries.
+    """
+    specialties = _SPECIALTY_PATH_ROOTS.keys() | _SPECIALTY_PATH_SEGMENTS.keys()
+    crediting = {path for spec in specialties for path in _specialty_paths(spec, haystack)}
+    # Longest first, so a path is blanked whole before any path it contains.
+    for path in sorted(crediting, key=len, reverse=True):
+        haystack = re.sub(r"(?<![\w/.-])" + re.escape(path) + r"(?![\w/-])", " ", haystack)
+    return haystack
+
+
+def _scored_words(haystack: str) -> str:
+    """The part of *haystack* whose words are routing evidence."""
+    return _drop_negated_clauses(_prose(haystack))
+
+
 def _path_hits(route: ClassifyRoute, haystack: str) -> int:
-    roots = {_SPECIALTY_PATH_ROOTS.get(spec.lower(), "") for spec in route.specialties} - {""}
-    return sum(len(_source_paths(root, haystack)) for root in roots)
+    paths: set[str] = set()
+    for spec in route.specialties:
+        paths |= _specialty_paths(spec.lower(), haystack)
+    return len(paths)
+
+
+#: A clause that opens on a negation excludes what it names: "No asset editor
+#: page is added", "Never touch the client", "Do not alter the editor". An
+#: optional criterion label ("ac-ui-39-00:") may precede it. `no-op` is a noun.
+_EXCLUDING_CLAUSE = re.compile(
+    r"\s*(?:[a-z][\w-]*:\s*)?"
+    r"(?:no(?!-)|never|without|nothing|none|neither|nor|cannot|\w+n't"
+    r"|(?:do|does|did|must|should|shall|will|may|can)\s+not)\b"
+)
+#: A clause that declares itself out of scope, wherever the words sit.
+_OUT_OF_SCOPE = re.compile(r"\bout of (?:scope|this ticket)\b")
+#: Where a clause ends: sentence punctuation before whitespace (so `app.py` and
+#: `0.90` stay whole), a semicolon, a line break (each criterion is its own
+#: line), or " but ", which turns a negation around ("no X but Y" is about Y).
+_CLAUSE_END = re.compile(r"[.!?](?=\s|$)|;|\n|\bbut\b")
+
+
+def _drop_negated_clauses(text: str) -> str:
+    """Blank every clause that excludes work, so it scores for no route.
+
+    "No asset-editor browser page or component is added" excludes frontend work;
+    counting its words as frontend evidence is what sent the API/CLI-only
+    blob-sprite-studio-227 to `implementation_frontend`. The rule: a clause (see
+    `_CLAUSE_END`) is dropped whole when it OPENS on a negation or says it is out
+    of scope.
+
+    A negation in mid-clause is deliberately kept. There it qualifies the work
+    rather than excluding it: "updating without page reload", "a continuous morph,
+    not a hard show/hide", "a workspace view (not only a per-ticket tab)". Dropping
+    from any negation onward moved 124 of 2,513 open tickets from
+    `frontend_implementer` to `backend_implementer` on `studio-loregarden-tdd-v3`'s
+    implement stage, Hive and omnibar work among them (live database, 2026-12-04).
+    """
+    kept: list[str] = []
+    start = 0
+    for end in [m.end() for m in _CLAUSE_END.finditer(text)] + [len(text)]:
+        clause = text[start:end]
+        if _EXCLUDING_CLAUSE.match(clause) or _OUT_OF_SCOPE.search(clause):
+            clause = " " * len(clause)
+        kept.append(clause)
+        start = end
+    return "".join(kept)
 
 
 def _word_in_haystack(word: str, haystack: str) -> bool:
@@ -169,8 +295,14 @@ def _route_match_score(route: ClassifyRoute, haystack: str) -> _RouteMatch | Non
 
     Direct and synonym hits are counted separately because they are not equally
     good evidence — see `_DIRECT_HIT` and `ClassifyBasis`. Each distinct source
-    path under the specialty's root (`_SPECIALTY_PATH_ROOTS`) is a direct hit.
+    path under the specialty's root (`_SPECIALTY_PATH_ROOTS`), or with a
+    specialty-named directory segment (`_SPECIALTY_PATH_SEGMENTS`), is a direct
+    hit. Words are read from `_scored_words`; paths from the whole text, since a
+    criterion that names a file ("No literal remains in frontend/src/x.ts") puts
+    the work there even when it is phrased as a negation.
     """
+    path_hits = _path_hits(route, haystack)
+    haystack = _scored_words(haystack)
     direct_specs = [spec for spec in route.specialties if _word_in_haystack(spec, haystack)]
     precise_specs = [
         word
@@ -186,7 +318,6 @@ def _route_match_score(route: ClassifyRoute, haystack: str) -> _RouteMatch | Non
         for word in _SPECIALTY_SYNONYMS.get(spec.lower(), [])
         if _word_in_haystack(word, haystack)
     ]
-    path_hits = _path_hits(route, haystack)
     if route.specialties and not (direct_specs or precise_specs or broad_specs or path_hits):
         return None
 
@@ -205,6 +336,7 @@ def _specialty_evidence(haystack: str) -> dict[str, int]:
     which is the question a stage whose routes all miss cannot answer for
     itself.
     """
+    haystack = _scored_words(haystack)
     evidence: dict[str, int] = {}
     for spec, synonyms in _SPECIALTY_SYNONYMS.items():
         words = [spec, *synonyms]
@@ -274,10 +406,13 @@ def _classify_haystack(ticket: Ticket) -> str:
     Description is deliberately excluded: stage specs and rework notes accumulate
     both frontend and backend path mentions, which drowned title/AC signal and
     stuck server-only tickets on frontend_implementer (ticket 327).
+
+    Each part is its own line, so a criterion without closing punctuation still
+    ends its clause (`_CLAUSE_END`).
     """
     acceptance_criteria = ""
     try:
-        acceptance_criteria = " ".join(json.loads(ticket.acceptance_criteria_json or "[]"))
+        acceptance_criteria = "\n".join(json.loads(ticket.acceptance_criteria_json or "[]"))
     except (TypeError, ValueError):
         # Routing still runs on title alone, but it runs on less signal than the
         # ticket actually carries — that has misrouted tickets before.
@@ -287,13 +422,7 @@ def _classify_haystack(ticket: Ticket) -> str:
             exc_info=True,
         )
 
-    return " ".join(
-        [
-            ticket.title or "",
-            ticket.external_id or "",
-            acceptance_criteria,
-        ]
-    ).lower()
+    return "\n".join([ticket.title or "", ticket.external_id or "", acceptance_criteria]).lower()
 
 
 @dataclass(frozen=True)

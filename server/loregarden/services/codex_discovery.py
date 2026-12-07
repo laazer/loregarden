@@ -21,7 +21,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.services.cli_settings import ADAPTER_BINARIES
+from loregarden.services.adapter_binaries import ADAPTER_BINARIES
 from loregarden.services.discovery_cache import (
     MAX_DETAIL_CHARS,
     ProbeAnswer,
@@ -51,6 +51,10 @@ class CodexModel:
     slug: str
     display_name: str
     priority: int = 0
+    #: Codex's own picker shows it. A hidden model is still served to the account
+    #: (gpt-5.6-terra is hidden and runs), so it is kept for checking a pin and
+    #: left out of the picker.
+    listed: bool = True
 
 
 _CACHE: ProbeCache[CodexModel] = ProbeCache(
@@ -106,10 +110,9 @@ def _parse_models_payload(payload: object) -> list[CodexModel]:
     for entry in models:
         if not isinstance(entry, dict):
             continue
-        # Codex hides retired / internal ids from its own picker; match that.
-        visibility = str(entry.get("visibility") or "list").lower()
-        if visibility == "hide":
-            continue
+        # Codex hides some ids from its own picker; the picker matches that,
+        # but the account can still run them, so they stay in the catalogue.
+        listed = str(entry.get("visibility") or "list").lower() != "hide"
         slug = str(entry.get("slug") or "").strip()
         if not slug or slug in seen:
             continue
@@ -121,7 +124,7 @@ def _parse_models_payload(payload: object) -> list[CodexModel]:
             # silent-ok: priority only orders the picker; a malformed value sorts
             # the model first and it is still listed and selectable
             priority = 0
-        found.append(CodexModel(slug=slug, display_name=display, priority=priority))
+        found.append(CodexModel(slug=slug, display_name=display, priority=priority, listed=listed))
     found.sort(key=lambda m: (m.priority, m.slug.lower()))
     return found
 
@@ -241,7 +244,7 @@ def reset_model_cache() -> None:
 
 
 def list_codex_models() -> ProbeAnswer[CodexModel]:
-    """Listable Codex models for the signed-in account, and their discovery state.
+    """Every Codex model served to the signed-in account, and the discovery state.
 
     Memoized, single-flighted, and probed on a background thread: no caller
     waits for the CLI, and one caller per key probes while the rest are served
@@ -255,5 +258,20 @@ def codex_model_options() -> tuple[list[dict[str, str]], dict[str, object]]:
     answer = list_codex_models()
     options: list[dict[str, str]] = [dict(DEFAULT_OPTION)]
     for model in answer.found:
+        if not model.listed:
+            continue
         options.append({"id": model.slug, "label": model.display_name})
     return options, answer.as_discovery_block()
+
+
+def codex_unlisted_model_options() -> list[dict[str, str]]:
+    """Models Codex runs but hides from its picker, so a pin to one reads as itself.
+
+    The picker does not offer them, but a workspace already pinned to one (blobert
+    runs gpt-5.6-terra) must show that pin, not "not available".
+    """
+    return [
+        {"id": model.slug, "label": model.display_name}
+        for model in list_codex_models().found
+        if not model.listed
+    ]

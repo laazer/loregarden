@@ -21,6 +21,7 @@ from pathlib import Path
 PLUGIN_HOOKS = frozenset(
     {
         "git_signing_guard",
+        "hook_bypass_guard",
         "pr_duplicate_work_precheck",
         "pr_ux_section_precheck",
         "shared_stash_guard",

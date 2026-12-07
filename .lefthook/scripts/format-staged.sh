@@ -25,6 +25,26 @@ source "$SCRIPT_DIR/ensure-node.sh"
 # shellcheck source=py-staged-paths.sh
 source "$SCRIPT_DIR/py-staged-paths.sh"
 
+# Byte-exact files (.gitattributes -text, or binary) go to no fixer: a recorded
+# fixture a formatter rewrites fails the test that compares against it.
+# server/loregarden/services/verbatim_files.py guards the gate autofix the same way.
+attrs_file="$(mktemp)"
+trap 'rm -f "$attrs_file"' EXIT
+if ! printf '%s\0' "$@" | git check-attr -z --stdin text >"$attrs_file"; then
+  echo "pre-commit: git check-attr failed; cannot tell which files are byte-exact, so no fixer runs." >&2
+  exit 1
+fi
+fixable=()
+while IFS= read -r -d '' path && IFS= read -r -d '' _attr && IFS= read -r -d '' value; do
+  if [ "$value" = "unset" ]; then
+    echo "pre-commit: $path is byte-exact (.gitattributes -text); no fixer runs on it."
+  else
+    fixable+=("$path")
+  fi
+done <"$attrs_file"
+[ "${#fixable[@]}" -eq 0 ] && exit 0
+set -- "${fixable[@]}"
+
 py_files=()
 py_scripts=()
 client_code=()

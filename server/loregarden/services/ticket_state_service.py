@@ -180,7 +180,7 @@ def choose(
             EventType.TICKET_STATE_CHANGED,
             workspace_id=ticket.workspace_id,
             ticket_id=ticket.id,
-            payload={"state": target.value, "actor": actor},
+            payload=state_change_payload(ticket, actor=actor),
         )
     return True
 
@@ -210,8 +210,22 @@ def record_derived_change(ticket: Ticket, *, actor: str) -> None:
         EventType.TICKET_STATE_CHANGED,
         workspace_id=ticket.workspace_id,
         ticket_id=ticket.id,
-        payload={"state": ticket.state.value, "actor": actor},
+        payload=state_change_payload(ticket, actor=actor),
     )
+
+
+def state_change_payload(ticket: Ticket, *, actor: str) -> dict[str, str]:
+    """`TicketStateChanged`'s payload for the state ``ticket`` now holds.
+
+    A block also records its kind as it stood when the ticket entered it: the
+    ticket row keeps only the current kind, so once a block cleared nothing
+    could say who it had waited on (`services.intervention_metric`). Absent
+    when the classifier has not yet seen the block.
+    """
+    payload = {"state": ticket.state.value, "actor": actor}
+    if ticket.state is TicketState.BLOCKED and ticket.block_kind is not None:
+        payload["block_kind"] = ticket.block_kind.value
+    return payload
 
 
 def derive(ticket: Ticket, target: TicketState, *, actor: str) -> bool:

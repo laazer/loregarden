@@ -43,17 +43,21 @@ from loregarden.services.cli_agent_runner import (
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import (
+    CHAT_SURFACE_DEFAULT,
     VALID_CLI_ADAPTERS,
     apply_runtime_overrides,
     parse_runtime_settings,
     resolve_chat_adapter,
 )
-from loregarden.services.gate_checklist import expand_gate_checklist_for_ticket
+from loregarden.services.codex_model_availability import require_available_codex_model
+from loregarden.services.gate_checklist import gate_checklist_for_ticket
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.landing_status import landing_summary, ticket_landing_status
-from loregarden.services.run_concurrency import find_active_stage_run
+from loregarden.services.review_kit import TicketReviewKit, review_kits_for
+from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES, find_stage_run_beside_chat
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.triage_decision_section import build_decision_section
 from sqlmodel import Session, col, select
 
 TRIAGE_AGENT_ID = "triage"
@@ -90,7 +94,7 @@ def set_triage_runtime(
         "cli_adapter": body.cli_adapter,
         "claude_model": body.claude_model.strip(),
         "cursor_model": body.cursor_model.strip(),
-        "codex_model": body.codex_model.strip(),
+        "codex_model": require_available_codex_model(body.codex_model),
         "lmstudio_base_url": body.lmstudio_base_url.strip(),
         "lmstudio_model": body.lmstudio_model.strip(),
     }
@@ -164,9 +168,8 @@ def resolve_chat_capabilities(override_json: str = "") -> tuple[AdapterCapabilit
     indistinguishable in the transcript until a turn fails to do the thing it
     was asked for.
     """
-    agent = get_agent(TRIAGE_AGENT_ID) or {}
     adapter = resolve_chat_adapter(
-        agent_adapter=agent.get("adapter", "claude"),
+        surface_default=CHAT_SURFACE_DEFAULT,
         override_json=override_json,
     )
     return adapter_capabilities(adapter), resolve_chat_intent(adapter)
@@ -179,14 +182,40 @@ def resolve_ticket_chat_mode(session: Session, ticket: Ticket, adapter: str) -> 
     stage agent writes too, so while one is in flight Baxter answers read-only.
     One function for the badge and the executor, so the panel cannot promise an
     edit the turn then declines.
+
+    Except a stage this chat checked out itself (`checked_out_by_run_id`): the
+    chat *is* the writer behind that run, so there is nothing to collide with,
+    and read-only would leave it unable to commit, finish or release the stage
+    it holds — the deadlock blob-sprite-studio-227 sat in on 2026-12-04.
     """
     mode = resolve_chat_mode(adapter)
     if not mode.can_act:
         return mode
-    stage_run = find_active_stage_run(session, ticket.id)
+    stage_run = find_stage_run_beside_chat(session, ticket.id)
     if stage_run is None:
         return mode
-    return stage_run_in_flight(stage_run.agent_id, stage_run.stage_key)
+    return stage_run_in_flight(
+        stage_run.agent_id,
+        stage_run.stage_key,
+        run_code=stage_run.run_code,
+        external_harness=stage_run.external_harness.value if stage_run.external_harness else "",
+    )
+
+
+def _checkout_note(run: AgentRun) -> str:
+    """Who is behind an in-flight external checkout, as the run list states it.
+
+    Without it the chat read its own checkout as some other agent it could not
+    reach (blob-sprite-studio-227, 2026-12-04) and sent the operator to the UI.
+    """
+    if run.status not in IN_FLIGHT_STATUSES or run.external_harness is None:
+        return ""
+    if run.checked_out_by_run_id:
+        return (
+            " · checked out by this ticket's chat — yours to commit and release with "
+            "loregarden_finish_external_stage"
+        )
+    return " · external checkout held outside this chat; no process runs it here"
 
 
 def triage_snapshot(session: Session, ticket: Ticket) -> dict:
@@ -311,6 +340,10 @@ def invoke_triage_model(
         agent=get_agent(TRIAGE_AGENT_ID) or {},
     )
     effective = apply_triage_runtime_overrides(workspace, ticket)
+    selected = resolve_chat_adapter(
+        surface_default=CHAT_SURFACE_DEFAULT,
+        override_json=ticket.triage_runtime_json,
+    )
     # The run is the turn here — `triage_run_status` publishes this same id as
     # `active_run_id`, which is what the panel watches.
     thinking = ChatTurnThinkingSink(run_id) if run_id else None
@@ -323,6 +356,7 @@ def invoke_triage_model(
             workspace_slug=effective.slug or workspace.slug or "",
             read_only=True,
             thinking_sink=thinking,
+            adapter=selected,
         )
     finally:
         if thinking:
@@ -364,6 +398,32 @@ def _gate_focus_guidance(stage) -> str:
     )
 
 
+def _review_shots_section(ticket: Ticket, kit: TicketReviewKit | None) -> list[str]:
+    """The screenshots captured for this gate, and the one way the operator sees them.
+
+    On blob-sprite-studio-189 the chat agent Read the images into its own
+    context, told the operator they were "in chat above", and they were not:
+    a file the agent reads reaches nobody else. The card is what renders.
+    """
+    if kit is None or not kit.screenshots:
+        return []
+    lines = [
+        "",
+        "Screenshots already captured for this gate (the operator sees an image only "
+        "when you emit a `review_shots` card; reading the file yourself shows it to "
+        "nobody else):",
+    ]
+    lines.extend(
+        f"- capture_id `{shot.capture_id}`: {shot.caption or 'no caption'}"
+        for shot in kit.screenshots
+    )
+    lines.append(
+        f'Show them with `{{"primitive":"review_shots","ticket_id":"{ticket.id}",'
+        '"shots":[{"capture_id":"…","caption":"…"}]}`.'
+    )
+    return lines
+
+
 def build_gate_triage_sections(session: Session, ticket: Ticket) -> list[str]:
     stage = current_human_gate_stage(session, ticket)
     if stage is None:
@@ -376,10 +436,12 @@ def build_gate_triage_sections(session: Session, ticket: Ticket) -> list[str]:
         "that verification: reproduce what they see, diagnose issues, and fix what you can.",
         _gate_focus_guidance(stage),
     ]
-    checklist = expand_gate_checklist_for_ticket(session, ticket, list(stage.checklist or []))
+    kit = review_kits_for(session, [ticket.id]).get(ticket.id)
+    checklist = gate_checklist_for_ticket(session, ticket, list(stage.checklist or []), kit)
     if checklist:
         sections.append("Verification checklist for this gate:")
         sections.extend(f"- {item}" for item in checklist)
+    sections.extend(_review_shots_section(ticket, kit))
     sections.append(
         "Fixes made during this verification are prototypes. When the operator is "
         "satisfied, they resolve the gate from the approvals panel — approving it "
@@ -419,6 +481,7 @@ def _append_triage_ticket_card(
         for run in reversed(runs):
             sections.append(
                 f"- {run.run_code} · {run.stage_key} · {run.agent_id} · {run.status.value}"
+                f"{_checkout_note(run)}"
             )
             if run.stderr:
                 sections.append(f"  stderr: {run.stderr[:400]}")
@@ -477,6 +540,7 @@ def build_triage_prompt(
             ]
         )
     _append_triage_ticket_card(sections, ticket, ac, list(runs))
+    sections.extend(build_decision_section(session, ticket))
 
     if history:
         sections.extend(["", "## Triage conversation so far"])

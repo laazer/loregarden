@@ -14,7 +14,7 @@ produced the handoff and the commit it attests to.
 
 The gate still wants a file, and keeping it that way keeps the gate a pure function of a
 directory rather than a client of this database. So the file becomes an *export*: written
-to a gitignored scratch tree just before the gate runs, never into the repo's tracked
+to a self-ignoring scratch tree just before the gate runs, never into the repo's tracked
 checkpoints. ``todos-latest.json`` is a separate artifact with no write path of its own and
 still lives in the tracked checkpoints dir, so the scratch tree mirrors the ticket's real
 checkpoint directory and overlays the database handoff on top — the todo gate reads the
@@ -39,8 +39,9 @@ HANDOFF_ARTIFACT_KIND = ArtifactKind.HANDOFF
 HANDOFF_FILENAME = "handoff-latest.yaml"
 CHECKPOINTS_SUBDIR = "project_board/checkpoints"
 # Under the repo so the gate's own `_checkpoints_dir_allowed` accepts it (it requires a
-# path beneath the repo root or cwd), and inside the already-gitignored `.loregarden/`
-# runtime tree so an export is never committable.
+# path beneath the repo root or cwd). Only loregarden's own repository ignores
+# `.loregarden/`, and others commit `review.yaml` and `instances.yaml` there, so the
+# export ignores itself; `own_tree_files` covers a branch that already tracks one.
 HANDOFF_SCRATCH_SUBDIR = ".loregarden/handoffs"
 
 #: Deliberately still 1.0 after the `boundary` block was added. The validator is
@@ -67,9 +68,18 @@ def build_handoff_doc(
     required_items_met: int,
     total_required_items: int,
     boundary: GitBoundary,
+    required_items_proven: int | None = None,
 ) -> dict[str, Any]:
     """The canonical handoff document. Both the stored row and the YAML export
-    project from this, so the two can never describe different handoffs."""
+    project from this, so the two can never describe different handoffs.
+
+    `required_items_met` is the workspace gate's count, which it recomputes from the
+    export; `required_items_proven` is loregarden's stricter one (`_counters` in
+    `handoff_writer`). Left out when the caller has none to give.
+    """
+    proven = (
+        {} if required_items_proven is None else {"required_items_proven": required_items_proven}
+    )
     return {
         "handoff": {
             "schema_version": SCHEMA_VERSION,
@@ -79,6 +89,7 @@ def build_handoff_doc(
             "validated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "required_items_met": required_items_met,
             "total_required_items": total_required_items,
+            **proven,
             "checklist": checklist,
             # The tree the author attested against, so a receiving stage can ask
             # whether the world it inherited is still the one being described.
@@ -168,6 +179,9 @@ def export_for_gate(session: Session, ticket: Ticket, *, repo_root: Path) -> Pat
     if ticket_scratch.exists():
         shutil.rmtree(ticket_scratch)
     ticket_scratch.mkdir(parents=True, exist_ok=True)
+    ignore = root / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")
 
     # Mirror the tracked checkpoint dir so co-located artifacts the other gates read
     # (todos-latest.json above all) are still found under the redirected root.

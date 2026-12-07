@@ -9,17 +9,21 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { AppSidebar } from "../AppSidebar";
 import { api } from "../../api/client";
+import { versionApi, type RunningVersion } from "../../api/versionApi";
 import type { LibraryRow } from "../../api/referenceLibraryApi";
 import { machinePath, memoryAutoRereviewPath, studioTicketSessionNewPath } from "../../lib/appNavigation";
 import { fetchSidebarEntries, fetchViews } from "../../lib/viewsApi";
 
 jest.mock("../../api/client");
 const mockApi = api as jest.Mocked<typeof api>;
+
+jest.mock("../../api/versionApi", () => ({ versionApi: { running: jest.fn() } }));
+const mockVersion = versionApi.running as jest.MockedFunction<typeof versionApi.running>;
 
 jest.mock("../../lib/viewsApi", () => ({
   ...jest.requireActual("../../lib/viewsApi"),
@@ -35,8 +39,10 @@ function Location() {
   return <span data-testid="location">{`${location.pathname}${location.search}`}</span>;
 }
 
+let qc: QueryClient;
+
 function renderSidebar(workspaceSlug = "loregarden") {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={["/"]}>
@@ -168,6 +174,94 @@ test("right-clicking Machine offers Usage, which opens the usage dialog over the
 
   fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
   await waitFor(() => expect(screen.queryByRole("dialog", { name: /usage/i })).not.toBeInTheDocument());
+});
+
+const COMMIT = { sha: "495c59940d5f", short: "495c599", subject: "feat(inbox): review kit", committed_at: "" };
+
+function runningVersion(overrides: Partial<RunningVersion> = {}): RunningVersion {
+  return {
+    main: COMMIT,
+    main_error: "",
+    server: { running: COMMIT, behind: 0, error: "" },
+    booted_at: new Date().toISOString(),
+    client: null,
+    follow: { state: "current", detail: "serving 495c599", at: "" },
+    follow_error: "",
+    ...overrides,
+  };
+}
+
+function openVersions() {
+  return screen.findByRole("link", { name: "Machine" }).then((machine) => {
+    fireEvent.contextMenu(machine, { clientX: 40, clientY: 200 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Versions…" }));
+    return screen.findByRole("dialog", { name: "Versions" });
+  });
+}
+
+describe("Machine → Versions…", () => {
+  afterEach(() => document.head.querySelector('meta[name="loregarden-commit"]')?.remove());
+
+  test("says whether the server and this page run main, and offers a reload when the page is behind", async () => {
+    // "Is there a way to tell if the server picked the changes up?"
+    document.head.insertAdjacentHTML("beforeend", '<meta name="loregarden-commit" content="1111111aaaa" />');
+    mockVersion.mockResolvedValue(
+      runningVersion({
+        server: { running: COMMIT, behind: 1, error: "" },
+        follow: { state: "waiting_for_idle", detail: "2 runs", at: "" },
+        client: { running: { ...COMMIT, sha: "1111111aaaa", short: "1111111" }, behind: 2, error: "" },
+      }),
+    );
+    renderSidebar("");
+    const dialog = await openVersions();
+
+    expect(await within(dialog).findByText(/1 server change on main not running yet/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/2 client changes on main since this page loaded/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Reload this page" })).toBeInTheDocument();
+    expect(mockVersion).toHaveBeenCalledWith("1111111aaaa");
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Versions" })).not.toBeInTheDocument());
+  });
+
+  test("offers no reload when both halves run main", async () => {
+    document.head.insertAdjacentHTML("beforeend", '<meta name="loregarden-commit" content="495c59940d5f" />');
+    mockVersion.mockResolvedValue(runningVersion({ client: { running: COMMIT, behind: 0, error: "" } }));
+    renderSidebar();
+    const dialog = await openVersions();
+
+    expect(await within(dialog).findByText("Running main's server code")).toBeInTheDocument();
+    expect(within(dialog).getByText("Running main's client code")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Reload this page" })).not.toBeInTheDocument();
+  });
+
+  test("a poll that fails after a good read keeps the versions and says they may be stale", async () => {
+    mockVersion.mockResolvedValueOnce(runningVersion()).mockRejectedValue(new Error("server restarting"));
+    renderSidebar();
+    const dialog = await openVersions();
+    expect(await within(dialog).findByText("Running main's server code")).toBeInTheDocument();
+
+    // The next poll, without waiting out the 10s interval.
+    await act(async () => {
+      await qc.refetchQueries({ queryKey: ["running-version"] });
+    });
+    expect(mockVersion).toHaveBeenCalledTimes(2);
+
+    expect(await within(dialog).findByText(/may be out of date/)).toHaveTextContent("server restarting");
+    expect(within(dialog).getByText("Running main's server code")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  test("a failed read names the failure and can be retried", async () => {
+    mockVersion.mockRejectedValueOnce(new Error("server unreachable")).mockResolvedValue(runningVersion());
+    renderSidebar();
+    const dialog = await openVersions();
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("server unreachable");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    expect(await within(dialog).findByText("Running main's server code")).toBeInTheDocument();
+  });
 });
 
 test("Machine's tab actions go straight to that tab", async () => {

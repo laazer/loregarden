@@ -12,9 +12,10 @@ was set by hand, through the manual edit's stage statuses, which accepted
 
 Every writer that raises a gate writes the approval in the same commit as the
 stage or before it. The manual edit now refuses `awaiting` unless the stage
-already has its pending approval (`refuse_unasked_awaits`); the rows already in
-the state are blocked and settled here, so the operator sees a block with a
-reason and a requeue runs the stage.
+already has its pending approval (`refuse_unasked_awaits`). The rows already in
+the state are re-run (`parked_stage_resume.rerun_unasked_awaits`), so the stage's
+own gate asks; the ones that cannot be re-run are blocked and settled here, so
+the operator sees a block with a reason (lg-tickets-reach-2975).
 """
 
 from __future__ import annotations

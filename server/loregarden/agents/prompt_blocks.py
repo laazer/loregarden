@@ -67,6 +67,30 @@ def _cut_at_section(body: str, cap: int) -> str:
     return window
 
 
+#: What a judge stage reads in place of a diff, appended to the ticket's own
+#: declaration. It rides inside that body rather than in a block of its own,
+#: because `titled_block` renders nothing for an empty one and that is what
+#: keeps it off every ticket whose branch is simply expected to change.
+_NO_DIFF_EVIDENCE = (
+    "There is no diff to read, so what this stage reads in its place is the ticket's "
+    "settled criteria ledger and the artifact revisions its criteria name. Judge the "
+    "declaration above against them: the agent that declared it is not the agent judging "
+    "it, and a code ticket whose implementer would rather declare an empty branch than "
+    "produce one is caught here or nowhere."
+)
+
+
+def no_diff_body(no_diff_reason: str) -> str:
+    """A declared-empty branch's reason plus the evidence it offers, or "" for the rest.
+
+    Two strings for one block, because the reason is the ticket's and the
+    sentence after it is the same for every such ticket.
+    """
+    if not no_diff_reason:
+        return ""
+    return f"{no_diff_reason}\n\n{_NO_DIFF_EVIDENCE}"
+
+
 def titled_block(
     title: str,
     body: str,

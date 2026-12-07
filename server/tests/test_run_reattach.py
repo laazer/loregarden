@@ -17,6 +17,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -41,6 +42,33 @@ _DEAD_PID = 2147483646
 def session_fixture(isolated_db):
     with Session(isolated_db) as session:
         yield session
+
+
+#: How long a supervisor gets, after its process is killed, to see GONE and settle.
+_SUPERVISOR_EXIT_SECONDS = 10
+
+
+@pytest.fixture(autouse=True)
+def _supervisors_finish_inside_their_test(isolated_db):
+    """Join every supervisor thread this test started, before its database goes.
+
+    `reattach_surviving_runs` starts a daemon thread per adopted run that leaves
+    its loop only when the agent's pid is GONE, which here is at `sleeper`
+    teardown, and then settles the run through the module-global engine. Left
+    running, it settled into whichever test's database `isolated_db` had bound
+    by then. Depending on `isolated_db` orders this teardown after `sleeper`'s
+    kill and before the engine is unbound; a thread that will not finish fails
+    the test that started it rather than writing into the next one.
+    """
+    before = set(threading.enumerate())
+    yield
+    started = [
+        t for t in threading.enumerate() if t not in before and t.name.startswith("resupervise-")
+    ]
+    for thread in started:
+        thread.join(timeout=_SUPERVISOR_EXIT_SECONDS)
+    alive = [t.name for t in started if t.is_alive()]
+    assert not alive, f"supervisor threads outlived their test: {alive}"
 
 
 @pytest.fixture(name="sleeper")

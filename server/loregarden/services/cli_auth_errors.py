@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from loregarden.services.cli_settings import ADAPTER_BINARIES, CLI_ADAPTER_OPTIONS
+from loregarden.services.cli_settings import ADAPTER_BINARIES, adapter_label
 from loregarden.services.usage_limits import detect_usage_limit, format_usage_limit_hint
 
 # errno-style: [Errno 2] No such file or directory: 'codex'
@@ -17,7 +17,6 @@ _MISSING_BINARY = re.compile(
 # Codex prints the real failure as: ERROR: {"type":"error",...}
 _CODEX_ERROR_START = re.compile(r"ERROR:\s*\{", re.IGNORECASE)
 
-_ADAPTER_LABELS = {opt["id"]: opt["label"] for opt in CLI_ADAPTER_OPTIONS}
 
 # Keep chat failures readable — Codex dumps its TUI + the whole prompt into stderr.
 _DETAIL_LIMIT = 480
@@ -28,7 +27,7 @@ def _binary_to_adapter(binary_name: str) -> tuple[str, str, str] | None:
     base = binary_name.rsplit("/", 1)[-1]
     for adapter, (name, env_key) in ADAPTER_BINARIES.items():
         if base == name or binary_name == name:
-            return adapter, _ADAPTER_LABELS.get(adapter, adapter), env_key
+            return adapter, adapter_label(adapter), env_key
     return None
 
 
@@ -120,6 +119,40 @@ def format_cli_missing_hint(detail: str, exc: BaseException) -> str | None:
     )
 
 
+def _cursor_auth_failed(lower: str) -> bool:
+    return (
+        "authentication required" in lower
+        or "cursor_api_key" in lower
+        or "agent login" in lower
+        or ("not authenticated" in lower and "cursor" in lower)
+        or ("failed to reach the cursor api" in lower)
+    )
+
+
+def _claude_auth_failed(lower: str) -> bool:
+    return "claude_code_oauth_token" in lower or ("not logged in" in lower and "claude" in lower)
+
+
+def missing_adapter_binary(detail: str) -> str:
+    """The adapter whose CLI ``detail`` says could not be spawned, or ""."""
+    match = _MISSING_BINARY.search(detail)
+    if not match:
+        return ""
+    mapped = _binary_to_adapter(match.group(1).strip())
+    return mapped[0] if mapped else ""
+
+
+def is_cli_auth_failure(detail: str) -> bool:
+    """Whether ``detail`` says the CLI could not authenticate (not a limit, not a config error).
+
+    The two branches of `format_cli_auth_hint` that are about signing in, and only
+    those: an LM Studio with no model loaded or a rejected Codex model pin is a
+    setting to change, not a provider refusing to let this machine in.
+    """
+    lower = detail.lower()
+    return _cursor_auth_failed(lower) or _claude_auth_failed(lower)
+
+
 def format_cli_auth_hint(detail: str) -> str | None:
     """Return a fix hint when ``detail`` is a Cursor/Claude/LM Studio/Codex failure."""
     # First: a plan limit is not a misconfiguration, and its wording overlaps the
@@ -140,13 +173,7 @@ def format_cli_auth_hint(detail: str) -> str | None:
             "2. Sign Codex in with an OpenAI API key instead of ChatGPT login, or\n"
             "3. Switch this chat/workspace adapter to Claude or Cursor"
         )
-    if (
-        "authentication required" in lower
-        or "cursor_api_key" in lower
-        or "agent login" in lower
-        or ("not authenticated" in lower and "cursor" in lower)
-        or ("failed to reach the cursor api" in lower)
-    ):
+    if _cursor_auth_failed(lower):
         return (
             "Baxter could not authenticate the Cursor CLI for a headless run "
             "(`cursor-agent -p`).\n\n"
@@ -158,7 +185,7 @@ def format_cli_auth_hint(detail: str) -> str | None:
             "and run `task cursor:setup-key`, or\n"
             "3. Switch the workspace/triage adapter to Claude or LM Studio"
         )
-    if "claude_code_oauth_token" in lower or ("not logged in" in lower and "claude" in lower):
+    if _claude_auth_failed(lower):
         return (
             "Claude CLI is not authenticated for background runs. "
             "Run `task claude:setup-token`, then restart the server."

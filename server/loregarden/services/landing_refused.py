@@ -33,7 +33,7 @@ from loregarden.core.timestamps import as_utc
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket, TicketState
 from loregarden.models.domain.enums import GateOutcome, utcnow
 from loregarden.services.git_merge_noco import rev
-from loregarden.services.land_verification import RECEIPT_FAILED
+from loregarden.services.land_verification import RECEIPT_FAILED, VerifyOutcome
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -54,6 +54,9 @@ class _Receipt(BaseModel):
     status: str
     outcome: str = ""
     candidate_sha: str = ""
+    command: str = ""
+    exit_code: int | None = None
+    output: str = ""
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,11 @@ class Refusal:
     outcome: GateOutcome
     target_sha: str
     source_sha: str
+    #: What the refused command said, so a landing that meets this refusal again
+    #: can brief a repair turn without re-running the suite.
+    command: str = ""
+    exit_code: int | None = None
+    output: str = ""
 
     def stands_at(self, now: datetime) -> bool:
         """Whether this refusal still answers for its tips at `now`."""
@@ -138,11 +146,43 @@ def _refusal(row: Artifact, repo_root: Path) -> Refusal | None:
     if tips is None:
         return None
     return Refusal(
-        at=as_utc(row.created_at), outcome=outcome, target_sha=tips[0], source_sha=tips[1]
+        at=as_utc(row.created_at),
+        outcome=outcome,
+        target_sha=tips[0],
+        source_sha=tips[1],
+        command=receipt.command,
+        exit_code=receipt.exit_code,
+        output=receipt.output,
     )
 
 
-def refused_at_tips(
+def latest_receipt_verdict(session: Session, ticket: Ticket) -> VerifyOutcome | None:
+    """The ticket's newest land verification receipt as the verdict it recorded,
+    or None when it has no receipt, or its newest one cannot be read (logged)."""
+    row = session.exec(
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.LAND_VERIFICATION)
+        .order_by(col(Artifact.created_at).desc())
+        .limit(1)
+    ).first()
+    if row is None:
+        return None
+    try:
+        receipt = _Receipt.model_validate(json.loads(row.content_json))
+        outcome = GateOutcome(receipt.outcome)
+    except (ValueError, ValidationError):
+        logger.warning("land verification receipt %s cannot be read as a verdict", row.id)
+        return None
+    return VerifyOutcome(
+        ok=receipt.status != RECEIPT_FAILED,
+        outcome=outcome,
+        command=receipt.command,
+        exit_code=receipt.exit_code,
+        output=receipt.output,
+    )
+
+
+def refusal_at_tips(
     session: Session,
     ticket: Ticket,
     repo_root: Path,
@@ -150,16 +190,16 @@ def refused_at_tips(
     target_sha: str,
     source_sha: str,
     now: datetime | None = None,
-) -> bool:
-    """Whether the latest land verification refused exactly these tips, and
-    that refusal still stands (see the module docstring)."""
+) -> Refusal | None:
+    """The latest land verification's refusal, when it refused exactly these
+    tips and still stands (see the module docstring); otherwise None."""
     refusals = recent_refusals(session, ticket, repo_root, limit=2)
     if not refusals:
-        return False
+        return None
     latest = refusals[0]
-    return (latest.target_sha, latest.source_sha) == (target_sha, source_sha) and _stands(
-        refusals, 0, now or utcnow()
-    )
+    if (latest.target_sha, latest.source_sha) != (target_sha, source_sha):
+        return None
+    return latest if _stands(refusals, 0, now or utcnow()) else None
 
 
 def _stands(refusals: Sequence[Refusal], index: int, now: datetime) -> bool:

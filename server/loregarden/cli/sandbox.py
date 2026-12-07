@@ -20,7 +20,11 @@ from loregarden.config import resolved_database_path, resolved_memory_sqlite_pat
 from loregarden.db.session import engine, init_db
 from loregarden.services.memory_store import AgentMemoryService
 from loregarden.services.path_resolve import sqlite_url_for_path
-from loregarden.services.sandbox_snapshot import CAPTURES_DIR_NAME, take_snapshot
+from loregarden.services.sandbox_snapshot import (
+    CAPTURES_DIR_NAME,
+    SandboxSnapshot,
+    take_snapshot,
+)
 from loregarden.services.seed import seed_database
 from loregarden.testing.prod_shape import build_prod_shape
 from sqlmodel import Session
@@ -30,26 +34,63 @@ def _exports(summary: str, database: Path, memory_sqlite: Path | None, captures:
     env = {
         "LOREGARDEN_SANDBOX": "1",
         "LOREGARDEN_DATABASE_URL": sqlite_url_for_path(database),
-        # Blank, not unset: the sandbox must never fall back to main's graph or
-        # vault, and an empty value is what `config` reads as "none".
+        # An empty value here is NOT read as "none": `config._memory_sqlite_base
+        # _path` finds the url empty and falls through to the Obsidian vault and
+        # then the iCloud root, i.e. to the LIVE graph. So it is only ever empty
+        # when `take_snapshot` found no memory graph location at all — in which
+        # case that same fallback resolves to nothing for the sandbox too. Any
+        # configured install gets a path under `--into`, even when the source
+        # could not be read; see `sandbox_snapshot._copy_memory`.
         "LOREGARDEN_MEMORY_SQLITE_URL": sqlite_url_for_path(memory_sqlite) if memory_sqlite else "",
         "LOREGARDEN_OBSIDIAN_VAULT_DIR": "",
         "LOREGARDEN_REVIEW_CAPTURES_DIR": str(captures.resolve()),
     }
-    lines = [f"# {summary}"]
+    lines = [f"# {_one_line(summary)}"]
     lines += [f"export {key}={shlex.quote(value)}" for key, value in env.items()]
+    for line in lines:
+        # `scripts/sandbox.sh` *sources* this stdout. A `#` comment is inert to
+        # bash for every metacharacter except a newline, which ends the comment
+        # and makes whatever follows a command — and the summary carries memory
+        # root directory names, where a newline is legal on APFS. Checked rather
+        # than trusted, because the cost of being wrong is arbitrary execution.
+        if not (line.startswith(("# ", "export ")) and "\n" not in line):
+            raise UsageError(f"refusing to print a line a shell would not read as env: {line!r}")
     return "\n".join(lines)
+
+
+def _one_line(summary: str) -> str:
+    """Flatten the summary to one line, so its `#` comment cannot end early."""
+    return " ".join(summary.split())
+
+
+def _memory_summary(snap: SandboxSnapshot) -> str:
+    """The memory half of the one line `scripts/sandbox.sh` echoes.
+
+    It prints only `head -1 "$ENV_FILE"`, so a snapshot that copied the database
+    and lost a workspace's memories has to say so *here* or the operator reads
+    the run as a clean success. Zero-count clauses are omitted: "2 copied, 0
+    unreadable (), 0 directories held none" reads as a problem report.
+    """
+    if snap.memory_sqlite is None:
+        return "no memory graph configured"
+    clauses = []
+    if snap.copied:
+        clauses.append(f"{len(snap.copied)} copied")
+    if snap.unreadable:
+        lost = ", ".join(o.workspace for o in snap.unreadable)
+        clauses.append(f"{len(snap.unreadable)} unreadable ({lost})")
+    if snap.absent:
+        clauses.append(f"{len(snap.absent)} directories held none")
+    return f"memory graphs: {', '.join(clauses) if clauses else 'none found'}"
 
 
 def _snapshot(args: argparse.Namespace) -> str:
     snap = take_snapshot(Path(args.into))
-    memory = (
-        f"memory graphs: {', '.join(snap.memory_workspaces) or 'base only'}"
-        if snap.memory_sqlite
-        else "no memory graph configured"
-    )
     return _exports(
-        f"snapshot in {args.into}; {memory}", snap.database, snap.memory_sqlite, snap.captures
+        f"snapshot in {args.into}; {_memory_summary(snap)}",
+        snap.database,
+        snap.memory_sqlite,
+        snap.captures,
     )
 
 

@@ -74,7 +74,7 @@ def refresh_role_from_seed(
             marker,
         )
         return False
-    path = settings.agent_context_dir / role_file
+    path = settings.seed_context_dir / role_file
     if not path.is_file():
         logger.warning("%s: %s is missing; cannot refresh %r", migration_id, path, slug)
         return False
@@ -107,7 +107,7 @@ def snapshot_agent_version(
     snapshot = (
         conn.execute(
             text(
-                "SELECT slug, name, description, adapter, default_model, timeout, default_skill, "
+                "SELECT slug, name, description, default_model, timeout, default_skill, "
                 "mcp_enabled, mcp_tools_json, gate_checks_json, handoff_checks_json, "
                 "tool_grants_json, built_in FROM studio_agents WHERE id=:id"
             ),

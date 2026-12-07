@@ -132,6 +132,6 @@ def test_permission_bridge_denies_git_commit_hook_bypass_even_with_auto_approve(
         assert captured_proc is not None
         writes = "".join(captured_proc.stdin.writes)
         assert '"behavior": "deny"' in writes
-        assert "hook bypass is forbidden" in writes
+        assert "skips this repository's git hooks" in writes
         approval = session.exec(select(Approval).where(Approval.run_id == run.id)).first()
         assert approval is None

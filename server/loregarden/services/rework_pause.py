@@ -30,13 +30,17 @@ import json
 import logging
 
 from loregarden.core.event_bus import event_bus
+from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
     EventType,
     Ticket,
+    WorkflowStageDef,
 )
+from loregarden.services.evidence import resolve_head_sha
+from loregarden.services.reject_tests import rejected_commit
 from loregarden.services.rework_feedback import render_rework_feedback
 from loregarden.services.unresolved_ledger import visible_unresolved
 from pydantic import BaseModel, Field, ValidationError
@@ -88,6 +92,34 @@ def rework_pause_target(approval_payload: str) -> str:
             exc_info=True,
         )
         return ""
+
+
+def pause_retry_stage(
+    session: Session, ticket: Ticket, approval: Approval, stages: list[WorkflowStageDef]
+) -> str:
+    """The stage "Retry without waiving" re-dispatches.
+
+    A pause on a judging stage (gate, verify, review) is raised after it
+    rejected and the reroute to the work stage hit the cap. Running the judge
+    again on the commit it just rejected can only repeat the verdict: on
+    lg-work-model-2853 (2026-12-03) the retry re-ran the gatekeeper for four
+    minutes, which failed on the same three tests, and only then went back to
+    implement. So the retry gives the work stage its round, unless the checkout
+    has moved since the judge's verdict (someone fixed it by hand), when a
+    fresh verdict is what the operator is asking for.
+
+    "" target, a target that is not upstream of the paused stage, or a HEAD
+    that cannot be read all keep the old behavior: re-dispatch the paused stage.
+    """
+    paused = approval.stage_key or ""
+    target = rework_pause_target(approval.tool_input_json or "")
+    if not target or not StateMachine.is_upstream_route(stages, paused, target):
+        return paused
+    judged = rejected_commit(session, ticket, paused)
+    head = resolve_head_sha(session, ticket)
+    if judged and head and judged != head:
+        return paused
+    return target
 
 
 def _pause_impact(session: Session, ticket: Ticket, *, target_stage: str, message: str) -> str:

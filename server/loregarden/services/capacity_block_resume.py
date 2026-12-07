@@ -49,7 +49,7 @@ from loregarden.services.run_concurrency import find_active_orchestration_run
 from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
 from loregarden.services.stage_transient_retry import (
     count_transient_retries,
-    record_transient_retry,
+    recharge_after_requeue,
 )
 from sqlmodel import Session, select
 
@@ -140,15 +140,15 @@ def resume_cleared_capacity_blocks(session: Session, violations: Sequence[Violat
         plan = requeue_and_plan_resume(session, ticket, stage_key, reason=RESUME_REASON)
         if plan is None:
             continue
-        record_transient_retry(
+        recharge_after_requeue(
             session,
             ticket.id,
             stage_key,
-            run_id="",
+            charged=spent + 1,
             reason=CAPACITY_RETRY_REASON,
-            message=(
-                f"'{stage_key}' could not get machine capacity; the line has cleared, so it is "
-                f"re-run automatically (retry {spent + 1} of {limit})."
+            message=lambda attempt, stage_key=stage_key, limit=limit: (
+                f"'{stage_key}' could not get machine capacity; the line has cleared, so it "
+                f"is re-run automatically (retry {attempt} of {limit})."
             ),
         )
         plans.append((ticket, plan))

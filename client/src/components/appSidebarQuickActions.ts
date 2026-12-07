@@ -18,11 +18,17 @@ import {
 import type { WorkItemsView } from "../lib/workItemsTable";
 
 /** Dialogs a quick action opens over the current page, rendered by the sidebar. */
-export type SidebarQuickDialog = "add-reference" | "usage" | "instances" | "new-agent" | "new-workflow";
+export type SidebarQuickDialog =
+  | "add-reference"
+  | "usage"
+  | "versions"
+  | "instances"
+  | "new-agent"
+  | "new-workflow";
 
 /**
  * Dialogs that write against the active workspace, so cannot open on "all".
- * The rest (usage, instances, studio resources) are machine- or app-wide.
+ * The rest (usage, versions, instances, studio resources) are machine- or app-wide.
  */
 const WORKSPACE_DIALOGS: ReadonlySet<SidebarQuickDialog> = new Set<SidebarQuickDialog>(["add-reference"]);
 
@@ -60,6 +66,7 @@ export const SIDEBAR_QUICK_ACTIONS: Partial<Record<AppPage, readonly SidebarQuic
   ],
   machine: [
     { id: "machine.usage", label: "Usage…", dialog: "usage" },
+    { id: "machine.versions", label: "Versions…", dialog: "versions" },
     { id: "machine.instances", label: "Instances…", dialog: "instances" },
     { id: "machine.lanes", label: "Lanes", to: machinePath("lanes") },
     { id: "machine.disk", label: "Disk", to: machinePath("disk") },

@@ -1,8 +1,10 @@
 import json
 from datetime import timedelta
+from unittest import mock
 
 from fastapi.testclient import TestClient
-from loregarden.models.domain import AgentRun, Artifact, RunStatus, Ticket
+from loregarden.models.domain import AgentRun, Artifact, RunStatus, Ticket, utcnow
+from loregarden.services import ticket_detail_view
 from loregarden.services.artifact_service import load_run_log
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.seed import seed_database
@@ -342,3 +344,95 @@ def test_ticket_detail_endpoint_never_serializes_runs_key_with_concurrent_runnin
     body = client.get(f"/api/tickets/{ticket.id}").json()
 
     assert "runs" not in body["artifacts"]
+
+
+def _log_world(session: Session):
+    seed_database(session)
+    return session.exec(
+        select(Ticket).where(Ticket.legacy_external_id == "03-wire-cli-agent-runner")
+    ).first()
+
+
+def _log_run(session, ticket, code, status, *, created_at=None) -> AgentRun:
+    run = AgentRun(
+        run_code=code, ticket_id=ticket.id, workspace_id=ticket.workspace_id,
+        agent_id="static_qa", stage_key="testing", status=status,
+    )  # fmt: skip
+    if created_at is not None:
+        run.created_at = created_at
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    return run
+
+
+def _log(session, ticket, run, text, *, live=None, created_at) -> None:
+    body = {"lines": [{"time": "01:00:00", "tag": "CMD", "text": text}], "live": live}
+    session.add(
+        Artifact(
+            ticket_id=ticket.id, run_id=run.id, kind="log", title=f"Run {run.run_code}",
+            content_json=json.dumps(body), created_at=created_at,
+        )
+    )  # fmt: skip
+    session.commit()
+
+
+def _texts(grouped) -> list[str]:
+    return [line["text"] for line in grouped["logs"]]
+
+
+def test_the_newest_running_run_shows_its_own_log_not_a_fresher_one(isolated_db):
+    with Session(isolated_db) as session:
+        ticket = _log_world(session)
+        start = utcnow()
+        older = _log_run(session, ticket, "r_older", RunStatus.RUNNING, created_at=start)
+        newest = _log_run(
+            session, ticket, "r_newest", RunStatus.RUNNING, created_at=start + timedelta(minutes=1)
+        )
+        _log(session, ticket, newest, "mine", live="Agent running…", created_at=start)
+        _log(
+            session,
+            ticket,
+            older,
+            "fresher",
+            live="Agent running…",
+            created_at=start + timedelta(minutes=2),
+        )
+
+        assert _texts(artifacts_grouped(session, ticket)) == ["mine"]
+
+
+def test_with_no_active_run_the_newest_log_is_shown_and_its_stale_live_dropped(isolated_db):
+    with Session(isolated_db) as session:
+        ticket = _log_world(session)
+        start = utcnow()
+        first = _log_run(session, ticket, "r_first", RunStatus.FAILED)
+        second = _log_run(session, ticket, "r_second", RunStatus.SUCCEEDED)
+        _log(session, ticket, first, "earlier", live="Agent running…", created_at=start)
+        _log(
+            session,
+            ticket,
+            second,
+            "later",
+            live="Agent running…",
+            created_at=start + timedelta(minutes=1),
+        )
+
+        grouped = artifacts_grouped(session, ticket)
+
+    assert _texts(grouped) == ["later"]
+    assert grouped["live"] is None
+
+
+def test_an_active_run_with_no_log_yet_skips_the_workspace_backfill(isolated_db):
+    with Session(isolated_db) as session:
+        ticket = _log_world(session)
+        done = _log_run(session, ticket, "r_done", RunStatus.SUCCEEDED)
+        _log_run(session, ticket, "r_now", RunStatus.RUNNING)
+        _log(session, ticket, done, "old", created_at=utcnow())
+
+        with mock.patch.object(ticket_detail_view, "_backfill") as backfill:
+            grouped = artifacts_grouped(session, ticket)
+
+    backfill.assert_not_called()
+    assert grouped["logs"] == []

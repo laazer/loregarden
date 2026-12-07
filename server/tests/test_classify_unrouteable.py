@@ -277,3 +277,160 @@ def test_a_curated_synonym_is_as_good_as_the_word_itself():
     assert decision.basis is ClassifyBasis.CONTENT
     assert decision.route is not None
     assert decision.route.skill_name == "refactor"
+
+
+# ---- negated criteria are not evidence for the route they exclude --------------
+
+#: `blob-sprite-studio-227`, verbatim from the live database (2026-12-04). It is
+#: API/CLI-only; its last criterion excludes the frontend, and that exclusion
+#: ("asset-editor browser page/component/route") was the frontend lane's whole
+#: score: `asset` and `editor` direct, `browser`/`page`/`component` synonyms.
+SPRITE_STUDIO_TITLE = (
+    "Sprite generation from the approved canonical: every pose, view and new cast member "
+    "is the canonical with one change"
+)
+SPRITE_STUDIO_CRITERIA = [
+    "Canonical approval requires and persists the deterministic identity_recap (build, "
+    "named-peer height relation, skin, hair, wardrobe garment/#RRGGBB) and every later "
+    "existing-subject prompt begins byte-for-byte with its stored text; missing recap "
+    "refuses later generation.",
+    "Every existing-subject source request is exactly [approved canonical, approved "
+    "style/v0001/style.png]; ordered role/version/SHA-256 provenance persists in the "
+    "completed sheet manifest.",
+    "Pose accepts one bounded sentence change, emits canonical-first prompt/references, "
+    "merges only candidate exterior pixels plus 8-neighbour-connected differing pixels into "
+    "canonical RGBA grid, records canonicalKeptShare, and publishes nothing below the fixed "
+    "0.90 floor.",
+    "Cast composes approved anchor left beside reserved new-subject area in deterministic "
+    "1536x1024 reference, records anchor/composite provenance, reports opaque-strip heights, "
+    "and warns only when a same-height request exceeds 5.0% difference.",
+    "Fix dispatches the chosen draft take through a distinct source edit operation with "
+    "exactly one change and never calls generate; generic generate after canonical approval "
+    "refuses fresh reroll absent explicit authorized_reroll and provenance records "
+    "authorization.",
+    "Pose, cast, and fix API/CLI return the established named-error/final-JSON contract: "
+    "stdout final report, stderr-only <=10-second heartbeats, Ctrl-C cancellation report, "
+    "duplicate-job refusal, no source/publish mutation on validation/refusal failure, and "
+    "canonical remains unchanged.",
+    "Focused executable model/service/pure-image/router/CLI tests cover all above behavior "
+    "using offline source fakes; one real P1 pose evidence attachment includes source image, "
+    "read-back sheet, subject/sheet/version, and unrounded kept share at or above 0.90.",
+    "No asset-editor browser page/component/route or roster/list command is added or "
+    "altered; each new foreground CLI operation is single-target.",
+]
+
+
+#: `studio-blobert-editor-tdd`'s implement stage, read from the live database
+#: (2026-12-04): the workflow 227 actually runs.
+EDITOR_TDD_ROSTER = [
+    ClassifyRoute(
+        languages=["typescript", "javascript"],
+        specialties=["frontend", "web", "editor"],
+        agent_id="implementation_frontend",
+    ),
+    ClassifyRoute(
+        languages=["python"],
+        specialties=["backend", "pipeline", "tooling"],
+        agent_id="implementation_backend",
+        default=True,
+    ),
+]
+
+
+def _sprite_studio_ticket() -> Ticket:
+    ticket = _ticket(SPRITE_STUDIO_TITLE, SPRITE_STUDIO_CRITERIA)
+    ticket.external_id = "blob-sprite-studio-227"
+    return ticket
+
+
+def test_api_cli_ticket_whose_criteria_exclude_the_editor_routes_to_backend():
+    decision = classify_decision(_sprite_studio_ticket(), _stage(EDITOR_TDD_ROSTER))
+
+    assert decision is not None
+    assert decision.route is not None
+    assert decision.route.agent_id == "implementation_backend"
+
+
+def test_the_excluded_editor_does_not_win_on_a_roster_with_more_lanes():
+    # On the wider blobert roster the backend lane only ties the others, so the
+    # assertion is the defect's own: the excluded frontend no longer wins.
+    decision = classify_decision(_sprite_studio_ticket(), _stage(ROSTER_WITH_BACKEND_LANE))
+
+    assert decision is not None
+    assert decision.route is not None
+    assert decision.route.agent_id != "implementation_frontend"
+
+
+FRONTEND_LANE = ClassifyRoute(
+    specialties=["frontend", "web", "editor", "asset"], agent_id="implementation_frontend"
+)
+NEGATION_ROSTER = [FRONTEND_LANE, ClassifyRoute(agent_id="core_simulation", default=True)]
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        "No asset editor page is added.",
+        "AC-03: No asset editor page is added.",
+        "Nothing in the asset editor changes.",
+        "Never touch the asset editor.",
+        "Without an asset editor change",
+        "Do not alter the asset editor.",
+        "Don't open the asset editor.",
+        "Must not render the asset editor",
+        "The asset editor is out of scope.",
+        "Bake the atlas; no asset editor page is added.",
+        # A decimal or a file name does not end the negated clause early.
+        "Nothing below 0.90 or in app.py reaches the asset editor.",
+    ],
+)
+def test_a_clause_opening_on_a_negation_scores_for_no_route(criterion):
+    decision = classify_decision(_ticket("Bake the atlas", [criterion]), _stage(NEGATION_ROSTER))
+
+    assert decision is not None
+    assert decision.basis is ClassifyBasis.DEFAULT
+    assert decision.route is not None
+    assert decision.route.agent_id == "core_simulation"
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        # The negation's clause ends at the semicolon, the full stop, or "but".
+        "No CLI flag changes; the asset editor gains a toolbar.",
+        "Nothing else moves. The asset editor gains a toolbar.",
+        "Not the CLI but the asset editor gains a toolbar.",
+        # In mid-clause a negation qualifies the work instead of excluding it.
+        "The asset editor updates without a reload.",
+        "The asset editor morphs continuously, not a hard show/hide.",
+    ],
+)
+def test_a_clause_after_the_negated_one_still_counts(criterion):
+    decision = classify_decision(_ticket("Bake the atlas", [criterion]), _stage(NEGATION_ROSTER))
+
+    assert decision is not None
+    assert decision.route is not None
+    assert decision.route.agent_id == "implementation_frontend"
+
+
+def test_a_negation_does_not_run_on_into_the_next_criterion():
+    # Each criterion is its own clause, punctuated or not.
+    decision = classify_decision(
+        _ticket("Bake the atlas", ["No CLI flag changes", "The asset editor gains a toolbar"]),
+        _stage(NEGATION_ROSTER),
+    )
+
+    assert decision is not None
+    assert decision.route is not None
+    assert decision.route.agent_id == "implementation_frontend"
+
+
+def test_no_op_is_not_a_negation():
+    decision = classify_decision(
+        _ticket("Bake the atlas", ["A no-op asset editor save still writes the file."]),
+        _stage(NEGATION_ROSTER),
+    )
+
+    assert decision is not None
+    assert decision.route is not None
+    assert decision.route.agent_id == "implementation_frontend"

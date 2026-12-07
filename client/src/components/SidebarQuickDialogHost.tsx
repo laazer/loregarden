@@ -13,6 +13,7 @@ import { useUsageSnapshot } from "../hooks/useUsageSnapshot";
 import { studioAgentPath, studioWorkflowPath } from "../lib/appNavigation";
 import { quickDialogNeedsWorkspace, type SidebarQuickDialog } from "./appSidebarQuickActions";
 import { LocalInstancesModal } from "./LocalInstancesModal";
+import { VersionsModal } from "./machine/VersionsModal";
 import { ReferenceSourceForm } from "./memory/ReferenceSourceForm";
 import { NewAgentDialog } from "./studio/NewAgentDialog";
 import { NewWorkflowDialog } from "./studio/NewWorkflowDialog";
@@ -67,6 +68,8 @@ export function SidebarQuickDialogHost({
   switch (dialog) {
     case "usage":
       return <QuickUsageDialog onClose={onClose} />;
+    case "versions":
+      return <VersionsModal onClose={onClose} />;
     case "instances":
       return <LocalInstancesModal open onClose={onClose} />;
     case "new-agent":

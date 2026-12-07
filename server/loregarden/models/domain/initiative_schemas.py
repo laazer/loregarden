@@ -46,6 +46,12 @@ class InitiativeProgress(BaseModel):
     total: int
 
 
+class AutopilotTicketRef(BaseModel):
+    id: str
+    external_id: str
+    title: str
+
+
 class InitiativeView(BaseModel):
     id: str
     external_id: str
@@ -57,6 +63,12 @@ class InitiativeView(BaseModel):
     progress: InitiativeProgress
     #: Distinct workspaces the milestones live in, sorted.
     workspaces: list[str]
+    #: The initiative's own plan has its autopilot on (`InitiativePlan.autopilot`).
+    autopilot: bool
+    #: Running orchestrations anywhere it covers (`initiative_activity`).
+    agents_running: int
+    #: The tickets those runs work, longest-running first, each once.
+    active_tickets: list[AutopilotTicketRef]
 
 
 class WorkspacePace(BaseModel):
@@ -237,12 +249,6 @@ class AutopilotUpdate(BaseModel):
     """How many of its tickets may run at once (1-12)."""
     stops: list[AutopilotStop] | None = None
     schedule: AutopilotSchedule | None = None
-
-
-class AutopilotTicketRef(BaseModel):
-    id: str
-    external_id: str
-    title: str
 
 
 class SubtreeAutopilotView(BaseModel):

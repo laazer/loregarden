@@ -483,7 +483,10 @@ def test_backfill_runs_against_a_populated_db(tmp_path):
             text("SELECT created_by, change_note, created_at FROM studio_agent_versions")
         ).fetchall()
         tpl_versions = conn.execute(
-            text("SELECT created_by, change_note, created_at FROM workflow_template_versions")
+            text(
+                "SELECT created_by, change_note, created_at FROM workflow_template_versions "
+                "WHERE template_id='tpl-1'"
+            )
         ).fetchall()
 
     assert len(agent_versions) == 1
@@ -1105,7 +1108,6 @@ def test_a_sentinel_less_design_agent_is_repaired(tmp_path):
             name="UI Design Decision Maker",
             description="",
             role_body="You are a UI/UX design agent. Output a design document.",
-            adapter="claude",
             timeout=600,
             default_skill="autopilot",
             mcp_enabled=True,
@@ -1172,7 +1174,6 @@ def test_an_operator_edited_design_agent_is_left_alone(tmp_path, caplog):
                 name="UI Design Decision Maker",
                 description="",
                 role_body="Hand-written by the operator.",
-                adapter="claude",
                 timeout=600,
                 default_skill="",
                 mcp_enabled=True,
@@ -1386,7 +1387,6 @@ def test_the_design_agent_can_use_the_tools_its_brief_names(tmp_path):
                 name="UI Design Decision Maker",
                 description="",
                 role_body="LOREGARDEN_STAGE_REPORT",
-                adapter="claude",
                 timeout=600,
                 default_skill="",
                 mcp_enabled=True,

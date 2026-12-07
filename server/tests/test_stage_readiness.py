@@ -14,16 +14,20 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from loregarden.db.versions.stage_required_inputs import m_stage_required_inputs
+from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
     AgentRun,
     DomainEvent,
     EventType,
     OrchestrationRun,
+    OrchestratorDecision,
     RunStatus,
     StageInput,
     StageStatus,
@@ -33,6 +37,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
+from loregarden.services import stage_readiness
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.orchestration import OrchestrationService
@@ -42,6 +47,7 @@ from loregarden.services.stage_readiness import (
     StageInputsMissing,
     missing_inputs,
     readiness_counts,
+    unchanged_since,
 )
 from loregarden.services.ticket_worktree import TicketCheckout
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -222,6 +228,159 @@ def test_a_stage_that_declares_nothing_is_never_checked(db_session, ticket, chec
     assert missing_inputs(db_session, ticket, _stage(db_session, ticket, "implement")) == []
 
 
+def test_a_ticket_whose_work_lands_elsewhere_needs_no_diff(db_session, ticket, checkout):
+    """An empty branch the ticket says is empty on purpose is not a missing input.
+
+    lg-carry-product-887 created another repository and was forbidden any
+    change here; its empty branch blocked verify with nothing able to clear it.
+    """
+    ticket.no_diff_reason = "The deliverable is the tinkercg repository; no loregarden change."
+    for key in ("verify", "review"):
+        assert missing_inputs(db_session, ticket, _stage(db_session, ticket, key)) == []
+    # The declaration waives the diff, not the criteria.
+    ticket.acceptance_criteria_json = "[]"
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert missing.input is StageInput.ACCEPTANCE_CRITERIA
+
+
+def test_the_missing_diff_names_the_declaration_that_waives_it(db_session, ticket, checkout):
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert "no_diff_reason" in missing.remedy
+
+
+# --- lg-code-knowledge-2653: the refusal says which case it believes --------
+#
+# One class: every copy that frames an empty-by-design branch as "another
+# repository". A ticket whose deliverable is control-plane state in THIS
+# repository — an artifact revision, a ticket edit, a workflow-template change
+# — is described by none of them, and that is what left lg-code-knowledge-2647
+# with no route a person could recognise.
+
+
+def test_a_missing_diff_remedy_names_the_control_plane_case_not_only_another_repository(
+    db_session, ticket, checkout
+):
+    """AC2, VERBATIM. This ticket's repro, moved out of
+    `test_open_defect_repros.py` once it XPASSed, per that module's convention.
+
+    The two honest reasons an empty branch is correct are "the work is in
+    another repository" and "the deliverable is control-plane state in this
+    one". The remedy named the first and not the second, so the operator of a
+    control-plane-only ticket read it as "nobody did the work" — and the words
+    are the whole fix, so it must name the case AND still point at the tool
+    that records it.
+    """
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert missing.remedy == (
+        "Re-run the stage that writes the code, or close the ticket if nothing needed "
+        "changing. If this ticket's deliverable is not the tree — control-plane state "
+        "(an artifact revision, a ticket edit, a workflow-template change) or another "
+        "repository — say so with loregarden_update_ticket no_diff_reason=<why> and "
+        "requeue the ticket."
+    )
+
+
+def test_the_missing_diff_names_which_of_the_two_cases_it_believes(
+    db_session, ticket, checkout, repo
+):
+    """Criterion 5 / AC2, VERBATIM. The clause after "so" is the half AC2 asks
+    for: without it the message states a fact about the branch and leaves the
+    operator to guess whether anyone did the work."""
+    base = _git(repo, "merge-base", "main", "HEAD")
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert missing.why == (
+        f"the branch has no change against main (merge-base {base[:9]}), and the ticket "
+        "declares no reason for that, so this reads as work not yet produced rather than "
+        "a ticket whose deliverable is not the tree"
+    )
+
+
+def test_the_one_line_form_for_a_missing_diff_alone_says_what_is_wrong(
+    db_session, ticket, checkout
+):
+    """Criterion 4, VERBATIM. `TicketAttention` renders only the first line of
+    `blocking_issues`, clamped at TEASER_CHARS=140, so this is the whole of
+    what an operator sees on the board.
+
+    It drops the generic trailing "The history says what to do." in this case
+    only: the DECISION card's picks are the action, the ticket page already
+    offers Open timeline, and the sentence does not fit 140 characters with it.
+    """
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert stage_readiness.block_line("gate", [missing]) == (
+        "'gate' was not started: missing diff — no change on the branch, and no reason "
+        "declared, so this reads as work not produced."
+    )
+
+
+def test_the_generic_one_line_form_stands_when_another_input_is_also_missing(
+    db_session, ticket, checkout
+):
+    """Criterion 4's other half. With no criteria either, the operator's first
+    move is to write them, not to argue about the diff — so the line that names
+    both inputs and sends them to the history is still the right one."""
+    ticket.acceptance_criteria_json = "[]"
+    missing = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert [entry.input for entry in missing] == [StageInput.DIFF, StageInput.ACCEPTANCE_CRITERIA]
+    assert stage_readiness.block_line("verify", missing) == (
+        "'verify' was not started: missing diff, acceptance_criteria. The history says what to do."
+    )
+
+
+def test_a_missing_criterion_alone_keeps_the_generic_one_line_form(
+    db_session, ticket, checkout, repo
+):
+    """The new line is the DIFF's line, not the one-missing-input line. A fix
+    that keys off "exactly one input is missing" rather than "the one missing
+    input is the diff" passes every other assertion here and tells an operator
+    with no criteria that there is no change on the branch."""
+    _commit(repo)
+    ticket.acceptance_criteria_json = "[]"
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert missing.input is StageInput.ACCEPTANCE_CRITERIA
+    assert stage_readiness.block_line("verify", [missing]) == (
+        "'verify' was not started: missing acceptance_criteria. The history says what to do."
+    )
+
+
+def test_the_one_line_form_fits_the_teaser_for_every_live_stage_key(db_session, ticket, checkout):
+    """Criterion 9, an accepted limit rather than a guard, measured here so the
+    acceptance is checkable.
+
+    `TicketAttention.tsx` truncates on `block.length > 140`, so 140 exactly
+    fits. The longest stage key in the shipped workflow templates is
+    `domain_consultation` at 19 characters, which yields 138. A key of 22 or
+    more truncates — `missing diff` survives in the visible part and the full
+    text is one disclosure away, which is why it is accepted.
+    """
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert len(stage_readiness.block_line("domain_consultation", [missing])) == 138
+    assert len(stage_readiness.block_line("x" * 21, [missing])) == 140
+    assert len(stage_readiness.block_line("x" * 22, [missing])) == 141
+
+
+def test_no_diff_reason_is_written_and_read_through_the_ticket_tools(db_session, ticket, checkout):
+    reason = "The deliverable is the tinkercg repository; no loregarden change."
+    execute_tool(
+        db_session,
+        "loregarden_update_ticket",
+        normalize_tool_arguments(
+            "loregarden_update_ticket", {"ticket_id": ticket.id, "no_diff_reason": f" {reason} "}
+        ),
+    )
+    read = json.loads(
+        execute_tool(
+            db_session,
+            "loregarden_get_ticket",
+            normalize_tool_arguments("loregarden_get_ticket", {"ticket_id": ticket.id}),
+        )
+    )
+    assert read["no_diff_reason"] == reason
+    db_session.refresh(ticket)
+    assert not before_next_stage(db_session, _orch_run(db_session, ticket), ticket)
+    assert _decisions(db_session, ticket, "stage_inputs_missing") == []
+
+
 # --- AC1: not spawned -----------------------------------------------------
 
 
@@ -385,6 +544,31 @@ def test_blocks_and_carries_are_counted_per_stage_with_the_tokens_spared(
     assert counts["review"].tokens_saved == 2100
 
 
+def test_counts_since_a_moment_leave_out_decisions_made_before_it(db_session: Session):
+    then = datetime(2026, 1, 1)
+    for created_at in (then - timedelta(seconds=1), then, then + timedelta(days=1)):
+        db_session.add(
+            DomainEvent(
+                type=EventType.ORCHESTRATOR_DECISION,
+                payload_json=json.dumps(
+                    {
+                        "decision": OrchestratorDecision.STAGE_INPUTS_MISSING.value,
+                        "stage_key": "verify",
+                        "tokens_saved": None,
+                    }
+                ),
+                created_at=created_at,
+            )
+        )
+    db_session.commit()
+
+    (everything,) = readiness_counts(db_session)
+    (recent,) = readiness_counts(db_session, since=then)
+
+    assert everything.inputs_missing == 3
+    assert recent.inputs_missing == 2
+
+
 # --- the migration --------------------------------------------------------
 
 
@@ -423,3 +607,13 @@ def test_the_migration_declares_inputs_by_role_and_leaves_edits_alone(db_session
         StageInput.DIFF,
         StageInput.ACCEPTANCE_CRITERIA,
     ]
+
+
+def test_unchanged_since_says_nothing_for_a_ticket_with_no_workspace(db_session, ticket):
+    run = SimpleNamespace(start_head_sha="a" * 40, start_dirty_paths_json="[]")
+    with (
+        patch.object(stage_readiness, "workspace_for_ticket", return_value=None),
+        patch.object(stage_readiness, "resolve_ticket_checkout") as checkout,
+    ):
+        assert unchanged_since(db_session, ticket, run) is None
+    checkout.assert_not_called()

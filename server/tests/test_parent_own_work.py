@@ -40,7 +40,7 @@ from loregarden.services.ticket_rollup import (
     reconcile_parent,
 )
 from loregarden.services.workflow_service import resolve_ticket_stages
-from loregarden.services.workflow_state import set_stage_status
+from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlmodel import Session
 from tests.worktree_helpers import commit_on, git, make_repo, make_tree_ticket
 
@@ -250,10 +250,14 @@ def test_no_closing_path_retires_a_reviewed_parents_gate(session, repo, family, 
 
     close(session, source, child)
 
+    # Not retired, and not left to a person either: its gate runs next
+    # (`parent_gate_dispatch`, lg-tickets-reach-2980).
     session.refresh(source)
-    assert source.state is TicketState.BLOCKED
-    assert source.blocking_issues.startswith(OWN_WORK_NOTE)
-    assert gates[0] in source.blocking_issues
+    assert source.state is TicketState.IN_PROGRESS
+    assert (source.block_kind, source.blocking_issues) == (None, "")
+    instance = OrchestrationService(session).get_workflow_instance(source.id)
+    _, stages = resolve_ticket_stages(session, source)
+    assert parse_stage_map(instance, stages)[gates[0]] is StageStatus.PENDING
 
 
 def test_a_parent_that_only_planned_before_it_split_still_closes(session, repo, family):
@@ -346,3 +350,74 @@ def test_once_its_criteria_are_answered_the_rollup_closes_it(session, repo, fami
 
     assert source.state is TicketState.DONE
     assert source.blocking_issues == ""
+
+
+@pytest.fixture(name="tree")
+def tree_fixture(session, repo) -> tuple[Ticket, Ticket, str]:
+    """A milestone rooting a tree whose integration branch holds a child's landed work."""
+    workspace = Workspace(slug="own-tree", name="own-tree", repo_path=str(repo))
+    session.add(workspace)
+    session.commit()
+    root = make_tree_ticket(session, workspace, "lg-tree-1", kind=WorkItemType.MILESTONE)
+    child = make_tree_ticket(session, workspace, "lg-tree-2", parent=root)
+    child.state = TicketState.DONE
+    session.add(child)
+    session.commit()
+    branch = resolve_target_branch(session, child, workspace, repo_root=repo)
+    assert branch == "integration/lg-tree-1"
+    tip = commit_on(repo, branch, "server/loregarden/landed.py", "the child's work\n")
+    return root, child, tip
+
+
+@pytest.mark.parametrize("close", CLOSING_PATHS.values(), ids=CLOSING_PATHS.keys())
+def test_no_closing_path_closes_a_root_over_its_unpublished_tree(session, tree, close):
+    root, child, tip = tree
+    close(session, root, child)
+    session.refresh(root)
+    assert root.state is TicketState.BLOCKED
+    assert root.block_kind is BlockKind.HUMAN_ACTION
+    assert "integration/lg-tree-1" in root.blocking_issues
+    assert tip[:12] in root.blocking_issues
+
+
+def test_once_its_tree_reaches_the_base_the_root_closes(session, repo, tree):
+    root, _, _ = tree
+    reconcile_parent(session, root)
+    assert root.state is TicketState.BLOCKED
+
+    git(repo, "merge", "-q", "--no-ff", "-m", "publish", "integration/lg-tree-1")
+
+    assert reconcile_parent(session, root) is True
+    assert root.state is TicketState.DONE
+
+
+def test_a_root_whose_tip_is_published_closes(session, tree):
+    root, _, tip = tree
+    root.landed_branch = "integration/lg-tree-1"
+    root.landed_sha = tip
+    session.add(root)
+    session.commit()
+    assert reconcile_parent(session, root) is True
+    assert root.state is TicketState.DONE
+
+
+def test_a_publish_of_an_older_tip_does_not_cover_the_newer_one(session, repo, tree):
+    root, _, tip = tree
+    root.landed_branch = "integration/lg-tree-1"
+    root.landed_sha = tip
+    session.add(root)
+    session.commit()
+    commit_on(repo, "integration/lg-tree-1", "server/loregarden/later.py", "landed after\n")
+    reconcile_parent(session, root)
+    assert root.state is TicketState.BLOCKED
+
+
+def test_a_root_already_closed_over_its_tree_is_reported(session, tree):
+    """No run of the root recorded a path, and it is still reported: the work is its tree's."""
+    root, _, _ = tree
+    root.state = TicketState.DONE
+    session.add(root)
+    session.commit()
+    [violation] = parents_closed_without_their_work(session)
+    assert violation.subject_id == root.id
+    assert "integration/lg-tree-1" in violation.detail

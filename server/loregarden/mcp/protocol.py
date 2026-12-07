@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlmodel import Session
 
+from loregarden.mcp.caller import chat_turn_caller
 from loregarden.mcp.shaped_errors import shape
 from loregarden.mcp.tools import TOOL_DEFINITIONS, execute_tool
 from loregarden.services.tool_call_ledger import record_dispatch
@@ -113,9 +114,23 @@ def handle_request(
 
 
 def handle_message(
-    session: Session, body: Any, *, orchestrated: bool = False, run_id: str = ""
+    session: Session,
+    body: Any,
+    *,
+    orchestrated: bool = False,
+    run_id: str = "",
+    chat_run_id: str = "",
 ) -> Any:
-    """Accept a single JSON-RPC object or a batch array."""
+    """Accept a single JSON-RPC object or a batch array.
+
+    ``chat_run_id`` names the chat turn making the call (`mcp.caller`); it is
+    exposed to tools for the length of this call through `current_chat_run_id`.
+    """
+    with chat_turn_caller("" if orchestrated else chat_run_id):
+        return _handle_message(session, body, orchestrated=orchestrated, run_id=run_id)
+
+
+def _handle_message(session: Session, body: Any, *, orchestrated: bool, run_id: str) -> Any:
     if isinstance(body, list):
         responses = []
         for item in body:

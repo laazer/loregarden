@@ -1,0 +1,41 @@
+{
+ "entries": [
+  {
+   "adapter": "codex",
+   "effort": "",
+   "installed": true,
+   "model": "gpt-5.6-terra",
+   "sign_in_detected": false
+  },
+  {
+   "adapter": "cursor",
+   "effort": "",
+   "installed": true,
+   "model": "",
+   "sign_in_detected": true
+  },
+  {
+   "adapter": "lmstudio",
+   "effort": "",
+   "installed": false,
+   "model": "",
+   "sign_in_detected": null
+  }
+ ],
+ "unavailable": [
+  {
+   "adapter": "codex",
+   "cause": "usage_limit",
+   "detail": "You've hit your usage limit.",
+   "recorded_at": "2026-09-28T00:00:00Z",
+   "reset_at": "2026-09-28T00:00:00Z"
+  },
+  {
+   "adapter": "cursor",
+   "cause": "auth_failure",
+   "detail": "Authentication required. Please run 'cursor-agent login' first.",
+   "recorded_at": "2026-09-28T00:00:00Z",
+   "reset_at": null
+  }
+ ]
+}

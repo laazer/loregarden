@@ -68,7 +68,8 @@ _RESERVE_DEFINITION: dict[str, Any] = {
         "immediately: `state` is `granted` (start your containers), `queued` "
         "(wait — poll loregarden_docker_capacity_status with your `lease_id` "
         "after `poll_after_seconds`; `estimated_wait_seconds` says how long the "
-        "claims ahead are expected to take, or is null when there is no history "
+        "claims ahead are expected to take (about eight waits in ten fall between "
+        "`estimated_wait_low_seconds` and `estimated_wait_high_seconds`), or is null when there is no history "
         "to judge from — which means unknown, not soon. Polling faster is "
         "refused, and reserving again returns the same place in line) or "
         "`rejected` (read "
@@ -181,12 +182,25 @@ _FORCE_RELEASE_DEFINITION: dict[str, Any] = {
     ),
 }
 
+_PRIORITIZE_DEFINITION: dict[str, Any] = {
+    "name": McpTool.PRIORITIZE_CAPACITY_LEASE,
+    "description": (
+        "Put a WAITING capacity lease ahead of every normal waiter (behind any "
+        "already prioritized), for an urgent push stuck behind routine suites. "
+        "Its waiter keeps polling and is granted earlier with no restart. Never "
+        "preempts a holder: a lease that holds capacity or has ended is refused. "
+        "Requires a reason, which is kept on the lease and shown on the board. "
+        "Find the lease_id under `waiting` in loregarden_docker_capacity_status."
+    ),
+}
+
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     _RESERVE_DEFINITION,
     _RENEW_DEFINITION,
     _RELEASE_DEFINITION,
     _STATUS_DEFINITION,
     _FORCE_RELEASE_DEFINITION,
+    _PRIORITIZE_DEFINITION,
 ]
 
 

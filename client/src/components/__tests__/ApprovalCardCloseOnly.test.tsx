@@ -141,14 +141,26 @@ describe("a card whose Approve and Reject would only close it", () => {
     expect(screen.getByRole("button", { name: "Retry now" })).toBeDisabled();
   });
 
-  it("Dismiss opens the reason dialog where the surface has one", () => {
+  it("Dismiss ignores in one click, with a written reason, where nothing waits on the card", () => {
     const onIgnore = jest.fn();
     const { onReject } = renderCard(survey("clone_failed"), { onIgnore });
+    const dismiss = screen.getByRole("button", { name: "Dismiss" });
+    expect(dismiss).not.toHaveAttribute("aria-haspopup");
+    fireEvent.click(dismiss);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(onIgnore).toHaveBeenCalledWith(expect.stringMatching(/Survey clone failed: aqueli/));
+    expect(onReject).not.toHaveBeenCalled();
+  });
+
+  it("Dismiss asks first where ignoring answers a parked stage", () => {
+    const onIgnore = jest.fn();
+    const { onReject } = renderCard({ ...survey("clone_failed"), ignore_effect: "declines_stage" }, { onIgnore });
     const dismiss = screen.getByRole("button", { name: "Dismiss" });
     expect(dismiss).toHaveAttribute("aria-haspopup", "dialog");
     fireEvent.click(dismiss);
     expect(dismiss).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(onIgnore).not.toHaveBeenCalled();
     expect(onReject).not.toHaveBeenCalled();
   });
 

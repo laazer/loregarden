@@ -2,11 +2,19 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { AgentQuestion, Approval } from "../api/client";
-import { defaultAnswers, isOverride, operatorQuestionMeta, stagedAnswers } from "../lib/operatorQuestions";
+import {
+  defaultAnswers,
+  isOverride,
+  operatorQuestionMeta,
+  optionsNeedingWords,
+  stagedAnswers,
+} from "../lib/operatorQuestions";
+import { ignoreNeedsConfirm, suggestIgnoreReason } from "../lib/ignoreReason";
 import { parkRejectLabel } from "../utils/approvalCriteria";
 import { BringInChangesButton } from "./BringInChangesButton";
 import { CloseOnlyActions } from "./CloseOnlyActions";
 import { PreparedActionPanel } from "./PreparedActionPanel";
+import { ApprovalReviewShots } from "./ApprovalReviewShots";
 import { MarkdownContent } from "./chat/MarkdownContent";
 import { exitActionCategoryLabel } from "./exitActionCategories";
 import { IgnoreApprovalModal } from "./IgnoreApprovalModal";
@@ -17,6 +25,7 @@ import { WaiveUnresolvedModal } from "./WaiveUnresolvedModal";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
+import { OperatorWords } from "./OperatorWords";
 import { Textarea } from "./ui/Textarea";
 
 export type ApprovalResolvePayload = {
@@ -242,6 +251,13 @@ export function ApprovalCard({
   const [ignoreModalOpen, setIgnoreModalOpen] = useState(false);
   const [waiveModalOpen, setWaiveModalOpen] = useState(false);
   const retryLock = useRef(false);
+  // Ignoring needs no human reason: one click closes the card with one written
+  // from its facts. Only a card something still waits on asks first, to say what
+  // ignoring will answer it with.
+  const ignoreConfirms = ignoreNeedsConfirm(approval);
+  const requestIgnore = onIgnore
+    ? () => (ignoreConfirms ? setIgnoreModalOpen(true) : onIgnore(suggestIgnoreReason(approval, { hasDuplicate })))
+    : undefined;
 
   const routeOptions = isGate ? approval.route_options ?? [] : [];
   // On a human action the checklist carries the handover findings, which the
@@ -276,8 +292,12 @@ export function ApprovalCard({
   }, [approval.id]);
 
   const reworkActive = reworkEnabled && !!reworkStageKey;
+  const needingWords = useMemo(() => optionsNeedingWords(approval), [approval]);
+  const pickedOption = questions[0] ? answers[questions[0].question] : undefined;
+  const pickNeedsWords = typeof pickedOption === "string" && needingWords.includes(pickedOption);
   const canSubmit =
     (!isQuestion || answersComplete(questions, answers, freeformResponse)) &&
+    !(pickNeedsWords && !freeformResponse.trim()) &&
     (!reworkEnabled || !!reworkStageKey);
 
   const resolvePayload = (): ApprovalResolvePayload => ({
@@ -433,10 +453,16 @@ export function ApprovalCard({
           />
         )}
 
+        {/* The server sends a kit only where a person judges the work: a gate,
+            a decision question, a handover. A permission prompt never has one. */}
+        <ApprovalReviewShots ticketId={approval.ticket_id} kit={approval.review_kit} />
+
         {!!checklist.length && (
           <div className="approval-checklist">
             <div style={{ fontSize: "var(--fs-micro)", fontWeight: 700, color: "var(--ac2)" }}>
-              Testing checklist (notes only, not required to approve)
+              {approval.review_kit?.steps.length
+                ? "What to judge, from the review (notes only, not required to approve)"
+                : "Testing checklist (notes only, not required to approve)"}
             </div>
             {checklist.map((item, idx) => (
               <label
@@ -656,26 +682,12 @@ export function ApprovalCard({
                 />
               </div>
             ))}
-            {!isOperatorQuestion && (
-            <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: "var(--fs-micro)", color: "var(--txm)" }}>
-              Optional freeform reply (instead of structured answers)
-              <Textarea
-                value={freeformResponse}
-                onChange={(e) => setFreeformResponse(e.target.value)}
-                rows={3}
-                style={{
-                  width: "100%",
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: "1px solid var(--bd)",
-                  background: "var(--bg2)",
-                  color: "var(--tx)",
-                  fontSize: "var(--fs-small)",
-                  resize: "vertical",
-                }}
-              />
-            </label>
-            )}
+            <OperatorWords
+              value={freeformResponse}
+              onChange={setFreeformResponse}
+              required={pickNeedsWords}
+              sentWithChoice={approval.kind !== "cli_question"}
+            />
           </div>
         )}
 
@@ -745,11 +757,11 @@ export function ApprovalCard({
           <CloseOnlyActions
             approval={approval}
             isSubmitting={isSubmitting}
-            dismissOpensDialog={Boolean(onIgnore)}
+            dismissOpensDialog={Boolean(onIgnore) && ignoreConfirms}
             dismissDialogOpen={ignoreModalOpen}
             // Without an Ignore flow on this surface, Reject is the close: on a
             // card nothing acts on, it only closes it, which is what Dismiss says.
-            onDismiss={onIgnore ? () => setIgnoreModalOpen(true) : () => onReject()}
+            onDismiss={requestIgnore ?? (() => onReject())}
           />
         ) : (
         <>
@@ -774,7 +786,7 @@ export function ApprovalCard({
               onClick={submitAnswers}
             >
               {assumption
-                ? isOverride(assumption, answers, customText)
+                ? isOverride(assumption, answers, customText, freeformResponse)
                   ? "Override & send back"
                   : "Confirm"
                 : "Submit answers"}
@@ -828,14 +840,14 @@ export function ApprovalCard({
             {isQuestion ? "Decline" : isPermission ? "Deny" : isPark ? parkRejectLabel(approval) : "Reject"}
           </Button>
         )}
-        {onIgnore && (
+        {requestIgnore && (
           <Button
             variant="secondary"
             style={{ flex: 1, borderRadius: 0 }}
             disabled={isSubmitting}
-            aria-haspopup="dialog"
-            aria-expanded={ignoreModalOpen}
-            onClick={() => setIgnoreModalOpen(true)}
+            aria-haspopup={ignoreConfirms ? "dialog" : undefined}
+            aria-expanded={ignoreConfirms ? ignoreModalOpen : undefined}
+            onClick={requestIgnore}
           >
             Ignore
           </Button>

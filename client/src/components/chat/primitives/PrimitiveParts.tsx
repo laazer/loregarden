@@ -1,6 +1,6 @@
 import { PrimitiveSlot } from "./PrimitiveSlot";
 import { renderChatPart } from "./registry";
-import type { ChatPart, LaterUserReply, UnknownPart } from "./types";
+import type { ChatPart, LaterUserReply, PrimitiveSubmit, UnknownPart } from "./types";
 import { isChatPart } from "./types";
 import "./PrimitiveCard.css";
 
@@ -10,7 +10,7 @@ export function PrimitiveParts({
   laterUserReply,
 }: {
   parts: Array<ChatPart | UnknownPart | unknown> | undefined;
-  onSubmit?: (content: string) => void;
+  onSubmit?: PrimitiveSubmit;
   /**
    * The first user message after the message these parts came from, or null.
    *

@@ -19,6 +19,7 @@ from typing import Any
 
 from sqlmodel import Session
 
+from loregarden.mcp.caller import current_chat_run_id
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tool_schemas import (
     boolean_prop,
@@ -167,7 +168,12 @@ def begin_external_stage_tool(session: Session, arguments: dict[str, Any]) -> st
     orch_run = resolve_run_ref(session, arguments["run_id"]).require_orchestration(
         McpTool.BEGIN_EXTERNAL_STAGE.value
     )
-    view = begin_external_stage(session, orch_run, stage_key=arguments.get("stage_key"))
+    view = begin_external_stage(
+        session,
+        orch_run,
+        stage_key=arguments.get("stage_key"),
+        chat_run_id=current_chat_run_id(),
+    )
     return json.dumps(view.model_dump(mode="json"), indent=2)
 
 

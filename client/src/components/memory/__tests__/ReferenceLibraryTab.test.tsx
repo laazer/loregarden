@@ -34,6 +34,9 @@ const INITIATIVE = {
   milestones: [],
   progress: { resolved: 0, total: 0 },
   workspaces: ["loregarden"],
+  autopilot: false,
+  agents_running: 0,
+  active_tickets: [],
 } as Awaited<ReturnType<typeof api.initiatives>>[number];
 
 function Path() {

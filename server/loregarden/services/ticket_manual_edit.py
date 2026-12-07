@@ -15,7 +15,7 @@ unchanged.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loregarden.core.event_bus import EventType, event_bus
 from loregarden.models.domain import (
@@ -37,6 +37,8 @@ from loregarden.services.acceptance_criteria import (
 from loregarden.services.compatibility_posture import apply_compatibility_posture
 from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.hierarchy_service import reparent_ticket
+from loregarden.services.piece_model import PIECE_FIELD_NAMES, piece_fields_of, resolve_piece_edit
+from loregarden.services.stage_liveness import refuse_unrun_running
 from loregarden.services.ticket_growth_guard import guard_description_growth
 from loregarden.services.ticket_rollup import reconcile_ancestors, reconcile_lineage
 from loregarden.services.ticket_state_service import choose
@@ -55,7 +57,7 @@ if TYPE_CHECKING:
     from loregarden.services.orchestration import OrchestrationService
 
 
-def _content_fields(ticket: Ticket) -> tuple[str, str, str, str, str]:
+def _content_fields(ticket: Ticket) -> tuple[str, str, str, str, str, str]:
     """The stored form of every field a content edit can touch.
 
     Snapshotting once before and once after is what lets each field below be a
@@ -67,6 +69,7 @@ def _content_fields(ticket: Ticket) -> tuple[str, str, str, str, str]:
         ticket.description,
         ticket.acceptance_criteria_json,
         ticket.out_of_scope_json,
+        ticket.no_diff_reason,
         ticket.tags_json,
     )
 
@@ -153,6 +156,9 @@ def _apply_content_edits(ticket: Ticket, body: UpdateTicketRequest) -> bool:
         # Same shape as the criteria, so the same normalizer.
         ticket.out_of_scope_json = serialize_criteria(body.out_of_scope)
 
+    if body.no_diff_reason is not None:
+        ticket.no_diff_reason = body.no_diff_reason.strip()
+
     if body.tags is not None:
         ticket.tags_json = serialize_tags(body.tags)
 
@@ -175,13 +181,48 @@ def _apply_criteria_checks(ticket: Ticket, body: UpdateTicketRequest) -> None:
     ticket.checked_criteria_json = serialize_checked(checked, criteria)
 
 
+def _work_model_after(ticket: Ticket, body: UpdateTicketRequest) -> dict[str, Any] | None:
+    """The work-model fields this edit leaves, refused unless whole; None when it names none.
+
+    `exclude_unset`, so an estimate bound sent as None (a clear) is told from one not sent.
+    """
+    sent = body.model_dump(include=set(PIECE_FIELD_NAMES), exclude_unset=True)
+    return resolve_piece_edit(ticket, sent) if sent else None
+
+
+def _apply_work_model(ticket: Ticket, after: dict[str, Any] | None) -> bool:
+    """Assign the validated work-model state; whether it changed a value.
+
+    `is_conceptual` is not assigned here, and `UpdateTicketRequest` does not carry
+    it: the flag's only writer is `conceptual_transitions.set_conceptual`, so this
+    patch cannot resolve a piece without the evidence, the baseline or the event.
+    The resolved state still *reads* the stored flag, so blanking a risk part on a
+    conceptual piece is refused by `resolve_piece_edit` as before.
+    """
+    if after is None:
+        return False
+    before = piece_fields_of(ticket)
+    ticket.kind = after["kind"]
+    ticket.estimate_low_cycles = after["estimate_low_cycles"]
+    ticket.estimate_high_cycles = after["estimate_high_cycles"]
+    ticket.risk_cause = after["risk_cause"]
+    ticket.risk_effect = after["risk_effect"]
+    ticket.risk_impact = after["risk_impact"]
+    ticket.is_integration_point = after["is_integration_point"]
+    ticket.is_theme = after["is_theme"]
+    return piece_fields_of(ticket) != before
+
+
 def _apply_operator_edits(ticket: Ticket, body: UpdateTicketRequest) -> None:
     """Apply the fields a human edits directly (title, description, criteria, posture).
 
     Module-level rather than another branch inside update_ticket_manual, which is
     already well past its statement budget.
     """
+    # Refused before anything is assigned, like the content guards.
+    work_model = _work_model_after(ticket, body)
     content_updated = _apply_content_edits(ticket, body)
+    content_updated |= _apply_work_model(ticket, work_model)
     _apply_criteria_checks(ticket, body)
 
     if body.priority is not None:
@@ -256,7 +297,8 @@ def update_ticket_manual(
     orch: OrchestrationService, ticket: Ticket, body: UpdateTicketRequest
 ) -> Ticket:
     # Before any field moves: a refusal must leave nothing half-applied.
-    refuse_unasked_awaits(orch.session, ticket, _awaiting_targets(ticket, body))
+    refuse_unasked_awaits(orch.session, ticket, _manual_targets(ticket, body, StageStatus.AWAITING))
+    refuse_unrun_running(orch.session, ticket, _manual_targets(ticket, body, StageStatus.RUNNING))
     _apply_operator_edits(ticket, body)
 
     _apply_workflow_template(orch, ticket, body)
@@ -290,13 +332,13 @@ def update_ticket_manual(
     return ticket
 
 
-def _awaiting_targets(ticket: Ticket, body: UpdateTicketRequest) -> list[str]:
-    """The stages this edit would set `awaiting`, in `_apply_manual_stage_edits`'s precedence."""
+def _manual_targets(ticket: Ticket, body: UpdateTicketRequest, status: StageStatus) -> list[str]:
+    """The stages this edit would set to `status`, in `_apply_manual_stage_edits`'s precedence."""
     if body.stage_updates:
-        return [key for key, status in body.stage_updates.items() if status == StageStatus.AWAITING]
+        return [key for key, value in body.stage_updates.items() if value == status]
     if body.stage_key and body.stage_status:
-        return [body.stage_key] if body.stage_status == StageStatus.AWAITING else []
-    if body.workflow_stage_status == StageStatus.AWAITING:
+        return [body.stage_key] if body.stage_status == status else []
+    if body.workflow_stage_status == status:
         return [body.workflow_stage_key or ticket.workflow_stage_key]
     return []
 

@@ -12,28 +12,22 @@ from __future__ import annotations
 
 import logging
 
-from loregarden.agents.registry import UI_DESIGN_AGENT_ID
 from loregarden.models.domain import (
+    Approval,
     OrchestrationRun,
     OrchestratorDecision,
     Ticket,
     WorkflowStageDef,
 )
+from loregarden.services.autopilot_sign_off import RESOLVED_BY_AUTOMATION
+from loregarden.services.design_plan_stages import (  # noqa: F401 - re-exported for existing import sites
+    DESIGN_PLAN_AGENTS,
+    is_design_plan_stage,
+)
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
-
-#: The agents whose stage output is a design plan. Agent ids are registry
-#: rows, not an enum we own, so the closed set lives here in one place.
-DESIGN_PLAN_AGENTS = frozenset({"planner", UI_DESIGN_AGENT_ID})  # py-org: allow-string
-
-
-def is_design_plan_stage(stage: WorkflowStageDef) -> bool:
-    """Whether the work this stage produces is a plan a person might want to see."""
-    if stage.agent_id in DESIGN_PLAN_AGENTS:
-        return True
-    return any(member.agent_id in DESIGN_PLAN_AGENTS for member in stage.parallel_agents)
 
 
 def orchestrator_may_sign_off(
@@ -50,9 +44,18 @@ def orchestrator_may_sign_off(
 
 
 def record_design_plan_sign_off(
-    session: Session, ticket: Ticket, orch_run: OrchestrationRun, stage_key: str
+    session: Session, ticket: Ticket, orch_run: OrchestrationRun, approval: Approval
 ) -> None:
-    """Say in the ticket history that the run, not a person, approved the plan."""
+    """Say on the gate and in the ticket history that the run, not a person, approved the plan.
+
+    The gate row names its resolver: an empty `resolved_by` means a person in
+    the inbox, and the post-run path once left it empty, so every plan the run
+    signed read as a person's approval (129 in the 30 days to 2026-12-04).
+    """
+    stage_key = approval.stage_key
+    approval.resolved_by = RESOLVED_BY_AUTOMATION
+    approval.resolving_orchestration_run_id = orch_run.id
+    session.add(approval)
     record_orchestrator_decision(
         session,
         ticket,

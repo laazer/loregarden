@@ -3,7 +3,8 @@
 Three questions and one action:
 
 - which checks the base branch requires (`required_contexts`) — read from the
-  branch's own rules, not inferred from the checks that happen to have run,
+  branch's own rules, in both places GitHub keeps them (rulesets and classic
+  branch protection), not inferred from the checks that happen to have run,
   because a required check that has not reported yet is absent from the
   commit's rollup and a rollup over what is present would pass without it;
 - what GitHub holds for the staged pull request (`read_pull_request`): its
@@ -39,7 +40,7 @@ from loregarden.services.ci_checks import (
 )
 from loregarden.services.git_subprocess import run_gh
 from loregarden.services.github_pr_listing import GitHubReadError, read_gh
-from loregarden.services.merge_queue_failures import ActionsJob
+from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun
 from loregarden.services.pull_request_merge import squash_merge
 from loregarden.services.ticket_pull_request import GhCheck, check_outcome
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -147,8 +148,19 @@ class _OpenPull(BaseModel):
 _OpenPulls = TypeAdapter(list[_OpenPull])
 
 
-class _ActionsRun(BaseModel):
-    run_attempt: int
+class _ProtectedChecks(BaseModel):
+    contexts: list[str]
+
+
+class _Protection(BaseModel):
+    required_status_checks: _ProtectedChecks
+
+
+class _Branch(BaseModel):
+    """A branch's classic protection. GitHub sends it, empty, for an unprotected branch
+    too, so an answer without it is unreadable rather than "nothing required"."""
+
+    protection: _Protection
 
 
 class CheckReading(BaseModel):
@@ -215,7 +227,7 @@ class QueueGitHub(Protocol):
 
     def failed_job(self, url: str) -> ActionsJob | None: ...
 
-    def run_attempt(self, run_id: int) -> int: ...
+    def actions_run(self, run_id: int) -> ActionsRun: ...
 
     def rerun_failed_jobs(self, run_id: int) -> str: ...
 
@@ -233,6 +245,18 @@ class GhQueueGitHub:
         self.repo_root = repo_root
 
     def required_contexts(self, base_branch: str) -> list[str]:
+        """Every check GitHub requires on ``base_branch``; empty when it requires none.
+
+        GitHub enforces rulesets and classic branch protection together and
+        neither endpoint reports the other's, so this is their union: laazer/lore-eden
+        requires six checks through protection alone, which read as none
+        here. Raises `RequiredChecksUnavailable` when the plan has neither, and
+        `GitHubReadError` when either could not be read; half an answer is not one.
+        """
+        ruleset = self._ruleset_contexts(base_branch)
+        return sorted({*ruleset, *self._protection_contexts(base_branch)})
+
+    def _ruleset_contexts(self, base_branch: str) -> list[str]:
         try:
             raw = read_gh(
                 self.repo_root,
@@ -256,7 +280,21 @@ class GhQueueGitHub:
                 continue
             for check in rule.get("parameters", {}).get("required_status_checks", []):
                 contexts.append(check["context"])
-        return sorted(set(contexts))
+        return contexts
+
+    def _protection_contexts(self, base_branch: str) -> list[str]:
+        # Not `branches/<base>/protection`: that one is for admins, and answers
+        # anyone else with a 404 that reads like an unprotected branch's.
+        raw = read_gh(
+            self.repo_root,
+            ["api", f"repos/{{owner}}/{{repo}}/branches/{base_branch}"],
+            GH_TIMEOUT_SECONDS,
+        )
+        try:
+            branch = _Branch.model_validate_json(raw)
+        except ValidationError as exc:
+            raise GitHubReadError(f"unreadable protection for {base_branch}: {exc}") from exc
+        return branch.protection.required_status_checks.contexts
 
     def commit_checks(self, sha: str) -> list[GhCheck]:
         raw = read_gh(
@@ -330,14 +368,14 @@ class GhQueueGitHub:
         except ValidationError as exc:
             raise GitHubReadError(f"unreadable job {job_id}: {exc}") from exc
 
-    def run_attempt(self, run_id: int) -> int:
+    def actions_run(self, run_id: int) -> ActionsRun:
         raw = read_gh(
             self.repo_root,
             ["api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}"],
             GH_TIMEOUT_SECONDS,
         )
         try:
-            return _ActionsRun.model_validate_json(raw).run_attempt
+            return ActionsRun.model_validate_json(raw)
         except ValidationError as exc:
             raise GitHubReadError(f"unreadable run {run_id}: {exc}") from exc
 
@@ -445,6 +483,19 @@ def gating_basis(gating: GatingChecks) -> str:
     return f" ({gating.fallback})" if gating.fallback else ""
 
 
+def gating_refusal(gating: GatingChecks, base_branch: str) -> str:
+    """Why nothing gates the staged commit, for an empty ``gating.contexts``.
+
+    With a ``fallback`` the plan cannot require checks and the PR's head
+    reported none. Without one GitHub answered, and its answer is "none".
+    """
+    return gating.fallback or (
+        f"GitHub requires no status checks on {base_branch} (neither a ruleset nor branch "
+        f"protection names one); require the repository's checks on {base_branch}, then "
+        "enqueue it again"
+    )
+
+
 def read_required(checks: list[GhCheck], required: list[str]) -> list[CheckReading]:
     """Each required context's outcome on the commit; PENDING for one not yet reported.
 
@@ -466,6 +517,20 @@ def read_required(checks: list[GhCheck], required: list[str]) -> list[CheckReadi
             )
         )
     return readings
+
+
+def read_gating(checks: list[GhCheck], required: list[str]) -> list[CheckReading]:
+    """The required checks, then every other check that reported on the commit.
+
+    GitHub lets a pull request merge with a failed check its base does not
+    require, so the queue did too: #952 landed with Visual QA failing
+    (2026-11-23), and main's own Visual QA failed until a fix landed 6.5 hours
+    later. Visual QA cannot be required, because it runs only where a surface
+    can have changed and a required check that never runs blocks the pull
+    request for good. So what did run must pass, whatever the rules say.
+    """
+    others = sorted({check_name(check) for check in checks} - set(required))
+    return read_required(checks, [*required, *others])
 
 
 def unreported(checks: list[GhCheck], required: list[str]) -> list[str]:

@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -50,6 +51,7 @@ from loregarden.services.chat_primitives import (
     settle_reply,
 )
 from loregarden.services.chat_publish import publish_chat_turn
+from loregarden.services.chat_question_answer import ensure_home_question_open
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
 from loregarden.services.chat_wait import (
@@ -84,6 +86,7 @@ def start_baxter_chat_turn(
     *,
     skill_name: str = "",
     attachments: Sequence[ChatAttachment] = (),
+    answers_question: str | None = None,
 ) -> tuple[BaxterChatMessage, BaxterChatMessage]:
     """Persist the user message and a pending assistant row, then return.
 
@@ -93,6 +96,8 @@ def start_baxter_chat_turn(
     the user row so the background worker reads it from the same place it reads
     the message — the request thread is long gone by then. ``attachments``
     ride there for the same reason; a turn may be files alone, with no text.
+    ``answers_question`` names the question card this turn answers, which must
+    still be open (see ``chat_question_answer``).
     """
     text = content.strip()
     if not text and not attachments:
@@ -111,6 +116,8 @@ def start_baxter_chat_turn(
             f"{TRIAGE_AGENT_NAME} is still working on this conversation — wait for the "
             "current turn to finish."
         )
+    if answers_question:
+        ensure_home_question_open(session, chat_session.id, answers_question)
 
     user_message = BaxterChatMessage(
         session_id=chat_session.id,
@@ -199,6 +206,7 @@ def _settle(
         run = session.get(AgentRun, assistant.run_id)
         if run:
             failed = status != "complete"
+            ensure_terminal_usage_status(session, run)
             set_run_status(
                 run,
                 RunStatus.FAILED if failed else RunStatus.SUCCEEDED,
@@ -364,6 +372,7 @@ def fail_interrupted_baxter_chat_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
+                ensure_terminal_usage_status(session, run, interrupted=True)
                 set_run_status(run, RunStatus.FAILED, failure_text=message)
                 run.stderr = message[:4000]
                 run.finished_at = datetime.now(timezone.utc)

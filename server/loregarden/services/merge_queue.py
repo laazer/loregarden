@@ -36,6 +36,8 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
+from loregarden.services.canary_guard import canary_refusal
+from loregarden.services.merge_queue_cards import close_card
 from sqlalchemy import and_, exists, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
@@ -152,7 +154,7 @@ def live_entries(session: Session, workspace_id: str) -> list[MergeQueueEntry]:
 STOPPED_STATES = MERGE_QUEUE_TERMINAL_STATES - {MergeQueueState.MERGED}
 
 
-def _later_entry_for_same_work():
+def later_entry_for_same_work():
     """SQL: a later entry (higher position) for the same pull request exists.
 
     Re-enqueuing a stopped PR admits a NEW row rather than moving the old one,
@@ -181,7 +183,7 @@ def is_superseded(session: Session, entry: MergeQueueEntry) -> bool:
         and session.exec(
             select(MergeQueueEntry.id)
             .where(MergeQueueEntry.id == entry.id)
-            .where(_later_entry_for_same_work())
+            .where(later_entry_for_same_work())
         ).first()
         is not None
     )
@@ -198,7 +200,7 @@ def entries_for(session: Session, workspace_id: str, *, limit: int = 50) -> list
         select(MergeQueueEntry)
         .where(MergeQueueEntry.workspace_id == workspace_id)
         .where(col(MergeQueueEntry.state).in_(list(MERGE_QUEUE_TERMINAL_STATES)))
-        .where(~and_(stopped, _later_entry_for_same_work()))
+        .where(~and_(stopped, later_entry_for_same_work()))
         .order_by(col(MergeQueueEntry.state_changed_at).desc())
         .limit(limit)
     ).all()
@@ -244,6 +246,9 @@ def enqueue(
 ) -> Admission:
     """Admit ``candidate`` for ``ticket`` (None for a PR admitted by number), or say why not."""
     label = candidate_label(ticket, candidate.pr_number)
+    refused = canary_refusal(session, ticket, writer="merge_queue.enqueue") if ticket else None
+    if refused is not None:
+        return Admission(MergeQueueAdmission.CANARY, refused)
     if candidate.pr_number <= 0:
         return Admission(
             MergeQueueAdmission.NO_PULL_REQUEST,
@@ -290,6 +295,7 @@ def _take_new_head(session: Session, entry: MergeQueueEntry, candidate: Candidat
         staged_tree="",
         staged_base_sha="",
         testing_started_at=None,
+        auto_retries=0,
         detail=f"new work {candidate.head_sha[:12]} replaced {previous[:12]}; staging again",
     )
     if not moved:
@@ -343,6 +349,8 @@ def _insert(
                 )
             continue  # lost the position to a concurrent admission; read the next one
         session.refresh(entry)
+        # A stop of this PR's asks for a decision this admission just made.
+        close_card(session, entry, reason=f"PR #{entry.pr_number} queued again")
         ahead = ahead_of(session, entry)
         logger.info(
             "Merge queue %s: admitted PR #%s (%s) at position %s, %s ahead",
@@ -473,6 +481,8 @@ def retry(session: Session, entry_id: str) -> MergeQueueEntry:
                 staged_base_sha="",
                 testing_started_at=None,
                 artifact_ref="",
+                # A person's retry is a fresh judgment: the automatic budget is back.
+                auto_retries=0,
                 detail="retried; waiting its turn",
             )
         except IntegrityError:
@@ -481,6 +491,7 @@ def retry(session: Session, entry_id: str) -> MergeQueueEntry:
         if not moved:
             raise QueueRefusal(f"PR #{entry.pr_number} moved while being retried; read it again")
         session.refresh(entry)
+        close_card(session, entry, reason=f"PR #{entry.pr_number} retried")
         return entry
     raise RuntimeError(f"could not claim a merge queue position for PR #{entry.pr_number}")
 

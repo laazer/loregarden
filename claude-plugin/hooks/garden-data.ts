@@ -152,6 +152,7 @@ function parseLease(l: Json): Lease {
   const label = str(l.holder_label)
   const place = [str(holder.worktree), str(holder.branch)].filter(Boolean).join(' @ ')
   const progress = obj(l.progress)
+  const activity = obj(l.activity)
   return {
     id: str(l.lease_id),
     what: str(holder.what) || label.split(' · ')[0] || 'unnamed holder',
@@ -163,11 +164,15 @@ function parseLease(l: Json): Lease {
     heldSeconds: num(l.held_seconds),
     position: numOrNull(l.position),
     waitSeconds: numOrNull(l.estimated_wait_seconds),
+    waitLowSeconds: numOrNull(l.estimated_wait_low_seconds),
+    waitHighSeconds: numOrNull(l.estimated_wait_high_seconds),
     ticketId: str(l.ticket_id),
     runId: str(l.agent_run_id),
     progress: str(progress.summary)
       ? { summary: str(progress.summary), reportedAt: str(progress.reported_at) }
       : null,
+    idleSeconds: numOrNull(activity.idle_seconds),
+    looksHung: activity.looks_hung === true,
     pollStalled: l.poll_stalled === true,
   }
 }
@@ -465,7 +470,7 @@ export const leaseFor = (lane: Lane, holders: Lease[]): Lease | undefined =>
   holders.find(h => h.runId !== '' && h.runId === lane.runId) ??
   holders.find(h => h.ticketId !== '' && h.ticketId === lane.ticketId)
 
-/** A held command that has not reported progress for this long is drawn as possibly hung. */
+/** A report this old is said to be old, on a holder whose CPU use the server does not measure. */
 export const QUIET_SECONDS = 15 * 60
 
 /** Seconds since the holder last reported progress, or null when it never reports any. */
@@ -494,6 +499,15 @@ export function span(seconds: number): string {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m`
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`
   return `${Math.floor(seconds / 86400)}d`
+}
+
+/** "~40m, 12m–1h": the expected wait and the range it likely falls in, or "" when it is unknown. */
+export function waitText(lease: Pick<Lease, 'waitSeconds' | 'waitLowSeconds' | 'waitHighSeconds'>): string {
+  if (lease.waitSeconds === null) return ''
+  const about = `~${span(lease.waitSeconds)}`
+  if (lease.waitLowSeconds === null || lease.waitHighSeconds === null) return about
+  const [low, high] = [span(lease.waitLowSeconds), span(lease.waitHighSeconds)]
+  return low === high ? about : `${about}, ${low}–${high}`
 }
 
 /** The bar's width in cells. */

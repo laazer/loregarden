@@ -16,9 +16,11 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from loregarden.agents.registry import get_agent
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
+    ChatAdvisoryCause,
     ChatSurface,
     ChatWait,
     RunStatus,
@@ -32,9 +34,11 @@ from loregarden.services.agent_turn_runner import (
     resolve_chat_intent,
     run_agent_turn,
 )
+from loregarden.services.chat_beside_stage import deliver_to_running_stage
 from loregarden.services.chat_primitives import cli_card_corrector, settle_reply
 from loregarden.services.chat_primitives.repair import CardCorrector
 from loregarden.services.chat_publish import report_ticket_turn
+from loregarden.services.chat_question_answer import ensure_triage_question_open
 from loregarden.services.chat_thinking import (
     finish_chat_turn_thinking,
     with_thinking_part,
@@ -48,7 +52,7 @@ from loregarden.services.chat_wait import (
 )
 from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_auth_errors import format_agent_unavailable
-from loregarden.services.cli_settings import resolve_chat_adapter
+from loregarden.services.cli_settings import CHAT_SURFACE_DEFAULT, resolve_chat_adapter
 from loregarden.services.interruption_messages import restart_interruption_message
 from loregarden.services.run_cancellation import request_cancel
 from loregarden.services.run_concurrency import (
@@ -91,11 +95,18 @@ def _run_code() -> str:
 
 
 def start_triage_run(
-    session: Session, ticket: Ticket, content: str, *, auto_approve: bool = False
+    session: Session,
+    ticket: Ticket,
+    content: str,
+    *,
+    auto_approve: bool = False,
+    answers_question: str | None = None,
 ) -> tuple[TriageMessage, AgentRun]:
     """Validate, guard concurrency, persist the user message, and queue a run.
 
     Does not execute anything — call ``schedule_triage_turn(run.id)`` next.
+    ``answers_question`` names the question card this turn answers, which must
+    still be open (see ``chat_question_answer``).
     """
     text = content.strip()
     if not text:
@@ -120,6 +131,8 @@ def start_triage_run(
         raise TriageConflictError(
             "Another run is already active for this ticket — wait for it to finish."
         )
+    if answers_question:
+        ensure_triage_question_open(session, ticket.id, answers_question)
 
     user_message = TriageMessage(ticket_id=ticket.id, role="user", content=text)
     session.add(user_message)
@@ -172,17 +185,28 @@ def start_triage_continuation(
     return run
 
 
-def _intent_beside_stage(session: Session, ticket: Ticket, adapter: str) -> tuple[TurnIntent, str]:
+def _intent_beside_stage(
+    session: Session, ticket: Ticket, adapter: str, operator_message: str
+) -> tuple[TurnIntent, str]:
     """This turn's intent and, when advisory, the operator-facing reason.
 
     Decided at execution rather than when the message was queued: that is when
     the overlap with a stage run would happen, and the stage may have started
     or finished in between. See ``resolve_ticket_chat_mode``.
+
+    Beside a running stage, the operator's message is delivered to that stage
+    here (`chat_beside_stage`), and the reason says where it went, so the
+    turn neither asks the operator to record it nor claims it was ignored.
     """
     mode = resolve_ticket_chat_mode(session, ticket, adapter)
     if mode.can_act:
         return resolve_chat_intent(adapter), ""
-    return "advisory", mode.reason
+    if mode.cause is not ChatAdvisoryCause.STAGE_RUN_IN_FLIGHT or not operator_message:
+        return "advisory", mode.reason
+    delivery = deliver_to_running_stage(session, ticket.id, operator_message)
+    if delivery is None:
+        return "advisory", mode.reason
+    return "advisory", f"{mode.reason} {delivery.sentence()}"
 
 
 class TriageTurnExecutor:
@@ -208,14 +232,16 @@ class TriageTurnExecutor:
         # see `resolve_chat_adapter`. An operator who does want this rail on
         # another provider sets it per ticket via `triage_runtime_json`.
         selected = resolve_chat_adapter(
-            agent_adapter=agent.get("adapter", "claude"),
+            surface_default=CHAT_SURFACE_DEFAULT,
             override_json=ticket.triage_runtime_json,
         )
         # Capability map — not adapter name. Codex/Cursor/LM Studio execute via
         # writable oneshot; Claude via the permission bridge.
-        intent, advisory_reason = _intent_beside_stage(self.session, ticket, selected)
         history = list_triage_messages(self.session, ticket.id)
         latest_user_message = history[-1].content if history and history[-1].role == "user" else ""
+        intent, advisory_reason = _intent_beside_stage(
+            self.session, ticket, selected, latest_user_message
+        )
         # Bound once: three sites downstream turn on it, and the third was
         # enough for the string-vocabulary gate to call it an untyped vocabulary
         # — which it is, until `TurnIntent` stops being a Literal alias.
@@ -308,6 +334,9 @@ class TriageTurnExecutor:
         turn_id = run.id
         run = self.session.get(AgentRun, run.id)
         if run:
+            # Triage settles skip complete_run; close UNKNOWN after the chat
+            # usage_sink has had its chance (or for never-spawned failures).
+            ensure_terminal_usage_status(self.session, run)
             set_run_status(run, status, failure_text=stderr)
             run.stderr = stderr[:4000]
             run.finished_at = datetime.now(timezone.utc)
@@ -414,6 +443,7 @@ def fail_interrupted_triage_turns(
     ).all()
     settled: list[AgentRun] = []
     for run in orphaned:
+        ensure_terminal_usage_status(session, run, interrupted=True)
         set_run_status(run, RunStatus.FAILED, failure_text=message)
         run.stderr = message[:4000]
         run.finished_at = datetime.now(timezone.utc)
@@ -481,6 +511,7 @@ def cancel_triage_turn(
         # is waiting on, so this is not a failure of the stop.
         logger.warning("Triage run %s would not take a cancel request", run.id)
 
+    ensure_terminal_usage_status(session, run, interrupted=True)
     set_run_status(run, RunStatus.FAILED, failure_text=message)
     run.stderr = message[:4000]
     run.finished_at = datetime.now(timezone.utc)

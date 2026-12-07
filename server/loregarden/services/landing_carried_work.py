@@ -41,6 +41,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket, TicketState
 from loregarden.services.branch_names import resolve_ticket_branch
+from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.git_automation_config import base_branch
 from loregarden.services.git_merge_noco import rev
 from loregarden.services.git_subprocess import run_git
@@ -148,7 +149,8 @@ def done_tickets_that_landed_nothing(session: Session, since: datetime) -> list[
     found: list[EmptyLanding] = []
     for ticket in done:
         workspace = workspace_for_ticket(session, ticket)
-        if workspace is None:
+        # A nightly canary reaches done without landing by design (`canary_guard`).
+        if workspace is None or canary_run_for(session, ticket) is not None:
             continue
         repo_root = resolve_workspace_root(workspace)
         if not (repo_root / ".git").exists():

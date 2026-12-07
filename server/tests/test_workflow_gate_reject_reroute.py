@@ -292,3 +292,14 @@ def test_pending_gate_approval_view_offers_upstream_route_options(db_session: Se
     assert "playtest" not in option_keys
     assert "learning" not in option_keys
     assert "done" not in option_keys
+
+
+def test_a_gate_with_no_stage_key_offers_no_route_options(db_session: Session):
+    from loregarden.services.approval_views import approval_to_view
+
+    _ticket, _instance, _stages, approval = _setup_playtest_ticket(db_session)
+    approval.stage_key = ""
+    db_session.add(approval)
+    db_session.commit()
+
+    assert approval_to_view(db_session, approval)["route_options"] == []

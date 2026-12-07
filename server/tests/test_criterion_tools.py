@@ -113,7 +113,10 @@ def test_a_verifier_on_another_ticket_may_not_record_it(db_session, ticket):
 
 
 def test_the_spec_delegates_and_the_target_is_given_the_exact_text(db_session, ticket):
-    target = make_workspace_ticket(db_session, "ct-target")
+    # No criteria of its own: this asserts the target's WHOLE list is the
+    # delegated text, so the factory's runnable-by-default criterion would
+    # make it a two-item list and say nothing about the delegation.
+    target = make_workspace_ticket(db_session, "ct-target", acceptance_criteria=[])
     _settle(
         db_session,
         _run(db_session, ticket, "spec"),

@@ -27,6 +27,7 @@ export type PrimitiveKind =
   | "qa"
   | "btw"
   | "giphy"
+  | "review_shots"
   | "research_candidates"
   | "research_claim"
   | "research_project"
@@ -231,11 +232,47 @@ export interface CommitPart {
   title?: string | null;
 }
 
+/** One answer the operator can pick with a click instead of typing it. */
+export interface QAOption {
+  label: string;
+  description?: string;
+}
+
 export interface QAItem {
   id: string;
   question: string;
   answer?: string;
+  /** 2–4 choices; absent or empty is a free-text question. */
+  options?: QAOption[];
+  /** A free-text answer beside the options, for when none fits. */
+  allow_other?: boolean;
 }
+
+/** Whether `item` is a choice (2–4 options) rather than a free-text question. */
+export function isChoice(item: QAItem): boolean {
+  return (item.options?.length ?? 0) >= 2;
+}
+
+/**
+ * How a card sends the operator's reply into its conversation.
+ *
+ * Resolves once the turn is accepted and rejects when it is not, so a card can
+ * hold its controls while the send is in flight and say so when it failed. A
+ * host that cannot send returns nothing, which a card treats as accepted.
+ */
+export type PrimitiveSubmit = (content: string) => Promise<unknown> | void;
+
+/** What a thread adds when it binds a card's reply to the message the card came in. */
+export interface PrimitiveSubmitOptions {
+  /** The assistant message holding the question this reply answers. */
+  answersQuestion?: string;
+}
+
+/** A thread's sender: the card's reply plus which message it answers. */
+export type ThreadPrimitiveSubmit = (
+  content: string,
+  options?: PrimitiveSubmitOptions,
+) => Promise<unknown> | void;
 
 /**
  * The first user message after a card's own message, as the thread sees it.
@@ -287,6 +324,19 @@ export interface GiphyPart {
   alt?: string;
   title?: string | null;
   caption?: string | null;
+}
+
+/**
+ * Screenshots stored for a ticket's review, by capture id. Mirrors
+ * `ReviewShotsPart`: never a path or URL, so the card can only show what a
+ * stage attached as evidence.
+ */
+export interface ReviewShotsPart {
+  primitive: "review_shots";
+  /** The ticket's UUID, which is what its captures are filed under. */
+  ticket_id: string;
+  shots: { capture_id: string; caption?: string }[];
+  title?: string | null;
 }
 
 /** A research question's comparison table, read from the record by `question_id`. */
@@ -359,6 +409,7 @@ export type ChatPart =
   | QAPart
   | BtwPart
   | GiphyPart
+  | ReviewShotsPart
   | ResearchCandidatesPart
   | ResearchClaimPart
   | ResearchProjectPart

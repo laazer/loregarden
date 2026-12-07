@@ -36,7 +36,6 @@ const AGENT: StudioAgent = {
   description: "Migrates Godot scenes to the DDD layout.",
   role_body: "You migrate scenes.",
   role_file: "",
-  adapter: "claude",
   default_model: "",
   timeout: 600,
   default_skill: "",
@@ -115,6 +114,8 @@ beforeEach(() => {
     template_transition_count: 0,
     template_version: 0,
     stranded: { count: 0, stage_keys: [], ticket_ids: [] },
+    ungated_edges: [],
+    unreadable_profiles: [],
   });
   mockApi.studioMcpToolGuides.mockResolvedValue([]);
   mockApi.studioExitActionRequirements.mockResolvedValue({
@@ -143,7 +144,6 @@ beforeEach(() => {
     profile: {
       description: AGENT.description,
       model: "",
-      provider: "claude",
       default_skill: "",
       timeout: 600,
       always_apply: null,

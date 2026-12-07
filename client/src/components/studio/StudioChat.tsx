@@ -25,7 +25,7 @@ import {
   withLivePlans,
 } from "../chat/primitives/agentPlan";
 import { widestPrimitiveSize } from "../chat/primitives/primitiveFrame";
-import type { ChatPart } from "../chat/primitives/types";
+import type { ChatPart, PrimitiveSubmit, ThreadPrimitiveSubmit } from "../chat/primitives/types";
 import {
   chatMessageBody,
   chatRoleLabel,
@@ -49,6 +49,17 @@ function latestAssistantMessageId(messages: ChatMessageView[]): string | null {
     if (!isUserChatRole(messages[i].role)) return messages[i].id;
   }
   return null;
+}
+
+/**
+ * A card's reply, tagged with the message the card came in, so the server can
+ * refuse a second answer to the same question.
+ */
+function bindReplyToMessage(
+  send: ThreadPrimitiveSubmit | undefined,
+  messageId: string,
+): PrimitiveSubmit | undefined {
+  return send ? (content) => send(content, { answersQuestion: messageId }) : undefined;
 }
 
 function useRespondingFlash(messages: ChatMessageView[], isBusy: boolean): boolean {
@@ -131,8 +142,11 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   trailingStatus?: ReactNode;
   /** When false, assistant turns are bubble-only (Baxter main chat look). */
   showAssistantAvatar?: boolean;
-  /** Lets interactive primitives, such as Q&A, send a user reply. */
-  onPrimitiveSubmit?: (content: string) => void;
+  /**
+   * Lets interactive primitives, such as Q&A, send a user reply. A card in a
+   * settled message sends it with that message's id as `answersQuestion`.
+   */
+  onPrimitiveSubmit?: ThreadPrimitiveSubmit;
   /**
    * Makes the scroller itself a tab stop, for a host whose thread can hold
    * nothing focusable (plain-text replies): without one, arrow keys and Page
@@ -232,6 +246,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
         );
         const hasNonTextParts = nonTextParts.length > 0;
         const laterUserReply = laterReplies.get(message.id) ?? null;
+        const submitReply = bindReplyToMessage(onPrimitiveSubmit, message.id);
         const partsSize = widestPrimitiveSize(nonTextParts);
         const leadingReasoning = leadingParts.length ? (
           <PrimitiveParts parts={leadingParts} onSubmit={onPrimitiveSubmit} laterUserReply={null} />
@@ -265,7 +280,9 @@ export const StudioChatMessages = memo(function StudioChatMessages({
           // payload one hover away.
           const oneShotTask = runSummary ? null : agentPlanRequestTask(body);
           return (
-            <div key={message.id} className="lg-chat-turn lg-chat-turn--user">
+            // Addressable like a reply: the Artifacts tab's "Show in chat" leads
+            // to the turn that sent an image.
+            <div key={message.id} data-message-id={message.id} className="lg-chat-turn lg-chat-turn--user">
               <div className="lg-chat-user-col">
                 {runSummary ? (
                   <div className="lg-chat-action-chip" title={body}>
@@ -336,7 +353,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
             {hasNonTextParts ? (
               <PrimitiveParts
                 parts={nonTextParts}
-                onSubmit={onPrimitiveSubmit}
+                onSubmit={submitReply}
                 laterUserReply={laterUserReply}
               />
             ) : null}
@@ -368,7 +385,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
                     <div className="lg-chat-assistant-cards">
                       <PrimitiveParts
                         parts={nonTextParts}
-                        onSubmit={onPrimitiveSubmit}
+                        onSubmit={submitReply}
                         laterUserReply={laterUserReply}
                       />
                     </div>
@@ -379,7 +396,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
                 {hasNonTextParts && !cardIsTheReply ? (
                   <PrimitiveParts
                     parts={nonTextParts}
-                    onSubmit={onPrimitiveSubmit}
+                    onSubmit={submitReply}
                     laterUserReply={laterUserReply}
                   />
                 ) : null}

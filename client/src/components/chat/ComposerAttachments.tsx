@@ -107,7 +107,7 @@ export function ComposerAttachmentTray({
   );
 }
 
-function chatAttachmentUrl(scope: string, sessionId: string, attachmentId: string): string {
+export function chatAttachmentUrl(scope: string, sessionId: string, attachmentId: string): string {
   return `${API_BASE}${baxterChatSessionsPath(scope)}/${sessionId}/attachments/${attachmentId}`;
 }
 
