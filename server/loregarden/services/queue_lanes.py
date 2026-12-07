@@ -57,8 +57,10 @@ from loregarden.services.queue_refusals import (
     server_stopping_reason,
 )
 from loregarden.services.queue_repair import (
+    ESCALATED_HOLD_REASON,
     REPAIR_ATTEMPT_CAP,
     end_repair,
+    escalated_hold,
     hold_for_repair,
     prepare_rerun,
     repair_exhausted,
@@ -867,6 +869,9 @@ class QueueLaneService:
             self._settle_repair(entry, spent)
             return True
 
+        if self.settle_escalated_hold(entry):
+            return True
+
         if (
             ticket.state == TicketState.BLOCKED
             and resolve_repair_route(self.session, ticket) is None
@@ -933,6 +938,18 @@ class QueueLaneService:
             entry.ticket_id,
             entry.slot_number,
         )
+        return True
+
+    def settle_escalated_hold(self, entry: QueuedRun) -> bool:
+        """End a hold that re-runs a block its settlement escalated; True if it did.
+
+        `resolve_repair_route` no longer grants one (lg-workflow-integrity-3043),
+        so this settles a hold an older build made, here and from the
+        `escalated_blocks_hold_no_lane` invariant: the person decides, not a re-run.
+        """
+        if not escalated_hold(self.session, entry):
+            return False
+        self._settle_repair(entry, ESCALATED_HOLD_REASON)
         return True
 
     def _settle_repair(self, entry: QueuedRun, reason: str) -> None:

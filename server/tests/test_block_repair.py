@@ -37,6 +37,12 @@ from loregarden.services.block_settlement import settle_block
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
+from loregarden.services.pre_spawn_failure_invariant import BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND
+from loregarden.services.run_failure import (
+    CHECKOUT_FAILED_PREFIX,
+    SPAWN_FAILED_PREFIX,
+    WORKSPACE_MISSING_PREFIX,
+)
 from loregarden.services.workflow_state import initial_stages_json
 from loregarden.testing.factories import DEFAULT_CRITERIA, serialize_criteria
 from sqlmodel import Session, select
@@ -635,3 +641,65 @@ def test_only_arm_repair_turn_pins_the_repair_agent():
                 ):
                     pinning.append(str(path.relative_to(root)))
     assert pinning == ["services/repair_brief.py"], pinning
+
+
+# lg-workflow-integrity-3044: the run already says what failed; the block used to
+# re-read the text with the block classifier alone, which does not know these
+# run-only signatures, and settled each as WORK with a repair turn.
+@pytest.mark.parametrize(
+    ("failure", "kind"),
+    [
+        (
+            f"{CHECKOUT_FAILED_PREFIX}Nothing was deleted; the branch is still held by another "
+            "checkout. Kept the checkout",
+            BlockKind.HARNESS,
+        ),
+        (
+            f"{CHECKOUT_FAILED_PREFIX}'integration/lor-shared-groundwork-52' cannot take 'main': "
+            "merge conflicts in python/lore_eden/instances/manager.py",
+            BlockKind.CONFLICT,
+        ),
+        (f"{WORKSPACE_MISSING_PREFIX}/Users/x/workspace/tinkercg", BlockKind.HARNESS),
+        (f"{SPAWN_FAILED_PREFIX}[Errno 63] File name too long: '/x'", BlockKind.HARNESS),
+    ],
+)
+def test_a_run_that_failed_before_its_agent_started_takes_the_runs_kind_and_no_repair(
+    db_session, ticket, monkeypatch, failure, kind
+):
+    dispatched = _script(
+        monkeypatch,
+        {
+            WORKER: (RunStatus.FAILED, "", failure),
+            REPAIR_AGENT_ID: (RunStatus.SUCCEEDED, _report("pass"), ""),
+        },
+    )
+
+    BuiltinOrchestrator(db_session).execute(
+        ticket, OrchestrationProfile(slug="repair-test"), max_stages=20
+    )
+
+    db_session.refresh(ticket)
+    assert REPAIR_AGENT_ID not in dispatched
+    assert ticket.state is TicketState.BLOCKED
+    assert ticket.block_kind is kind
+    assert "dispatched_repair" not in decision_kinds(db_session, ticket.id)
+
+
+def test_the_invariant_gives_a_work_block_its_failed_runs_kind(db_session, ticket, monkeypatch):
+    """Backlog the old settlement left: blocked as work over a run that failed as harness."""
+    _script(monkeypatch, {WORKER: (RunStatus.FAILED, "", f"{WORKSPACE_MISSING_PREFIX}/x")})
+    BuiltinOrchestrator(db_session).execute(
+        ticket, OrchestrationProfile(slug="repair-test"), max_stages=20
+    )
+    db_session.refresh(ticket)
+    ticket.block_kind = BlockKind.WORK
+    db_session.add(ticket)
+    db_session.commit()
+
+    violations = BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND.detect(db_session)
+    assert [v.subject_id for v in violations] == [ticket.id]
+    assert BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND.repair(db_session, violations) == 1
+
+    db_session.refresh(ticket)
+    assert ticket.block_kind is BlockKind.HARNESS
+    assert BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND.detect(db_session) == []
