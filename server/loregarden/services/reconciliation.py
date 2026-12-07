@@ -137,6 +137,7 @@ from loregarden.services.invariant_registry import (
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
+    WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
@@ -512,6 +513,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # PENDING with no block, as the stop would have.
     _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
     _invariant(IDLE_TICKETS_ARE_HELD),
+    # A ticket the workspace readiness check holds for a gap it no longer finds:
+    # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
+    _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
     # A start's idempotency key on a claim that never ran, or missing from the run
     # a lane started for it: a retry would replay nothing, or start a second run
     # (lg-workflow-integrity-2797).
