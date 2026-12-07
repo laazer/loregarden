@@ -19,7 +19,8 @@ from loregarden.models.domain import (
 )
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES, WAITING_STATUSES
-from loregarden.services.queue_repair import held_but_blocked, rearm_held
+from loregarden.services.queue_lanes import QueueLaneService
+from loregarden.services.queue_repair import escalated_hold, held_but_blocked, rearm_held
 from loregarden.services.settled_hold_checks import (
     reblock_settled_violations,
     settled_hold_violations,
@@ -138,5 +139,57 @@ SETTLED_HOLDS_READ_BLOCKED = Invariant(
     prevented_by=(
         "server/tests/test_held_repairs_settle_blocked.py::"
         "test_every_way_a_hold_settles_leaves_the_ticket_blocked"
+    ),
+)
+
+
+def _escalated_holds(session: Session) -> list[QueuedRun]:
+    held = session.exec(select(QueuedRun).where(QueuedRun.status == QueuePosition.REPAIRING)).all()
+    return [entry for entry in held if escalated_hold(session, entry)]
+
+
+def escalated_holds(session: Session) -> list[Violation]:
+    """`entered_at` is when the hold began: the moment the escalation was undone."""
+    return [
+        Violation(
+            subject_id=entry.id,
+            ticket_id=entry.ticket_id,
+            entered_at=entry.repairing_since,
+            detail=(
+                f"lane {entry.slot_number} is held to re-run a block on ticket {entry.ticket_id} "
+                "that its settlement escalated to a person"
+            ),
+        )
+        for entry in _escalated_holds(session)
+    ]
+
+
+def settle_escalated_holds(session: Session, violations: Sequence[Violation]) -> int:
+    """Settle each hold as the block it was; the lane service re-checks each entry."""
+    lanes = QueueLaneService(session)
+    settled = 0
+    for violation in violations:
+        entry = session.get(QueuedRun, violation.subject_id)
+        if entry is not None and entry.status == QueuePosition.REPAIRING:
+            settled += int(lanes.settle_escalated_hold(entry))
+    return settled
+
+
+ESCALATED_BLOCKS_HOLD_NO_LANE = Invariant(
+    name="escalated_blocks_hold_no_lane",
+    ticket="lg-workflow-integrity-3043",
+    statement=(
+        "no lane is held to re-run a failed stage whose block was settled under auto-repair "
+        "and escalated to a person"
+    ),
+    detect=escalated_holds,
+    repair=settle_escalated_holds,
+    reentry=InvariantReentry.DEFECT,
+    # The day after the guard was written: the live server keeps granting these
+    # holds until it reloads on the merged build.
+    since=date(2026, 12, 8),
+    prevented_by=(
+        "server/tests/test_lane_repair_hold.py"
+        "::test_a_block_whose_repair_turn_failed_does_not_hold_its_lane"
     ),
 )

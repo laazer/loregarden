@@ -12,7 +12,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.models.domain import (
+    AgentRun,
     AgentSlot,
     Approval,
     ApprovalStatus,
@@ -33,6 +35,7 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.parallel_queue import ParallelQueueService
+from loregarden.services.queue_invariants import ESCALATED_BLOCKS_HOLD_NO_LANE
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.queue_repair import (
     REPAIR_ATTEMPT_CAP,
@@ -43,6 +46,7 @@ from loregarden.services.run_interruption import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
 from tests.factories import make_runnable
+from tests.history_helpers import decision_kinds
 from tests.source_ast import parse_path
 from tests.test_block_repair import (  # noqa: F401 - fixtures are used by name
     REVIEWER,
@@ -557,3 +561,116 @@ def test_a_hold_left_reading_blocked_is_found_and_re_armed(db_session, ticket, m
     db_session.refresh(ticket)
     assert ticket.state is TicketState.IN_PROGRESS
     assert queue_repair.held_but_blocked(db_session) == []
+
+
+# ---- a block settle_block escalated keeps no lane (lg-workflow-integrity-3043) ----
+#
+# Under an orchestrator that could spend the repair turn, `settle_block` already
+# decided the block: armed the repair, or escalated it to a person. The hold used
+# to re-arm an escalated stage 0.2s later and re-dispatch it, so a block reading
+# "blocked for a person" ran again three times per lane occupancy.
+
+USAGE_LIMIT_NO_RESET = (
+    '{"type":"turn.failed","error":{"message":"You\'ve hit your usage limit. Upgrade to Pro '
+    "(https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to "
+    'purchase more credits or try again at 2:20 PM."}}'
+)
+
+
+def _run_in_lane(db_session: Session, ticket: Ticket) -> QueuedRun:
+    lanes = QueueLaneService(
+        db_session, max_concurrent=3, dispatcher=_ClaimingDispatcher(db_session)
+    )
+    lanes.add_to_lane(ticket_id=ticket.id, slot_number=1, auto_repair=True)
+    BuiltinOrchestrator(db_session).execute(
+        ticket, OrchestrationProfile(slug="hold-test"), max_stages=20, auto_repair=True
+    )
+    db_session.refresh(ticket)
+    return db_session.exec(select(QueuedRun).where(QueuedRun.ticket_id == ticket.id)).one()
+
+
+def test_a_block_whose_repair_turn_failed_does_not_hold_its_lane(db_session, ticket, monkeypatch):
+    dispatched = _script(
+        monkeypatch,
+        {
+            WORKER: (RunStatus.FAILED, "", "the tests are red and I could not see why"),
+            REPAIR_AGENT_ID: (RunStatus.FAILED, "", "still red; the fixture is wrong"),
+        },
+    )
+
+    entry = _run_in_lane(db_session, ticket)
+
+    assert dispatched == [WORKER, REPAIR_AGENT_ID]
+    assert "repair_escalated" in decision_kinds(db_session, ticket.id)
+    assert entry.status != QueuePosition.REPAIRING
+    assert entry.repair_route is None
+    assert ticket.state is TicketState.BLOCKED
+    assert ticket.workflow_stage_status is StageStatus.BLOCKED
+
+
+def test_a_usage_limit_with_no_reset_time_does_not_hold_its_lane(db_session, ticket, monkeypatch):
+    """blob-mesh-surface-152: re-run every ~2 min against a provider still refusing."""
+    dispatched = _script(monkeypatch, {WORKER: (RunStatus.FAILED, USAGE_LIMIT_NO_RESET, "")})
+
+    entry = _run_in_lane(db_session, ticket)
+
+    assert dispatched == [WORKER]
+    assert entry.status != QueuePosition.REPAIRING
+    assert ticket.state is TicketState.BLOCKED
+
+
+@pytest.mark.parametrize(("auto_repair", "route"), [(False, RepairRoute.STAGE_RETRY), (True, None)])
+def test_a_failed_runs_route_follows_whether_its_orchestration_could_repair(
+    session, workspace, auto_repair, route
+):
+    """Auto-repair off is the one case where nobody decided the block, so a
+    re-run is how it gets its turn; under auto-repair the settlement stands."""
+    ticket = _ticket(session, workspace.id, "LG-1")
+    _block(session, ticket, message="Agent run failed.")
+    orch = _orch(session, ticket, "orch-1")
+    orch.auto_repair = auto_repair
+    session.add(orch)
+    session.add(
+        AgentRun(
+            run_code="run-1",
+            ticket_id=ticket.id,
+            workspace_id=workspace.id,
+            orchestration_run_id=orch.id,
+            agent_id="implementer",
+            stage_key="implement",
+            status=RunStatus.FAILED,
+        )
+    )
+    session.commit()
+
+    assert resolve_repair_route(session, ticket) is route
+
+
+def test_a_hold_an_older_build_granted_to_an_escalated_block_is_found_and_settled(
+    db_session, ticket, monkeypatch
+):
+    """The invariant's half: a STAGE_RETRY hold on a block whose settlement
+    escalated it (what the old route granted) is settled, and the ticket reads
+    blocked again, instead of being re-dispatched by the next sweep."""
+    _script(
+        monkeypatch,
+        {
+            WORKER: (RunStatus.FAILED, "", "the tests are red and I could not see why"),
+            REPAIR_AGENT_ID: (RunStatus.FAILED, "", "still red; the fixture is wrong"),
+        },
+    )
+    entry = _run_in_lane(db_session, ticket)
+    entry.status = QueuePosition.REPAIRING
+    assert queue_repair.hold_for_repair(db_session, entry, ticket, RepairRoute.STAGE_RETRY) == ""
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.IN_PROGRESS, "the old hold re-armed the escalated stage"
+
+    violations = ESCALATED_BLOCKS_HOLD_NO_LANE.detect(db_session)
+    assert [v.subject_id for v in violations] == [entry.id]
+    assert ESCALATED_BLOCKS_HOLD_NO_LANE.repair(db_session, violations) == 1
+
+    db_session.refresh(entry)
+    db_session.refresh(ticket)
+    assert entry.status != QueuePosition.REPAIRING
+    assert ticket.state is TicketState.BLOCKED
+    assert ESCALATED_BLOCKS_HOLD_NO_LANE.detect(db_session) == []

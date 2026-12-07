@@ -103,7 +103,14 @@ from loregarden.services.run_errors import (
     RunTimeout,
     agent_timeout_message,
 )
-from loregarden.services.run_failure import CHECKOUT_FAILED_PREFIX
+from loregarden.services.run_failure import (
+    CHECKOUT_FAILED_PREFIX,
+    RUN_SETUP_FAILED_PREFIX,
+    SPAWN_FAILED_PREFIX,
+    UNKNOWN_AGENT_PREFIX,
+    UNKNOWN_WORKSPACE_PREFIX,
+    WORKSPACE_MISSING_PREFIX,
+)
 from loregarden.services.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.spec_snapshot import stamp_run_spec
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
@@ -240,7 +247,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=f"Unknown agent: {run.agent_id}",
+                stderr=f"{UNKNOWN_AGENT_PREFIX}{run.agent_id}",
                 advance_workflow=advance_workflow,
             )
 
@@ -249,7 +256,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=f"Unknown workspace for ticket: {ticket.id}",
+                stderr=f"{UNKNOWN_WORKSPACE_PREFIX}{ticket.id}",
                 advance_workflow=advance_workflow,
             )
 
@@ -259,7 +266,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=f"Workspace repo path does not exist: {workspace_root}",
+                stderr=f"{WORKSPACE_MISSING_PREFIX}{workspace_root}",
                 advance_workflow=advance_workflow,
             )
 
@@ -317,7 +324,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=str(exc),
+                stderr=f"{RUN_SETUP_FAILED_PREFIX}{exc}",
                 advance_workflow=advance_workflow,
             )
         with tempfile.TemporaryDirectory(prefix="loregarden-run-") as tmp:
@@ -356,7 +363,7 @@ class CliAgentExecutor:
                 return self.orchestration.complete_run(
                     run,
                     status=RunStatus.FAILED,
-                    stderr=str(exc),
+                    stderr=f"{RUN_SETUP_FAILED_PREFIX}{exc}",
                     advance_workflow=advance_workflow,
                 )
 
@@ -469,7 +476,7 @@ class CliAgentExecutor:
                 return self.orchestration.complete_run(
                     run,
                     status=RunStatus.FAILED,
-                    stderr=f"Failed to spawn agent CLI: {exc}",
+                    stderr=f"{SPAWN_FAILED_PREFIX}{exc}",
                     advance_workflow=advance_workflow,
                 )
 

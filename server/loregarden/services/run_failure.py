@@ -28,6 +28,30 @@ from loregarden.services.cli_auth_errors import is_cli_auth_failure, missing_ada
 #: what tells a harness failure from the agent's own.
 CHECKOUT_FAILED_PREFIX = "Failed to checkout branch: "
 
+#: How the executor (`agents/executors/cli.py`) reports a run it failed before
+#: any agent was spawned. Each one is the control plane's own refusal — an agent
+#: the registry lost, a workspace row or repository that is not there, a CLI the
+#: OS would not start — so the work was never tried, and a repair *agent* turn
+#: cannot clear any of them. They read as WORK until lg-workflow-integrity-3044
+#: (32 blocks on a missing tinkercg checkout, 13 on a path too long to spawn),
+#: and each earned a repair turn that failed the same way. The executor builds
+#: its text from these, so the wording and the classifier cannot drift.
+UNKNOWN_AGENT_PREFIX = "Unknown agent: "
+UNKNOWN_WORKSPACE_PREFIX = "Unknown workspace for ticket: "
+WORKSPACE_MISSING_PREFIX = "Workspace repo path does not exist: "
+SPAWN_FAILED_PREFIX = "Failed to spawn agent CLI: "
+#: A skill the stage names that is not registered, or a CLI invocation that
+#: cannot be resolved (an adapter or model the configuration does not have).
+RUN_SETUP_FAILED_PREFIX = "Could not set up the agent run: "
+PRE_SPAWN_FAILURE_PREFIXES = (
+    CHECKOUT_FAILED_PREFIX,
+    UNKNOWN_AGENT_PREFIX,
+    UNKNOWN_WORKSPACE_PREFIX,
+    WORKSPACE_MISSING_PREFIX,
+    SPAWN_FAILED_PREFIX,
+    RUN_SETUP_FAILED_PREFIX,
+)
+
 #: An integration branch refreshed from its target over conflicts
 #: (`'integration/x' cannot take 'main': merge conflicts in …`). The ticket
 #: branch's own wording is `is_checkout_conflict`; this one names no "before
@@ -47,7 +71,6 @@ _RUN_HARNESS_SIGNATURES = (
     "retriableerror",
     "interrupted by a server restart",
     "invalid mcp configuration",
-    "unknown agent:",
     "no prompt provided",
     "bun could not find a file",
     "killed as a presumed hang",
@@ -60,7 +83,7 @@ def classify_run_failure(text: str) -> BlockKind:
     lowered = message.lower()
     if is_checkout_conflict(message) or _TARGET_CONFLICT.search(message):
         return BlockKind.CONFLICT
-    if lowered.startswith(CHECKOUT_FAILED_PREFIX.lower()):
+    if lowered.startswith(tuple(prefix.lower() for prefix in PRE_SPAWN_FAILURE_PREFIXES)):
         return BlockKind.HARNESS
     if any(sig in lowered for sig in _CREDENTIAL_SIGNATURES) or is_cli_auth_failure(message):
         return BlockKind.HUMAN_ACTION
