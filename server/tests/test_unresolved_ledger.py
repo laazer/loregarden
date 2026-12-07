@@ -570,27 +570,30 @@ def test_a_name_raised_at_a_later_stage_does_not_hold_an_earlier_stage_pass(db_s
     """Only the owning stage can clear a durable name, and rework never routes
     forward, so holding `spec`'s pass on an `implement` name has no exit: the
     pass becomes needs_rework and reroutes to `spec` every round until the cap
-    blocks the ticket. The name stays open and stays in the prompt."""
+    blocks the ticket. The name stays open in the ledger. While the later
+    stage's handoff still reports it, `spec` is shown it but is not held by it;
+    once it is no longer live, `_item_visible` hides it from `spec` as well."""
     ticket, stage, stages = _ticket(db_session, tmp_path)
+    raised = _named(DURABLE, agent_id="backend_implementer", stage_key="implement")
     ledger.persist_unresolved(
         db_session,
         ticket,
-        [_named(DURABLE, agent_id="backend_implementer", stage_key="implement")],
+        [raised],
         ledger.LedgerActor(agent_id="backend_implementer", stage_key="implement"),
     )
-    remaining = ledger.settle_unresolved(
-        db_session,
-        ticket,
-        (),
-        _spec(),
-        current_stage_key="spec",
-        stage_keys_in_order=[item.key for item in stages],
+    order = [item.key for item in stages]
+    held_live = ledger.settle_unresolved(
+        db_session, ticket, [raised], _spec(), current_stage_key="spec", stage_keys_in_order=order
     )
-    assert DURABLE not in [item.name for item in remaining]
-    assert DURABLE in _open_names(db_session, ticket)
+    assert DURABLE not in [item.name for item in held_live]
     assert DURABLE in _visible_names(
-        db_session, ticket, (), current_stage_key="spec", actor=_spec()
+        db_session, ticket, [raised], current_stage_key="spec", actor=_spec()
     )
+    held_gone = ledger.settle_unresolved(
+        db_session, ticket, (), _spec(), current_stage_key="spec", stage_keys_in_order=order
+    )
+    assert DURABLE not in [item.name for item in held_gone]
+    assert DURABLE in _open_names(db_session, ticket)
 
 
 def test_a_name_raised_at_an_earlier_stage_still_holds_a_later_stage_pass(db_session, tmp_path):
