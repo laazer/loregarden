@@ -23,7 +23,7 @@ import { WaitingOnLinks } from "../../waiting/WaitingOnLinks";
 const MOVE_TARGETS: TicketState[] = ["backlog", "in_progress", "blocked", "parked", "done", "wont_do"];
 
 /** Refusal lines the toast renders before it starts counting the rest. */
-const REFUSALS_SHOWN = 2;
+const REFUSALS_SHOWN = 1;
 
 function tileHint(
   node: PlanNode | undefined,
@@ -206,13 +206,19 @@ export function InitiativeBoard({
       }
       const lines = refused.map(([id, result]) => refusalLine(id, result));
       const shown = lines.slice(0, REFUSALS_SHOWN);
-      // `.toast__message` is clipped at 5.8em, about four lines, so an
-      // unbounded list hides most of a realistic batch with nothing saying so
-      // — init-always-on-2 holds 36 of its 102 open items. The trailer counts
-      // what is missing, and `copyMessage` is what makes it true: the Copy
-      // control hands over every line, not the two on screen.
+      // `.toast__message` is clipped at 5.8em, four lines of `--fs-small` in a
+      // 258px content box, and one ~110-character refusal line wraps to about
+      // three of them — init-always-on-2 holds 36 of its 102 open items, so an
+      // unbounded list hides most of a realistic batch. Measured on the live
+      // board, a trailer placed last landed at 88-120px, below the clip: three
+      // refusals AND the notice of their existence were both invisible. The
+      // notice therefore goes FIRST, where the clamp cannot be the thing that
+      // hides it, whatever a refusal line's length turns out to be. It never
+      // joins `copyMessage`: it describes the toast, not the list, and the
+      // Copy control hands over every line rather than the one on screen.
       if (lines.length > shown.length) {
-        shown.push(`+${lines.length - shown.length} more — Copy message for the full list.`);
+        const notice = `${shown.length} of ${lines.length} shown — Copy message for all.`;
+        shown.unshift(notice);
       }
       pushToast({
         tone: "warning",
