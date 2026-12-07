@@ -271,9 +271,11 @@ class TicketUpdateArgs(BaseModel):
     Replaces the stored list; read the ticket first. Reviewers check findings against it.
     """
     no_diff_reason: str | None = None
-    """Why this ticket's own branch changes nothing by design, e.g. its deliverable lands in
-    another repository. Set, the verify and review stages run without a diff instead of blocking
-    on an empty branch, and their agents read this reason. Send "" to clear it.
+    """Why this ticket's own branch changes nothing by design: its deliverable is control-plane
+    state in this repository (an artifact revision, a ticket edit, a workflow-template change),
+    or it lands in another repository. Say which. Set, the verify and review stages run without
+    a diff instead of blocking on an empty branch, and their agents read this reason, judging it
+    against the criteria ledger. Send "" to clear it.
     """
     tags: list[str] | None = None
     """Free-form labels. Replaces the stored tags outright — read the ticket first and resend the

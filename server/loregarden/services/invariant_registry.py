@@ -35,9 +35,13 @@ from loregarden.services.capacity_blocks import (
     capacity_block_violations,
     refile_capacity_violations,
 )
+from loregarden.services.cleared_piece_evidence import CLEARED_PIECES_NAME_ADMITTED_EVIDENCE
 from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
-from loregarden.services.closed_ticket_cards import CLOSED_TICKETS_HOLD_NO_PENDING_CARDS
+from loregarden.services.closed_ticket_cards import (
+    CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
+)
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.codex_pin_invariant import NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL
 from loregarden.services.decision_fold_invariant import QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM
@@ -77,6 +81,7 @@ from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRE
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
 from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.overlap_order_invariant import NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.parallel_queue import (
     last_lane_entry,
@@ -85,8 +90,13 @@ from loregarden.services.parallel_queue import (
 )
 from loregarden.services.parent_gate_dispatch import PARENTS_RUN_THEIR_OWED_GATE
 from loregarden.services.parked_stage_resume import rerun_unasked_awaits, resume_stranded_stages
+from loregarden.services.pre_spawn_failure_invariant import (
+    BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
+    PRE_SPAWN_FAILURES_ARE_NOT_WORK,
+)
 from loregarden.services.proven_evidence_ledger import PROVEN_EVIDENCE_IS_NOT_HELD_OPEN
 from loregarden.services.queue_invariants import (
+    ESCALATED_BLOCKS_HOLD_NO_LANE,
     HELD_REPAIRS_READ_IN_PROGRESS,
     SETTLED_HOLDS_READ_BLOCKED,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
@@ -162,6 +172,7 @@ from loregarden.services.unresolved_ledger import (
 )
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
+from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
 from loregarden.services.worktree_invariants import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     CHECKOUTS_KEEP_THEIR_BRANCH,
@@ -1368,6 +1379,7 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
+    CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
     EXTERNAL_RUNS_RECORD_THEIR_START,
     QUEUED_OVERRIDES_APPLY,
@@ -1376,6 +1388,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     HELD_REPAIRS_READ_IN_PROGRESS,
     SETTLED_HOLDS_READ_BLOCKED,
+    ESCALATED_BLOCKS_HOLD_NO_LANE,
     EXHAUSTED_GATES_BLOCK,
     EVERY_BLOCK_IS_SETTLED,
     UNAVAILABLE_GATES_ARE_NOT_WORK,
@@ -1408,10 +1421,12 @@ INVARIANTS: tuple[Invariant, ...] = (
     BLOCK_REASONS_NAME_A_CAUSE,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     AWAITING_STAGES_ARE_ASKED,
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
     HELD_TICKETS_RESUME,
+    WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
@@ -1434,6 +1449,8 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDED_WORK_REACHES_THE_BASE,
     RUNS_COMPLETE_ONCE,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
+    PRE_SPAWN_FAILURES_ARE_NOT_WORK,
+    BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     IDLE_TICKETS_ARE_HELD,
@@ -1450,4 +1467,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     PARKED_STARTS_KEEP_THEIR_KEY,
+    NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
 )

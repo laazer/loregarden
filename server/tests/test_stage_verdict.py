@@ -21,7 +21,9 @@ from loregarden.agents.registry import SPEC_AGENT_ID, UI_DESIGN_AGENT_ID
 from loregarden.agents.stage_context import build_orchestration_context
 from loregarden.models.domain import (
     AgentRun,
+    BlockKind,
     ClassifyRoute,
+    GateOutcome,
     GitBoundary,
     ParallelAgentSpec,
     StageReportStatus,
@@ -52,6 +54,7 @@ from loregarden.services.stage_verdict import (
 )
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session
+from tests.gate_evidence_helpers import commit, record_gate
 
 # --------------------------------------------------------------------------- #
 # Helpers
@@ -1289,3 +1292,42 @@ def test_unresolved_context_lines_reads_visible_unresolved():
         if isinstance(sub, ast.Call)
     }
     assert "visible_unresolved" in called
+
+
+# --------------------------------------------------------------------------- #
+# Recorded-check signals carried from main (AC10)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status", "block_kind"),
+    [
+        (GateOutcome.FAILED, StageReportStatus.NEEDS_REWORK, None),
+        (GateOutcome.UNAVAILABLE, StageReportStatus.BLOCKED, BlockKind.HARNESS),
+    ],
+)
+def test_a_check_recorded_as_not_passing_on_this_tree_refuses_a_pass(
+    db_session, git_repo, outcome, status, block_kind
+):
+    """AC10: a claimed pass cannot stand over a check recorded against its exact tree."""
+    ticket, stage, _ = _ticket(db_session, git_repo, repo_path=str(git_repo))
+    record_gate(db_session, ticket, outcome, message="E501 line too long", command="ruff")
+    signals = [s for s in _collect(db_session, ticket, stage) if s.source == "recorded_check"]
+    assert [(s.outcome, s.block_kind) for s in signals] == [(status, block_kind)]
+    assert "E501 line too long" in signals[0].detail
+    assert derive_verdict(_collect(db_session, ticket, stage)).status is status
+
+
+def test_a_check_recorded_on_an_earlier_commit_does_not_refuse_a_pass(db_session, git_repo):
+    """AC10: the stage changed the tree; the next gate judges it, not the old record."""
+    ticket, stage, _ = _ticket(db_session, git_repo, repo_path=str(git_repo))
+    record_gate(db_session, ticket, GateOutcome.FAILED, message="E501", command="ruff")
+    commit(git_repo)
+    assert _verdict(db_session, ticket, stage).status is StageReportStatus.PASS
+
+
+def test_a_check_recorded_on_a_dirty_tree_does_not_refuse_a_pass(db_session, git_repo):
+    ticket, stage, _ = _ticket(db_session, git_repo, repo_path=str(git_repo))
+    record_gate(db_session, ticket, GateOutcome.FAILED, message="E501", command="ruff")
+    (git_repo / "fix.txt").write_text("fixed", encoding="utf-8")
+    assert _verdict(db_session, ticket, stage).status is StageReportStatus.PASS

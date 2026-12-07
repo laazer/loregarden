@@ -58,19 +58,23 @@ from loregarden.services.invariant_registry import (
     AWAITING_STAGES_ARE_ASKED,
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
     BLOCK_REASONS_NAME_A_CAUSE,
+    BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     DONE_TICKETS_CARRY_NO_BLOCK,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
+    ESCALATED_BLOCKS_HOLD_NO_LANE,
     EVERY_BLOCK_IS_SETTLED,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     EXHAUSTED_GATES_BLOCK,
@@ -92,6 +96,7 @@ from loregarden.services.invariant_registry import (
     LANDINGS_CARRY_THE_WORK,
     LANDINGS_SURVIVE_THEIR_BRANCH,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
+    NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
@@ -103,6 +108,7 @@ from loregarden.services.invariant_registry import (
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
     PARENTS_RUN_THEIR_OWED_GATE,
     PARKED_STARTS_KEEP_THEIR_KEY,
+    PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
     PUBLISH_CARDS_CLOSE,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
@@ -135,6 +141,7 @@ from loregarden.services.invariant_registry import (
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
+    WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
@@ -250,6 +257,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # independent of the ghost-lane detector above: that one reads `agent_slots`
     # rows naming no occupant, this one reads a held entry against its ticket's
     # state, so either order gives the same answer.
+    # Before the re-arm below and the drive: a hold an older build granted to a
+    # block its settlement had escalated is settled, not re-dispatched (3043).
+    _invariant(ESCALATED_BLOCKS_HOLD_NO_LANE),
     _invariant(HELD_REPAIRS_READ_IN_PROGRESS),
     # Before the lanes are driven: a waiting entry whose own run is live would be
     # started a second time by that pass.
@@ -415,6 +425,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Its stage cards close with it: an answer to one would re-run a stage a
     # closed ticket refuses (lg-carry-product-887's verify decision).
     _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_CARDS),
+    # So do its stage-bound handovers: the stage they hand work to will not run
+    # again (lg-durable-remote-3003's review.yaml handover).
+    _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS),
     # One choice is one inbox item: a question and a decision offering the same
     # options on one stage are folded by their writers (lg-tickets-reach-2972).
     _invariant(QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM),
@@ -430,6 +443,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     _invariant(HELD_TICKETS_RESUME),
     _invariant(UNDECIDED_FINDINGS_DO_NOT_RUN),
     _invariant(CLOSED_TICKETS_TAKE_NO_ANSWERS),
+    # A resolved piece whose stored ticket evidence sits outside the
+    # admitted set — usually an edge unlinked after the clear. Report-only.
+    _invariant(CLEARED_PIECES_NAME_ADMITTED_EVIDENCE),
     # An override queued behind a run that ended outside completion.
     _invariant(QUEUED_OVERRIDES_APPLY),
     # A finding whose source finished without a scope round: the decision it
@@ -498,6 +514,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After RUNS_COMPLETE_ONCE, which may settle a run; at boot too, since the
     # repair is also the backfill of runs failed before the guard.
     _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND),
+    # After the backfill above, which classifies with the same function: a run
+    # refused before its agent started that still reads as work, then the block
+    # settled from such a run (lg-workflow-integrity-3044).
+    _invariant(PRE_SPAWN_FAILURES_ARE_NOT_WORK),
+    _invariant(BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND),
     # After the failure-kind guard: a terminal run whose usage_status is still
     # UNKNOWN means a writer skipped record_usage / mark_usage_absent
     # (lg-cycles-one-2849). Report-only; historical UNKNOWN rows are left.
@@ -507,6 +528,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # PENDING with no block, as the stop would have.
     _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
     _invariant(IDLE_TICKETS_ARE_HELD),
+    # A ticket the workspace readiness check holds for a gap it no longer finds:
+    # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
+    _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
     # A start's idempotency key on a claim that never ran, or missing from the run
     # a lane started for it: a retry would replay nothing, or start a second run
     # (lg-workflow-integrity-2797).
@@ -516,6 +540,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # requeue, a hand move): every answer on it would move a stage it no longer
     # describes (lg-workflow-integrity-2759). Closed as superseded.
     _invariant(STALE_PARKS_ARE_CLOSED),
+    # An ordering edge a no-diff ticket got from prose its plan wrote
+    # ("server/loregarden/ — UNTOUCHED"), holding it behind siblings it shares
+    # no file with (lg-intervention-guards-3014). Removed.
+    _invariant(NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP),
     # A ticket re-blocked on a report its stage's requeue superseded: the
     # orchestrator's pass read the old run's `report:blocked` (blob-sprite-studio-227).
     # Report-only: running the stage again is the operator's call.

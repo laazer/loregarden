@@ -40,9 +40,14 @@ from loregarden.models.domain import (
 )
 from loregarden.services import workspace_readiness
 from loregarden.services.doctor import CHECKS, run_checks
+from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.readiness_gate import block_if_unready
 from loregarden.services.workflow_state import initial_stages_json
+from loregarden.services.workspace_hold_invariant import (
+    WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+    stale_workspace_holds,
+)
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, select
 
@@ -80,11 +85,15 @@ def _git_init(path: Path) -> Path:
     return path
 
 
-def _declare_both(repo: Path) -> None:
+def _declare_instance(repo: Path) -> None:
     (repo / ".loregarden").mkdir(exist_ok=True)
     (repo / ".loregarden" / "instances.yaml").write_text(
         textwrap.dedent(INSTANCES_YAML), encoding="utf-8"
     )
+
+
+def _declare_both(repo: Path) -> None:
+    _declare_instance(repo)
     (repo / ".loregarden" / "review.yaml").write_text(
         json.dumps({"launch": {"command": ["npm", "run", "dev"]}}), encoding="utf-8"
     )
@@ -236,7 +245,9 @@ def test_missing_declarations_hold_a_ticket_whose_design_names_a_surface(
         answers.return_value.no_change_reason = ""
         assert _hold(db_session, ticket) is True
 
-    _assert_held_once(db_session, ticket, "instances.yaml", "review.yaml", "Commit")
+    reason = _assert_held_once(db_session, ticket, "instances.yaml", "Commit")
+    # The Review page's runner: no agent launches it, so it is never owed.
+    assert "review.yaml" not in reason, reason
 
 
 # ---- what must NOT hold -----------------------------------------------------------
@@ -304,6 +315,25 @@ def test_declared_files_satisfy_the_visual_check(db_session: Session, tmp_path: 
         assert _hold(db_session, ticket) is False
 
 
+def test_an_instance_with_no_review_runner_satisfies_the_visual_check(
+    db_session: Session, tmp_path: Path, gates
+):
+    """loregarden's own shape: launchable instance templates and no review.yaml.
+
+    Owing the runner held lg-work-model-2925, lg-reference-sources-358 and
+    lg-reference-sources-1912 on 2026-12-06, although loregarden's lane had
+    captured eleven times through its instances with no review.yaml.
+    """
+    repo = _git_init(tmp_path / "repo")
+    _declare_instance(repo)
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        assert _hold(db_session, ticket) is False
+    assert _cards(db_session, ticket) == []
+
+
 def test_repo_and_gate_commands_are_asked_before_the_first_stage_only(
     db_session: Session, tmp_path: Path, gates
 ):
@@ -327,7 +357,7 @@ def test_every_missing_piece_lands_on_one_card(db_session: Session, tmp_path: Pa
         answers.return_value.no_change_reason = ""
         assert _hold(db_session, ticket) is True
 
-    _assert_held_once(db_session, ticket, "ci/missing-gate.sh", "review.yaml", workspace.slug)
+    _assert_held_once(db_session, ticket, "ci/missing-gate.sh", "instances.yaml", workspace.slug)
 
 
 # ---- AC3: the doctor reports the same checks --------------------------------------
@@ -374,7 +404,19 @@ def test_the_doctor_warns_on_missing_declarations_for_a_visual_workflow(
     finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
 
     assert finding.status is DoctorStatus.WARN
-    assert "review.yaml" in finding.finding
+    assert "instances.yaml" in finding.finding
+    assert "review.yaml" not in finding.finding
+
+
+def test_the_doctor_passes_a_workspace_with_an_instance_and_no_review_runner(
+    db_session: Session, tmp_path: Path, gates
+):
+    repo = _git_init(tmp_path / "repo")
+    _declare_instance(repo)
+
+    finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
+
+    assert finding.status is DoctorStatus.PASS, finding.finding
 
 
 def test_the_doctor_passes_a_ready_workspace(db_session: Session, tmp_path: Path, gates):
@@ -481,3 +523,50 @@ def test_a_check_that_is_genuinely_broken_still_reads_as_a_bug_in_the_check(
 
     assert finding.status is DoctorStatus.FAIL
     assert "bug in the check itself" in finding.remediation
+
+
+# ---- lg-intervention-guards-3027: a hold whose gap is gone is reported -------------
+
+
+def test_a_hold_whose_gap_closes_is_reported_until_the_ticket_is_resumed(
+    db_session: Session, tmp_path: Path, gates
+):
+    """Held by the real writer for a missing instance; the file is then committed.
+
+    Nothing re-asks once the gap closes, so the ticket waits on a card whose fix
+    is already in. lg-work-model-2925 and lg-reference-sources-1912 sat there for
+    a review.yaml the check no longer owes.
+    """
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        assert _hold(db_session, ticket) is True
+
+        assert stale_workspace_holds(db_session) == [], "the gap is real while it stands"
+
+        _declare_instance(repo)
+        (violation,) = stale_workspace_holds(db_session)
+
+    assert violation.ticket_id == ticket.id
+    assert ticket.external_id in violation.detail
+
+
+def test_a_block_that_is_not_a_workspace_hold_is_not_reported(
+    db_session: Session, tmp_path: Path, gates
+):
+    repo = _git_init(tmp_path / "repo")
+    _declare_instance(repo)
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)))
+    ticket.state = TicketState.BLOCKED
+    ticket.block_kind = BlockKind.HUMAN_ACTION
+    ticket.blocking_issues = "Workspace keys need rotating before this can ship."
+    db_session.add(ticket)
+    db_session.commit()
+
+    assert stale_workspace_holds(db_session) == []
+
+
+def test_the_stale_hold_invariant_is_registered_report_only():
+    assert WORKSPACE_HOLDS_NAME_A_LIVE_GAP in INVARIANTS
+    assert WORKSPACE_HOLDS_NAME_A_LIVE_GAP.repair is None

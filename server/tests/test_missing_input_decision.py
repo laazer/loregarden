@@ -10,6 +10,7 @@ the plain requeue, which is right once a person writes them.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +21,7 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    OrchestratorDecision,
     StageStatus,
     Ticket,
     TicketState,
@@ -29,7 +31,12 @@ from loregarden.models.domain import (
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.block_classification import PARK_OPTION
 from loregarden.services.criterion_gate import before_next_stage
-from loregarden.services.missing_input_decision import CLOSE_DONE_OPTION, CONTINUE_OPTION
+from loregarden.services.missing_input_decision import (
+    CLOSE_DONE_OPTION,
+    CONTINUE_OPTION,
+    is_missing_input_answer,
+    outcome_of,
+)
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.seed import seed_database
 from loregarden.services.ticket_worktree import TicketCheckout
@@ -204,11 +211,98 @@ def test_continuing_without_a_diff_records_why_and_lets_the_stage_run(db_session
 
 
 def test_continuing_with_only_the_pick_still_records_a_reason(db_session, ticket, checkout):
+    """The pick alone is a reason: it says the deliverable is not the tree.
+
+    lg-code-knowledge-2653 changed WHICH reason is recorded — see
+    `test_the_recorded_reason_names_both_cases_and_asserts_neither` below — so
+    this one only pins that something is recorded and that the pick's own text
+    is not what gets stored on the ticket.
+    """
     _answer(db_session, _block(db_session, ticket), CONTINUE_OPTION)
 
     db_session.refresh(ticket)
-    assert "outside its branch by design" in ticket.no_diff_reason
+    assert ticket.no_diff_reason
     assert CONTINUE_OPTION not in ticket.no_diff_reason
+
+
+# --- lg-code-knowledge-2653: both cases, everywhere -------------------------
+#
+# The picks and the sentence they write onto the ticket are the operator's half
+# of the same class the readiness messages carry (see
+# `test_stage_readiness.py`): an empty-by-design branch framed as "another
+# repository" describes nothing about a ticket whose deliverable is
+# control-plane state in THIS repository.
+
+#: The spellings before this ticket. Pinned so a compatibility spelling cannot
+#: be kept quietly: criterion 7 forbids one, because it would be the only thing
+#: keeping the mis-framing alive, and measured 0 stored approvals carry them.
+_OLD_CONTINUE = (
+    "Continue without a diff: its work lands outside this branch by design "
+    "(record that as the ticket's no_diff_reason, then run the refused stage)"
+)
+_OLD_CLOSE = (
+    "Close it as done: the work needed no change on this branch "
+    "(it lives in another repository, or nothing here needed changing) and its criteria are met"
+)
+
+
+def test_the_two_picks_read_verbatim():
+    """Criterion 7. These are what an operator reads in the approvals inbox, and
+    the Continue pick is where they learn the control-plane route exists."""
+    assert CONTINUE_OPTION == (
+        "Continue without a diff: this ticket's deliverable is not the tree — "
+        "control-plane state, or another repository (record which as the ticket's "
+        "no_diff_reason, then run the refused stage)"
+    )
+    assert CLOSE_DONE_OPTION == (
+        "Close it as done: the work needed no change on this branch (its deliverable is "
+        "control-plane state, it lives in another repository, or nothing here needed "
+        "changing) and its criteria are met"
+    )
+
+
+def test_no_second_spelling_of_either_pick_is_accepted():
+    """Criterion 7, the half a verbatim assertion cannot see: both literals are
+    matched by string EQUALITY, so an implementation that keeps the old text as
+    a second accepted answer satisfies the test above and leaves the
+    mis-framing on screen for anyone whose card predates the change. Nothing
+    stored carries them (measured: 0 rows), so nothing needs them."""
+    assert not is_missing_input_answer(_OLD_CONTINUE)
+    assert not is_missing_input_answer(_OLD_CLOSE)
+    assert outcome_of(_OLD_CLOSE) is not OrchestratorDecision.CLOSED_AFTER_DECISION
+    # The new ones are of course still recognised, and still act as themselves.
+    assert is_missing_input_answer(CONTINUE_OPTION)
+    assert is_missing_input_answer(CLOSE_DONE_OPTION)
+    assert outcome_of(CLOSE_DONE_OPTION) is OrchestratorDecision.CLOSED_AFTER_DECISION
+
+
+def test_the_recorded_reason_names_both_cases_and_asserts_neither(db_session, ticket, checkout):
+    """Criterion 10 / R5. The sentence written ONTO the ticket is rendered again
+    in `TicketDetailsModal` and in the `## No diff by design` prompt block, so
+    it is read by a person and by every later agent. It used to assert "this
+    ticket's work lands outside its branch by design", which is narrower than
+    the pick the operator just made: the pick offers two cases and does not say
+    which, so neither may the sentence."""
+    _answer(db_session, _block(db_session, ticket), CONTINUE_OPTION)
+
+    db_session.refresh(ticket)
+    reason = ticket.no_diff_reason
+    assert re.search(r"control[- ]plane", reason, re.IGNORECASE), reason
+    assert "another repository" in reason, reason
+    assert "lands outside its branch by design" not in reason, reason
+
+
+def test_the_recorded_reason_still_carries_the_operator_s_own_words(db_session, ticket, checkout):
+    """Criterion 10's other half. The pick says where; their words say what, and
+    a bare relayed "yes" is not a reason on its own — so widening the sentence
+    must not cost it the half that carries the detail."""
+    _answer_with_words(
+        db_session, _block(db_session, ticket), CONTINUE_OPTION, "it is the workflow template"
+    )
+
+    db_session.refresh(ticket)
+    assert "it is the workflow template" in ticket.no_diff_reason
+    assert re.search(r"control[- ]plane", ticket.no_diff_reason, re.IGNORECASE)
 
 
 def test_a_missing_criterion_alone_keeps_the_plain_requeue(db_session, ticket, checkout):

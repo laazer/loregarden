@@ -38,6 +38,13 @@ lg-carry-product-887's verify decision sat pending for hours after it was
 closed by hand over it. They are ignored with a reason, as Ignore would; on a
 closed ticket that answers no waiter (`approval_ignore.ignore_effect`).
 
+A human-action card filed against one of the ticket's stages (a handover, or the
+monitor's refused autofix) closes too: the work it hands over is owed to a stage
+that will not run again. lg-durable-remote-3003's "commit review.yaml before
+'spec' can run" stayed pending after 3003 was done. A human-action card with no
+stage is the tree's (a failed publish, a merge-queue or conflict card on a
+root): it outlives the close, because the root closing is when it matters most.
+
 Registered on the session rather than at the writers, as `workflow_pin_guard`
 is on the mapper: there are a dozen writers of `tickets.state` and of
 `stages_json`, so a new one inherits this rather than remembering it. It works
@@ -53,6 +60,7 @@ from dataclasses import dataclass
 from loregarden.models.domain import (
     STAGE_RERUNNING_APPROVAL_KINDS,
     Approval,
+    ApprovalKind,
     ApprovalStatus,
     StageStatus,
     Ticket,
@@ -61,7 +69,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.block_kinds import is_block_pointer
 from loregarden.models.domain.enums import utcnow
-from sqlalchemy import event, inspect, select
+from sqlalchemy import ColumnElement, and_, event, inspect, or_, select
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import UOWTransaction
 
@@ -203,27 +211,46 @@ def close_stale_card(approval: Approval, ticket: Ticket) -> bool:
         return False
     if approval.status != ApprovalStatus.PENDING:
         return False
-    if approval.kind not in STAGE_RERUNNING_APPROVAL_KINDS:
+    if not closes_with_ticket(approval):
         return False
     approval.status = ApprovalStatus.IGNORED
     approval.resolved_at = utcnow()
     approval.resolved_by = CARD_CLOSED_WITH_TICKET
-    reason = (
-        f"Closed with the ticket: {ticket.external_id} is {ticket.state.value}, "
-        f"so an answer can no longer re-run '{approval.stage_key}'."
+    consequence = (
+        f"so '{approval.stage_key}', which this hands work over to, will not run again."
+        if approval.kind == ApprovalKind.HUMAN_ACTION
+        else f"so an answer can no longer re-run '{approval.stage_key}'."
     )
+    reason = f"Closed with the ticket: {ticket.external_id} is {ticket.state.value}, {consequence}"
     approval.response_json = json.dumps({"ignored_reason": reason})
     return True
 
 
+def closes_with_ticket(approval: Approval) -> bool:
+    """A card that only means something while its ticket's stages can still run."""
+    if approval.kind in STAGE_RERUNNING_APPROVAL_KINDS:
+        return True
+    return approval.kind == ApprovalKind.HUMAN_ACTION and approval.stage_key != ""
+
+
+def stage_bound_human_action_clause() -> ColumnElement[bool]:
+    """A human-action card filed against one of its ticket's stages."""
+    return and_(Approval.kind == ApprovalKind.HUMAN_ACTION, Approval.stage_key != "")
+
+
+def closes_with_ticket_clause() -> ColumnElement[bool]:
+    """`closes_with_ticket` as a query predicate."""
+    return or_(Approval.kind.in_(STAGE_RERUNNING_APPROVAL_KINDS), stage_bound_human_action_clause())
+
+
 def pending_stage_cards(session: OrmSession, ticket_id: str) -> list[Approval]:
-    """A ticket's pending cards whose answer would re-run a stage."""
+    """A ticket's pending cards that close with it (`closes_with_ticket`)."""
     return list(
         session.scalars(
             select(Approval)
             .where(Approval.ticket_id == ticket_id)
             .where(Approval.status == ApprovalStatus.PENDING)
-            .where(Approval.kind.in_(STAGE_RERUNNING_APPROVAL_KINDS))
+            .where(closes_with_ticket_clause())
         ).all()
     )
 
