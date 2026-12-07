@@ -131,7 +131,33 @@
    "stage_key": "review",
    "system": false,
    "title": "stage_thrash:review:0"
+  },
+  {
+   "commit_sha": "",
+   "content": {},
+   "content_bytes": 2,
+   "created_at": "2026-09-28T00:00:00Z",
+   "evidence_kind": "",
+   "id": "835f2045-1aea-5259-b297-42ab4e5ca763",
+   "kind": "rework_feedback",
+   "run_id": null,
+   "stage_key": null,
+   "system": false,
+   "title": "Rework feedback \u2014 plan-synthesis"
+  },
+  {
+   "commit_sha": "",
+   "content": {},
+   "content_bytes": 2,
+   "created_at": "2026-09-28T00:00:00Z",
+   "evidence_kind": "",
+   "id": "0d31596b-c709-5656-9fc1-ea2a9a822947",
+   "kind": "rework_feedback",
+   "run_id": null,
+   "stage_key": null,
+   "system": false,
+   "title": "Rework feedback \u2014 plan-synthesis"
   }
  ],
- "total": 5
+ "total": 7
 }

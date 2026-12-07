@@ -56,7 +56,7 @@ def test_learning_confidence_describe_sentence_unchanged_with_record_attached():
     """
     from datetime import datetime, timezone
 
-    from loregarden.models.domain import LearningOutcomeRung
+    from loregarden.models.domain import OutcomeRung
     from loregarden.services.learning_confidence import (
         UNOBSERVED,
         Observation,
@@ -67,7 +67,7 @@ def test_learning_confidence_describe_sentence_unchanged_with_record_attached():
     assert describe(UNOBSERVED) == "no observed outcomes yet"
     obs = [
         Observation(
-            rung=LearningOutcomeRung.CLEAN_PASS,
+            rung=OutcomeRung.CLEAN_PASS,
             observed_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
         )
         for _ in range(3)

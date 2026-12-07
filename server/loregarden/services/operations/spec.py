@@ -167,6 +167,37 @@ class OperationId(StrEnum):
     REVIEW_PREVIEW_STATUS = "review_preview_status"
     REVIEW_PREVIEW_START = "review_preview_start"
     REVIEW_CAPTURE_PAGES = "review_capture_pages"
+    #: The three records a stage writes and a `missing_*` hold reads back
+    #: (`visual_qa_operations.py`, `ux_answers_operations.py`,
+    #: `fix_coverage_operations.py`). Each is refused ON WRITE with its ticket
+    #: named, which is what `Operation.ticket_named_refusal` below exists for.
+    VISUAL_QA_RESULT_RECORD = "visual_qa_result_record"
+    UX_ANSWERS_RECORD = "ux_answers_record"
+    FIX_COVERAGE_RECORD = "fix_coverage_record"
+
+
+@dataclass(frozen=True)
+class TicketNamedRefusal:
+    """An operation's declaration that its args refusals name its ticket.
+
+    `run_operation` validates before the handler runs, so a `ValidationError`
+    ordinarily carries no ticket id. A record that is refused on write owes the
+    opposite contract: the stage that sent the bad payload must be told, in the
+    same turn, which ticket was not recorded — otherwise a half-read record
+    fails later and blames the wrong stage.
+
+    Declared here rather than sniffed from a `ticket_id` key in the arguments.
+    16 operations take a `ticket_id`, and a sniff would change the exception
+    type and the message of every one of them, and put a database read on ~20
+    failure paths, with no test asking for it.
+    """
+
+    #: The argument that names the ticket.
+    ticket_arg: str
+    #: The words the refusal opens with: "<subject> for <external id> not
+    #: recorded: <reason>; <reason>". One subject per operation, because one
+    #: hardcoded wording in `run_operation` would misname two of the three.
+    subject: str
 
 
 @dataclass(frozen=True)
@@ -194,6 +225,10 @@ class Operation:
     #: ticket page with its detail). The effect is one; the reply is the
     #: transport's. A transport absent here gets the result as it is.
     replies: Mapping[Transport, Callable[[Session, Any], Any]] = field(default_factory=dict)
+    #: Opt in to naming this operation's ticket when its args are refused. None
+    #: — the default, and ~20 operations' answer — leaves the validation-failure
+    #: path byte-identical: the raw `ValidationError`, and no ticket resolved.
+    ticket_named_refusal: TicketNamedRefusal | None = None
 
 
 class OperationUnavailable(Exception):  # noqa: N818 — reads as the condition, like StopIteration

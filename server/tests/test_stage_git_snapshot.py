@@ -32,7 +32,7 @@ from loregarden.agents.executors import stage_turn
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.executors.run_evidence import record_run_evidence
 from loregarden.config import settings
-from loregarden.mcp.ux_answers_tools import HANDLERS as UX_ANSWERS_HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -173,8 +173,9 @@ def _record_ux_waivers(engine, ticket_ids: tuple[str, ...]) -> None:
     `ui-design` and leave the ceiling divided by too few runs."""
     with Session(engine) as session:
         for ticket_id in ticket_ids:
-            UX_ANSWERS_HANDLERS["loregarden_record_ux_answers"](
+            execute_tool(
                 session,
+                "loregarden_record_ux_answers",
                 {
                     "ticket_id": ticket_id,
                     "no_change_reason": "Git-ceiling fixture; the stubbed agents change no surface",

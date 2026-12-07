@@ -14,7 +14,7 @@ import subprocess
 from unittest import mock
 
 import pytest
-from loregarden.mcp.ux_answers_tools import HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
@@ -22,7 +22,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import git_automation
+from loregarden.services import git_automation, ux_answers
 from loregarden.services.git_automation import GENERATED_END, GENERATED_START
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.publish_tree import publish_tree
@@ -134,7 +134,7 @@ def tree_fixture(session, workspace, repo):
 
 
 def _record(session, ticket, **answers) -> str:
-    return HANDLERS[RECORD](session, {"ticket_id": ticket.external_id, **answers})
+    return execute_tool(session, RECORD, {"ticket_id": ticket.external_id, **answers})
 
 
 def _changed(repo, target) -> list[str]:
@@ -320,3 +320,72 @@ def test_the_record_and_the_ci_check_agree(answers):
 )
 def test_the_surface_predicate_matches_the_check(path):
     assert is_surface(path) == check.is_surface(path)
+
+
+# --- lg-carry-product-2709 R2: the section keeps its same three lines -------------
+
+
+#: The fields that ticket adds to the design output. Named as strings so this
+#: module keeps collecting while the implementation is red.
+_SURFACE_RECORD_FIELDS = {
+    "primary_target": SURFACE,
+    "related_targets": ["client/src/components/review/LaneRow.tsx"],
+    "mode": "operate",
+    "signature_move": ["the lane strip's severity gradient"],
+    "standard_components": ["Button", "Select"],
+    "global_system_effect": "scoped_adaptation",
+    "global_system_note": (
+        "Approved by the product owner against revision 11; reaches the dashboard only."
+    ),
+}
+
+
+def test_a_record_carrying_the_new_surface_fields_still_publishes_the_same_three_lines(
+    session, workspace, repo, tree, github
+):
+    """R2: "`tree_ux_section` still renders its same three lines".
+
+    Adding the as-built disposition or the mode to the PR section is named out
+    of scope on that ticket, and it is not a cosmetic difference: the "PR UX
+    section" check parses a field to its LINE END, so a fourth field line is
+    either ignored or a parse failure in CI, on a tree PR nobody wrote by hand.
+    """
+    ms, c1, target = tree
+    _record(session, c1, **ANSWERS, **_SURFACE_RECORD_FIELDS)
+
+    outcome = publish_tree(session, ms, workspace)
+
+    assert outcome.ok, outcome.detail
+    assert check.problems(github.body, _changed(repo, target)) == []
+    for field in ("primary_target", "operate", "signature_move", "scoped_adaptation"):
+        assert field not in github.body, f"{field} reached the PR section"
+
+
+def test_an_amended_record_publishes_no_as_built_line(session, workspace, repo, tree, github):
+    """The same rule for the amendment, which is the half a reader would expect
+    to see in the PR and which this ticket deliberately does not add.
+
+    Worth a follow-up ticket; no criterion here asks for it, and a section that
+    grows a line nobody specified is how the three answers became a form.
+    """
+    ms, c1, target = tree
+    _record(session, c1, **ANSWERS, **_SURFACE_RECORD_FIELDS)
+    ux_answers.amend_with_built_surface(
+        session,
+        c1,
+        ux_answers.BuiltSurface.model_validate(
+            {
+                "recorded_from": SURFACE,
+                "measured_values": [{"name": "content max width", "value": "90rem"}],
+                "disposition": "ship_with_fixes",
+                "requested_fixes": ["raise the gutter"],
+                "standard_components_only": True,
+            }
+        ),
+    )
+
+    assert publish_tree(session, ms, workspace).ok
+
+    assert check.problems(github.body, _changed(repo, target)) == []
+    assert "ship_with_fixes" not in github.body
+    assert "built_surface" not in github.body

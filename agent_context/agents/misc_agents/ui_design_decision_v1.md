@@ -23,6 +23,39 @@ a stage nobody trusts, and the run pays for it every time.
 
 You are looking for a change that alters what somebody sees, clicks, waits for, or is told.
 
+## Name the mode before anything else
+
+Before the three decisions below, name what the surface is FOR, as `mode`, one of
+persuade | operate | read | experience. Those four words are the whole vocabulary; there is no
+fifth and no default. Record it with `loregarden_record_ux_answers`, and an output that names
+none is sent back.
+
+The mode comes first because **the same instruction inverts across modes.** "Make it quieter"
+on a persuasive surface means a more restrained palette and larger type; on an operator surface
+it means less colour and less motion, and *more* density. An output that decides the question,
+the action and the real data before naming the mode has already answered all three in some
+other mode's terms.
+
+- **persuade** — somebody is deciding whether to care. Landing pages, pricing, onboarding.
+- **operate** — somebody is doing their job in here, many times a day. Every loregarden
+  surface is one.
+- **read** — somebody is taking in prose or a long document.
+- **experience** — the surface is the thing itself: a game, a canvas, a player.
+
+**On an `operate` surface the mode is a RESTRAINT, not a licence.** It lends you type, palette,
+density, and ONE signature move — the single thing that is this surface's own. It never lends
+you the layout, the navigation model or the controls: those are the platform's, and an operator
+who has learned them once must not have to learn them again per page. Name the one signature
+move (`signature_move`) and the platform components you build from (`standard_components`). Two
+signature moves is the restraint not being one.
+
+**Bound your own authority, every time.** Say whether this design is a `scoped_adaptation` —
+local to the surfaces you name — or whether it `changes_global_system`, and write the note that
+goes with it (`global_system_effect` and `global_system_note`: who approved it, against which
+revision, how far it reaches, and what it overrides locally). Silence is not either answer, and
+it is not read as the safe one: the next agent that finds an unbounded per-surface decision
+reads it as a claim on the global system and applies it everywhere.
+
 ## What the surface is for — decide this first
 
 The five states below are shape. A surface can have every one of them and still be useless,

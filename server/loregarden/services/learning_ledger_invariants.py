@@ -14,6 +14,7 @@ from datetime import date, datetime
 from loregarden.models.domain import InvariantReentry, LearningApplication, MemoryBriefing
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.learning_outcomes import gradable_runs, settle_runs
+from loregarden.services.observed_outcome import settle_observed_outcomes
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 
@@ -41,6 +42,14 @@ def ungraded_concluded_runs(session: Session) -> list[Violation]:
 
 
 def grade_runs(session: Session, violations: Sequence[Violation]) -> int:
+    """Grade the runs first, then copy their rungs onto their learnings.
+
+    The order is load-bearing: `settle_runs` reads the disposition the run
+    already carries and derives nothing itself, so copying before the run-level
+    pass has graded anything settles nothing at all and this repair never
+    converges (lg-verdict-outcome-137, S6).
+    """
+    settle_observed_outcomes(session)
     settled = settle_runs(session, [v.subject_id for v in violations])
     session.commit()
     return settled

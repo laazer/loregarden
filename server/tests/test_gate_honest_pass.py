@@ -69,8 +69,7 @@ from loregarden.agents.registry import VISUAL_QA_AGENT_ID
 from loregarden.config import settings
 from loregarden.core.workflow_loader import get_template_stages
 from loregarden.mcp import local_instance_tools
-from loregarden.mcp.ux_answers_tools import HANDLERS as UX_HANDLERS
-from loregarden.mcp.visual_qa_tools import HANDLERS as VISUAL_QA_HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     GateOutcome,
     OrchestrationRun,
@@ -107,7 +106,7 @@ from loregarden.services.workspace_instance_templates import TEMPLATE_FILE
 from sqlmodel import Session, select
 from tests.factories import make_agent_run
 from tests.test_operator_questions import _request
-from tests.test_visual_qa_result_record import _payload
+from tests.test_visual_qa_result_record import _payload, capture_ids_cited, store_captures
 
 # ---- the state space ---------------------------------------------------------------
 
@@ -320,8 +319,9 @@ class CaseFactory:
         )
         self.session.commit()
         if state.surface is Surface.NONE:
-            UX_HANDLERS["loregarden_record_ux_answers"](
+            execute_tool(
                 self.session,
+                "loregarden_record_ux_answers",
                 {
                     "ticket_id": ticket.external_id,
                     "no_change_reason": "Conformance case: nothing a person can see changes",
@@ -373,7 +373,10 @@ class CaseFactory:
                 severities=[],
             )
         payload["ticket_id"] = ticket.external_id
-        VISUAL_QA_HANDLERS["loregarden_record_visual_qa_result"](self.session, payload)
+        # A captured verdict's ids are opened by the lane's evidence hold
+        # (lg-carry-product-2946), so the honest pass stores what it cites.
+        store_captures(ticket.id, *capture_ids_cited(payload))
+        execute_tool(self.session, "loregarden_record_visual_qa_result", payload)
 
 
 def _lane_outcome(result: parallel_stage.ParallelMemberResult) -> Outcome:

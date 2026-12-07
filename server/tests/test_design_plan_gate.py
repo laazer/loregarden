@@ -17,7 +17,7 @@ from loregarden.db.migrations_design_plan_gate import (
     DESIGN_PLAN_STAGES,
     m_design_plan_gates,
 )
-from loregarden.mcp.ux_answers_tools import HANDLERS as UX_ANSWERS_HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     Approval,
@@ -47,7 +47,10 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds
 
-record_ux_answers = UX_ANSWERS_HANDLERS["loregarden_record_ux_answers"]
+
+def record_ux_answers(session, arguments: dict) -> str:
+    return execute_tool(session, "loregarden_record_ux_answers", arguments)
+
 
 DESIGN = WorkflowStageDef.model_validate(
     {
