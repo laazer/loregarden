@@ -22,6 +22,9 @@ import { WaitingOnLinks } from "../../waiting/WaitingOnLinks";
 /** Where an operator may move cards. The server's state machine has the last word. */
 const MOVE_TARGETS: TicketState[] = ["backlog", "in_progress", "blocked", "parked", "done", "wont_do"];
 
+/** Refusal lines the toast renders before it starts counting the rest. */
+const REFUSALS_SHOWN = 2;
+
 function tileHint(
   node: PlanNode | undefined,
   ticket: TicketSummary,
@@ -201,10 +204,21 @@ export function InitiativeBoard({
         setSelected(new Set());
         return;
       }
+      const lines = refused.map(([id, result]) => refusalLine(id, result));
+      const shown = lines.slice(0, REFUSALS_SHOWN);
+      // `.toast__message` is clipped at 5.8em, about four lines, so an
+      // unbounded list hides most of a realistic batch with nothing saying so
+      // — init-always-on-2 holds 36 of its 102 open items. The trailer counts
+      // what is missing, and `copyMessage` is what makes it true: the Copy
+      // control hands over every line, not the two on screen.
+      if (lines.length > shown.length) {
+        shown.push(`+${lines.length - shown.length} more — Copy message for the full list.`);
+      }
       pushToast({
         tone: "warning",
         title: `${refused.length} of ${ticketIds.length} not started`,
-        message: refused.map(([id, result]) => refusalLine(id, result)).join("\n"),
+        message: shown.join("\n"),
+        copyMessage: lines.join("\n"),
       });
     },
     onSettled: refresh,

@@ -12,6 +12,17 @@ export interface Toast {
   tone: ToastTone;
   title: string;
   message: string;
+  /**
+   * What the Copy control hands over, when that is not the rendered `message`.
+   *
+   * A caller that caps what it renders — the board's refusal toast shows the
+   * first 2 refusals plus "+N more — Copy message for the full list." — would
+   * otherwise make that trailer a false statement, because the clipboard would
+   * hold the same two lines already on screen. Optional and additive: left
+   * unset, the Copy control keeps handing over `message`. It is deliberately
+   * out of the dedupe key, which stays tone + title + message.
+   */
+  copyMessage?: string;
   /** ms on screen before auto-dismiss; 0 keeps it until dismissed. */
   duration: number;
   /**
@@ -42,6 +53,8 @@ export interface ToastInput {
   tone?: ToastTone;
   title: string;
   message?: string;
+  /** See `Toast.copyMessage`: the uncapped text behind a capped `message`. */
+  copyMessage?: string;
   duration?: number;
 }
 
@@ -116,6 +129,7 @@ export const useToastStore = create<ToastState>((set, get) => {
       tone,
       title: input.title,
       message: input.message ?? "",
+      copyMessage: input.copyMessage,
       duration: input.duration ?? DEFAULT_DURATION[tone],
       revision: ++seq,
     };
