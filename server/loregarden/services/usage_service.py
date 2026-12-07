@@ -7,14 +7,19 @@ import platform
 import re
 import sqlite3
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
 from loregarden.config import settings
-from loregarden.services import claude_header_usage, claude_session_usage, codex_usage
+from loregarden.services import (
+    claude_header_usage,
+    claude_rate_limit_events,
+    claude_session_usage,
+    codex_usage,
+)
 from loregarden.services.cli_settings import resolve_effective_adapter, resolve_model_for_adapter
 from loregarden.services.transcript_token_index import TranscriptRow, scan_tokens_by_model
 from loregarden.services.usage_rate_limit import (
@@ -871,7 +876,21 @@ def _fetch_claude_usage(
     if header_result is not None and header_result.meters:
         return header_result
     fallback = header_result or oauth_result
-    return _claude_usage_from_session_key(client, fallback) or fallback
+    live = _claude_usage_from_session_key(client, fallback) or fallback
+    return live if live.meters else _claude_usage_from_run_events(live)
+
+
+def _claude_usage_from_run_events(live: ProviderUsage) -> ProviderUsage:
+    """Last resort: the limits our own runs' ``rate_limit_event`` lines reported.
+
+    Keeps the live routes' error beside the meters, and stamps ``observed_at``
+    so the modal says how old the reading is.
+    """
+    body, observed_at = claude_rate_limit_events.observed_body()
+    meters = _claude_meters_from_body(body)
+    if not meters:
+        return live
+    return replace(live, meters=meters, observed_at=observed_at)
 
 
 def _cursor_state_db() -> Path:

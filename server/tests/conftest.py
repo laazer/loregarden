@@ -18,6 +18,7 @@ from loregarden.db.session import get_session, init_db
 from loregarden.main import BootMode, app
 from loregarden.models.domain import Workspace
 from loregarden.services import (
+    claude_rate_limit_events,
     claude_session_usage,
     codex_discovery,
     discovery_cache,
@@ -399,6 +400,13 @@ def no_live_usage_providers(monkeypatch, tmp_path, isolated_db):
     )
     monkeypatch.setattr(
         claude_session_usage, "session_key_file_path", lambda: tmp_path / "empty-data" / "key"
+    )
+    # Every run that records usage writes its rate_limit_event readings here,
+    # and the usage fallback reads them back; neither may touch the live file.
+    monkeypatch.setattr(
+        claude_rate_limit_events,
+        "observed_path",
+        lambda: tmp_path / "empty-data" / claude_rate_limit_events.OBSERVED_FILENAME,
     )
     monkeypatch.setattr(usage_service, "_read_cursor_access_token", lambda: None)
     transcript_token_index.reset_index()
