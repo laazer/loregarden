@@ -58,11 +58,13 @@ from loregarden.services.invariant_registry import (
     AWAITING_STAGES_ARE_ASKED,
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
     BLOCK_REASONS_NAME_A_CAUSE,
+    BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
@@ -72,6 +74,7 @@ from loregarden.services.invariant_registry import (
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     DONE_TICKETS_CARRY_NO_BLOCK,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
+    ESCALATED_BLOCKS_HOLD_NO_LANE,
     EVERY_BLOCK_IS_SETTLED,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     EXHAUSTED_GATES_BLOCK,
@@ -105,6 +108,7 @@ from loregarden.services.invariant_registry import (
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
     PARENTS_RUN_THEIR_OWED_GATE,
     PARKED_STARTS_KEEP_THEIR_KEY,
+    PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
     PUBLISH_CARDS_CLOSE,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
@@ -253,6 +257,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # independent of the ghost-lane detector above: that one reads `agent_slots`
     # rows naming no occupant, this one reads a held entry against its ticket's
     # state, so either order gives the same answer.
+    # Before the re-arm below and the drive: a hold an older build granted to a
+    # block its settlement had escalated is settled, not re-dispatched (3043).
+    _invariant(ESCALATED_BLOCKS_HOLD_NO_LANE),
     _invariant(HELD_REPAIRS_READ_IN_PROGRESS),
     # Before the lanes are driven: a waiting entry whose own run is live would be
     # started a second time by that pass.
@@ -436,6 +443,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     _invariant(HELD_TICKETS_RESUME),
     _invariant(UNDECIDED_FINDINGS_DO_NOT_RUN),
     _invariant(CLOSED_TICKETS_TAKE_NO_ANSWERS),
+    # A resolved piece whose stored ticket evidence sits outside the
+    # admitted set — usually an edge unlinked after the clear. Report-only.
+    _invariant(CLEARED_PIECES_NAME_ADMITTED_EVIDENCE),
     # An override queued behind a run that ended outside completion.
     _invariant(QUEUED_OVERRIDES_APPLY),
     # A finding whose source finished without a scope round: the decision it
@@ -504,6 +514,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After RUNS_COMPLETE_ONCE, which may settle a run; at boot too, since the
     # repair is also the backfill of runs failed before the guard.
     _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND),
+    # After the backfill above, which classifies with the same function: a run
+    # refused before its agent started that still reads as work, then the block
+    # settled from such a run (lg-workflow-integrity-3044).
+    _invariant(PRE_SPAWN_FAILURES_ARE_NOT_WORK),
+    _invariant(BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND),
     # After the failure-kind guard: a terminal run whose usage_status is still
     # UNKNOWN means a writer skipped record_usage / mark_usage_absent
     # (lg-cycles-one-2849). Report-only; historical UNKNOWN rows are left.

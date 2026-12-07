@@ -35,6 +35,7 @@ from loregarden.services.capacity_blocks import (
     capacity_block_violations,
     refile_capacity_violations,
 )
+from loregarden.services.cleared_piece_evidence import CLEARED_PIECES_NAME_ADMITTED_EVIDENCE
 from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
 from loregarden.services.closed_ticket_cards import (
@@ -89,8 +90,13 @@ from loregarden.services.parallel_queue import (
 )
 from loregarden.services.parent_gate_dispatch import PARENTS_RUN_THEIR_OWED_GATE
 from loregarden.services.parked_stage_resume import rerun_unasked_awaits, resume_stranded_stages
+from loregarden.services.pre_spawn_failure_invariant import (
+    BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
+    PRE_SPAWN_FAILURES_ARE_NOT_WORK,
+)
 from loregarden.services.proven_evidence_ledger import PROVEN_EVIDENCE_IS_NOT_HELD_OPEN
 from loregarden.services.queue_invariants import (
+    ESCALATED_BLOCKS_HOLD_NO_LANE,
     HELD_REPAIRS_READ_IN_PROGRESS,
     SETTLED_HOLDS_READ_BLOCKED,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
@@ -1373,6 +1379,7 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
+    CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
     EXTERNAL_RUNS_RECORD_THEIR_START,
     QUEUED_OVERRIDES_APPLY,
@@ -1381,6 +1388,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     HELD_REPAIRS_READ_IN_PROGRESS,
     SETTLED_HOLDS_READ_BLOCKED,
+    ESCALATED_BLOCKS_HOLD_NO_LANE,
     EXHAUSTED_GATES_BLOCK,
     EVERY_BLOCK_IS_SETTLED,
     UNAVAILABLE_GATES_ARE_NOT_WORK,
@@ -1441,6 +1449,8 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDED_WORK_REACHES_THE_BASE,
     RUNS_COMPLETE_ONCE,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
+    PRE_SPAWN_FAILURES_ARE_NOT_WORK,
+    BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     IDLE_TICKETS_ARE_HELD,
