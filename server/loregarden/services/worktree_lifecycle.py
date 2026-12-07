@@ -69,6 +69,7 @@ __all__ = [
     "RemovalFailure",
     "Retirement",
     "RetirementRefusal",
+    "finished_tree_keep_reason",
     "reconcile_worktrees",
     "release_chat_worktree",
     "release_ticket_worktree",
@@ -875,6 +876,23 @@ def _kept_summary(kept: dict[KeepReason, list[Worktree]]) -> str:
         for tree in sorted(trees, key=lambda t: t.worktree_path or ""):
             lines.append(f"    {tree.worktree_path or tree.id}  [{_reason_detail(reason, tree)}]")
     return "\n".join(lines)
+
+
+def finished_tree_keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
+    """Why the startup sweep would keep this checkout, or None when it would remove it.
+
+    The premises `reconcile_worktrees` reads, for one tree, with nothing
+    written and nothing removed: the invariants in `finished_ticket_trees` ask
+    it between boots, so a tree that would go is released then and not at the
+    next restart, and one kept for a reason only a person can clear is
+    reported rather than written into a log line nobody reads. An absent
+    checkout answers None, as in the sweep; its caller has already skipped it.
+    """
+    try:
+        observed = _observed_state(worktree)
+    except OSError:
+        return KeepReason.UNREADABLE
+    return _premise_or_uncertainty(session, worktree, observed)
 
 
 def release_ticket_worktree(session: Session, ticket: Ticket) -> bool:

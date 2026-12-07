@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import pathlib
 import subprocess
+from contextlib import AbstractContextManager
 from pathlib import Path
+from unittest.mock import patch
 
 from loregarden.agents.mcp_context import (
     STAGE_REPORT_SECTION_TITLE,
@@ -447,6 +449,18 @@ def land_branch_onto(repo: Path, branch: str, target: str = "main") -> str:
     sha = git(tree, "rev-parse", "HEAD").stdout.strip()
     git(repo, "worktree", "remove", "--force", str(tree))
     return sha
+
+
+def judged_on_the_record_alone() -> AbstractContextManager[object]:
+    """Turn off the ticket arm's content proof, leaving only the landing record.
+
+    For a test whose subject is the RECORD: a forged or half-written
+    `landed_sha` / `landed_branch`. Those tests land the branch for real to get
+    a real digest, and a real landing puts the branch's work in `main`, which
+    the content proof would accept on its own. Without this they would pass
+    for a reason they are not about.
+    """
+    return patch("loregarden.services.worktree_receipt._branch_holding_the_work", return_value="")
 
 
 def grant_receipt(session, ticket, repo: Path, *, branch: str = "", target: str = "main") -> str:
