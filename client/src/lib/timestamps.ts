@@ -40,6 +40,15 @@ export function formatLocalTimestamp(value: string | null | undefined, fallback 
   });
 }
 
+const ISO_UTC_IN_TEXT = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\b/g;
+
+/** Server prose that names a time writes it as ISO-8601 UTC (a provider's reset,
+ *  `services/provider_fallback.py`); this puts each in the reader's local date
+ *  and time, so a reset never reads as a bare clock or a zone to convert. */
+export function localizeIsoTimes(text: string): string {
+  return text.replace(ISO_UTC_IN_TEXT, (iso) => formatLocalTimestamp(iso, iso));
+}
+
 /** "3d ago" / "4h ago" / "12m ago" / "just now" — coarse age, empty if unparseable. */
 export function formatRelativeAge(value: string | null | undefined, now: Date = new Date()): string {
   const parsed = parseTimestamp(value);

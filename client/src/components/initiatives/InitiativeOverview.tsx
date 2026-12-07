@@ -1,19 +1,24 @@
 import type { InitiativeView } from "../../api/client";
-import { attentionOf } from "../../lib/initiativeAttention";
+import { attentionOf, isResolved } from "../../lib/initiativeAttention";
 import { progressFillStyle } from "../../lib/progressFill";
 import { ticketStateChip, ticketStateLabel } from "../../lib/ticketStates";
 import { Button } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
+import { ActiveTicket, AutopilotStatus } from "./InitiativeActivity";
 
 /**
- * Every initiative on one screen, one row each: how far along it is and what in it
- * needs someone. Choosing a row opens that initiative's card below the table.
+ * Every initiative on one screen, one row each: how far along it is, what in it
+ * needs someone, and whether anything is moving it now. Choosing a row opens
+ * that initiative's card below the table; each row's autopilot turns on or off
+ * in place, at its saved cap.
  */
 export function InitiativeOverview({
   initiatives,
   openId,
   cardId,
   onOpen,
+  onAutopilot,
+  autopilotBusyId,
 }: {
   /** Already in display order (`sortByAttention`). */
   initiatives: readonly InitiativeView[];
@@ -21,6 +26,10 @@ export function InitiativeOverview({
   /** The open card's element id, for `aria-controls`. */
   cardId: string;
   onOpen: (id: string) => void;
+  /** Turn an initiative's autopilot on (at its saved cap) or off. */
+  onAutopilot: (id: string, enabled: boolean) => void;
+  /** The initiative whose autopilot switch is in flight; its button disables. */
+  autopilotBusyId: string | null;
 }) {
   return (
     <div className="initiative-table-wrap">
@@ -33,6 +42,11 @@ export function InitiativeOverview({
               Progress
             </th>
             <th scope="col">Needs you</th>
+            <th scope="col">Autopilot</th>
+            <th scope="col" className="initiative-num">
+              Agents
+            </th>
+            <th scope="col">Active ticket</th>
             <th scope="col">Workspaces</th>
           </tr>
         </thead>
@@ -80,6 +94,43 @@ export function InitiativeOverview({
                 </td>
                 <td data-label="Needs you" className={attention ? "initiative-group-attention" : "initiative-muted"}>
                   {attention || "—"}
+                </td>
+                <td data-label="Autopilot">
+                  <span className="initiative-table-autopilot">
+                    <AutopilotStatus initiative={initiative} />
+                    {initiative.autopilot ? (
+                      <Button
+                        variant="secondary"
+                        compact
+                        aria-label={`Turn off the autopilot for ${initiative.title}`}
+                        title="Finish what is running, then stop"
+                        disabled={autopilotBusyId !== null}
+                        onClick={() => onAutopilot(initiative.id, false)}
+                      >
+                        Turn off
+                      </Button>
+                    ) : isResolved(initiative) ? null : (
+                      <Button
+                        variant="secondary"
+                        compact
+                        aria-label={`Turn on the autopilot for ${initiative.title}`}
+                        title="Start ready work at its saved cap; open the initiative to change the cap or timing"
+                        disabled={autopilotBusyId !== null}
+                        onClick={() => onAutopilot(initiative.id, true)}
+                      >
+                        Turn on
+                      </Button>
+                    )}
+                  </span>
+                </td>
+                <td
+                  data-label="Agents"
+                  className={`initiative-num initiative-table-count${initiative.agents_running ? "" : " initiative-muted"}`}
+                >
+                  {initiative.agents_running}
+                </td>
+                <td data-label="Active ticket">
+                  <ActiveTicket initiative={initiative} />
                 </td>
                 <td data-label="Workspaces" className="initiative-muted">
                   {initiative.workspaces.join(", ") || "—"}

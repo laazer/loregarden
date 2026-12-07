@@ -1497,6 +1497,7 @@ def test_startup_still_settles_a_row_it_can_settle_beside_one_it_never_will(
     assert outside_row.id in records[0].getMessage()
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
     """AC21 — the scope fence, as a test rather than a grep nobody re-runs.
 
@@ -2330,6 +2331,7 @@ def _parked_at_stores() -> list[tuple[str, str | None, ast.AST | None]]:
     return found
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_writer_of_parked_at_sets_it_only_from_an_unrestored_release():
     """AST census of writers, not a path test. A planted assignment in any
     other module fails. Allow-list: `_record_refusal` copies `outcome.parked_path`

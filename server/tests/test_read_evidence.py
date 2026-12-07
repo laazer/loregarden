@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import shlex
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from loregarden.agents.executors.shell_reads import shell_reads
+from loregarden.mcp.visual_qa_tools import HANDLERS as VISUAL_QA_HANDLERS
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -29,10 +32,13 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.parallel_stage import member_result_from_run
 from loregarden.services.read_evidence import judge as judge_transcript
+from loregarden.services.requeue import requeue_stage
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from sqlmodel import Session, select
+from tests.test_visual_qa_result_record import _payload as visual_qa_payload
 
 REPO = "/repo/.claude/worktrees/feature-x"
 CHANGED = ("client/src/App.tsx", "server/loregarden/services/a.py", "server/tests/test_a.py")
@@ -67,6 +73,34 @@ def _cursor(*calls: tuple[str, dict]) -> str:
                 )
             )
     return "\n".join(lines)
+
+
+def _codex(*items: tuple[str, dict]) -> str:
+    """A Codex `exec --json` transcript: each item written started then completed, one id.
+
+    The shape is copied from blob-nightly-canary-234's verifier (run_df7447),
+    whose 7 shell commands and 4 MCP calls the read check counted as none.
+    """
+    lines = [json.dumps({"type": "thread.started", "thread_id": "t"})]
+    for index, (kind, fields) in enumerate(items):
+        for event in ("item.started", "item.completed"):
+            lines.append(
+                json.dumps({"type": event, "item": {"id": f"item_{index}", "type": kind, **fields}})
+            )
+    lines.append(
+        json.dumps(
+            {
+                "type": "item.completed",
+                "item": {"id": "item_last", "type": "agent_message", "text": "done"},
+            }
+        )
+    )
+    return "\n".join(lines)
+
+
+def _zsh(script: str) -> tuple[str, dict]:
+    """A Codex shell item, wrapped in a login shell the way Codex runs every command."""
+    return ("command_execution", {"command": f"/bin/zsh -lc {shlex.quote(script)}"})
 
 
 def _bash(command: str) -> tuple[str, dict]:
@@ -201,6 +235,43 @@ def test_cursor_reads_count_and_each_call_is_counted_once():
     status, _, tools, _ = judge(stdout, REPO, CHANGED)
     assert status is ReadEvidenceStatus.OK
     assert tools == 2
+
+
+def test_codex_shell_reads_count_and_each_item_is_counted_once():
+    stdout = _codex(
+        _zsh("git status --short && git diff main -- server"),
+        _zsh("sed -n '1,80p' client/src/App.tsx"),
+        ("mcp_tool_call", {"server": "loregarden", "tool": "loregarden_attach_evidence"}),
+    )
+    status, read, tools, _ = judge(stdout, REPO, CHANGED)
+    assert status is ReadEvidenceStatus.OK
+    assert set(read) == set(CHANGED)
+    assert tools == 3
+
+
+def test_a_codex_run_that_read_none_of_the_diff_reads_nothing_not_no_tools():
+    stdout = _codex(_zsh("pwd && ls"), _zsh("cat AGENTS.md"))
+    status, read, tools, _ = judge(stdout, REPO, CHANGED)
+    assert status is ReadEvidenceStatus.NONE
+    assert (read, tools) == ((), 2)
+
+
+def test_codex_messages_and_reasoning_are_not_tool_calls():
+    stdout = _codex(("reasoning", {"text": "thinking"}), ("agent_message", {"text": "hi"}))
+    assert _status(stdout) is ReadEvidenceStatus.NO_TOOLS
+
+
+def test_a_codex_command_cut_off_before_it_completed_still_counts():
+    stdout = _codex(_zsh("git diff main...HEAD")).split("\n")
+    started_only = "\n".join(line for line in stdout if '"item.completed"' not in line)
+    status, _, tools, whole = judge(started_only, REPO, CHANGED)
+    assert (status, tools, whole) == (ReadEvidenceStatus.OK, 1, True)
+
+
+def test_a_transcript_cut_off_mid_line_keeps_the_reads_before_the_cut():
+    stdout = _claude(("Read", {"file_path": f"{REPO}/server/tests/test_a.py"}))
+    stdout += '\n{"type": "assistant", "message": {"content": [{"ty'
+    assert judge(stdout, REPO, CHANGED)[1] == ("server/tests/test_a.py",)
 
 
 def test_a_path_in_another_worktree_of_the_repo_still_matches():
@@ -424,12 +495,76 @@ def test_a_rerun_that_reads_the_diff_passes(db_session, reviewing):
     assert _review_status(db_session, ticket) is StageStatus.DONE
 
 
-def test_visual_qa_is_not_judged(db_session, reviewing):
+NO_TOOLS = json.dumps({"type": "assistant", "message": {"content": [{"type": "text"}]}})
+
+
+@pytest.mark.parametrize("requeued", [True, False])
+def test_a_superseded_run_with_no_tool_calls_does_not_judge_a_pass_after_a_requeue(
+    db_session, reviewing, requeued
+):
+    """The run had no tools, the operator fixed that and requeued; the orchestrator's pass
+    was still judged by the old transcript and blocked as the harness."""
+    ticket, orch = reviewing()
+    _run(
+        db_session,
+        ticket,
+        orch,
+        "architecture_reviewer",
+        status=RunStatus.SUCCEEDED,
+        stdout=NO_TOOLS,
+    )
+    if requeued:
+        requeue_stage(
+            db_session,
+            OrchestrationService(db_session),
+            ticket,
+            stage_key="review",
+            reason="The tools are back.",
+            actor="operator",
+        )
+
+    completion = OrchestrationCallbackService(db_session).complete_stage(
+        orch, ticket, stage_key="review", outcome="pass", findings=[]
+    )
+
+    assert completion.accepted is requeued, completion
+    assert (_review_status(db_session, ticket) is StageStatus.DONE) is requeued
+
+
+def test_visual_qa_is_not_judged(db_session, reviewing, tmp_path):
+    """Its transcript is a browser session, so there is no diff read to judge.
+
+    The lane owes a visual QA result instead (lg-carry-product-885, AC12), so
+    one is recorded here: with it in place, the stage reaching DONE is read
+    evidence standing aside rather than two holds cancelling out.
+    """
     ticket, orch = reviewing(agent_id="visual_qa")
+    _declare_instance_template(tmp_path)
+    _record_visual_result(db_session, ticket)
     _finish(db_session, ticket, orch, UNREAD + _report(), agent_id="visual_qa")
 
     assert _review_status(db_session, ticket) is StageStatus.DONE
     assert _decisions(db_session, ticket) == []
+
+
+def _declare_instance_template(repo: Path) -> None:
+    """`.loregarden/instances.yaml`, so `<slug>/web` resolves for this workspace."""
+    declared = repo / ".loregarden"
+    declared.mkdir(exist_ok=True)
+    (declared / "instances.yaml").write_text(
+        "version: 1\ntemplates:\n  - name: web\n    kind: server\n"
+        '    command: ["python3", "-m", "http.server", "{port}"]\n',
+        encoding="utf-8",
+    )
+
+
+def _record_visual_result(session: Session, ticket: Ticket) -> None:
+    workspace = session.get(Workspace, ticket.workspace_id)
+    payload = visual_qa_payload(
+        workspace_slug=workspace.slug, instance_template=f"{workspace.slug}/web"
+    )
+    payload["ticket_id"] = ticket.external_id
+    VISUAL_QA_HANDLERS["loregarden_record_visual_qa_result"](session, payload)
 
 
 def test_a_run_with_no_transcript_is_not_judged(db_session, reviewing):

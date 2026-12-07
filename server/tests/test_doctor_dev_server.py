@@ -177,6 +177,8 @@ def test_a_native_git_under_an_intel_bash_names_the_bash(tmp_path):
     finding = _git_finding(tmp_path, apple=True, choice=_NATIVE, bash=_INTEL)
     assert finding.status is DoctorStatus.WARN
     assert "/some/bash" in finding.finding
+    # An inspected Intel header is a known answer, not the unreadable case.
+    assert "could not be inspected" not in finding.finding
     assert "bash" in finding.remediation
 
 

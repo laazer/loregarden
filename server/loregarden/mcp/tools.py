@@ -12,6 +12,7 @@ from loregarden.agents.executors.tool_auto_approve import (
     reject_orchestrated_tool_denial,
 )
 from loregarden.mcp.artifact_tools import attach_evidence
+from loregarden.mcp.asserted_not_proven_tools import ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS
 from loregarden.mcp.block_ticket_args import normalize_block_ticket
 from loregarden.mcp.branch_moves_tool import TOOL_DEFINITION as BRANCH_MOVES_TOOL_DEFINITION
 from loregarden.mcp.criterion_tools import CRITERION_TOOL_DEFINITIONS, settle_criterion_tool
@@ -28,6 +29,7 @@ from loregarden.mcp.external_harness_tools import (
     EXTERNAL_HARNESS_TOOL_DEFINITIONS,
     normalize_external_harness_args,
 )
+from loregarden.mcp.fallback_chain_tools import TOOL_DEFINITIONS as FALLBACK_CHAIN_TOOL_DEFINITIONS
 from loregarden.mcp.feature_loop_tools import TOOL_DEFINITIONS as FEATURE_LOOP_TOOL_DEFINITIONS
 from loregarden.mcp.fix_coverage_tools import FIX_COVERAGE_TOOL_DEFINITIONS
 from loregarden.mcp.github_issue_tool import TOOL_DEFINITION as GITHUB_ISSUE_TOOL_DEFINITION
@@ -37,7 +39,11 @@ from loregarden.mcp.initiative_membership_tools import (
 from loregarden.mcp.initiative_plan_tools import (
     TOOL_DEFINITIONS as INITIATIVE_PLAN_TOOL_DEFINITIONS,
 )
+from loregarden.mcp.intervention_metric_tool import (
+    TOOL_DEFINITION as INTERVENTION_METRIC_TOOL_DEFINITION,
+)
 from loregarden.mcp.local_instance_tools import TOOL_DEFINITIONS as LOCAL_INSTANCE_TOOL_DEFINITIONS
+from loregarden.mcp.local_instance_tools import launch_for_run, list_for_run
 from loregarden.mcp.memory_tool_args import normalize_memory_tool_args
 from loregarden.mcp.memory_tools import execute_memory_tool
 from loregarden.mcp.merge_queue_tools import TOOL_DEFINITIONS as MERGE_QUEUE_TOOL_DEFINITIONS
@@ -49,11 +55,12 @@ from loregarden.mcp.operation_tools import (
 from loregarden.mcp.operator_question_tools import OPERATOR_QUESTION_TOOL_DEFINITIONS
 from loregarden.mcp.organization_tool import TOOL_DEFINITION as ORGANIZATION_TOOL_DEFINITION
 from loregarden.mcp.own_spec_edits import keeps_own_spec_edits
+from loregarden.mcp.push_footprint_tools import TOOL_DEFINITIONS as PUSH_FOOTPRINT_TOOL_DEFINITIONS
 from loregarden.mcp.reference_tool import TOOL_DEFINITION as REFERENCE_TOOL_DEFINITION
 from loregarden.mcp.research_tools import RESEARCH_TOOL_DEFINITIONS
 from loregarden.mcp.stage_ask_tool import STAGE_ASK_TOOL_DEFINITIONS
 from loregarden.mcp.survey_tools import TOOL_DEFINITIONS as SURVEY_TOOL_DEFINITIONS
-from loregarden.mcp.ticket_edit_tools import normalize_update_ticket_args
+from loregarden.mcp.ticket_edit_tools import normalize_update_ticket_args, normalize_work_model_args
 from loregarden.mcp.ticket_ops_tools import (
     TICKET_OPS_TOOL_DEFINITIONS,
     execute_ticket_ops_tool,
@@ -77,6 +84,7 @@ from loregarden.mcp.tool_schemas import string_prop as _string_prop
 from loregarden.mcp.tool_schemas import tool_schema as _tool_schema
 from loregarden.mcp.ui_action_tools import TOOL_DEFINITIONS as UI_ACTION_TOOL_DEFINITIONS
 from loregarden.mcp.ux_answers_tools import UX_ANSWERS_TOOL_DEFINITIONS
+from loregarden.mcp.visual_qa_tools import VISUAL_QA_TOOL_DEFINITIONS
 from loregarden.services.evidence import EVIDENCE_KINDS
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -327,6 +335,14 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
         }
         if payload["priority"] is None:
             payload["priority"] = 3
+        payload.update(
+            normalize_work_model_args(
+                args,
+                coerce_int=_coerce_optional_int,
+                coerce_bool=_coerce_optional_bool,
+                creating=True,
+            )
+        )
         return payload
 
     if name == "loregarden_write_handoff":
@@ -397,7 +413,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": McpTool.COMPLETE_STAGE,
         "description": (
             "Mark a stage complete and advance the workflow cursor. "
-            "Use outcome=reject with next_stage_key to route back to an upstream agent."
+            "Use outcome=reject with next_stage_key to route back to an upstream agent. "
+            "`ok` only says the call ran: read `accepted`, `verdict` and `stage_status` for "
+            "what it did; a claim the derivation overruled carries `overruled`, naming the "
+            "signals in `unresolved` that beat it."
         ),
     },
     {
@@ -494,6 +513,20 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         ),
     },
     {
+        "name": McpTool.SET_TICKET_CONCEPTUAL,
+        "description": (
+            "Set or clear a piece's conceptual flag. Clearing it is the recorded "
+            '"resolved" moment and is refused unless the piece has acceptance criteria '
+            "and you pass a validation_reference showing the approach was tried or built "
+            "- {kind: ticket, ticket_id: <a DONE ticket that is a prerequisite of this "
+            "piece, sits in its subtree, or is related to it>} or {kind: artifact, "
+            "artifact_id: <an artifact on this piece>} - plus a baseline_estimate_cycles "
+            "inside the piece's own estimate range, which is then kept as its baseline. Re-setting it "
+            "(is_conceptual true) needs a written reason instead. Each transition is one "
+            "event on the ticket's history; a refusal names the condition that failed."
+        ),
+    },
+    {
         "name": McpTool.LINK_DEPENDENCY,
         "description": (
             "Link one ticket to wait for another: ticket_id depends on (runs after) "
@@ -556,6 +589,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 ),
                 "aliases": _string_prop("Other names for it: comma-separated or JSON array."),
                 "tags": _string_prop("Optional comma-separated tags or JSON array."),
+                "anchors": _string_prop(
+                    "Optional symbol anchors: qualified names from this checkout's symbol "
+                    "map (e.g. pkg.module.function), comma-separated or a JSON array. Each "
+                    "is resolved against this run's own checkout BEFORE the write and "
+                    "stamped with the fingerprint the code has right now, so a later reader "
+                    "is told whether the claim still describes it. A name the map does not "
+                    "hold refuses the WHOLE write rather than recording it ungrounded."
+                ),
             },
             required=["ticket_id", "workspace_slug", "content"],
         ),
@@ -579,6 +620,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "Omit it. A change to the flag needs a reason recorded in the node's "
                     "history, which this tool does not carry, so a value that would change "
                     "it is refused, naming where an operator makes the change."
+                ),
+                "anchors": _string_prop(
+                    "Optional symbol anchors: qualified names from this checkout's symbol "
+                    "map (e.g. pkg.module.function), comma-separated or a JSON array. Each "
+                    "is resolved against this run's own checkout BEFORE the write and "
+                    "stamped with the fingerprint the code has right now, so a later reader "
+                    "is told whether the claim still describes it. A name the map does not "
+                    "hold refuses the WHOLE write rather than recording it ungrounded."
                 ),
             },
             required=["title", "workspace_slug"],
@@ -608,7 +657,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "Obsidian dir — same vault as memory/learnings, not the workspace repo. Only for "
             "an assumption that needs nobody's answer: a question you would have asked the "
             "operator goes to loregarden_ask_operator, which the inbox and the gate read. "
-            "Multiple entries accumulate in one ticket+run file."
+            "Multiple entries accumulate in one ticket+run file. Stage runs only: a chat turn "
+            "has no run_id and states its assumptions in its reply."
         ),
         "inputSchema": _tool_schema(
             properties={
@@ -648,9 +698,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "back and the violations returned, so you can fix and retry in the same turn. "
             "Where the workspace has no handoff gate, or its gate cannot run, the handoff is "
             "stored with status `stored_unvalidated` and a reason: nothing checked it, which "
-            "is not the same as it passing, and an error artifact says so on the ticket. Use "
-            "the exact item_key/item labels from the frozen catalog for the "
-            "(from_agent → to_agent) pair (see mandatory_workflow_gates_v1.md)."
+            "is not the same as it passing, and an error artifact says so on the ticket. Write "
+            "the (from_agent → to_agent) pair your stage prompt names from the ticket's "
+            "workflow, with the frozen catalog's exact item_key/item labels when the catalog "
+            "has that pair (see mandatory_workflow_gates_v1.md). A pair the workflow runs is "
+            "stored even when the gate's pair table does not know it."
         ),
         "inputSchema": _tool_schema(
             properties={
@@ -728,7 +780,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": McpTool.SEARCH_MEMORY,
-        "description": "Search Obsidian notes and memory graph nodes, optionally scoped to a workspace.",
+        "description": (
+            "Search Obsidian notes and memory graph nodes, optionally scoped to a "
+            "workspace. Every reply carries a calibrated verdict diagnostic beside "
+            "basis; Ordering (distinct-term overlap) is not a confidence and refuses "
+            "to be read as one."
+        ),
         "inputSchema": _tool_schema(
             properties={
                 "query": _string_prop("Search text."),
@@ -742,12 +799,37 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": McpTool.CREATE_MEMORY_RELATION,
         "description": "Link two memory graph nodes in the workspace-scoped SQLite memory store.",
     },
+    {
+        "name": McpTool.CREATE_WORKSPACE,
+        "description": (
+            "Register a workspace for a project. Records the slug, name and repo_path "
+            "and nothing on disk: repo_path need not exist yet, and the reply's "
+            "repo_state says whether it holds a repository. Follow with "
+            "loregarden_bootstrap_workspace to make it runnable."
+        ),
+    },
+    {
+        "name": McpTool.BOOTSTRAP_WORKSPACE,
+        "description": (
+            "Make a registered workspace's repository runnable, and report every step. "
+            "Creates it at the recorded repo_path on `main` with an initial commit, "
+            "installs loregarden's hook and AGENTS.md blocks, and activates the hooks. "
+            "Re-runnable: a step already satisfied reads `already` and changes nothing, "
+            "and a step that fails names itself while the ones before it stay done. "
+            "With create_github=true it also creates the private GitHub repository as "
+            "the named github_account (that account's own token, never whichever `gh` "
+            "account is active), sets `origin` and pushes `main`; that argument is "
+            "refused to orchestrated agent runs, so it comes from a person — the CLI, "
+            "a chat turn, or an operator's decision."
+        ),
+    },
 ]
 
 # Tools that live in their own module rather than in this file's chain.
 TOOL_DEFINITIONS.append(ORGANIZATION_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DOCTOR_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DISK_USAGE_TOOL_DEFINITION)
+TOOL_DEFINITIONS.append(INTERVENTION_METRIC_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(BRANCH_MOVES_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DEFER_TICKET_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(GITHUB_ISSUE_TOOL_DEFINITION)
@@ -755,9 +837,11 @@ TOOL_DEFINITIONS.append(REFERENCE_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DEVDOCS_TOOL_DEFINITION)
 TOOL_DEFINITIONS.extend(TICKET_OPS_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(UX_ANSWERS_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(VISUAL_QA_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(RESEARCH_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FIX_COVERAGE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(OPERATOR_QUESTION_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(STAGE_ASK_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(DISCOVERY_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(CRITERION_TOOL_DEFINITIONS)
@@ -766,6 +850,8 @@ TOOL_DEFINITIONS.extend(EXTERNAL_HARNESS_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(DOCKER_CAPACITY_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(UI_ACTION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(LOCAL_INSTANCE_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(PUSH_FOOTPRINT_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(FALLBACK_CHAIN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_PLAN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS)
@@ -795,10 +881,13 @@ def _settle_criterion(
 
 
 #: Tools whose answer depends on which run is calling: whether the caller is the
-#: stage that may decide a finding or settle a criterion.
+#: stage that may decide a finding or settle a criterion, which run owns an
+#: instance it launches, and which ticket's tree its instance templates come from.
 _RUN_AWARE_HANDLERS = {
     McpTool.DECIDE_FINDING.value: _decide_finding,
     McpTool.SETTLE_CRITERION.value: _settle_criterion,
+    McpTool.LAUNCH_INSTANCE.value: launch_for_run,
+    McpTool.LIST_INSTANCES.value: list_for_run,
 }
 
 

@@ -35,7 +35,10 @@ export function useTicketChatSession(ticketId: string | undefined): ChatSession 
   const sendMessage = useMutation({
     meta: { errorTitle: "Send message" },
     mutationFn: ({ content, options }: { content: string; options?: ChatSendOptions }) =>
-      api.sendTriageMessage(ticketId!, content, { auto_approve: options?.autoApprove ?? false }),
+      api.sendTriageMessage(ticketId!, content, {
+        auto_approve: options?.autoApprove ?? false,
+        answers_question: options?.answersQuestion,
+      }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["triage", ticketId] });
     },

@@ -5,11 +5,21 @@ from pathlib import Path
 
 from loregarden.config import settings
 
+# Imported for its side effect: a Ticket's block reason is stored without
+# terminal escape codes, whichever writer sets it.
+from loregarden.db.block_text_guard import store_readable_reason  # noqa: F401
+
 # Same side effect, on every session's flush: a closed ticket's stages are closed.
 from loregarden.db.closed_workflow_guard import CLOSED_WITH_TICKET  # noqa: F401
 from loregarden.db.enum_integrity import report_unreadable_enum_values
+
+# Same, for the Ticket flush: an integration point's subtree stays in one workspace.
+from loregarden.db.integration_subtree_guard import IntegrationSubtreeWorkspaceError  # noqa: F401
 from loregarden.db.migrations import MIGRATIONS, apply_migrations, assert_may_change_schema
 from loregarden.db.shared_database_guard import UnshippedMigrationError
+
+# Same, for the Ticket flush: a brick with any started stage gains no children.
+from loregarden.db.started_brick_children_guard import StartedBrickChildRefused  # noqa: F401
 
 # Imported for its side effect: registering the WorkflowInstance mapper events
 # that refuse a pin to a template version with no terminal stage. Kept here so

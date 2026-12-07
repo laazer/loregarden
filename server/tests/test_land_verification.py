@@ -66,7 +66,6 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.config import settings
 from loregarden.models.domain import (
     Artifact,
@@ -610,6 +609,20 @@ def test_a_passing_verification_with_undecodable_output_passes(tmp_path):
     assert "ok" in outcome.output and "bad" in outcome.output, outcome.output
 
 
+def test_a_verify_command_does_not_inherit_the_servers_repo_root(tmp_path):
+    """lg-code-knowledge-1335: the server's LOREGARDEN_REPO_ROOT names the primary
+    checkout, so a tree-scanning test read main instead of the checkout under test."""
+    probe = shlex.join(
+        [sys.executable, "-c", "import os; print(os.environ.get('LOREGARDEN_REPO_ROOT', 'unset'))"]
+    )
+
+    with mock.patch.dict("os.environ", {"LOREGARDEN_REPO_ROOT": "/primary/checkout"}):
+        outcome = run_verify_command(probe, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert outcome.ok, outcome.output
+    assert outcome.output.strip() == "unset"
+
+
 def test_undecodable_output_from_a_command_that_timed_out_is_kept(tmp_path):
     """The timeout path reads what was written before the kill on its own."""
     command = _writes_raw(tmp_path, _UNDECODABLE, exit_code=0, then="time.sleep(30)")
@@ -708,6 +721,9 @@ def test_the_tree_gets_the_checkout_s_client_toolchain_and_leaves_it_intact(
     in a row on `test_ts_org_gate_cache`, none of them about the ticket."""
     from loregarden.services.land_verification import land_verifier
 
+    # A project is a tracked package.json; its node_modules is what gets linked.
+    checked_out = git(Path(repo), "branch", "--show-current").stdout.strip()
+    commit_on(Path(repo), checked_out, "client/package.json", "{}\n")
     modules = Path(repo) / "client" / "node_modules"
     modules.mkdir(parents=True)
     (modules / "marker.txt").write_text("installed\n")
@@ -900,9 +916,14 @@ def _worktree_count(repo) -> int:
 
 @pytest.fixture(name="refused")
 def refused_fixture(session, workspace, repo, milestone):
-    """A ticket whose every stage passed and whose land is refused by a red suite."""
+    """A ticket whose every stage passed and whose land is refused by a red suite.
+
+    Auto-resolve is off: these pin the block a person reads, which a FAILED
+    verdict now reaches only once its repair turns are spent or switched off
+    (lg-milestone-that-2831; the turn itself is `test_landing_verification_repair`).
+    """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-v-30")
-    _configure(session, ticket, land_verify_commands=[FAILING_SUITE])
+    _configure(session, ticket, land_verify_commands=[FAILING_SUITE], auto_resolve_conflicts=False)
     target_before = _sha(repo, target)
 
     _finish(session, ticket)
@@ -1037,16 +1058,6 @@ def test_a_refused_landing_is_published_as_a_ticket_landed_event_with_ok_false(s
     assert payloads[-1].get("landed_sha") == ""
     assert payloads[-1].get("target") == target
     assert payloads[-1].get("conflicted_files") == [], "a red suite is not a conflict"
-
-
-def test_a_refused_landing_does_not_go_to_the_conflict_resolver(session, refused):
-    """AC5. It is not a conflict, and that resolver's brief is merging. Arming
-    it would spend a resolution attempt on a turn that cannot help and would
-    hand an implementer a merge it has no reason to make.
-    """
-    ticket, _, _ = refused
-
-    assert ticket.next_agent != REPAIR_AGENT_ID, ticket.next_agent
 
 
 def test_an_unverified_workspace_lands_exactly_as_today_but_the_result_says_so(
@@ -1254,9 +1265,13 @@ LONG_MILESTONE_ID = "lg-workflow-integrity-br"
 
 
 def _refused_land(session, workspace, repo, milestone, external_id, commands):
-    """A ticket whose every stage passed, landing with `commands` configured."""
+    """A ticket whose every stage passed, landing with `commands` configured.
+
+    Auto-resolve is off, so a refusal ends in the person-facing block these
+    tests read rather than a repair turn (lg-milestone-that-2831).
+    """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, external_id)
-    _configure(session, ticket, land_verify_commands=commands)
+    _configure(session, ticket, land_verify_commands=commands, auto_resolve_conflicts=False)
     before = _sha(repo, target)
 
     _finish(session, ticket)

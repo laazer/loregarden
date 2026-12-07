@@ -9,7 +9,8 @@ same time. Neither of their agents could know the other existed.
 A ticket's claims come from three places, and only the last is a row of its own:
 
 - **observed**: a path in any of the ticket's runs' `changed_paths_json`;
-- **planned**: a path named in the newest plan artifact's `modules_touched`;
+- **planned**: a path named in the newest plan artifact's `modules_touched`,
+  unless the ticket has a `no_diff_reason` (it writes nothing here);
 - **declared**: a path an agent named mid-run with `loregarden_claim_paths`
   (`DeclaredPathClaim`), the one source nothing else records.
 
@@ -266,6 +267,22 @@ def _declared_paths(session: Session, ticket_ids: Sequence[str]) -> dict[str, se
 
 
 def _planned_paths(session: Session, ticket: Ticket) -> set[str]:
+    """The files ``ticket``'s newest plan predicts it will write.
+
+    None for a ticket with a `no_diff_reason`: it has declared that its branch
+    carries no change, and the field does not say which of the two reasons
+    holds — the deliverable is control-plane state in this repository (an
+    artifact revision, a ticket edit, a workflow-template change), or it lands
+    in another repository. Either reason means its plan predicts no write to
+    this tree, so its `modules_touched` names no file here: it may name files
+    elsewhere, name nothing at all, or say what it leaves alone.
+    lg-carry-product-887's "server/loregarden/ — UNTOUCHED" was read as a claim
+    on every server file and ordered it behind three unrelated siblings. Read
+    the field, not its prose. What such a ticket really changes or declares
+    still counts.
+    """
+    if ticket.no_diff_reason:
+        return set()
     plan = latest_plan(session, ticket)
     if not plan:
         return set()

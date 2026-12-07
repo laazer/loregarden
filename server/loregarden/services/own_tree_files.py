@@ -1,8 +1,9 @@
 """The files loregarden itself puts in a ticket's tree, which are not the ticket's work.
 
-Two kinds: the dependency link (`toolchain_links`) and the handoff export the
-workspace gates read (`handoff_store.export_for_gate`). Every reader of "what is
-dirty here" asks this module, so a third kind has one place to be added.
+Three kinds: the dependency link (`toolchain_links`), the handoff export the
+workspace gates read (`handoff_store.export_for_gate`), and loregarden's dev-server
+reload sentinel (`reload_sentinel`). Every reader of "what is dirty here" asks this
+module, so a fourth kind has one place to be added.
 
 lmkr-execution-leaves-12 finished every stage and was refused over its export:
 only loregarden's own repository ignores `.loregarden/`, a repair run had
@@ -24,6 +25,7 @@ from pathlib import Path, PurePosixPath
 
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.handoff_store import HANDOFF_SCRATCH_SUBDIR, scratch_root
+from loregarden.services.reload_sentinel import RELOAD_SENTINEL
 from loregarden.services.toolchain_links import own_toolchain_links
 
 logger = logging.getLogger(__name__)
@@ -34,7 +36,7 @@ _STATUS_WIDTH = 3
 
 def own_files(tree: Path) -> frozenset[str]:
     """The paths git reports changed or untracked in ``tree`` that are loregarden's own."""
-    return own_toolchain_links(tree) | _own_handoff_exports(tree)
+    return own_toolchain_links(tree) | _own_handoff_exports(tree) | _own_reload_sentinel(tree)
 
 
 def excluding_own_files(tree: Path) -> list[str]:
@@ -92,6 +94,36 @@ def _own_handoff_exports(tree: Path) -> frozenset[str]:
         return frozenset()
     kept = (r for r in done.stdout.split("\0") if r and not r.startswith("D"))
     return frozenset(path for record in kept if _is_export(root, path := record[_STATUS_WIDTH:]))
+
+
+def _own_reload_sentinel(tree: Path) -> frozenset[str]:
+    """The reload sentinel, when git reports it in ``tree``.
+
+    An agent that has learned loregarden's habit touches it in whatever repository
+    it is working in, and a stage-end `add -A` landed one in loremaker
+    (lmkr-execution-leaves-13, 4e2b9410). Loregarden's own repository ignores it,
+    so git reports nothing there and no command changes. Only a file on disk is
+    discounted, so removing one a branch already holds is still committed, and
+    an absent one costs no git call.
+    """
+    path = str(RELOAD_SENTINEL)
+    if not (tree / path).is_file():
+        return frozenset()
+    done = run_git(
+        ["status", "--porcelain", "--untracked-files=all", "--", f":(top,literal){path}"],
+        cwd=str(tree),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode != 0:
+        logger.warning(
+            "git status failed in %s; its reload sentinel counts as a changed file: %s",
+            tree,
+            (done.stderr or "").strip()[:400],
+        )
+        return frozenset()
+    return frozenset({path}) if done.stdout.strip() else frozenset()
 
 
 def _is_export(root: Path, path: str) -> bool:

@@ -137,6 +137,7 @@ DISPATCHERS: dict[tuple[str, str], str] = {
 }
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_function_that_starts_a_stage_is_held():
     starters = stage_starters()
     unknown = starters - DISPATCHERS.keys() - NOT_DISPATCHES.keys()

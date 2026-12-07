@@ -28,6 +28,39 @@ export type TicketActivity = "running" | "awaiting" | "queued" | "idle";
 export type StageStatus = "pending" | "running" | "blocked" | "awaiting" | "done" | "wont_do";
 export type WorkItemType = "initiative" | "milestone" | "feature" | "capability" | "task" | "bug";
 
+/**
+ * Why a leaf piece will not be dispatched, and the one action that clears it.
+ *
+ * Runnable is derived, never stored: a leaf (no owned children) runs when it is
+ * not conceptual and has success criteria. A piece that fails either test gets
+ * a named start hold instead of silently never being picked. A hold is a
+ * refusal plus a history record — it is never a block, a `BlockKind` or a
+ * `WaitingOnRef` — so no surface renders it in the tone of a failure.
+ *
+ * Null for a runnable piece, and for every non-leaf: an assembly's own hold is
+ * `subtree_start_hold`, which is a different fact with a different owner.
+ */
+export type StartHoldCode = "conceptual" | "no_criteria";
+/** The single control offered: resolve_conceptual wins when both codes hold. */
+export type StartHoldClearAction = "resolve_conceptual" | "add_criteria";
+
+export interface StartHold {
+  /** Ordered `conceptual` then `no_criteria`; never empty on a real hold. */
+  codes: StartHoldCode[];
+  /** One short sentence per held code. */
+  reasons: Partial<Record<StartHoldCode, string>>;
+  clear_action: StartHoldClearAction;
+}
+
+/**
+ * What a piece points at to show its approach was tried or built, not only
+ * reasoned — required before its conceptual flag can be cleared. Discriminated,
+ * because the server refuses any other shape; empty means unset.
+ */
+export type ValidationReference =
+  | { kind: "ticket"; ticket_id: string }
+  | { kind: "artifact"; artifact_id: string };
+
 export interface TicketSummary {
   id: string;
   external_id: string;
@@ -67,6 +100,8 @@ export interface TicketSummary {
   /** The bottom of each unmet-prerequisite chain under it: what has to move
    *  first. Equal to the direct prerequisites when no chain is deeper than one. */
   root_blockers?: WaitingOnRef[];
+  /** Why this leaf will not be dispatched; null when it is runnable or is not a leaf. */
+  start_hold?: StartHold | null;
 }
 
 /** Board-wide counts: tickets per state, and how many are actually moving. */
@@ -180,6 +215,21 @@ export interface TicketDetail extends TicketSummary {
   checked_acceptance_criteria: string[];
   /** What the spec ruled out of scope, each entry with its reason. */
   out_of_scope?: string[];
+  /**
+   * Work-model fields (design 2.1); the server has sent these since the
+   * work-model migration — see services/piece_model.py.
+   *
+   * `is_conceptual` plus an empty `acceptance_criteria` are what `start_hold`
+   * is derived from, and the estimate bounds are the range a baseline must sit
+   * inside. They are optional here because a fixture need not name them.
+   */
+  is_conceptual?: boolean;
+  estimate_low_cycles?: number | null;
+  estimate_high_cycles?: number | null;
+  /** Snapshotted when the conceptual flag was cleared; actual cycles are compared against it. */
+  baseline_estimate_cycles?: number | null;
+  /** What showed the approach was tried or built; null while unset. */
+  validation_reference?: ValidationReference | null;
   /** Tickets this one waits for (its prerequisites). */
   dependencies?: TicketDependencyRef[];
   /** Tickets waiting on this one. */
@@ -325,6 +375,11 @@ export interface LedgerAttempt {
   duration_seconds: number | null;
   /** The end of a failed run's stderr, where its error is; "" for any other run. */
   error_tail: string;
+  /** A run moved onto a fallback provider: the one it moved off, the one it ran
+   *  on, and why (a `ProviderUnavailableCause`). All "" on a run that did not switch. */
+  switched_from?: string;
+  ran_on?: string;
+  switch_cause?: string;
 }
 
 /** One contiguous stretch of work on a stage. */
@@ -385,8 +440,17 @@ export interface TicketArtifactItem {
   evidence_kind: string;
   commit_sha: string;
   created_at: string | null;
+  /** The FULL stored size, even when `content` below is only the head of it. */
   content_bytes: number;
   content: unknown;
+  /**
+   * Present, and only present, when the feed shortened this row's `content` to
+   * stay under its per-row bound. The single-artifact read path
+   * (`api.ticketArtifact`) returns the whole of it, unmarked.
+   */
+  content_truncated?: boolean;
+  /** UTF-8 size of the shortened `content`, beside `content_bytes` for the whole. */
+  content_shown_bytes?: number;
 }
 
 export interface TicketArtifactsFeed {
@@ -421,6 +485,9 @@ export interface HandoffEntry {
   from_agent: string;
   to_agent: string;
   required_items_met: number | null;
+  /** Required items whose claim still stands; null on a handoff from before the
+   * count had its own field, when `required_items_met` was that count. */
+  required_items_proven: number | null;
   total_required_items: number | null;
   checklist: HandoffItem[];
   note: string;
@@ -593,6 +660,8 @@ export interface RuntimeOptions {
   claude_models: RuntimeOption[];
   cursor_models: RuntimeOption[];
   codex_models?: RuntimeOption[];
+  /** Models Codex runs but hides from its own picker; offered only when already pinned. */
+  codex_unlisted_models?: RuntimeOption[];
   lmstudio_models?: RuntimeOption[];
   opencode_models?: RuntimeOption[];
   claude_efforts?: RuntimeOption[];
@@ -1072,3 +1141,38 @@ export interface WorkflowReassignmentPreview {
 export type * from "./gateTypes";
 export type * from "./editorTypes";
 export type * from "./studioTypes";
+
+/** Why a provider is refusing work (server `ProviderUnavailableCause`). */
+export type ProviderUnavailableCause =
+  | "usage_limit"
+  | "binary_missing"
+  | "auth_failure"
+  | "transient_budget_exhausted";
+
+/** One entry of a workspace's provider fallback order, as saved. */
+export interface FallbackChainEntry {
+  adapter: string;
+  model: string;
+  effort: string;
+}
+
+/** A saved entry with what this machine can see about it. */
+export interface FallbackChainEntryStatus extends FallbackChainEntry {
+  installed: boolean;
+  /** null: this process has no credential source to read for that provider. */
+  sign_in_detected: boolean | null;
+}
+
+/** A live mark that a provider is refusing work in the workspace. */
+export interface ProviderUnavailabilityView {
+  adapter: string;
+  cause: ProviderUnavailableCause;
+  reset_at: string | null;
+  detail: string;
+  recorded_at: string;
+}
+
+export interface FallbackChainState {
+  entries: FallbackChainEntryStatus[];
+  unavailable: ProviderUnavailabilityView[];
+}

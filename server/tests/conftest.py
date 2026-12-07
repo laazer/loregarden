@@ -18,6 +18,7 @@ from loregarden.db.session import get_session, init_db
 from loregarden.main import BootMode, app
 from loregarden.models.domain import Workspace
 from loregarden.services import (
+    claude_session_usage,
     codex_discovery,
     discovery_cache,
     docker_capacity,
@@ -26,7 +27,11 @@ from loregarden.services import (
     local_instances,
     opencode_discovery,
     orchestration_profile,
+    readiness_gate,
     reference_cache,
+    transcript_token_index,
+    usage_service,
+    usage_snapshot_cache,
 )
 from loregarden.services.capacity_progress import PROGRESS_ENV
 from loregarden.services.cli_settings import ADAPTER_BINARIES
@@ -46,6 +51,7 @@ from tests.repo_paths import REPO_ROOT
 from tests.repo_templates import from_template, set_template_root, settle_template
 from tests.slow_test_ceiling import register as register_slow_test_ceiling
 from tests.slow_test_ratchet import INHERITED as INHERITED_SLOW_TESTS
+from tests.source_ast import _package_trees  # noqa: F401 - registers the `package_trees` fixture
 from tests.tmux_reaper import TEST_SOCKET_PREFIX, reap_orphaned_test_servers
 from tests.worktree_helpers import seed_stage_report_contract
 
@@ -327,6 +333,103 @@ def no_configured_gh_user(monkeypatch):
     monkeypatch.setattr(git_subprocess, "_gh_tokens", {})
 
 
+class _RefusingHttpx:
+    """`httpx` with a Client that cannot reach the network.
+
+    Delegates everything else, so `httpx.HTTPStatusError` and friends still refer
+    to the real classes the code catches.
+    """
+
+    def __init__(self, real, client):
+        self._real = real
+        self.Client = client
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+#: How long a background usage refresh gets, with the network refused, to finish.
+_USAGE_REFRESH_EXIT_SECONDS = 10
+
+
+@pytest.fixture(autouse=True)
+def no_live_usage_providers(monkeypatch, tmp_path, isolated_db):
+    """No test reaches a usage provider, this machine's credentials, transcripts or usage cache.
+
+    `get_usage_snapshot` fetches three providers through its own `httpx.Client`,
+    walks `~/.claude/projects`, and reads and writes `data/usage-cache.json`.
+    Blocking the TRANSPORT rather than the fetchers is what lets a test that
+    exercises a fetcher for real pass its own client (`_FakeHttpClient`) and be
+    untouched; a fourth provider is covered without anyone listing it.
+
+    This lived in `test_usage_api.py` alone, so any other test reaching
+    `GET /api/usage` (`test_reads_write_nothing` calls every GET route) used the
+    real network and the real cache, and `read_usage_snapshot` serving a stored
+    reading started a background `usage-refresh` thread that outlived the test.
+    The thread is joined before the patches come off, and a refresh that will not
+    finish fails the test that started it. Both process-global caches are cleared
+    either side, so one test's snapshot or transcript offsets cannot reach the next.
+    """
+    real = usage_service.httpx
+
+    def refuse(request):
+        raise real.ConnectError(
+            "tests refuse real network to usage providers; pass your own client to exercise a fetch"
+        )
+
+    class _RefusingClient(real.Client):
+        def __init__(self, **kwargs):
+            if kwargs.get("transport") is None:
+                kwargs["transport"] = real.MockTransport(refuse)
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(usage_service, "httpx", _RefusingHttpx(real, _RefusingClient))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-claude-home"))
+    monkeypatch.setattr(
+        usage_service, "_usage_cache_path", lambda: tmp_path / "empty-data" / "usage-cache.json"
+    )
+    # No credential either, so each fetcher stops at "not logged in" before the
+    # network, as on CI. Locally the keychain token reached the real Claude API.
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    monkeypatch.delenv(claude_session_usage.SESSION_KEY_ENV, raising=False)
+    monkeypatch.setattr(usage_service, "_read_claude_keychain_credentials", lambda: None)
+    monkeypatch.setattr(usage_service, "_claude_keychain_item_exists", lambda: False)
+    monkeypatch.setattr(
+        usage_service, "claude_oauth_token_file_path", lambda: tmp_path / "empty-data" / "token"
+    )
+    monkeypatch.setattr(
+        claude_session_usage, "session_key_file_path", lambda: tmp_path / "empty-data" / "key"
+    )
+    monkeypatch.setattr(usage_service, "_read_cursor_access_token", lambda: None)
+    transcript_token_index.reset_index()
+    usage_snapshot_cache.reset_cache()
+    yield
+    finished = usage_snapshot_cache.join_refresh(_USAGE_REFRESH_EXIT_SECONDS)
+    transcript_token_index.reset_index()
+    usage_snapshot_cache.reset_cache()
+    assert finished, "a background usage refresh outlived its test"
+
+
+#: The host pool at a size no test reaches; see `_host_pool_never_binds`.
+_HOST_POOL_NEVER_BINDS = {
+    "host_capacity_cpus": 1024.0,
+    "host_capacity_memory_mb": 1024 * 1024,
+    "host_capacity_max_leases": 1024,
+}
+
+
+def _machine_independent_settings(scratch: Path) -> dict[str, object]:
+    """The settings that keep the suite from measuring the machine running it.
+
+    `no_installed_docker` and `_host_pool_never_binds` apply them to each test;
+    `seeded_template` applies them while it boots, because its recovery pass runs
+    the startup sweep, which measures any pool whose ceiling is unknown and writes
+    the answer into the template every `client` test starts from. Without them a
+    CI runner's 2-cpu host ceiling became every test's host ceiling.
+    """
+    return {"docker_binary": str(scratch / "no-installed-docker"), **_HOST_POOL_NEVER_BINDS}
+
+
 @pytest.fixture(autouse=True)
 def no_installed_docker(monkeypatch, tmp_path):
     """No test reaches this machine's docker daemon.
@@ -338,7 +441,35 @@ def no_installed_docker(monkeypatch, tmp_path):
     reports as docker not installed. Docker tests patch above `run_docker` and
     are unaffected.
     """
-    monkeypatch.setattr(settings, "docker_binary", str(tmp_path / "no-installed-docker"))
+    for name, value in _machine_independent_settings(tmp_path).items():
+        monkeypatch.setattr(settings, name, value)
+
+
+@pytest.fixture(autouse=True)
+def _no_nightly_canary(monkeypatch):
+    """The nightly canary (`nightly_canary.start_due_canaries`) is off; its own
+    tests turn it back on.
+
+    It runs inside every reconciliation pass and starts only inside its nightly
+    window, so a test that calls `reconcile_once` would create canary tickets
+    in its workspaces, or not, depending on the hour the suite ran.
+    """
+    monkeypatch.setattr(settings, "nightly_canary_enabled", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_workspace_preflight(request, monkeypatch):
+    """The workspace readiness hold (`readiness_gate._hold_for_workspace`) is off
+    unless a test asks for it with `@pytest.mark.workspace_preflight`.
+
+    Orchestrator tests mock the agent dispatch and point their workspaces at
+    paths chosen NOT to be a repository (`/nonexistent/...`, a bare
+    `tmp_path`), so nothing they drive touches git. The hold would rightly
+    refuse every one of them before its first stage, and the test would assert
+    against a block it is not about. The hold's own tests opt in.
+    """
+    if request.node.get_closest_marker("workspace_preflight") is None:
+        monkeypatch.setattr(readiness_gate, "ticket_gaps", lambda *_args, **_kwargs: [])
 
 
 @pytest.fixture(autouse=True)
@@ -360,9 +491,8 @@ def _host_pool_never_binds(monkeypatch):
     where the derived ceiling is near zero. A docker test must not pass or fail on
     that, so the host is overridden to a size no test reaches; a test about the
     host pool sets its own ceiling on the row."""
-    monkeypatch.setattr(settings, "host_capacity_cpus", 1024.0)
-    monkeypatch.setattr(settings, "host_capacity_memory_mb", 1024 * 1024)
-    monkeypatch.setattr(settings, "host_capacity_max_leases", 1024)
+    for name, value in _HOST_POOL_NEVER_BINDS.items():
+        monkeypatch.setattr(settings, name, value)
 
 
 #: Whether `isolated_db` handed this test the seeded template, for `client` to read.
@@ -448,6 +578,8 @@ def seeded_template_fixture(tmp_path_factory, schema_template) -> SeededTemplate
         with ExitStack() as stack:
             for target in _ENGINE_BINDINGS:
                 stack.enter_context(patch(target, engine))
+            for name, value in _machine_independent_settings(root).items():
+                stack.enter_context(patch.object(settings, name, value))
             with Session(engine) as session:
                 seed_database(session)
                 _repoint_seeded_workspace(session, template.repo)

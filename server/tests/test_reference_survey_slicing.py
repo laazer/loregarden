@@ -18,7 +18,8 @@ from unittest import mock
 import loregarden
 import pytest
 from loregarden.config import settings
-from loregarden.models.domain.survey_enums import LicenceUse, SurveyReadState
+from loregarden.models.domain.survey_enums import LicenceUse, SurveyPassMode, SurveyReadState
+from loregarden.models.domain.survey_tables import SurveyCoverage, SurveyPass, SurveySource
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.invariant_registry import SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD
 from loregarden.services.reference_survey import feeder, map_repair
@@ -39,6 +40,7 @@ from loregarden.services.reference_survey.passes import (
     store_map,
 )
 from loregarden.services.reference_survey.schemas import ReadIn
+from loregarden.services.ticket_growth_guard import MAX_DESCRIPTION_CHARS, guard_description_growth
 from sqlmodel import Session
 from tests.source_ast import parse_path
 from tests.survey_support import build_world, running_pass, write_tree
@@ -167,6 +169,37 @@ def test_a_read_recorded_before_the_split_still_covers_the_pieces(ctx) -> None:
     )
 
 
+def _coverage(path: str, *, in_map: bool = True, files: int | None = None) -> SurveyCoverage:
+    return SurveyCoverage(source_id="s", path=path, in_map=in_map, file_count=files)
+
+
+def test_a_leafs_own_read_outranks_what_its_parent_read_passes_down() -> None:
+    rows = [_coverage("big", files=6), _coverage("big/a", files=3), _coverage("big/b", files=3)]
+    states = {"big": SurveyReadState.READ, "big/a": SurveyReadState.PARTIAL}
+
+    assert leaf_states(rows, states) == {
+        "big/a": SurveyReadState.PARTIAL,
+        "big/b": SurveyReadState.READ,
+    }
+
+
+def test_finer_reads_neither_downgrade_a_leaf_read_whole_nor_count_outside_the_map() -> None:
+    rows = [
+        _coverage("pkg", files=4),
+        _coverage("pkg/x.py", in_map=False),
+        _coverage("elsewhere/y.py", in_map=False),
+    ]
+    states = {
+        "pkg": SurveyReadState.READ,
+        "pkg/x.py": SurveyReadState.READ,
+        "elsewhere/y.py": SurveyReadState.READ,
+    }
+
+    states_out = leaf_states(rows, states, finer_read={"pkg/x.py": 1, "elsewhere/y.py": 1})
+
+    assert states_out == {"pkg": SurveyReadState.READ}
+
+
 def test_a_directory_at_the_depth_limit_is_not_re_mapped_on_every_pass(
     isolated_db, tmp_path
 ) -> None:
@@ -205,6 +238,7 @@ def _store_map_calls() -> list[ast.Call]:
     return calls
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_map_the_feeder_stores_splits_what_no_pass_can_hold(ctx) -> None:
     """The guard for `survey_maps_split_what_no_pass_can_hold`, at every writer.
 
@@ -289,3 +323,43 @@ def test_a_source_refused_on_licence_is_not_reported(cloned) -> None:
     session.add(source)
     session.commit()
     assert SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.detect(session) == []
+
+
+def _scoped_pass(question: str = "") -> tuple[SurveySource, SurveyPass]:
+    source = SurveySource(workspace_id="ws", url="https://github.com/o/big", name="big")
+    survey_pass = SurveyPass(
+        source_id=source.id,
+        ordinal=7,
+        mode=SurveyPassMode.SCOPED,
+        question=question,
+        file_budget=60,
+    )
+    return source, survey_pass
+
+
+def test_a_scoped_pass_over_a_large_map_still_creates_its_carrier() -> None:
+    # A scoped pass's slice is every map leaf; 3,000 of them once took the
+    # carrier's description past the cap and wedged the head of the queue.
+    source, survey_pass = _scoped_pass()
+    paths = [f"browser_tests/tests/area_{i:04d}/component.spec.ts-snapshots" for i in range(3000)]
+    text = feeder._brief(source, survey_pass, paths, None, ["loregarden"], [], [], [])
+    guard_description_growth(None, text)
+    listed = text.count("-snapshots`")
+    assert 0 < listed < len(paths)
+    assert f"and {len(paths) - listed} more (the full slice is in the brief)" in text
+    assert f"action=brief pass_id={survey_pass.id}" in text
+
+
+def test_a_brief_over_the_cap_is_cut_to_fit_and_says_where_the_rest_is() -> None:
+    source, survey_pass = _scoped_pass(question="q" * (MAX_DESCRIPTION_CHARS * 2))
+    text = feeder._brief(source, survey_pass, ["src"], None, ["loregarden"], [], [], [])
+    guard_description_growth(None, text)
+    assert len(text) <= MAX_DESCRIPTION_CHARS
+    assert text.endswith(f"`loregarden_survey_pass action=brief pass_id={survey_pass.id}`.")
+
+
+def test_a_small_brief_is_untouched() -> None:
+    source, survey_pass = _scoped_pass(question="how do they batch?")
+    text = feeder._brief(source, survey_pass, ["a", "b"], None, ["loregarden"], [], [], [])
+    assert "cut to fit" not in text
+    assert "**Slice (2 map paths, budget 60 files):** `a`, `b`" in text

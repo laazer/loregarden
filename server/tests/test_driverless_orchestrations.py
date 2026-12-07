@@ -54,6 +54,7 @@ def _runs(session: Session, ticket: Ticket) -> list[OrchestrationRun]:
     )
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_start_path_reads_the_profiles_stated_driver():
     """Every start resolves through `unattended_driver`; a new one must too."""
     readers = set()

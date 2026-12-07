@@ -30,6 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
+from unittest import mock
 
 import pytest
 from loregarden.models.domain import (
@@ -48,6 +49,7 @@ from loregarden.services.symbol_map import (
     map_status,
     outline_for,
     refresh_symbol_map,
+    store,
 )
 from loregarden.services.symbol_map import refresh as refresh_module
 from loregarden.services.symbol_map.checkout_identity import identify
@@ -92,10 +94,14 @@ EXPECTED_MAX_PARTITION_BYTES = 60 * 1024 * 1024
 class MappedDatabase:
     """A database a real operation over this checkout has run in, once per module.
 
-    Each full parse of this checkout costs ~14s on CI and every test here used
-    to run its own, seven in all. The assertions read either the operation's
-    own report, the measurements taken around it, or the rows it wrote, so one
-    run per module serves them all; each test still reads its own copy of the
+    Each full parse of this checkout costs ~14s on CI. Every test here used to
+    run its own, seven in all, and then the module still ran two: a build of
+    this checkout and a cold refresh of a second worktree cut at the same
+    commit. A cold, unseeded refresh IS that build (`refresh._full_build`
+    calls `store.build_symbol_map`), so one refresh of this checkout serves
+    both: the build's own report is taken from the call it makes. The
+    assertions read either an operation's report, the measurements taken
+    around it, or the rows it wrote; each test still reads its own copy of the
     database.
     """
 
@@ -189,12 +195,63 @@ class BuiltMap:
     report: BuildReport
 
 
-@pytest.fixture(name="built_map", scope="module")
-def built_map_fixture(tmp_path_factory, schema_template) -> BuiltMap:
-    mapped, report = _map_once(
-        tmp_path_factory.mktemp("built-map"), schema_template, _this_checkout(), build_symbol_map
+@dataclass(frozen=True)
+class RefreshedCheckout:
+    """One cold, unseeded `refresh_symbol_map` of this checkout."""
+
+    root: Path
+    mapped: MappedDatabase
+    report: RefreshReport
+
+
+@dataclass(frozen=True)
+class ColdRefresh:
+    """A cold refresh's own report, and the report of the build it ran."""
+
+    build: BuildReport
+    refresh: RefreshReport
+
+
+def _cold_refresh(session: Session, workspace_id: str, tree: Path) -> ColdRefresh:
+    """`refresh_symbol_map` into a database holding no partition, keeping its build's report.
+
+    Wrapped at `store.build_symbol_map`, the attribute `refresh._full_build`
+    calls through, so the build runs unaltered and is timed by itself. A
+    refresh that did not run exactly one build (one that found something to
+    seed from, or that rebuilt twice) is not the cold path these tests
+    measure, and fails here rather than reading as a build that took no time.
+    """
+    builds: list[BuildReport] = []
+
+    def build(session: Session, workspace_id: str, repo_root: Path) -> BuildReport:
+        report = build_symbol_map(session, workspace_id, repo_root)
+        builds.append(report)
+        return report
+
+    with mock.patch.object(store, "build_symbol_map", side_effect=build):
+        refreshed = refresh_symbol_map(session, workspace_id, tree)
+    assert len(builds) == 1, f"a cold, unseeded refresh ran {len(builds)} builds"
+    return ColdRefresh(build=builds[0], refresh=refreshed)
+
+
+@pytest.fixture(name="cold_map", scope="module")
+def cold_map_fixture(tmp_path_factory, schema_template) -> tuple[MappedDatabase, ColdRefresh]:
+    """The module's one full parse of this checkout."""
+    return _map_once(
+        tmp_path_factory.mktemp("cold-map"), schema_template, _this_checkout(), _cold_refresh
     )
-    return BuiltMap(mapped=mapped, report=report)
+
+
+@pytest.fixture(name="built_map", scope="module")
+def built_map_fixture(cold_map: tuple[MappedDatabase, ColdRefresh]) -> BuiltMap:
+    mapped, reports = cold_map
+    return BuiltMap(mapped=mapped, report=reports.build)
+
+
+@pytest.fixture(name="refreshed_checkout", scope="module")
+def refreshed_checkout_fixture(cold_map: tuple[MappedDatabase, ColdRefresh]) -> RefreshedCheckout:
+    mapped, reports = cold_map
+    return RefreshedCheckout(root=_this_checkout(), mapped=mapped, report=reports.refresh)
 
 
 @pytest.fixture(name="built_session")
@@ -392,24 +449,6 @@ def measurement_worktree_fixture(tmp_path: Path, repo_root: Path):
         yield target
 
 
-@dataclass(frozen=True)
-class RefreshedWorktree:
-    """One cold, unseeded `refresh_symbol_map` of a fresh worktree of this checkout."""
-
-    worktree: Path
-    mapped: MappedDatabase
-    report: RefreshReport
-
-
-@pytest.fixture(name="refreshed_worktree", scope="module")
-def refreshed_worktree_fixture(tmp_path_factory, schema_template):
-    """A cold refresh is a full parse, so the tests that only read one share it."""
-    root = tmp_path_factory.mktemp("refreshed-worktree")
-    with _cut_worktree(root / "measured-checkout", _this_checkout()) as worktree:
-        mapped, report = _map_once(root, schema_template, worktree, refresh_symbol_map)
-        yield RefreshedWorktree(worktree=worktree, mapped=mapped, report=report)
-
-
 def _touch_sources(root: Path, count: int) -> list[str]:
     """Append a comment to *count* tracked Python modules, and leave them UNCOMMITTED.
 
@@ -439,7 +478,7 @@ def _touch_sources(root: Path, count: int) -> list[str]:
 def test_the_three_refresh_latencies_on_this_checkout_stay_inside_their_budgets(
     built_map: BuiltMap,
     built_session: Session,
-    refreshed_worktree: RefreshedWorktree,
+    refreshed_checkout: RefreshedCheckout,
     measurement_worktree,
 ):
     """AC10. The measurement, asserted where it cannot go stale.
@@ -450,11 +489,12 @@ def test_the_three_refresh_latencies_on_this_checkout_stay_inside_their_budgets(
     with the diff. The last is the one that would be felt, because it is paid
     on every stage of every ticket.
 
-    The cold refresh is the shared one, over another worktree cut at the same
-    commit in a database holding no partition; the seed's ancestor is the
-    shared build of this checkout, under its own workspace.
+    The cold refresh is the shared one, of this checkout into a database
+    holding no partition, and the build it ran is the seed's ancestor: the
+    seeded and warm passes run over a second worktree cut at the same commit,
+    under the ancestor's workspace.
     """
-    cold = refreshed_worktree.report
+    cold = refreshed_checkout.report
     assert cold.ok is True
     assert cold.cold is True and cold.seeded is False
 
@@ -483,7 +523,7 @@ def test_the_three_refresh_latencies_on_this_checkout_stay_inside_their_budgets(
 
 
 def test_a_refresh_of_this_checkout_leaves_git_status_exactly_as_it_found_it(
-    refreshed_worktree: RefreshedWorktree,
+    refreshed_checkout: RefreshedCheckout,
 ):
     """AC8, on a real checkout and as a DELTA rather than an empty status.
 
@@ -491,20 +531,20 @@ def test_a_refresh_of_this_checkout_leaves_git_status_exactly_as_it_found_it(
     this half catches a cache, a temp file or a log the refresh decides to
     write beside the source it is reading, at this repository's scale.
     """
-    mapped = refreshed_worktree.mapped
+    mapped = refreshed_checkout.mapped
     assert mapped.porcelain_after == mapped.porcelain_before
 
 
 def test_a_refreshed_checkout_reads_back_as_fresh_at_its_real_lines(
-    refreshed_worktree: RefreshedWorktree, isolated_db
+    refreshed_checkout: RefreshedCheckout, isolated_db
 ):
     """The end-to-end claim for the writer, stated against a definition the
     test verifies independently: after a refresh the map must say MATCHES and
     the line it names must be the line the file holds."""
     target = "server/loregarden/services/symbol_map/checkout_identity.py"
-    worktree, workspace_id = refreshed_worktree.worktree, refreshed_worktree.mapped.workspace_id
+    worktree, workspace_id = refreshed_checkout.root, refreshed_checkout.mapped.workspace_id
 
-    with _restore(refreshed_worktree.mapped, isolated_db) as session:
+    with _restore(refreshed_checkout.mapped, isolated_db) as session:
         assert map_status(session, workspace_id, worktree).freshness is (Freshness.MATCHES)
         sites = [
             row

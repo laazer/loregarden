@@ -7,6 +7,7 @@ or deletes the real `~/.lmstudio` or `~/.ollama`.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from unittest import mock
@@ -99,6 +100,31 @@ def test_an_ollama_model_frees_only_the_blobs_no_other_model_uses(shared, roots)
     models = _by_name(roots)
     assert (models["one:7b"].size_bytes, models["one:7b"].frees_bytes) == (400, 100)
     assert (models["two:latest"].size_bytes, models["two:latest"].frees_bytes) == (500, 200)
+
+
+def test_an_unreadable_ollama_manifest_is_left_out_and_warned_about(shared, roots, caplog) -> None:
+    bad = roots.ollama / "manifests" / "registry.ollama.ai" / "library" / "bad" / "1b"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("{not json")
+
+    with caplog.at_level(logging.WARNING, logger=local_models.__name__):
+        names = set(_by_name(roots))
+
+    assert names == {"one:7b", "two:latest"}
+    assert [r.levelno for r in caplog.records if r.name == local_models.__name__] == [
+        logging.WARNING
+    ]
+
+
+def test_a_symlinked_ollama_manifest_is_not_listed(shared, roots, tmp_path) -> None:
+    one, _two = shared
+    outside = tmp_path / "elsewhere"
+    outside.write_text(one.read_text())
+    link = one.parent.parent / "linked" / "1b"
+    link.parent.mkdir(parents=True)
+    os.symlink(outside, link)
+
+    assert set(_by_name(roots)) == {"one:7b", "two:latest"}
 
 
 def test_a_missing_folder_is_reported_not_found(tmp_path) -> None:

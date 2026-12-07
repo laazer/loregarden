@@ -55,6 +55,10 @@ class OrchestratorDecision(StrEnum):
     #: (a spec's operation criteria split or kept), so it did, and the stage
     #: moved on rather than running its agent again.
     ADVANCED_AFTER_DECISION = "advanced_after_decision"
+    #: A person answered that a stage's missing diff is no defect (the work
+    #: needed no change on the ticket's branch), so the ticket was closed as
+    #: done instead of requeueing a stage that would refuse again.
+    CLOSED_AFTER_DECISION = "closed_after_decision"
     #: A harness/work block got its one repair turn: the stage was re-armed
     #: under the repair agent instead of waiting for a person (750).
     DISPATCHED_REPAIR = "dispatched_repair"
@@ -93,6 +97,10 @@ class OrchestratorDecision(StrEnum):
     #: A person started a held ticket anyway. The prerequisites unmet at that
     #: moment stop holding it; one linked later holds it again.
     PREREQUISITES_OVERRIDDEN = "prerequisites_overridden"
+    #: A ticket claimed files an in-flight sibling in its landing tree claims,
+    #: before writing any, so it was linked to wait for that sibling rather
+    #: than parked for a person (`sibling_overlap_order`).
+    ORDERED_AFTER_OVERLAPPING_SIBLING = "ordered_after_overlapping_sibling"
     #: A held or parked ticket's prerequisites all landed, so it was resumed.
     RELEASED_ON_PREREQUISITES = "released_on_prerequisites"
     #: A blocked ticket was deferred: it stays blocked, and its dependents

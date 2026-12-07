@@ -34,6 +34,7 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.CLAIM_PATHS.value: OperationId.PATHS_CLAIM,
     McpTool.REQUEST_APPROVAL.value: OperationId.APPROVAL_REQUEST,
     McpTool.COMPLETE_ORCHESTRATION.value: OperationId.ORCHESTRATION_COMPLETE,
+    McpTool.SET_TICKET_CONCEPTUAL.value: OperationId.PIECE_CONCEPTUAL_SET,
     McpTool.LINK_DEPENDENCY.value: OperationId.TICKET_DEPENDENCY_ADD,
     McpTool.UNLINK_DEPENDENCY.value: OperationId.TICKET_DEPENDENCY_REMOVE,
     McpTool.LINK_RELATION.value: OperationId.TICKET_RELATION_ADD,
@@ -58,9 +59,18 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.DOCKER_CAPACITY_STATUS.value: OperationId.DOCKER_CAPACITY_STATUS,
     McpTool.FORCE_RELEASE_DOCKER_LEASE.value: OperationId.DOCKER_LEASE_FORCE_RELEASE,
     McpTool.PRIORITIZE_CAPACITY_LEASE.value: OperationId.DOCKER_LEASE_PRIORITIZE,
+    McpTool.PUSH_FOOTPRINTS.value: OperationId.PUSH_FOOTPRINTS,
+    McpTool.SET_PUSH_FOOTPRINT.value: OperationId.PUSH_FOOTPRINT_SET,
+    McpTool.FALLBACK_CHAIN.value: OperationId.FALLBACK_CHAIN,
+    McpTool.SET_FALLBACK_CHAIN.value: OperationId.FALLBACK_CHAIN_SET,
+    McpTool.CLEAR_PROVIDER_UNAVAILABLE.value: OperationId.PROVIDER_UNAVAILABILITY_CLEAR,
     McpTool.DISK_USAGE.value: OperationId.DISK_USAGE,
+    McpTool.INTERVENTION_METRIC.value: OperationId.INTERVENTION_METRIC,
     McpTool.SYNC_GITHUB_ISSUES.value: OperationId.GITHUB_ISSUES,
     McpTool.CHECK_ORGANIZATION.value: OperationId.ORGANIZATION_CHECK,
+    # Registering a workspace and making its repository runnable.
+    McpTool.CREATE_WORKSPACE.value: OperationId.WORKSPACE_CREATE,
+    McpTool.BOOTSTRAP_WORKSPACE.value: OperationId.WORKSPACE_BOOTSTRAP,
     # Filing and editing a ticket, and merging its pull request.
     McpTool.CREATE_TICKET.value: OperationId.TICKET_CREATE,
     McpTool.UPDATE_TICKET.value: OperationId.TICKET_UPDATE,
@@ -69,6 +79,10 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     # A stage's question for the operator, and the ticket's list of them.
     McpTool.ASK_OPERATOR.value: OperationId.OPERATOR_QUESTION_ASK,
     McpTool.LIST_OPERATOR_QUESTIONS.value: OperationId.OPERATOR_QUESTION_LIST,
+    McpTool.RELAY_OPERATOR_ANSWER.value: OperationId.APPROVAL_RELAY,
+    # The asserted-not-proven debt class.
+    McpTool.RECORD_ASSERTED_NOT_PROVEN.value: OperationId.ASSERTED_CLAIM_RECORD,
+    McpTool.OPEN_CLAIMS.value: OperationId.ASSERTED_CLAIMS_OPEN,
     # A stage's question to an earlier stage on its ticket.
     McpTool.ASK_EARLIER_STAGE.value: OperationId.STAGE_ASK,
 }

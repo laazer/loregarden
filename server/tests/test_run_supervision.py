@@ -179,6 +179,7 @@ def _direct_capacity_entries(path: Path) -> list[int]:
     return lines
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_module_enters_run_capacity_outside_supervised() -> None:
     """Every writer, enumerated: the defect was one call site's ordering, and
     five call sites had copied it."""

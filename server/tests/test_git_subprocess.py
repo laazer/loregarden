@@ -236,6 +236,7 @@ def _gh_argv_sites(source: str) -> list[int]:
     ]
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_module_builds_a_gh_argv_outside_run_gh():
     """`run_gh` is the one seam: its binary override is how tests keep the real `gh` out."""
     package = Path(loregarden.__file__).parent

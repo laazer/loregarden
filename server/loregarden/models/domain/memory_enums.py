@@ -177,6 +177,20 @@ class RetrievalEmptiness(str, Enum):
     STORE_UNAVAILABLE = "store_unavailable"
 
 
+class RetrievalVerdict(str, Enum):
+    """What a calibrated localization statistic may claim about a hit list.
+
+    Lives beside ``RetrievalEmptiness``: emptiness is why the answer is the
+    size it is; the verdict is whether that size may be trusted. Do not
+    confuse with ``services/stage_verdict.py`` (workflow stage outcomes).
+    """
+
+    CONFIDENT = "confident"
+    INCONCLUSIVE = "inconclusive"
+    WEAK = "weak"
+    WITHHELD = "withheld"
+
+
 class MemoryBriefingAssembly(str, Enum):
     """Which prompt-assembly path built a briefing.
 

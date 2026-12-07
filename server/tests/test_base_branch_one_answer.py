@@ -191,6 +191,7 @@ def test_the_detector_sees_a_resolver_read_and_is_therefore_not_vacuous():
     assert held == [], "a config the caller already holds resolves nothing and is permitted"
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_the_detector_scans_the_whole_package():
     _, scanned = _scan_package()
     assert scanned > MIN_FILES_SCANNED, (
@@ -198,6 +199,7 @@ def test_the_detector_scans_the_whole_package():
     )
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_module_outside_the_accessor_resolves_a_base_branch_of_its_own():
     reads, _ = _scan_package()
     assert reads == [], (
@@ -707,6 +709,7 @@ def test_a_config_the_caller_already_held_is_permitted_by_construction(source):
     assert base_branch_reads_not_handed_in(source, "inline") == []
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_module_reads_a_base_branch_it_was_not_handed():
     reads, scanned, permitted = _scan_package_for_reads_not_handed_in()
     assert scanned > MIN_FILES_SCANNED, (

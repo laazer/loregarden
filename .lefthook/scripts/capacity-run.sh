@@ -16,6 +16,12 @@
 # --priority "<reason>" joins ahead of every normal waiter, behind earlier
 # priority ones; it never preempts a holder, and the reason is on the board.
 #
+#   capacity-run.sh "pre-push py-tests" --workspace blobert --push-command py-tests -- task hooks:python
+#
+# --push-command reserves the footprint recorded for that workspace's pre-push
+# command (services/push_footprint.py), read at push time; it is what
+# install-workspace-hooks.sh wraps another workspace's pre-push commands in.
+#
 # Every repo loregarden tracks pushes from the same machine. Without this, three
 # pre-push suites start together, each sized to half the cores, and fail on time
 # rather than behaviour. With it they queue: the command starts when its
@@ -27,11 +33,13 @@
 # suites ahead is hours, and an orderly line is never a reason to fail a push.
 # Two things are, and they end differently:
 #
-# The line stopped moving: nothing ahead has finished for
-# LOREGARDEN_CAPACITY_STALL_SECONDS (default 3600 — above the slowest pre-push
-# suite the ledger has seen), usually a holder that hung. The CLI exits 75 having
-# said who is holding, how many are ahead and the estimate. The ledger is fine,
-# so this is not retried — retrying would only rejoin at the back:
+# The line stopped moving: for LOREGARDEN_CAPACITY_STALL_SECONDS (default 3600)
+# nothing ahead has finished, and no holder ahead has been seen using CPU or
+# reporting progress. A holder that is working keeps the line alive for the first
+# 4 hours of its hold; one nothing measures (an older wrapper, the docker pool)
+# does not. Usually it is a holder that hung. The CLI exits 75 having said who is
+# holding, how many are ahead and the estimate. The ledger is fine, so this is not
+# retried — retrying would only rejoin at the back:
 #   - at a terminal, ask: [p] proceed without reserving, [r] queue again,
 #     anything else stops;
 #   - with no terminal (an agent), fail with exit 75.
@@ -93,6 +101,21 @@ for ((i = 0; i < ${#cli_args[@]}; i++)); do
   fi
 done
 
+# A merge-queue staging push skips another workspace's pre-push command, as it
+# skips loregarden's own suites: the command would test the checkout the push
+# fired from, not the pushed commit, and CI tests exactly that commit before it
+# lands. staged-push.sh checks the commit's shape; every other push runs.
+push_command=""
+for ((i = 0; i < ${#cli_args[@]}; i++)); do
+  [ "${cli_args[$i]}" = "--push-command" ] && push_command="${cli_args[$((i + 1))]:-}"
+done
+if [ -n "$push_command" ] && [ -n "${LOREGARDEN_PUSH_STAGED:-}" ]; then
+  if push_repo="$(git rev-parse --show-toplevel 2>/dev/null)" &&
+    bash "$SCRIPT_DIR/staged-push.sh" "$push_command" "$push_repo"; then
+    exit 0
+  fi
+fi
+
 if [ "${LOREGARDEN_CAPACITY:-}" = "off" ]; then
   warn "LOREGARDEN_CAPACITY=off — running '$label' WITHOUT reserving capacity."
   exec "$@"
@@ -126,6 +149,44 @@ if [ -z "$cli" ]; then
     warn "Update that checkout to main, or prioritize the waiting lease with"
     warn "loregarden_prioritize_capacity_lease once it is in line."
     cli_args=("${cli_args[@]:0:$priority_at}" "${cli_args[@]:$((priority_at + 2))}")
+  fi
+  if ! grep -q -- '--push-command' "$primary/server/loregarden/cli/capacity.py"; then
+    # It would refuse the flag. Reserve the size a push with nothing recorded
+    # reserves anyway (push_footprint.FALLBACK_FOOTPRINT), and say so.
+    kept=()
+    skip=""
+    for arg in ${cli_args[@]+"${cli_args[@]}"}; do
+      if [ -n "$skip" ]; then skip=""; continue; fi
+      if [ "$arg" = "--push-command" ]; then
+        skip=1
+        dropped_push=1
+        continue
+      fi
+      kept+=("$arg")
+    done
+    if [ -n "${dropped_push:-}" ]; then
+      warn "WARNING: $primary predates --push-command; '$label' reserves heavy, not its"
+      warn "recorded footprint. Update that checkout to main."
+      cli_args=(${kept[@]+"${kept[@]}"} --footprint heavy)
+    fi
+  fi
+  if ! grep -q -- '--run-timeout' "$primary/server/loregarden/cli/capacity.py"; then
+    kept=()
+    skip=""
+    for arg in ${cli_args[@]+"${cli_args[@]}"}; do
+      if [ -n "$skip" ]; then skip=""; continue; fi
+      if [ "$arg" = "--run-timeout" ]; then
+        skip=1
+        dropped_timeout=1
+        continue
+      fi
+      kept+=("$arg")
+    done
+    if [ -n "${dropped_timeout:-}" ]; then
+      warn "WARNING: $primary predates --run-timeout; '$label' runs with no time limit."
+      warn "Update that checkout to main."
+      cli_args=(${kept[@]+"${kept[@]}"})
+    fi
   fi
 fi
 stall_flag="${stall_flag:---stall-timeout}"
@@ -184,6 +245,9 @@ stall="${LOREGARDEN_CAPACITY_STALL_SECONDS:-3600}"
 quiet_retries="${LOREGARDEN_CAPACITY_RETRIES:-6}"
 # `loregarden capacity run`'s code for "still queued, but the line stopped moving".
 EXIT_QUEUE_STALLED=75
+# Its code for "you asked wrong" (cli/errors.py): an unknown workspace, a flag
+# it refuses. Retrying cannot fix the arguments, so it is not a ledger failure.
+EXIT_USAGE=2
 started_file="${TMPDIR:-/tmp}/lg-capacity-$$-started"
 trap 'rm -f "$started_file"' EXIT
 
@@ -203,8 +267,8 @@ while :; do
   fi
 
   if [ "$rc" -eq "$EXIT_QUEUE_STALLED" ]; then
-    warn "'$label' was still queued when the line stopped moving: nothing ahead finished"
-    warn "for ${stall}s (position, estimate and holder above). The ledger is working."
+    warn "'$label' was still queued when the line stopped moving: nothing ahead finished or"
+    warn "was seen working for ${stall}s (position, estimate and holder above). The ledger is fine."
     if at_terminal; then
       printf 'capacity-run: [p] proceed without reserving  [r] queue again  [other] stop: ' >&2
       answer=""
@@ -226,6 +290,11 @@ while :; do
       warn "Push again to rejoin the line, or free the holder named above."
     fi
     exit "$EXIT_QUEUE_STALLED"
+  fi
+
+  if [ "$rc" -eq "$EXIT_USAGE" ]; then
+    warn "the capacity CLI refused its arguments for '$label' (the reason is above); not retrying."
+    exit "$EXIT_USAGE"
   fi
 
   failures=$((failures + 1))

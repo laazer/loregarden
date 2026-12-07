@@ -96,7 +96,7 @@ instance_templates.py::create_workspace_template
 instance_templates.py::replace_workspace_template
 instance_templates.py::delete_workspace_template
 instance_templates.py::write_workspace_template_file
-living_map.py::get_living_map
+living_map.py::refresh_living_map
 machine_disk.py::add_root
 machine_disk.py::remove_root
 machine_disk.py::cleanup_preview
@@ -323,12 +323,10 @@ workspace_dashboard.py::get_workspace_activity
 workspace_integration.py::install_as_pull_request
 workspaces.py::list_workspaces
 workspaces.py::probe_repository
-workspaces.py::create_workspace_repository
 workspaces.py::archive_workspace
 workspaces.py::restore_workspace
 workspaces.py::get_runtime_options
 workspaces.py::get_workspace_runtime
 workspaces.py::update_workspace_runtime
-workspaces.py::create_workspace
 workspaces.py::update_workspace_workflow
 workspaces.py::get_workspace_workflow

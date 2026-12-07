@@ -7,11 +7,13 @@ import logging
 import re
 import subprocess
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from loregarden.core.terminal_text import strip_ansi
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -20,8 +22,12 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE, names_a_cause
+from loregarden.services.artifact_content_bound import (
+    bound_feed_content,
+    feed_content_bytes,
+)
 from loregarden.services.artifact_records import is_system_record
-from loregarden.services.block_classification import BLOCKING_POINTER_PHRASE
 from loregarden.services.block_settlement import settle_block
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.log_storage import read_log_lines
@@ -911,8 +917,13 @@ def record_blocking_issue(
     ``run_id`` is an ``agent_runs`` id or None. An orchestration run is not an
     agent run: passing one here files an artifact no run-scoped query can find,
     and leaves a reference to a row that does not exist.
+
+    Terminal escape codes go before the limit is measured. Stored, they are
+    stripped anyway (`db.block_text_guard`), but measured, they spent the whole
+    inline budget: lmkr-execution-leaves-91 kept 124 characters of lefthook's
+    colour codes and none of the hook failure they decorated.
     """
-    message = message or ""
+    message = strip_ansi(message or "")
     if len(message) <= BLOCKING_ISSUE_INLINE_LIMIT:
         return message
     _upsert_artifact(
@@ -929,14 +940,39 @@ def record_blocking_issue(
             "command": "",
         },
     )
+    return inline_block_reason(message, stage_key)
+
+
+def inline_block_reason(message: str, stage_key: str) -> str:
+    """``message`` as it fits `blocking_issues`: whole, or its opening and a pointer.
+
+    The caller files the whole message where the Timeline tab reads it. An
+    opening with no words (a message that is all frame and symbols) still says
+    so, since the pointer alone is refused (`db.block_text_guard`).
+    """
+    message = strip_ansi(message or "")
+    if len(message) <= BLOCKING_ISSUE_INLINE_LIMIT:
+        return message
     pointer = f"Stage '{stage_key}'" if stage_key else "This stage"
     tail = f" … ({pointer} {BLOCKING_POINTER_PHRASE} for the rest.)"
-    return _opening(message, BLOCKING_ISSUE_INLINE_LIMIT - len(tail)) + tail
+    opening = _opening(message, BLOCKING_ISSUE_INLINE_LIMIT - len(tail))
+    if not names_a_cause(opening):
+        opening = "The failure printed no words, only symbols"
+    return opening + tail
+
+
+#: Box-drawing and block characters: a CLI's banner and frames, which carry no
+#: words, so an opening spent on them names no cause.
+_BOX_DRAWING = re.compile("[\u2500-\u259f]")
 
 
 def _opening(message: str, budget: int) -> str:
-    """The message's first ``budget`` characters, whitespace collapsed, cut at a word."""
-    flat = " ".join(message.split())
+    """The message's first ``budget`` characters, cut at a word.
+
+    Whitespace is collapsed and box-drawing dropped, so the budget goes to
+    words: lefthook frames its banner and every hook's output in them.
+    """
+    flat = " ".join(_BOX_DRAWING.sub(" ", message).split())
     budget = max(0, budget)
     if len(flat) <= budget:
         return flat
@@ -1037,30 +1073,77 @@ def _diff_artifact_is_valid(content: dict[str, Any]) -> bool:
     return isinstance(sections, list) and len(sections) > 0
 
 
+#: Diffs a page read captured because no stored one still described the work,
+#: keyed as the stored row is: the ticket and the base it was taken against. A
+#: read stores no row (the run that changes the work does,
+#: `refresh_execution_artifacts`), and without this each load of such a ticket
+#: ran git again: on live, 2,815 of 3,371 tickets had no reusable row, and a
+#: capture takes 0.1-0.6s.
+_read_captures: OrderedDict[tuple[str, str | None], dict[str, Any]] = OrderedDict()
+_READ_CAPTURE_LIMIT = 256
+_read_captures_lock = threading.Lock()
+
+
+def _stored_diff(session: Session, ticket: Ticket, plan: _TicketDiffPlan) -> dict[str, Any] | None:
+    """The stored diff, while it still describes the work.
+
+    Skip keeps a valid stored row; a SHA reuses only when stored.range equals
+    that SHA; no parent keeps today's sections.
+    """
+    existing = session.exec(
+        select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.DIFF)
+    ).first()
+    if existing is None:
+        return None
+    stored = json.loads(existing.content_json or "{}")
+    if _diff_artifact_is_valid(stored) and (
+        plan.skip or plan.against is None or stored.get("range") == plan.against
+    ):
+        return stored
+    return None
+
+
+def diff_for_read(
+    session: Session,
+    *,
+    ticket: Ticket,
+    workspace: Workspace,
+) -> dict[str, Any] | None:
+    """The ticket's diff, for a read: writes nothing.
+
+    The stored diff while it describes the work, else one captured from git
+    now and remembered in this process under the stored row's key, so the
+    next read reuses it as it would have reused the row.
+    """
+    plan = _ticket_diff_plan(session, ticket=ticket, workspace=workspace)
+    stored = _stored_diff(session, ticket, plan)
+    if stored is not None or plan.skip:
+        return stored
+    key = (ticket.id, plan.against)
+    with _read_captures_lock:
+        if key in _read_captures:
+            _read_captures.move_to_end(key)
+            return _read_captures[key]
+    diff = _capture_from_plan(workspace, plan)
+    if diff and diff.get("sections"):
+        with _read_captures_lock:
+            _read_captures[key] = diff
+            while len(_read_captures) > _READ_CAPTURE_LIMIT:
+                _read_captures.popitem(last=False)
+    return diff
+
+
 def ensure_diff_artifact(
     session: Session,
     *,
     ticket: Ticket,
     workspace: Workspace,
 ) -> dict[str, Any] | None:
-    """Return stored diff or capture from git on demand.
-
-    Plan first, then reuse: skip keeps a valid stored row; a SHA reuses only
-    when stored.range equals that SHA; no parent keeps today's sections reuse.
-    """
+    """Return the stored diff, or capture one from git and store it."""
     plan = _ticket_diff_plan(session, ticket=ticket, workspace=workspace)
-    existing = session.exec(
-        select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == "diff")
-    ).first()
-    if existing:
-        stored = json.loads(existing.content_json or "{}")
-        if _diff_artifact_is_valid(stored) and (
-            plan.skip or plan.against is None or stored.get("range") == plan.against
-        ):
-            return stored
-
-    if plan.skip:
-        return None
+    stored = _stored_diff(session, ticket, plan)
+    if stored is not None or plan.skip:
+        return stored
 
     diff = _capture_from_plan(workspace, plan)
     if diff and diff.get("sections"):
@@ -1075,20 +1158,18 @@ def ensure_diff_artifact(
     return diff
 
 
-def ensure_test_artifact(
-    session: Session,
-    *,
-    ticket: Ticket,
-) -> dict[str, Any] | None:
-    """Return stored test artifact or derive from the latest QA run output."""
+def _stored_tests(session: Session, ticket: Ticket) -> dict[str, Any] | None:
     existing = session.exec(
-        select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == "test")
+        select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.TEST)
     ).first()
-    if existing:
-        stored = json.loads(existing.content_json or "{}")
-        if _test_artifact_is_valid(stored):
-            return stored
+    if existing is None:
+        return None
+    stored = json.loads(existing.content_json or "{}")
+    return stored if _test_artifact_is_valid(stored) else None
 
+
+def _tests_from_runs(session: Session, ticket: Ticket) -> tuple[AgentRun, dict[str, Any]] | None:
+    """The latest test-stage run's results, derived from its output."""
     runs = session.exec(
         select(AgentRun).where(AgentRun.ticket_id == ticket.id).order_by(AgentRun.created_at.desc())
     ).all()
@@ -1101,16 +1182,42 @@ def ensure_test_artifact(
             continue
         tests = _build_test_artifact(session, run)
         if tests:
-            _upsert_artifact(
-                session,
-                ticket_id=ticket.id,
-                run_id=run.id,
-                kind=ArtifactKind.TEST,
-                title=tests.get("summary", "test results"),
-                content=tests,
-            )
-            return tests
+            return run, tests
     return None
+
+
+def tests_for_read(session: Session, *, ticket: Ticket) -> dict[str, Any] | None:
+    """The ticket's test results, for a read: stored, or derived from the latest
+    test-stage run without storing them."""
+    stored = _stored_tests(session, ticket)
+    if stored is not None:
+        return stored
+    derived = _tests_from_runs(session, ticket)
+    return derived[1] if derived else None
+
+
+def ensure_test_artifact(
+    session: Session,
+    *,
+    ticket: Ticket,
+) -> dict[str, Any] | None:
+    """Return stored test artifact or derive from the latest QA run output."""
+    stored = _stored_tests(session, ticket)
+    if stored is not None:
+        return stored
+    derived = _tests_from_runs(session, ticket)
+    if derived is None:
+        return None
+    run, tests = derived
+    _upsert_artifact(
+        session,
+        ticket_id=ticket.id,
+        run_id=run.id,
+        kind=ArtifactKind.TEST,
+        title=tests.get("summary", "test results"),
+        content=tests,
+    )
+    return tests
 
 
 def list_ticket_artifacts(
@@ -1141,30 +1248,89 @@ def list_ticket_artifacts(
         .order_by(Artifact.created_at.desc())
         .limit(limit)
     ).all()
-    items: list[dict[str, Any]] = []
-    for art, run_code, run_stage_key in rows:
-        raw = art.content_json or "{}"
-        try:
-            content = json.loads(raw)
-        except json.JSONDecodeError:
-            # silent-ok: unparseable content is handed to the caller verbatim under _raw
-            content = {"_raw": raw}
-        items.append(
-            {
-                "id": art.id,
-                "kind": art.kind,
-                "title": art.title,
-                "run_id": art.run_id,
-                "stage_key": run_stage_key or _content_stage_key(content),
-                "system": is_system_record(kind=art.kind, title=art.title, run_code=run_code),
-                "evidence_kind": art.evidence_kind,
-                "commit_sha": art.commit_sha,
-                "created_at": art.created_at.isoformat() if art.created_at else None,
-                "content_bytes": len(raw.encode("utf-8")),
-                "content": content,
-            }
-        )
+    items = [
+        _artifact_item(art, run_code, run_stage_key, bound=True)
+        for art, run_code, run_stage_key in rows
+    ]
     return {"items": items, "total": len(items)}
+
+
+def get_ticket_artifact(
+    session: Session,
+    ticket_id: str,
+    artifact_id: str,
+) -> dict[str, Any] | None:
+    """One artifact of one ticket, with the WHOLE parsed content (lg-milestone-that-1424 AC5).
+
+    The other half of the feed's bound: a feed row carries the head of a long
+    output so the reader opens on something, and this is where the rest of it is
+    read from. The row is never marked as shortened, because this IS the whole of
+    it — lg-milestone-that-1419 AC9 requires the full output on the receipt, and
+    that stays true only because some read path hands it back whole.
+
+    Returns None when no artifact of that id belongs to this ticket, so the route
+    refuses with a 404 rather than serving another ticket's evidence: the id alone
+    is enough to fetch a row, which would make the ticket in the path decoration.
+    """
+    row = session.exec(
+        select(Artifact, AgentRun.run_code, AgentRun.stage_key)
+        .join(AgentRun, Artifact.run_id == AgentRun.id, isouter=True)
+        .where(Artifact.id == artifact_id, Artifact.ticket_id == ticket_id)
+    ).first()
+    if not row:
+        return None
+    art, run_code, run_stage_key = row
+    return _artifact_item(art, run_code, run_stage_key, bound=False)
+
+
+def _artifact_item(
+    art: Artifact,
+    run_code: str | None,
+    run_stage_key: str | None,
+    *,
+    bound: bool,
+) -> dict[str, Any]:
+    """One row of the artifact feed's item shape, bounded or whole.
+
+    `content_bytes` is the FULL stored size either way, so the Size column still
+    sorts and the reader's subtitle still says how much there is to read. The two
+    marker keys are present only on a row actually shortened: a universal
+    `content_truncated: false` would restate every row for nothing, and on the
+    whole-content path it would be the client's cue to keep saying "showing the
+    first N" about a complete read.
+    """
+    raw = art.content_json or "{}"
+    try:
+        content = json.loads(raw)
+    except json.JSONDecodeError:
+        # silent-ok: unparseable content is handed to the caller verbatim under _raw
+        content = {"_raw": raw}
+    item = {
+        "id": art.id,
+        "kind": art.kind,
+        "title": art.title,
+        "run_id": art.run_id,
+        "stage_key": run_stage_key or _content_stage_key(content),
+        "system": is_system_record(kind=art.kind, title=art.title, run_code=run_code),
+        "evidence_kind": art.evidence_kind,
+        "commit_sha": art.commit_sha,
+        "created_at": art.created_at.isoformat() if art.created_at else None,
+        "content_bytes": len(raw.encode("utf-8")),
+        "content": content,
+    }
+    if not bound:
+        return item
+    # The decision is taken on the re-encoded size of what the response would
+    # carry, not on `content_bytes`: agents attach with `indent=2`, so whitespace
+    # alone can put a row's stored text over the limit while its content is well
+    # within it, and marking that row would send the operator to the reader for a
+    # rest that does not exist.
+    bounded, shortened = bound_feed_content(content)
+    if shortened:
+        item["content"] = bounded
+        item["content_truncated"] = True
+        item["content_shown_bytes"] = feed_content_bytes(bounded)
+    return item
 
 
 class _StageTagged(BaseModel):

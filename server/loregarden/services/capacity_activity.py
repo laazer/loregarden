@@ -10,8 +10,10 @@ CPU time is evidence no reporter has to volunteer. `CpuSync` samples it over the
 command's whole process tree and records on the lease when the tree last used
 any; `lease_activity` reads that back together with the last progress report.
 
-**This only reports.** A command waiting on a network, or on the docker daemon,
-also uses no CPU, so the ledger never ends a lease over it: a person decides.
+**This never ends a lease.** A command waiting on a network, or on the docker
+daemon, also uses no CPU, so a person decides about one that looks hung. What it
+does decide is whether the line behind a lease is alive (`seconds_since_working`,
+read by `capacity_run`).
 
 **Not measured is not idle.** A lease with no recent sample — held by something
 other than `capacity run`, by a build older than this, or across a laptop's
@@ -24,7 +26,7 @@ import os
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -49,10 +51,21 @@ WORKING_CPU_SHARE = 0.05
 #: the suite's 120s per-test timeout, which ends an ordinary hang by itself.
 HUNG_AFTER_SECONDS = 15 * 60
 
+#: How long into a hold its activity keeps the line behind it alive. A command
+#: spinning in a loop uses CPU forever, so past this a hold has to end to count.
+#: Above the longest test run the ledger has held (181 minutes, a server suite at
+#: load ~60 on 2026-11-25), and it also leaves out a dev stack, which is busy for
+#: days (27h and 68h on the ledger) and was never about to finish.
+WORKING_HOLD_COUNTS_SECONDS = 4 * 3600
+
 #: A gap this many samples long was not watched, so it says nothing.
 _MISSED_SAMPLES = 3
 
 _PS_TIMEOUT_SECONDS = 15
+
+#: One process's reading: (cpu seconds, resident MB). Both come off the same
+#: `ps`, which is why they travel together rather than as two walks.
+Usage = tuple[float, float]
 
 
 @dataclass(frozen=True)
@@ -95,6 +108,26 @@ def describe_hang(lease: DockerLease, *, now: datetime) -> str:
     return f"no CPU use or progress for {format_seconds(activity.idle_seconds)}, may be hung"
 
 
+def past_counting(lease: DockerLease, *, now: datetime) -> bool:
+    """Whether this hold is so old that its activity no longer says the line is alive."""
+    granted_at = as_utc(lease.granted_at)
+    return (
+        granted_at is not None and (now - granted_at).total_seconds() >= WORKING_HOLD_COUNTS_SECONDS
+    )
+
+
+def seconds_since_working(leases: Iterable[DockerLease], *, now: datetime) -> int | None:
+    """How long since any of these holders was last seen working, or None.
+
+    None when no reading says: unmeasured, or measured on a hold old enough that
+    its activity no longer counts. Neither is idle, and neither is working.
+    """
+    readings = (
+        lease_activity(lease, now=now) for lease in leases if not past_counting(lease, now=now)
+    )
+    return min((reading.idle_seconds for reading in readings if reading is not None), default=None)
+
+
 def parse_cpu_time(text: str) -> float:
     """Seconds in `ps`'s cpu time: "1:23.45" on macOS, "[2-]03:04:05" on Linux."""
     days, _, clock = text.rpartition("-")
@@ -104,47 +137,86 @@ def parse_cpu_time(text: str) -> float:
     return seconds + (int(days) * 86400 if days else 0)
 
 
-def parse_process_table(text: str) -> dict[int, tuple[int, float]]:
-    """pid -> (parent pid, cpu seconds), from `ps -A -o pid=,ppid=,time=`."""
-    table: dict[int, tuple[int, float]] = {}
+def parse_process_table(text: str) -> dict[int, tuple[int, float, float]]:
+    """pid -> (parent pid, cpu seconds, resident MB), from `ps -A -o pid=,ppid=,time=,rss=`.
+
+    `rss` is kilobytes on both macOS and Linux, so the conversion is the same
+    one on either. A row whose `rss` cannot be read is not a process using no
+    memory, so it is left out of the table entirely.
+    """
+    table: dict[int, tuple[int, float, float]] = {}
     for line in text.splitlines():
         if not line.strip():
             continue
-        pid, parent, cpu = line.split()
-        table[int(pid)] = (int(parent), parse_cpu_time(cpu))
+        pid, parent, cpu, resident_kb = line.split()
+        table[int(pid)] = (int(parent), parse_cpu_time(cpu), int(resident_kb) / 1024)
     return table
 
 
-def tree_cpu_seconds(table: dict[int, tuple[int, float]], root: int) -> dict[int, float]:
-    """CPU seconds of every descendant of `root`, not counting `root` itself."""
+def tree_usage(table: dict[int, tuple[int, float, float]], root: int) -> dict[int, Usage]:
+    """CPU seconds and resident MB of every descendant of `root`, not `root` itself."""
     children: dict[int, list[int]] = {}
-    for pid, (parent, _cpu) in table.items():
+    for pid, (parent, _cpu, _resident) in table.items():
         children.setdefault(parent, []).append(pid)
-    found: dict[int, float] = {}
+    found: dict[int, Usage] = {}
     pending = list(children.get(root, ()))
     while pending:
         pid = pending.pop()
         if pid in found:
             continue
-        found[pid] = table[pid][1]
+        _parent, cpu, resident = table[pid]
+        found[pid] = (cpu, resident)
         pending.extend(children.get(pid, ()))
     return found
 
 
-def read_tree_cpu(root: int) -> dict[int, float]:
-    """This moment's CPU seconds per descendant of `root`. Raises when `ps` cannot say."""
-    result = subprocess.run(
-        ["ps", "-A", "-o", "pid=,ppid=,time="],
-        capture_output=True,
+def read_tree_usage(root: int) -> dict[int, Usage]:
+    """This moment's CPU seconds and resident MB per descendant of `root`.
+
+    Raises when `ps` cannot say. One `ps` answers both: a second sampler would
+    double the load on the machine this ledger exists to protect, and the two
+    would disagree about which processes are the tree.
+
+    Not counting the `ps` that answers: started from inside the tree it measures,
+    it is a new descendant at every sample, so all of its own CPU read as the
+    held command working. At a short interval that alone crossed the threshold.
+    """
+    with subprocess.Popen(
+        ["ps", "-A", "-o", "pid=,ppid=,time=,rss="],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=_PS_TIMEOUT_SECONDS,
-        check=True,
-    )
-    return tree_cpu_seconds(parse_process_table(result.stdout), root)
+    ) as ps:
+        try:
+            out, err = ps.communicate(timeout=_PS_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            ps.kill()
+            ps.communicate()
+            raise
+    if ps.returncode != 0:
+        raise subprocess.CalledProcessError(ps.returncode, ps.args, out, err)
+    tree = tree_usage(parse_process_table(out), root)
+    tree.pop(ps.pid, None)
+    return tree
 
 
-def record_cpu_sample(session: Session, lease_id: str, *, active: bool) -> bool:
-    """Stamp a sample on the lease. False when the lease is gone."""
+def record_cpu_sample(
+    session: Session,
+    lease_id: str,
+    *,
+    active: bool,
+    memory_mb: int | None = None,
+    disk_mb: int | None = None,
+    interval: float = SAMPLE_INTERVAL_SECONDS,
+) -> bool:
+    """Stamp a sample on the lease. False when the lease is gone.
+
+    ``memory_mb`` and ``disk_mb`` raise the lease's observed peak; `None` means
+    this sample could not read that figure, which neither resets the peak nor
+    counts as a reading. `ps` never answers for disk, so `disk_mb` arrives as
+    `None` from the per-minute sampler and the column stays null rather than
+    carrying a number nobody measured.
+    """
     lease = session.get(DockerLease, lease_id)
     if lease is None:
         return False
@@ -152,9 +224,21 @@ def record_cpu_sample(session: Session, lease_id: str, *, active: bool) -> bool:
     lease.cpu_sampled_at = now
     if active or lease.cpu_active_at is None:
         lease.cpu_active_at = now
+    if memory_mb is not None or disk_mb is not None:
+        lease.observed_peak_memory_mb = _higher(lease.observed_peak_memory_mb, memory_mb)
+        lease.observed_peak_disk_mb = _higher(lease.observed_peak_disk_mb, disk_mb)
+        lease.observed_peak_sample_count += 1
+        lease.observed_peak_sample_interval_seconds = interval
     session.add(lease)
     session.commit()
     return True
+
+
+def _higher(recorded: int | None, read: int | None) -> int | None:
+    """The peak so far. An unread figure leaves the recorded one alone."""
+    if read is None:
+        return recorded
+    return read if recorded is None else max(recorded, read)
 
 
 class CpuSync:
@@ -174,7 +258,7 @@ class CpuSync:
         *,
         root: int | None = None,
         interval: float = SAMPLE_INTERVAL_SECONDS,
-        read: Callable[[int], dict[int, float]] = read_tree_cpu,
+        read: Callable[[int], dict[int, Usage]] = read_tree_usage,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._session_factory = session_factory
@@ -185,7 +269,7 @@ class CpuSync:
         self._read = read
         # Wall clock: it keeps running while a laptop sleeps, so a gap shows.
         self._clock = clock
-        self._last: dict[int, float] | None = None
+        self._last: dict[int, Usage] | None = None
         self._last_at = 0.0
         self._failing = False
         self._stop = threading.Event()
@@ -208,29 +292,43 @@ class CpuSync:
     def sample(self) -> None:
         """Take one sample and record it. A failure is said once, until one succeeds."""
         try:
-            cpu = self._read(self._root)
+            usage = self._read(self._root)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             self._say(f"capacity: could not sample the command's CPU: {exc}")
             return
         now = self._clock()
-        active = self._is_working(cpu, now)
-        self._last, self._last_at = cpu, now
+        active = self._is_working(usage, now)
+        self._last, self._last_at = usage, now
+        # An empty tree is no processes to read, not a tree using no memory, so
+        # it leaves the peak alone rather than recording a zero.
+        memory_mb = round(sum(resident for _cpu, resident in usage.values())) if usage else None
         try:
             with self._session_factory() as session:
-                record_cpu_sample(session, self._lease_id, active=active)
+                record_cpu_sample(
+                    session,
+                    self._lease_id,
+                    active=active,
+                    memory_mb=memory_mb,
+                    # `ps` reports no disk figure, per process or otherwise.
+                    disk_mb=None,
+                    interval=self._interval,
+                )
         except SQLAlchemyError as exc:
             # A locked database, usually; the next sample writes again.
             self._say(f"capacity: could not record CPU use on {self._lease_id}: {exc}")
             return
         self._failing = False
 
-    def _is_working(self, cpu: dict[int, float], now: float) -> bool:
+    def _is_working(self, usage: dict[int, Usage], now: float) -> bool:
         if self._last is None:
             return True
         elapsed = now - self._last_at
         if elapsed <= 0 or elapsed > self._interval * _MISSED_SAMPLES:
             return True  # nobody was watching: start the idle clock again
-        used = sum(max(0.0, spent - self._last.get(pid, 0.0)) for pid, spent in cpu.items())
+        used = sum(
+            max(0.0, spent - self._last.get(pid, (0.0, 0.0))[0])
+            for pid, (spent, _rss) in usage.items()
+        )
         return used / elapsed >= WORKING_CPU_SHARE
 
     def _say(self, message: str) -> None:

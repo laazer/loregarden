@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 
 from loregarden.config import settings
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
@@ -19,21 +18,13 @@ from loregarden.models.domain import (
 )
 from loregarden.services.drain import begin_drain, end_drain, wait_for_quiescence
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.reload_sentinel import RELOAD_SENTINEL, SELF_IMPROVE_WORKSPACE
 from loregarden.services.run_lease import run_has_renewer
 from loregarden.services.run_service import fail_stale_handoff_runs
 from loregarden.services.studio_routing import is_agentless_stage
 from sqlmodel import Session, col, select
 
 _ACTIVE_AGENT_STATUSES = frozenset({RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION})
-
-# The dev-server supervisor (`loregarden.dev_supervisor`) does not watch Python files,
-# so editing one does NOT reload it — touching this file is the only trigger. Without
-# it an agent's backend fix sits in the working tree while the running process serves the
-# old code, and the human testing at a gate sees the bug as unfixed.
-RELOAD_SENTINEL = Path("server") / ".self-improve-restart"
-
-# Reloading is only meaningful where the server IS the product under test.
-SELF_IMPROVE_WORKSPACE = "loregarden"
 
 
 class ReloadBlockedError(RuntimeError):

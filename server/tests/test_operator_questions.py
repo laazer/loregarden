@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from loregarden.db.closed_workflow_guard import CARD_CLOSED_WITH_TICKET
 from loregarden.mcp.tool_ids import AUTO_APPROVED_MCP_TOOLS, STAGE_DEFAULT_MCP_TOOLS, McpTool
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
@@ -27,6 +29,7 @@ from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
     BlockKind,
+    DefaultScope,
     OrchestrationRun,
     OrchestrationRunStatus,
     QuestionBlockReason,
@@ -78,6 +81,7 @@ from loregarden.services.rework_feedback import (
 from loregarden.services.stage_report import parse_stage_report
 from loregarden.services.stage_verdict import collect_signals, derive_verdict
 from loregarden.services.unasked_awaits import refuse_unasked_awaits
+from sqlalchemy import text
 from sqlmodel import Session, select
 
 SPEC, IMPLEMENT, GATE, DONE = "spec", "implement", "gate", "done"
@@ -189,7 +193,7 @@ def _approvals(session: Session, ticket: Ticket, kind: ApprovalKind) -> list[App
 
 
 @pytest.mark.parametrize(
-    ("blocking", "confidence", "reversibility", "upstream", "requirements"),
+    ("blocking", "confidence", "reversibility", "upstream", "requirements", "scope"),
     list(
         itertools.product(
             [False, True],
@@ -197,26 +201,32 @@ def _approvals(session: Session, ticket: Ticket, kind: ApprovalKind) -> list[App
             list(QuestionReversibility),
             [False, True],
             [False, True],
+            list(DefaultScope),
         )
     ),
 )
 def test_every_combination_blocks_exactly_when_the_floor_or_the_agent_says(
-    blocking, confidence, reversibility, upstream, requirements
+    blocking, confidence, reversibility, upstream, requirements, scope
 ):
     reasons = block_reasons(
         _request(blocking=blocking, confidence=confidence, reversibility=reversibility),
         affects_upstream=upstream,
         affects_requirements=requirements,
+        default_scope=scope,
     )
     expected = set()
     if blocking:
         expected.add(QuestionBlockReason.AGENT_ASKED)
-    if confidence is QuestionConfidence.LOW:
+    # Low confidence in a default checked to stay on the ticket's branch is an
+    # assumption the gate holds, not a stop (lg-tickets-reach-2973).
+    if confidence is QuestionConfidence.LOW and scope is not DefaultScope.TICKET_BRANCH:
         expected.add(QuestionBlockReason.LOW_CONFIDENCE)
     if reversibility is QuestionReversibility.IRREVERSIBLE:
         expected.add(QuestionBlockReason.IRREVERSIBLE)
     if upstream and requirements:
         expected.add(QuestionBlockReason.CHANGES_REQUIREMENTS)
+    if scope is DefaultScope.OUTSIDE_BRANCH:
+        expected.add(QuestionBlockReason.WRITES_OUTSIDE_BRANCH)
     assert set(reasons) == expected
 
 
@@ -449,20 +459,48 @@ def test_a_queued_override_is_applied_when_the_run_completes(db_session, ticket)
     assert scheduled.called, "the ticket resumes on the operator's answer"
 
 
-def test_an_override_past_the_rework_cap_resets_the_budget_and_reroutes(db_session, ticket):
+def _own_warnings(caplog) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.name == "loregarden.services.operator_questions" and r.levelno >= logging.WARNING
+    ]
+
+
+def test_an_override_under_the_rework_cap_counts_as_one_more_round(db_session, ticket, caplog):
+    asked = ask_operator(db_session, ticket, _request()).approval
+    record_rework_feedback(
+        db_session, ticket, target_stage=IMPLEMENT, from_stage=GATE, context="r0"
+    )
+
+    with (
+        caplog.at_level(logging.WARNING, logger="loregarden.services.operator_questions"),
+        patch("loregarden.services.orchestration_resume.schedule_orchestration"),
+    ):
+        _override(db_session, asked)
+
+    assert rework_reroute_count(db_session, ticket, IMPLEMENT) == 2, "nothing was forgiven"
+    assert not _own_warnings(caplog)
+
+
+def test_an_override_past_the_rework_cap_resets_the_budget_and_reroutes(db_session, ticket, caplog):
     asked = ask_operator(db_session, ticket, _request()).approval
     for round_ in range(MAX_REWORK_REROUTES):
         record_rework_feedback(
             db_session, ticket, target_stage=IMPLEMENT, from_stage=GATE, context=f"r{round_}"
         )
 
-    with patch("loregarden.services.orchestration_resume.schedule_orchestration") as scheduled:
+    with (
+        caplog.at_level(logging.WARNING, logger="loregarden.services.operator_questions"),
+        patch("loregarden.services.orchestration_resume.schedule_orchestration") as scheduled,
+    ):
         _override(db_session, asked)
 
     db_session.refresh(asked)
     db_session.refresh(ticket)
     assert asked.status is ApprovalStatus.APPROVED
     assert rework_reroute_count(db_session, ticket, IMPLEMENT) == 1, "reset, then this round"
+    assert len(_own_warnings(caplog)) == 1, "forgiving rounds the cap was meant to stop is logged"
     assert ticket.workflow_stage_status is StageStatus.PENDING
     assert scheduled.called
 
@@ -506,6 +544,62 @@ def test_queued_overrides_on_two_stages_land_the_cursor_on_the_earlier(db_sessio
     assert ticket.workflow_stage_key == IMPLEMENT
     assert OPTIONS[1] in render_rework_feedback(db_session, ticket, IMPLEMENT)
     assert OPTIONS[1] in render_rework_feedback(db_session, ticket, GATE)
+
+
+def test_the_cursor_lands_on_the_earlier_stage_whichever_override_was_queued_first(
+    db_session, ticket
+):
+    run = _running_run(db_session, ticket, GATE)
+    earlier = ask_operator(
+        db_session, ticket, _request(question="Which schema?", stage_key=GATE)
+    ).approval
+    later = ask_operator(db_session, ticket, _request(stage_key=GATE, affects=GATE)).approval
+    with patch("loregarden.services.orchestration_resume.schedule_orchestration"):
+        ApprovalService(db_session).resolve(earlier.id, approved=True, answers=_answer_for(earlier))
+        _override(db_session, later)
+    _finish(db_session, run)
+
+    assert apply_queued_overrides(db_session, OrchestrationService(db_session), ticket)
+
+    db_session.refresh(ticket)
+    assert ticket.workflow_stage_key == IMPLEMENT
+
+
+def test_nothing_queued_or_a_stage_still_running_applies_nothing(db_session, ticket):
+    orch = OrchestrationService(db_session)
+    assert apply_queued_overrides(db_session, orch, ticket) is False
+
+    run = _running_run(db_session, ticket)
+    asked = ask_operator(db_session, ticket, _request(run_id=run.id)).approval
+    with patch("loregarden.services.orchestration_resume.schedule_orchestration"):
+        _override(db_session, asked)
+
+    assert apply_queued_overrides(db_session, orch, ticket) is False
+    db_session.refresh(asked)
+    assert queued_behind(asked) == IMPLEMENT, "still waiting on the run"
+    assert render_rework_feedback(db_session, ticket, IMPLEMENT) == ""
+
+
+def test_a_queued_override_on_a_closed_ticket_is_left_unapplied_and_logged(
+    db_session, ticket, caplog
+):
+    run = _running_run(db_session, ticket)
+    asked = ask_operator(db_session, ticket, _request(run_id=run.id)).approval
+    with patch("loregarden.services.orchestration_resume.schedule_orchestration"):
+        _override(db_session, asked)
+    _finish(db_session, run)
+    _close(db_session, ticket)
+
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.operator_questions"):
+        applied = apply_queued_overrides(db_session, OrchestrationService(db_session), ticket)
+
+    assert applied is False
+    assert len(_own_warnings(caplog)) == 1
+    db_session.refresh(ticket)
+    db_session.refresh(asked)
+    assert ticket.state is TicketState.DONE
+    assert queued_behind(asked) == IMPLEMENT
+    assert render_rework_feedback(db_session, ticket, IMPLEMENT) == ""
 
 
 def test_the_invariant_applies_an_override_whose_run_ended_outside_completion(db_session, ticket):
@@ -609,6 +703,23 @@ def test_the_gate_holds_unspawned_for_an_open_question_and_releases_on_the_last_
     assert scheduled.called
 
 
+def test_an_unanswered_stage_report_decision_holds_the_gate_by_name_without_crashing(
+    db_session, ticket
+):
+    """A block decision a stage report raised has no `operator_question`
+    annotation. Reading its text to name it at the gate raised a ValidationError
+    and stopped the orchestrator (lg-carry-product-887, 2026-12-06)."""
+    decision = _pending_of_kind(db_session, ticket, ApprovalKind.BLOCK_DECISION)
+    orch = _at_gate(db_session, ticket)
+
+    assert block_if_unready(db_session, orch, ticket)
+
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
+    assert decision.id in ticket.blocking_issues
+    assert "Which way?" in ticket.blocking_issues
+
+
 def test_a_high_confidence_question_does_not_hold_the_gate(db_session, ticket):
     ask_operator(db_session, ticket, _request(confidence=QuestionConfidence.HIGH))
     orch = _at_gate(db_session, ticket)
@@ -708,6 +819,7 @@ def test_asking_over_mcp_and_listing_it_back(db_session, ticket):
                 "question": QUESTION,
                 "options": OPTIONS,
                 "default": OPTIONS[0],
+                "default_changes": {"files": ["server/x.py"]},
                 "confidence": "medium",
                 "reversibility": "costly",
                 "affects": IMPLEMENT,
@@ -798,6 +910,25 @@ def _pending_of_kind(session: Session, ticket: Ticket, kind: ApprovalKind) -> Ap
     return approval
 
 
+def _left_pending(session: Session, approval: Approval) -> None:
+    """Undo the closed-workflow guard's close of `approval`, as if it got past it.
+
+    Closing a ticket now ignores its pending stage cards, so a card pending on a
+    closed ticket is one raised after the close (a run that outlived it) or one
+    from before the guard. These tests are about answering such a card, so they
+    put it back the way the raw backlog row would be.
+    """
+    session.execute(
+        text(
+            "UPDATE approvals SET status='pending', resolved_at=NULL, resolved_by='', "
+            "response_json='{}' WHERE id=:id AND resolved_by=:by"
+        ),
+        {"id": approval.id, "by": CARD_CLOSED_WITH_TICKET},
+    )
+    session.commit()
+    session.refresh(approval)
+
+
 def _answer_for(approval: Approval) -> dict[str, str]:
     questions = json.loads(approval.tool_input_json or "{}").get("questions") or []
     return {questions[0]["question"]: OPTIONS[1]} if questions else {}
@@ -814,6 +945,7 @@ def test_no_resolve_branch_records_the_row_and_then_fails_the_request(
     pending, and a resolved row must come back with no error."""
     approval = _pending_of_kind(db_session, ticket, kind)
     _close(db_session, ticket)
+    _left_pending(db_session, approval)
 
     try:
         with patch("loregarden.services.run_service.schedule_orchestration"):
@@ -838,6 +970,7 @@ def test_no_resolve_branch_records_the_row_and_then_fails_the_request(
 def test_an_answer_on_a_closed_ticket_is_refused_and_stays_pending(db_session, ticket, kind, state):
     approval = _pending_of_kind(db_session, ticket, kind)
     _close(db_session, ticket, state)
+    _left_pending(db_session, approval)
 
     with pytest.raises(ValueError, match=f"{state.value}.*[Rr]eopen"):
         ApprovalService(db_session).resolve(
@@ -875,6 +1008,7 @@ def test_ignoring_a_question_on_a_closed_ticket_closes_it_and_leaves_the_ticket_
     be refused, and it must not try to move the ticket either."""
     approval = _pending_of_kind(db_session, ticket, kind)
     _close(db_session, ticket)
+    _left_pending(db_session, approval)
 
     ApprovalService(db_session).ignore(approval.id, reason="The ticket shipped without it.")
 
@@ -891,7 +1025,10 @@ def test_the_invariant_finds_an_answer_recorded_after_its_ticket_closed(db_sessi
     from loregarden.services.closed_ticket_answers import answers_recorded_on_closed_tickets
 
     answered = _pending_of_kind(db_session, ticket, ApprovalKind.BLOCK_DECISION)
-    ignored = _pending_of_kind(db_session, ticket, ApprovalKind.OPERATOR_QUESTION)
+    # Other options: the same ones would fold into the decision (lg-tickets-reach-2972).
+    ignored = ask_operator(
+        db_session, ticket, _request(options=["Keep it", "Drop it"], default="Keep it")
+    ).approval
     closed_at = utcnow()
     ticket.state, ticket.resolved_at = TicketState.DONE, closed_at
     answered.status, answered.resolved_at = (

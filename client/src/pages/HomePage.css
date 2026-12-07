@@ -339,6 +339,22 @@
   color: var(--txl);
 }
 
+.home-run-card-activity {
+  font-size: var(--fs-small);
+  color: var(--txm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-run-card-quiet {
+  white-space: nowrap;
+}
+
+.home-run-card-quiet[data-flagged] {
+  color: var(--aml);
+}
+
 .home-run-card-title {
   font-size: var(--fs-body);
   font-weight: 500;

@@ -270,6 +270,19 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="whether the files it chose are the ones the change can break",
     ),
     _row(
+        "LOREGARDEN_LAND_TEST_FILES",
+        "sh:.lefthook/scripts/push-base.sh:LOREGARDEN_LAND_TEST_FILES",
+        unit="files",
+        value_display="300",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-11-27 over this machine's land runs: at their per-file cost"
+        " this many files is about half the wall limit, beside jest and lint",
+        change_condition="raise it only together with the wall limit it has to fit inside; the"
+        " merge queue runs CI's full suite on what the cap leaves out",
+        rerun_after="server/tests/test_pytest_target_selection.py::test_a_landing_takes_its_file_budget_from_the_environment_and_ignores_the_pushes",
+        cannot_see="whether the files it left out are the ones the landing can break",
+    ),
+    _row(
         "LOREGARDEN_PUSH_BUDGET_SECONDS",
         "sh:.lefthook/scripts/server-tests.sh:LOREGARDEN_PUSH_BUDGET_SECONDS",
         unit="seconds",

@@ -60,7 +60,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.capacity_environment import grant_environment
+from loregarden.services.capacity_environment import REPO_ROOT_ENV, grant_environment
 from loregarden.services.capacity_line import OrchestrationLeaseKeepAlive
 from loregarden.services.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.docker_capacity import CLASS_WEIGHTS, resolve_weights
@@ -123,6 +123,12 @@ _TEASER_CHARS = 140
 #: The verdict's own words, kept to what the teaser can afford. "never ran" and
 #: "failed" route to different people, so they must not read the same.
 _FAILED_VERDICT = "the tests failed"
+
+#: POSIX shell exit statuses for a command that was not executable (126) or not
+#: found (127). Only the shell sets them, and no test runner this control plane
+#: drives exits with either, so a verify command ending with one never ran its
+#: suite to a verdict.
+SHELL_COULD_NOT_RUN = frozenset({126, 127})
 _UNAVAILABLE_VERDICT = "the tests never ran"
 
 
@@ -150,6 +156,18 @@ class VerifyOutcome:
     output: str = ""
     #: The operator's words, sized for `ticket.blocking_issues`.
     detail: str = ""
+
+    @property
+    def agent_fixable(self) -> bool:
+        """Whether this refusal is the code's to fix, so a repair turn may take it.
+
+        FAILED and nothing else: UNAVAILABLE, a timeout and a missing tool are
+        facts about the machine that no agent can change. The exit code is read
+        too, because receipts written before `SHELL_COULD_NOT_RUN` was
+        classified recorded a missing tool as FAILED, and a retry at unchanged
+        tips replays exactly that receipt.
+        """
+        return self.outcome is GateOutcome.FAILED and self.exit_code not in SHELL_COULD_NOT_RUN
 
 
 @dataclass(frozen=True)
@@ -230,6 +248,13 @@ def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> Lan
     return LandVerifier(note="", verify=verify)
 
 
+def _verify_base_env() -> dict[str, str]:
+    """The ambient environment minus what names a checkout other than `cwd`."""
+    env = scrubbed_git_env()
+    env.pop(REPO_ROOT_ENV, None)
+    return env
+
+
 def run_verify_command(
     command: str,
     cwd: Path,
@@ -261,6 +286,12 @@ def run_verify_command(
     checkout and exit 0: a pass over a tree nobody read, which is the channel
     this module closes.
 
+    `LOREGARDEN_REPO_ROOT` is dropped for the same reason. The server exports
+    it pointing at the primary checkout, and a loregarden test that scans the
+    tree resolves `settings.repo_root` from it, so it read main and failed a
+    ticket whose own checkout passed (lg-code-knowledge-1335). Unset, the
+    child finds the checkout it runs in.
+
     `extra_env` is what `_verify_candidate` adds for this landing: the diff
     base (`LAND_BASE_ENV`) and the progress file the lease copies
     (`PROGRESS_ENV`).
@@ -285,7 +316,7 @@ def run_verify_command(
     granted = grant_environment(cpus) if cpus > 0 else {}
     try:
         returncode, raw_output = _run_to_deadline(
-            argv, cwd=cwd, env={**scrubbed_git_env(), **granted, **(extra_env or {})}
+            argv, cwd=cwd, env={**_verify_base_env(), **granted, **(extra_env or {})}
         )
     except OSError as exc:
         # Not on PATH, or there and not executable. A fact about the machine,
@@ -318,6 +349,19 @@ def run_verify_command(
             exit_code=returncode,
             output=output,
             detail="the command reported that it could not run",
+        )
+    if returncode in SHELL_COULD_NOT_RUN:
+        # The shell's own "command not found" / "not executable", passed out by
+        # a script whose inner tool is missing. A fact about the machine: it
+        # routes to a person, never to the repair turn a FAILED verdict arms —
+        # lmkr-execution-leaves-13 was "the tests failed" on exit 127.
+        return VerifyOutcome(
+            ok=False,
+            outcome=GateOutcome.UNAVAILABLE,
+            command=command,
+            exit_code=returncode,
+            output=output,
+            detail=f"exit {returncode}: a command it runs was not found or not executable",
         )
     if returncode != 0:
         return VerifyOutcome(

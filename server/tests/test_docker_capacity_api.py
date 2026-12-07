@@ -118,7 +118,9 @@ def test_the_line_is_numbered_by_place_and_the_head_says_what_it_lacks(
 
     assert [row["position"] for row in payload["waiting"]] == [1, 2]
     docker_gaps = [gap for gap in payload["head_shortfall"] if gap["pool"] == "docker"]
-    assert docker_gaps == [{"pool": "docker", "resource": "cpus", "needed": 2.0, "free": 1.0}]
+    assert docker_gaps == [
+        {"pool": "docker", "resource": "cpus", "needed": 2.0, "free": 1.0, "outside_load": 0.0}
+    ]
 
 
 def test_with_nobody_waiting_there_is_no_head_to_explain(client, ceiling) -> None:

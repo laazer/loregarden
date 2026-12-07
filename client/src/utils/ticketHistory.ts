@@ -139,6 +139,7 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "requeued_after_decision" ||
     decision === "parked_after_decision" ||
     decision === "advanced_after_decision" ||
+    decision === "closed_after_decision" ||
     decision === "dispatched_repair" ||
     decision === "dispatched_landing_resolver" ||
     decision === "dispatched_ci_fix" ||
@@ -150,6 +151,9 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "held_on_prerequisites" ||
     decision === "prerequisites_overridden" ||
     decision === "released_on_prerequisites" ||
+    // Waiting for a sibling that claimed the same files first is the same wait,
+    // decided when the claim was made instead of asked of a person.
+    decision === "ordered_after_overlapping_sibling" ||
     // Splitting is the orchestrator shrinking the work, not trouble; running
     // oversized and unsplit is trouble and stays the "failed" default.
     decision === "split_oversized_ticket" ||

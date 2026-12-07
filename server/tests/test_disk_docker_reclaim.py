@@ -8,6 +8,7 @@ proves which argv would have reached the daemon.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from unittest import mock
 
@@ -242,6 +243,31 @@ def test_a_failed_prune_is_a_failure_not_zero_bytes(docker, isolated_db) -> None
     assert result.failed_count == 1
     assert result.steps[0].outcome is DiskCleanupOutcome.FAILED
     assert result.steps[0].detail == "daemon gone"
+
+
+def test_a_failed_prune_is_logged(docker, isolated_db, caplog) -> None:
+    docker.prune = _done("", 1, "daemon gone")
+    with caplog.at_level(logging.WARNING), Session(isolated_db) as session:
+        docker_reclaim.reclaim(session, DockerReclaimRequest(build_cache=True))
+    assert [r.levelno for r in caplog.records if r.name == docker_reclaim.logger.name] == [
+        logging.WARNING
+    ]
+
+
+def test_a_prune_that_reports_no_total_is_deleted_without_claiming_zero(
+    docker, isolated_db, caplog
+) -> None:
+    docker.prune = _done("Deleted Images:\nuntagged: x\n")
+    with caplog.at_level(logging.WARNING), Session(isolated_db) as session:
+        result = docker_reclaim.reclaim(session, DockerReclaimRequest(images=True))
+    (step,) = result.steps
+    assert step.outcome is DiskCleanupOutcome.DELETED
+    assert step.reclaimed_bytes == 0
+    assert step.detail
+    assert result.failed_count == 0
+    assert [r.levelno for r in caplog.records if r.name == docker_reclaim.logger.name] == [
+        logging.WARNING
+    ]
 
 
 def test_reclaim_with_nothing_chosen_is_rejected(docker, isolated_db) -> None:

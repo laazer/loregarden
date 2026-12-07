@@ -470,6 +470,30 @@ def test_a_probe_that_cannot_be_dispatched_does_not_wedge_its_key():
     assert calls == ["probed"]
 
 
+def test_a_probe_that_cannot_be_dispatched_is_held_as_a_failure_for_its_ttl():
+    cache = _cache(
+        probe_budget_seconds=0.0,
+        failure_ttl_seconds=600.0,
+        join_timeout_seconds=PATIENT_JOIN,
+    )
+    calls: list[str] = []
+
+    def probe() -> ProbeOutcome[str]:
+        calls.append("probed")
+        return _ok("a")
+
+    with mock.patch.object(
+        threading.Thread, "start", side_effect=RuntimeError("can't start new thread")
+    ):
+        cache.get("k", probe)
+
+    again = cache.get("k", probe)
+
+    assert again.status == DiscoveryStatus.UNAVAILABLE
+    assert "can't start new thread" in again.detail
+    assert calls == []
+
+
 def test_a_probe_that_cannot_be_dispatched_leaves_no_unstarted_thread_to_join():
     # `join_probes` must survive a thread registered but never started: `join`
     # on one raises, which would surface in the autouse fixture of whatever
@@ -622,6 +646,30 @@ def test_the_probed_target_is_carried_across_every_status():
     join_probes(timeout=5.0)
     failed = _cache().get("other", lambda: _failed("nope.", target="http://127.0.0.1:1234/v1"))
     assert failed.target == "http://127.0.0.1:1234/v1"
+
+
+def test_a_refresh_that_raises_keeps_naming_the_thing_it_probed():
+    """The empty-state copy names the target; a probe that blew up still had one."""
+    cache = _cache(success_ttl_seconds=0.0, join_timeout_seconds=QUICK_JOIN)
+    _fill(cache, "k", _ok("a", target="/opt/homebrew/bin/codex"))
+
+    def exploding_probe() -> ProbeOutcome[str]:
+        raise RuntimeError("the socket went away")
+
+    cache.get("k", exploding_probe)
+    join_probes(timeout=5.0)
+    after = cache.get("k", exploding_probe)
+
+    assert after.status == DiscoveryStatus.UNAVAILABLE
+    assert after.target == "/opt/homebrew/bin/codex"
+
+
+def test_a_probe_that_returns_a_non_outcome_is_logged(caplog):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.discovery_cache"):
+        answer = _cache().get("k", lambda: ["half-migrated", "list"])  # type: ignore[arg-type,return-value]
+
+    assert answer.status == DiscoveryStatus.UNAVAILABLE
+    assert [r.levelno >= logging.WARNING for r in caplog.records] == [True]
 
 
 def test_a_detail_is_only_set_on_the_unavailable_status():

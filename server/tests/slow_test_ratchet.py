@@ -71,7 +71,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_gate_dispatch_check.py::test_every_function_that_starts_a_stage_asks_the_criteria_check",  # 5.83s
         "tests/test_gate_timeouts.py::test_a_timed_out_commands_last_output_is_kept",  # 6.05s
         "tests/test_git_call_index.py::test_the_real_tree_names_every_branch_ref_writer",  # 8.59s
-        "tests/test_git_subprocess_gate.py::test_real_services_are_clean",  # 3.53s
         "tests/test_invariants.py::test_one_pass_leaves_nothing_for_the_next[active_worktree_rows_have_their_checkout]",  # 6.11s
         "tests/test_invariants.py::test_one_pass_leaves_nothing_for_the_next[awaiting_stages_have_a_pending_approval]",  # 4.54s
         "tests/test_invariants.py::test_one_pass_leaves_nothing_for_the_next[briefings_count_what_they_delivered]",  # 3.74s
@@ -141,7 +140,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_landing_survival.py::test_every_module_that_moves_a_branch_ref_is_accounted_for",  # 8.15s
         "tests/test_memory_store.py::test_sqlite_db_in_icloud_dir",  # 3.97s
         "tests/test_migration_forks_commute.py::test_migration_forks_commute",  # 7.89s
-        "tests/test_no_toolchain_skips.py::test_no_test_skips_for_the_toolchain_this_repo_requires",  # 4.72s
         "tests/test_orchestrate_endpoint.py::test_without_an_effective_limit_it_runs_every_stage_up_to_the_human_gate[null]",  # 4.01s
         "tests/test_orchestration_start_keys.py::test_only_one_place_ends_an_orchestration_run",  # 4.19s
         "tests/test_pass_receipt.py::test_a_run_without_the_progress_plugin_hands_no_test_its_progress_file",  # 5.66s
@@ -153,7 +151,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_prod_shape.py::test_counts_match_the_calibration",  # 10.03s
         "tests/test_prod_shape.py::test_memory_has_no_recorded_links_but_real_groups",  # 7.20s
         "tests/test_prod_shape.py::test_memory_proposals_match_production",  # 8.11s
-        "tests/test_prod_shape.py::test_one_initiative_claims_a_cross_workspace_theme",  # 7.15s
         "tests/test_prod_shape.py::test_the_monitor_sees_mostly_finished_tickets",  # 7.39s
         "tests/test_prod_shape.py::test_the_tree_nests_parks_and_holds_like_production",  # 6.54s
         "tests/test_prod_shape_fixtures.py::test_fixture_matches_the_api[attachable-milestones.json]",  # 7.70s
@@ -208,7 +205,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_service_layering.py::test_every_entry_point_installs_the_scheduler[loregarden.cli.mcp_server]",  # 3.87s
         "tests/test_service_layering.py::test_every_entry_point_installs_the_scheduler[loregarden.main]",  # 5.03s
         "tests/test_service_layering.py::test_every_entry_point_installs_the_scheduler[loregarden.mcp.tools]",  # 4.46s
-        "tests/test_silent_except_gate.py::test_real_services_are_clean",  # 5.84s
         "tests/test_silent_except_gate.py::test_the_live_tree_holds_no_unclassifiable_constructs",  # 15.87s
         "tests/test_sql_like.py::test_escaping_the_memory_needle_drops_only_wildcard_hits_at_prod_shape_volume",  # 6.96s
         "tests/test_stage_git_snapshot.py::test_a_stage_starts_no_more_git_processes_than_its_ceiling",  # 7.91s
@@ -224,7 +220,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_symbol_map_on_this_repo.py::test_a_symbol_this_suite_can_name_is_findable_at_its_real_line",  # 12.61s
         "tests/test_symbol_map_on_this_repo.py::test_the_build_over_this_checkout_reproduces_the_recorded_measurement",  # 11.04s
         "tests/test_symbol_map_on_this_repo.py::test_the_stored_rows_agree_with_the_report_on_this_checkouts_scale",  # 12.03s
-        "tests/test_symbol_map_on_this_repo.py::test_the_three_refresh_latencies_on_this_checkout_stay_inside_their_budgets",  # 25.77s
         "tests/test_ticket_list_paging.py::test_paged_listing_matches_the_unpaged_order",  # 4.25s
         "tests/test_ticket_size_guard.py::test_every_ticket_content_writer_is_a_guarded_seam_or_a_named_exception",  # 5.20s
         "tests/test_ticket_size_guard.py::test_the_census_scanner_over_reports_nothing_on_the_tree_it_scans",  # 6.16s
@@ -232,9 +227,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_ticket_tree_filtering.py::TestMatchingTicketsStayAnchored::test_matching_ticket_keeps_its_real_position",  # 3.08s
         "tests/test_ticket_tree_filtering.py::test_ancestor_filter_on_a_leaf_is_empty",  # 3.15s
         "tests/test_ticket_workflow_template.py::test_clear_workflow_template_from_ticket",  # 4.82s
-        "tests/test_ticket_workspace_one_answer.py::test_every_receiver_resolves_to_a_class_the_package_declares",  # 9.89s
-        "tests/test_ticket_workspace_one_answer.py::test_every_workspace_lookup_receiver_resolves_to_a_class",  # 13.70s
-        "tests/test_ticket_workspace_one_answer.py::test_the_detector_scans_the_whole_package",  # 13.48s
         "tests/test_toolchain_links.py::test_every_reader_of_a_ticket_tree_passes_over_loregardens_own_files",  # 3.65s
         "tests/test_unpublished_trees.py::test_a_landing_nothing_published_is_found_and_published",  # 3.10s
         "tests/test_unresolved_ledger.py::test_rework_pause_empty_approve_keeps_names_resets_budget_sets_pending",  # 4.72s

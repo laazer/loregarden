@@ -31,6 +31,7 @@ from loregarden.services.path_claims import (
     ticket_claims,
     validate_plan_files,
 )
+from loregarden.services.ticket_dependencies import TicketDependencyService
 from loregarden.testing.factories import make_artifact, make_ticket
 from sqlmodel import Session, select
 from tests.factories import make_agent_run
@@ -113,6 +114,17 @@ def test_the_reply_names_a_sibling_already_claiming_those_files(db_session, pair
     reply = _claim(db_session, run, [LAND, "server/unrelated.py"])
 
     assert reply["siblings"] == [{"ticket": sibling.external_id, "paths": [LAND]}]
+
+
+def test_a_claim_beside_an_in_flight_sibling_orders_the_ticket_after_it(db_session, pair):
+    """The sibling claimed first and is in flight, so the newcomer waits for it."""
+    ticket, sibling, run, sibling_run = pair
+    _claim(db_session, sibling_run, [LAND])
+
+    reply = _claim(db_session, run, [LAND])
+
+    assert reply["waits_for"] == [sibling.external_id]
+    assert TicketDependencyService(db_session).prerequisites(ticket.id) == [sibling.id]
 
 
 def test_a_claim_is_refused_for_another_tickets_run(db_session, pair):

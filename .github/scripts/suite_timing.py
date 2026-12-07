@@ -25,7 +25,14 @@ read, so a pull request cannot raise the bar it is measured against.
 
 `check`, on a pull request, compares the run with main's newest stored baseline,
 failing when a suite grew more than `profile_delta.DEFAULT_THRESHOLD` and naming
-the files that grew most.
+the files that grew most. The baseline is first scaled by the runner's speed
+(`runner_speed`): GitHub's runners differ by a third, and main's own unchanged
+runs swung 329-560s on the client, so an unscaled total failed pull requests that
+changed nothing it measures. On the client, that speed is also held to what a
+fixed benchmark run on the same runner allows (runner_calibration.py), so a
+change that slows every file alike is not read as a slow runner.
+It also names the server tests whose median on main nears the per-test
+ceiling (near_ceiling.py), as warnings, before one fails a pull request.
 
 `ceiling` is a hard limit rather than a trend: each server shard's pytest wall
 time, and all shards summed (about what one runner would take), must stay within
@@ -64,6 +71,15 @@ SERVER_WALL = "server-wall.json"
 CEILING_MINUTES = 30
 #: Every suite CI records; main's history is read until each has a full baseline.
 SUITES = ("server", "client")
+#: The runner speeds main's own runs showed, widened: measured 2026-11-28 over 20
+#: runs as 0.79-1.37 (client and server). A run outside it is clamped, so a
+#: slowdown no runner explains still counts as growth. Within it, a slower runner
+#: and code that slowed every file alike read the same: on the server the
+#: 30-minute `ceiling` holds the second, and on the client the runner benchmark
+#: does, once main's runs show it tracking the runner (runner_calibration.py).
+RUNNER_SPEED = (0.75, 1.5)
+#: The server suite's tests, whose ceiling and exemptions `near_ceiling` reads.
+SERVER_TESTS = Path(__file__).resolve().parents[2] / "server" / "tests"
 
 Reader = Callable[[str], Any]
 Fetcher = Callable[[str, int], bytes]
@@ -77,6 +93,8 @@ def _sibling(name: str) -> Any:
 
 
 tested_tree = _sibling("tested_tree")
+calibration = _sibling("runner_calibration")
+near_ceiling = _sibling("near_ceiling")
 CannotTell = tested_tree.CannotTell
 read_api = tested_tree.read_api
 
@@ -172,6 +190,12 @@ def _collect(args: argparse.Namespace) -> int:
     if jest.is_file():
         results = json.loads(jest.read_text(encoding="utf-8"))
         client = profile_delta.from_jest(results, str(args.client_root))
+        bench = args.profiles / "profile-client" / calibration.BENCH_FILE
+        reading = calibration.reading(bench)
+        if type(reading) is dict:
+            client["runner"] = reading
+        else:
+            print(f"::warning title=Client timing::{reading}")
         (args.out / "client.json").write_text(json.dumps(client, indent=2) + "\n", encoding="utf-8")
     else:
         print(f"::warning title=Client timing::no jest results at {jest}")
@@ -219,7 +243,133 @@ def _baseline(args: argparse.Namespace) -> int:
     argv = ["baseline", "--out", str(args.out)]
     for run in runs:
         argv += ["--run", str(run)]
-    return profile_delta.main(argv)
+    code = profile_delta.main(argv)
+    if code == 0:
+        by_name = {run.name: run for run in runs}
+        calibrate(args.out, by_name)
+        record_near_ceiling(args.out, by_name)
+    return code
+
+
+def record_near_ceiling(stored_at: Path, runs: dict[str, Path]) -> None:
+    """Add to the stored baseline the server tests whose median nears the per-test ceiling."""
+    stored = json.loads(stored_at.read_text(encoding="utf-8"))
+    server = stored["suites"].get(near_ceiling.SERVER)
+    if server is None:
+        return
+    times = near_ceiling.medians([profile_delta.load_run(runs[label]) for label in server["runs"]])
+    found = near_ceiling.near(times, near_ceiling.ceiling_seconds(SERVER_TESTS))
+    server["near_ceiling"] = found
+    print(f"server: {len(found)} tests at {near_ceiling.NEAR:.0%} of the per-test ceiling or more")
+    stored_at.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
+
+
+def near_ceiling_report(base: dict) -> tuple[list[str], str]:
+    """Annotations and a summary section for main's tests near the per-test ceiling."""
+    server = base["suites"].get(near_ceiling.SERVER)
+    if server is None:
+        return [], ""
+    if "near_ceiling" not in server:
+        return [], (
+            "### Near the per-test ceiling\n\nNot read: main's stored baseline predates it.\n"
+        )
+    ceiling = near_ceiling.ceiling_seconds(SERVER_TESTS)
+    return near_ceiling.report(near_ceiling.unexempt(server["near_ceiling"], SERVER_TESTS), ceiling)
+
+
+def calibrate(stored_at: Path, runs: dict[str, Path]) -> None:
+    """Add to the stored baseline, per suite, how its runs' benchmark tracked their files."""
+    stored = json.loads(stored_at.read_text(encoding="utf-8"))
+    for name, suite in stored["suites"].items():
+        readings = []
+        for label in suite["runs"]:
+            profiles = profile_delta.load_run(runs[label])
+            readings.append(
+                (
+                    profile_delta.measure(profiles)[name].files,
+                    calibration.runners_of(profiles).get(name),
+                )
+            )
+        found = calibration.calibrate(suite["files"], readings)
+        if found is not None:
+            suite["runner"] = found
+            print(
+                f"{name}: runner benchmark {found['bench_ms']:.0f}ms, "
+                f"{len(found['ratios'])} runs calibrated (version {found['version']})"
+            )
+    stored_at.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
+
+
+def runner_speed(before: dict, now: profile_delta.Measurement) -> tuple[float, int] | None:
+    """How fast this runner ran main's files: the median of each file's now/baseline.
+
+    A median over a suite's files is the runner, not the change: a pull request
+    that slows a few of the client's ~70 files or the server's ~450 barely moves it.
+    Returns (clamped speed, files read), or None when too few files to tell.
+    """
+    read = calibration.files_speed(before["files"], now.files)
+    if read is None:
+        return None
+    low, high = RUNNER_SPEED
+    return min(max(read[0], low), high), read[1]
+
+
+def at_runner_speed(
+    base: dict,
+    current: dict[str, profile_delta.Measurement],
+    runners: dict[str, dict] | None = None,
+) -> tuple[dict, list[str]]:
+    """`base` with each suite scaled to this runner's speed, and a line per suite saying so.
+
+    `runners` holds this run's benchmark reading per suite; a suite with one, or
+    whose baseline holds a calibration, has its speed held to what it allows.
+    """
+    runners = runners or {}
+    try:
+        suites = base["suites"]
+        scaled = {**base, "suites": dict(suites)}
+        notes = []
+        for name, before in suites.items():
+            now = current.get(name)
+            if now is None:
+                continue
+            read = runner_speed(before, now)
+            if read is None:
+                notes.append(
+                    f"- {name}: compared unscaled; fewer than {calibration.SPEED_MIN_FILES} "
+                    f"files of {calibration.SPEED_FILE_SECONDS:.0f}s or more to read the "
+                    "runner's speed from"
+                )
+                continue
+            speed, files = read
+            benched = None
+            if name in runners or "runner" in before:
+                speed_files = speed
+                speed, benched = calibration.cap(before.get("runner"), speed, runners.get(name))
+            scaled["suites"][name] = {
+                **before,
+                "total_seconds": before["total_seconds"] * speed,
+                "files": {path: s * speed for path, s in before["files"].items()},
+            }
+            low, high = RUNNER_SPEED
+            if benched is None:
+                clamped = " (clamped to the range runners show)" if speed in (low, high) else ""
+                notes.append(
+                    f"- {name}: this runner took {speed:.2f}x main's median time per file "
+                    f"(median over {files} files){clamped}; the baseline above is scaled by it"
+                )
+            else:
+                clamped = (
+                    " (clamped to the range runners show)" if speed_files in (low, high) else ""
+                )
+                notes.append(
+                    f"- {name}: files took {speed_files:.2f}x main's median time per file "
+                    f"(median over {files} files){clamped}; {benched}; the baseline above "
+                    f"is scaled by {speed:.2f}x"
+                )
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise profile_delta.ProfileError(f"not a baseline: {exc!r}") from exc
+    return scaled, notes
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -235,14 +385,27 @@ def _check(args: argparse.Namespace) -> int:
         # after this landed), or every one expired. Said where the PR shows it.
         print("::warning title=Suite time::main has stored no baseline yet; not compared")
         return 0
-    argv = ["compare", "--baseline", str(args.work / "baseline" / BASELINE_FILE)]
-    argv += ["--current", str(args.current)]
+    base = json.loads((args.work / "baseline" / BASELINE_FILE).read_text(encoding="utf-8"))
+    profiles = profile_delta.load_run(args.current)
+    current = profile_delta.measure(profiles)
+    scaled, notes = at_runner_speed(base, current, calibration.runners_of(profiles))
+    verdicts = profile_delta.compare(scaled, current)
+    annotations, near_text = near_ceiling_report(base)
+    text = profile_delta.report(verdicts) + "\n### Runner speed\n\n" + "\n".join(notes) + "\n"
+    text += f"\n{near_text}" if near_text else ""
+    print(text)
+    for annotation in annotations:
+        print(annotation)
     if args.summary is not None:
-        argv += ["--summary", str(args.summary)]
-    code = profile_delta.main(argv)
-    if code == 1:
-        print("::error title=Suite time::a suite grew more than 20% over main; see the summary")
-    return code
+        with args.summary.open("a", encoding="utf-8") as summary:
+            summary.write(text)
+    if all(verdict.passed for verdict in verdicts):
+        return 0
+    print(
+        "::error title=Suite time::a suite grew more than 20% over main at this runner's "
+        "speed; see the summary"
+    )
+    return 1
 
 
 # -- the wall-time ceiling ---------------------------------------------------------

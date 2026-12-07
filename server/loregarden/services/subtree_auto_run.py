@@ -181,8 +181,8 @@ def resolve_gate_if_permitted(
         approval.resolving_orchestration_run_id = orch_run.id
         session.add(approval)
         session.commit()
-    if design_plan:
-        record_design_plan_sign_off(session, ticket, orch_run, stage.key)
+    if design_plan and approval is not None:
+        record_design_plan_sign_off(session, ticket, orch_run, approval)
     elif approval is not None and signer is not None:
         record_sign_off(session, ticket, orch_run, approval, signer)
     session.refresh(ticket)

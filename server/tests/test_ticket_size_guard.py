@@ -924,6 +924,11 @@ UNGUARDED_WRITERS: dict[str, str] = {
         "the test factory: suites plant the over-cap rows the guard exists to refuse, which is "
         "exactly what this module's own AC3 tests do"
     ),
+    "loregarden/testing/factories.py::make_runnable": (
+        "the same test factory, writing the ONE criterion that makes a fixture's ticket "
+        "runnable (lg-work-model-2853 AC1) rather than any caller-supplied content: it can "
+        "only ever shorten a list, so it cannot grow one past the cap"
+    ),
 }
 
 #: Every writer that must call a growth guard before it writes.
@@ -933,6 +938,7 @@ GUARDED_WRITERS: frozenset[str] = frozenset(
         "loregarden/services/ticket_service.py::_create_ticket_impl",
         "loregarden/services/finalize_hierarchy.py::_build_ticket",
         "loregarden/services/monitor_escalation.py::_refresh_bug",
+        "loregarden/services/intervention_review.py::_update",
     }
 )
 
@@ -1098,6 +1104,7 @@ def _guard_calls(path: pathlib.Path, function: str) -> set[str]:
     return set()
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_ticket_content_writer_is_a_guarded_seam_or_a_named_exception():
     """The census, and ``prevented_by`` for the invariant.
 
@@ -1230,6 +1237,7 @@ def test_the_census_sees_every_way_a_writer_can_dodge_the_scanner(tmp_path, dodg
     )
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_the_census_scanner_over_reports_nothing_on_the_tree_it_scans():
     """The other half of the control: hardening must not invent sites.
 

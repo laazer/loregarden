@@ -16,6 +16,7 @@ from typing import Any
 
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import StageStatus, Ticket, TicketState
+from loregarden.services.intervention_guard import guard_cleared_block, snapshot_block
 from loregarden.services.operations.spec import (
     Caller,
     Effect,
@@ -77,6 +78,7 @@ def _actor(caller: Caller) -> str:
 def _requeue(session: Session, call: RequeueCall, caller: Caller) -> Requeued:
     ticket = OrchestrationCallbackService(session).resolve_ticket(ticket_id=call.ticket_id)
     stage_key = (call.stage_key or ticket.workflow_stage_key or "").strip()
+    blocked = snapshot_block(ticket)
     requeue_stage(
         session,
         OrchestrationService(session),
@@ -86,6 +88,10 @@ def _requeue(session: Session, call: RequeueCall, caller: Caller) -> Requeued:
         actor=_actor(caller),
         state=call.state or TicketState.BACKLOG,
     )
+    if blocked is not None and not caller.orchestrated:
+        # Outside a supervised run, the caller is the operator or their own
+        # session: a person cleared this block, so its cause ends in its guard.
+        guard_cleared_block(session, ticket, blocked)
     return Requeued(ticket=ticket, stage_key=stage_key)
 
 

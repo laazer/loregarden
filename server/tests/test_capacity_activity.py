@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import errno
+import itertools
 import os
 import subprocess
 import sys
@@ -34,8 +36,8 @@ from loregarden.services.capacity_activity import (
     lease_activity,
     parse_cpu_time,
     parse_process_table,
-    read_tree_cpu,
-    tree_cpu_seconds,
+    read_tree_usage,
+    tree_usage,
 )
 from loregarden.services.capacity_run import (
     CapacityQueueStalled,
@@ -110,10 +112,12 @@ def test_cpu_time_is_read_as_ps_prints_it_on_either_platform(printed, seconds) -
 
 
 def test_the_tree_is_every_descendant_and_not_the_root_or_its_siblings() -> None:
+    """`rss` is the fourth column now, in kilobytes; the tree walk is unchanged."""
     table = parse_process_table(
-        "  10     1   5:00.00\n  20    10   0:01.00\n  30    20   0:02.50\n  40     1   9:00.00\n\n"
+        "  10     1   5:00.00  1024\n  20    10   0:01.00  2048\n"
+        "  30    20   0:02.50  512\n  40     1   9:00.00  4096\n\n"
     )
-    assert tree_cpu_seconds(table, 10) == {20: 1.0, 30: 2.5}
+    assert tree_usage(table, 10) == {20: (1.0, 2.0), 30: (2.5, 0.5)}
 
 
 def test_a_busy_grandchild_is_seen_by_the_real_ps() -> None:
@@ -123,14 +127,19 @@ def test_a_busy_grandchild_is_seen_by_the_real_ps() -> None:
         deadline = time.monotonic() + 25
         used = 0.0
         while used < 0.2 and time.monotonic() < deadline:
-            used = sum(read_tree_cpu(parent.pid).values())
+            used = sum(cpu for cpu, _rss in read_tree_usage(parent.pid).values())
         assert used >= 0.2
-        assert parent.pid in read_tree_cpu(os.getpid())
+        assert parent.pid in read_tree_usage(os.getpid())
     finally:
-        for pid in read_tree_cpu(parent.pid):
+        for pid in read_tree_usage(parent.pid):
             os.kill(pid, 9)
         parent.kill()
         parent.wait()
+
+
+def test_the_ps_that_reads_the_tree_is_not_part_of_it() -> None:
+    """It is started from inside the tree, so it would read as the command working."""
+    assert read_tree_usage(os.getpid()) == {}
 
 
 class _Samples:
@@ -138,7 +147,10 @@ class _Samples:
 
     def __init__(self, engine, lease_id: str) -> None:
         self.now = 1000.0
-        self.cpu: dict[int, float] = {}
+        self.cpu: dict[int, tuple[float, float]] = {}
+        #: These cases are about CPU, so every process is given the same
+        #: resident figure and the memory half of the sample holds still.
+        self.resident_mb = 100.0
         self.error: Exception | None = None
         self.lines: list[str] = []
         self.sync = CpuSync(
@@ -150,14 +162,14 @@ class _Samples:
             clock=lambda: self.now,
         )
 
-    def _read(self, _root: int) -> dict[int, float]:
+    def _read(self, _root: int) -> dict[int, tuple[float, float]]:
         if self.error is not None:
             raise self.error
         return dict(self.cpu)
 
     def take(self, cpu: dict[int, float], *, after: float = SAMPLE_INTERVAL_SECONDS) -> None:
         self.now += after
-        self.cpu = cpu
+        self.cpu = {pid: (spent, self.resident_mb) for pid, spent in cpu.items()}
         self.sync.sample()
 
 
@@ -299,23 +311,74 @@ def test_a_waiter_is_told_first_which_holder_looks_hung(session, host) -> None:
     assert "hung" not in ahead[1]
 
 
-def test_a_held_command_is_sampled_and_a_sleeping_one_goes_idle(isolated_db, session, host) -> None:
-    """End to end over the real `ps`: `sleep` stays in one sample, then is idle."""
+def test_a_held_command_is_sampled_and_a_sleeping_one_goes_idle(
+    isolated_db, session, host, tmp_path
+) -> None:
+    """End to end over the real `ps`: the held command is seen, then reads idle.
+
+    Read only the held command. The sampler's root is this process, a pytest
+    worker, and whatever else is running under it during the hold (an earlier
+    test's thread and its subprocess) read as the command working: in two full
+    suites the last sample was active every time.
+
+    Nothing here depends on wall-clock scheduling. A sampler thread starved for
+    more than three intervals rightly reads the gap as "nobody was watching" and
+    counts it as working, and under a loaded full suite a 3s `sleep` hit that:
+    the last sample landed 5s after the grant, active. So the clock ticks one
+    interval per sample, and the command blocks on a FIFO that is released only
+    once the sampler has seen it three times, however long that takes.
+    """
+    pid_file = tmp_path / "held.pid"
+    release = tmp_path / "release"
+    os.mkfifo(release)
+    seen = 0
+
+    def only_the_command(root: int) -> dict[int, tuple[float, float]]:
+        nonlocal seen
+        tree = read_tree_usage(root)
+        held = int(pid_file.read_text()) if pid_file.exists() else None
+        found = {pid: usage for pid, usage in tree.items() if pid == held}
+        seen += bool(found)
+        if seen >= 3:
+            _release(release)
+        return found
+
+    ticks = itertools.count(step=0.5)
     with mock.patch("loregarden.services.capacity_run.CpuSync") as sync:
         sync.side_effect = lambda factory, lease_id, report: CpuSync(
-            factory, lease_id, report, interval=0.5
+            factory,
+            lease_id,
+            report,
+            interval=0.5,
+            read=only_the_command,
+            clock=lambda: next(ticks),
         )
         code = run_holding(
             lambda: Session(isolated_db),
             CapacityRequest(label="sleeper", cpus=1.0, memory_mb=512),
-            # Five samples or so: the first counts as working, the rest see none.
-            ["sleep", "3"],
+            # `head` blocks, using no CPU, until the FIFO gets a byte.
+            ["sh", "-c", f'echo $$ > "{pid_file}"; exec head -c 1 "{release}"'],
             report=lambda _line: None,
         )
     assert code == 0
+    assert seen >= 3
     (lease,) = session.exec(select(DockerLease)).all()
     assert lease.cpu_sampled_at is not None
     assert lease.cpu_active_at < lease.cpu_sampled_at
+
+
+def _release(fifo) -> None:
+    """Hand the FIFO's reader one byte, if it has opened it yet."""
+    try:
+        fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno != errno.ENXIO:
+            raise
+        return  # no reader yet; the next sample tries again
+    try:
+        os.write(fd, b"x")
+    finally:
+        os.close(fd)
 
 
 def test_the_migration_adds_the_columns_and_reruns_cleanly(tmp_path) -> None:

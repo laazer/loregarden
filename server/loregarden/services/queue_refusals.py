@@ -24,10 +24,12 @@ from loregarden.models.domain import (
     OrchestrationRun,
     QueuedRun,
     QueueEntryKind,
+    Ticket,
 )
 from loregarden.services.drain import is_draining, refuse_reason
 from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES, tickets_holding_lanes
 from loregarden.services.reload_hold import RELOAD_HOLD_REASON, holds_starts
+from loregarden.services.runnable_readiness import held_sentence, runnable_start_hold
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -93,18 +95,55 @@ def refused_before_claim(session: Session, head: QueuedRun, slot_number: int) ->
         return False
     if refuse_second_lane(session, head, slot_number):
         return True
-    if head.entry_kind is not QueueEntryKind.STAGE:
+    if head.entry_kind is QueueEntryKind.STAGE:
+        owner = live_external_orchestration(session, head.ticket_id)
+        if owner is not None:
+            if record_refusal(session, head, external_owner_reason(owner)):
+                logger.warning(
+                    "Lane %d stage dispatch skipped for ticket %s: orchestration %s is driving "
+                    "it from an external harness",
+                    slot_number,
+                    head.ticket_id,
+                    owner.id,
+                )
+            return True
+        # A STAGE entry IS a single-stage start, which AC1 and the out-of-scope
+        # list exempt from the hold by name: `QueueAdmissionService.reserve_stage`
+        # is its only writer, and its callers are `work_admission.run_admitted`
+        # (the MCP `loregarden_start_stage`) and `api.tickets.start_run` with
+        # manual=true. Parking one because the pool was full must not give it a
+        # different answer than it would have got on a free lane — nothing
+        # retries past a standing refusal, so holding it would make a
+        # criteria-less leaf unrepairable by the very stage that adds the
+        # criteria.
         return False
-    owner = live_external_orchestration(session, head.ticket_id)
-    if owner is None:
+    # Last of the standing reasons: an external harness driving the ticket, or a
+    # second lane, is a fact about this dispatch, where the hold is a fact about
+    # the ticket — and the more specific reason is the useful one on the board.
+    # Every remaining kind asks for work DISPATCH, which is what the hold
+    # refuses; the entry keeps its place and nothing is claimed.
+    return refuse_held_work(session, head)
+
+
+def refuse_held_work(session: Session, head: QueuedRun) -> bool:
+    """Refuse a head whose ticket is not runnable, and say whether one applied.
+
+    A read, so the refusal costs no claim-and-release, and it is recorded through
+    `record_refusal` like every other standing reason — the reconcile pass retries
+    every idle lane every 30 seconds, and a hold re-stamped per pass would be one
+    write per held ticket per tick saying nothing new.
+    """
+    ticket = session.get(Ticket, head.ticket_id)
+    if ticket is None:
         return False
-    if record_refusal(session, head, external_owner_reason(owner)):
+    hold = runnable_start_hold(session, ticket)
+    if hold is None:
+        return False
+    if record_refusal(session, head, held_sentence(hold)):
         logger.warning(
-            "Lane %d stage dispatch skipped for ticket %s: orchestration %s is driving it "
-            "from an external harness",
-            slot_number,
+            "Lane dispatch skipped for ticket %s: it is not runnable (%s)",
             head.ticket_id,
-            owner.id,
+            ", ".join(code.value for code in hold.codes),
         )
     return True
 

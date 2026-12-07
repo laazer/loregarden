@@ -81,6 +81,19 @@ Writing real source code and real test files is still the job. The rule is about
 
 ### Setting up another workspace
 
+**Registering one, and making its repository runnable, are two MCP tools.**
+`loregarden_create_workspace` records the slug, name and `repo_path` and writes
+nothing on disk; `loregarden_bootstrap_workspace` then creates the repository at
+that path on `main` with its first commit, installs both blocks below, and
+activates the hooks — reporting each step as done now, already done, skipped or
+failed, so running it twice changes nothing and says so. Add
+`create_github=true github_account=<account>` to also create the private GitHub
+repository as that account (its own token, never whichever `gh` account is
+active), set `origin` and push `main`; that argument is refused to orchestrated
+agent runs, so it comes from you, from `./scripts/loregarden-cli.sh mcp call`.
+Neither the add-workspace modal nor the Workspaces table's *Create repository*
+button can reach GitHub.
+
 There are two installers, `scripts/install-workspace-hooks.sh` and
 `scripts/install-workspace-docs.sh`, wrapped by these tasks. Both are idempotent and
 marker-delimited, and both take `--check` for a read-only report:
@@ -89,7 +102,9 @@ marker-delimited, and both take `--check` for a read-only report:
     task workspace:docs  -- [--check] (--all | [--slug <slug>] <workspace-root>)
     task workspace:check -- (--all | <workspace-root>)   # both blocks, writes nothing
 
-The first carries loregarden's rules into that repo's pre-commit. The second carries the
+The first carries loregarden's rules into that repo's pre-commit, and wraps each of its
+pre-push commands in `capacity-run.sh --push-command <name>`, which reserves the footprint
+recorded for that command (`loregarden_set_push_footprint`) at push time. The second carries the
 *tools*, the half that was missing, into that repo's `AGENTS.md`. Everything above is true in
 blobert and lore-eden too, but an agent working there reads their AGENTS.md and not this file,
 so it has no way to learn that the ticket it was handed lives in a database rather than a file
@@ -420,6 +435,17 @@ Applies to `server/**/*.py`. Enforce, beyond the automated gates:
   type switch; dispatch polymorphically or through a `typing.Protocol`. Same gate, same
   scoping; `# py-org: allow-isinstance` waives a line for genuinely foreign objects
   (`__eq__`, a `TypeDecorator`, a third-party payload not yet modeled).
+- **A ceiling is not a waiver.** A code site that is knowingly insufficient says so where it
+  is, with `# ceiling: <quantity at which this stops holding> — upgrade: <the path>` on the
+  line or in the comment block directly above it. The difference from `silent-ok:` /
+  `py-org: allow` / `ux-ok:` matters: a waiver asserts a rule should not apply here, while a
+  ceiling asserts the code *is* knowingly insufficient and names the quantity that closes it.
+  That quantity is what lets the site be CLOSED later against a measurement, where "this is
+  simplified" can only accumulate. `.lefthook/scripts/py_ceiling_marker_check.py` enforces the
+  shape, diff-scoped, and refuses a waiver offered as a ceiling; the marked sites are
+  enumerable beside the recorded claims through `loregarden_open_claims`
+  (`services/asserted_not_proven/`). As with `silent-ok:`, the quantity is a claim a reviewer
+  checks, not a comment to read past.
 - Migrations append-only, each guarding its own changes; never rewrite an applied id.
 - Test isolation via `unittest.mock` over `monkeypatch`, unless mocking handles the case poorly.
 - No ticket IDs in filenames.
@@ -701,13 +727,15 @@ A fix that leaves nothing persisted (a crash, a wrong label, a typo) says
 - **Pre-push runs only the tests nearest your commits, closest first.** `select_pytest_targets.py`
   walks the import graph (string constants included, so `import_module("loregarden.x")` counts)
   and pytest runs the tests within two imports of a changed module, plus those that read the
-  package's source or name a changed file; jest runs `--changedSince`. A landing runs
-  everything its diff reaches (`LOREGARDEN_TESTS_BASE`). A hook or repo script (`.lefthook/scripts/`,
+  package's source or name a changed file; jest runs `--changedSince`. A landing
+  (`LOREGARDEN_TESTS_BASE`) runs the same nearest tests, capped at
+  `LOREGARDEN_LAND_TEST_FILES` (default 300), since its tree's PR still runs CI's full suite
+  in the merge queue. A hook or repo script (`.lefthook/scripts/`,
   `scripts/`) selects the tests that name it, or name a script that runs or imports it. A push
   never runs the full server suite: it runs at most `LOREGARDEN_PUSH_TEST_FILES` (default 40)
   files, closest first, and a change it cannot map (`conftest.py`, `pyproject.toml`, anything
   outside `server/`/`client/`) or that reaches nothing runs what the rest of the diff reaches, or
-  an even sample. A landing still falls back to the full suite there. CI and the merge queue run
+  an even sample, and a landing does the same within its own cap. CI and the merge queue run
   everything before anything lands, so a green push *predicts* CI rather than proving it. Each
   push prints its time against `LOREGARDEN_PUSH_BUDGET_SECONDS` (default 300) and logs it, with
   any full-suite reason; `.lefthook/scripts/push_run_log.py report --repo .` gives the 7-day
@@ -739,8 +767,11 @@ A fix that leaves nothing persisted (a crash, a wrong label, a typo) says
 
 The gates encode the standards this repo has decided on. Tripping one is not an obstacle between
 you and your change; it *is* part of your change. Fix the cause and move on; do not ask which
-gate to skip, and never reach for `--no-verify`, `LEFTHOOK=0`, or `LEFTHOOK_EXCLUDE` (a
-`PreToolUse` hook denies the first of these outright).
+gate to skip, and never reach for `--no-verify`, `LEFTHOOK=0`, or `LEFTHOOK_EXCLUDE`.
+`agents/hook_bypass_guard.py` denies all three, plus `git commit -n` and `git -c
+core.hooksPath=…`, as a `PreToolUse` hook in this repo's `.claude/settings.json`, the
+loregarden plugin, and every Claude or Cursor run the control plane spawns; the permission
+bridge gives the same answer. Codex and opencode runs get no such hook.
 
 This includes the case that feels unfair: **a file already over a limit before you touched it.**
 The size, complexity and organization gates run on the whole staged file, not on your diff, so
@@ -777,11 +808,12 @@ notice, because it looks finished, passes review, and ships a blank pane.
 <!-- loregarden:thresholds:begin -->
 ### Thresholds, generated from the registry
 
-33 registered rows: 27 read their live value out of the code, 6 are enforced by no constant, 7 are not evaluated. Re-run `python scripts/generate_threshold_docs.py` after editing a threshold; `server/tests/test_threshold_docs.py::test_generated_block_is_current` fails otherwise, because a stale block tells an agent a number the code does not enforce.
+34 registered rows: 28 read their live value out of the code, 6 are enforced by no constant, 7 are not evaluated. Re-run `python scripts/generate_threshold_docs.py` after editing a threshold; `server/tests/test_threshold_docs.py::test_generated_block_is_current` fails otherwise, because a stale block tells an agent a number the code does not enforce.
 
 | Where it lives | Key | Value | Provenance | May change when | Re-run after | Cannot see |
 |---|---|---|---|---|---|---|
 | `.lefthook/scripts/capacity-run.sh:EXIT_QUEUE_STALLED` | `EXIT_QUEUE_STALLED` | 75 exit code | external source — https://man.freebsd.org/cgi/man.cgi?query=sysexits | never without changing every caller that reads it as 'the line stopped moving' | `server/tests/test_capacity_run_wrapper.py::test_the_stall_timeout_is_passed_to_the_cli` | whether the holder ahead is hung or merely slow |
+| `.lefthook/scripts/push-base.sh:LOREGARDEN_LAND_TEST_FILES` | `LOREGARDEN_LAND_TEST_FILES` | 300 files | measured — measured 2026-11-27 over this machine's land runs: at their per-file cost this many files is about half the wall limit, beside jest and lint | raise it only together with the wall limit it has to fit inside; the merge queue runs CI's full suite on what the cap leaves out | `server/tests/test_pytest_target_selection.py::test_a_landing_takes_its_file_budget_from_the_environment_and_ignores_the_pushes` | whether the files it left out are the ones the landing can break |
 | `.lefthook/scripts/push-base.sh:LOREGARDEN_PUSH_TEST_FILES` | `LOREGARDEN_PUSH_TEST_FILES` | 40 files | reasoned — the nearest forty files fit inside the push budget on this machine | raise it only together with the push budget it has to fit inside | `server/tests/test_pytest_target_selection.py::test_mappable_change_is_narrowed` | whether the files it chose are the ones the change can break |
 | `.lefthook/scripts/server-tests.sh:LOREGARDEN_PUSH_BUDGET_SECONDS` | `LOREGARDEN_PUSH_BUDGET_SECONDS` | 300 seconds | reasoned — a push a person waits for, measured against the median hook run | raise it only when the median push genuinely needs longer; it is a report, not a kill | `server/tests/test_push_run_log.py::test_the_report_counts_fallbacks_and_the_median_over_the_window` | whether the suite it ran was the one the diff reaches |
 | `.lefthook/scripts/server-tests.sh:LOREGARDEN_TEST_WALL_LIMIT_SECONDS` | `LOREGARDEN_TEST_WALL_LIMIT_SECONDS` | 1800 seconds | reasoned — a hook run past half an hour is hung rather than slow | lower it when the suite gets faster; raising it hides a hang | `server/tests/test_wall_limit.py::test_a_run_past_the_limit_is_stopped_and_names_its_slowest_files` | whether a run under the limit was slow for a reason worth fixing |

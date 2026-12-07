@@ -10,6 +10,7 @@ question with options.
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 
 
@@ -85,3 +86,42 @@ class WaitingReason(StrEnum):
     BLOCKED_CHILD = "blocked_child"
     #: A prerequisite (`ticket_dependencies`) that has not finished.
     PREREQUISITE = "prerequisite"
+
+
+#: What `record_blocking_issue` leaves inline when the real message went to an
+#: error artifact — classifying this text would call every long block `work`.
+#: New writes name the Timeline tab; rows stored before the Errors tab merged
+#: into it still carry the legacy wording, so both must be recognised. Here
+#: rather than in `services.block_classification` because the closed-workflow
+#: guard (`db/`) reads them too, and `db/` imports nothing from `services`.
+BLOCKING_POINTER_PHRASE = "hit a blocking issue — see the Timeline tab"
+LEGACY_BLOCKING_POINTER_PHRASE = "hit a blocking issue — see the Errors tab"
+BLOCKING_POINTER_PHRASES = (BLOCKING_POINTER_PHRASE, LEGACY_BLOCKING_POINTER_PHRASE)
+
+
+def is_block_pointer(text: str) -> bool:
+    """True when `text` is a block's pointer to its error, not words of its own."""
+    return any(phrase in text for phrase in BLOCKING_POINTER_PHRASES)
+
+
+#: The pointers writers put where a block's words go, matched whole. With them
+#: taken out, a reason with no word left names no cause: "Transition gate
+#: failed at 'implement' — see the Timeline tab for details." was all
+#: blob-mesh-surface-92 said, and a usage limit read "Stage 'triage' hit a
+#: blocking issue" on six tickets for two months (lg-tickets-reach-2976).
+_POINTER_SENTENCES = re.compile(
+    r"(?:Stage '[^']*'|This stage) hit a blocking issue — see the (?:Timeline|Errors) tab"
+    r"(?: for (?:details|the rest))?\.?"
+    r"|Transition gate failed at '[^']*' — see the Timeline tab for details\.?"
+)
+_WORD = re.compile(r"\w")
+
+
+def names_a_cause(text: str) -> bool:
+    """Whether a block reason says anything beyond pointing at the Timeline tab.
+
+    Box-drawing, ellipses and brackets are not words, so lefthook's banner cut
+    off before its first word ("╭──────… (Stage 'x' hit a blocking issue …)")
+    names no cause either.
+    """
+    return bool(_WORD.search(_POINTER_SENTENCES.sub(" ", text)))

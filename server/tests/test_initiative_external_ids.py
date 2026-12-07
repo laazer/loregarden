@@ -317,9 +317,14 @@ class TestInitiativeJoinSites:
             work_item_type=WorkItemType.MILESTONE,
             parent_ticket_id=initiative.id,
         )
+        feature = TicketService(db_session).create_ticket(
+            workspace_slug="loregarden",
+            title="Subtree Scope Feature",
+            work_item_type=WorkItemType.FEATURE,
+            parent_ticket_id=milestone.id,
+        )
         scope = collect_ticket_scope_ids(db_session, initiative.id)
-        assert initiative.id in scope
-        assert milestone.id in scope
+        assert scope == [initiative.id, milestone.id, feature.id]
 
     def test_compact_and_tree_null_safe_workspace_slug(self, db_session: Session):
         initiative = _create_initiative(db_session, title="Compact Null Safe")

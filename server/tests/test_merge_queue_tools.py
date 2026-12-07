@@ -33,7 +33,8 @@ from loregarden.models.domain import (
 )
 from loregarden.services import merge_queue_requests
 from loregarden.services.merge_queue import Candidate, enqueue, transition
-from loregarden.services.operations.merge_queue_ops import STATUS_HISTORY
+from loregarden.services.operations import merge_queue_ops
+from loregarden.services.operations.merge_queue_ops import STATUS_HISTORY, EnqueueArgs
 from sqlmodel import Session, select
 
 WRITES = (McpTool.ENQUEUE_MERGE, McpTool.DEQUEUE_MERGE)
@@ -207,3 +208,24 @@ def test_status_lists_at_most_status_history_finished_entries(client, tree, isol
 
     assert len(status["entries"]) == STATUS_HISTORY
     assert "result" not in paged or paged["result"].get("isError"), paged
+
+
+def test_a_pr_number_without_a_workspace_is_refused_before_anything_is_queued(isolated_db):
+    with (
+        Session(isolated_db) as session,
+        mock.patch.object(merge_queue_ops, "enqueue_pull_request") as enqueue_pr,
+        pytest.raises(ValueError),
+    ):
+        merge_queue_ops._admit(session, EnqueueArgs(pr_number=4))
+    enqueue_pr.assert_not_called()
+
+
+def test_a_ticket_with_no_workspace_is_refused_before_anything_is_queued(tree, isolated_db):
+    with (
+        Session(isolated_db) as session,
+        mock.patch.object(merge_queue_ops, "workspace_for_ticket", return_value=None),
+        mock.patch.object(merge_queue_ops, "enqueue_ticket") as enqueue_ticket,
+        pytest.raises(ValueError),
+    ):
+        merge_queue_ops._admit(session, EnqueueArgs(ticket_id=tree))
+    enqueue_ticket.assert_not_called()

@@ -54,7 +54,9 @@ from pathlib import Path
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import EventType, MergeQueueAdmission, Ticket, Workspace
 from loregarden.services import merge_queue
+from loregarden.services.asserted_not_proven.tree_section import asserted_not_proven_section
 from loregarden.services.branch_names import resolve_ticket_branch
+from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.git_automation import (
     AutomationResult,
     Enqueue,
@@ -108,6 +110,14 @@ class PublishOutcome:
 
 def publish_tree(session: Session, ticket: Ticket, workspace: Workspace) -> PublishOutcome:
     """Push the work ``ticket`` roots, if it is a root and the tip is new."""
+    refused = canary_refusal(session, ticket, writer="publish_tree")
+    if refused is not None:
+        return PublishOutcome(ok=False, branch="", detail=refused)
+    return _publish(session, ticket, workspace)
+
+
+def _publish(session: Session, ticket: Ticket, workspace: Workspace) -> PublishOutcome:
+    """`publish_tree` for a ticket that may publish."""
     repo_root = resolve_workspace_root(workspace)
     if subtree_root(session, ticket).id != ticket.id or not (repo_root / ".git").exists():
         return PublishOutcome(ok=True, branch="", skipped=True)
@@ -219,7 +229,8 @@ def _prepare(
             subject, failure=f"could not tell which user-facing files {branch} changes: {exc}"
         )
     fixes = tree_fix_section(session, ticket, branch=branch)
-    body = generated_body(subject.pr_body + section.text + fixes)
+    unproven = asserted_not_proven_section(session, ticket, branch=branch, repo_root=repo_root)
+    body = generated_body(subject.pr_body + section.text + fixes + unproven)
     return _Prepared(
         replace(
             subject,

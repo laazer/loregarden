@@ -262,6 +262,9 @@ def test_the_gate_may_not_be_skipped_while_one_waits(db_session, ticket):
 
 @pytest.mark.parametrize(("shape", "gate"), [(SHAPE, "playtest"), (VERIFY_SHAPE, "gate")])
 def test_automation_never_signs_the_gate_one_waits_at(db_session, shape, gate):
+    """A playtest (agentless) or a final gate needs evidence: an auto-approve run
+    does not sign it on its own (lg-tickets-reach-2981), the kit does, and a
+    person's criterion there holds it even against the kit."""
     ticket = _ticket_on(db_session, shape, through_gate=False)
     _set(db_session, ticket, gate, StageStatus.AWAITING)
     assert ticket_person_gate(db_session, ticket).key == gate
@@ -269,6 +272,8 @@ def test_automation_never_signs_the_gate_one_waits_at(db_session, shape, gate):
     approval = create_workflow_gate_approval(db_session, ticket, gate, gate, stage_def=stage)
     run: OrchestrationRun = _orch_run(db_session, ticket)
     run.auto_approve = True
+    assert signer_for_gate(db_session, ticket, run, approval) is None
+    _kit(db_session, ticket, {"nothing_to_judge": NOTHING})
     assert signer_for_gate(db_session, ticket, run, approval) is not None
 
     _persons(db_session, ticket)

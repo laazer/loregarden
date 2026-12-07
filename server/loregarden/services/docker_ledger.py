@@ -103,6 +103,10 @@ class Shortfall:
     resource: CapacityResource
     needed: float
     free: float
+    #: Busy cores outside the ledger counted as held for this claim
+    #: (`load_gate_cpus`), so `free` can be below ceiling - in_use. Without it a
+    #: board reading "5 available" beside "0 free" has no explanation.
+    outside_load: float = 0.0
 
     def as_dict(self) -> dict:
         return {
@@ -110,6 +114,7 @@ class Shortfall:
             "resource": self.resource.value,
             "needed": self.needed,
             "free": self.free,
+            "outside_load": self.outside_load,
         }
 
 
@@ -173,14 +178,26 @@ def shortfalls(
     """
     load = load_gate_cpus(name, pool, lease, now=now)
     checks = (
-        (CapacityResource.CPUS, lease.cpus, pool.held_cpus + load, pool.ceiling_cpus),
-        (CapacityResource.MEMORY_MB, lease.memory_mb, pool.held_memory_mb, pool.ceiling_memory_mb),
-        (CapacityResource.SLOTS, booked(lease).count, pool.held_count, pool.ceiling_leases),
+        (CapacityResource.CPUS, lease.cpus, pool.held_cpus, load, pool.ceiling_cpus),
+        (
+            CapacityResource.MEMORY_MB,
+            lease.memory_mb,
+            pool.held_memory_mb,
+            0.0,
+            pool.ceiling_memory_mb,
+        ),
+        (CapacityResource.SLOTS, booked(lease).count, pool.held_count, 0.0, pool.ceiling_leases),
     )
     return [
-        Shortfall(pool=name, resource=resource, needed=needed, free=max(0, ceiling - held))
-        for resource, needed, held, ceiling in checks
-        if held + needed > ceiling
+        Shortfall(
+            pool=name,
+            resource=resource,
+            needed=needed,
+            free=max(0, round(ceiling - held - outside, 2)),
+            outside_load=outside,
+        )
+        for resource, needed, held, outside, ceiling in checks
+        if held + outside + needed > ceiling
     ]
 
 
@@ -265,6 +282,13 @@ def load_pool(session: Session, pool: CapacityPool = CapacityPool.DOCKER) -> Doc
     if row is None:  # pragma: no cover — the insert above either lands or raises
         raise RuntimeError(f"could not create the docker_capacity_pool row {row_id!r}")
     return row
+
+
+def read_pool(session: Session, pool: CapacityPool = CapacityPool.DOCKER) -> DockerCapacityPool:
+    """The pool's row, for a read: an unsaved empty one where none exists yet,
+    so reading the board creates nothing (`load_pool` creates it)."""
+    row_id = POOL_ROW_IDS[pool]
+    return session.get(DockerCapacityPool, row_id) or DockerCapacityPool(id=row_id)
 
 
 def pool_ceiling(pool: DockerCapacityPool) -> Ceiling:

@@ -46,10 +46,13 @@ from loregarden.services.operations import OperationId
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.path_browser import read_import_files
+from loregarden.services.piece_model import ESTIMATE_BOUNDS
 from loregarden.services.queue_admission import QueueAdmissionService
+from loregarden.services.review_kit import TicketVisuals
 from loregarden.services.run_cancellation import request_cancel, request_orchestration_cancel
 from loregarden.services.run_ledger import capacity_waits, failed_run_error_tails, ledger_payload
 from loregarden.services.run_service import RunService, schedule_agent_run, schedule_orchestration
+from loregarden.services.runnable_readiness import StartHeld, refuse_held_start
 from loregarden.services.stage_retry_budget import (
     StageRetryBudgetExceeded,
 )
@@ -446,6 +449,16 @@ def get_ticket_artifacts(
     )
 
 
+@router.get("/{ticket_id}/visuals", response_model=TicketVisuals)
+def get_ticket_visuals(ticket_id: str, session: Session = Depends(get_session)) -> TicketVisuals:
+    """The screenshots agents attached as evidence, newest first, for chat's Artifacts tab.
+
+    The feed bounds each artifact's content, which can cut a kit's screenshot
+    list; this reads the kits whole and returns only the pictures.
+    """
+    return run_rest_operation(session, OperationId.TICKET_VISUALS, {"ticket_id": ticket_id})
+
+
 class OperatorQuestionsQuery(
     OperationQuery,
     operation=OperationId.OPERATOR_QUESTION_LIST,
@@ -473,6 +486,27 @@ def get_ticket_operator_questions(
     )
 
 
+@router.get("/{ticket_id}/artifacts/{artifact_id}", response_model=dict)
+def get_ticket_artifact_detail(
+    ticket_id: str,
+    artifact_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    """One artifact of this ticket, with the whole of its content.
+
+    The feed bounds each row's content so a polled response cannot carry a failing
+    suite's entire output; this is where the rest of it is read from, so no
+    `land_verification` row loses its evidence. The row comes back in the same
+    item shape as a feed row and without the shortened markers, because this is
+    the whole of it.
+    """
+    return run_rest_operation(
+        session,
+        OperationId.ARTIFACT_DETAIL,
+        {"ticket_id": ticket_id, "artifact_id": artifact_id},
+    )
+
+
 @router.patch("/{ticket_id}", response_model=TicketDetail)
 def update_ticket(
     ticket_id: str,
@@ -480,11 +514,16 @@ def update_ticket(
     session: Session = Depends(get_session),
 ) -> TicketDetail:
     # `None` is "not supplied" throughout the model, so it is left out; ""
-    # stays, since it detaches a parent or clears an override.
+    # stays, since it detaches a parent or clears an override. An estimate
+    # bound is the exception: null clears it.
     return run_rest_operation(
         session,
         OperationId.TICKET_UPDATE,
-        {**body.model_dump(exclude_none=True), "ticket_id": ticket_id},
+        {
+            **body.model_dump(exclude_none=True),
+            **body.model_dump(include=set(ESTIMATE_BOUNDS) & body.model_fields_set),
+            "ticket_id": ticket_id,
+        },
     )
 
 
@@ -532,6 +571,15 @@ def orchestrate_ticket(
     active = OrchestrationCallbackService(session).get_active_orchestration_run(ticket.id)
     if active:
         raise HTTPException(400, f"Orchestration already running: {active.run_code}")
+    # The ticket page's Run is a work driver too, and this route dispatches
+    # directly when a lane is free rather than going through
+    # `start_orchestration_admitted`, so it asks the hold itself
+    # (lg-work-model-2853 AC1). Before the reservation, so a refused start takes
+    # no slot.
+    try:
+        refuse_held_start(session, ticket, driver="orchestrate")
+    except StartHeld as held:
+        raise HTTPException(400, str(held)) from held
     _admit_named_start(session, ticket, body.stop_at_stage_key, body.ignore_prerequisites)
     # Through the same slot pool as the queue board. Started directly, this
     # oversubscribed the machine — the board would show idle lanes while every
@@ -589,6 +637,36 @@ def orchestrate_ticket(
 
     session.refresh(ticket)
     return _detail_reply(session, ticket_id)
+
+
+class TicketConceptualRequest(
+    OperationBody, operation=OperationId.PIECE_CONCEPTUAL_SET, supplied={"ticket_id"}
+):
+    """Set or clear a piece's conceptual flag — the recorded "resolved" moment.
+
+    FLAT, and deliberately not a discriminated union: the client does not
+    discriminate because the server owns which combination is legal, and the
+    operation refuses the wrong one with a sentence the modal shows verbatim.
+    """
+
+
+@router.post("/{ticket_id}/conceptual", response_model=TicketDetail)
+def set_ticket_conceptual(
+    ticket_id: str,
+    body: TicketConceptualRequest,
+    session: Session = Depends(get_session),
+) -> TicketDetail:
+    """Clearing the flag resolves the piece; re-setting it needs a written reason.
+
+    Answers the resolved ticket, not a bare ok: the Resolve conceptual modal
+    refetches on success and the hold has to be gone in the same payload. A
+    refusal is a 400 whose detail names the condition that failed.
+    """
+    return run_rest_operation(
+        session,
+        OperationId.PIECE_CONCEPTUAL_SET,
+        {**body.model_dump(), "ticket_id": ticket_id},
+    )
 
 
 @router.post("/{ticket_id}/open-pr", response_model=TicketDetail)

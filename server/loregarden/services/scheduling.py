@@ -19,7 +19,8 @@ nothing should be added here that a caller could just import.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,22 @@ def set_orchestration_scheduler(scheduler: Callable[..., None] | None) -> None:
     """Install the real scheduler. Called by `run_service` on import."""
     global _scheduler  # noqa: PLW0603 — one process-wide wiring point
     _scheduler = scheduler
+
+
+@contextmanager
+def orchestration_scheduler(scheduler: Callable[..., None]) -> Iterator[None]:
+    """Use ``scheduler`` for the calls inside the block, then put the previous one back.
+
+    For an entry point that hands the work elsewhere for one call (the CLI's
+    `server_scheduler`). Left installed, it outlived the call in any process
+    that went on running, the test suite included.
+    """
+    previous = _scheduler
+    set_orchestration_scheduler(scheduler)
+    try:
+        yield
+    finally:
+        set_orchestration_scheduler(previous)
 
 
 def schedule_orchestration(ticket_id: str, **kwargs: Any) -> None:
