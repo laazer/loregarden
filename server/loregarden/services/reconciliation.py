@@ -63,6 +63,7 @@ from loregarden.services.invariant_registry import (
     CAPACITY_WAITS_ARE_NOT_WORK,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
@@ -436,6 +437,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     _invariant(HELD_TICKETS_RESUME),
     _invariant(UNDECIDED_FINDINGS_DO_NOT_RUN),
     _invariant(CLOSED_TICKETS_TAKE_NO_ANSWERS),
+    # A resolved piece whose stored ticket evidence sits outside the
+    # admitted set — usually an edge unlinked after the clear. Report-only.
+    _invariant(CLEARED_PIECES_NAME_ADMITTED_EVIDENCE),
     # An override queued behind a run that ended outside completion.
     _invariant(QUEUED_OVERRIDES_APPLY),
     # A finding whose source finished without a scope round: the decision it
