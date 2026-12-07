@@ -36,6 +36,13 @@ _SECTION_FIELDS = (
     "tie_breaks",
     "accepted_limits",
     "holds",
+    "primary_target",
+    "related_targets",
+    "mode",
+    "signature_move",
+    "standard_components",
+    "global_system_effect",
+    "global_system_note",
 )
 
 _STATE_COPY = {
@@ -86,7 +93,9 @@ UX_ANSWERS_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "operator, the action it leads to, and what it showed on real data (with a number), "
             "or no_change_reason when nobody can see the change. Required for any ticket that "
             "changes client/src/pages or client/src/components: the tree's PR is assembled "
-            "from these and fails its UX check without them. Validated on write; the latest "
+            "from these and fails its UX check without them. It also records the files the design "
+            "governs (primary_target), the surface's mode, and how far its authority over "
+            "the global design system reaches. Validated on write; the latest "
             "record wins."
         ),
         "inputSchema": tool_schema(
@@ -139,6 +148,33 @@ UX_ANSWERS_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "required": ["person", "act", "reason"],
                     },
                 },
+                "primary_target": string_prop(
+                    "The repo-relative source file this design governs, e.g. "
+                    "client/src/pages/Review.tsx. It need not exist on disk yet."
+                ),
+                "related_targets": string_list_prop(
+                    "The other repo-relative files it governs. A second surface goes here: "
+                    "there is one surface record per ticket."
+                ),
+                "mode": string_prop(
+                    "What the surface is for: persuade, operate, read or experience. There is "
+                    "no default, because the same instruction inverts across them."
+                ),
+                "signature_move": string_list_prop(
+                    "On an operate surface: the ONE move that is this surface's own. The mode "
+                    "lends type, palette, density and one signature move — never the layout, "
+                    "the navigation model or the controls."
+                ),
+                "standard_components": string_list_prop(
+                    "On an operate surface: the platform components it is built from."
+                ),
+                "global_system_effect": string_prop(
+                    "scoped_adaptation or changes_global_system. Silence is not either answer."
+                ),
+                "global_system_note": string_prop(
+                    "The bound in words (20+ characters): who approved it, against which "
+                    "revision, and how far the decision reaches."
+                ),
             },
             required=["ticket_id"],
         ),
@@ -161,7 +197,11 @@ def _record_ux_answers(session: Session, arguments: dict[str, Any]) -> str:
         ticket,
         kind=ArtifactKind.UX_ANSWERS,
         title="UX answers",
-        content=answers.model_dump(mode="json", by_alias=True),
+        # `exclude_none`: an optional section nobody decided is ABSENT, not null.
+        # A stored `"built_surface": null` would read as the design stage having
+        # answered the lane's half of the record, which is the one thing its door
+        # must not be able to say.
+        content=answers.model_dump(mode="json", by_alias=True, exclude_none=True),
     )
     return json.dumps(
         {"ok": True, "artifact_id": artifact.id, "ticket": ticket.external_id}, indent=2

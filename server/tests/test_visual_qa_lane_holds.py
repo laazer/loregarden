@@ -9,6 +9,16 @@ three reviewers never see it.
 The scoping is the half worth testing hardest. A check written without it charges
 `architecture_reviewer`, `static_qa` and `security_reviewer` with owing a browser
 capture they never took, and every review stage in every product workspace stops.
+
+**lg-carry-product-2709 adds R10 here: the lane is held on the AMENDMENT.** A
+captured verdict on a ticket that has a surface now also owes the as-built block
+on the design record, written through `ux_answers.amend_with_built_surface` and
+through nothing else. Every test below pairs the new hold with the honest way out
+of it in the same module, because the module's own history is a hold that had
+none (lg-nightly-canary-3001).
+
+New symbols are reached as `ux_answers.X`, so this module keeps collecting — and
+keeps guarding the eleven existing holds — while the implementation is red.
 """
 
 from __future__ import annotations
@@ -42,10 +52,11 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services import parallel_stage
+from loregarden.services import parallel_stage, ux_answers
 from loregarden.services.rework_feedback import rework_reroute_count
 from loregarden.services.stage_report import StageReport
 from loregarden.services.stage_verdict import collect_signals, derive_verdict
+from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.visual_qa_result import (
     FidelityClaim,
     VisualQaOutcome,
@@ -686,3 +697,287 @@ def test_an_unreadable_design_output_keeps_a_non_capture_a_block(
 
     assert visual_qa_environment_fault(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
     assert missing_visual_qa_result(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
+
+
+# =====================================================================================
+# lg-carry-product-2709 R10: the lane is held on the amendment, and only honestly.
+# =====================================================================================
+
+#: The three answers, with the mode and the authority bound R4 and R6 make owed,
+#: so this is a design output that carries NO `no_change_reason` — a ticket with
+#: a surface, which is the only ticket the new hold is about.
+_SURFACE_DESIGN = {
+    "question": "Which lane looked at this card editor, and what did it see?",
+    "action": "Open the lane's captures from the review row",
+    "real_data": "4 lanes over 204 recorded visual_qa runs on the sandbox snapshot",
+    "primary_target": "client/src/pages/CardEditor.tsx",
+    "related_targets": [],
+    "mode": "operate",
+    "signature_move": ["the layer panel's depth shading"],
+    "standard_components": ["Button", "Select", "ModalShell"],
+    "global_system_effect": "scoped_adaptation",
+    "global_system_note": (
+        "Approved by the product owner against revision 4; reaches the card editor only."
+    ),
+}
+
+_BUILT = {
+    "recorded_from": "client/src/pages/CardEditor.tsx",
+    "measured_values": [{"name": "layer row height", "value": "28px"}],
+    "disposition": "ship",
+    "requested_fixes": [],
+    "standard_components_only": True,
+    "non_standard_found": [],
+}
+
+
+def _record_a_surface(session: Session, ticket: Ticket, **overrides) -> None:
+    UX_HANDLERS["loregarden_record_ux_answers"](
+        session, {"ticket_id": ticket.external_id, **_SURFACE_DESIGN, **overrides}
+    )
+
+
+def _amend(session: Session, ticket: Ticket, **overrides) -> None:
+    built = ux_answers.BuiltSurface.model_validate({**_BUILT, **overrides})
+    ux_answers.amend_with_built_surface(session, ticket, built)
+
+
+def _lane_held(session: Session, ticket: Ticket) -> str:
+    return missing_visual_qa_result(session, ticket, agent_id=VISUAL_QA_AGENT_ID)
+
+
+# ---- the hold ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("outcome", [VisualQaOutcome.PASS, VisualQaOutcome.FINDINGS])
+def test_a_captured_verdict_with_no_amendment_on_the_surface_record_is_held(
+    db_session: Session, ticket: Ticket, outcome: VisualQaOutcome
+):
+    """R10. The record said what would be built; without the amendment nothing
+    says what was, and the two do not sit at one address after all.
+
+    Both captured outcomes, because `captured` is "not not_captured" and a hold
+    written as `outcome is VisualQaOutcome.PASS` passes the one-case version of
+    this test and then lets every `findings` verdict through unamended — which
+    is the verdict that most needs its measured values recorded.
+    """
+    _record_a_surface(db_session, ticket)
+    _record(db_session, ticket, outcome=outcome)
+
+    held = _lane_held(db_session, ticket)
+
+    assert held, f"a captured verdict ({outcome.value}) owes the as-built block"
+
+
+def test_the_amendment_hold_names_the_tool_and_the_built_surface_block(
+    db_session: Session, ticket: Ticket
+):
+    """R10: "the message names `loregarden_record_visual_qa_result` and the
+    `built_surface` block".
+
+    A hold that says only "the amendment is missing" sends the lane looking for
+    a tool it has to guess at — and the one it would guess,
+    `loregarden_attach_artifact`, is refused for this kind by design.
+    """
+    _record_a_surface(db_session, ticket)
+    _record(db_session, ticket)
+
+    held = _lane_held(db_session, ticket)
+
+    assert RECORD_TOOL in held, held
+    assert "built_surface" in held, held
+
+
+def test_the_amendment_hold_comes_after_the_existing_ones(db_session: Session, ticket: Ticket):
+    """R10: "gains one hold AFTER its existing ones".
+
+    A record that breaks an older rule and also lacks the amendment must report
+    the older rule. Ordering the new check first tells the lane to amend a
+    record whose template does not even resolve, and the real fault goes unsaid
+    for a round.
+    """
+    _record_a_surface(db_session, ticket)
+    _record(db_session, ticket, instance_template="tinkercg/not-declared-anywhere")
+
+    held = _lane_held(db_session, ticket)
+
+    assert "tinkercg/not-declared-anywhere" in held, held
+    assert "built_surface" not in held, held
+
+
+# ---- the honest ways out -------------------------------------------------------------
+
+
+def test_an_amended_surface_record_lets_the_lane_pass(db_session: Session, ticket: Ticket):
+    """The way out, and the mutant-killer for an unconditional hold.
+
+    Without this, every assertion above would also pass against a check that
+    holds the visual lane on every ticket forever — which is the shape of the
+    outage this module already records once.
+    """
+    _record_a_surface(db_session, ticket)
+    _record(db_session, ticket)
+    _amend(db_session, ticket)
+
+    assert _lane_held(db_session, ticket) == ""
+    verdict = _lane_verdict(db_session, ticket, VISUAL_QA_AGENT_ID)
+    assert verdict.status is StageReportStatus.PASS, verdict
+
+
+def test_a_not_captured_record_owes_no_amendment(db_session: Session, ticket: Ticket):
+    """R10: "A `not_captured` record … still passes with no amendment owed".
+
+    Nothing was looked at, so there is nothing measured to amend with, and
+    `BuiltSurface` refuses a block with no measured value. The non-capture's own
+    hold or environment fault is what answers for it.
+    """
+    _record_a_surface(db_session, ticket)
+    _declare_runner(db_session, ticket)
+    _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
+
+    held = _lane_held(db_session, ticket)
+
+    assert "built_surface" not in held, held
+
+
+def test_a_no_change_reason_ticket_owes_no_amendment(db_session: Session, ticket: Ticket):
+    """R10: "a ticket whose design output carries `no_change_reason` … still
+    passes with no amendment owed".
+
+    The same agreement `_no_user_facing_surface` already keeps with
+    `missing_ux_answers`: both read the output's own claim about itself, and a
+    new hold that disagreed would hold every backend ticket's review stage.
+    """
+    _record_no_visible_change(db_session, ticket)
+
+    assert _lane_held(db_session, ticket) == ""
+    assert visual_qa_environment_fault(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID) == ""
+
+
+def test_a_ticket_with_no_design_output_at_all_owes_no_amendment(
+    db_session: Session, ticket: Ticket
+):
+    """The hold has to have an honest way out, and on this ticket it has none.
+
+    `amend_with_built_surface` RAISES when there is no record to amend (R8), and
+    the `ui-design` stage can be skipped. So a hold that fires on an absent
+    record asks the lane for something no tool can give it — the outage shape
+    `missing_visual_qa_result` is already corrected for once. The design stage's
+    own check is what holds a UI ticket that recorded nothing.
+    """
+    _record(db_session, ticket)
+
+    held = _lane_held(db_session, ticket)
+
+    assert "built_surface" not in held, held
+
+
+def test_the_amendment_hold_is_scoped_to_the_visual_lane(db_session: Session, ticket: Ticket):
+    """The scoping this module tests hardest, asserted for the new hold too.
+
+    The other three lanes read no design record and take no capture; charging
+    them with an amendment is three honest passes turned into three rework
+    rounds on every review stage in every product workspace.
+    """
+    _record_a_surface(db_session, ticket)
+    _record(db_session, ticket)
+
+    for agent_id in OTHER_LANES:
+        assert missing_visual_qa_result(db_session, ticket, agent_id=agent_id) == "", agent_id
+
+
+# ---- the lane reaches the record through one writer and sends no design field --------
+
+
+def test_recording_a_captured_result_with_a_built_block_amends_the_design_record(
+    db_session: Session, ticket: Ticket
+):
+    """R10's other half: the lane's own tool is how the amendment happens.
+
+    A `built_surface` the lane can validate but not SEND is a hold with no way
+    out, the same defect as a model field the tool's schema omits.
+    """
+    _record_a_surface(db_session, ticket)
+
+    _record(db_session, ticket, built_surface=dict(_BUILT))
+
+    amended = latest_ux_answers(db_session, ticket)
+    assert amended.built_surface is not None
+    assert amended.revision == 1
+    assert _lane_held(db_session, ticket) == ""
+
+
+def test_the_amendment_leaves_the_design_fields_the_design_stage_wrote(
+    db_session: Session, ticket: Ticket
+):
+    """R8 seen from the lane's side: the record it reports on is unchanged."""
+    _record_a_surface(db_session, ticket)
+
+    _record(db_session, ticket, built_surface=dict(_BUILT))
+
+    amended = latest_ux_answers(db_session, ticket)
+    assert amended.primary_target == "client/src/pages/CardEditor.tsx"
+    assert amended.mode is ux_answers.SurfaceMode.OPERATE
+    assert amended.signature_move == ["the layer panel's depth shading"]
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "question",
+        "primary_target",
+        "related_targets",
+        "mode",
+        "signature_move",
+        "standard_components",
+        "global_system_effect",
+        "global_system_note",
+        "revision",
+    ],
+)
+def test_the_lane_sending_a_design_field_with_its_built_block_is_refused(
+    db_session: Session, ticket: Ticket, field: str
+):
+    """R10's last clause, one parametrisation per field a lane might reach for.
+
+    `ux_answers` is a writer-owned reserved kind precisely so the agent a reader
+    judges cannot mint the row that satisfies it. The lane legitimately writes
+    that kind now, so the thing standing between it and editing its own contract
+    is that its door takes no design field — asserted per field rather than
+    once, because a schema that leaks one leaks exactly one.
+    """
+    _record_a_surface(db_session, ticket)
+
+    with pytest.raises(ValueError):
+        _record(db_session, ticket, built_surface=dict(_BUILT), **{field: "forged"})
+
+
+def test_no_design_field_appears_in_the_visual_lanes_tool_schema():
+    """The static half of the same rule, which no payload test can reach.
+
+    A field absent from `inputSchema` is a field the lane is never told it may
+    send. This is the assertion that fails if someone adds `mode` to the visual
+    tool "for convenience".
+    """
+    schema = VISUAL_QA_TOOL_DEFINITIONS[0]["inputSchema"]["properties"]
+    design_fields = {
+        "question",
+        "action",
+        "real_data",
+        "no_change_reason",
+        "primary_target",
+        "related_targets",
+        "mode",
+        "signature_move",
+        "standard_components",
+        "global_system_effect",
+        "global_system_note",
+        "state_copy",
+        "error_state",
+        "thresholds",
+        "tie_breaks",
+        "revision",
+    }
+
+    assert design_fields.isdisjoint(schema), sorted(design_fields & set(schema))
+    assert "built_surface" in schema, "the lane must be able to send what it is held to"

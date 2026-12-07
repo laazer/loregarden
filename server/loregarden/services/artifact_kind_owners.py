@@ -83,7 +83,14 @@ _INSTEAD: Mapping[str, str] = MappingProxyType(
         ),
         ArtifactKind.EVIDENCE.value: "loregarden_attach_evidence",
         ArtifactKind.FIX_COVERAGE.value: "loregarden_record_fix_coverage",
-        ArtifactKind.UX_ANSWERS.value: "loregarden_record_ux_answers",
+        # Two sanctioned writers, and a refusal that named one would send half
+        # the refused callers to a door they are forbidden: the visual lane may
+        # not write the design output it reports on.
+        ArtifactKind.UX_ANSWERS.value: (
+            "loregarden_record_ux_answers for a design output, or "
+            "loregarden_record_visual_qa_result with a built_surface block for the as-built "
+            "amendment of one"
+        ),
         ArtifactKind.HANDOFF.value: "loregarden_write_handoff",
         UnresolvedArtifactKind.OPEN.value: (
             "no tool — the unresolved ledger is written by the stage report it reads"
