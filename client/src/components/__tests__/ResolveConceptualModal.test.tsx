@@ -328,3 +328,140 @@ describe("keyboard and focus", () => {
     await waitFor(() => expect(document.activeElement).toBe(button));
   });
 });
+
+/**
+ * lg-work-model-2925 AC6, AC8, AC10 — the tightened ticket-kind reference.
+ *
+ * A ticket-kind reference is now only evidence when the DONE ticket it names
+ * is a prerequisite of the piece, in its subtree, or explicitly related to it
+ * (operator question 90bfc959-791b-4338-8d01-3bc11a8f8ff1). Measured
+ * read-only on the live database, 86% of the proxy population (2,234 open leaf
+ * tickets) have ZERO done ticket in that union — so the operator meets this
+ * rule as a refusal far more often than as a successful submit, and the modal
+ * has to state it before the submit and give one way out after it.
+ *
+ * Only the Error state changes. Loading, Empty, In-flight and Keyboard are
+ * pinned above and must stay so.
+ */
+describe("the tightened ticket-kind rule", () => {
+  function refuse(detail = "lg-other-1 is not a prerequisite of, in the subtree of, or related to this piece") {
+    mockApi.setTicketConceptual = jest.fn().mockRejectedValue(new ApiError(400, detail, detail));
+  }
+
+  /** The hint under the reference id field, located structurally.
+   *
+   * By position rather than by its words: a helper that finds the hint by
+   * matching the copy it is about to assert on cannot fail on the assertion —
+   * it throws in the query, which reads as a broken test rather than as
+   * missing behaviour.
+   */
+  function ticketHintText(): string {
+    const field = screen.getByLabelText(/reference id/i).closest(".modal-field");
+    return (field?.querySelector(".modal-hint")?.textContent ?? "").toLowerCase();
+  }
+
+  it("names all three admitted relations in the ticket-kind hint", async () => {
+    // AC8: the rule is stated BEFORE the submit. Matched on the three nouns,
+    // never on the sentence: AC8 forbids pinning the copy verbatim, because a
+    // later edit would then be a test failure for no spec reason.
+    renderModal();
+
+    const hint = ticketHintText();
+
+    expect(hint).toContain("prerequisite");
+    expect(hint).toMatch(/tree|subtree|above or below/);
+    expect(hint).toContain("related");
+  });
+
+  it("tells the operator where to make the link", async () => {
+    // AC8's added clause over the plan: knowing the rule is not knowing what
+    // to do about it, and 86% of pieces have no admitted ticket at all.
+    renderModal();
+
+    expect(ticketHintText()).toContain("linked tickets");
+  });
+
+  it("leaves the artifact-kind hint alone", async () => {
+    // AC8: "the artifact-kind hint is unchanged". Kills the one-hint-for-both
+    // edit, which would tell an operator picking Artifact to go link a ticket.
+    renderModal();
+    await userEvent.selectOptions(screen.getByLabelText(/reference kind/i), "artifact");
+
+    expect(ticketHintText()).toContain("artifact on this piece");
+    expect(ticketHintText()).not.toContain("prerequisite");
+  });
+
+  it("offers a new-tab link to the piece after a refused clear", async () => {
+    // AC6: one control, a link named for the piece's external id, opening in a
+    // NEW tab so the typed reference id and baseline survive and no second
+    // dialog is stacked on the open one.
+    refuse();
+    renderModal();
+
+    await fill();
+    await userEvent.click(submit());
+    await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+
+    const link = await screen.findByRole("link", { name: /lg-work-model-2853/i });
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noreferrer");
+    expect(link.getAttribute("href")).toContain("lg-work-model-2853");
+  });
+
+  it("links to the piece, not to the id the operator pasted", async () => {
+    // Kills the link built from the rejected reference id. The operator has to
+    // add the edge on THIS piece's Linked tickets; opening the stranger they
+    // pasted is the one page that cannot help them.
+    refuse();
+    renderModal();
+
+    await fill({ id: "lg-some-stranger-9999" });
+    await userEvent.click(submit());
+    await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+
+    const link = await screen.findByRole("link", { name: /lg-work-model-2853/i });
+    expect(link.getAttribute("href")).not.toContain("lg-some-stranger-9999");
+  });
+
+  it("shows no such link before anything has been refused", async () => {
+    // AC10: only the Error state changes. Kills the link rendered
+    // unconditionally, which every assertion above would still pass.
+    renderModal();
+
+    expect(screen.queryByRole("link", { name: /lg-work-model-2853/i })).toBeNull();
+  });
+
+  it("puts the link after the refusal sentence and before Cancel", async () => {
+    // AC6/AC10 keyboard: the new control sits in the tab order after the
+    // refusal text and before Cancel, so a keyboard operator reads the reason
+    // and then reaches the way out — rather than tabbing past it to Cancel.
+    refuse();
+    renderModal();
+
+    await fill();
+    await userEvent.click(submit());
+    await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+
+    const alert = screen.getByRole("alert");
+    const link = screen.getByRole("link", { name: /lg-work-model-2853/i });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+
+    // Node.DOCUMENT_POSITION_FOLLOWING === 4
+    expect(alert.compareDocumentPosition(link) & 4).toBeTruthy();
+    expect(link.compareDocumentPosition(cancel) & 4).toBeTruthy();
+  });
+
+  it("still shows the server's own sentence, not a sentence of its own", async () => {
+    // AC9 lands on the server; the modal must not paraphrase it. Kills the
+    // edit that replaces the refusal text with client-side copy once it
+    // recognises this particular failure.
+    refuse("lg-other-1 is not a prerequisite of, in the subtree of, or related to this piece");
+    renderModal();
+
+    await fill();
+    await userEvent.click(submit());
+
+    await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+    expect(screen.getByRole("alert")).toHaveTextContent(/lg-other-1/);
+  });
+});

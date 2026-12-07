@@ -44,8 +44,10 @@ from loregarden.services.seed import seed_database
 from loregarden.services.ticket_dependencies import TicketDependencyService
 from loregarden.services.ticket_ids import TicketNotFound
 from loregarden.services.ticket_manual_edit import update_ticket_manual
+from loregarden.services.ticket_relations import TicketRelationService
 from sqlmodel import Session, select
-from tests.factories import make_workspace_ticket
+from tests.factories import make_ticket, make_workspace, make_workspace_ticket
+from tests.repo_paths import REPO_ROOT as _REPO_ROOT
 
 CRITERIA = ["The resolved piece says what done means"]
 
@@ -112,9 +114,29 @@ def _events(session: Session, ticket: Ticket) -> list[dict]:
     return [json.loads(row.payload_json) for row in reversed(rows)]
 
 
+def _admitted(session: Session, piece: Ticket, evidence: Ticket) -> Ticket:
+    """Put `evidence` in an admitted relation to `piece`, and hand it back.
+
+    lg-work-model-2925 AC2: a ticket-kind reference is only evidence when the
+    ticket it names stands in one of the three admitted relations to the piece
+    (operator question 90bfc959-791b-4338-8d01-3bc11a8f8ff1). Every clear in
+    this module used to name an EDGE-LESS done ticket, which is exactly the
+    reference the tightening refuses, so the edge is built centrally here
+    rather than at each of the call sites.
+
+    An explicit `related` edge, not a prerequisite or a parent link, because it
+    is the one admitted relation with no cycle rule and no ancestor rule: the
+    helper cannot then fail for a reason unrelated to what its caller asserts.
+    `add_relation` is idempotent, so a test that clears twice is safe.
+    """
+    TicketRelationService(session).add_relation(piece.id, evidence.id, created_by="test")
+    return evidence
+
+
 def _ref(session: Session, ticket: Ticket) -> dict:
-    """A valid validation reference: a done ticket."""
-    return {"kind": "ticket", "ticket_id": _done_ticket(session).external_id}
+    """A valid validation reference: a done ticket admitted by `ticket`."""
+    evidence = _admitted(session, ticket, _done_ticket(session))
+    return {"kind": "ticket", "ticket_id": evidence.external_id}
 
 
 # ---- the validation reference is a shape, parsed once (AC2) ----------------
@@ -318,7 +340,7 @@ def test_a_validation_ticket_may_be_named_by_its_uuid(db_session: Session):
     input domain. The Resolve conceptual modal is a free-text field.
     """
     piece = _conceptual(db_session)
-    evidence = _done_ticket(db_session)
+    evidence = _admitted(db_session, piece, _done_ticket(db_session))
 
     clear_conceptual(
         db_session,
@@ -461,7 +483,7 @@ def test_the_clear_event_carries_the_reference_and_the_baseline(db_session: Sess
     written" — one domain event per transition, readable from the ticket's events.
     """
     piece = _conceptual(db_session)
-    evidence = _done_ticket(db_session, "ct-evidence-named")
+    evidence = _admitted(db_session, piece, _done_ticket(db_session, "ct-evidence-named"))
 
     clear_conceptual(
         db_session,
@@ -670,7 +692,7 @@ def test_rest_clears_conceptual_and_answers_with_the_resolved_ticket(client, db_
     already gone, rather than a bare ok.
     """
     piece = _conceptual(db_session, "ct-rest")
-    evidence = _done_ticket(db_session, "ct-rest-evidence")
+    evidence = _admitted(db_session, piece, _done_ticket(db_session, "ct-rest-evidence"))
 
     res = client.post(
         f"/api/tickets/{piece.id}/conceptual",
@@ -693,7 +715,7 @@ def test_rest_refuses_a_bad_clear_with_400_and_keeps_the_piece_conceptual(client
     needs a 400 carrying the reason, not a 500 and not a silent 200.
     """
     piece = _conceptual(db_session, "ct-rest-bad", low=2, high=5)
-    evidence = _done_ticket(db_session, "ct-rest-bad-evidence")
+    evidence = _admitted(db_session, piece, _done_ticket(db_session, "ct-rest-bad-evidence"))
 
     res = client.post(
         f"/api/tickets/{piece.id}/conceptual",
@@ -783,3 +805,510 @@ def test_rest_patch_cannot_name_the_conceptual_flag(client, db_session):
     assert piece.is_conceptual is True
     assert piece.baseline_estimate_cycles is None
     assert _events(db_session, piece) == []
+
+
+# ===========================================================================
+# lg-work-model-2925 — a ticket-kind reference must stand in an admitted
+# relation to the piece.
+#
+# The defect this section pins: the artifact branch required the artifact to
+# sit on THIS piece ("an artifact filed elsewhere is somebody else's evidence
+# and accepting it makes the reference unfalsifiable"), and the ticket branch
+# required only that the row exist and be DONE. Any one of the 1,090 done
+# tickets on the live database cleared any piece.
+#
+# The admitted set, decided by operator question
+# 90bfc959-791b-4338-8d01-3bc11a8f8ff1 (confirmed 2026-12-06):
+#
+#     prerequisites(piece) ∪ ancestors(piece) ∪ subtree(piece) ∪ related(piece)
+#     − {piece.id}
+#
+# It deliberately does NOT admit dependents or siblings, and carries NO
+# workspace filter. Admission is not provenance: an admitted edge is itself
+# agent-writable, so this raises forgery from zero cost to one extra tool call
+# that leaves a durable edge (AC12).
+# ===========================================================================
+
+
+def _parented(session: Session, piece: Ticket, parent: Ticket) -> Ticket:
+    """Hang `piece` under `parent`, straight onto the column."""
+    piece.parent_ticket_id = parent.id
+    session.add(piece)
+    session.commit()
+    session.refresh(piece)
+    return piece
+
+
+def _unwritten(session: Session, piece: Ticket) -> None:
+    """A refused clear writes NOTHING: the recorded "resolved" moment did not happen.
+
+    All four together, because each is a separate mutant: a guard that raises
+    after `piece.is_conceptual = False`, one that snapshots the baseline first,
+    one that stores the reference first, and one that records the
+    PIECE_CONCEPTUAL_CHANGED event claiming the approach was tried.
+    """
+    session.rollback()
+    session.refresh(piece)
+    assert piece.is_conceptual is True
+    assert piece.baseline_estimate_cycles is None
+    assert piece.validation_reference_json in ("", "{}")
+    assert _events(session, piece) == []
+
+
+def _clear_with(session: Session, piece: Ticket, ticket_id: str, baseline: int = 3):
+    return clear_conceptual(
+        session,
+        piece,
+        validation_reference={"kind": "ticket", "ticket_id": ticket_id},
+        baseline_estimate_cycles=baseline,
+        actor="agent",
+    )
+
+
+# ---- REFUSED (AC1, AC2) ---------------------------------------------------
+
+
+def test_a_done_ticket_in_no_admitted_relation_is_refused(db_session: Session):
+    """AC1/AC2, the defect itself: a DONE ticket with no dependency, hierarchy
+    or relation edge to the piece is not this piece's evidence.
+
+    Kills the implementation shipped before this ticket, which checked only
+    existence and `TicketState.DONE`.
+    """
+    piece = _conceptual(db_session, "ct-admit-piece")
+    stranger = make_workspace_ticket(db_session, "ct-admit-stranger", state=TicketState.DONE)
+
+    with pytest.raises(ValueError):
+        _clear_with(db_session, piece, stranger.external_id)
+
+    _unwritten(db_session, piece)
+
+
+def test_a_done_sibling_is_refused(db_session: Session):
+    """AC2: a shared parent is not evidence that the sibling tried this piece's
+    approach, and siblings are not in the operator-decided set.
+
+    Kills the widening that makes `test_work_model_fields.py`'s old fixture
+    pass by admitting anything under the same parent.
+    """
+    parent = make_workspace_ticket(db_session, "ct-sib-parent", state=TicketState.IN_PROGRESS)
+    piece = _parented(db_session, _conceptual(db_session, "ct-sib-piece"), parent)
+    sibling = make_workspace_ticket(db_session, "ct-sib-evidence", state=TicketState.DONE)
+    _parented(db_session, sibling, parent)
+
+    with pytest.raises(ValueError):
+        _clear_with(db_session, piece, sibling.external_id)
+
+    _unwritten(db_session, piece)
+
+
+def test_a_piece_cannot_be_its_own_evidence(db_session: Session):
+    """R3/AC2: `collect_ticket_scope_ids` returns the ROOT as well as the
+    descendants, so a union that forgets to subtract `piece.id` rebuilds the
+    self-certifying defect one level in — and every other test still passes.
+
+    Reachable: `clear_conceptual` needs `is_conceptual`, and nothing forbids a
+    DONE ticket from being conceptual.
+    """
+    piece = _conceptual(db_session, "ct-self")
+    piece.state = TicketState.DONE
+    db_session.add(piece)
+    db_session.commit()
+    db_session.refresh(piece)
+
+    with pytest.raises(ValueError):
+        _clear_with(db_session, piece, piece.external_id)
+
+    _unwritten(db_session, piece)
+
+
+def test_a_done_ticket_that_waits_on_the_piece_is_refused(db_session: Session):
+    """Out of scope, pinned: DEPENDENTS are not admitted. AC1's set is the
+    prerequisites OF the piece; admitting the reverse direction would let a
+    ticket that waits on the piece certify its own blocker.
+
+    Kills the helper that reads the dependency edge in whichever direction it
+    finds it (`ticket_id == piece.id` OR `depends_on_ticket_id == piece.id`).
+    """
+    piece = _conceptual(db_session, "ct-dependent-piece")
+    dependent = make_workspace_ticket(db_session, "ct-dependent", state=TicketState.DONE)
+    TicketDependencyService(db_session).add_dependency(dependent.id, piece.id)
+
+    with pytest.raises(ValueError):
+        _clear_with(db_session, piece, dependent.external_id)
+
+    _unwritten(db_session, piece)
+
+
+def test_an_unadmitted_ticket_is_refused_even_when_the_piece_has_admitted_edges(
+    db_session: Session,
+):
+    """Membership, not emptiness. The piece HAS an admitted prerequisite here,
+    and names a different, edge-less done ticket.
+
+    Kills the guard written as "refuse only when the admitted set is empty",
+    which passes every other refusal case in this module.
+    """
+    piece = _conceptual(db_session, "ct-member-piece")
+    admitted = make_workspace_ticket(db_session, "ct-member-admitted", state=TicketState.DONE)
+    TicketDependencyService(db_session).add_dependency(piece.id, admitted.id)
+    stranger = make_workspace_ticket(db_session, "ct-member-stranger", state=TicketState.DONE)
+
+    with pytest.raises(ValueError):
+        _clear_with(db_session, piece, stranger.external_id)
+
+    _unwritten(db_session, piece)
+
+
+def test_an_admitted_ticket_that_is_not_done_is_refused_for_not_being_done(
+    db_session: Session,
+):
+    """AC1: the reachability check is added AFTER the existing DONE check, not
+    instead of it, and not before it.
+
+    Kills the reordering that answers an in-progress prerequisite with the
+    admitted-set sentence — which would tell the operator to link an edge that
+    is already there.
+    """
+    piece = _conceptual(db_session, "ct-order-piece")
+    open_prereq = make_workspace_ticket(
+        db_session, "ct-order-prereq", state=TicketState.IN_PROGRESS
+    )
+    TicketDependencyService(db_session).add_dependency(piece.id, open_prereq.id)
+
+    with pytest.raises(ValueError, match="(?i)not done"):
+        _clear_with(db_session, piece, open_prereq.external_id)
+
+    _unwritten(db_session, piece)
+
+
+# ---- the refusal's own content (AC9) --------------------------------------
+
+
+@pytest.mark.parametrize("spelling", ["external_id", "id"])
+def test_the_refusal_names_the_id_given_and_all_three_admitted_relations(
+    db_session: Session, spelling: str
+):
+    """AC9: the refusal names (a) the id that was GIVEN, (b) all three admitted
+    relations, and (c) both ways out — link it as `related`, or use an
+    `artifact` reference on this piece.
+
+    Parametrized over the spelling because `_validation_ticket` accepts a uuid
+    or an external id (operator answer 4dd6482e): a refusal that echoes the
+    row's `external_id` leaves an operator who pasted the UUID unable to find
+    the id they typed in the sentence they were shown.
+
+    The three relations are matched by their nouns, not by the sentence, so a
+    copy edit is not a test failure (the same rule AC8 applies to the hint).
+    """
+    piece = _conceptual(db_session, "ct-sentence-piece")
+    stranger = make_workspace_ticket(db_session, "ct-sentence-stranger", state=TicketState.DONE)
+    given = getattr(stranger, spelling)
+
+    with pytest.raises(ValueError) as refusal:
+        _clear_with(db_session, piece, given)
+
+    said = str(refusal.value)
+    lowered = said.lower()
+    assert given in said, f"the refusal does not name the id the operator gave: {said}"
+    assert "prerequisite" in lowered
+    assert "subtree" in lowered or "tree" in lowered, said
+    assert "related" in lowered
+    assert "artifact" in lowered, "the cheaper way out is not offered"
+
+
+# ---- ACCEPTED (AC1, AC2) --------------------------------------------------
+
+
+def _resolved(session: Session, piece: Ticket) -> None:
+    """The clear landed: flag down, baseline snapshotted, one event recorded."""
+    session.refresh(piece)
+    assert piece.is_conceptual is False
+    assert piece.baseline_estimate_cycles == 3
+    assert len(_events(session, piece)) == 1
+
+
+def test_a_done_prerequisite_is_admitted(db_session: Session):
+    """AC2 (a): a dependency edge the piece waits on."""
+    piece = _conceptual(db_session, "ct-prereq-piece")
+    prereq = make_workspace_ticket(db_session, "ct-prereq", state=TicketState.DONE)
+    TicketDependencyService(db_session).add_dependency(piece.id, prereq.id)
+
+    _clear_with(db_session, piece, prereq.external_id)
+
+    _resolved(db_session, piece)
+
+
+def test_a_done_parent_is_admitted(db_session: Session):
+    """AC2 (b): an ancestor, read through `ancestor_ids`."""
+    parent = make_workspace_ticket(db_session, "ct-anc-parent", state=TicketState.DONE)
+    piece = _parented(db_session, _conceptual(db_session, "ct-anc-piece"), parent)
+
+    _clear_with(db_session, piece, parent.external_id)
+
+    _resolved(db_session, piece)
+
+
+def test_a_done_grandparent_is_admitted(db_session: Session):
+    """AC2 (b), two levels up. `ancestor_ids` walks the whole chain.
+
+    Kills the helper that reads only `piece.parent_ticket_id`, which passes the
+    direct-parent test above.
+    """
+    grandparent = make_workspace_ticket(db_session, "ct-anc2-gp", state=TicketState.DONE)
+    parent = make_workspace_ticket(db_session, "ct-anc2-parent", state=TicketState.IN_PROGRESS)
+    _parented(db_session, parent, grandparent)
+    piece = _parented(db_session, _conceptual(db_session, "ct-anc2-piece"), parent)
+
+    _clear_with(db_session, piece, grandparent.external_id)
+
+    _resolved(db_session, piece)
+
+
+def test_a_done_child_is_admitted(db_session: Session):
+    """AC2 (b): a descendant, read through `collect_ticket_scope_ids`."""
+    piece = _conceptual(db_session, "ct-desc-piece")
+    child = make_workspace_ticket(db_session, "ct-desc-child", state=TicketState.DONE)
+    _parented(db_session, child, piece)
+
+    _clear_with(db_session, piece, child.external_id)
+
+    _resolved(db_session, piece)
+
+
+def test_a_done_grandchild_is_admitted(db_session: Session):
+    """AC2 (b), two levels down. `collect_ticket_scope_ids` walks the subtree.
+
+    Kills the helper that reads only the piece's direct children.
+    """
+    piece = _conceptual(db_session, "ct-desc2-piece")
+    child = make_workspace_ticket(db_session, "ct-desc2-child", state=TicketState.IN_PROGRESS)
+    _parented(db_session, child, piece)
+    grandchild = make_workspace_ticket(db_session, "ct-desc2-gc", state=TicketState.DONE)
+    _parented(db_session, grandchild, child)
+
+    _clear_with(db_session, piece, grandchild.external_id)
+
+    _resolved(db_session, piece)
+
+
+@pytest.mark.parametrize("written_from", ["piece", "evidence"])
+def test_a_done_ticket_joined_only_by_a_relation_is_admitted(
+    db_session: Session, written_from: str
+):
+    """AC2 (c), "whichever end of the pair the row was written from".
+
+    `TicketRelation` stores a pair ONCE, in canonical `min`-first id order, so
+    the stored row's `ticket_id` is whichever id sorts lower and not whichever
+    end the writer called from. A helper reading only `TicketRelation.ticket_id
+    == piece.id` passes or fails on the accident of two UUIDs' sort order —
+    flaky across runs, not deterministic. `TicketRelationService.related` reads
+    both columns; this pins that the gate goes through it.
+    """
+    piece = _conceptual(db_session, f"ct-rel-piece-{written_from}")
+    evidence = make_workspace_ticket(
+        db_session, f"ct-rel-evidence-{written_from}", state=TicketState.DONE
+    )
+    relations = TicketRelationService(db_session)
+    if written_from == "piece":
+        relations.add_relation(piece.id, evidence.id)
+    else:
+        relations.add_relation(evidence.id, piece.id)
+
+    _clear_with(db_session, piece, evidence.external_id)
+
+    _resolved(db_session, piece)
+
+
+def test_an_admitted_ticket_in_another_workspace_is_accepted(db_session: Session):
+    """AC1/AC2: NO workspace filter, anywhere on this path.
+
+    `unmet_prerequisites`' own docstring records cross-workspace edges as
+    deliberate — "the absence of a restriction nobody had reason to add" — and
+    the operator rejected the workspace-scoping variant under question
+    90bfc959-791b-4338-8d01-3bc11a8f8ff1. This kills the fix that implements
+    the admitted set with a `Ticket.workspace_id == piece.workspace_id` clause,
+    which every other accepted case above would still pass.
+    """
+    piece = _conceptual(db_session, "ct-cross-piece")
+    other = make_workspace(db_session, slug="ct-other-workspace")
+    evidence = make_ticket(
+        db_session,
+        workspace_id=other.id,
+        external_id="ct-cross-evidence",
+        title="tried it elsewhere",
+        state=TicketState.DONE,
+    )
+    TicketDependencyService(db_session).add_dependency(piece.id, evidence.id)
+
+    _clear_with(db_session, piece, evidence.external_id)
+
+    _resolved(db_session, piece)
+    assert evidence.workspace_id != piece.workspace_id
+
+
+@pytest.mark.parametrize("spelling", ["external_id", "id"])
+def test_membership_is_tested_on_the_primary_key_whichever_spelling_was_pasted(
+    db_session: Session, spelling: str
+):
+    """AC1: "membership is tested on `Ticket.id`, never on `external_id`".
+
+    `_validation_ticket` may have resolved either spelling, so the check has to
+    run on the RESOLVED row. Kills two mutants at once: comparing the raw
+    `reference.ticket_id` string against the id set (which refuses every
+    external-id reference, half the documented input domain, operator answer
+    4dd6482e), and building the admitted set out of external ids (which
+    refuses every UUID reference).
+    """
+    piece = _conceptual(db_session, f"ct-spelling-piece-{spelling}")
+    evidence = make_workspace_ticket(
+        db_session, f"ct-spelling-evidence-{spelling}", state=TicketState.DONE
+    )
+    TicketRelationService(db_session).add_relation(piece.id, evidence.id)
+
+    _clear_with(db_session, piece, getattr(evidence, spelling))
+
+    _resolved(db_session, piece)
+
+
+def test_the_admitted_set_is_read_fresh_rather_than_assumed(db_session: Session):
+    """Determinism: same piece, same evidence, refused before the edge exists
+    and accepted after it, with no other input changed.
+
+    Kills a cached or module-level admitted set, and pins that the refusal is
+    about the EDGE and not about anything else in the fixture.
+    """
+    piece = _conceptual(db_session, "ct-fresh-piece")
+    evidence = make_workspace_ticket(db_session, "ct-fresh-evidence", state=TicketState.DONE)
+
+    with pytest.raises(ValueError):
+        _clear_with(db_session, piece, evidence.external_id)
+    _unwritten(db_session, piece)
+
+    TicketRelationService(db_session).add_relation(piece.id, evidence.id)
+    _clear_with(db_session, piece, evidence.external_id)
+
+    _resolved(db_session, piece)
+
+
+# ---- the artifact branch is untouched (AC3) -------------------------------
+
+
+def test_an_artifact_on_the_piece_still_needs_no_ticket_edge(db_session: Session):
+    """AC3: the artifact branch's rule is unchanged, and the new reachability
+    check belongs to the ticket branch only.
+
+    Kills the fix that hoists the admitted-set check above the `match`, which
+    would make an artifact-kind reference on an edge-less piece start failing.
+    """
+    piece = _conceptual(db_session, "ct-artifact-only")
+    artifact = _artifact_on(db_session, piece)
+
+    clear_conceptual(
+        db_session,
+        piece,
+        validation_reference={"kind": "artifact", "artifact_id": artifact.id},
+        baseline_estimate_cycles=3,
+        actor="agent",
+    )
+
+    _resolved(db_session, piece)
+
+
+# ---- the agent contract and the honesty bar (AC11, AC12) ------------------
+
+
+def _set_conceptual_description() -> str:
+    from loregarden.mcp.tool_ids import McpTool
+    from loregarden.mcp.tools import TOOL_DEFINITIONS
+
+    (definition,) = [
+        tool for tool in TOOL_DEFINITIONS if tool["name"] == McpTool.SET_TICKET_CONCEPTUAL
+    ]
+    return str(definition["description"])
+
+
+def test_the_agent_contract_carries_the_tightened_ticket_rule(db_session: Session):
+    """AC11: `mcp/tools.py` SET_TICKET_CONCEPTUAL is an agent contract, and in
+    the same change its description states the rule a caller is held to.
+
+    It still reads "<a DONE ticket>" today, which is the rule the server no
+    longer enforces — an agent following the description verbatim now gets a
+    400. Matched on the relation nouns rather than on a sentence, so a copy
+    edit is not a failure.
+    """
+    description = _set_conceptual_description().lower()
+
+    assert "prerequisite" in description
+    assert "subtree" in description or "tree" in description
+    assert "related" in description
+
+
+def test_the_agent_contract_gets_no_operator_copy(db_session: Session):
+    """AC11: no state copy, no hint, no link — it is not a surface a person reads."""
+    description = _set_conceptual_description().lower()
+
+    assert "linked tickets" not in description
+    assert "http" not in description
+    assert "modal" not in description
+
+
+#: Claims AC12 forbids anywhere a reader treats as the rule. "proves" is in
+#: because "the reference now proves the approach was tried" is the same claim
+#: in softer words, and it is the sentence a later reviewer stops reading at.
+_FORBIDDEN_CLAIMS = (
+    "unforgeable",
+    "cannot be forged",
+    "tamper-proof",
+    "tamper proof",
+    "proves the approach",
+    "guarantees the approach",
+)
+
+
+@pytest.mark.parametrize("claim", _FORBIDDEN_CLAIMS)
+def test_no_surface_claims_the_validation_reference_is_unforgeable(claim: str):
+    """AC12, the honesty bar, scanned at the source rather than through a call.
+
+    An admitted edge is itself agent-writable (`loregarden_link_dependency`,
+    `loregarden_link_relation`) and `operations/ticket_links.py:66` records
+    `created_by` as the bare string "agent", so the tightening raises forgery
+    from zero cost to one extra tool call that leaves a durable edge. That is
+    worth doing and it is not unforgeability.
+
+    Scanned over the files rather than asserted on one refusal, because AC12
+    binds every surface this change writes — the gate's docstrings and
+    refusals, the agent contract, and the operator hint — and a test that only
+    reads the sentence it happened to trigger covers one of them.
+    """
+    surfaces = [
+        _REPO_ROOT / "server/loregarden/services/conceptual_transitions.py",
+        _REPO_ROOT / "server/loregarden/services/invariant_registry.py",
+        _REPO_ROOT / "client/src/components/ResolveConceptualModal.tsx",
+    ]
+    for path in surfaces:
+        assert path.exists(), path
+        assert claim not in path.read_text().lower(), f"{path.name} claims {claim!r}"
+    assert claim not in _set_conceptual_description().lower()
+
+
+def test_the_shared_docstring_states_both_branches_and_cites_the_operator_question(
+    db_session: Session,
+):
+    """AC3: both branches' rules are stated TOGETHER in
+    `_refuse_unresolvable_reference`'s docstring, citing operator question
+    90bfc959-791b-4338-8d01-3bc11a8f8ff1.
+
+    "Stated together" is only fully checkable by reading; what is mechanical is
+    that the one docstring holding both branches mentions both, and that the
+    decision is cited the way the module already cites 4dd6482e and d1178308 —
+    so the next reader finds the rule rather than re-asking the operator.
+    """
+    import loregarden.services.conceptual_transitions as module
+
+    doc = (module._refuse_unresolvable_reference.__doc__ or "").lower()
+
+    assert "90bfc959" in doc, "the operator decision is not cited"
+    assert "artifact" in doc
+    assert "prerequisite" in doc
+    assert "related" in doc
