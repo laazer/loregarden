@@ -127,6 +127,7 @@ from loregarden.services.invariant_registry import (
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    STORED_TRANSCRIPTS_ARE_BOUNDED,
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
@@ -528,6 +529,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # PENDING with no block, as the stop would have.
     _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
     _invariant(IDLE_TICKETS_ARE_HELD),
+    # Not at startup: the first passes after this landed compact a backlog of
+    # multi-megabyte transcripts, 50 rows a pass (lg-workflow-integrity-3066).
+    _invariant(STORED_TRANSCRIPTS_ARE_BOUNDED, at_startup=False),
     # A ticket the workspace readiness check holds for a gap it no longer finds:
     # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
     _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),

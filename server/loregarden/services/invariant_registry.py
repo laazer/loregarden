@@ -152,6 +152,7 @@ from loregarden.services.ticket_dependencies import (
     wait_loops,
 )
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.transcript_invariant import STORED_TRANSCRIPTS_ARE_BOUNDED
 from loregarden.services.tree_publish_scheduler import (
     close_held_cards,
     published_cards_held,
@@ -1475,4 +1476,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     PARKED_STARTS_KEEP_THEIR_KEY,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
+    STORED_TRANSCRIPTS_ARE_BOUNDED,
 )

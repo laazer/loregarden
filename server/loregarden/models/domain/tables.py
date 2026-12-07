@@ -38,11 +38,12 @@ from loregarden.models.domain.enums import (
 from loregarden.models.domain.outcome_enums import OutcomeRung, UndeterminedReason
 from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.models.domain.provider_fallback_enums import ProviderUnavailableCause
+from loregarden.models.domain.transcript_column import CompactTranscript
 from loregarden.models.domain.work_item_types import WorkItemType
 from loregarden.models.domain.work_kinds import WorkKind
 from sqlalchemy import CheckConstraint, Column, Index, UniqueConstraint
 from sqlalchemy.orm import deferred
-from sqlmodel import AutoString, Field, SQLModel
+from sqlmodel import Field, SQLModel
 
 logger = logging.getLogger(__name__)
 
@@ -379,7 +380,8 @@ class OrchestrationRun(SQLModel, table=True):
 #: detached run raises `DetachedInstanceError`, and `model_dump()` on a run whose
 #: stdout was never loaded leaves the key out.
 #: `stderr` is left eager: its writers cap it at 4,000 characters.
-_AGENT_RUN_STDOUT = Column("stdout", AutoString, nullable=False, default="")
+#: Compacted on write (`CompactTranscript`): by 2026-12-07 it had reached 6.8 GB.
+_AGENT_RUN_STDOUT = Column("stdout", CompactTranscript, nullable=False, default="")
 
 
 class AgentRun(SQLModel, table=True):
