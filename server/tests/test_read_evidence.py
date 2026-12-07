@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 from loregarden.agents.executors.shell_reads import shell_reads
-from loregarden.mcp.visual_qa_tools import HANDLERS as VISUAL_QA_HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -39,6 +39,7 @@ from loregarden.services.requeue import requeue_stage
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from sqlmodel import Session, select
 from tests.test_visual_qa_result_record import _payload as visual_qa_payload
+from tests.test_visual_qa_result_record import capture_ids_cited, store_captures
 
 REPO = "/repo/.claude/worktrees/feature-x"
 CHANGED = ("client/src/App.tsx", "server/loregarden/services/a.py", "server/tests/test_a.py")
@@ -564,7 +565,10 @@ def _record_visual_result(session: Session, ticket: Ticket) -> None:
         workspace_slug=workspace.slug, instance_template=f"{workspace.slug}/web"
     )
     payload["ticket_id"] = ticket.external_id
-    VISUAL_QA_HANDLERS["loregarden_record_visual_qa_result"](session, payload)
+    # The captures the record cites, stored: the lane's evidence hold opens them
+    # (lg-carry-product-2946), and a record citing ids nothing wrote is held.
+    store_captures(ticket.id, *capture_ids_cited(payload))
+    execute_tool(session, "loregarden_record_visual_qa_result", payload)
 
 
 def test_a_run_with_no_transcript_is_not_judged(db_session, reviewing):

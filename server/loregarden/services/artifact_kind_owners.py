@@ -16,10 +16,12 @@ model? — and not of the function. This module is a pure mapping and a pure
 refusal, called as the first statement of each agent-facing door that takes a
 kind as a free-form string. The dedicated writers pass their kind as code from
 inside the service that owns it and never reach a door at all, so they need no
-exemption and cannot be exempted by reflex: `mcp/fix_coverage_tools.py`,
-`mcp/ux_answers_tools.py` and `mcp/artifact_tools.attach_evidence` all pass a
-reserved kind through `OrchestrationCallbackService.attach_artifact`, which is
-exactly why the guard is not in that 14-caller method.
+exemption and cannot be exempted by reflex:
+`services/operations/fix_coverage_operations.py`,
+`services/operations/ux_answers_operations.py` and
+`mcp/artifact_tools.attach_evidence` all pass a reserved kind through
+`OrchestrationCallbackService.attach_artifact`, which is exactly why the guard
+is not in that 14-caller method.
 
 Owners are named as STRINGS. That keeps this module importing nothing but the
 enums, so it carries none of the land-verification dependency tree and stays
@@ -83,7 +85,14 @@ _INSTEAD: Mapping[str, str] = MappingProxyType(
         ),
         ArtifactKind.EVIDENCE.value: "loregarden_attach_evidence",
         ArtifactKind.FIX_COVERAGE.value: "loregarden_record_fix_coverage",
-        ArtifactKind.UX_ANSWERS.value: "loregarden_record_ux_answers",
+        # Two sanctioned writers, and a refusal that named one would send half
+        # the refused callers to a door they are forbidden: the visual lane may
+        # not write the design output it reports on.
+        ArtifactKind.UX_ANSWERS.value: (
+            "loregarden_record_ux_answers for a design output, or "
+            "loregarden_record_visual_qa_result with a built_surface block for the as-built "
+            "amendment of one"
+        ),
         ArtifactKind.HANDOFF.value: "loregarden_write_handoff",
         UnresolvedArtifactKind.OPEN.value: (
             "no tool — the unresolved ledger is written by the stage report it reads"
