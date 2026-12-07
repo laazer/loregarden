@@ -216,6 +216,24 @@ def test_a_failed_stage_run_with_budget_left_is_retried(db_session, ticket, monk
     assert ticket.state is not TicketState.BLOCKED
 
 
+def test_a_block_whose_repair_turn_failed_is_not_retried(db_session, ticket, monkeypatch):
+    """settle_block escalated it to a person; the autopilot used to re-run it anyway,
+    because the stage-retry route answered before the spent repair turn was read
+    (lg-workflow-integrity-3043)."""
+    _script(
+        monkeypatch,
+        {
+            WORKER: (RunStatus.FAILED, "", "the tests are red and I could not see why"),
+            REPAIR_AGENT_ID: (RunStatus.FAILED, "", "still red; the fixture is wrong"),
+        },
+    )
+    BuiltinOrchestrator(db_session).execute(ticket, PROFILE, max_stages=10)
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
+
+    assert retry_reason(db_session, ticket) is None
+
+
 # ---- the autopilot's side --------------------------------------------------
 
 

@@ -18,13 +18,18 @@ from typing import Any
 from loregarden.agents.registry import SPEC_AGENT_ID
 from loregarden.models.domain import (
     BlockKind,
+    EvidenceStatus,
     ReadEvidenceStatus,
     StageReportStatus,
     StageType,
     Ticket,
     WorkflowStageDef,
 )
-from loregarden.services.evidence import has_evidence, resolve_head_sha
+from loregarden.services.evidence import (
+    has_evidence,
+    non_passing_checks_now,
+    resolve_head_sha,
+)
 from loregarden.services.fix_coverage import missing_fix_coverage
 from loregarden.services.gate_prep import missing_review_kit
 from loregarden.services.handoff_store import latest_handoff_doc
@@ -304,8 +309,49 @@ def collect_signals(
         signals.extend(
             _folded_pass_held_signals(session, ticket, agent_id, stage_key=stage_def.key)
         )
+        signals.extend(_recorded_check_signals(session, ticket, agent_id, stage_def.key))
         if is_gate_stage(stage_def):
             signals.extend(_operator_question_signals(session, ticket, agent_id, stage_def.key))
+    return signals
+
+
+def _recorded_check_signals(
+    session: Session, ticket: Ticket, agent_id: str, stage_key: str
+) -> list[VerdictSignal]:
+    """A pass is refused over a check recorded as not passing on the exact current tree.
+
+    Exact tree: a clean checkout at the commit the check was stamped with. A run
+    that changed files is judged on its new tree, by the next gate, never by a
+    check recorded against the old one. A failed check sends the work back; one
+    that could not run blocks for the environment, which no agent turn repairs.
+    """
+    signals: list[VerdictSignal] = []
+    for record in non_passing_checks_now(session, ticket):
+        status = record.meta.status
+        where = record.artifact.commit_sha[:12]
+        reason = record.meta.reason or "no reason was recorded"
+        unavailable = status is EvidenceStatus.UNAVAILABLE
+        signals.append(
+            VerdictSignal(
+                source="recorded_check",
+                item_key=f"check:{record.artifact.evidence_kind} {status.value}",
+                outcome=(
+                    StageReportStatus.BLOCKED if unavailable else StageReportStatus.NEEDS_REWORK
+                ),
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
+                detail=(
+                    f"{record.artifact.evidence_kind} is recorded as {status.value} at {where}, "
+                    f"the exact tree this pass is about ({reason}). A pass cannot stand over it: "
+                    + (
+                        "the check could not run, so a person has to restore it."
+                        if unavailable
+                        else "fix what it reports; the next gate re-checks the changed tree."
+                    )
+                ),
+                block_kind=BlockKind.HARNESS if unavailable else None,
+            )
+        )
     return signals
 
 
