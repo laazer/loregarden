@@ -7,6 +7,8 @@ Do not call standing_of.proves.
 
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import logging
 import textwrap
@@ -1242,6 +1244,59 @@ def test_a_pair_catalog_is_read_from_the_file(tmp_path):
     path = tmp_path / "catalog.py"
     path.write_text("PAIR_CATALOGS = {'a': ['b']}\n")
     assert _load_pair_catalogs(path) == {"a": ["b"]}
+
+
+# --------------------------------------------------------------------------- #
+# Signature and source pins carried from lg-verdict-outcome-135/136
+# --------------------------------------------------------------------------- #
+
+
+def test_derive_verdict_is_session_free():
+    """R1 / AC12. derive_verdict has no Session, Ticket, or git in its signature."""
+    params = inspect.signature(derive_verdict).parameters
+    assert "session" not in params
+    assert "ticket" not in params
+    hints = str(inspect.signature(derive_verdict))
+    assert "Session" not in hints
+    assert "Ticket" not in hints
+
+
+def test_collect_signals_requires_agent_id():
+    """Spec checkpoint: agent_id is a required kwarg; not looked up from AgentRun."""
+    params = inspect.signature(collect_signals).parameters
+    assert "agent_id" in params
+    assert params["agent_id"].default is inspect.Parameter.empty
+    assert "stages" not in params
+
+
+def test_collect_signals_does_not_use_standing_of_proves():
+    """R3.6. AC3 is status, not standing_of.proves — factory-killer if copied."""
+    source = Path(__file__).resolve().parents[1] / "loregarden" / "services" / "stage_verdict.py"
+    text = source.read_text(encoding="utf-8")
+    assert "standing_of" not in text
+    assert ".proves" not in text
+
+
+def test_unresolved_context_lines_reads_visible_unresolved():
+    """136 R3 / R11. Prompt assembler reads the ledger, never live derive alone."""
+    path = Path(__file__).resolve().parents[1] / "loregarden" / "agents" / "stage_context.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_unresolved_context_lines"
+    )
+    called = {
+        sub.func.attr if isinstance(sub.func, ast.Attribute) else getattr(sub.func, "id", "")
+        for sub in ast.walk(fn)
+        if isinstance(sub, ast.Call)
+    }
+    assert "visible_unresolved" in called
+
+
+# --------------------------------------------------------------------------- #
+# Recorded-check signals carried from main (AC10)
+# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(

@@ -25,8 +25,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=hook-noninteractive.sh
 source "$SCRIPT_DIR/hook-noninteractive.sh"
+# shellcheck source=client-toolchain.sh
+source "$SCRIPT_DIR/client-toolchain.sh"
 
-EX_UNAVAILABLE=69
 CONFIGS=(tsconfig.app.json tsconfig.node.json)
 
 repo=""
@@ -53,20 +54,8 @@ if [ ! -f "$client/tsconfig.json" ]; then
   exit 0
 fi
 
-tsc="$client/node_modules/.bin/tsc"
-if [ ! -x "$tsc" ]; then
-  echo "gate: tsc could not run: no $tsc (client/node_modules not installed or not linked)." >&2
-  echo "Install it in the parent checkout: cd client && npm ci" >&2
-  exit "$EX_UNAVAILABLE"
-fi
-
-# ensure-node.sh exits 1 when it cannot find Node 20; that is an environment
-# problem, not a type error, so it is asked in a subshell and answered with 69.
-if ! node_bin="$(bash -c 'source "$1/ensure-node.sh" >/dev/null 2>&1 && command -v node' _ "$SCRIPT_DIR")"; then
-  echo "gate: tsc could not run: no Node >= 20 on PATH (found $(node --version 2>/dev/null || echo none))." >&2
-  exit "$EX_UNAVAILABLE"
-fi
-PATH="$(dirname "$node_bin"):$PATH"
+require_client_tool "$client" tsc
+tsc="$CLIENT_TOOL"
 
 cd "$client"
 for config in "${CONFIGS[@]}"; do
