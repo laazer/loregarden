@@ -450,14 +450,6 @@ class WorkspaceSummary(SQLModel):
     workflow_template_slug: str = ""
 
 
-class WorkspaceCreate(SQLModel):
-    slug: str
-    name: str
-    workflow_template_slug: str = "loregarden-tdd"
-    repo_path: str = "."
-    orchestration_profile_slug: str = ""
-
-
 class WorkspaceTemplateUpdate(SQLModel):
     workflow_template_slug: str
 

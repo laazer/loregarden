@@ -15,7 +15,10 @@ server/.pylint_home/
 server/mutants/
 # Test profiles, written on request by lore_eden.testing.pytest_profile
 .profile/
-.loregarden/
+# Local state (handoffs, reload state) stays out; the workspace declarations
+# loregarden reads from a repo are committed like any other workspace's.
+.loregarden/*
+!.loregarden/review.yaml
 client/node_modules/
 client/dist/
 node_modules/

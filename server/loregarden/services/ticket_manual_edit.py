@@ -38,6 +38,7 @@ from loregarden.services.compatibility_posture import apply_compatibility_postur
 from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.piece_model import PIECE_FIELD_NAMES, piece_fields_of, resolve_piece_edit
+from loregarden.services.stage_liveness import refuse_unrun_running
 from loregarden.services.ticket_growth_guard import guard_description_growth
 from loregarden.services.ticket_rollup import reconcile_ancestors, reconcile_lineage
 from loregarden.services.ticket_state_service import choose
@@ -296,7 +297,8 @@ def update_ticket_manual(
     orch: OrchestrationService, ticket: Ticket, body: UpdateTicketRequest
 ) -> Ticket:
     # Before any field moves: a refusal must leave nothing half-applied.
-    refuse_unasked_awaits(orch.session, ticket, _awaiting_targets(ticket, body))
+    refuse_unasked_awaits(orch.session, ticket, _manual_targets(ticket, body, StageStatus.AWAITING))
+    refuse_unrun_running(orch.session, ticket, _manual_targets(ticket, body, StageStatus.RUNNING))
     _apply_operator_edits(ticket, body)
 
     _apply_workflow_template(orch, ticket, body)
@@ -330,13 +332,13 @@ def update_ticket_manual(
     return ticket
 
 
-def _awaiting_targets(ticket: Ticket, body: UpdateTicketRequest) -> list[str]:
-    """The stages this edit would set `awaiting`, in `_apply_manual_stage_edits`'s precedence."""
+def _manual_targets(ticket: Ticket, body: UpdateTicketRequest, status: StageStatus) -> list[str]:
+    """The stages this edit would set to `status`, in `_apply_manual_stage_edits`'s precedence."""
     if body.stage_updates:
-        return [key for key, status in body.stage_updates.items() if status == StageStatus.AWAITING]
+        return [key for key, value in body.stage_updates.items() if value == status]
     if body.stage_key and body.stage_status:
-        return [body.stage_key] if body.stage_status == StageStatus.AWAITING else []
-    if body.workflow_stage_status == StageStatus.AWAITING:
+        return [body.stage_key] if body.stage_status == status else []
+    if body.workflow_stage_status == status:
         return [body.workflow_stage_key or ticket.workflow_stage_key]
     return []
 

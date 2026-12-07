@@ -459,6 +459,10 @@ class ArtifactKind(StrEnum):
     #: and its captures by id (`services.visual_qa_result`). Sits beside the
     #: stage's `real_surface` evidence rather than replacing it.
     VISUAL_QA_RESULT = "visual_qa_result"
+    #: What `loregarden_launch_instance` answered a ticket's run: ok, or the
+    #: manager's refusal and its kind (`services.instance_launch_record`). Lets the
+    #: visual lane's non-capture be confirmed as the machine's fault.
+    INSTANCE_LAUNCH = "instance_launch"
     #: A bug ticket's answers for the PR "Fix coverage" section: how rows already
     #: in the bad state are repaired, which invariant catches re-entry, which test
     #: proves prevention, and the learning (`services.fix_coverage`).
@@ -504,6 +508,11 @@ class StageBudgetArtifactKind(StrEnum):
     #: The ticket is parked until a provider's usage limit resets, and the
     #: reconcile pass resumes it then. See `services.usage_limit_wait`.
     USAGE_LIMIT_WAIT = "stage_usage_limit_wait"
+    #: One row per provider a stage moved off, keyed to the run that died, so a
+    #: (ticket, stage) never tries the same provider twice for the same cause,
+    #: and the orchestrator re-dispatches the stage it re-armed. See
+    #: `services.provider_fallback`.
+    PROVIDER_FALLBACK_TRIED = "stage_provider_fallback_tried"
 
 
 class GateFaultAttribution(StrEnum):

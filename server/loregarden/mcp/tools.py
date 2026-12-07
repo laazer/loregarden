@@ -29,6 +29,7 @@ from loregarden.mcp.external_harness_tools import (
     EXTERNAL_HARNESS_TOOL_DEFINITIONS,
     normalize_external_harness_args,
 )
+from loregarden.mcp.fallback_chain_tools import TOOL_DEFINITIONS as FALLBACK_CHAIN_TOOL_DEFINITIONS
 from loregarden.mcp.feature_loop_tools import TOOL_DEFINITIONS as FEATURE_LOOP_TOOL_DEFINITIONS
 from loregarden.mcp.fix_coverage_tools import FIX_COVERAGE_TOOL_DEFINITIONS
 from loregarden.mcp.github_issue_tool import TOOL_DEFINITION as GITHUB_ISSUE_TOOL_DEFINITION
@@ -38,8 +39,11 @@ from loregarden.mcp.initiative_membership_tools import (
 from loregarden.mcp.initiative_plan_tools import (
     TOOL_DEFINITIONS as INITIATIVE_PLAN_TOOL_DEFINITIONS,
 )
+from loregarden.mcp.intervention_metric_tool import (
+    TOOL_DEFINITION as INTERVENTION_METRIC_TOOL_DEFINITION,
+)
 from loregarden.mcp.local_instance_tools import TOOL_DEFINITIONS as LOCAL_INSTANCE_TOOL_DEFINITIONS
-from loregarden.mcp.local_instance_tools import launch_for_run
+from loregarden.mcp.local_instance_tools import launch_for_run, list_for_run
 from loregarden.mcp.memory_tool_args import normalize_memory_tool_args
 from loregarden.mcp.memory_tools import execute_memory_tool
 from loregarden.mcp.merge_queue_tools import TOOL_DEFINITIONS as MERGE_QUEUE_TOOL_DEFINITIONS
@@ -693,9 +697,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "back and the violations returned, so you can fix and retry in the same turn. "
             "Where the workspace has no handoff gate, or its gate cannot run, the handoff is "
             "stored with status `stored_unvalidated` and a reason: nothing checked it, which "
-            "is not the same as it passing, and an error artifact says so on the ticket. Use "
-            "the exact item_key/item labels from the frozen catalog for the "
-            "(from_agent → to_agent) pair (see mandatory_workflow_gates_v1.md)."
+            "is not the same as it passing, and an error artifact says so on the ticket. Write "
+            "the (from_agent → to_agent) pair your stage prompt names from the ticket's "
+            "workflow, with the frozen catalog's exact item_key/item labels when the catalog "
+            "has that pair (see mandatory_workflow_gates_v1.md). A pair the workflow runs is "
+            "stored even when the gate's pair table does not know it."
         ),
         "inputSchema": _tool_schema(
             properties={
@@ -792,12 +798,37 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": McpTool.CREATE_MEMORY_RELATION,
         "description": "Link two memory graph nodes in the workspace-scoped SQLite memory store.",
     },
+    {
+        "name": McpTool.CREATE_WORKSPACE,
+        "description": (
+            "Register a workspace for a project. Records the slug, name and repo_path "
+            "and nothing on disk: repo_path need not exist yet, and the reply's "
+            "repo_state says whether it holds a repository. Follow with "
+            "loregarden_bootstrap_workspace to make it runnable."
+        ),
+    },
+    {
+        "name": McpTool.BOOTSTRAP_WORKSPACE,
+        "description": (
+            "Make a registered workspace's repository runnable, and report every step. "
+            "Creates it at the recorded repo_path on `main` with an initial commit, "
+            "installs loregarden's hook and AGENTS.md blocks, and activates the hooks. "
+            "Re-runnable: a step already satisfied reads `already` and changes nothing, "
+            "and a step that fails names itself while the ones before it stay done. "
+            "With create_github=true it also creates the private GitHub repository as "
+            "the named github_account (that account's own token, never whichever `gh` "
+            "account is active), sets `origin` and pushes `main`; that argument is "
+            "refused to orchestrated agent runs, so it comes from a person — the CLI, "
+            "a chat turn, or an operator's decision."
+        ),
+    },
 ]
 
 # Tools that live in their own module rather than in this file's chain.
 TOOL_DEFINITIONS.append(ORGANIZATION_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DOCTOR_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DISK_USAGE_TOOL_DEFINITION)
+TOOL_DEFINITIONS.append(INTERVENTION_METRIC_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(BRANCH_MOVES_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(DEFER_TICKET_TOOL_DEFINITION)
 TOOL_DEFINITIONS.append(GITHUB_ISSUE_TOOL_DEFINITION)
@@ -819,6 +850,7 @@ TOOL_DEFINITIONS.extend(DOCKER_CAPACITY_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(UI_ACTION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(LOCAL_INSTANCE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(PUSH_FOOTPRINT_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(FALLBACK_CHAIN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_PLAN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS)
@@ -848,12 +880,13 @@ def _settle_criterion(
 
 
 #: Tools whose answer depends on which run is calling: whether the caller is the
-#: stage that may decide a finding or settle a criterion, and which run owns an
-#: instance it launches.
+#: stage that may decide a finding or settle a criterion, which run owns an
+#: instance it launches, and which ticket's tree its instance templates come from.
 _RUN_AWARE_HANDLERS = {
     McpTool.DECIDE_FINDING.value: _decide_finding,
     McpTool.SETTLE_CRITERION.value: _settle_criterion,
     McpTool.LAUNCH_INSTANCE.value: launch_for_run,
+    McpTool.LIST_INSTANCES.value: list_for_run,
 }
 
 

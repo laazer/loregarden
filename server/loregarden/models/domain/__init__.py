@@ -8,6 +8,8 @@ continues to work unchanged.
 from loregarden.models.domain.asserted_not_proven_enums import *  # noqa: F401,F403
 from loregarden.models.domain.autopilot_timing import *  # noqa: F401,F403
 from loregarden.models.domain.block_kinds import *  # noqa: F401,F403
+from loregarden.models.domain.canary_enums import *  # noqa: F401,F403
+from loregarden.models.domain.canary_tables import *  # noqa: F401,F403
 from loregarden.models.domain.chat_enums import *  # noqa: F401,F403
 from loregarden.models.domain.chat_tables import *  # noqa: F401,F403
 from loregarden.models.domain.chat_wait_enums import *  # noqa: F401,F403
@@ -30,6 +32,9 @@ from loregarden.models.domain.initiative_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.initiative_suggestion_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.initiative_tables import *  # noqa: F401,F403
 from loregarden.models.domain.instance_template_tables import *  # noqa: F401,F403
+from loregarden.models.domain.intervention_enums import *  # noqa: F401,F403
+from loregarden.models.domain.intervention_guard_tables import *  # noqa: F401,F403
+from loregarden.models.domain.intervention_review_tables import *  # noqa: F401,F403
 from loregarden.models.domain.invariant_enums import *  # noqa: F401,F403
 from loregarden.models.domain.landing_enums import *  # noqa: F401,F403
 from loregarden.models.domain.living_map_tables import *  # noqa: F401,F403
@@ -43,6 +48,9 @@ from loregarden.models.domain.orchestrator_decisions import *  # noqa: F401,F403
 from loregarden.models.domain.path_claim_tables import *  # noqa: F401,F403
 from loregarden.models.domain.plan_enums import *  # noqa: F401,F403
 from loregarden.models.domain.process_enums import *  # noqa: F401,F403
+from loregarden.models.domain.provider_fallback_enums import *  # noqa: F401,F403
+from loregarden.models.domain.provider_fallback_schemas import *  # noqa: F401,F403
+from loregarden.models.domain.provider_fallback_tables import *  # noqa: F401,F403
 from loregarden.models.domain.pull_request_enums import *  # noqa: F401,F403
 from loregarden.models.domain.queue_tables import *  # noqa: F401,F403
 from loregarden.models.domain.read_evidence_enums import *  # noqa: F401,F403

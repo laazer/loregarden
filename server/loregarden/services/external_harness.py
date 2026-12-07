@@ -76,6 +76,7 @@ from loregarden.services.parallel_stage import (
     prepare_tree_for_parallel_stage,
     reconcile_parallel_stage,
 )
+from loregarden.services.parent_own_work import owes_own_stages
 from loregarden.services.review_relens import (
     decide_lenses,
     record_relens_decisions,
@@ -522,7 +523,8 @@ def _aggregator_view(session: Session, ticket: Ticket, stage_key: str) -> Extern
     An oversized ticket is split here exactly as the builtin driver splits it,
     and a ticket with children never serves its own stages: the children carry
     the work, and the parent finalizes once they are all complete. None when
-    the ticket has no children and its stages are the harness's to run.
+    the ticket has no children, or owes its own gate and landing once they are
+    complete, and its stages are the harness's to run.
     """
     split_oversized_ticket(session, ticket, OrchestrationCallbackService(session))
     children = list(session.exec(owned_children(ticket.id)).all())
@@ -536,6 +538,8 @@ def _aggregator_view(session: Session, ticket: Ticket, stage_key: str) -> Extern
         orch.ensure_workflow_instance(child, commit=True)
         if not ticket_workflow_complete(orch, child):
             incomplete.append(child)
+    if not incomplete and owes_own_stages(session, ticket):
+        return None  # its own gate and landing are the harness's to run (`parent_own_work`)
     if not incomplete:
         finalize_aggregator_ticket(session, orch, ticket)
         session.refresh(ticket)

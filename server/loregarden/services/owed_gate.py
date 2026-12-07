@@ -114,11 +114,18 @@ def gate_settled(session: Session, run: AgentRun) -> bool:
     artifact as it reroutes or blocks, or lets the ticket past somebody else's
     violation. A failing one with no such artifact was cut off part-way (a
     driver killed while the mechanical fixers ran), so the gate is still owed.
+
+    One that reached no verdict (UNAVAILABLE, TIMEOUT) never concludes: the gate
+    did not run, so it is still owed whatever was filed after it. That is what
+    lets `unrun_gate_resume` re-run it, including on a ticket whose block predates
+    the parking (filed then under the gate-failure title, lg-tickets-reach-2977).
     """
     latest = _latest_evaluation(session, run)
     if latest is None:
         return False
     event, payload = latest
+    if payload.outcome.reached_no_verdict:
+        return False
     if payload.outcome in _LET_THROUGH:
         return True
     acted = session.exec(

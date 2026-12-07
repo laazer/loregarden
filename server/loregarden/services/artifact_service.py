@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from loregarden.core.terminal_text import strip_ansi
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -21,7 +22,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE
+from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE, names_a_cause
 from loregarden.services.artifact_content_bound import (
     bound_feed_content,
     feed_content_bytes,
@@ -916,8 +917,13 @@ def record_blocking_issue(
     ``run_id`` is an ``agent_runs`` id or None. An orchestration run is not an
     agent run: passing one here files an artifact no run-scoped query can find,
     and leaves a reference to a row that does not exist.
+
+    Terminal escape codes go before the limit is measured. Stored, they are
+    stripped anyway (`db.block_text_guard`), but measured, they spent the whole
+    inline budget: lmkr-execution-leaves-91 kept 124 characters of lefthook's
+    colour codes and none of the hook failure they decorated.
     """
-    message = message or ""
+    message = strip_ansi(message or "")
     if len(message) <= BLOCKING_ISSUE_INLINE_LIMIT:
         return message
     _upsert_artifact(
@@ -934,14 +940,39 @@ def record_blocking_issue(
             "command": "",
         },
     )
+    return inline_block_reason(message, stage_key)
+
+
+def inline_block_reason(message: str, stage_key: str) -> str:
+    """``message`` as it fits `blocking_issues`: whole, or its opening and a pointer.
+
+    The caller files the whole message where the Timeline tab reads it. An
+    opening with no words (a message that is all frame and symbols) still says
+    so, since the pointer alone is refused (`db.block_text_guard`).
+    """
+    message = strip_ansi(message or "")
+    if len(message) <= BLOCKING_ISSUE_INLINE_LIMIT:
+        return message
     pointer = f"Stage '{stage_key}'" if stage_key else "This stage"
     tail = f" … ({pointer} {BLOCKING_POINTER_PHRASE} for the rest.)"
-    return _opening(message, BLOCKING_ISSUE_INLINE_LIMIT - len(tail)) + tail
+    opening = _opening(message, BLOCKING_ISSUE_INLINE_LIMIT - len(tail))
+    if not names_a_cause(opening):
+        opening = "The failure printed no words, only symbols"
+    return opening + tail
+
+
+#: Box-drawing and block characters: a CLI's banner and frames, which carry no
+#: words, so an opening spent on them names no cause.
+_BOX_DRAWING = re.compile("[\u2500-\u259f]")
 
 
 def _opening(message: str, budget: int) -> str:
-    """The message's first ``budget`` characters, whitespace collapsed, cut at a word."""
-    flat = " ".join(message.split())
+    """The message's first ``budget`` characters, cut at a word.
+
+    Whitespace is collapsed and box-drawing dropped, so the budget goes to
+    words: lefthook frames its banner and every hook's output in them.
+    """
+    flat = " ".join(_BOX_DRAWING.sub(" ", message).split())
     budget = max(0, budget)
     if len(flat) <= budget:
         return flat

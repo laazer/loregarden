@@ -43,7 +43,9 @@ module exists.
 And the ticket with nothing to look at. AC10 settles what a UI ticket is — a
 design output that does NOT carry `no_change_reason` — so an output that DOES
 carry one says nobody can see a change, and the lane is owed no capture. The
-hold stands aside there (`_no_user_facing_surface`), because the alternative is
+hold stands aside there (`_no_user_facing_surface`), whether the lane recorded
+nothing or recorded `not_captured`: both say nobody looked, and on that ticket
+nothing is there to look at. A captured record is still judged. The alternative is
 not a stricter lane but a jammed one: a `not_captured` is false wherever the
 workspace declares an instance template, and a captured verdict is refused for
 citing copy the design stage never decided, so every backend-only ticket's
@@ -54,10 +56,12 @@ honestly write. A hold with no honest way out is not a standard; it is an outage
 from __future__ import annotations
 
 import json
+import logging
 from enum import StrEnum
 
 from loregarden.agents.registry import VISUAL_QA_AGENT_ID
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket, Workspace
+from loregarden.services.instance_launch_record import visual_lane_launch_fault
 from loregarden.services.local_instances import get_template_source
 from loregarden.services.review_config import CONFIG_FILE, readable_config
 from loregarden.services.review_kit import is_capture_id
@@ -69,6 +73,8 @@ from loregarden.services.workspace_instance_templates import (
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlmodel import Session, col, select
+
+logger = logging.getLogger(__name__)
 
 RECORD_TOOL = "loregarden_record_visual_qa_result"
 
@@ -444,32 +450,48 @@ def latest_visual_qa_result(session: Session, ticket: Ticket) -> VisualQaResult 
         ) from exc
 
 
-def workspace_declarations(session: Session, workspace: Workspace) -> tuple[list[str], list[str]]:
-    """What ``workspace`` declares for a visual review, and what it is missing.
+def workspace_declarations(
+    session: Session, workspace: Workspace, ticket: Ticket | None
+) -> tuple[list[str], list[str]]:
+    """What ``workspace`` declares for a visual review of ``ticket``, and what it is missing.
 
-    Two files, both the workspace's own: `.loregarden/instances.yaml` (the
-    instance the lane drives) and `.loregarden/review.yaml` (the runner it
-    launches). Returned as (declared, missing) so the lane's hold can say which
-    of them to commit rather than "no record".
+    The lane drives an instance, so the one thing it can be missing is a
+    launchable instance template (`.loregarden/instances.yaml`, a stored
+    template, or code for loregarden's own), read from the ticket's own tree
+    first. With no ticket it is read from the primary checkout only, which is
+    what the doctor asks about a workspace. Returned as (declared, missing) so
+    the lane's hold can say what to commit rather than "no record".
+
+    `.loregarden/review.yaml` is listed when declared and never owed. It is the
+    runner behind the Review page's launch button (`review_launcher`), started
+    for a person; no agent tool launches it, so a workspace without one is not
+    missing anything the lane uses. Owing it held loregarden's own UI tickets
+    (lg-work-model-2925 and two others, 2026-12-06) although its lane had
+    captured eleven times through its built-in templates with no review.yaml.
     """
     declared: list[str] = []
     missing: list[str] = []
-    templates = get_template_source().for_workspace(session, workspace)
+    templates = get_template_source().for_workspace(session, workspace, ticket)
     names = [entry.qualified_name for entry in templates.launchable()]
     if names:
         declared.append(f"{TEMPLATE_FILE} ({', '.join(sorted(names))})")
     else:
         missing.append(str(TEMPLATE_FILE))
-    if readable_config(workspace) is None:
-        missing.append(str(CONFIG_FILE))
-    else:
+    if readable_config(workspace) is not None:
         declared.append(str(CONFIG_FILE))
     return declared, missing
 
 
-def resolves_for_workspace(session: Session, workspace: Workspace, template: str) -> bool:
-    """Whether ``template`` is a launchable instance template of ``workspace``."""
-    found = get_template_source().for_workspace(session, workspace)
+def resolves_for_workspace(
+    session: Session, workspace: Workspace, template: str, ticket: Ticket
+) -> bool:
+    """Whether ``template`` is a launchable instance template of ``workspace`` for ``ticket``.
+
+    Read from the ticket's own tree first: the lane launched the instance from
+    that tree's file, so judging it against the primary checkout's would refuse
+    a template the launch itself resolved.
+    """
+    found = get_template_source().for_workspace(session, workspace, ticket)
     return any(entry.qualified_name == template for entry in found.launchable())
 
 
@@ -488,8 +510,8 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
     try:
         result = latest_visual_qa_result(session, ticket)
     except ValueError as exc:
-        return _hold(str(exc), session, workspace)
-    if result is None:
+        return _hold(str(exc), session, workspace, ticket)
+    if result is None or not result.captured:
         try:
             no_surface = _no_user_facing_surface(session, ticket)
         except ValueError as exc:
@@ -506,8 +528,9 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
             )
         if no_surface:
             return ""
+    if result is None:
         return _hold(
-            f"No visual QA result is recorded for {ticket.external_id}", session, workspace
+            f"No visual QA result is recorded for {ticket.external_id}", session, workspace, ticket
         )
     if not result.captured:
         return _hold(
@@ -516,17 +539,79 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
             f"{', '.join(result.not_captured.missing)}",
             session,
             workspace,
+            ticket,
         )
     if workspace is not None and not resolves_for_workspace(
-        session, workspace, result.instance_template
+        session, workspace, result.instance_template, ticket
     ):
         return _hold(
             f"{ticket.external_id}'s visual QA result names instance template "
             f"{result.instance_template!r}, which does not resolve for {workspace.slug}",
             session,
             workspace,
+            ticket,
         )
     return ""
+
+
+def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: str) -> str:
+    """Why the visual lane had nothing to look with for ``ticket``, or "".
+
+    A recorded `not_captured` is the lane's claim about its workspace. This is
+    the server checking that claim: only when the workspace, read for this
+    ticket, really is missing a declaration is the non-capture a fault of the
+    environment. No agent turn on this ticket can commit a file to the
+    workspace's repository, so sending the ticket back for rework spends a
+    round of the loop cap on a re-run that has to come back the same. Any other
+    non-capture (the workspace declares a launchable instance, so the lane could
+    have captured) stays the lane's hold in `missing_visual_qa_result`.
+    """
+    if agent_id != VISUAL_QA_AGENT_ID:
+        return ""
+    workspace = workspace_for_ticket(session, ticket)
+    if workspace is None:
+        return ""
+    try:
+        result = latest_visual_qa_result(session, ticket)
+    # silent-ok: missing_visual_qa_result holds the lane on this same error and names the record
+    except ValueError:
+        return ""
+    if result is None or result.captured or _owes_no_capture(session, ticket):
+        return ""
+    _declared, missing = workspace_declarations(session, workspace, ticket)
+    if not missing:
+        return _launch_refused(session, ticket)
+    files = ", ".join(missing)
+    return (
+        f"{ticket.external_id}'s visual QA lane recorded not_captured: {workspace.slug} is "
+        f"missing {files}, so there is nothing to launch for a visual review. Commit {files} "
+        f"to {workspace.slug}'s repository, then resume the review stage. Re-running the lane "
+        "cannot add them, so this is not sent back for rework."
+    )
+
+
+def _launch_refused(session: Session, ticket: Ticket) -> str:
+    """The fault when the workspace declares an instance and the machine refused the launch.
+
+    Only a refusal the server itself recorded for this round's visual-lane
+    launch counts (`instance_launch_record.visual_lane_launch_fault`). Without
+    one, the non-capture is the lane's word alone, and it stays the lane's hold.
+    """
+    try:
+        refused = visual_lane_launch_fault(session, ticket)
+    except ValueError:
+        # Not a pass: the lane's own hold in `missing_visual_qa_result` still
+        # applies, so an unreadable record costs a rework round, never a green.
+        logger.warning("unreadable instance launch record on %s", ticket.external_id, exc_info=True)
+        return ""
+    if refused is None:
+        return ""
+    return (
+        f"{ticket.external_id}'s visual QA lane recorded not_captured, and the server saw "
+        f"{refused.template} {refused.describe()}: {refused.error}. "
+        "Nothing of the ticket's change ran, so a rework round cannot fix it. Clear the "
+        "machine (free a port, restore the launcher), then resume the review stage."
+    )
 
 
 def _no_user_facing_surface(session: Session, ticket: Ticket) -> bool:
@@ -547,9 +632,14 @@ def _no_user_facing_surface(session: Session, ticket: Ticket) -> bool:
     blast radius was not only the product workspaces: loregarden's own v3 review
     stage has carried this lane since migration 0123.
 
-    Checked only where NO result is recorded. A lane that did record one is
-    still judged on it, so a dishonest record on a no-surface ticket is caught
-    rather than excused.
+    Checked where no result is recorded, and where the recorded one is a
+    `not_captured`: a non-capture claims nothing about the surface, so on a
+    ticket with none it says only what the design stage already said. A
+    CAPTURED record is still judged on it, so a dishonest verdict on a
+    no-surface ticket is caught rather than excused. lg-nightly-canary-3001
+    (2026-12-06) was a backend-only ticket whose lane recorded `not_captured`
+    with "no user-facing surface" as its reason, and was blocked for a
+    review.yaml it never needed.
 
     Raises ``ValueError`` from `latest_ux_answers` when the recorded output no
     longer validates, and does NOT turn that into False: "nobody can see a
@@ -561,11 +651,20 @@ def _no_user_facing_surface(session: Session, ticket: Ticket) -> bool:
     return answers is not None and bool(answers.no_change_reason)
 
 
-def _hold(problem: str, session: Session, workspace: Workspace | None) -> str:
-    """``problem``, plus what the workspace declares and the tool that answers it."""
+def _owes_no_capture(session: Session, ticket: Ticket) -> bool:
+    """`_no_user_facing_surface`, with an unreadable design output read as "owed"."""
+    try:
+        return _no_user_facing_surface(session, ticket)
+    # silent-ok: missing_visual_qa_result reads the same record, holds the lane and names it
+    except ValueError:
+        return False
+
+
+def _hold(problem: str, session: Session, workspace: Workspace | None, ticket: Ticket) -> str:
+    """``problem``, plus what the workspace declares for ``ticket`` and the tool that answers it."""
     where = ""
     if workspace is not None:
-        declared, missing = workspace_declarations(session, workspace)
+        declared, missing = workspace_declarations(session, workspace, ticket)
         where = (
             f" {workspace.slug} declares "
             + (", ".join(declared) if declared else "nothing for a visual review")

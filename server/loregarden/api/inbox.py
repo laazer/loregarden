@@ -18,6 +18,7 @@ from loregarden.services.approval_views import (
     approval_to_view,
 )
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
+from loregarden.services.intervention_guard import guard_resolved_approval
 from loregarden.services.operations import OperationId
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -72,6 +73,7 @@ def resolve_approval(
     try:
         if body.action == ApprovalResolutionAction.IGNORE:
             ignored = svc.ignore(approval_id, reason=body.response)
+            guard_resolved_approval(session, ignored)
             return {"id": ignored.id, "status": ignored.status.value}
         if body.action == ApprovalResolutionAction.RECHECK:
             # Snapshot is probed server-side — never body.answers (clients send none,
@@ -115,6 +117,8 @@ def resolve_approval(
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    # A person decided it here, so a control-plane cause ends in its guard.
+    guard_resolved_approval(session, approval)
     return {"id": approval.id, "status": approval.status.value}
 
 
@@ -218,6 +222,7 @@ def run_human_action(
             "state": TicketState.IN_PROGRESS,
         },
     )
+    guard_resolved_approval(session, approval)
     return {
         "ok": True,
         "exit_code": result.exit_code,

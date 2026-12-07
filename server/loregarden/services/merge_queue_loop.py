@@ -61,6 +61,12 @@ refused while an entry is merging for that reason (`merge_queue.withdraw`).
 re-pointed, between this cycle's read and its write simply does not match;
 the loop reports it as `EntryGone` and moves on.
 
+**Every stop is coded.** Each path that ends an entry names a
+`MergeQueueStopReason`, written on the entry and its card with the action to
+take. The few a person was shown not to be needed for (checks timed out, a
+known-flaky check, a failed base fetch) restage on their own first, bounded by
+`merge_queue_auto_retries` (`merge_queue_stop_reasons`).
+
 Nothing here returns False, [] or {} for a failure it would also return on
 success.
 """
@@ -79,6 +85,7 @@ from loregarden.config import settings
 from loregarden.models.domain import (
     MergeQueueEntry,
     MergeQueueState,
+    MergeQueueStopReason,
     MergeQueueWait,
     PullRequestCheckOutcome,
     PullRequestState,
@@ -129,6 +136,7 @@ from loregarden.services.merge_queue_reports import (
     report_still_blocked,
     report_stopped,
 )
+from loregarden.services.merge_queue_stop_reasons import failed_checks_reason, retries_left
 from loregarden.services.pull_request_merge import MergeFailed
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
@@ -170,6 +178,8 @@ class Staged:
     base_sha: str = ""
     detail: str = ""
     conflicted_files: tuple[str, ...] = ()
+    #: Why an undetermined cut stopped; read only when the verdict is UNDETERMINED.
+    reason: MergeQueueStopReason = MergeQueueStopReason.MERGE_UNDETERMINED
 
 
 def merge_verdict(outcome: MergeOutcome) -> MergeVerdict:
@@ -277,6 +287,7 @@ class MergeQueueLoop:
                 entry,
                 MergeQueueState.STAGING,
                 MergeQueueState.FAILED,
+                reason=MergeQueueStopReason.ATTEMPTS_EXHAUSTED,
                 detail=f"staged {entry.attempts} times without landing: the base keeps moving "
                 "under it or its push keeps failing; retry once it settles",
             )
@@ -305,6 +316,7 @@ class MergeQueueLoop:
                 entry,
                 MergeQueueState.STAGING,
                 MergeQueueState.FAILED,
+                reason=staged.reason,
                 detail=f"whether it merges onto {entry.base_branch} could not be determined: "
                 f"{staged.detail}",
             )
@@ -413,7 +425,11 @@ class MergeQueueLoop:
         """The candidate merged onto the base's fetched tip. The base is always the parent."""
         base_sha, failure = fetch_base(self.repo_root, entry.base_branch)
         if failure:
-            return Staged(MergeVerdict.UNDETERMINED, detail=failure)
+            return Staged(
+                MergeVerdict.UNDETERMINED,
+                detail=failure,
+                reason=MergeQueueStopReason.BASE_FETCH_FAILED,
+            )
         if not _is_commit(self.repo_root, entry.head_sha):
             return Staged(
                 MergeVerdict.UNDETERMINED,
@@ -465,6 +481,7 @@ class MergeQueueLoop:
             state=MergeQueueState.FAILED,
             wait=MergeQueueWait.NONE,
             conflicted_files_json=files,
+            stop_reason=MergeQueueStopReason.CONFLICT,
             detail=detail,
         ):
             return self._gone(entry, "while recording its conflict")
@@ -481,7 +498,7 @@ class MergeQueueLoop:
             artifact_ref=artifact.external_id,
         ):
             self.session.refresh(entry)
-        report_stopped(self.session, entry)
+        report_stopped(self.session, entry, MergeQueueStopReason.CONFLICT)
         self._tell_author(entry)
         self.report.actions.append(f"PR #{entry.pr_number}: conflicted; {entry.artifact_ref}")
         return True
@@ -497,6 +514,7 @@ class MergeQueueLoop:
                 entry,
                 MergeQueueState.TESTING,
                 MergeQueueState.TIMED_OUT,
+                reason=MergeQueueStopReason.CHECKS_TIMED_OUT,
                 detail=f"checks on {entry.staged_sha[:12]} did not finish within "
                 f"{int(limit.total_seconds() // 60)} minutes "
                 f"(waited {int(elapsed.total_seconds() // 60)}m{int(elapsed.total_seconds() % 60)}s)"
@@ -529,6 +547,7 @@ class MergeQueueLoop:
                 entry,
                 MergeQueueState.TESTING,
                 MergeQueueState.FAILED,
+                reason=MergeQueueStopReason.NO_CHECKS_TO_VERIFY,
                 detail=f"nothing to verify {entry.staged_sha[:12]} with: "
                 f"{gating_refusal(gating, entry.base_branch)}",
             )
@@ -605,6 +624,7 @@ class MergeQueueLoop:
             entry,
             MergeQueueState.TESTING,
             MergeQueueState.FAILED,
+            reason=failed_checks_reason([r.name for r in failing]),
             detail="; ".join(
                 part
                 for part in (
@@ -665,6 +685,7 @@ class MergeQueueLoop:
                 entry,
                 MergeQueueState.MERGING,
                 MergeQueueState.FAILED,
+                reason=MergeQueueStopReason.TREE_MISMATCH,
                 detail=f"refused to merge: {exc}",
             )
         try:
@@ -705,6 +726,7 @@ class MergeQueueLoop:
             entry,
             MergeQueueState.MERGING,
             MergeQueueState.FAILED,
+            reason=MergeQueueStopReason.MERGE_REFUSED,
             detail=f"GitHub refused to merge {entry.staged_sha[:12]}: {why}",
         )
 
@@ -727,6 +749,7 @@ class MergeQueueLoop:
                 entry,
                 MergeQueueState.MERGING,
                 MergeQueueState.FAILED,
+                reason=MergeQueueStopReason.MERGE_UNCONFIRMED,
                 detail=f"GitHub accepted the merge but reports PR #{entry.pr_number} "
                 f"{merged.state.value}",
             )
@@ -736,6 +759,7 @@ class MergeQueueLoop:
                 entry,
                 MergeQueueState.MERGING,
                 MergeQueueState.FAILED,
+                reason=MergeQueueStopReason.LANDED_DIFFERENT_TREE,
                 merge_commit=merged.merge_commit,
                 landed_tree=merged.merge_tree,
                 detail=f"LANDED A DIFFERENT TREE: merge commit {merged.merge_commit} has tree "
@@ -838,6 +862,7 @@ class MergeQueueLoop:
             entry,
             MergeQueueState.TESTING,
             MergeQueueState.FAILED,
+            reason=MergeQueueStopReason.CLOSED_OUTSIDE_QUEUE,
             detail=f"PR #{entry.pr_number} was {pr.state.value} outside the queue",
             merge_commit=pr.merge_commit,
             landed_tree=pr.merge_tree,
@@ -849,24 +874,79 @@ class MergeQueueLoop:
         expected: MergeQueueState,
         state: MergeQueueState,
         *,
+        reason: MergeQueueStopReason,
         detail: str,
         **fields: str,
     ) -> bool:
+        """End the entry with a coded reason and its card, or retry it first if that is allowed.
+
+        Every stop goes through here or `_conflicted`; both record ``reason`` on
+        the entry and the card (`merge_queue_stop_reasons`).
+        """
+        if retries_left(entry, reason):
+            return self._retry_automatically(entry, expected, reason, detail, fields)
         if not transition(
             self.session,
             entry,
             expected,
             state=state,
             wait=MergeQueueWait.NONE,
+            stop_reason=reason,
             detail=detail,
             **fields,
         ):
             return self._gone(entry, f"before it could be marked {state.value}")
         self.session.refresh(entry)
-        report_stopped(self.session, entry)
+        report_stopped(self.session, entry, reason)
         self._tell_author(entry)
-        self.report.actions.append(f"PR #{entry.pr_number}: {state.value}")
+        self.report.actions.append(f"PR #{entry.pr_number}: {state.value} ({reason.value})")
         return True
+
+    def _retry_automatically(
+        self,
+        entry: MergeQueueEntry,
+        expected: MergeQueueState,
+        reason: MergeQueueStopReason,
+        detail: str,
+        fields: dict[str, str],
+    ) -> bool:
+        """Stage a recoverable stop again in its place, counted; no card yet.
+
+        False, as for a restage: the entry is still the head, and the next
+        cycle stages it on the base's current tip, which pushes a new commit
+        and so starts its checks afresh. The count is what bounds it: once
+        `merge_queue_auto_retries` are spent, `_stop` files today's card.
+        """
+        spent = entry.auto_retries + 1
+        bound = settings.merge_queue_auto_retries
+        if not transition(
+            self.session,
+            entry,
+            expected,
+            state=MergeQueueState.QUEUED,
+            wait=MergeQueueWait.NONE,
+            staged_sha="",
+            staged_tree="",
+            staged_base_sha="",
+            testing_started_at=None,
+            auto_retries=spent,
+            stop_reason=reason,
+            detail=f"retrying automatically ({spent}/{bound}) after {reason.value}: {detail}",
+            **fields,
+        ):
+            return self._gone(entry, f"while retrying it after {reason.value}")
+        logger.warning(
+            "Merge queue: PR #%s retrying automatically (%s/%s) after %s: %s",
+            entry.pr_number,
+            spent,
+            bound,
+            reason.value,
+            detail,
+        )
+        self.report.actions.append(
+            f"PR #{entry.pr_number}: retrying ({spent}/{bound}) after {reason.value}"
+        )
+        return False
 
     def _tell_author(self, entry: MergeQueueEntry) -> None:
         """Post why a PR admitted by number left the queue on the PR itself.

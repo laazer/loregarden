@@ -24,6 +24,16 @@ export function ticketIsFinished(approval: Approval): boolean {
   return FINISHED_STATES.has(approval.ticket_state ?? "");
 }
 
+/**
+ * Whether ignoring this card should stop and say what it will do first: only
+ * when something still waits on it (a live agent, a parked stage), since
+ * ignoring then answers that waiter the way Deny or Reject would. Every other
+ * card closes in one click with a reason from `suggestIgnoreReason`.
+ */
+export function ignoreNeedsConfirm(approval: Approval): boolean {
+  return approval.ignore_effect === "denies_agent" || approval.ignore_effect === "declines_stage";
+}
+
 /** The presets for this card. "Ticket completed" only when it is. */
 export function ignorePresets(approval: Approval): IgnorePreset[] {
   const presets: IgnorePreset[] = [];

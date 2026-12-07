@@ -69,8 +69,11 @@ class McpTool(StrEnum):
     SEARCH_MEMORY = "loregarden_search_memory"
     CREATE_MEMORY_RELATION = "loregarden_create_memory_relation"
     CHECK_ORGANIZATION = "loregarden_check_organization"
+    CREATE_WORKSPACE = "loregarden_create_workspace"
+    BOOTSTRAP_WORKSPACE = "loregarden_bootstrap_workspace"
     DOCTOR = "loregarden_doctor"
     DISK_USAGE = "loregarden_disk_usage"
+    INTERVENTION_METRIC = "loregarden_intervention_metric"
     BRANCH_MOVES = "loregarden_branch_moves"
     DEFER_TICKET = "loregarden_defer_ticket"
     FETCH_REFERENCE = "loregarden_fetch_reference"
@@ -89,6 +92,9 @@ class McpTool(StrEnum):
     PRIORITIZE_CAPACITY_LEASE = "loregarden_prioritize_capacity_lease"
     PUSH_FOOTPRINTS = "loregarden_push_footprints"
     SET_PUSH_FOOTPRINT = "loregarden_set_push_footprint"
+    FALLBACK_CHAIN = "loregarden_fallback_chain"
+    SET_FALLBACK_CHAIN = "loregarden_set_fallback_chain"
+    CLEAR_PROVIDER_UNAVAILABLE = "loregarden_clear_provider_unavailable"
     LIST_INSTANCES = "loregarden_list_instances"
     LIST_UI_ACTIONS = "loregarden_list_ui_actions"
     INVOKE_UI_ACTION = "loregarden_invoke_ui_action"
@@ -314,10 +320,14 @@ READ_ONLY_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.DOCTOR,
         # Names and sizes from the disk scan; `rescan` walks metadata only.
         McpTool.DISK_USAGE,
+        # Counts over approvals and state-change events; writes nothing.
+        McpTool.INTERVENTION_METRIC,
         # The branch-move ledger's rows; nothing on disk or in git is touched.
         McpTool.BRANCH_MOVES,
         # The per-command push footprints a workspace's hooks read.
         McpTool.PUSH_FOOTPRINTS,
+        # The chain and the live marks; a credential-source probe, no values.
+        McpTool.FALLBACK_CHAIN,
         McpTool.DOCKER_CAPACITY_STATUS,
         # The queue's rows, plus one GitHub read of a testing entry's checks.
         McpTool.MERGE_QUEUE_STATUS,
@@ -591,6 +601,23 @@ ORCHESTRATED_DENIED_MCP_ARGUMENTS: dict[McpTool, frozenset[str]] = {
     # `ignore_prerequisites` starts a ticket past the prerequisites holding it:
     # a person's call, never the call of an agent inside the stage it would start.
     McpTool.START_STAGE: frozenset({"force", "ignore_prerequisites"}),
+    # `create_github` creates a repository on GitHub under a named account and
+    # pushes to it: an outward, irreversible action a person authorizes, from
+    # the CLI or a chat turn. The local bootstrap stays available to a stage
+    # run, so a ticket can still make its own repository.
+    McpTool.BOOTSTRAP_WORKSPACE: frozenset({"create_github"}),
+}
+
+#: Why each tool's arguments above are denied, in the words the refused caller
+#: reads. One entry per tool in `ORCHESTRATED_DENIED_MCP_ARGUMENTS`: the reason
+#: is the whole value of the refusal, and a shared one was wrong for both.
+ORCHESTRATED_DENIAL_REASONS: dict[McpTool, str] = {
+    McpTool.START_STAGE: "it would clear the circuit breaker that stopped this stage. "
+    "Ask a human to force it.",
+    McpTool.BOOTSTRAP_WORKSPACE: "creating a repository on GitHub is an outward action a "
+    "person authorizes, not an orchestrated run. Bootstrap the local repository without it, "
+    "and end `blocked` with a `decision` whose option is the "
+    "`loregarden-cli.sh mcp call loregarden_bootstrap_workspace … create_github=true` command.",
 }
 
 

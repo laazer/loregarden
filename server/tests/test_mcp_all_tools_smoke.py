@@ -23,6 +23,8 @@ from loregarden.models.domain import (
     AgentRun,
     DockerLease,
     DockerLeaseStatus,
+    ProviderUnavailability,
+    ProviderUnavailableCause,
     RunStatus,
     Ticket,
 )
@@ -59,6 +61,17 @@ SPAWNS_AGENTS_WITH_BUILTIN_DRIVER = "loregarden_start_orchestration"
 #   workspace, so there is no well-formed call to make here; test_mcp_ticket_ops
 #   builds the destination and covers it.
 NEEDS_A_SECOND_WORKSPACE = "loregarden_move_ticket_workspace"
+#   loregarden_create_workspace / loregarden_bootstrap_workspace -> the first
+#   registers a workspace for a path and the second `git init`s, installs two
+#   managed blocks into and commits in whatever is at that path. Neither is
+#   bookkeeping, and a smoke call would either write a repository onto this
+#   machine or (worse, with a slug whose repo_path is empty) reach loregarden's
+#   own checkout. test_workspace_bootstrap and test_workspace_github drive both
+#   through this same `execute_tool`, against directories in `tmp_path`.
+WRITES_A_REPOSITORY_ON_DISK = (
+    "loregarden_create_workspace",
+    "loregarden_bootstrap_workspace",
+)
 #   loregarden_decide_finding -> decides a finding a run filed, so it needs a run-filed,
 #   still-undecided ticket, which this seed never produces. test_scope_round drives it
 #   end to end through execute_tool, as the spec run and as an operator.
@@ -353,6 +366,7 @@ def _args_for(
             "question": "Smoke: keep the default?",
             "options": ["Yes", "No"],
             "default": "Yes",
+            "default_changes": {},
             "confidence": "high",
             "reversibility": "easy",
             "affects": stage_key,
@@ -400,11 +414,15 @@ def _args_for(
             "reason": "smoke",
         },
         "loregarden_push_footprints": {"workspace_slug": ws},
+        "loregarden_intervention_metric": {"workspace_slug": ws, "days": 7},
         "loregarden_set_push_footprint": {
             "workspace_slug": ws,
             "command": "smoke",
             "footprint": "light",
         },
+        "loregarden_fallback_chain": {"workspace_slug": ws},
+        "loregarden_set_fallback_chain": {"workspace_slug": ws, "entries": []},
+        "loregarden_clear_provider_unavailable": {"workspace_slug": ws, "adapter": "codex"},
         # hooks_status only reads: the smoke test must not rewrite a real repo's
         # lefthook.yml, and `check` would shell out to both checkers over the
         # whole workspace.
@@ -550,6 +568,13 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
                     stage_key=stage_key,
                     status=RunStatus.SUCCEEDED,
                 ),
+                # A live mark, so clear_provider_unavailable has one to clear.
+                ProviderUnavailability(
+                    workspace_id=seeded.workspace_id,
+                    adapter="codex",
+                    cause=ProviderUnavailableCause.AUTH_FAILURE,
+                    detail="smoke",
+                ),
                 DockerLease(
                     id=SETTLED_LEASE_ID, holder_label="smoke", status=DockerLeaseStatus.RELEASED
                 ),
@@ -663,6 +688,10 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_prioritize_capacity_lease",
         "loregarden_push_footprints",
         "loregarden_set_push_footprint",
+        "loregarden_fallback_chain",
+        "loregarden_set_fallback_chain",
+        "loregarden_clear_provider_unavailable",
+        "loregarden_intervention_metric",
         "loregarden_list_instances",
         "loregarden_launch_instance",
         "loregarden_instance_status",
@@ -676,6 +705,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     exempt = {
         SPAWNS_AGENTS_WITH_BUILTIN_DRIVER,
         NEEDS_A_SECOND_WORKSPACE,
+        *WRITES_A_REPOSITORY_ON_DISK,
         NEEDS_AN_UNDECIDED_FINDING,
         NEEDS_A_TICKET_CHECKOUT,
         NEEDS_A_WRITTEN_ARTIFACT,

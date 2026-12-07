@@ -191,6 +191,11 @@ def _progress_watcher(
             # failure is raised by `backup` on the calling thread regardless.
             except OSError:
                 continue
+            # The file exists, empty, from the moment the backup opens it, so a
+            # poll that lands before the first spill measures nothing written.
+            # That is not a reading: it would report 0% as if it were measured.
+            if written == 0:
+                continue
             progress(0, max(pagecount - written, 0), pagecount)
 
     thread = threading.Thread(target=watch, name="snapshot-progress", daemon=True)
@@ -345,6 +350,19 @@ class ClientTemplate:
             command=[
                 "sh",
                 "-c",
+                # The node preflight comes first, and any non-zero exit stops
+                # the command: under a Node older than client/package.json
+                # engines.node, Vite dies on syntax it cannot parse and still
+                # exits 0, so the instance would report only a readiness
+                # timeout naming neither Node nor the version needed. Refused
+                # here, a bad node costs neither an `npm ci` nor a Vite start,
+                # and the checker's own stderr (version found, range required)
+                # is inherited into the instance log. The range is the
+                # checker's to read from client/package.json; it is never
+                # copied into Python. Non-zero rather than exit 1, because the
+                # checker's exit 2 ("cannot check the Node version") is no
+                # evidence the bad state was avoided.
+                "node scripts/check-node-version.cjs || exit $?; "
                 'test -d node_modules || npm ci; exec npm run dev -- --host "$1" --port "$2" --strictPort',
                 "vite",
                 "{host}",

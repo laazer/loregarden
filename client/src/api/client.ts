@@ -40,6 +40,8 @@ export type * from "./referenceAreasApi";
 export type * from "./referenceResearchApi";
 export type * from "./referenceLibraryApi";
 import type {
+  FallbackChainEntry,
+  FallbackChainState,
   WorkflowReassignmentPreview,
   BlockedOn,
   TicketState,
@@ -240,6 +242,18 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+  fallbackChain: (slug: string) =>
+    request<FallbackChainState>(`/api/workspaces/${encodeURIComponent(slug)}/fallback-chain`),
+  setFallbackChain: (slug: string, entries: FallbackChainEntry[]) =>
+    request<FallbackChainState>(`/api/workspaces/${encodeURIComponent(slug)}/fallback-chain`, {
+      method: "PUT",
+      body: JSON.stringify({ entries }),
+    }),
+  clearProviderUnavailable: (slug: string, adapter: string) =>
+    request<FallbackChainState>(
+      `/api/workspaces/${encodeURIComponent(slug)}/provider-unavailability/${encodeURIComponent(adapter)}`,
+      { method: "DELETE" },
+    ),
   /** The most recent runs, newest first; `limit` defaults to the server's 50 (max 200). */
   runs: (ticketId?: string, limit?: number) => {
     const params = new URLSearchParams();

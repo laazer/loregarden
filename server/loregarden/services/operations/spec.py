@@ -110,11 +110,17 @@ class OperationId(StrEnum):
     #: (`push_footprint_operations.py`).
     PUSH_FOOTPRINTS = "push_footprints"
     PUSH_FOOTPRINT_SET = "push_footprint_set"
+    #: A workspace's provider fallback chain (`fallback_chain_operations.py`).
+    FALLBACK_CHAIN = "fallback_chain"
+    FALLBACK_CHAIN_SET = "fallback_chain_set"
+    PROVIDER_UNAVAILABILITY_CLEAR = "provider_unavailability_clear"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
     DISK_SCAN = "disk_scan"
     DISK_TREE = "disk_tree"
+    #: Operator interventions per finished ticket, by cause (`intervention_operations.py`).
+    INTERVENTION_METRIC = "intervention_metric"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
     #: The `loregarden_sync_github_issues` tool, dispatching on its action.
@@ -126,6 +132,12 @@ class OperationId(StrEnum):
     ORGANIZATION_CHECK = "organization_check"
     WORKSPACE_INTEGRATION = "workspace_integration"
     WORKSPACE_INTEGRATION_INSTALL = "workspace_integration_install"
+    #: Registering a workspace, and making its repository runnable
+    #: (`workspace_operations.py`): the row, the button's one-shot creation, and
+    #: the re-runnable ladder an agent or the CLI drives.
+    WORKSPACE_CREATE = "workspace_create"
+    WORKSPACE_REPOSITORY_CREATE = "workspace_repository_create"
+    WORKSPACE_BOOTSTRAP = "workspace_bootstrap"
     #: Filing a ticket and editing one (`ticket_writes.py`), and merging its PR
     #: (`pull_request_merges.py`).
     TICKET_CREATE = "ticket_create"

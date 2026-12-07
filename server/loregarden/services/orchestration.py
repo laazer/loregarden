@@ -58,6 +58,7 @@ from loregarden.services.operator_questions import (
     resolve_operator_question,
 )
 from loregarden.services.orchestration_resume import resume_orchestration
+from loregarden.services.provider_fallback import clear_tried
 from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
 from loregarden.services.run_completion import (
@@ -441,6 +442,7 @@ class OrchestrationService:
             # transient one spent would hand the re-run a stage that blocks on
             # the first server reload, which is the reset failing to reset.
             clear_transient_retries(self.session, ticket.id, stage_key)
+            clear_tried(self.session, ticket.id, stage_key)
         if blocked_on_stage_retry_budget(self.session, ticket, stage_key):
             ticket.blocking_issues = ""
             clear_stage_retry_block(self.session, ticket.id, stage_key)
@@ -996,10 +998,10 @@ class OrchestrationService:
             set_stage_status(ticket, instance, target.stages, target_key, StageStatus.RUNNING)
         self.session.add(ticket)
         self.session.add(instance)
-        self.session.commit()
-        close_stale_parks(
-            self.session, ticket, target_key, why="Closed when the stage was dispatched again"
-        )
+        # Not committed here: the stage reads RUNNING in the same commit that
+        # writes its run (`commit_keyed_run` below). Committed apart, anything
+        # raising in between left a stage running with no run behind it
+        # (lg-tickets-reach-2975).
 
         # Pin the agent-definition version this run executes under, for
         # reproducibility (which definition produced this run's behavior).
@@ -1031,6 +1033,9 @@ class OrchestrationService:
         ) is not run:
             return kept  # another dispatch of this lane committed first
         self.session.refresh(run)
+        close_stale_parks(
+            self.session, ticket, target_key, why="Closed when the stage was dispatched again"
+        )
 
         event_bus.publish(
             self.session,

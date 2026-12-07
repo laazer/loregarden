@@ -36,7 +36,10 @@ from loregarden.services.stage_report import StageReport
 from loregarden.services.studio_routing import is_agentless_stage, took_light_route
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ux_answers import missing_ux_answers
-from loregarden.services.visual_qa_result import missing_visual_qa_result
+from loregarden.services.visual_qa_result import (
+    missing_visual_qa_result,
+    visual_qa_environment_fault,
+)
 from loregarden.services.workflow_service import resolve_ticket_stages
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session
@@ -591,6 +594,46 @@ def _evidence_signals(
     ]
 
 
+def _visual_qa_signals(
+    session: Session, ticket: Ticket, agent_id: str, *, stage_key: str
+) -> list[VerdictSignal]:
+    """The visual lane's hold, or its environment fault, or nothing.
+
+    Agent-scoped to the visual lane: `parallel_stage.member_result` calls
+    `collect_signals` with the LANE's agent id, so the other three reviewers in
+    the same stage never see this. A non-capture the server confirms as a
+    missing workspace declaration is BLOCKED for a person's hands rather than
+    sent back: no rework round can commit another repository's file, and each
+    one spent counts toward the loop cap (lg-tickets-reach-2970).
+    """
+    fault = visual_qa_environment_fault(session, ticket, agent_id=agent_id)
+    if fault:
+        return [
+            VerdictSignal(
+                source="visual_qa_result",
+                item_key=_VISUAL_QA_NAME,
+                outcome=StageReportStatus.BLOCKED,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
+                detail=fault,
+                block_kind=BlockKind.HUMAN_ACTION,
+            )
+        ]
+    missing = missing_visual_qa_result(session, ticket, agent_id=agent_id)
+    if not missing:
+        return []
+    return [
+        VerdictSignal(
+            source="visual_qa_result",
+            item_key=_VISUAL_QA_NAME,
+            outcome=StageReportStatus.NEEDS_REWORK,
+            producer_agent_id=agent_id,
+            producer_stage_key=stage_key,
+            detail=missing,
+        )
+    ]
+
+
 def _folded_pass_held_signals(
     session: Session, ticket: Ticket, agent_id: str, *, stage_key: str
 ) -> list[VerdictSignal]:
@@ -621,21 +664,7 @@ def _folded_pass_held_signals(
                 detail=coverage_missing,
             )
         )
-    # Agent-scoped to the visual lane: `parallel_stage.member_result` calls
-    # `collect_signals` with the LANE's agent id, so the other three reviewers
-    # in the same stage never see this.
-    visual_missing = missing_visual_qa_result(session, ticket, agent_id=agent_id)
-    if visual_missing:
-        signals.append(
-            VerdictSignal(
-                source="visual_qa_result",
-                item_key=_VISUAL_QA_NAME,
-                outcome=StageReportStatus.NEEDS_REWORK,
-                producer_agent_id=agent_id,
-                producer_stage_key=stage_key,
-                detail=visual_missing,
-            )
-        )
+    signals.extend(_visual_qa_signals(session, ticket, agent_id, stage_key=stage_key))
     kit_missing = missing_review_kit(session, ticket, stage_key=stage_key)
     if kit_missing:
         signals.append(

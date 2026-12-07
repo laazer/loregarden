@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
     BlockKind,
+    DefaultScope,
     OrchestrationRun,
     OrchestrationRunStatus,
     QuestionBlockReason,
@@ -192,7 +193,7 @@ def _approvals(session: Session, ticket: Ticket, kind: ApprovalKind) -> list[App
 
 
 @pytest.mark.parametrize(
-    ("blocking", "confidence", "reversibility", "upstream", "requirements"),
+    ("blocking", "confidence", "reversibility", "upstream", "requirements", "scope"),
     list(
         itertools.product(
             [False, True],
@@ -200,26 +201,32 @@ def _approvals(session: Session, ticket: Ticket, kind: ApprovalKind) -> list[App
             list(QuestionReversibility),
             [False, True],
             [False, True],
+            list(DefaultScope),
         )
     ),
 )
 def test_every_combination_blocks_exactly_when_the_floor_or_the_agent_says(
-    blocking, confidence, reversibility, upstream, requirements
+    blocking, confidence, reversibility, upstream, requirements, scope
 ):
     reasons = block_reasons(
         _request(blocking=blocking, confidence=confidence, reversibility=reversibility),
         affects_upstream=upstream,
         affects_requirements=requirements,
+        default_scope=scope,
     )
     expected = set()
     if blocking:
         expected.add(QuestionBlockReason.AGENT_ASKED)
-    if confidence is QuestionConfidence.LOW:
+    # Low confidence in a default checked to stay on the ticket's branch is an
+    # assumption the gate holds, not a stop (lg-tickets-reach-2973).
+    if confidence is QuestionConfidence.LOW and scope is not DefaultScope.TICKET_BRANCH:
         expected.add(QuestionBlockReason.LOW_CONFIDENCE)
     if reversibility is QuestionReversibility.IRREVERSIBLE:
         expected.add(QuestionBlockReason.IRREVERSIBLE)
     if upstream and requirements:
         expected.add(QuestionBlockReason.CHANGES_REQUIREMENTS)
+    if scope is DefaultScope.OUTSIDE_BRANCH:
+        expected.add(QuestionBlockReason.WRITES_OUTSIDE_BRANCH)
     assert set(reasons) == expected
 
 
@@ -696,6 +703,23 @@ def test_the_gate_holds_unspawned_for_an_open_question_and_releases_on_the_last_
     assert scheduled.called
 
 
+def test_an_unanswered_stage_report_decision_holds_the_gate_by_name_without_crashing(
+    db_session, ticket
+):
+    """A block decision a stage report raised has no `operator_question`
+    annotation. Reading its text to name it at the gate raised a ValidationError
+    and stopped the orchestrator (lg-carry-product-887, 2026-12-06)."""
+    decision = _pending_of_kind(db_session, ticket, ApprovalKind.BLOCK_DECISION)
+    orch = _at_gate(db_session, ticket)
+
+    assert block_if_unready(db_session, orch, ticket)
+
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
+    assert decision.id in ticket.blocking_issues
+    assert "Which way?" in ticket.blocking_issues
+
+
 def test_a_high_confidence_question_does_not_hold_the_gate(db_session, ticket):
     ask_operator(db_session, ticket, _request(confidence=QuestionConfidence.HIGH))
     orch = _at_gate(db_session, ticket)
@@ -795,6 +819,7 @@ def test_asking_over_mcp_and_listing_it_back(db_session, ticket):
                 "question": QUESTION,
                 "options": OPTIONS,
                 "default": OPTIONS[0],
+                "default_changes": {"files": ["server/x.py"]},
                 "confidence": "medium",
                 "reversibility": "costly",
                 "affects": IMPLEMENT,
@@ -1000,7 +1025,10 @@ def test_the_invariant_finds_an_answer_recorded_after_its_ticket_closed(db_sessi
     from loregarden.services.closed_ticket_answers import answers_recorded_on_closed_tickets
 
     answered = _pending_of_kind(db_session, ticket, ApprovalKind.BLOCK_DECISION)
-    ignored = _pending_of_kind(db_session, ticket, ApprovalKind.OPERATOR_QUESTION)
+    # Other options: the same ones would fold into the decision (lg-tickets-reach-2972).
+    ignored = ask_operator(
+        db_session, ticket, _request(options=["Keep it", "Drop it"], default="Keep it")
+    ).approval
     closed_at = utcnow()
     ticket.state, ticket.resolved_at = TicketState.DONE, closed_at
     answered.status, answered.resolved_at = (

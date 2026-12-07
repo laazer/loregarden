@@ -8,6 +8,7 @@ import { uiActionRegistry } from "../lib/agentActions/registry";
 import { UiActionSocket, uiActionSocketUrl } from "../lib/agentActions/uiActionSocket";
 import { useAgentAction } from "../lib/agentActions/useAgentAction";
 import { pathForPage, ticketPath } from "../lib/appNavigation";
+import { fallbackChainQueryKey } from "../lib/providerFallback";
 import { pushToast } from "../state/toastStore";
 
 /**
@@ -47,6 +48,20 @@ export function AgentActionHost() {
     const saved = await api.setWorkspaceRuntime(workspace_slug, { ...current, ...change });
     void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
     void queryClient.invalidateQueries({ queryKey: ["workspace-runtime", workspace_slug] });
+    return saved;
+  });
+
+  // The fallback order and its marks are workspace settings too: offered
+  // everywhere, refreshed the way the settings section's own save refreshes.
+  useAgentAction("workspace.set_fallback_chain", async ({ workspace_slug, entries }) => {
+    const saved = await api.setFallbackChain(workspace_slug, entries);
+    queryClient.setQueryData(fallbackChainQueryKey(workspace_slug), saved);
+    return saved;
+  });
+
+  useAgentAction("workspace.clear_adapter_unavailable", async ({ workspace_slug, adapter }) => {
+    const saved = await api.clearProviderUnavailable(workspace_slug, adapter);
+    queryClient.setQueryData(fallbackChainQueryKey(workspace_slug), saved);
     return saved;
   });
 
