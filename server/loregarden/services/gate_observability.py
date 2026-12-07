@@ -26,6 +26,7 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
+from loregarden.services.gate_evidence import record_gate_evidence
 from loregarden.services.gate_producer import gate_producer_payload
 from loregarden.services.gate_runner import GateRunResult, run_transition_gates
 from loregarden.services.orchestration_profile import OrchestrationProfile
@@ -146,7 +147,7 @@ def record_gate_evaluation(
         },
     )
     title = gate_evaluation_title(outcome, from_stage, to_stage)
-    callbacks.attach_artifact(
+    context = callbacks.attach_artifact(
         ticket,
         kind=ArtifactKind.CONTEXT,
         title=title,
@@ -165,4 +166,18 @@ def record_gate_evaluation(
         },
         # Same reason as the event above: `Artifact.run_id` references
         # agent_runs, and no agent ran this gate.
+    )
+    # The evaluation as commit-stamped evidence, naming the context artifact
+    # above as what was observed. Here, and only here: this is the code that
+    # watched `run_transition_gates` return (`services.gate_evidence`).
+    record_gate_evidence(
+        session,
+        callbacks,
+        ticket,
+        outcome=resolved,
+        config_digest=result.config_digest,
+        commands=result.commands,
+        failing_command=result.command,
+        message=message,
+        observed_ref=context.id,
     )
