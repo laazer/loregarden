@@ -123,6 +123,8 @@ def test_rest_and_mcp_return_one_payload(client, db_session):
         "kept_code",
         # The interventions attached to a guard ticket ride on the brief, like kept_code.
         "intervention_guard",
+        # Whether recorded evidence may be relied on is for the agent reading the brief.
+        "evidence_reuse",
         # The work model rides on the brief beside the body, not on the state payload.
         *PIECE_FIELD_NAMES,
     }
