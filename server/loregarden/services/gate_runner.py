@@ -25,6 +25,7 @@ from loregarden.models.domain import (
 from loregarden.services import orchestration_capacity, verbatim_files
 from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.gate_dry_run_checkout import throwaway_checkout
+from loregarden.services.gate_evidence import gate_config_digest
 from loregarden.services.gate_tree_guard import fingerprint, rewrite_message, rewritten
 from loregarden.services.git_subprocess import scrubbed_git_env
 from loregarden.services.handoff_store import HANDOFF_SCRATCH_SUBDIR, export_for_gate
@@ -77,6 +78,12 @@ class GateRunResult:
     #: a pass in which none of the script's gates ran, so it rides on the
     #: result to the gate evaluation record instead of stopping at a log line.
     transition_script: TransitionScriptVerdict = TransitionScriptVerdict.NOT_CONFIGURED
+    #: The configured commands this evaluation ran or tried to run, and a digest
+    #: of the configuration they came from (`gate_evidence.gate_config_digest`).
+    #: Empty when it stopped before reaching them (disabled, nothing configured,
+    #: no checkout), which `record_gate_evidence` reads as "nothing to record".
+    commands: tuple[str, ...] = ()
+    config_digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -517,9 +524,11 @@ def run_transition_gates(
             ok=True, outcome=GateOutcome.SKIPPED, message="no gate commands configured"
         )
 
+    commands = tuple(templates)
+    digest = gate_config_digest(profile.gates)
     parent = _parent_lease_for_gates(session, profile, workspace, ticket, orch_run=orch_run)
     if parent.refusal is not None:
-        return parent.refusal
+        return replace(parent.refusal, commands=commands, config_digest=digest)
     try:
         lease = acquire_gate_capacity(
             session,
@@ -534,9 +543,15 @@ def run_transition_gates(
             orchestration_run_id=orch_run.id if orch_run is not None else None,
         )
     except GateCapacityUnavailable as exc:
-        return GateRunResult(ok=False, outcome=GateOutcome.UNAVAILABLE, message=str(exc))
+        return GateRunResult(
+            ok=False,
+            outcome=GateOutcome.UNAVAILABLE,
+            message=str(exc),
+            commands=commands,
+            config_digest=digest,
+        )
     try:
-        return _run_gate_commands(
+        result = _run_gate_commands(
             session,
             ticket,
             repo_root,
@@ -548,6 +563,7 @@ def run_transition_gates(
         )
     finally:
         lease.release(session)
+    return replace(result, commands=commands, config_digest=digest)
 
 
 def _lease_ttl(gates: GatesConfig, templates: list[str]) -> int:
