@@ -3,6 +3,7 @@ import { render } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../../../api/client";
+import { createQueryClient } from "../../../api/queryClient";
 import type { LibraryDetail, LibraryList, LibraryRow, TopicView } from "../../../api/referenceLibraryApi";
 import { MemoryPage } from "../../../pages/MemoryPage";
 import { useToastStore } from "../../../state/toastStore";
@@ -49,6 +50,25 @@ export function Path() {
 
 export function renderAt(path: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderWith(client, path);
+}
+
+/**
+ * The same page over the **app's own** query client, caches included.
+ *
+ * `renderAt`'s bare client has no `MutationCache`, so a mutation that forgot
+ * `meta.suppressErrorToast` looks identical there to one that set it. That is
+ * how a duplicate "Action failed" toast reached a surface whose dialog already
+ * renders the reason inline. Use this for the tests that are about which
+ * surface reports a failure.
+ */
+export function renderAtWithAppQueryClient(path: string) {
+  const client = createQueryClient();
+  client.setDefaultOptions({ queries: { retry: false } });
+  return renderWith(client, path);
+}
+
+function renderWith(client: QueryClient, path: string) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>

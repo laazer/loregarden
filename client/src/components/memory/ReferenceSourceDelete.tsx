@@ -115,6 +115,10 @@ export function ReferenceSourceDelete({ source }: { source: LibraryRow }) {
   }, [requested]);
 
   const remove = useMutation({
+    // The dialog renders the failure inline, which for the 409 is the only
+    // place the pass and its age are named; the global toast would park a
+    // sticky "Action failed" beside it saying the same thing less well.
+    meta: { suppressErrorToast: true },
     mutationFn: () => api.deleteLibrarySource(source.id),
     onSuccess: (result) => {
       setRequested(false);

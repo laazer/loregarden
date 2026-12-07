@@ -43,6 +43,9 @@ export function ReferenceRepoDelete({
   const [removeClone, setRemoveClone] = useState(false);
 
   const remove = useMutation({
+    // The dialog keeps the failure inline beside the clone checkbox the
+    // operator may want to change; the global toast would duplicate it.
+    meta: { suppressErrorToast: true },
     mutationFn: () => api.deleteReferenceRepo(repo.id, removeClone),
     onSuccess: () => {
       setOpen(false);

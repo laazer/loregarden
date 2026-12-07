@@ -3,7 +3,15 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { ApiError } from "../../../api/http";
 import type { DeleteSourceResult, LibraryRow } from "../../../api/referenceLibraryApi";
 import { useToastStore } from "../../../state/toastStore";
-import { DEEP, LIBRARY, installLibraryMocks, listOf, mockApi, renderAt } from "./referenceLibraryTestSupport";
+import {
+  DEEP,
+  LIBRARY,
+  installLibraryMocks,
+  listOf,
+  mockApi,
+  renderAt,
+  renderAtWithAppQueryClient,
+} from "./referenceLibraryTestSupport";
 
 jest.mock("../../../api/client");
 
@@ -309,6 +317,24 @@ describe("the delete's five states (criterion 10)", () => {
     // Never a toast-and-close: that discards the only place the reason was shown.
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Delete busy-repo" })).toBeEnabled();
+  });
+
+  it("reports the refusal once, inline, with no duplicate global toast", async () => {
+    const reading = { ...COOLIFY, id: "r2", name: "busy-repo", state: "reading" as const };
+    mockApi.referenceLibrary.mockResolvedValue(listOf([reading]));
+    mockApi.deleteLibrarySource.mockRejectedValue(refusal(reading));
+    // The app's own client, whose MutationCache toasts every unsuppressed
+    // failure: the bare test client cannot tell the two apart, and did not.
+    renderAtWithAppQueryClient("/memory/library?view=all");
+    const dialog = await openDeleteFor(reading);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete busy-repo" }));
+
+    await within(dialog).findByRole("alert");
+    // Other panels on the page toast their own unmocked reads; none of them may
+    // be the refusal, which belongs in the dialog and nowhere else.
+    expect(
+      useToastStore.getState().toasts.filter((t) => /busy-repo|Action failed/.test(`${t.title} ${t.message}`)),
+    ).toEqual([]);
   });
 
   it("closes the detail panel by landing the operator back on the list", async () => {
