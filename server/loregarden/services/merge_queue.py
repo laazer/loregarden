@@ -178,33 +178,48 @@ def later_entry_for_same_work():
 
 def is_superseded(session: Session, entry: MergeQueueEntry) -> bool:
     """Whether a later entry for ``entry``'s pull request exists."""
-    return (
-        entry.state in STOPPED_STATES
-        and session.exec(
+    return entry.id in superseded_ids(session, [entry])
+
+
+def superseded_ids(session: Session, entries: list[MergeQueueEntry]) -> set[str]:
+    """The ids among ``entries`` that `is_superseded` holds for, in one query."""
+    stopped = [entry.id for entry in entries if entry.state in STOPPED_STATES]
+    if not stopped:
+        return set()
+    return set(
+        session.exec(
             select(MergeQueueEntry.id)
-            .where(MergeQueueEntry.id == entry.id)
+            .where(col(MergeQueueEntry.id).in_(stopped))
             .where(later_entry_for_same_work())
-        ).first()
-        is not None
+        ).all()
     )
 
 
-def entries_for(session: Session, workspace_id: str, *, limit: int = 50) -> list[MergeQueueEntry]:
-    """The live entries in order, then the most recent finished ones, newest first.
+def finished_entries(session: Session, workspace_id: str, *, limit: int) -> list[MergeQueueEntry]:
+    """The most recent finished entries, newest first.
 
     A stopped entry whose work was queued again later is left out: the later
     entry (live, landed or stopped itself) is the one that answers for it.
     """
     stopped = col(MergeQueueEntry.state).in_(list(STOPPED_STATES))
-    finished = session.exec(
-        select(MergeQueueEntry)
-        .where(MergeQueueEntry.workspace_id == workspace_id)
-        .where(col(MergeQueueEntry.state).in_(list(MERGE_QUEUE_TERMINAL_STATES)))
-        .where(~and_(stopped, later_entry_for_same_work()))
-        .order_by(col(MergeQueueEntry.state_changed_at).desc())
-        .limit(limit)
-    ).all()
-    return [*live_entries(session, workspace_id), *finished]
+    return list(
+        session.exec(
+            select(MergeQueueEntry)
+            .where(MergeQueueEntry.workspace_id == workspace_id)
+            .where(col(MergeQueueEntry.state).in_(list(MERGE_QUEUE_TERMINAL_STATES)))
+            .where(~and_(stopped, later_entry_for_same_work()))
+            .order_by(col(MergeQueueEntry.state_changed_at).desc())
+            .limit(limit)
+        ).all()
+    )
+
+
+def entries_for(session: Session, workspace_id: str, *, limit: int = 50) -> list[MergeQueueEntry]:
+    """The live entries in order, then the most recent finished ones, newest first."""
+    return [
+        *live_entries(session, workspace_id),
+        *finished_entries(session, workspace_id, limit=limit),
+    ]
 
 
 def ahead_of(session: Session, entry: MergeQueueEntry) -> int:
@@ -229,7 +244,11 @@ def place_in_line(ahead: int) -> str:
 
 def head_entry(session: Session, workspace_id: str) -> MergeQueueEntry | None:
     """The entry the loop acts on: the active one, else the first queued."""
-    live = live_entries(session, workspace_id)
+    return head_of(live_entries(session, workspace_id))
+
+
+def head_of(live: list[MergeQueueEntry]) -> MergeQueueEntry | None:
+    """`head_entry` over live entries already read, in queue order."""
     active = [entry for entry in live if entry.state in MERGE_QUEUE_ACTIVE_STATES]
     if active:
         return active[0]
@@ -309,6 +328,17 @@ def _take_new_head(session: Session, entry: MergeQueueEntry, candidate: Candidat
 def entry_ticket(session: Session, entry: MergeQueueEntry) -> Ticket | None:
     """The entry's ticket; None for a PR admitted by number."""
     return session.get(Ticket, entry.ticket_id) if entry.ticket_id else None
+
+
+def entry_tickets(session: Session, entries: list[MergeQueueEntry]) -> dict[str, Ticket]:
+    """`entry_ticket` for every entry, by ticket id, in one query."""
+    ids = list({entry.ticket_id for entry in entries if entry.ticket_id})
+    if not ids:
+        return {}
+    return {
+        ticket.id: ticket
+        for ticket in session.exec(select(Ticket).where(col(Ticket.id).in_(ids))).all()
+    }
 
 
 def _workspace(session: Session, entry: MergeQueueEntry) -> Workspace:

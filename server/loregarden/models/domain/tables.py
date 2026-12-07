@@ -868,6 +868,12 @@ class BtwExchange(SQLModel, table=True):
 
 class Artifact(SQLModel, table=True):
     __tablename__ = "artifacts"
+    __table_args__ = (
+        # Readers ask for one kind on a set of tickets. With only the two
+        # single-column indexes SQLite searched by `kind`, reading every
+        # evidence row in the database to answer for a handful of tickets.
+        Index("ix_artifacts_ticket_id_kind", "ticket_id", "kind"),
+    )
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     ticket_id: str = Field(foreign_key="tickets.id", index=True)
