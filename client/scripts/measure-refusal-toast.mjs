@@ -2,7 +2,8 @@
 /**
  * Is the refusal toast's truncation notice actually on screen?
  *
- *   node scripts/measure-refusal-toast.mjs <base-url> <board-path> <out-dir>
+ *   node scripts/measure-refusal-toast.mjs <base-url> <board-path> <out-dir> \
+ *        --snapshot [--control-add-runnable]
  *
  * Starts a batch of held tiles on a running initiative board and reads
  * `.toast__message`'s own geometry back out of the browser: the notice line's
@@ -16,19 +17,73 @@
  * below a 70px clip. Three refusals AND the notice of their existence were
  * invisible. So the clamp is measured in a real browser, never counted.
  *
- * Point it at a SNAPSHOT server: starting work is a write.
+ * Clicking "Start now" dispatches real agent runs, so the target is GATED in
+ * code and not in this paragraph: pass `--snapshot`, and name a loopback host
+ * that is not the live dev server's port. A prose warning is a claim a reader
+ * has to check; a gate is a control. The verdict is reached before
+ * `chromium.launch()`, so a refusal launches nothing, clicks nothing and
+ * writes nothing into the out dir.
+ *
+ * `--control-add-runnable` adds one UNHELD tile to the selection, so the
+ * server queues that one and the nothing-started claim below goes false. That
+ * is the guard shown to fire rather than assumed, and it deliberately starts
+ * one real run — on the SNAPSHOT server, which is the whole reason the gate
+ * above exists.
  *
  * Writes `<out-dir>/ac7.json` plus a toast and a board screenshot, prints the
  * JSON, and exits 1 when any claim in it is false — a measurement that found
- * the defect must not exit 0 alongside one that did not.
+ * the defect must not exit 0 alongside one that did not. `ac13_nothing_started`
+ * is one of those claims: a measurement that quietly started real work is not
+ * a measurement.
  */
 import { chromium } from "playwright";
 import { writeFileSync } from "node:fs";
 
-const BASE = process.argv[2];
-const BOARD = process.argv[3];
-const OUT = process.argv[4];
+const argv = process.argv.slice(2);
+// Flags are honoured ANYWHERE in argv. A parser reading a fixed index is a
+// gate an operator defeats by argument order, which is the docstring problem
+// wearing different clothes.
+const SNAPSHOT_OPT_IN = argv.includes("--snapshot");
+const CONTROL_ADD_RUNNABLE = argv.includes("--control-add-runnable");
+const [BASE, BOARD, OUT] = argv.filter((a) => !a.startsWith("--"));
 const WANT_REFUSALS = 5;
+const LIVE_SERVER_PORT = "8000";
+
+/**
+ * The target gate. Returns the reason to refuse this base url, or null.
+ *
+ * Two independent conditions, because either one alone is defeatable: the
+ * opt-in says the operator meant a snapshot, and the url says this cannot be
+ * the primary dev server (loopback on `LIVE_SERVER_PORT`) or anybody else's
+ * machine.
+ */
+function refusalReason(base) {
+  if (!base) return "no base url given; usage: <base> <board> <out> --snapshot";
+  let url;
+  try {
+    url = new URL(base);
+  } catch {
+    return "not a url";
+  }
+  if (!SNAPSHOT_OPT_IN) {
+    return "pass --snapshot to confirm this is a snapshot server: Start now dispatches real agent runs";
+  }
+  if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") {
+    return `host ${url.hostname} is not loopback (127.0.0.1 or localhost)`;
+  }
+  if (url.port === LIVE_SERVER_PORT) {
+    return `port ${LIVE_SERVER_PORT} is the live dev server, not a snapshot`;
+  }
+  return null;
+}
+
+const targetRefusal = refusalReason(BASE);
+if (targetRefusal !== null) {
+  // One decided line, and nothing else: a stack trace would mean the script
+  // stumbled into this rather than deciding it.
+  console.error(`measure-refusal-toast: refusing ${BASE} — ${targetRefusal}`);
+  process.exit(2);
+}
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
@@ -67,10 +122,30 @@ for (let i = 0; i < WANT_REFUSALS; i += 1) {
   await box.check();
 }
 
+// The control: one tile with no hold in its foot, which the server will QUEUE.
+// Its point is to make `ac13_nothing_started` go false on a run where work
+// really did start, so the claim is known to be able to fail.
+if (CONTROL_ADD_RUNNABLE) {
+  const runnable = page.locator(".plan-tile-under").filter({ hasNot: page.locator(".plan-tile-hold") });
+  await runnable.first().waitFor({ timeout: 40000 });
+  const box = runnable.first().locator('input[type="checkbox"]');
+  picked.push(await box.getAttribute("aria-label"));
+  await box.scrollIntoViewIfNeeded();
+  await box.check();
+}
+
 await page.getByRole("button", { name: "Start now", exact: true }).click();
 
 const message = page.locator(".toast--warning .toast__message");
 await message.waitFor({ timeout: 40000 });
+
+// AC13 clause 2 — read the counts off the toast's own TITLE
+// (`"<refused> of <requested> not started"`), never off the message body,
+// which AC7 caps at one refusal line and so cannot answer "how many".
+const titleText = await page.locator(".toast--warning .toast__title").first().textContent();
+const counts = /^(\d+) of (\d+) not started$/.exec((titleText ?? "").trim());
+const refusedCount = counts ? Number(counts[1]) : null;
+const requestedCount = counts ? Number(counts[2]) : null;
 
 const measured = await message.evaluate((el) => {
   const style = getComputedStyle(el);
@@ -130,16 +205,36 @@ const noticeVisible =
   measured.noticeLineBoxBottomOffsetPx !== null &&
   measured.noticeLineBoxBottomOffsetPx <= measured.clientHeightPx;
 
+// Nothing started only if every ticket this run selected came back refused.
+// Equality on both sides matters: `refused === requested` alone would hold for
+// a toast about some other batch, and `requested === picked.length` alone says
+// nothing about what the server did with them.
+const nothingStarted =
+  refusedCount !== null && refusedCount === requestedCount && requestedCount === picked.length;
+
 const result = {
   base_url: BASE,
   board: BOARD,
+  control_add_runnable: CONTROL_ADD_RUNNABLE,
   held_tiles_on_board: heldCount,
   selected: picked,
+  toast_title: titleText,
+  refused_count: refusedCount,
+  requested_count: requestedCount,
+  // An `ac*` key, so the failure channel at the foot of this file exits
+  // non-zero on it: a run that started real work cannot also print a
+  // successful AC7 measurement.
+  ac13_nothing_started: nothingStarted,
   console_errors: consoleErrors,
   measured,
   clipboard_after_copy: copyValue,
   ac8_clipboard_lines: copyValue ? copyValue.split("\n").length : 0,
-  ac8_clipboard_carries_all_refusals: copyValue ? copyValue.split("\n").length === WANT_REFUSALS : false,
+  // Against the refusal count the server actually reported, not against
+  // `WANT_REFUSALS`: the two agree only when every selected tile refused, so
+  // the constant quietly turned "the clipboard carries every refusal" into
+  // "the batch was all holds" and failed the control run for the wrong reason.
+  ac8_clipboard_carries_all_refusals:
+    copyValue !== "" && refusedCount !== null && copyValue.split("\n").length === refusedCount,
   ac8_clipboard_excludes_notice: copyValue ? !/shown — Copy message for all\./.test(copyValue) : false,
   ac7_notice_first: /^\d+ of \d+ shown — Copy message for all\.$/.test(measured.firstLine),
   ac7_notice_bottom_within_client_height: noticeVisible,
