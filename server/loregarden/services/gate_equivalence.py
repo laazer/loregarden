@@ -16,7 +16,10 @@ commands are actually written in:
   script ``S`` from ``DIR/package.json``, when it is one plain command;
 - ``npx [--prefix DIR] [--no-install|--yes|-y] TOOL …``: the tool, run where npx was;
 - ``cargo … --manifest-path DIR/Cargo.toml`` and ``go -C DIR …``;
-- a trailing ``.`` argument, which names the directory the command already runs in.
+- a trailing ``.`` argument, which names the directory the command already runs in;
+- ``bash {loregarden_root}/.lefthook/scripts/client-*.sh --repo {workspace_root}``:
+  loregarden's own client gates, which run the tool from the checkout's
+  node_modules only to answer 69 when it is missing (`_CLIENT_WRAPPERS`).
 
 Anything outside those rules reduces to nothing and matches nothing. That is
 the safe failure: an unrecognised spelling stays listed as the workspace's own
@@ -47,6 +50,12 @@ _SCRIPT_RUNNERS = {
     "bun": "--cwd",  # py-org: allow-string
 }
 _WORKSPACE_ROOT = "{workspace_root}"
+#: loregarden's client gate scripts, and the command each runs against
+#: `--repo {workspace_root}`: (argv, the directory it runs in).
+_CLIENT_WRAPPERS = {
+    "{loregarden_root}/.lefthook/scripts/client-oxlint.sh": (("oxlint",), "client"),
+    "{loregarden_root}/.lefthook/scripts/client-typecheck.sh": (("tsc", "--build", "client"), "."),
+}
 #: An npm script that runs ``npm run`` that runs ... stops here.
 _MAX_DEPTH = 4
 
@@ -125,6 +134,12 @@ def _moved(directory: str, rest: list[str], flag: str) -> tuple[str, list[str]] 
 
 
 def _shell(rest: list[str], directory: str, _root: Path) -> _Step:
+    wrapped = _CLIENT_WRAPPERS.get(rest[0]) if rest else None
+    if wrapped is not None:
+        if rest[1:] != ["--repo", _WORKSPACE_ROOT]:  # py-org: allow-string
+            return None
+        moved = _join_dir(directory, wrapped[1])
+        return None if moved is None else (list(wrapped[0]), moved)
     if len(rest) != 2 or rest[0] not in _SHELL_SCRIPT_FLAGS:
         return None
     inner = _script_argv(rest[1])
