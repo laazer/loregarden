@@ -229,12 +229,13 @@ describe("S7.5 — a clipboard refusal does not take the source toast with it", 
 });
 
 /**
- * lg-work-model-2935 AC8 — the seam that keeps AC7's trailer honest.
+ * lg-work-model-2935 AC8 — the seam that keeps AC7's notice honest.
  *
- * The board's refusal toast caps its RENDERED message at 2 refusal lines plus
- * "+N more — Copy message for the full list." (AC7). `ToastItem` copies
- * `toast.message`, so that trailer would be a false statement: Copy would hand
- * back the two lines already on screen. `copyMessage` is the additive, optional
+ * The board's refusal toast renders a truncation notice FIRST — "<shown> of
+ * <refused> shown — Copy message for all." — and then at most ONE refusal line
+ * (AC7, amended round 2 on a measured 258px toast). `ToastItem` copies
+ * `toast.message`, so that notice would be a false statement: Copy would hand
+ * back the one line already on screen. `copyMessage` is the additive, optional
  * field that carries the uncapped list, and `ToastHost` prefers it as the copy
  * value.
  *
@@ -263,9 +264,10 @@ const FULL_LINES = [
   "lg-board-d: not ready: waiting on lg-board-a",
   "lg-board-e: It has no success criteria, so nothing says when it is done. — Add criteria",
 ];
-const CAPPED_MESSAGE = [...FULL_LINES.slice(0, 2), "+3 more — Copy message for the full list."].join(
-  "\n",
-);
+const NOTICE = `1 of ${FULL_LINES.length} shown — Copy message for all.`;
+// Notice FIRST, then one refusal line: the clamp can then never be what hides
+// the notice (AC7 round 2).
+const CAPPED_MESSAGE = [NOTICE, FULL_LINES[0]].join("\n");
 const FULL_MESSAGE = FULL_LINES.join("\n");
 
 function raiseCapped(over: Partial<WithCopyMessage> = {}) {
@@ -297,7 +299,7 @@ describe("AC8 — copyMessage is what the clipboard gets", () => {
     const copied = writeText.mock.calls[0][0];
     expect(copied).toBe(FULL_MESSAGE);
     expect(copied.split("\n")).toHaveLength(5);
-    expect(copied).not.toContain("more — Copy message");
+    expect(copied).not.toContain("shown — Copy message");
   });
 
   it("renders the CAPPED message, so the field changes nothing on screen", async () => {
@@ -307,9 +309,12 @@ describe("AC8 — copyMessage is what the clipboard gets", () => {
     renderHost();
     raiseCapped();
 
-    const message = await screen.findByText(/\+3 more — Copy message for the full list\./);
+    const message = await screen.findByText(/1 of 5 shown — Copy message for all\./);
     expect(message.textContent).toBe(CAPPED_MESSAGE);
     expect(message.textContent).not.toContain("lg-board-e");
+    // MUTANT KILLED: a host that reorders or re-joins the message could move
+    // the notice below the clip, which is the defect round 2 measured.
+    expect(message.textContent!.split("\n")[0]).toBe(NOTICE);
   });
 
   it("falls back to message for every toast that carries no copyMessage", async () => {

@@ -16,6 +16,9 @@
  * so the board stays the surface it was at 215 open items under one initiative.
  */
 
+import fs from "node:fs";
+import path from "node:path";
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -328,22 +331,37 @@ describe("Start now (AC11)", () => {
 
 /**
  * lg-work-model-2935 AC7/AC8 — the refusal toast at the volume the live boards
- * actually produce.
+ * actually produce, with the notice where the clamp cannot hide it.
  *
- * `.toast__message` is clipped to `max-height: 5.8em` (`ToastHost.css:77-83`),
- * about four lines at 380px, while `init-always-on-2` holds 36 of its 102 open
- * items (measured 2026-12-07). An unbounded `refused.map(refusalLine).join("\n")`
- * therefore puts 36 lines into a box that shows four and says nothing about the
- * other 32 — a silent failure wearing a warning's clothes.
+ * `.toast__message` is clipped to `max-height: 5.8em` (`ToastHost.css:77-83`).
+ * MEASURED on the live board (Playwright, evidence 08294f96-8e4f-4a62-90c5-ac6522c255cf):
+ * the toast content box is **258px**, not the 380px round 1's arithmetic
+ * assumed; at `--fs-small` 12px x line-height 1.45 the clamp is four 17.4px
+ * lines (69.6px), and ONE ~110-character refusal line wraps to about three of
+ * them. `init-always-on-2` holds 36 of its 102 open items.
  *
- * So the rendered message carries the first 2 refusal lines plus exactly one
- * counted trailer, and the UNCAPPED list goes on `copyMessage`, because
- * `ToastHost.tsx:163` copies `toast.message` and a capped message would make
- * the trailer's own promise false — the operator would copy the two lines
- * already on screen.
+ * So round 1's "two lines then a counted trailer" laid the trailer out at
+ * 88-120px — entirely below the clip (clientHeight 70 vs scrollHeight 122).
+ * Three of five refusals AND the notice of their existence were hidden: the
+ * silent failure AC7 exists to remove, reproduced by the control meant to fix
+ * it.
+ *
+ * The contract these tests pin instead:
+ *
+ *  - the truncation notice is the FIRST line, never the last, so it can never
+ *    be the part that overflows whatever a refusal line's length turns out to
+ *    be;
+ *  - at most `REFUSALS_SHOWN = 1` refusal line follows it;
+ *  - `.toast__message` carries `white-space: pre-line`, so the newline-joined
+ *    lines render as lines rather than one run-on blob;
+ *  - the UNCAPPED list goes on `copyMessage`, because `ToastHost.tsx:163`
+ *    copies the toast and a capped message would make the notice's own promise
+ *    false.
  */
 
-const TRAILER = (n: number) => `+${n} more — Copy message for the full list.`;
+/** The truncation notice AC7 names, rendered only when refused > shown. */
+const NOTICE = (shown: number, refused: number) =>
+  `${shown} of ${refused} shown — Copy message for all.`;
 
 /** Every line of the toast the board actually pushed. */
 function toastLines(): string[] {
@@ -401,55 +419,79 @@ async function startBatch(outcomes: Record<string, StartWorkOutcome>) {
   await waitFor(() => expect(toasts()).toHaveLength(1));
 }
 
-describe("AC7 — the refusal toast is capped, and says that it is", () => {
-  it("renders 2 refusal lines and one counted trailer for a batch of 5", async () => {
+describe("AC7 — the notice comes first, and one refusal line follows it", () => {
+  it("renders the notice FIRST and exactly one refusal line for a batch of 5", async () => {
     await startBatch(heldRefusals(5));
 
     const lines = toastLines();
-    expect(lines).toHaveLength(3);
-    expect(lines[2]).toBe(TRAILER(3));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe(NOTICE(1, 5));
+    expect(lines[1]).toBe(`lg-board-held-0: ${NO_CRITERIA.reasons.no_criteria} — Add criteria`);
   });
 
-  it("counts the trailer as refused − 2, not refused − 1 and not the batch size", async () => {
-    // MUTANT KILLED: `+${refused.length - 1} more` and `+${ticketIds.length - 2}
-    // more` both read plausibly and both lie. 36 refusals of 102 selected is
-    // "+34 more", and an operator who copies and counts 36 lines against a
-    // trailer promising 35 has been told the wrong thing by the control that
-    // exists to stop exactly that.
+  it("puts the notice at index 0, not after the refusal lines", async () => {
+    // MUTANT KILLED, and it is the one this round exists to kill: appending the
+    // notice AFTER the shown lines (round 1's implementation) passes every
+    // "contains the notice" and "has N lines" assertion while laying the notice
+    // out at 88-120px inside a box clipped at 70px. The operator is then never
+    // told that four of five refusals are missing. Order is the behaviour.
+    await startBatch(heldRefusals(5));
+
+    const lines = toastLines();
+    expect(lines.findIndex((l) => l.includes("Copy message for all"))).toBe(0);
+    expect(lines[lines.length - 1]).not.toMatch(/Copy message for all/);
+  });
+
+  it("shows ONE refusal line, not two", async () => {
+    // MUTANT KILLED: `REFUSALS_SHOWN = 2` with the notice moved to the front
+    // still overflows — two ~110-character lines are ~6 visual lines in a
+    // 4-line box — so the count had to come down WITH the position. Asserted
+    // as the absence of the second refusal's id rather than only as a length,
+    // because a length assertion passes if the notice is dropped instead.
+    await startBatch(heldRefusals(5));
+
+    const message = toasts()[0].message;
+    expect(message).toContain("lg-board-held-0");
+    expect(message).not.toContain("lg-board-held-1");
+  });
+
+  it("counts the notice as shown-of-refused, not of the batch size", async () => {
+    // MUTANT KILLED: `${shown} of ${ticketIds.length} shown` reads plausibly
+    // and lies — 7 refusals out of a 103-item board becomes "1 of 103 shown",
+    // and the operator who copies and counts 7 lines has been told the wrong
+    // thing by the one control meant to stop that.
     await startBatch({ ...heldRefusals(7), fine: outcome() });
 
-    expect(toastLines()[2]).toBe(TRAILER(5));
+    expect(toastLines()[0]).toBe(NOTICE(1, 7));
   });
 
-  it("shows every line and no trailer at exactly 2 refusals", async () => {
-    // The boundary. MUTANT KILLED: an unconditional trailer renders
-    // "+0 more — Copy message for the full list." under a complete list.
+  it("renders the notice at exactly 2 refusals", async () => {
+    // The boundary round 1 got wrong at a different N: with the cap at 2, a
+    // 2-refusal batch rendered no notice at all and still overflowed. At
+    // REFUSALS_SHOWN = 1 the notice fires from 2 upward.
     await startBatch(heldRefusals(2));
 
     const lines = toastLines();
     expect(lines).toHaveLength(2);
-    expect(toasts()[0].message).not.toMatch(/more — Copy/);
+    expect(lines[0]).toBe(NOTICE(1, 2));
   });
 
-  it("shows the single line and no trailer at 1 refusal", async () => {
+  it("renders NO notice at exactly 1 refusal", async () => {
+    // The other boundary. MUTANT KILLED: an unconditional notice renders
+    // "1 of 1 shown — Copy message for all." above a list that omits nothing.
     await startBatch({ ...heldRefusals(1), fine: outcome() });
 
-    expect(toastLines()).toHaveLength(1);
-    expect(toasts()[0].message).not.toMatch(/more/);
+    const lines = toastLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toMatch(/shown/);
+    expect(toasts()[0].message).not.toMatch(/Copy message for all/);
   });
 
-  it("says '+1 more' at 3 refusals rather than pluralising it away", async () => {
-    // The other boundary: the first batch the cap fires on at all.
-    await startBatch(heldRefusals(3));
-
-    expect(toastLines()[2]).toBe(TRAILER(1));
-  });
-
-  it("keeps the first 2 REFUSAL lines, never the first 2 outcomes", async () => {
-    // MUTANT KILLED: capping `Object.entries(outcome).slice(0, 2)` before
+  it("keeps the surviving line a REFUSAL line, never the first outcome", async () => {
+    // MUTANT KILLED: capping `Object.entries(outcome).slice(0, 1)` before
     // filtering for refusals renders a line for a ticket that started fine —
-    // or, where the first two outcomes both queued, an empty message under a
-    // title claiming refusals. Interleaved on purpose, because a live batch is.
+    // or, where the first outcome queued, an empty message under a title
+    // claiming refusals. Interleaved on purpose, because a live batch is.
     await startBatch({
       aqueued: outcome(),
       bheld: outcome({ status: "refused", detail: "held", start_hold: NO_CRITERIA }),
@@ -459,24 +501,25 @@ describe("AC7 — the refusal toast is capped, and says that it is", () => {
     });
 
     const lines = toastLines();
-    expect(lines).toHaveLength(3);
-    expect(lines[0]).toContain("lg-board-bheld");
-    expect(lines[1]).toContain("not ready: waiting");
-    expect(lines.join("\n")).not.toContain("aqueued");
-    expect(lines[2]).toBe(TRAILER(1));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe(NOTICE(1, 3));
+    expect(lines[1]).toContain("lg-board-bheld");
+    expect(toasts()[0].message).not.toContain("aqueued");
   });
 
-  it("keeps each surviving line whole — id, reason and clear action", async () => {
+  it("keeps the surviving line whole — id, reason and clear action", async () => {
     // MUTANT KILLED: capping by CHARACTERS rather than by lines passes a
-    // "at most 3 lines" assertion while cutting a reason mid-sentence.
+    // "two lines" assertion while cutting a reason mid-sentence — which is
+    // exactly what the clamp was already doing invisibly.
     await startBatch(heldRefusals(5));
 
-    const [first] = toastLines();
-    expect(first).toBe(`lg-board-held-0: ${NO_CRITERIA.reasons.no_criteria} — Add criteria`);
+    expect(toastLines()[1]).toBe(
+      `lg-board-held-0: ${NO_CRITERIA.reasons.no_criteria} — Add criteria`,
+    );
   });
 
   it("titles the toast with the TRUE refused count, not the capped one", async () => {
-    // MUTANT KILLED: building the title from the capped list reads "2 of N not
+    // MUTANT KILLED: building the title from the capped list reads "1 of N not
     // started" on a batch where seven did not start — the count is the one
     // number the operator reads before deciding whether to copy anything.
     // Only the refused half is asserted: the requested half is `ticketIds`,
@@ -487,27 +530,78 @@ describe("AC7 — the refusal toast is capped, and says that it is", () => {
   });
 });
 
+describe("AC7 — the newlines have to render as newlines", () => {
+  // The message is newline-joined, and `.toast__message` was `white-space:
+  // normal`, which COLLAPSES "\n" to a space: notice and refusal ran together
+  // into one blob, so "the notice is the first line" was true of the string
+  // and false of the surface. jsdom lays nothing out and cannot see this, so
+  // the declaration is read off the stylesheet — the same seam
+  // `ToastHostAdversarial.test.tsx` uses.
+  const css = fs
+    .readFileSync(path.resolve(__dirname, "../../../ToastHost.css"), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+
+  function block(selector: string): string {
+    const at = css.indexOf(`${selector} {`);
+    expect(at).toBeGreaterThanOrEqual(0);
+    return css.slice(at, css.indexOf("}", at));
+  }
+
+  it("gives .toast__message white-space: pre-line", () => {
+    expect(block(".toast__message")).toMatch(/white-space:\s*pre-line\s*;/);
+  });
+
+  it("leaves the 5.8em clamp on .toast__message exactly as it was", () => {
+    // MUTANT KILLED: raising or dropping the clamp is the remedy AC7's
+    // out_of_scope rejects — it is shared by every toast in the app, and it is
+    // the premise the cap serves. Widening it moves the silent clip to a
+    // longer message rather than removing it.
+    const declarations = block(".toast__message");
+    expect(declarations).toMatch(/max-height:\s*5\.8em\s*;/);
+    expect(declarations).toMatch(/overflow:\s*hidden\s*;/);
+  });
+
+  it("leaves .toast__path-part's own nowrap governing inside path spans", () => {
+    // MUTANT KILLED: implementing `pre-line` by setting it on a shared parent
+    // rule, or by removing the path part's `nowrap`, re-opens
+    // lg-external-harness-954's path-cut-mid-identifier defect.
+    expect(block(".toast__path-part")).toMatch(/white-space:\s*nowrap\s*;/);
+  });
+});
+
 describe("AC8 — the clipboard carries the whole list", () => {
   it("puts every refusal line on copyMessage, uncapped", async () => {
-    // Without this the trailer is a false statement: `ToastHost` copies
-    // `toast.message`, so a capped message means Copy hands back the same two
-    // lines already on screen.
+    // Without this the notice is a false statement: `ToastHost` copies the
+    // toast, so a capped message means Copy hands back the one line already on
+    // screen.
     await startBatch(heldRefusals(5));
 
     const full = copyMessage();
     expect(full).toBeDefined();
     expect(full!.split("\n")).toHaveLength(5);
     expect(full).toContain("lg-board-held-4");
-    expect(full).not.toMatch(/more — Copy/);
+  });
+
+  it("never puts the NOTICE line on copyMessage", async () => {
+    // MUTANT KILLED: `copyMessage: shown.concat(rest).join("\n")`, or building
+    // the copy list after the notice is unshifted onto the same array, pastes
+    // "1 of 5 shown — Copy message for all." into the operator's clipboard. The
+    // notice describes the toast; it does not belong to the list.
+    await startBatch(heldRefusals(5));
+
+    expect(copyMessage()).not.toMatch(/Copy message for all/);
+    expect(copyMessage()!.split("\n")[0]).toBe(
+      `lg-board-held-0: ${NO_CRITERIA.reasons.no_criteria} — Add criteria`,
+    );
   });
 
   it("leaves copyMessage carrying the list even when nothing was capped", async () => {
     // MUTANT KILLED: setting `copyMessage` only on the capped branch leaves
     // `ToastHost` falling back to `message`, which is correct today and silently
     // stops being correct the moment the cap moves.
-    await startBatch(heldRefusals(2));
+    await startBatch({ ...heldRefusals(1), fine: outcome() });
 
-    expect(copyMessage()?.split("\n")).toHaveLength(2);
+    expect(copyMessage()?.split("\n")).toHaveLength(1);
   });
 
   it("does not cap copyMessage at some other number", async () => {
@@ -517,7 +611,7 @@ describe("AC8 — the clipboard carries the whole list", () => {
     await startBatch(heldRefusals(9));
 
     expect(copyMessage()!.split("\n")).toHaveLength(9);
-    expect(toastLines()).toHaveLength(3);
+    expect(toastLines()).toHaveLength(2);
   });
 
   it("announces itself as a warning in a live region", async () => {
