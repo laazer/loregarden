@@ -209,17 +209,90 @@ def _load_check(root: Path, relative: Path = _CHECK) -> ModuleType | None:
     return module
 
 
-def _fix_coverage_problems(root: Path, args: list[str], body: str) -> list[str]:
-    """The fix coverage check's findings, or [] where this checkout has no such check.
+def _load_fix_check(root: Path) -> ModuleType | None:
+    """The fix coverage check, or `Unreadable` when it cannot import its own siblings.
+
+    The hook is plugin-dispatched, so this file and the repository's
+    `.github/scripts/` are versioned independently: a checkout whose check script
+    expects a sibling module it does not carry raises `ImportError` from its module
+    body (lg-carry-product-1384). That is a version skew, not a broken repository,
+    so it degrades to a note. Nothing broader is caught: a check script that fails
+    any other way — a syntax error, a failing module body, a missing third-party
+    import — must not be reported as a skew, because a hook that calls every
+    failure a skew reports none of them.
+    """
+    try:
+        return _load_check(root, _FIX_CHECK)
+    except ImportError as exc:
+        raise Unreadable(f"{_FIX_CHECK} cannot import what it needs: {exc}") from exc
+
+
+def _fix_coverage_problems(root: Path, args: list[str], body: str) -> tuple[list[str], str]:
+    """(findings, the accepted Prevention shape) for the fix coverage check.
+
+    ([], "") where this checkout has no such check. The shape is read off the
+    check module rather than worded here, so this hint cannot teach a spelling
+    the check refuses the way its python-only `path::test_name` did
+    (lg-carry-product-1384). A check predating that shared shape has no such
+    attribute, and the shape is read as a mapping lookup rather than an attribute
+    so the absence is a value this can report instead of an `AttributeError` that
+    stopped the whole precheck.
 
     The title comes from `--title`; an edit that sends none can only be checked
     on a section it already carries, which is also what CI checks it on unless
     the PR's existing title is a fix.
     """
-    check = _load_check(root, _FIX_CHECK)
+    check = _load_fix_check(root)
     if check is None:
-        return []
-    return check.problems(_option(args, "--title", "-t") or "", body, root)
+        return [], ""
+    shape = vars(check).get("PREVENTION_SHAPE")
+    if shape is None:
+        raise Unreadable(
+            f"{_FIX_CHECK} declares no PREVENTION_SHAPE, so it is from a different "
+            "checkout than this hook"
+        )
+    found = check.problems(_option(args, "--title", "-t") or "", body, root)
+    return found, shape
+
+
+def _did_not_run(exc: Exception) -> str:
+    """The note for a check this hook could not run, naming what stopped it."""
+    return (
+        f"The PR description precheck did not run ({exc}). If this PR touches "
+        "client/src/pages or client/src/components, its description needs a "
+        "'## User-facing surfaces' section (Question, Action, Real data with a number; "
+        "see .github/pull_request_template.md) or the 'PR UX section' CI check fails. "
+        "If its title is a fix, it needs a '## Fix coverage' section (Existing, Re-entry, "
+        "Prevention, Learning) or the 'PR fix coverage' CI check fails."
+    )
+
+
+def _messages(
+    found: list[str], fix_found: list[str], prevention_shape: str, note: str | None
+) -> list[str]:
+    """What the agent is told: each half's findings, plus a note for a half that could
+    not run."""
+    messages = []
+    if found:
+        messages.append(
+            "The 'PR UX section' CI check would fail on this description:\n- "
+            + "\n- ".join(found)
+            + "\n\nAdd a '## User-facing surfaces' section with **Question:**, **Action:** and "
+            "**Real data:** (a measured number from `task sandbox`, or `task sandbox -- --seeded`), "
+            "or **No user-visible change:** <reason>. Template: .github/pull_request_template.md."
+        )
+    if fix_found:
+        messages.append(
+            "The 'PR fix coverage' CI check would fail on this description:\n- "
+            + "\n- ".join(fix_found)
+            + "\n\nAdd a '## Fix coverage' section with **Existing:**, **Re-entry:** (a "
+            "registered invariant in backticks), **Prevention:** (a test, "
+            f"{prevention_shape}) and **Learning:**, or **Not a state bug:** <reason>. "
+            "See CLAUDE.md 'Fixing a bad state'."
+        )
+    if note is not None:
+        messages.append(note)
+    return messages
 
 
 def decide(payload: dict) -> tuple[str | None, str] | None:
@@ -245,7 +318,6 @@ def decide(payload: dict) -> tuple[str | None, str] | None:
         if body is None:
             return None
         found = check.problems(body, _changed(workdir, args))
-        fix_found = _fix_coverage_problems(root, args, body)
     except NeedsLiteral as exc:
         return "deny", (
             f"The PR description precheck cannot read `{exc}`: it is a shell variable or "
@@ -253,34 +325,23 @@ def decide(payload: dict) -> tuple[str | None, str] | None:
             "literal path so the description is checked before the PR opens."
         )
     except (Unreadable, ValueError) as exc:  # ValueError: shlex on unbalanced quotes
-        return None, (
-            f"The PR description precheck did not run ({exc}). If this PR touches "
-            "client/src/pages or client/src/components, its description needs a "
-            "'## User-facing surfaces' section (Question, Action, Real data with a number; "
-            "see .github/pull_request_template.md) or the 'PR UX section' CI check fails. "
-            "If its title is a fix, it needs a '## Fix coverage' section (Existing, Re-entry, "
-            "Prevention, Learning) or the 'PR fix coverage' CI check fails."
-        )
-    messages = []
-    if found:
-        messages.append(
-            "The 'PR UX section' CI check would fail on this description:\n- "
-            + "\n- ".join(found)
-            + "\n\nAdd a '## User-facing surfaces' section with **Question:**, **Action:** and "
-            "**Real data:** (a measured number from `task sandbox`, or `task sandbox -- --seeded`), "
-            "or **No user-visible change:** <reason>. Template: .github/pull_request_template.md."
-        )
-    if fix_found:
-        messages.append(
-            "The 'PR fix coverage' CI check would fail on this description:\n- "
-            + "\n- ".join(fix_found)
-            + "\n\nAdd a '## Fix coverage' section with **Existing:**, **Re-entry:** (a "
-            "registered invariant in backticks), **Prevention:** (`path::test_name`) and "
-            "**Learning:**, or **Not a state bug:** <reason>. See CLAUDE.md 'Fixing a bad state'."
-        )
+        return None, _did_not_run(exc)
+    # The fix coverage half is guarded alone. Both halves used to share the `try`
+    # above, so a check script this hook could not read discarded the 'PR UX
+    # section' half's findings too and let the command through entirely unchecked
+    # (lg-carry-product-1384).
+    note = None
+    try:
+        fix_found, prevention_shape = _fix_coverage_problems(root, args, body)
+    except Unreadable as exc:
+        fix_found, prevention_shape, note = [], "", _did_not_run(exc)
+    messages = _messages(found, fix_found, prevention_shape, note)
     if not messages:
         return None
-    return "deny", "\n\n".join(messages)
+    if found or fix_found:
+        return "deny", "\n\n".join(messages)
+    # Nothing to deny: the note is all there is, and the agent still needs it.
+    return None, "\n\n".join(messages)
 
 
 def main() -> int:

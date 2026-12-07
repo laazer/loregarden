@@ -27,6 +27,7 @@ run and a direct `/mcp` POST never reaches the bridge.
 from __future__ import annotations
 
 from loregarden.models.domain import Workspace
+from loregarden.services.memory_scope import require_bare_segment
 from loregarden.services.operations.spec import (
     Caller,
     Effect,
@@ -39,7 +40,7 @@ from loregarden.services.workflow_service import WorkflowService
 from loregarden.services.workspace_bootstrap import BootstrapReport, bootstrap_workspace
 from loregarden.services.workspace_github import GithubTarget
 from loregarden.services.workspace_repository import initialize_repository, inspect_workspace
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlmodel import Session
 
 #: The default every caller of `create_workspace` has always got.
@@ -65,6 +66,41 @@ class WorkspaceCreateRequest(_Arguments):
     """Which workflow its tickets run."""
     orchestration_profile_slug: str = ""
     """Optional orchestration profile; the workspace default when empty."""
+
+    @field_validator("slug")
+    @classmethod
+    def _slug_is_one_path_segment(cls, value: str) -> str:
+        """The slug becomes a directory name, so it is asked the one slug rule HERE.
+
+        `memory_scope.require_bare_segment` is that rule, and this calls it
+        rather than restating it: two spellings of one hazard drift, and the
+        second one to drift is the one nobody is reading. It used to be asked
+        only downstream, inside `graph_path_for_workspace`, so a slug like
+        `../other` was written to the `workspaces` row and refused later, at the
+        first memory write, as a `ValueError` raised at a caller who had not
+        supplied it (lg-carry-product-2951).
+
+        The words are this boundary's own, though. That function's message
+        argues about relocating a live workspace's graph file, which has not
+        happened at creation time, and `api/operation_routes` answers with
+        `include_context=False` — so every word the caller reads has to be in
+        the message itself.
+
+        `''` never reaches here: `min_length=1` refuses it first, and
+        `str_strip_whitespace` makes a whitespace-only slug the same refusal.
+        That matters, because `require_bare_segment("")` legitimately RETURNS
+        `''` — downstream it means "the shared base file".
+        """
+        try:
+            require_bare_segment(value)
+        except ValueError as exc:
+            raise ValueError(
+                f"workspace slug {value!r} cannot be a directory name: a workspace slug "
+                "must be a single path segment, because it becomes the directory holding "
+                "that workspace's memory graph. Allowed are letters, digits, `_`, `.` and "
+                "`-`; it must start with a letter, digit or `_`; `.` and `..` are refused"
+            ) from exc
+        return value
 
 
 class WorkspaceSlug(_Arguments):

@@ -42,6 +42,7 @@ from loregarden.services.agent_group_runs import (
     judged_stage_def,
 )
 from loregarden.services.artifact_service import record_blocking_issue
+from loregarden.services.artifact_write import write_artifact
 from loregarden.services.block_classification import looks_like_human_work
 from loregarden.services.block_settlement import BlockSettlement, RepairPolicy, settle_block
 from loregarden.services.criterion_settle_check import refuse_pass_with_unsettled
@@ -1033,25 +1034,18 @@ class OrchestrationCallbackService:
             # A plan names its files, so a sibling planned beside it can be
             # warned and ordered before either writes (`services.path_claims`).
             validate_plan_files(content)
-        artifact = Artifact(
-            ticket_id=ticket.id,
-            run_id=run_id,
-            kind=kind,
-            title=title,
-            content_json=json.dumps(content),
-            evidence_kind=evidence_kind,
-            commit_sha=commit_sha,
-        )
-        self.session.add(artifact)
-        self.session.commit()
-        event_bus.publish(
+        artifact = write_artifact(
             self.session,
-            EventType.ARTIFACT_CREATED,
-            workspace_id=ticket.workspace_id,
-            ticket_id=ticket.id,
-            run_id=run_id,
-            artifact_id=artifact.id,
-            payload={"kind": kind},
+            ticket,
+            Artifact(
+                ticket_id=ticket.id,
+                run_id=run_id,
+                kind=kind,
+                title=title,
+                content_json=json.dumps(content),
+                evidence_kind=evidence_kind,
+                commit_sha=commit_sha,
+            ),
         )
         if kind == ArtifactKind.PLAN:
             # Its files are claimed now, so an in-flight sibling claiming the

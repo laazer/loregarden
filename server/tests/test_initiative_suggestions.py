@@ -375,8 +375,8 @@ def test_a_failed_agent_turn_names_the_runtime_it_ran_under(client, themed):
             side_effect=RuntimeError("OAuth session expired"),
         ),
         mock.patch(
-            "loregarden.services.initiative_suggestion_agent.resolve_workspace_root",
-            return_value=mock.Mock(is_dir=mock.Mock(return_value=True)),
+            "loregarden.services.initiative_suggestion_agent.workspace_repo_exists",
+            return_value=True,
         ),
     ):
         res = client.post("/api/initiatives/suggestions/agent", json={})

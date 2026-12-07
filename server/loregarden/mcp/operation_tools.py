@@ -85,6 +85,12 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.OPEN_CLAIMS.value: OperationId.ASSERTED_CLAIMS_OPEN,
     # A stage's question to an earlier stage on its ticket.
     McpTool.ASK_EARLIER_STAGE.value: OperationId.STAGE_ASK,
+    # The three records a stage writes and a `missing_*` hold reads back. Each
+    # args model IS its record model, subclassed to add the ticket, and each
+    # refusal names that ticket (`spec.TicketNamedRefusal`).
+    McpTool.RECORD_VISUAL_QA_RESULT.value: OperationId.VISUAL_QA_RESULT_RECORD,
+    McpTool.RECORD_UX_ANSWERS.value: OperationId.UX_ANSWERS_RECORD,
+    McpTool.RECORD_FIX_COVERAGE.value: OperationId.FIX_COVERAGE_RECORD,
 }
 
 
@@ -155,6 +161,13 @@ TOOL_SHAPES: Mapping[str, ToolShape] = {
             }
         )
     ),
+    # The visual lane's amendment to this record, and the revision that makes
+    # it findable, are written by `amend_with_built_surface` and nothing else.
+    # `UxAnswers` carries both because that amendment re-validates the composed
+    # record; the design stage's door must carry neither, or the design agent
+    # could mint its own as-built block and clear the visual lane's hold with
+    # nobody having looked.
+    McpTool.RECORD_UX_ANSWERS.value: ToolShape(hidden=frozenset({"built_surface", "revision"})),
 }
 _WHOLE_MODEL = ToolShape()
 

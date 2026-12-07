@@ -143,6 +143,7 @@ from loregarden.services.invariant_registry import (
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+    WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
@@ -405,6 +406,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A probe once wrote three workspaces on temp-directory repos into the live
     # database (lg-milestone-that-1319); every sweep over workspaces met them.
     _invariant(LIVE_WORKSPACES_HAVE_REAL_REPOS),
+    # Report-only: a slug is a directory name, and only a person can move the
+    # memory graph directory a bad one points at.
+    _invariant(WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS),
     # Closing a ticket never touched its stages, so 361 of 466 closed tickets
     # still showed pending or blocked ones (lg-workflow-integrity-1328). The
     # flush guard closes them now; this repairs the backlog and reports a writer
