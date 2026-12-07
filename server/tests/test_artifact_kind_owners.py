@@ -26,9 +26,9 @@ The design these tests pin, so the implementer is not guessing at names:
 - **Called as the first statement of each agent-facing door**, not inside
   `OrchestrationCallbackService.attach_artifact`. Write authority is a property
   of the CALLER — did this string come from a model? — and not of the function.
-  `mcp/fix_coverage_tools.py:84`, `mcp/ux_answers_tools.py:66` and
-  `mcp/artifact_tools.py:62` all pass a reserved kind through that method as
-  CODE, so a guard there would break three working tools and need a
+  `services/operations/fix_coverage_operations.py`,
+  `services/operations/ux_answers_operations.py` and `mcp/artifact_tools.py:62`
+  all pass a reserved kind through that method as CODE, so a guard there would break three working tools and need a
   `platform_write=` keyword on a 14-caller method: a switch the next contributor
   flips to silence a refusal. The dedicated writers never reach the boundary
   guard at all, so AC4 holds by construction rather than by a branch.
@@ -61,7 +61,13 @@ from typing import Any, NamedTuple
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.mcp import artifact_tools, document_tools, fix_coverage_tools, ux_answers_tools
+from loregarden.mcp import (
+    artifact_tools,
+    document_tools,
+)
+from loregarden.mcp.tool_ids import McpTool
+from loregarden.mcp.tool_registry import EXTENDED_TOOLS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
@@ -75,6 +81,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.artifact_kind_owners import (
+    _INSTEAD,
     WRITER_OWNED_KINDS,
     refuse_if_writer_owned,
 )
@@ -97,6 +104,7 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 from tests.repo_paths import REPO_ROOT
 from tests.source_ast import parse_path, parse_source
+from tests.test_visual_qa_result_record import _payload as _a_captured_verdict
 
 PACKAGE = REPO_ROOT / "server" / "loregarden"
 
@@ -443,8 +451,10 @@ _KIND_WRITERS = frozenset({"attach_artifact", "write_document", "Artifact", "mak
 #:   `Artifact(...)` directly and bypassing the service method. GUARDED.
 #: - `services/orchestration_callbacks.py::attach_artifact` — the shared service
 #:   method, deliberately NOT guarded: 14 callers, three of which legitimately
-#:   pass a reserved kind as code (`mcp/fix_coverage_tools.py:84`,
-#:   `mcp/ux_answers_tools.py:66`, `mcp/artifact_tools.py:62`). It keeps its own
+#:   pass a reserved kind as code
+#:   (`services/operations/fix_coverage_operations.py`,
+#:   `services/operations/ux_answers_operations.py`, `mcp/artifact_tools.py:62`).
+#:   It keeps its own
 #:   narrower `UnresolvedArtifactKind` refusal, whose scope is every internal
 #:   caller and therefore wider than these doors.
 #: - `services/artifact_service.py::_upsert_artifact` — a private pass-through;
@@ -1111,20 +1121,38 @@ def test_a_refused_write_publishes_no_artifact_created_event(harness: _Harness):
 # AC4 the other way round: the guard must not break the writers that pass a
 # reserved kind as code. "By construction" is a claim about where the guard
 # sits, and the only thing that distinguishes it from a guard in the shared
-# service method is whether these three still work.
+# service method is whether these four still work.
+#
+# lg-carry-product-2709 R11 made it four. `record_visual_qa_result` now passes
+# `ArtifactKind.UX_ANSWERS` as code too, through
+# `ux_answers.amend_with_built_surface`, because the visual lane amends the
+# design record rather than reporting beside it. Updated here in the same
+# change, by name and by count, with no shim and no second code path.
 # --------------------------------------------------------------------------- #
 
+#: Every tool entry point that passes a reserved kind as CODE. The COUNT is
+#: asserted as well as the names: a fifth writer added without landing here is a
+#: writer nobody enumerated, which is the whole claim this census makes.
+CODE_PASSED_RESERVED_WRITERS = (
+    "loregarden_attach_evidence",
+    "loregarden_record_fix_coverage",
+    "loregarden_record_ux_answers",
+    "loregarden_record_visual_qa_result",
+)
 
-def test_the_three_tools_that_pass_a_reserved_kind_as_code_still_write_their_row(
+
+def test_the_four_tools_that_pass_a_reserved_kind_as_code_still_write_their_row(
     harness: _Harness,
 ):
-    """`attach_evidence`, `record_fix_coverage` and `record_ux_answers`.
+    """`attach_evidence`, `record_fix_coverage`, `record_ux_answers` and
+    `record_visual_qa_result`.
 
     Each is an agent tool that writes a RESERVED kind legitimately, passing it
     as code from the service that owns it — `evidence.ARTIFACT_KIND`,
-    `ArtifactKind.FIX_COVERAGE`, `ArtifactKind.UX_ANSWERS` — through
+    `ArtifactKind.FIX_COVERAGE`, `ArtifactKind.UX_ANSWERS` (twice over: the
+    design output, and the visual lane's amendment of it) — through
     `OrchestrationCallbackService.attach_artifact`. They are the entire reason
-    the guard is at the doors and not in that method, and the three tickets
+    the guard is at the doors and not in that method, and the four tickets
     whose stages break first if it moves.
 
     `test_no_keyword_was_added_to_the_shared_service_method` catches only the
@@ -1147,8 +1175,9 @@ def test_the_three_tools_that_pass_a_reserved_kind_as_code_still_write_their_row
         },
         run_id=None,
     )
-    next(iter(ux_answers_tools.HANDLERS.values()))(
+    execute_tool(
         session,
+        "loregarden_record_ux_answers",
         {
             "ticket_id": ticket.external_id,
             "no_change_reason": (
@@ -1156,8 +1185,9 @@ def test_the_three_tools_that_pass_a_reserved_kind_as_code_still_write_their_row
             ),
         },
     )
-    next(iter(fix_coverage_tools.HANDLERS.values()))(
+    execute_tool(
         session,
+        "loregarden_record_fix_coverage",
         {
             "ticket_id": ticket.external_id,
             "existing": "measured read-only on the live database; no forged receipt exists",
@@ -1172,10 +1202,30 @@ def test_the_three_tools_that_pass_a_reserved_kind_as_code_still_write_their_row
         },
     )
 
-    assert {"evidence", "ux_answers", "fix_coverage"} <= set(_artifact_kinds(harness)), (
-        f"the harness ticket carries {sorted(set(_artifact_kinds(harness)))}. A reserved kind "
-        "passed as CODE by the service that owns it must still be written: these three tools "
+    execute_tool(
+        session,
+        "loregarden_record_visual_qa_result",
+        {
+            "ticket_id": ticket.external_id,
+            "built_surface": {
+                "recorded_from": "client/src/pages/Review.tsx",
+                "measured_values": [{"name": "content max width", "value": "90rem"}],
+                "disposition": "ship",
+            },
+            **_a_captured_verdict(),
+        },
+    )
+
+    kinds = _artifact_kinds(harness)
+    assert {"evidence", "ux_answers", "fix_coverage", "visual_qa_result"} <= set(kinds), (
+        f"the harness ticket carries {sorted(set(kinds))}. A reserved kind "
+        "passed as CODE by the service that owns it must still be written: these four tools "
         "are why the guard belongs at the doors rather than in the method they share."
+    )
+    assert kinds.count("ux_answers") == 2, (
+        "the visual lane's amendment is the FOURTH code-passed write of a reserved kind: "
+        f"the ticket carries {kinds.count('ux_answers')} ux_answers row(s), not the design "
+        "output plus its amendment."
     )
 
 
@@ -2130,3 +2180,83 @@ def test_one_unreadable_receipt_does_not_change_the_pass_or_its_repeat(
     for violation in first:
         assert violation.entered_at is not None, f"{violation.detail} carries no entered_at"
         assert violation.detail.strip(), violation.subject_id
+
+
+# --------------------------------------------------------------------------- #
+# lg-carry-product-2709 R11: the write-authority list still DESCRIBES the
+# system. `_INSTEAD` is not documentation — it is the whole of what a refused
+# agent is told to do next, and R2 of the ticket that built this guard measured
+# the case where getting it wrong matters: two `handoff` rows were hand-written
+# after `write_handoff` refused them on a catalog gap.
+# --------------------------------------------------------------------------- #
+
+
+def test_the_instead_list_names_both_sanctioned_paths_for_a_ux_answers_row():
+    """R11. There are two legitimate writers of `ux_answers` now, and a refusal
+    that names one of them sends half the refused callers to the wrong door.
+
+    The visual lane refused at a free-form door and told only to call
+    `loregarden_record_ux_answers` would be told to write the design output it
+    is forbidden to touch.
+    """
+    instead = _INSTEAD[ArtifactKind.UX_ANSWERS.value]
+
+    assert "loregarden_record_ux_answers" in instead, instead
+    assert "loregarden_record_visual_qa_result" in instead, instead
+
+
+def test_the_instead_list_says_which_path_is_for_which_write():
+    """Both names in one string is not an answer unless the reader can tell
+    which is theirs. The design output and the as-built amendment are different
+    writes by different agents at different stages."""
+    instead = _INSTEAD[ArtifactKind.UX_ANSWERS.value]
+
+    design = instead.index("loregarden_record_ux_answers")
+    amendment = instead.index("loregarden_record_visual_qa_result")
+    assert "design" in instead[design:amendment].lower(), instead
+    assert "built" in instead[amendment:].lower() or "as-built" in instead[amendment:].lower(), (
+        instead
+    )
+
+
+def test_ux_answers_stays_a_writer_owned_kind():
+    """The wrong way to let the lane write the kind: unreserve it.
+
+    That would clear every test in this module for `ux_answers` and leave the
+    record a reader judges an agent by writable by that agent at four
+    free-form doors. The lane gets a FUNCTION in the owning service instead
+    (R8), not an exemption.
+    """
+    assert ArtifactKind.UX_ANSWERS.value in WRITER_OWNED_KINDS
+    assert WRITER_OWNED_KINDS[ArtifactKind.UX_ANSWERS.value] == "loregarden.services.ux_answers"
+
+
+def test_every_code_passed_writer_of_a_reserved_kind_is_enumerated_by_name_and_count():
+    """R11's "by name and by count", as a list this module owns.
+
+    The count is the part that cannot be got right by accident: a fifth tool
+    that passes a reserved kind as code and does not land here is a writer
+    nobody enumerated, and the census above would still be green.
+    """
+    assert len(CODE_PASSED_RESERVED_WRITERS) == 4, CODE_PASSED_RESERVED_WRITERS
+    assert "loregarden_record_visual_qa_result" in CODE_PASSED_RESERVED_WRITERS
+    # Tied to tools that exist: a census of names nobody can reach is a list,
+    # not a census, and a typo in it would never be found.
+    reachable = set(EXTENDED_TOOLS) | {tool.value for tool in McpTool}
+    assert set(CODE_PASSED_RESERVED_WRITERS) <= reachable, sorted(
+        set(CODE_PASSED_RESERVED_WRITERS) - reachable
+    )
+
+
+def test_an_agent_supplied_ux_answers_kind_is_still_refused_after_the_lane_becomes_a_writer():
+    """The refusal the lane's new authority must not weaken.
+
+    Proven here as well as by the parametrised door census, because this is the
+    one kind whose authority list this ticket changes: a guard relaxed to let
+    the lane through at the door — rather than through the owning service —
+    would pass every other kind's tests and fail only this one.
+    """
+    with pytest.raises(ValueError) as refusal:
+        refuse_if_writer_owned(ArtifactKind.UX_ANSWERS.value)
+
+    assert "loregarden.services.ux_answers" in str(refusal.value)
