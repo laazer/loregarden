@@ -66,6 +66,7 @@ from loregarden.models.domain import (
     RunStatus,
     Ticket,
     TicketState,
+    WorkflowTemplate,
     WorkItemType,
     Workspace,
 )
@@ -73,11 +74,17 @@ from loregarden.services import run_resupervise
 from loregarden.services.artifact_service import list_ticket_artifacts
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.gate_runner import _run_command
+from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.process_identity import liveness, record_process_identity
 from loregarden.services.run_output_files import paths_for
+from loregarden.services.seed import seed_database
+from loregarden.services.stage_readiness import MissingInput, missing_inputs
 from loregarden.services.ticket_service import TicketService
+from loregarden.services.ticket_worktree import TicketCheckout
+from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session
+from sqlmodel import Session, select
+from tests.factories import make_workspace_ticket
 from tests.repo_paths import REPO_ROOT
 
 _SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
@@ -1024,78 +1031,78 @@ def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
 
 
 @pytest.fixture
-def control_plane_ticket_ready_for_gate(db_session: Session) -> Ticket:
-    """A ticket whose deliverable is declared control-plane-only, every criterion
-    settled against a named artifact revision, and no AgentRun has ever
-    succeeded at its `gate` stage.
+def missing_diff_refusal(db_session: Session, tmp_path: Path) -> MissingInput:
+    """The refusal a judge stage gets for an empty branch with nothing declared.
 
-    lg-code-knowledge-2653's shape: the branch is empty by design
-    (`no_diff_reason` set), so `stage_readiness` already waives the DIFF input
-    for verify/review. Nothing waives `gate_would_skip_work`'s separate
-    "an agent must have succeeded here" check, so this ticket can never reach
-    DONE through its own workflow no matter how fully its criteria are
-    answered for.
+    Built through the real path — a repository on a ticket branch cut from
+    `main` with no change of its own, and `stage_readiness` reading it with git
+    — so the strings asserted below are the ones an operator and an agent are
+    actually handed. In a fixture, not the test body: a setup failure here is an
+    ERROR, which `xfail` does not swallow, where the same failure in the body
+    would look exactly like a healthy open defect.
     """
-    from loregarden.models.domain import CriterionDisposition, CriterionSettlement
-
-    workspace = Workspace(slug="control-plane-gate", name="cp-gate", repo_path="/tmp")
+    repo = _repo(tmp_path / "cp-repo")
+    seed_database(db_session)
+    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one()
+    template = WorkflowTemplate(
+        slug="cp-repro",
+        name="Control plane repro",
+        stages_json=json.dumps(
+            [
+                {"key": "implement", "name": "Implement", "agent_id": "b", "order": 1},
+                {
+                    "key": "verify",
+                    "name": "Verify",
+                    "agent_id": "verifier",
+                    "order": 2,
+                    "stage_type": "verify",
+                    "required_inputs": ["diff"],
+                },
+                {"key": "done", "name": "Done", "order": 3, "terminal": True},
+            ]
+        ),
+    )
+    db_session.add(template)
+    db_session.flush()
+    workspace.workflow_template_id = template.id
+    workspace.repo_path = str(repo)
     db_session.add(workspace)
     db_session.commit()
-    db_session.refresh(workspace)
-
-    ticket = Ticket(
-        external_id="cp-gate-1",
-        title="A design artifact revision, with no tree diff by design",
-        state=TicketState.IN_PROGRESS,
-        workspace_id=workspace.id,
-        no_diff_reason="The deliverable is a workflow-template revision; nothing in the tree changes.",
-    )
-    db_session.add(ticket)
-    db_session.commit()
-    db_session.refresh(ticket)
-
-    criterion = "The revised template is the one named in the artifact"
-    ticket.acceptance_criteria_json = json.dumps([criterion])
-    db_session.add(ticket)
-
-    artifact = Artifact(
-        ticket_id=ticket.id, kind="design", title="Revised workflow template", content_json="{}"
-    )
-    db_session.add(artifact)
-    db_session.commit()
-    db_session.refresh(artifact)
-
-    db_session.add(
-        CriterionSettlement(
-            ticket_id=ticket.id,
-            criterion=criterion,
-            disposition=CriterionDisposition.MET,
-            evidence_artifact_id=artifact.id,
-            commit_sha="deadbeef",
-        )
-    )
-    db_session.commit()
-    db_session.refresh(ticket)
-    return ticket
+    ticket = make_workspace_ticket(db_session, "cp-repro-1")
+    OrchestrationService(db_session).ensure_workflow_instance(ticket, commit=True)
+    _, stages = resolve_ticket_stages(db_session, ticket)
+    verify = next(stage for stage in stages if stage.key == "verify")
+    with patch(
+        "loregarden.services.stage_readiness.resolve_ticket_checkout",
+        return_value=TicketCheckout(repo, "main"),
+    ):
+        [missing] = missing_inputs(db_session, ticket, verify)
+    return missing
 
 
 @pytest.mark.xfail(
     strict=True,
-    reason="lg-code-knowledge-2653 — open: gate_would_skip_work requires a SUCCEEDED "
-    "AgentRun at the gate stage key regardless of no_diff_reason or settled criteria, "
-    "so a control-plane-only ticket can never satisfy a required, non-skippable gate "
-    "through its normal workflow and the only exit is a hand-set state=done",
+    reason="lg-code-knowledge-2653 — open: the remedy for an empty branch offers only "
+    "'if its work lands in another repository by design', so a ticket whose deliverable "
+    "is control-plane state in THIS repository (an artifact revision, a ticket edit, a "
+    "workflow-template change) is described by no route the operator is shown; that is "
+    "what left lg-code-knowledge-2647 with nothing but a hand-close",
 )
-def test_a_control_plane_only_ticket_satisfies_its_gate_without_an_agent_run(
-    db_session: Session, control_plane_ticket_ready_for_gate: Ticket
+def test_a_missing_diff_remedy_names_the_control_plane_case_not_only_another_repository(
+    missing_diff_refusal: MissingInput,
 ) -> None:
-    """AC1/AC3: a settled criteria ledger plus the named artifact revision is
-    the gate's non-manual evidence for a ticket whose surface is not the tree.
+    """AC2. The two honest reasons an empty branch is correct are "the work is in
+    another repository" and "the deliverable is control-plane state in this one".
+    The refusal names the first and not the second, so the operator of a
+    control-plane-only ticket reads it as "nobody did the work".
+
+    Asserted VERBATIM because the words are the whole fix: the remedy must name
+    the case AND still point at the tool that records it.
     """
-    from loregarden.models.domain import WorkflowStageDef
-    from loregarden.services.gate_approvals import gate_would_skip_work
-
-    ticket = control_plane_ticket_ready_for_gate
-    gate_stage = WorkflowStageDef(key="gate", name="Quality Gate", agent_id="gatekeeper")
-
-    assert gate_would_skip_work(db_session, ticket, gate_stage) == ""
+    assert missing_diff_refusal.remedy == (
+        "Re-run the stage that writes the code, or close the ticket if nothing needed "
+        "changing. If this ticket's deliverable is not the tree — control-plane state "
+        "(an artifact revision, a ticket edit, a workflow-template change) or another "
+        "repository — say so with loregarden_update_ticket no_diff_reason=<why> and "
+        "requeue the ticket."
+    )
