@@ -19,9 +19,9 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
-from loregarden.mcp.admission import start_orchestration_admitted
 from loregarden.models.domain import OrchestrationRun, OrchestrationRunStatus
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.work_admission import OrchestrationStart, start_orchestration_admitted
 from sqlmodel import Session, col, select
 from tests.factories import make_workspace_ticket
 
@@ -39,7 +39,7 @@ def _start(session: Session, ticket_id: str, key: str | None = None):
     args = {"ticket_id": ticket_id, "driver": "external_mcp"}
     if key is not None:
         args["idempotency_key"] = key
-    return start_orchestration_admitted(session, svc, args)
+    return start_orchestration_admitted(session, svc, OrchestrationStart.model_validate(args))
 
 
 def test_a_retry_with_the_same_key_returns_the_original_run(db_session: Session):
@@ -116,7 +116,7 @@ def test_a_replay_takes_no_queue_slot(db_session: Session):
     assert reservation.slot_number is None
 
 
-def test_the_key_is_stamped_only_after_the_run_exists(db_session: Session):
+def test_a_start_that_raised_holds_no_key(db_session: Session):
     """A start that raises must leave no key claiming a run that was never
     created — otherwise the next retry replays a phantom."""
     ticket = make_workspace_ticket(db_session, "idem-6")

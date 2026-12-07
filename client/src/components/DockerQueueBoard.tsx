@@ -67,9 +67,9 @@ function formatDuration(seconds: number): string {
 /**
  * A projected wait, carrying how much it is worth.
  *
- * `≈` is a median of what these leases have actually cost; `≤` is a TTL nobody
- * has beaten yet. Rendering them identically would present a ceiling as a
- * prediction.
+ * `≈` is projected from what work like this has actually cost; `≤` is a TTL
+ * nobody has beaten yet. Rendering them identically would present a ceiling as
+ * a prediction.
  */
 function describeWait(row: DockerLeaseRow): string {
   if (row.estimated_wait_seconds === null) return "wait unknown";
@@ -77,19 +77,48 @@ function describeWait(row: DockerLeaseRow): string {
   return row.estimate_basis === "ttl_bound" ? `starts in ≤ ${amount}` : `starts in ≈ ${amount}`;
 }
 
+/**
+ * The range the wait is likely to fall in, or null when there is none to state
+ * or it is too narrow to read as one.
+ */
+function describeLikely(row: DockerLeaseRow): string | null {
+  const { estimated_wait_low_seconds: low, estimated_wait_high_seconds: high } = row;
+  if (low === null || high === null) return null;
+  const [from, to] = [formatDuration(low), formatDuration(high)];
+  return from === to ? null : `likely ${from}–${to}`;
+}
+
+/** When a waiter is expected to start: the figure, and how far off it may be. */
+function WaitForecast({ row }: { row: DockerLeaseRow }) {
+  const likely = describeLikely(row);
+  return (
+    <div className="queue-lane-item-timing">
+      <span>{describeWait(row)}</span>
+      {likely ? <span>{likely}</span> : null}
+    </div>
+  );
+}
+
 const POOL_PLACE: Record<CapacityShortfall["pool"], string> = {
   host: "on the machine",
   docker: "in Docker",
 };
 
-/** "needs 4 cpus, 3 cpus free on the machine" — the reason the head is not running. */
+/**
+ * "needs 4 cpus, 3 cpus free on the machine" — the reason the head is not running.
+ * When outside load is what took the cpus, it says so, or "0 free" beside a
+ * meter showing most of the pool unbooked reads as a bug.
+ */
 function describeShortfall(gaps: CapacityShortfall[]): string {
   return gaps
     .map((gap) => {
       const where = POOL_PLACE[gap.pool];
       if (gap.resource === "slots") return `needs a slot, none free ${where}`;
       const format = gap.resource === "cpus" ? formatCpus : formatMemory;
-      return `needs ${format(gap.needed)}, ${format(gap.free)} free ${where}`;
+      const free = `needs ${format(gap.needed)}, ${format(gap.free)} free ${where}`;
+      return gap.outside_load > 0
+        ? `${free} (${formatCpus(gap.outside_load)} busy outside the ledger)`
+        : free;
     })
     .join("; ");
 }
@@ -120,6 +149,7 @@ function liveChildren(row: DockerLeaseRow, holders: readonly DockerLeaseRow[]): 
 function holderStatus(row: DockerLeaseRow, children: readonly DockerLeaseRow[]): string {
   if (row.status === "orphaned") return "orphaned";
   if (row.last_probe_outcome && row.last_probe_outcome !== "ok") return "unverified";
+  if (row.activity?.looks_hung) return "may be hung";
   if (isRunParent(row) && children.length === 0) return "reserved, idle";
   return "holding";
 }
@@ -164,6 +194,8 @@ function PoolMeters({
         <CapacityMeter
           label={`${title} CPU`}
           used={inUse.cpus}
+          external={summary.external_cpus}
+          externalLabel="outside the ledger"
           total={ceiling.cpus}
           format={formatCpus}
         />
@@ -378,12 +410,18 @@ function HolderSlot({
           titleClass="queue-slot-title"
           detail={`${describeCost(row)}${row.compose_project ? ` · ${row.compose_project}` : ""}`}
         />
+        <PriorityNote row={row} />
         {row.last_probe_error ? (
           <div className="docker-slot-error" title={row.last_probe_error}>
             {row.last_probe_error}
           </div>
         ) : null}
         <HolderProgress row={row} />
+        {row.activity?.looks_hung ? (
+          <div className="docker-slot-error">
+            no CPU or progress for {formatDuration(row.activity.idle_seconds)}
+          </div>
+        ) : null}
         <div className="docker-slot-foot">
           <span className="docker-slot-expiry">
             {holderTiming(row, status === "reserved, idle")}
@@ -458,6 +496,19 @@ function WaitingAge({ row }: { row: DockerLeaseRow }) {
         </span>
       ) : null}
     </span>
+  );
+}
+
+/**
+ * Why a lease was put ahead of the line. A jump nobody can explain reads as
+ * the ledger misbehaving, so the reason is shown wherever the lease is.
+ */
+function PriorityNote({ row }: { row: DockerLeaseRow }) {
+  if (!row.priority_reason) return null;
+  return (
+    <div className="docker-priority-note" data-testid={`docker-priority-${row.lease_id}`}>
+      Prioritized: {row.priority_reason}
+    </div>
   );
 }
 
@@ -646,7 +697,8 @@ export function DockerQueueBoard({
         {/* One line, not one per slot: capacity is a single pool, so the next
             claim starts wherever room appears. */}
         <div className="queue-section-hint">
-          One shared line — strict order, no jumping the head
+          One shared line, in order. Prioritized claims go first, with their reason; an
+          agent&apos;s small claim may go first when the head would not wait for it
         </div>
       </div>
 
@@ -671,6 +723,7 @@ export function DockerQueueBoard({
                   titleClass="queue-lane-item-title"
                   detail={`${describePool(row)} · ${describeCost(row)}`}
                 />
+                <PriorityNote row={row} />
                 {index === 0 && headBlockedBy ? (
                   <div className="docker-queue-head-reason" data-testid="docker-head-reason">
                     Waiting: {headBlockedBy}
@@ -678,7 +731,7 @@ export function DockerQueueBoard({
                 ) : null}
               </div>
               <div className="docker-waiting-side">
-                <div className="queue-lane-item-timing">{describeWait(row)}</div>
+                <WaitForecast row={row} />
                 <WaitingAge row={row} />
               </div>
               <LeaseActions

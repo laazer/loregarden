@@ -15,7 +15,7 @@ integration branch itself. It runs the `repair` agent in a throwaway worktree
 detached at the branch's tip, mid-merge. The agent stages its resolution; this
 module writes the merge commit with `commit-tree`, signed as `git_merge_noco`
 signs, and moves the branch only when the commit holds both tips, no conflict
-marker, and passes the workspace gates on what it adds over the base. The move
+marker, and passes the workspace gates on what the resolution itself wrote. The move
 is a compare-and-swap, so a sibling that landed meanwhile is never lost; the
 next dispatch merges again.
 
@@ -23,9 +23,17 @@ The commit is not made with `git commit` because pre-commit grades the staged
 files, and a merge stages every file the base changed: a finding the base
 already carries refused the merge as if this turn wrote it
 (lg-milestone-that-491: three conflicts resolved, 214 tests green, refused for
-`enums.py` being over the size cap on `main`). The gates run here instead,
-scoped to the diff from the base tip, which is what the branch's own pull
-request to the base will be graded on.
+`enums.py` being over the size cap on `main`). The gates run here instead.
+
+They grade the resolution, not the branch. Graded only from the base tip, the
+branch's own commits were graded again under rules adopted after they landed:
+lor-shared-groundwork-52's turns resolved both conflicts and were refused twice
+for an `isinstance` and a silent except its children had landed weeks before,
+so every child in the tree stayed blocked on debt the merge did not write and
+could not clear. A line the resolution wrote is new against *both* tips, so it
+appears in a grading from the base tip and in one from the branch tip; only
+findings in both refuse the turn. The branch's own debt is graded where it
+belongs, once, on the tree's pull request to the base.
 
 The turn is recorded as an `AgentRun` on the tree's root, so the operator can
 read what it did, and its failures are what the attempt budget counts. When
@@ -44,7 +52,10 @@ import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from loregarden.agents.cli_adapters import CliInvocation
 from loregarden.agents.registry import REPAIR_AGENT_ID, get_agent
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.agents.usage_record import record_usage
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus, Ticket, Workspace, utcnow
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.cli_agent_runner import (
@@ -58,20 +69,28 @@ from loregarden.services.cli_auth_errors import format_cli_auth_hint, format_cli
 from loregarden.services.cli_output import extract_triage_reply
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.git_merge_noco import (
+    MoveRef,
     is_ancestor,
     read_branch_tips,
     rev,
     signs_commits,
 )
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_merge_budget import (
     INTEGRATION_MERGE_STAGE,
     harness_retry_at,
     merge_turn_refusal,
     refused_turns,
 )
-from loregarden.services.organization_gate_service import OrganizationScope, check_repo
+from loregarden.services.organization_gate_service import (
+    CheckerResult,
+    OrganizationScope,
+    check_merge_drops,
+    check_repo,
+)
 from loregarden.services.run_concurrency import new_run_code
+from loregarden.services.run_failure import set_run_status
 from loregarden.services.run_lease import lease_renewal
 from loregarden.services.run_log_stream import bootstrap_run_log, finalize_run_log_artifact
 from sqlmodel import Session
@@ -183,6 +202,7 @@ def merge_base_by_agent(
             # 2026-10-16).
             with lease_renewal(run.id):
                 resolution, reply = _merge_in_worktree(
+                    session,
                     workspace,
                     root,
                     run,
@@ -195,6 +215,14 @@ def merge_base_by_agent(
                     # and what it said, so it is not the same turn again.
                     refused=_previous_turn(refused[-1]) if refused else "",
                     about=about,
+                    move=mover(
+                        session,
+                        workspace,
+                        writer="integration_merge_agent.merge_turn",
+                        why=f"merge {base} into {branch} (turn {run.run_code})",
+                        run_id=run.id,
+                        repo_root=repo_root,
+                    ),
                 )
         except Exception as exc:
             # Loregarden's own failure, not the agent's: settle the run so it
@@ -246,13 +274,17 @@ def _start_run(
 
 
 def _finish_run(session: Session, run: AgentRun, resolution: MergeResolution, reply: str) -> None:
-    run.status = RunStatus.SUCCEEDED if resolution.ok else RunStatus.FAILED
-    if not resolution.ok:
-        if resolution.kind is None:
-            # Every failure path below names its kind; one that does not is
-            # counted, so a missed path costs a retry rather than buying endless ones.
-            logger.warning("Merge turn %s failed without a kind; counting it", run.run_code)
-        run.failure_kind = resolution.kind or BlockKind.WORK
+    if not resolution.ok and resolution.kind is None:
+        # Every failure path below names its kind; one that does not is
+        # counted, so a missed path costs a retry rather than buying endless ones.
+        logger.warning("Merge turn %s failed without a kind; counting it", run.run_code)
+    # Merge settles skip complete_run; close UNKNOWN for never-spawned turns.
+    ensure_terminal_usage_status(session, run)
+    set_run_status(
+        run,
+        RunStatus.SUCCEEDED if resolution.ok else RunStatus.FAILED,
+        failure_kind=resolution.kind or BlockKind.WORK,
+    )
     run.stdout = reply
     run.stderr = "" if resolution.ok else resolution.detail[:4000]
     run.finished_at = utcnow()
@@ -271,6 +303,7 @@ def _finish_run(session: Session, run: AgentRun, resolution: MergeResolution, re
 
 
 def _merge_in_worktree(
+    session: Session,
     workspace: Workspace,
     root: Ticket,
     run: AgentRun,
@@ -282,6 +315,7 @@ def _merge_in_worktree(
     files: tuple[str, ...],
     refused: str,
     about: str,
+    move: MoveRef,
 ) -> tuple[MergeResolution, str]:
     branch_sha, base_sha = tips
     holder = Path(tempfile.mkdtemp(prefix="loregarden-integration-merge-"))
@@ -297,6 +331,7 @@ def _merge_in_worktree(
         if merged.returncode != 0:
             # Exit 1 with conflicts is the expected start; the agent finishes it.
             turn = _attempt(
+                session,
                 workspace,
                 root,
                 run,
@@ -318,7 +353,7 @@ def _merge_in_worktree(
                     False, f"the merge turn failed ({turn.error}); {verdict.detail}", kind
                 ), turn.reply
             return verdict, turn.reply
-        return _move_branch(repo_root, tree, branch=branch, expected=branch_sha), turn.reply
+        return _move_branch(tree, branch=branch, expected=branch_sha, move=move), turn.reply
     finally:
         _remove_worktree(repo_root, tree)
         shutil.rmtree(holder, ignore_errors=True)
@@ -345,6 +380,7 @@ def _cli_refused(detail: str) -> bool:
 
 
 def _attempt(
+    session: Session,
     workspace: Workspace,
     root: Ticket,
     run: AgentRun,
@@ -363,6 +399,7 @@ def _attempt(
     try:
         return AgentTurn(
             reply=_run_agent(
+                session,
                 workspace,
                 root,
                 run,
@@ -415,7 +452,29 @@ def _settle(
     verdict = _verify(tree, branch_sha=branch_sha, base_sha=base_sha, files=files)
     if not verdict.ok:
         return verdict
-    return _grade(tree, base=base, base_sha=base_sha)
+    verdict = _keeps_branch_work(tree, branch=branch)
+    if not verdict.ok:
+        return verdict
+    return _grade(tree, base=base, base_sha=base_sha, branch_sha=branch_sha)
+
+
+def _keeps_branch_work(tree: Path, *, branch: str) -> MergeResolution:
+    """Refuse a resolution that deleted a file only ``branch`` added.
+
+    Such a file holds a landing the base has never had, and dropping it is a
+    person's decision (8ee19bc68 dropped lg-milestone-that-1316's six files
+    this way, and every ancestry check read them as held).
+    """
+    checked = check_merge_drops(tree, "HEAD")
+    if checked.ok:
+        return MergeResolution(True)
+    if not checked.findings:
+        return _unable(f"cannot check what the merge deleted: {checked.message}")
+    return _refused(
+        f"the merge deletes files only {branch} added, so the work they hold would never "
+        f"reach the base: {', '.join(checked.findings)}. Keep them; if dropping one is "
+        "right, leave its conflict unresolved and say why, so a person decides."
+    )
 
 
 def _paths(tree: Path, *args: str) -> tuple[str, str]:
@@ -475,6 +534,7 @@ def _commit_staged_merge(
 
 
 def _run_agent(
+    session: Session,
     workspace: Workspace,
     root: Ticket,
     run: AgentRun,
@@ -494,6 +554,18 @@ def _run_agent(
     if not agent:
         raise ValueError(f"Unknown integration merge agent: {REPAIR_AGENT_ID}")
     budget = resolve_agent_timeout(agent, INTEGRATION_MERGE_CLI_PROFILE.timeout_env)
+
+    def usage_sink(invocation: CliInvocation, stdout: str) -> None:
+        try:
+            record_usage(session, run, stdout=stdout, invocation=invocation)
+        except Exception:  # noqa: BLE001 — recorder must not become the turn's outcome
+            session.rollback()
+            logger.warning(
+                "Failed to record usage for merge turn %s; turn continues without figures",
+                run.id,
+                exc_info=True,
+            )
+
     return run_cli_agent_turn(
         INTEGRATION_MERGE_CLI_PROFILE,
         workspace=workspace,
@@ -513,6 +585,7 @@ def _run_agent(
         # Streamed into the run's log as it arrives: a turn killed by its timeout
         # still shows what it did (both turns on lg-milestone-that-1216 left nothing).
         thinking_sink=bootstrap_run_log(run),
+        usage_sink=usage_sink,
     )
 
 
@@ -573,6 +646,8 @@ def merge_brief(
         "they pass.\n\n"
         "## Do not\n"
         "- commit, push, switch branches, rebase, reset, or abort the merge;\n"
+        f"- delete a file that only `{branch}` added: it holds a landed ticket's work, and a "
+        "merge that drops it is refused;\n"
         "- build another checkout or worktree to compare test results against; a failure "
         "this merge did not cause is not yours to fix here;\n"
         "- run the whole suite, or rerun a test file that already passed;\n"
@@ -606,15 +681,25 @@ def _verify(
     return MergeResolution(True)
 
 
-def _grade(tree: Path, *, base: str, base_sha: str) -> MergeResolution:
-    """The workspace gates on what the merge at HEAD adds over the base tip.
+def _grade(tree: Path, *, base: str, base_sha: str, branch_sha: str) -> MergeResolution:
+    """The workspace gates on what the resolution at HEAD wrote.
 
-    `worktree` scope diffs from `merge-base(base_sha, HEAD)`, which is the base
-    tip itself once HEAD contains it, so the base's own content is never graded
-    here: only the branch's work and the resolution.
+    `worktree` scope diffs from `merge-base(<tip>, HEAD)`, which is the tip
+    itself once HEAD contains it. From the base tip that is the branch's work
+    plus the resolution; from the branch tip, the base's work plus the
+    resolution. The resolution is the only part of both, so a gate fails the
+    turn only with a finding both gradings report, or when it could not run in
+    either. Every gate is diff-scoped by location, so a finding on a line the
+    resolution wrote is the same text in both.
     """
-    results = check_repo(tree, OrganizationScope.WORKTREE, base=base_sha)
-    failing = [result for result in results if not result.ok]
+    from_base = check_repo(tree, OrganizationScope.WORKTREE, base=base_sha)
+    if all(result.ok for result in from_base):
+        return MergeResolution(True)
+    from_branch = {
+        result.checker: result
+        for result in check_repo(tree, OrganizationScope.WORKTREE, base=branch_sha)
+    }
+    failing = _resolution_failures(from_base, from_branch)
     if not failing:
         return MergeResolution(True)
     lines: list[str] = []
@@ -633,15 +718,38 @@ def _grade(tree: Path, *, base: str, base_sha: str) -> MergeResolution:
     return _unable(detail)
 
 
-def _move_branch(repo_root: Path, tree: Path, *, branch: str, expected: str) -> MergeResolution:
+def _resolution_failures(
+    from_base: list[CheckerResult], from_branch: dict[str, CheckerResult]
+) -> list[CheckerResult]:
+    """The gates the resolution fails: failing from both tips, findings in common.
+
+    A gate that passes from either tip passed on every line the resolution
+    wrote. A gate that ran in neither grading, or in only one, cannot be
+    narrowed and is kept whole: it is the turn's "could not grade", not a pass.
+    """
+    failing: list[CheckerResult] = []
+    for result in from_base:
+        other = from_branch.get(result.checker)
+        if result.ok or (other is not None and other.ok):
+            continue
+        if other is None or not (result.findings and other.findings):
+            failing.append(result)
+            continue
+        theirs = set(other.findings)
+        shared = [finding for finding in result.findings if finding in theirs]
+        if shared:
+            failing.append(replace(result, findings=shared))
+    return failing
+
+
+def _move_branch(tree: Path, *, branch: str, expected: str, move: MoveRef) -> MergeResolution:
     head = rev(tree, "HEAD")
-    moved = _git(repo_root, "update-ref", f"refs/heads/{branch}", head, expected)
-    if moved.returncode != 0:
+    refused = move(branch, head, expected)
+    if refused:
         # A sibling landed while the turn ran. Its work is kept; the next
         # dispatch finds the branch still behind the base and merges again.
         return _unable(
-            f"{branch} moved while the merge ran, so {head[:12]} was not applied: "
-            f"{_words(moved, 'git update-ref refused')}"
+            f"{branch} moved while the merge ran, so {head[:12]} was not applied: {refused}"
         )
     logger.warning("Merged the base into %s as %s (was %s)", branch, head[:12], expected[:12])
     return MergeResolution(True)

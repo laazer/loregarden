@@ -23,7 +23,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import FindingDisposition
-from loregarden.services.ticket_documents import DEFAULT_DOCUMENT_KIND
+from loregarden.services.ticket_documents import DEFAULT_DOCUMENT_KIND, MAX_ARTIFACT_LIST_LIMIT
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +182,33 @@ def coerce_tag_list(value: Any, *, field: str) -> list[str]:
     return _clean_items(value, field=field)
 
 
+def coerce_anchor_list(value: Any, *, field: str) -> list[str]:
+    """Symbol anchors: the same shapes tags take, but strings only.
+
+    An agent that sends the anchor RECORD (`[{"qualified_name": ...}]`) rather
+    than the name has asked for grounding, and `_clean_items`' `str(item)`
+    would turn that into an anchor literally named `{'qualified_name': ...}`
+    — refused later with a message quoting a dict. Rejecting it here is what
+    keeps the whole write from landing ungrounded or landing at all.
+
+    Duplicates collapse, order is the author's: a model repeating itself in a
+    comma list is not worth refusing a learning over, but two identical
+    records in the column name the same symbol twice on one line.
+    """
+    items = coerce_tag_list(value, field=field)
+    if isinstance(value, list):  # py-org: allow-isinstance - the raw argument's shape
+        for item in value:
+            if not isinstance(item, str):  # py-org: allow-isinstance - same
+                raise ValueError(f"{field} must be a list of symbol names, got {item!r}")
+    seen: set[str] = set()
+    unique: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return unique
+
+
 def coerce_optional_bool(value: Any) -> bool:
     if isinstance(value, bool):  # py-org: allow-isinstance
         return value
@@ -291,8 +318,18 @@ def normalize_force_release_docker_lease(args: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def normalize_prioritize_capacity_lease(args: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "lease_id": coerce_string(args.get("lease_id"), field="lease_id"),
+        "reason": coerce_string(args.get("reason"), field="reason"),
+    }
+
+
 def normalize_list_instances(args: dict[str, Any]) -> dict[str, Any]:
-    return {"project": coerce_optional_string(args.get("project"))}
+    return {
+        "project": coerce_optional_string(args.get("project")),
+        "template": coerce_optional_string(args.get("template")),
+    }
 
 
 def normalize_launch_instance(args: dict[str, Any]) -> dict[str, Any]:
@@ -312,13 +349,15 @@ def normalize_instance_status(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def normalize_restart_instance(args: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "instance_id": coerce_string(args.get("instance_id"), field="instance_id"),
+        "wait_seconds": coerce_optional_int(args.get("wait_seconds"), field="wait_seconds"),
+    }
+
+
 def normalize_stop_instance(args: dict[str, Any]) -> dict[str, Any]:
     return {"instance_id": coerce_string(args.get("instance_id"), field="instance_id")}
-
-
-#: Cap on one artifact listing. Documents sit on a handful of ancestors; a ticket
-#: with hundreds of run artifacts should be narrowed with `kind`, not paged.
-MAX_ARTIFACT_LIST_LIMIT = 200
 
 
 def _default_true(value: Any) -> bool:
@@ -353,6 +392,22 @@ def normalize_read_artifact(args: dict[str, Any]) -> dict[str, Any]:
     return {"artifact_id": coerce_string(args.get("artifact_id"), field="artifact_id")}
 
 
+#: `loregarden_survey_queue`'s list arguments, which the bridge may send as JSON text.
+_SURVEY_QUEUE_LISTS = ("workspace_slugs", "paths", "initiative_ids", "only_for")
+
+
+def normalize_survey_queue(args: dict[str, Any]) -> dict[str, Any]:
+    """Decode the list arguments; the operation's model validates the rest."""
+    return {
+        **args,
+        **{
+            field: coerce_string_list(args[field], field=field)
+            for field in _SURVEY_QUEUE_LISTS
+            if args.get(field) is not None
+        },
+    }
+
+
 #: Normalizers dispatched by table instead of another branch in the chain below.
 #:
 #: `execute_tool` got this seam first, as `EXTENDED_TOOLS` — the chain was past
@@ -370,13 +425,16 @@ TABLE_NORMALIZERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     McpTool.RELEASE_DOCKER_CAPACITY.value: normalize_release_docker_capacity,
     McpTool.DOCKER_CAPACITY_STATUS.value: normalize_docker_capacity_status,
     McpTool.FORCE_RELEASE_DOCKER_LEASE.value: normalize_force_release_docker_lease,
+    McpTool.PRIORITIZE_CAPACITY_LEASE.value: normalize_prioritize_capacity_lease,
     McpTool.LIST_INSTANCES.value: normalize_list_instances,
     McpTool.LAUNCH_INSTANCE.value: normalize_launch_instance,
     McpTool.INSTANCE_STATUS.value: normalize_instance_status,
+    McpTool.RESTART_INSTANCE.value: normalize_restart_instance,
     McpTool.STOP_INSTANCE.value: normalize_stop_instance,
     McpTool.WRITE_DOCUMENT.value: normalize_write_document,
     McpTool.LIST_ARTIFACTS.value: normalize_list_artifacts,
     McpTool.READ_ARTIFACT.value: normalize_read_artifact,
+    McpTool.SURVEY_QUEUE.value: normalize_survey_queue,
 }
 
 
@@ -396,6 +454,24 @@ FINDING_SCHEMA: dict[str, Any] = {
             "description": "Where a finding that does not block went.",
         },
         "ticket": {"type": "string", "description": "The ticket, for assigned_ticket."},
+        # The two parts of the provenance triple an agent can honestly answer.
+        # `registered_at` is deliberately NOT offered: where a classifier is
+        # wired is the one field the producer cannot know, so the control plane
+        # stamps it at admission (`finding_bar.finding_record`). Offering it
+        # would invite a model to fill in a module path it invented.
+        "inferred_by": {"type": "string", "description": "What inferred this finding."},
+        "confidence": {
+            "type": "number",
+            "description": "How sure, 0.0-1.0, when you derived one.",
+        },
+        "test": {
+            "type": "string",
+            "description": "A test you wrote that fails now because of it, as path::test_name.",
+        },
+        "judgment": {
+            "type": "string",
+            "description": "Only when no test can show it: why not.",
+        },
     },
     "required": ["summary"],
 }

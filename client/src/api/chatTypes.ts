@@ -6,6 +6,7 @@
 
 import type { ChatBranch, ChatFocus, FeatureLoop } from "./chatWorkbenchTypes";
 import type { ChatPart } from "../components/chat/primitives/types";
+import type { TicketReviewKit } from "./reviewApi";
 import type { TicketState, WorkspaceRuntimeSettings } from "./types";
 
 export interface AgentQuestionOption {
@@ -100,6 +101,11 @@ export interface Approval {
   stage_name: string;
   impact: string;
   checklist?: string[];
+  /**
+   * A workflow gate's review kit: what the stage before it captured for the
+   * person signing. When it has steps, `checklist` is those steps.
+   */
+  review_kit?: TicketReviewKit | null;
   route_options?: { key: string; name: string }[];
   ticket_id: string;
   ticket_external_id: string;
@@ -111,7 +117,9 @@ export interface Approval {
     | "rework_pause"
     | "stage_park"
     /** A stage blocked on a choice only a person should make; asked with options (749). */
-    | "block_decision";
+    | "block_decision"
+    /** A workflow agent's question it carried on past with a default (2710). */
+    | "operator_question";
   /** Present on `human_action`: what the agent prepared before handing over. */
   prepared_action?: PreparedAction | null;
   /** Set on a card the reference survey filed. */
@@ -144,11 +152,22 @@ export interface ApprovalHistoryItem {
   stage_key: string;
   stage_name: string;
   status: "approved" | "rejected" | "ignored";
-  /** "automation" for an auto_approve run's own sign-off; "" for a person. */
+  /** "automation" for an auto_approve run's own sign-off; "" for a person; "operator_relay" for an agent passing on their words. */
   resolved_by: string;
   resolved_at: string;
   ticket_id: string;
   ticket_external_id: string;
+  /** Mirrors `RelayRecord`: present when an agent answered with the operator's words. */
+  relay?: ApprovalRelay | null;
+}
+
+/** The operator's words an agent answered an inbox item with (`services/operator_relay_record.py`). */
+export interface ApprovalRelay {
+  operator_words: string;
+  /** Found in one of their Loregarden chat messages, or recorded as given from elsewhere. */
+  source: "loregarden_chat" | "outside_loregarden";
+  relayed_by: string;
+  message_id: string;
 }
 
 /** A file uploaded with a Home chat turn. Text is inlined for the agent; images go by path. */
@@ -181,6 +200,8 @@ export interface BaxterChatSessionSummary {
   updated_at: string;
 }
 
+export type BaxterChatThreadMode = "general" | "research";
+
 export interface BaxterChatSnapshot {
   id: string;
   workspace_id: string;
@@ -191,6 +212,8 @@ export interface BaxterChatSnapshot {
   /** Whose checkout and runtime the turns use; a global thread borrows one. */
   host_workspace_slug: string | null;
   title: string;
+  /** `research` threads search and read other projects and record what they find; they never edit code. */
+  mode: BaxterChatThreadMode;
   messages: TriageMessage[];
   /** Home-chat permission/question cards for the in-flight turn (also on the board). */
   pending_approvals?: Approval[];
@@ -222,6 +245,19 @@ export interface ChatWait {
   log_path: string;
   registered_at: string;
   deadline: string;
+  /** Last line the waited child wrote; "" before it writes one. */
+  log_line: string;
+  /** The thread's ticket's landing in flight; null when none, or not a ticket chat. */
+  landing: ChatWaitLanding | null;
+}
+
+/** A landing in flight on a wait's ticket. */
+export interface ChatWaitLanding {
+  /** Where it is, in one line. */
+  summary: string;
+  /** Tests through the running check, and its total, when the check reports them. */
+  done: number | null;
+  total: number | null;
 }
 
 /** What the resolved adapter can do. One matrix, shared by every chat surface. */
@@ -262,7 +298,9 @@ export type ChatAdvisoryCause =
   | "no_run_for_approvals"
   | "surface_is_read_only"
   | "aside_observer"
-  | "stage_run_in_flight";
+  | "stage_run_in_flight"
+  | "research_thread"
+  | "adapter_cannot_research";
 
 /**
  * The mode of the rail's next turn, with the reason and the way out.

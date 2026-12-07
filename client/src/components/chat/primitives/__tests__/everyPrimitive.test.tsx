@@ -23,6 +23,7 @@ const MINIMAL_PARTS: { [K in PrimitiveKind]: Extract<ChatPart, { primitive: K }>
   agent: { primitive: "agent", slug: "planner" },
   workflow: { primitive: "workflow", workflow_slug: "default" },
   gate: { primitive: "gate", ticket_id: "t1", stage_key: "verify" },
+  operator_question: { primitive: "operator_question", approval_id: "a1", ticket_id: "t1" },
   terminal: { primitive: "terminal", lines: [{ kind: "command", text: "ls" }] },
   edit: { primitive: "edit", content: "x" },
   calendar: {
@@ -40,13 +41,23 @@ const MINIMAL_PARTS: { [K in PrimitiveKind]: Extract<ChatPart, { primitive: K }>
   qa: { primitive: "qa", items: [{ id: "q", question: "Which?" }] },
   btw: { primitive: "btw", exchange_id: "e1", ticket_id: "t1", question: "Why?" },
   giphy: { primitive: "giphy", giphy_id: "abc" },
+  review_shots: {
+    primitive: "review_shots",
+    ticket_id: "1ea947ed-5a75-4e26-82f9-6d79c680e720",
+    shots: [{ capture_id: "9325d8f1ddf8464b9d645b2e8fc82569.png", caption: "Style sheet" }],
+  },
+  research_candidates: { primitive: "research_candidates", question_id: "q1" },
+  research_claim: { primitive: "research_claim", url: "https://github.com/acme/rigger", capability: "rigs" },
+  research_project: { primitive: "research_project", url: "https://github.com/acme/rigger" },
+  research_diff: { primitive: "research_diff", question_id: "q1" },
+  pr_cycle: { primitive: "pr_cycle", workspace_slug: "loregarden", branch: "chat/x" },
 };
 
 function renderPart(part: ChatPart) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>{renderChatPart(part, "part")}</MemoryRouter>
+      <MemoryRouter>{renderChatPart(part, "part", { laterUserReply: null })}</MemoryRouter>
     </QueryClientProvider>,
   );
 }

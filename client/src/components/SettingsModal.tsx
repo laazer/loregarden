@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 
 import { IconCloseButton } from "./IconCloseButton";
 
@@ -21,6 +21,7 @@ import {
   runtimeSettingsEqual,
 } from "./WorkspaceRuntimeFields";
 import { describeError } from "../state/toastStore";
+import { FallbackChainFields } from "./FallbackChainFields";
 import { GithubSyncPanel } from "./GithubSyncPanel";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
@@ -38,7 +39,7 @@ const TAB_HEADINGS: Record<SettingsTab, { eyebrow: string; title: string; subtit
   runtime: {
     eyebrow: "Workspace",
     title: "Agent runtime",
-    subtitle: "Default provider and model for stage agent runs",
+    subtitle: "Default provider and model for stage agent runs, and what they fall back to.",
   },
   memory: {
     eyebrow: "Agent memory",
@@ -101,7 +102,9 @@ export function SettingsModal({
 
   // Either tab's in-flight save holds the dialog open: dismissing mid-write
   // would leave the user with no idea whether it landed.
-  const busy = isSaving || setMemoryConfig.isPending;
+  const [chainSaving, setChainSaving] = useState(false);
+  const onChainSaving = useCallback((saving: boolean) => setChainSaving(saving), []);
+  const busy = isSaving || setMemoryConfig.isPending || chainSaving;
 
   useEffect(() => {
     if (!open) return;
@@ -221,6 +224,15 @@ export function SettingsModal({
               Workspace default uses each agent&apos;s registry CLI. Choose Claude, Cursor, or LM
               Studio to override for all stage runs in this workspace.
             </p>
+
+            {runtimeOptions && workspaceSlug ? (
+              <FallbackChainFields
+                workspaceSlug={workspaceSlug}
+                options={runtimeOptions}
+                disabled={isSaving}
+                onSavingChange={onChainSaving}
+              />
+            ) : null}
           </div>
 
           <div className="modal-footer">

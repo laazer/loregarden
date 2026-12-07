@@ -36,7 +36,10 @@ from loregarden.services.github_issue_sync import (
     sync_link,
     sync_workspace,
 )
+from loregarden.services.operations.github_issue_operations import IssueNotLinked
 from loregarden.services.ticket_service import TicketService
+from loregarden.testing.factories import make_ticket
+from pydantic import ValidationError
 from sqlmodel import Session, select
 from tests.github_fake import REPO, FakeGh
 
@@ -137,6 +140,46 @@ def test_publish_opens_an_issue_and_records_the_base(db_session: Session, gh: Fa
 def test_publishing_twice_is_refused(db_session: Session, gh: FakeGh, ticket: Ticket, linked):
     with pytest.raises(ValueError, match="already linked"):
         publish_ticket(db_session, ticket)
+
+
+def test_an_initiative_is_never_published(db_session: Session, gh: FakeGh):
+    initiative = make_ticket(
+        db_session,
+        workspace_id=None,
+        title="Cross-repo push",
+        work_item_type=WorkItemType.INITIATIVE,
+    )
+    with pytest.raises(ValueError):
+        publish_ticket(db_session, initiative)
+    assert gh.calls == []
+    assert link_for_ticket(db_session, initiative.id) is None
+
+
+def test_a_ticket_whose_workspace_cannot_be_found_is_not_published(
+    db_session: Session, gh: FakeGh, ticket: Ticket
+):
+    with (
+        patch("loregarden.services.github_issue_sync.workspace_for_ticket", return_value=None),
+        pytest.raises(LookupError),
+    ):
+        publish_ticket(db_session, ticket)
+    assert gh.calls == []
+
+
+def test_publishing_a_finished_ticket_closes_the_issue_it_opens(
+    db_session: Session, gh: FakeGh, ticket: Ticket
+):
+    ticket.state = TicketState.DONE
+    db_session.add(ticket)
+    db_session.commit()
+
+    result = publish_ticket(db_session, ticket)
+
+    link = link_for_ticket(db_session, ticket.id)
+    assert link is not None
+    assert SyncField.CLOSURE in result.pushed
+    issue = gh.issues[link.issue_number]
+    assert (issue["state"], issue["stateReason"]) == ("CLOSED", "COMPLETED")
 
 
 # --- sync, each direction -----------------------------------------------------
@@ -457,5 +500,27 @@ def test_mcp_status_publish_and_sync(db_session: Session, gh: FakeGh, ticket: Ti
 
 
 def test_mcp_rejects_an_unknown_action(db_session: Session, ticket: Ticket):
-    with pytest.raises(ValueError, match="invalid arguments"):
+    with pytest.raises(ValidationError, match="action"):
         _mcp(db_session, {"action": "delete_everything", "ticket_id": ticket.id})
+
+
+def test_rest_finds_a_ticket_by_its_external_id(client, gh: FakeGh, ticket: Ticket):
+    published = client.post(f"/api/tickets/{ticket.external_id}/github-issue")
+    assert published.status_code == 200, published.text
+
+    status = client.get(f"/api/tickets/{ticket.external_id}/github-issue")
+
+    assert status.json()["issue_number"] == published.json()["issue_number"]
+
+
+def test_mcp_finds_a_ticket_by_its_external_id(db_session: Session, gh: FakeGh, ticket: Ticket):
+    status = _mcp(db_session, {"action": "status", "ticket_id": ticket.external_id})
+    assert status == {"ticket_id": ticket.id, "linked": False, "link": None}
+
+
+def test_syncing_an_unlinked_ticket_is_refused_on_both_transports(
+    client, db_session: Session, gh: FakeGh, ticket: Ticket
+):
+    assert client.post(f"/api/tickets/{ticket.id}/github-issue/sync").status_code == 404
+    with pytest.raises(IssueNotLinked):
+        _mcp(db_session, {"action": "sync", "ticket_id": ticket.id})

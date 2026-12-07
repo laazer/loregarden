@@ -116,6 +116,34 @@ describe("DockerQueueBoard", () => {
     expect(screen.getByRole("meter", { name: "Docker CPU" })).toBeInTheDocument();
   });
 
+  it("shows CPU load from outside the ledger on the machine meter", () => {
+    const base = status();
+    render(
+      <DockerQueueBoard
+        status={status({
+          host: {
+            ...base.host,
+            ceiling: { ...base.host.ceiling, cpus: 7 },
+            in_use: { ...base.host.in_use, cpus: 0.25 },
+            external_cpus: 9.75,
+          },
+        })}
+        {...idle}
+      />,
+    );
+
+    const machine = screen.getByRole("meter", { name: "Machine CPU" });
+    expect(machine).toHaveAttribute("data-tone", "full");
+    expect(machine).toHaveAttribute(
+      "aria-valuetext",
+      "0.3 cpus of 7 cpus, plus 9.8 cpus outside the ledger",
+    );
+    // The docker pool has no outside-load figure of its own.
+    expect(screen.getByRole("meter", { name: "Docker CPU" }).getAttribute("aria-valuetext")).not.toMatch(
+      /outside/,
+    );
+  });
+
   it("says what the head of the line is short of, and that free slots are no use to it", () => {
     // A free slot is one of three things a claim needs. Beside a stalled line,
     // "Available" told people the machine had room it did not have.
@@ -124,7 +152,7 @@ describe("DockerQueueBoard", () => {
         status={status({
           holders: [lease()],
           waiting: [lease({ lease_id: "w1", status: "waiting", position: 1, cpus: 4 })],
-          head_shortfall: [{ pool: "host", resource: "cpus", needed: 4, free: 3 }],
+          head_shortfall: [{ pool: "host", resource: "cpus", needed: 4, free: 3, outside_load: 0 }],
         })}
         {...idle}
       />,
@@ -136,6 +164,25 @@ describe("DockerQueueBoard", () => {
     // The free-slot line carries the same reason, so it cannot read as room.
     expect(screen.getByTestId("docker-free-slots")).toHaveTextContent(
       "needs 4 cpus, 3 cpus free on the machine",
+    );
+  });
+
+  it("names outside load when it is what left the head with no cpus free", () => {
+    // 2026-12-02: the board showed 5 cpus available and the head "0 free" with
+    // nothing saying the other 5 were busy outside the ledger.
+    render(
+      <DockerQueueBoard
+        status={status({
+          holders: [lease()],
+          waiting: [lease({ lease_id: "w1", status: "waiting", position: 1, cpus: 2 })],
+          head_shortfall: [{ pool: "host", resource: "cpus", needed: 2, free: 0, outside_load: 5 }],
+        })}
+        {...idle}
+      />,
+    );
+
+    expect(screen.getByTestId("docker-head-reason")).toHaveTextContent(
+      "needs 2 cpus, 0 cpus free on the machine (5 cpus busy outside the ledger)",
     );
   });
 
@@ -190,6 +237,87 @@ describe("DockerQueueBoard", () => {
     expect(screen.getByText("starts in ≤ 15m")).toBeInTheDocument();
     expect(screen.getByText("starts in ≈ 6m")).toBeInTheDocument();
     expect(within(screen.getByTestId("docker-waiting-w2")).getByText("2")).toBeInTheDocument();
+  });
+
+  it("shows the range a wait is likely to fall in, beside the figure", () => {
+    render(
+      <DockerQueueBoard
+        status={status({
+          waiting: [
+            lease({
+              lease_id: "w1",
+              status: "waiting",
+              position: 1,
+              estimated_wait_seconds: 2400,
+              estimated_wait_low_seconds: 720,
+              estimated_wait_high_seconds: 5400,
+              estimate_basis: "history",
+            }),
+          ],
+        })}
+        {...idle}
+      />,
+    );
+
+    const row = within(screen.getByTestId("docker-waiting-w1"));
+    expect(row.getByText("starts in ≈ 40m")).toBeInTheDocument();
+    expect(row.getByText("likely 12m–1.5h")).toBeInTheDocument();
+  });
+
+  it("states no range where there is none, or where both ends read the same", () => {
+    render(
+      <DockerQueueBoard
+        status={status({
+          waiting: [
+            lease({
+              lease_id: "w1",
+              status: "waiting",
+              position: 1,
+              estimated_wait_seconds: 900,
+              estimate_basis: "ttl_bound",
+            }),
+            lease({
+              lease_id: "w2",
+              status: "waiting",
+              position: 2,
+              estimated_wait_seconds: 600,
+              estimated_wait_low_seconds: 590,
+              estimated_wait_high_seconds: 605,
+              estimate_basis: "history",
+            }),
+          ],
+        })}
+        {...idle}
+      />,
+    );
+
+    expect(screen.getByText("starts in ≤ 15m")).toBeInTheDocument();
+    expect(screen.getByText("starts in ≈ 10m")).toBeInTheDocument();
+    expect(screen.queryByText(/likely/)).not.toBeInTheDocument();
+  });
+
+  it("says why a claim was put ahead of the line, on a waiter and on a holder", () => {
+    render(
+      <DockerQueueBoard
+        status={status({
+          holders: [lease({ lease_id: "h1", priority_reason: "unblocks every suite" })],
+          waiting: [
+            lease({
+              lease_id: "w1",
+              status: "waiting",
+              position: 1,
+              priority_reason: "fix push stuck behind 16 suites",
+            }),
+            lease({ lease_id: "w2", status: "waiting", position: 2 }),
+          ],
+        })}
+        {...idle}
+      />,
+    );
+
+    expect(screen.getByTestId("docker-priority-w1")).toHaveTextContent("fix push stuck behind 16 suites");
+    expect(screen.getByTestId("docker-priority-h1")).toHaveTextContent("unblocks every suite");
+    expect(screen.queryByTestId("docker-priority-w2")).not.toBeInTheDocument();
   });
 
   it("says a wait is unknown rather than guessing", () => {
@@ -282,6 +410,17 @@ describe("DockerQueueBoard", () => {
     expect(within(screen.getByTestId("docker-slot-lease-1")).getByText("tsc -b (2/3)")).toBeInTheDocument();
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     expect(screen.queryByTestId("docker-progress-lease-2")).not.toBeInTheDocument();
+  });
+
+  it("marks a holder that looks hung, and not one that is only idle for now", () => {
+    const hung = lease({ lease_id: "hung", activity: { idle_seconds: 1325, looks_hung: true } });
+    const idling = lease({ lease_id: "idling", activity: { idle_seconds: 300, looks_hung: false } });
+    render(<DockerQueueBoard status={status({ holders: [hung, idling] })} {...idle} />);
+
+    const card = screen.getByTestId("docker-slot-hung");
+    expect(within(card).getByText("may be hung")).toBeInTheDocument();
+    expect(within(card).getByText(/no CPU or progress for 22m/)).toBeInTheDocument();
+    expect(within(screen.getByTestId("docker-slot-idling")).getByText("holding")).toBeInTheDocument();
   });
 
   it("links a lease to its ticket only when it names one", () => {

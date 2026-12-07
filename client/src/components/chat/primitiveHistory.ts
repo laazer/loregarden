@@ -1,6 +1,6 @@
-import type { ChatMessageView } from "./chatUtils";
+import { laterUserReplies, type ChatMessageView } from "./chatUtils";
 import { agentPlanPartKey, supersededAgentPlanKeys } from "./primitives/agentPlan";
-import type { ChatPart, UnknownPart } from "./primitives/types";
+import type { ChatPart, LaterUserReply, UnknownPart } from "./primitives/types";
 
 /** One card an assistant turn sent, as the side card lists it. */
 export interface PrimitiveHistoryEntry {
@@ -10,6 +10,15 @@ export interface PrimitiveHistoryEntry {
   part: ChatPart | UnknownPart;
   kind: string;
   label: string;
+  /**
+   * The first user message after the turn that sent this card, or null.
+   *
+   * Carried on the entry rather than left to the panel: the panel is handed
+   * entries, not messages, so without this it cannot know — and a `qa` card it
+   * renders without it goes back to asking a question the operator already
+   * answered, which is the same lie in the other half of the screen.
+   */
+  laterUserReply: LaterUserReply | null;
 }
 
 /** Prose and reasoning are the turn itself, not a card it produced. */
@@ -37,6 +46,12 @@ const KIND_LABELS: Record<string, string> = {
   qa: "Question",
   btw: "Aside",
   giphy: "GIF",
+  review_shots: "Screenshots",
+  research_candidates: "Research",
+  research_claim: "Research claim",
+  research_project: "Research project",
+  research_diff: "Research changes",
+  pr_cycle: "PR cycle",
 };
 
 export function primitiveKindLabel(kind: string): string {
@@ -60,6 +75,14 @@ function firstQuestion(part: ChatPart | UnknownPart): string {
   return typeof question === "string" ? question.trim() : "";
 }
 
+/** What a screenshots card shows: its first caption, never the ticket id it is filed under. */
+function firstCaption(part: ChatPart | UnknownPart): string {
+  if (part.primitive !== "review_shots") return "";
+  const shots = (part as { shots?: { caption?: unknown }[] }).shots ?? [];
+  const caption = Array.isArray(shots) ? shots[0]?.caption : undefined;
+  return typeof caption === "string" ? caption.trim() : "";
+}
+
 /**
  * The most specific name a card carries, falling back to its kind. A question
  * or an aside is named by what it asks, never by the ticket id it carries.
@@ -70,6 +93,7 @@ export function primitiveLabel(part: ChatPart | UnknownPart): string {
     stringField(part, "question") ||
     stringField(part, "prompt") ||
     firstQuestion(part) ||
+    firstCaption(part) ||
     stringField(part, "ticket_id") ||
     stringField(part, "slug") ||
     stringField(part, "workflow_slug") ||
@@ -88,6 +112,9 @@ export function primitiveLabel(part: ChatPart | UnknownPart): string {
  */
 export function primitiveHistory(messages: ChatMessageView[]): PrimitiveHistoryEntry[] {
   const superseded = supersededAgentPlanKeys(messages);
+  // Computed over the messages, before user turns are dropped and the list is
+  // reversed: an entry alone cannot tell what followed it.
+  const replies = laterUserReplies(messages);
   const entries: PrimitiveHistoryEntry[] = [];
   for (const message of messages) {
     if (message.role === "user") continue;
@@ -101,6 +128,7 @@ export function primitiveHistory(messages: ChatMessageView[]): PrimitiveHistoryE
         part,
         kind: part.primitive,
         label: primitiveLabel(part),
+        laterUserReply: replies.get(message.id) ?? null,
       });
     });
   }

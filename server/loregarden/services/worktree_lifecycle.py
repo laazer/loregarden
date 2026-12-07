@@ -45,6 +45,7 @@ from loregarden.services.directory_release import (
     directory_state,
 )
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.parent_ref import parent_comparison_ref
 from loregarden.services.process_identity import (
     BootIdentityUnavailable,
@@ -86,7 +87,7 @@ def _is_dirty(path: Path) -> bool:
     a repo's config would otherwise turn this guard into a rubber stamp.
     """
     status = run_git(
-        ["status", "--porcelain", "--untracked-files=all"],
+        ["status", "--porcelain", "--untracked-files=all", *excluding_own_files(path)],
         cwd=str(path),
         check=False,
         capture_output=True,
@@ -339,6 +340,18 @@ def _chat_keep_reason(session: Session, worktree: Worktree) -> KeepReason | None
     if claimed is not None:
         return claimed
     return checkout_loss(Path(worktree.worktree_path))
+
+
+def canary_keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
+    """`_keep_reason` for a passed nightly canary's checkout: a live claimant only.
+
+    The canary's work is throwaway by design (`nightly_canary`): it never lands,
+    so the receipt would refuse every one, and its commits, dirt and HEAD are
+    discarded with it on purpose. What still holds the tree is another process
+    working in it, which is not this decision to overrule.
+    """
+    del session  # the seam's signature; this variant asks the row only
+    return _claim_refusal(_claim_state(worktree))
 
 
 def checkout_loss(path: Path) -> KeepReason | None:

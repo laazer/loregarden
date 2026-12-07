@@ -111,6 +111,7 @@ describe("a configured pane", () => {
         "",
         "",
         ["att-1"],
+        undefined,
       ),
     );
     expect(mockApi.uploadBaxterChatAttachment).toHaveBeenCalledWith("loregarden", "s-1", file);
@@ -139,6 +140,7 @@ describe("a configured pane", () => {
         "ship it",
         "",
         [],
+        undefined,
       ),
     );
     expect(box).toHaveValue("");
@@ -170,6 +172,8 @@ describe("a configured pane", () => {
         log_path: "/tmp/lg-wait/push.log",
         registered_at: "2026-10-27T21:00:00Z",
         deadline: "2026-10-27T23:00:00Z",
+        log_line: "",
+        landing: null,
       },
     } as never);
 

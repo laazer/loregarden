@@ -53,12 +53,15 @@ from loregarden.models.domain import (
     ArtifactKind,
     DockerFootprint,
     GateOutcome,
+    OrchestrationRun,
+    OrchestrationRunStatus,
     Ticket,
     Workspace,
 )
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.capacity_environment import grant_environment
+from loregarden.services.capacity_line import OrchestrationLeaseKeepAlive
 from loregarden.services.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.docker_capacity import CLASS_WEIGHTS, resolve_weights
 from loregarden.services.gate_capacity import (
@@ -70,9 +73,9 @@ from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.git_subprocess import run_git, scrubbed_git_env
 from loregarden.services.target_branch import target_branch_name
+from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.workspace_paths import resolve_workspace_root
-from loregarden.services.worktree_service import link_ignored_toolchains
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +89,9 @@ LAND_BLOCK_LEAD = "Could not land {branch} on {target}: "
 #: How long the configured commands get, in total. A land verification is a
 #: suite — two files of this repo's own take 118s — so this is not the gates'
 #: 300s. A timeout REFUSES: a mitigation that let the land through on expiry
-#: would remove the guard exactly when the suite is slowest.
-LAND_VERIFY_TIMEOUT_SECONDS = 1800
+#: would remove the guard exactly when the suite is slowest. It was 1800 under a
+#: 4-cpu grant; `heavy` is 3 now, and a verification may have a second one beside it.
+LAND_VERIFY_TIMEOUT_SECONDS = 2700
 
 #: How long the capacity lease is held for, with the same reasoning.
 _LEASE_TTL_SECONDS = LAND_VERIFY_TIMEOUT_SECONDS + 300
@@ -119,6 +123,12 @@ _TEASER_CHARS = 140
 #: The verdict's own words, kept to what the teaser can afford. "never ran" and
 #: "failed" route to different people, so they must not read the same.
 _FAILED_VERDICT = "the tests failed"
+
+#: POSIX shell exit statuses for a command that was not executable (126) or not
+#: found (127). Only the shell sets them, and no test runner this control plane
+#: drives exits with either, so a verify command ending with one never ran its
+#: suite to a verdict.
+SHELL_COULD_NOT_RUN = frozenset({126, 127})
 _UNAVAILABLE_VERDICT = "the tests never ran"
 
 
@@ -146,6 +156,18 @@ class VerifyOutcome:
     output: str = ""
     #: The operator's words, sized for `ticket.blocking_issues`.
     detail: str = ""
+
+    @property
+    def agent_fixable(self) -> bool:
+        """Whether this refusal is the code's to fix, so a repair turn may take it.
+
+        FAILED and nothing else: UNAVAILABLE, a timeout and a missing tool are
+        facts about the machine that no agent can change. The exit code is read
+        too, because receipts written before `SHELL_COULD_NOT_RUN` was
+        classified recorded a missing tool as FAILED, and a retry at unchanged
+        tips replays exactly that receipt.
+        """
+        return self.outcome is GateOutcome.FAILED and self.exit_code not in SHELL_COULD_NOT_RUN
 
 
 @dataclass(frozen=True)
@@ -315,6 +337,19 @@ def run_verify_command(
             output=output,
             detail="the command reported that it could not run",
         )
+    if returncode in SHELL_COULD_NOT_RUN:
+        # The shell's own "command not found" / "not executable", passed out by
+        # a script whose inner tool is missing. A fact about the machine: it
+        # routes to a person, never to the repair turn a FAILED verdict arms —
+        # lmkr-execution-leaves-13 was "the tests failed" on exit 127.
+        return VerifyOutcome(
+            ok=False,
+            outcome=GateOutcome.UNAVAILABLE,
+            command=command,
+            exit_code=returncode,
+            output=output,
+            detail=f"exit {returncode}: a command it runs was not found or not executable",
+        )
     if returncode != 0:
         return VerifyOutcome(
             ok=False,
@@ -459,8 +494,17 @@ def _verify_candidate(
         base = _land_base(repo_root, candidate)
         if base:
             extra_env[LAND_BASE_ENV] = base
+        orchestration_run_id = _driving_orchestration_id(session, ticket)
         with (
-            _holding(session, ticket, workspace, footprint, candidate=candidate) as lease,
+            _keeping_alive(session, orchestration_run_id),
+            _holding(
+                session,
+                ticket,
+                workspace,
+                footprint,
+                candidate=candidate,
+                orchestration_run_id=orchestration_run_id,
+            ) as lease,
             _syncing_progress(session, lease, progress),
         ):
             for index, command in enumerate(commands, start=1):
@@ -519,6 +563,7 @@ def _holding(
     footprint: DockerFootprint,
     *,
     candidate: str,
+    orchestration_run_id: str | None,
 ) -> Iterator[GateLease]:
     """Hold host capacity for the whole verification, and give it back.
 
@@ -534,11 +579,45 @@ def _holding(
         workspace=workspace,
         transition=f"{LAND_VERIFY_TRANSITION} {candidate[:12]}",
         ttl_seconds=_LEASE_TTL_SECONDS,
+        orchestration_run_id=orchestration_run_id,
     )
     try:
         yield lease
     finally:
         lease.release(session)
+
+
+def _driving_orchestration_id(session: Session, ticket: Ticket) -> str | None:
+    """The running orchestration landing ``ticket``, or None for a land nobody drives.
+
+    A land from `loregarden_land_ticket` or the CLI has no orchestration, so it
+    has no lease to keep; the newest running one is the driver's own.
+    """
+    return session.exec(
+        select(OrchestrationRun.id)
+        .where(
+            OrchestrationRun.ticket_id == ticket.id,
+            OrchestrationRun.status == OrchestrationRunStatus.RUNNING,
+        )
+        .order_by(col(OrchestrationRun.created_at).desc())
+    ).first()
+
+
+@contextmanager
+def _keeping_alive(session: Session, orchestration_run_id: str | None) -> Iterator[None]:
+    """Renew the driving orchestration's lease for as long as verification runs.
+
+    The verification is the whole of the terminal stage's wait — the line, then
+    the suite — and neither is a stage boundary, where the lease is otherwise
+    renewed. Past `ORCHESTRATION_LEASE` the sweep failed lg-code-knowledge-1055's
+    run as abandoned while its tests were still running.
+    """
+    if orchestration_run_id is None:
+        yield
+        return
+    bind = session.get_bind()
+    with OrchestrationLeaseKeepAlive(lambda: Session(bind), orchestration_run_id):
+        yield
 
 
 @contextmanager

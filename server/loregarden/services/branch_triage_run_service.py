@@ -15,6 +15,7 @@ import threading
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.permission_bridge import BRANCH_TRIAGE_STAGE_KEY
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -43,6 +44,7 @@ from loregarden.services.chat_wait import (
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.interruption_messages import restart_interruption_message
 from loregarden.services.run_concurrency import new_run_code
+from loregarden.services.run_failure import set_run_status
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from sqlmodel import Session, select
 
@@ -169,7 +171,12 @@ def _settle(
     if assistant.run_id:
         run = session.get(AgentRun, assistant.run_id)
         if run:
-            run.status = RunStatus.SUCCEEDED if status == "complete" else RunStatus.FAILED
+            ensure_terminal_usage_status(session, run)
+            set_run_status(
+                run,
+                RunStatus.SUCCEEDED if status == "complete" else RunStatus.FAILED,
+                failure_text=content,
+            )
             if status == "failed":
                 run.stderr = content[:4000]
             run.finished_at = datetime.now(timezone.utc)
@@ -310,7 +317,8 @@ def fail_interrupted_branch_triage_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
-                run.status = RunStatus.FAILED
+                ensure_terminal_usage_status(session, run, interrupted=True)
+                set_run_status(run, RunStatus.FAILED, failure_text=message)
                 run.stderr = message[:4000]
                 run.finished_at = datetime.now(timezone.utc)
                 session.add(run)

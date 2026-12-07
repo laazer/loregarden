@@ -8,7 +8,8 @@ cannot set:
 
 - the Read tool and Cursor's `readToolCall` (`read_paths`), and
 - shell commands that read (`shell_reads`), since reviewers mostly read
-  through `git diff -- path`, `sed -n` and `grep`.
+  through `git diff -- path`, `sed -n` and `grep`. That includes Codex's
+  `command_execution` items, its only way of reading anything.
 
 Measured before the refusal was wired, over 482 passing review, verify and gate
 runs since 2026-10-20 (412 without `visual_qa`): 164 read every changed file or
@@ -33,10 +34,14 @@ from dataclasses import dataclass, field
 
 from loregarden.agents.executors.read_paths import (
     CLAUDE_READ_TOOLS,
+    CLAUDE_SHELL_TOOL,
     CURSOR_READ_CALLS,
+    CURSOR_SHELL_CALL,
     CursorCallBody,
     ReadArgs,
     TranscriptEvent,
+    codex_command,
+    shell_command,
 )
 from loregarden.agents.executors.shell_reads import ShellReads, shell_reads
 from loregarden.models.domain import (
@@ -48,6 +53,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.requeue import live_stage_run
 from pydantic import BaseModel, Field, ValidationError
 from sqlmodel import Session, col, select
 
@@ -60,21 +66,14 @@ CHECKED_AGENTS = frozenset(
         "static_qa",
         "security_reviewer",
         "gdscript_reviewer",
+        "python_reviewer",
         "verifier",
         "gatekeeper",
         "ac_gatekeeper",
     }
 )
 
-#: Claude's shell tool, and the wrapper Cursor nests its shell call under.
-CLAUDE_SHELL_TOOL = "Bash"
-CURSOR_SHELL_CALL = "shellToolCall"
-
 _WORKTREE_PREFIX = re.compile(r"/(?:\.claude/)?\.?worktrees/[^/]+/(.*)")
-
-
-class _ShellArgs(BaseModel):
-    command: str = ""
 
 
 class _DiffSection(BaseModel):
@@ -93,6 +92,8 @@ class TranscriptReads:
     pathspecs: set[str] = field(default_factory=set)
     whole_diff: bool = False
     tool_calls: int = 0
+    #: Codex reports each tool call twice under one item id; counted once.
+    codex_items: set[str] = field(default_factory=set)
     #: Lines that parsed as transcript events. Zero means there is no
     #: transcript to judge (a harness that writes plain text), not "read nothing".
     events: int = 0
@@ -149,14 +150,6 @@ def _args_paths(raw: object) -> set[str]:
         return set()
 
 
-def _shell_command(raw: object) -> str:
-    try:
-        return _ShellArgs.model_validate(raw).command
-    except ValidationError:
-        logger.warning("ignoring an unparseable shell tool call in a transcript", exc_info=True)
-        return ""
-
-
 def _add_claude_event(reads: TranscriptReads, event: TranscriptEvent) -> None:
     if event.type != "assistant" or event.message is None:
         return
@@ -167,7 +160,7 @@ def _add_claude_event(reads: TranscriptReads, event: TranscriptEvent) -> None:
         if block.name in CLAUDE_READ_TOOLS:
             reads.paths |= _args_paths(block.input)
         elif block.name == CLAUDE_SHELL_TOOL:
-            reads.add_shell(shell_reads(_shell_command(block.input)))
+            reads.add_shell(shell_reads(shell_command(block.input)))
 
 
 def _cursor_args(body: object) -> dict[str, object]:
@@ -186,11 +179,23 @@ def _add_cursor_event(reads: TranscriptReads, event: TranscriptEvent) -> None:
         if name in CURSOR_READ_CALLS:
             reads.paths |= _args_paths(_cursor_args(body))
         elif name == CURSOR_SHELL_CALL:
-            reads.add_shell(shell_reads(_shell_command(_cursor_args(body))))
+            reads.add_shell(shell_reads(shell_command(_cursor_args(body))))
+
+
+def _add_codex_event(reads: TranscriptReads, event: TranscriptEvent) -> None:
+    item = event.codex_tool_item()
+    if item is None:
+        return
+    if item.id not in reads.codex_items:
+        reads.codex_items.add(item.id)
+        reads.tool_calls += 1
+    command = codex_command(event)
+    if command:
+        reads.add_shell(shell_reads(command))
 
 
 def transcript_reads(stdout: str) -> TranscriptReads:
-    """Every read in a transcript, in either the Claude or the Cursor schema.
+    """Every read in a transcript, in the Claude, Cursor or Codex schema.
 
     Unparseable lines are skipped, as `read_paths` does: a transcript cut off
     mid-line by a kill should not lose every read before the cut.
@@ -211,6 +216,7 @@ def transcript_reads(stdout: str) -> TranscriptReads:
         reads.events += 1
         _add_claude_event(reads, event)
         _add_cursor_event(reads, event)
+        _add_codex_event(reads, event)
     return reads
 
 
@@ -295,15 +301,13 @@ def judge(
 def latest_stage_run(
     session: Session, ticket: Ticket, *, agent_id: str, stage_key: str
 ) -> AgentRun | None:
-    return session.exec(
-        select(AgentRun)
-        .where(
-            AgentRun.ticket_id == ticket.id,
-            AgentRun.agent_id == agent_id,
-            AgentRun.stage_key == stage_key,
-        )
-        .order_by(col(AgentRun.created_at).desc())
-    ).first()
+    """The run this agent's pass at this stage is judged by, or None once a requeue superseded it.
+
+    Through `requeue.live_stage_run`, the one cutoff: an orchestrator's pass
+    after a requeue was judged by the superseded run's transcript, and a run
+    with no tool calls blocked it on the very environment the requeue fixed.
+    """
+    return live_stage_run(session, ticket, stage_key, agent_id=agent_id)
 
 
 def run_read_evidence(session: Session, ticket: Ticket, run: AgentRun) -> ReadEvidence | None:

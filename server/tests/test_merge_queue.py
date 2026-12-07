@@ -10,6 +10,7 @@ from unittest import mock
 
 import pytest
 from loregarden.db.versions.merge_queue_entries import m_merge_queue_entries
+from loregarden.db.versions.merge_queue_stop_reason import m_merge_queue_stop_reason
 from loregarden.db.versions.merge_queue_ticketless_entries import (
     m_merge_queue_ticketless_entries,
 )
@@ -78,6 +79,8 @@ def test_migration_creates_the_table_and_reruns_as_a_no_op(isolated_db):
         m_merge_queue_entries(conn)
         m_merge_queue_ticketless_entries(conn)
         m_merge_queue_ticketless_entries(conn)
+        m_merge_queue_stop_reason(conn)
+        m_merge_queue_stop_reason(conn)
     inspector = inspect(isolated_db)
     columns = {column["name"]: column for column in inspector.get_columns("merge_queue_entries")}
     assert set(columns) == set(MergeQueueEntry.model_fields)
@@ -206,3 +209,89 @@ def test_retry_sends_a_failed_entry_to_the_back(session, workspace, ticket):
     assert retried.position > behind.position
     with pytest.raises(QueueRefusal, match="queued"):
         retry(session, behind.id)
+
+
+def test_place_in_line_counts_live_entries_not_lifetime_positions(session, workspace, ticket):
+    """The 18th PR ever queued is at the head when the 17 before it landed.
+
+    ``position`` is a lifetime sequence number; an admission once reported it
+    as "queued at position 18" for a PR with nothing ahead of it.
+    """
+    landed = enqueue(session, ticket, workspace, _candidate("a" * 40, pr=7)).entry
+    transition(session, landed, MergeQueueState.QUEUED, state=MergeQueueState.MERGED)
+
+    head = enqueue(session, ticket, workspace, _candidate("b" * 40, pr=8))
+    behind = enqueue(session, ticket, workspace, _candidate("c" * 40, pr=9))
+
+    assert (head.entry.position, behind.entry.position) == (2, 3)
+    assert merge_queue.ahead_of(session, head.entry) == 0
+    assert merge_queue.ahead_of(session, behind.entry) == 1
+    assert merge_queue.ahead_of(session, landed) == 0, "a finished entry is in no line"
+    assert head.detail == merge_queue.place_in_line(0)
+    assert behind.detail == merge_queue.place_in_line(1)
+    assert merge_queue.place_in_line(0) != merge_queue.place_in_line(1)
+
+
+def test_a_stopped_attempt_replaced_by_a_later_entry_leaves_the_board(session, workspace, ticket):
+    """PR #839 failed, was queued again as a new row and merged; its failed row stayed
+    on the board with a Retry that would re-queue a head the PR had moved past."""
+    first_try = enqueue(session, None, workspace, _candidate("a" * 40, pr=8)).entry
+    transition(session, first_try, MergeQueueState.QUEUED, state=MergeQueueState.FAILED)
+    still_failed = enqueue(session, None, workspace, _candidate("b" * 40, pr=9)).entry
+    transition(session, still_failed, MergeQueueState.QUEUED, state=MergeQueueState.FAILED)
+    second_try = enqueue(session, None, workspace, _candidate("c" * 40, pr=8)).entry
+    transition(session, second_try, MergeQueueState.QUEUED, state=MergeQueueState.MERGED)
+
+    listed = {entry.id for entry in merge_queue.entries_for(session, workspace.id)}
+
+    assert listed == {second_try.id, still_failed.id}
+    assert merge_queue.is_superseded(session, first_try)
+    assert not merge_queue.is_superseded(session, still_failed)
+    with pytest.raises(QueueRefusal, match="queued again"):
+        retry(session, first_try.id)
+    assert retry(session, still_failed.id).state is MergeQueueState.QUEUED
+
+
+def test_a_concurrent_admission_of_the_same_head_is_named_not_queued_twice(
+    session, workspace, ticket
+):
+    """The pre-check passed because the other admission had not committed yet;
+    the live-head index refuses the insert, and the admission names the winner."""
+    first = enqueue(session, ticket, workspace, _candidate("b" * 40))
+    real = merge_queue._live_with_head
+    checks: list[int] = []
+
+    def raced(session_, workspace_id, head_sha):
+        checks.append(1)
+        return None if len(checks) == 1 else real(session_, workspace_id, head_sha)
+
+    with mock.patch.object(merge_queue, "_live_with_head", side_effect=raced):
+        raced_in = enqueue(session, ticket, workspace, _candidate("b" * 40, pr=8))
+
+    assert raced_in.outcome is MergeQueueAdmission.DUPLICATE_HEAD
+    assert raced_in.entry.id == first.entry.id
+    assert len(session.exec(select(MergeQueueEntry)).all()) == 1
+
+
+def test_a_position_taken_by_a_concurrent_admission_is_retried_then_refused(
+    session, workspace, ticket
+):
+    taken = enqueue(session, ticket, workspace, _candidate("a" * 40)).entry.position
+    real = merge_queue._next_position
+    calls: list[int] = []
+
+    def lose_once(session_, workspace_id):
+        calls.append(1)
+        return taken if len(calls) == 1 else real(session_, workspace_id)
+
+    with mock.patch.object(merge_queue, "_next_position", side_effect=lose_once):
+        admitted = enqueue(session, ticket, workspace, _candidate("b" * 40, pr=8))
+    assert admitted.outcome is MergeQueueAdmission.ADMITTED
+    assert admitted.entry.position != taken
+
+    with (
+        mock.patch.object(merge_queue, "_next_position", return_value=taken),
+        pytest.raises(RuntimeError),
+    ):
+        enqueue(session, ticket, workspace, _candidate("c" * 40, pr=9))
+    assert len(session.exec(select(MergeQueueEntry)).all()) == 2

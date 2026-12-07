@@ -46,6 +46,7 @@ Rules:
 | `commit` | `workspace_slug`, `sha` | Live commit detail (`sha` may be `HEAD`) |
 | `qa` | `items` | Ticket-Studio-style questions and answers |
 | `giphy` | `giphy_id` or Giphy media `url` | Safe animated Giphy reaction |
+| `review_shots` | `ticket_id` (UUID), `shots` [{`capture_id`, `caption`}] | Screenshots stored for a ticket's review, shown to the operator |
 
 Optional `title` on most kinds is a display hint only.
 
@@ -109,3 +110,7 @@ User Q&A:
 - Do not invent ticket/agent ids. Look them up via MCP first.
 - Do not use arbitrary image URLs for `giphy`; provide a Giphy ID or HTTPS URL
   hosted by `i.giphy.com` or `media*.giphy.com`.
+- Do not tell the operator an image is "in chat" because you read it: a file
+  you open with your own tools reaches nobody else. Attach it with
+  `loregarden_attach_evidence` (`content_json.review.screenshots`), then show it
+  with a `review_shots` card naming the stored `capture_id`.

@@ -139,6 +139,7 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "requeued_after_decision" ||
     decision === "parked_after_decision" ||
     decision === "advanced_after_decision" ||
+    decision === "closed_after_decision" ||
     decision === "dispatched_repair" ||
     decision === "dispatched_landing_resolver" ||
     decision === "dispatched_ci_fix" ||
@@ -150,18 +151,23 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "held_on_prerequisites" ||
     decision === "prerequisites_overridden" ||
     decision === "released_on_prerequisites" ||
+    // Waiting for a sibling that claimed the same files first is the same wait,
+    // decided when the claim was made instead of asked of a person.
+    decision === "ordered_after_overlapping_sibling" ||
     // Splitting is the orchestrator shrinking the work, not trouble; running
     // oversized and unsplit is trouble and stays the "failed" default.
     decision === "split_oversized_ticket" ||
     // Criteria moving to a sibling, a ticket sent back to prove its criteria,
     // findings deferred on their own, and a gate signed on its criteria check
-    // are the pipeline carrying on without a person; each is on the history
-    // rail so a person can review it after.
+    // or closed because its kit left nothing to judge are the pipeline carrying
+    // on without a person; each is on the history rail so a person can review
+    // it after.
     decision === "split_criteria" ||
     decision === "criteria_sent_to_verify" ||
     decision === "criteria_checked" ||
     decision === "deferred_undecided_findings" ||
     decision === "signed_off_on_criteria" ||
+    decision === "signed_off_nothing_to_judge" ||
     // A lens not re-run on a tree nothing changed is the pipeline saving a
     // turn; a stage refused for a missing input stays the "failed" default.
     decision === "carried_forward_pass" ||
@@ -173,6 +179,8 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     // do not block put on record, are the pipeline carrying on as designed.
     decision === "reject_not_admitted" ||
     decision === "findings_recorded" ||
+    // A reject standing on tests that fail where it rejected: the rework's job.
+    decision === "reject_tests_recorded" ||
     // A review lane's recheck answering its prior findings; a finding left
     // unresolved sends the work back through its own reroute event.
     decision === "recheck_recorded" ||

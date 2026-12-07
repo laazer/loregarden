@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import importlib.util
-from pathlib import Path
+import json
+import subprocess
+import sys
 
 import pytest
+from tests.repo_paths import REPO_ROOT
 
-_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = REPO_ROOT
 _HOOK = _ROOT / ".claude" / "hooks" / "pr_merge_queue_precheck.py"
 _spec = importlib.util.spec_from_file_location("pr_merge_queue_precheck", _HOOK)
 hook = importlib.util.module_from_spec(_spec)
@@ -44,3 +47,24 @@ def test_cancelling_auto_merge_and_other_commands_pass(command):
 def test_the_hook_is_registered_for_bash():
     settings = (_ROOT / ".claude" / "settings.json").read_text()
     assert "pr_merge_queue_precheck.py" in settings
+
+
+def test_another_workspace_gets_its_own_slug_and_an_absolute_cli():
+    """blobert registers this file by path; the call it names must reach blobert's PR."""
+    payload = json.dumps(
+        {"tool_input": {"command": "gh pr merge 116 --squash"}, "cwd": "/elsewhere"}
+    )
+    cli = str(_ROOT / "scripts" / "loregarden-cli.sh")
+    result = subprocess.run(
+        [sys.executable, str(_HOOK), "--workspace-slug", "blobert", "--cli", cli],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    output = json.loads(result.stdout)["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    reason = output["permissionDecisionReason"]
+    call = "loregarden_enqueue_merge pr_number=116 workspace_slug=blobert"
+    assert f"`{cli} mcp call {call}`" in reason
+    assert f"{cli} merge-queue wait" in reason

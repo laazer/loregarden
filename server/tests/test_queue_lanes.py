@@ -20,10 +20,12 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.ticket_service import TicketService
 from sqlmodel import Session, select
+from tests.factories import DEFAULT_CRITERIA
 
 
 @pytest.fixture(name="session")
@@ -42,7 +44,14 @@ def workspace_fixture(session):
 
 
 def _ticket(session: Session, workspace_id: str, code: str) -> Ticket:
-    ticket = Ticket(external_id=code, workspace_id=workspace_id, title=code)
+    # Runnable work: a criteria-less leaf is held at every work driver
+    # (lg-work-model-2853 AC1), and this suite is about lanes, not the hold.
+    ticket = Ticket(
+        external_id=code,
+        workspace_id=workspace_id,
+        title=code,
+        acceptance_criteria_json=serialize_criteria(DEFAULT_CRITERIA),
+    )
     session.add(ticket)
     session.commit()
     session.refresh(ticket)
@@ -86,6 +95,7 @@ class _Dispatcher:
         timeout_seconds=None,
         approve_design_plans=True,
         auto_repair=True,
+        idempotency_key="",
     ):
         if self.refuse:
             return None
@@ -740,10 +750,10 @@ def test_a_restart_on_a_settled_entry_runs_inside_the_board(session, workspace):
     """
     from unittest.mock import patch
 
-    from loregarden.mcp.admission import start_orchestration_admitted
     from loregarden.models.domain import OrchestrationDriver
     from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
     from loregarden.services.queue_status import build_queue_status
+    from loregarden.services.work_admission import OrchestrationStart, start_orchestration_admitted
 
     dispatcher = _Dispatcher(session)
     lanes = QueueLaneService(session, max_concurrent=3, dispatcher=dispatcher)
@@ -779,7 +789,9 @@ def test_a_restart_on_a_settled_entry_runs_inside_the_board(session, workspace):
 
     with patch("loregarden.services.builtin_orchestrator.BuiltinOrchestrator.execute", _execute):
         reservation, run = start_orchestration_admitted(
-            session, svc, {"ticket_id": ticket.id, "driver": "builtin_autopilot"}
+            session,
+            svc,
+            OrchestrationStart(ticket_id=ticket.id, driver=OrchestrationDriver.BUILTIN_AUTOPILOT),
         )
 
     assert reservation.admitted

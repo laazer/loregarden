@@ -254,6 +254,9 @@ beforeEach(() => {
     milestones: [],
     progress: { resolved: 0, total: 0 },
     workspaces: [],
+    autopilot: false,
+    agents_running: 0,
+    active_tickets: [],
   });
   mockApi.plannerChat.mockResolvedValue(emptyChat);
   mockApi.tickets.mockResolvedValue(boardTickets());
@@ -333,6 +336,9 @@ test("a tracked ticket is a phase that names where it lives, and stops being tra
     ],
     progress: { resolved: 0, total: 1 },
     workspaces: ["loregarden"],
+    autopilot: false,
+    agents_running: 0,
+    active_tickets: [],
   });
   mockApi.removeInitiativeMember.mockResolvedValue(undefined);
   const user = userEvent.setup();
@@ -588,7 +594,10 @@ test("a paused autopilot says why", async () => {
 });
 
 test("the board acts on a selection from one toolbar, and caps long columns", async () => {
-  mockApi.startInitiativeWork.mockResolvedValue({ "t0-2": "queued", "t0-1": "not ready: waiting" });
+  mockApi.startInitiativeWork.mockResolvedValue({
+    "t0-2": { status: "queued", detail: "queued", start_hold: null },
+    "t0-1": { status: "not_ready", detail: "not ready: waiting", start_hold: null },
+  });
   const user = userEvent.setup();
   const { container } = renderPage();
 

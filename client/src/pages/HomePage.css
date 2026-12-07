@@ -339,6 +339,22 @@
   color: var(--txl);
 }
 
+.home-run-card-activity {
+  font-size: var(--fs-small);
+  color: var(--txm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-run-card-quiet {
+  white-space: nowrap;
+}
+
+.home-run-card-quiet[data-flagged] {
+  color: var(--aml);
+}
+
 .home-run-card-title {
   font-size: var(--fs-body);
   font-weight: 500;
@@ -374,6 +390,11 @@
 
 .home-run-stages i[data-status="awaiting"] {
   background: var(--vio);
+}
+
+/* Done on a previous pass, but after the active stage: it runs again. */
+.home-run-stages i[data-rerun] {
+  background: var(--rerun);
 }
 
 /* The feed: time, what happened, on what. */

@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from loregarden.agents.mcp_context import resolve_mcp_url
 from loregarden.core.state_machine import StateMachine
 from loregarden.core.workflow_terminal import find_terminal_stage
+from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import (
     AgentRun,
     ExternalHarness,
@@ -38,15 +39,19 @@ from loregarden.models.domain import (
     RunStatus,
     RunUsage,
     RunUsageStatus,
+    StageReportStatus,
     StageStatus,
     Ticket,
+    TicketState,
     WorkflowStageDef,
     Workspace,
 )
 from loregarden.services.block_repair import repair_pinned
 from loregarden.services.criterion_gate import before_next_stage
+from loregarden.services.criterion_settle_check import refuse_pass_with_unsettled
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.discovered_work import owned_children
+from loregarden.services.git_boundary import read_boundary, stamp_run_boundary
 from loregarden.services.handoff_settle import (
     settle_failed_handoff,
     settle_failed_handoff_run,
@@ -71,19 +76,23 @@ from loregarden.services.parallel_stage import (
     prepare_tree_for_parallel_stage,
     reconcile_parallel_stage,
 )
+from loregarden.services.parent_own_work import owes_own_stages
 from loregarden.services.review_relens import (
     decide_lenses,
     record_relens_decisions,
     skipped_members,
 )
+from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
 from loregarden.services.run_interruption import SUPERSEDED_RUN_MESSAGE
 from loregarden.services.run_lease import agent_run_lease_expired
 from loregarden.services.run_service import RunService, fail_interrupted_runs
+from loregarden.services.stage_report import parse_stage_report
 from loregarden.services.stage_retry_budget import (
     refund_stage_dispatch_charged_since,
     stage_dispatch_marker_ids,
 )
 from loregarden.services.stage_shape import describe_stage_shape
+from loregarden.services.start_keys import run_for_key
 from loregarden.services.studio_routing import is_parallel_stage, ticket_stage_definition
 from loregarden.services.subtree_auto_run import (
     finalize_aggregator_ticket,
@@ -165,9 +174,15 @@ def _as_utc(value: datetime | None) -> datetime | None:
 
 
 def start_external_orchestration(
-    session: Session, ticket: Ticket, *, harness: ExternalHarness
+    session: Session, ticket: Ticket, *, harness: ExternalHarness, idempotency_key: str = ""
 ) -> OrchestrationRun:
-    """Open an orchestration run driven by ``harness``, without taking a lane."""
+    """Open an orchestration run driven by ``harness``, without taking a lane.
+
+    A retry carrying the key of a run already opened here gets that run.
+    """
+    existing = run_for_key(session, ticket.id, idempotency_key)
+    if existing is not None:
+        return existing
     workspace = _workspace_for(session, ticket)
     profile = resolve_orchestration_profile(workspace)
     return OrchestrationCallbackService(session).start_orchestration_run(
@@ -175,6 +190,7 @@ def start_external_orchestration(
         driver=OrchestrationDriver.EXTERNAL_MCP,
         profile_slug=profile.slug,
         external_harness=harness,
+        idempotency_key=idempotency_key,
     )
 
 
@@ -185,7 +201,12 @@ def _stage_name(session: Session, ticket: Ticket, stage_key: str) -> str:
 
 
 def _checked_out_run_view(
-    session: Session, orch_run: OrchestrationRun, run: AgentRun, ticket: Ticket
+    session: Session,
+    orch_run: OrchestrationRun,
+    run: AgentRun,
+    ticket: Ticket,
+    *,
+    opened_now: bool,
 ) -> ExternalStageRunView:
     """Stamp a started run as this harness's, and render its prompt.
 
@@ -232,6 +253,12 @@ def _checked_out_run_view(
     # boundary used to resolve the target a second time, one line below the
     # handler above and catching nothing, so a conflict there escaped as a bare
     # `RuntimeError` with none of this sentence (lg-milestone-that-974).
+    # The tree a run starts on is what its changes, a carried-forward pass and a
+    # recheck's "diff since your last run" are measured from; the terminal
+    # handoff stamps it too. Only for a run this checkout opened: a re-served run
+    # keeps the boundary it started on.
+    if opened_now:
+        stamp_run_boundary(session, run, read_boundary(tree.repo_root))
     status = describe_handoff_tree(tree, ticket_external_id=ticket.external_id)
     if status.warning:
         logger.warning("External handoff for %s: %s", ticket.external_id, status.warning)
@@ -416,7 +443,11 @@ def _begin_parallel_stage(
         )
 
     try:
-        views = [_checked_out_run_view(session, orch_run, run, ticket) for run in runs]
+        opened = {run.id for run in stamped}
+        views = [
+            _checked_out_run_view(session, orch_run, run, ticket, opened_now=run.id in opened)
+            for run in runs
+        ]
     except ValueError as exc:
         # The fan-out stamps one run per member, each committed as it goes, so a
         # failure on member k leaves 1..k-1 RUNNING with nothing behind them and
@@ -492,7 +523,8 @@ def _aggregator_view(session: Session, ticket: Ticket, stage_key: str) -> Extern
     An oversized ticket is split here exactly as the builtin driver splits it,
     and a ticket with children never serves its own stages: the children carry
     the work, and the parent finalizes once they are all complete. None when
-    the ticket has no children and its stages are the harness's to run.
+    the ticket has no children, or owes its own gate and landing once they are
+    complete, and its stages are the harness's to run.
     """
     split_oversized_ticket(session, ticket, OrchestrationCallbackService(session))
     children = list(session.exec(owned_children(ticket.id)).all())
@@ -506,9 +538,14 @@ def _aggregator_view(session: Session, ticket: Ticket, stage_key: str) -> Extern
         orch.ensure_workflow_instance(child, commit=True)
         if not ticket_workflow_complete(orch, child):
             incomplete.append(child)
+    if not incomplete and owes_own_stages(session, ticket):
+        return None  # its own gate and landing are the harness's to run (`parent_own_work`)
     if not incomplete:
         finalize_aggregator_ticket(session, orch, ticket)
         session.refresh(ticket)
+        if ticket.state is TicketState.BLOCKED:
+            # Held open over its own unlanded work (`parent_own_work`); the note says why.
+            return ExternalStageView(stage_key=stage_key, message=ticket.blocking_issues)
         return ExternalStageView(stage_key=ticket.workflow_stage_key, message=_FINISHED_MESSAGE)
     order = ", ".join(child.external_id for child in incomplete)
     return ExternalStageView(
@@ -524,7 +561,11 @@ def _aggregator_view(session: Session, ticket: Ticket, stage_key: str) -> Extern
 
 
 def begin_external_stage(
-    session: Session, orch_run: OrchestrationRun, *, stage_key: str | None = None
+    session: Session,
+    orch_run: OrchestrationRun,
+    *,
+    stage_key: str | None = None,
+    chat_run_id: str = "",
 ) -> ExternalStageView:
     """Check the next stage out to the harness driving ``orch_run``.
 
@@ -534,6 +575,11 @@ def begin_external_stage(
     other stage returns exactly one. Every view carries ``stage_shape`` — what
     the stage is, in words — so a harness reading ``runs`` cannot mistake a
     parallel stage for a human gate (745).
+
+    ``chat_run_id`` is the ticket chat turn making the call, when one is
+    (`mcp.caller.current_chat_run_id`). The runs it checks out are recorded as
+    that chat's (`AgentRun.checked_out_by_run_id`), because the chat is then the
+    writer behind them and must not be made read-only by its own checkout.
     """
     ticket = session.get(Ticket, orch_run.ticket_id)
     if not ticket:
@@ -547,10 +593,39 @@ def begin_external_stage(
                 stage_key=ticket.workflow_stage_key, message=ticket.blocking_issues
             )
     view = _begin_external_stage(session, orch_run, ticket, stage_key=stage_key)
+    _stamp_chat_checkout(session, ticket, view, chat_run_id)
     stage = ticket_stage_definition(session, ticket, view.stage_key) if view.stage_key else None
     if stage is not None:
         view.stage_shape = describe_stage_shape(session, ticket, stage)
     return view
+
+
+def _stamp_chat_checkout(
+    session: Session, ticket: Ticket, view: ExternalStageView, chat_run_id: str
+) -> None:
+    """Record the ticket chat turn behind this checkout on every run it handed out.
+
+    The id is a claim (`mcp.caller`), so it counts only when it names a triage
+    turn on this same ticket: a chat on another ticket, or a stage run, cannot
+    make itself the owner of this ticket's checkout.
+    """
+    if not chat_run_id or not view.runs:
+        return
+    turn = session.get(AgentRun, chat_run_id)
+    if turn is None or turn.ticket_id != ticket.id or turn.stage_key != TRIAGE_STAGE_KEY:
+        logger.warning(
+            "begin_external_stage on %s named chat turn %r, which is not a chat turn on "
+            "that ticket; the checkout is recorded as no chat's",
+            ticket.external_id,
+            chat_run_id,
+        )
+        return
+    for item in view.runs:
+        run = session.get(AgentRun, item.agent_run_id) if item.agent_run_id else None
+        if run is not None and run.checked_out_by_run_id != chat_run_id:
+            run.checked_out_by_run_id = chat_run_id
+            session.add(run)
+    session.commit()
 
 
 def _begin_external_stage(
@@ -622,7 +697,7 @@ def _begin_external_stage(
         return ExternalStageView(
             stage_key=target_key,
             stage_name=_stage_name(session, ticket, target_key),
-            runs=[_checked_out_run_view(session, orch_run, resumed, ticket)],
+            runs=[_checked_out_run_view(session, orch_run, resumed, ticket, opened_now=False)],
         )
 
     # Nothing to re-serve, so this is a fresh attempt and it supersedes whoever
@@ -655,7 +730,7 @@ def _begin_external_stage(
     session.add(orch_run)
     session.commit()
     try:
-        view = _checked_out_run_view(session, orch_run, run, ticket)
+        view = _checked_out_run_view(session, orch_run, run, ticket, opened_now=True)
     except ValueError as exc:
         # This handoff stamped the run RUNNING and committed it one call ago,
         # and `start_stage_execution` charged the stage's dispatch budget one
@@ -687,9 +762,12 @@ def _record_external_usage(
     ``complete_run`` commits the run's terminal status before touching the
     ticket.
 
-    Only what was reported is written. A harness that sends nothing leaves the
-    columns NULL, and a harness that reports usage but no paths keeps the
-    ``[]`` it was created with, which already means "nothing recorded here".
+    Only what was reported is written for the token columns. A harness that
+    omits the usage block entirely (``usage is None``) is UNAVAILABLE — the
+    same answer as an empty block — never UNKNOWN: "not attempted" and "tried
+    and had nothing" must not collapse (lg-cycles-one-2849). A harness that
+    reports usage but no paths keeps the ``[]`` it was created with, which
+    already means "nothing recorded here".
     """
     if usage is not None:
         run.input_tokens = usage.input_tokens
@@ -704,14 +782,33 @@ def _record_external_usage(
         run.usage_status = (
             RunUsageStatus.MEASURED if usage.measured() else RunUsageStatus.UNAVAILABLE
         )
+    else:
+        run.usage_status = RunUsageStatus.UNAVAILABLE
     if changed_paths:
         run.changed_paths_json = json.dumps(sorted(set(changed_paths)))
         # Marked here too: a value without its marker reads as "no record",
         # and this is the other writer of that column.
         run.changed_paths_recorded_at = datetime.now(timezone.utc)
-    if usage is not None or changed_paths:
-        session.add(run)
-        session.commit()
+    session.add(run)
+    session.commit()
+
+
+def _refuse_unsettled_pass(
+    session: Session, run: AgentRun, *, transcript: str, failed: bool
+) -> None:
+    """Refuse, before anything is written, a settling stage's pass with criteria unsettled.
+
+    The harness is still live: it settles them and hands the stage back again,
+    rather than the gate reopening the stage as a new run (`criterion_settle_check`).
+    """
+    report = None if failed else parse_stage_report(transcript)
+    if report is None or report.status != StageReportStatus.PASS:
+        return
+    ticket = session.get(Ticket, run.ticket_id)
+    if ticket is not None:
+        refuse_pass_with_unsettled(
+            session, ticket, run.stage_key, retry_tool=McpTool.FINISH_EXTERNAL_STAGE
+        )
 
 
 def finish_external_stage(
@@ -742,6 +839,7 @@ def finish_external_stage(
     """
     if run.external_harness is None:
         raise ValueError(f"Run {run.run_code} was not checked out to an external harness")
+    _refuse_unsettled_pass(session, run, transcript=transcript, failed=failed)
 
     _record_external_usage(session, run, usage=usage, changed_paths=changed_paths)
 
@@ -943,8 +1041,8 @@ def build_external_harness_prompt(
         "- Do not start a second orchestration for this ticket while one is open.",
         "- Timing is measured server-side, from these calls. Do not report your own elapsed",
         "  time; make the calls at the moments they describe and the numbers follow.",
-        "- Record assumptions with `loregarden_append_checkpoint` rather than stopping to ask,",
-        "  and call `loregarden_block_ticket` if the work is genuinely blocked.",
+        "- Ask the operator with `loregarden_ask_operator` and carry on with your default rather",
+        "  than stopping to ask, and call `loregarden_block_ticket` if the work is genuinely blocked.",
         "- Never write a report, summary or findings `.md` file. Long output goes to",
         "  `loregarden_attach_artifact`.",
     ]

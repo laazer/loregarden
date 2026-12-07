@@ -106,6 +106,8 @@ export interface ActiveRun extends RunLabels, RunEstimates {
   /** The ticket's stages settled out of its total; null before it has a workflow. */
   stages_done?: number | null;
   stages_total?: number | null;
+  /** Of `stages_done`, those after the active stage, which the run will visit again (a rework). */
+  stages_rerun?: number | null;
   /**
    * Set only while `status` is `repairing`: which mechanism justified holding
    * the lane through a block, and how many re-dispatches this entry has already
@@ -113,6 +115,10 @@ export interface ActiveRun extends RunLabels, RunEstimates {
    */
   repair_route?: string;
   repair_attempts?: number;
+  /** The run's latest line worth reading (its own words, a tool call); empty before it writes one. */
+  activity_text?: string;
+  /** Seconds since the run wrote any log line, reasoning included; null before its first. */
+  activity_quiet_seconds?: number | null;
 }
 
 export interface QueuedRun extends RunLabels, RunEstimates {
@@ -239,7 +245,7 @@ export interface QueueStatusSnapshot {
  * alongside each snapshot — see NOTIFIABLE_EVENTS in `queue_events.py`.
  */
 export interface QueueEvent {
-  type: "queue_promoted" | "run_completed" | "error";
+  type: "queue_promoted" | "run_completed" | "provider_switched" | "error";
   timestamp?: string;
   data?: {
     runId?: string;
@@ -251,6 +257,10 @@ export interface QueueEvent {
     ticketTitle?: string;
     stageKey?: string;
     agentId?: string;
+    /** `provider_switched` only: the provider the stage moved off, onto, and why. */
+    fromAdapter?: string;
+    toAdapter?: string;
+    cause?: string;
   };
 }
 

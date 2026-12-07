@@ -79,9 +79,9 @@ def _cards(session, root) -> list[Approval]:
     )
 
 
-def _refuse_publish_pushes(tmp_path) -> None:
+def _refuse_publish_pushes(repo) -> None:
     """The remote takes the base but refuses every publish ref, as a pull-only account does."""
-    hook = tmp_path / "remote.git" / "hooks" / "pre-receive"
+    hook = repo.parent / "remote.git" / "hooks" / "pre-receive"
     hook.write_text(
         "#!/bin/sh\nwhile read old new ref; do\n"
         '  case "$ref" in refs/heads/publish/*) echo "denied" >&2; exit 1;; esac\n'
@@ -95,27 +95,47 @@ def _conflict_with_base(repo) -> None:
     git(repo, "push", "-q", "origin", "main")
 
 
+def _base_moves_before_publish(repo):
+    """The base takes a conflicting commit after the landing, before its publish.
+
+    A landing refreshes its target from the base first, so a conflict already on
+    the base is met by the landing itself; the publish cut conflicts only when the
+    base moved in between.
+    """
+    publish = tree_publish_scheduler.run_tree_publish
+
+    def run(root_id: str, workspace_id: str) -> None:
+        _conflict_with_base(repo)
+        publish(root_id, workspace_id)
+
+    return (tree_publish_scheduler, "run_tree_publish", {"side_effect": run})
+
+
 def _crash(*_args, **_kwargs):
     raise RuntimeError("publish blew up")
 
 
 _QUEUE_REFUSES = merge_queue.Admission(MergeQueueAdmission.NO_PULL_REQUEST, "no pull request")
 
-#: ending -> (arrange the repo, the fake `gh`, (object, attribute, patch kwargs) or None)
+#: ending -> (arrange the repo, the fake `gh`, repo -> (object, attribute, patch kwargs) or None)
 ENDINGS = {
-    "published": (lambda tmp_path, repo: None, fake_gh(), None),
+    "published": (lambda tmp_path, repo: None, fake_gh(), lambda repo: None),
     "auto_merge refused": (
         lambda tmp_path, repo: None,
         fake_gh(),
-        (merge_queue, "enqueue", {"return_value": _QUEUE_REFUSES}),
+        lambda repo: (merge_queue, "enqueue", {"return_value": _QUEUE_REFUSES}),
     ),
-    "open_pr refused": (lambda tmp_path, repo: None, fake_gh(failing="create"), None),
-    "push refused": (lambda tmp_path, repo: _refuse_publish_pushes(tmp_path), fake_gh(), None),
-    "cut conflicts": (lambda tmp_path, repo: _conflict_with_base(repo), fake_gh(), None),
+    "open_pr refused": (lambda tmp_path, repo: None, fake_gh(failing="create"), lambda repo: None),
+    "push refused": (
+        lambda tmp_path, repo: _refuse_publish_pushes(repo),
+        fake_gh(),
+        lambda repo: None,
+    ),
+    "cut conflicts": (lambda tmp_path, repo: None, fake_gh(), _base_moves_before_publish),
     "publish crashed": (
         lambda tmp_path, repo: None,
         fake_gh(),
-        (tree_publish_scheduler, "publish_tree", {"side_effect": _crash}),
+        lambda repo: (tree_publish_scheduler, "publish_tree", {"side_effect": _crash}),
     ),
 }
 
@@ -129,9 +149,10 @@ def test_every_way_a_landing_ends_leaves_its_tree_delivered_or_carded(
     A landing schedules its tree's publish; the publish pushes the tip or files a
     card. None of the endings may leave the tree in the invariant's state.
     """
-    arrange, gh, patch = ENDINGS[ending]
+    arrange, gh, patch_for = ENDINGS[ending]
     ms, child, _ = tree_with_child_branch(session, workspace, repo)
     arrange(tmp_path, repo)
+    patch = patch_for(repo)
 
     with ExitStack() as stack:
         stack.enter_context(mock.patch.object(git_automation, "_gh", side_effect=gh))
@@ -165,7 +186,7 @@ def test_a_landing_nothing_published_is_found_and_published(session, workspace, 
 
 def test_a_failed_repair_leaves_a_card_and_stops_reporting(session, workspace, repo, tmp_path):
     ms, _, _ = landed_tree(session, workspace, repo)
-    _refuse_publish_pushes(tmp_path)
+    _refuse_publish_pushes(repo)
 
     with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
         assert publish_trees(session, violations(session)) == 1
@@ -177,7 +198,7 @@ def test_a_failed_repair_leaves_a_card_and_stops_reporting(session, workspace, r
 def test_a_card_closed_around_the_guard_is_found_again(session, workspace, repo, tmp_path):
     """A card closed with the work still unpublished was how 854 and 133 were lost."""
     ms, _, _ = landed_tree(session, workspace, repo)
-    _refuse_publish_pushes(tmp_path)
+    _refuse_publish_pushes(repo)
     with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
         publish_trees(session, violations(session))
     [card] = _cards(session, ms)

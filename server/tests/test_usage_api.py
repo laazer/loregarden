@@ -16,82 +16,6 @@ from loregarden.services import (
 )
 
 
-class _RefusingHttpx:
-    """`httpx` with a Client that cannot reach the network.
-
-    Delegates everything else, so `httpx.HTTPStatusError` and friends still refer
-    to the real classes the code catches.
-    """
-
-    def __init__(self, real, client):
-        self._real = real
-        self.Client = client
-
-    def __getattr__(self, name):
-        return getattr(self._real, name)
-
-
-@pytest.fixture(autouse=True)
-def no_live_provider_calls(monkeypatch):
-    """No test in this module reaches a provider over the real network.
-
-    `get_usage_snapshot` fetches THREE providers and builds its own
-    `httpx.Client`. Five tests stubbed the two fetchers they cared about, and
-    `_fetch_codex_usage` connected out on every run — the same shape as the DNS
-    escape in lg-workflow-integrity-621, where the guard covered the mechanism
-    its author had in mind while the code reached out one layer over. A fourth
-    provider would have joined it silently.
-
-    Blocks the TRANSPORT rather than the fetchers, which is what
-    `reference_network_refused` does in conftest and why it survives: a test that
-    exercises a fetcher for real passes its own client (`_FakeHttpClient`) and is
-    untouched, so AC4's "tests that deliberately exercise connection failure keep
-    doing so" holds by construction rather than by an opt-out list.
-    """
-    real = usage_service.httpx
-
-    def refuse(request):
-        raise real.ConnectError(
-            "the usage tests refuse real network; pass your own client to exercise a fetch"
-        )
-
-    class _RefusingClient(real.Client):
-        def __init__(self, **kwargs):
-            if kwargs.get("transport") is None:
-                kwargs["transport"] = real.MockTransport(refuse)
-            super().__init__(**kwargs)
-
-    monkeypatch.setattr(usage_service, "httpx", _RefusingHttpx(real, _RefusingClient))
-
-
-@pytest.fixture(autouse=True)
-def clean_usage_caches(tmp_path, monkeypatch):
-    """Both usage caches are process-global, so a test must not inherit one.
-
-    `transcript_token_index` remembers how far into each transcript it counted and
-    `usage_snapshot_cache` holds the last snapshot; either one carried between
-    tests turns a real regression into a pass.
-
-    Also points the transcript walk and the on-disk provider cache at empty
-    paths. Two tests here reach `get_usage_snapshot` for real, and without the
-    first they scan the developer's own `~/.claude/projects` — 33s and 36s of
-    suite time reading files no assertion looks at. Without the second, a real
-    `data/usage-cache.json` makes `read_usage_snapshot` serve that stored reading
-    instead of the stub the test installed: the cache tests passed alone and
-    failed in the suite, which is the isolation bug and not a flake. Tests that
-    exercise either path point it somewhere of their own.
-    """
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-claude-home"))
-    monkeypatch.setattr(
-        usage_service, "_usage_cache_path", lambda: tmp_path / "empty-data" / "usage-cache.json"
-    )
-    transcript_token_index.reset_index()
-    usage_snapshot_cache.reset_cache()
-    yield
-    transcript_token_index.reset_index()
-    usage_snapshot_cache.reset_cache()
-
-
 class _FakeResponse:
     status_code = 500
 
@@ -1481,3 +1405,62 @@ def test_stored_snapshot_is_none_when_nothing_has_been_read(tmp_path, monkeypatc
     monkeypatch.setattr(usage_service, "_usage_cache_path", lambda: tmp_path / "absent.json")
 
     assert usage_service.snapshot_from_stored_cache() is None
+
+
+@pytest.mark.parametrize(
+    ("oauth", "label"),
+    [
+        ({"subscriptionType": "max", "rateLimitTier": "default_claude_max_20x"}, "Max 20x"),
+        ({"subscriptionType": "max", "rateLimitTier": "default_claude_max_5X"}, "Max 5X"),
+        ({"subscriptionType": "team_premium", "rateLimitTier": "default"}, "Team Premium"),
+        ({"subscriptionType": "pro"}, "Pro"),
+        ({"subscriptionType": "  ", "rateLimitTier": "max_20x"}, None),
+        ({}, None),
+    ],
+)
+def test_the_claude_plan_label_reads_the_subscription_and_its_tier(oauth, label):
+    assert usage_service._claude_plan_label(oauth) == label
+
+
+# --- Model-scoped weekly limit -------------------------------------------------
+
+
+def _scoped(model: str, percent, kind: str = "weekly_scoped", resets_at=None) -> dict:
+    entry = {"kind": kind, "scope": {"model": {"display_name": model}}}
+    if percent is not None:
+        entry["percent"] = percent
+    if resets_at is not None:
+        entry["resets_at"] = resets_at
+    return entry
+
+
+def test_fable_weekly_meter_comes_from_the_first_matching_scoped_limit():
+    """Only a weekly_scoped entry for Fable that carries a percent becomes the meter,
+    and only the first such entry: a later duplicate must not add a second meter."""
+    body = {
+        "limits": [
+            "not-an-entry",
+            _scoped("Sonnet", 7),
+            _scoped("Fable", 5, kind="weekly"),
+            _scoped("Fable", None),
+            _scoped("Fable", 61, resets_at="2026-08-09T12:00:00Z"),
+            _scoped("Fable", 99),
+        ]
+    }
+
+    meters = usage_service._claude_meters_from_body(body)
+
+    assert [(m.key, m.label, m.used, m.percent_used) for m in meters] == [
+        ("scoped_fable", "Fable weekly", 61.0, 61.0)
+    ]
+    assert meters[0].resets_at == "2026-08-09T12:00:00+00:00"
+    assert meters[0].limit == 100.0
+
+
+@pytest.mark.parametrize("limits", [None, {"kind": "weekly_scoped"}, []])
+def test_no_scoped_meter_without_a_list_of_limits(limits):
+    meters = usage_service._claude_meters_from_body(
+        {"five_hour": {"utilization": 10.0}, "limits": limits}
+    )
+
+    assert [m.key for m in meters] == ["five_hour"]

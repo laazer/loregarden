@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
+from loregarden.services import dependency_readiness
 from loregarden.services.dependency_readiness import (
     UnmetReason,
     unmet_prerequisites_for_start,
 )
+from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.target_branch import (
     TargetBranchError,
@@ -100,6 +104,35 @@ def test_a_done_prerequisite_whose_branch_never_landed_is_not_landed(session, wo
     assert [(e.ticket.external_id, e.reason, e.target) for e in unmet] == [
         ("a", UnmetReason.NOT_LANDED, target)
     ]
+
+
+def test_many_prerequisites_read_branch_tips_once(session, workspace, repo):
+    """Every branch the verdicts need is read in one `for-each-ref`, not three per prerequisite."""
+    ms = _ticket(session, workspace, "ms", kind=WorkItemType.MILESTONE)
+    dependent = _ticket(session, workspace, "z", parent=ms)
+    target = resolve_target_branch(session, dependent, workspace, repo_root=repo)
+    for name, state in [
+        ("a", TicketState.DONE),
+        ("b", TicketState.IN_PROGRESS),
+        ("c", TicketState.DONE),
+    ]:
+        prerequisite = _ticket(session, workspace, name, parent=ms, state=state)
+        _depends(session, dependent, prerequisite)
+        if state is TicketState.DONE:
+            git(repo, "branch", prerequisite.branch, target)
+            commit_on(repo, prerequisite.branch, f"{name}.txt", f"{name}'s work\n")
+
+    with mock.patch.object(
+        dependency_readiness, "read_branch_tips", wraps=dependency_readiness.read_branch_tips
+    ) as read:
+        unmet = unmet_prerequisites_for_start(session, dependent, workspace)
+
+    assert sorted((e.ticket.external_id, e.reason) for e in unmet) == [
+        ("a", UnmetReason.NOT_LANDED),
+        ("b", UnmetReason.NOT_DONE),
+        ("c", UnmetReason.NOT_LANDED),
+    ]
+    assert read.call_count == 1
 
 
 def test_a_landed_prerequisite_is_satisfied(session, workspace, repo):
@@ -211,9 +244,10 @@ def test_a_refresh_that_conflicts_refuses_to_cut_the_ticket(session, workspace, 
         resolve_target_branch(session, b, workspace, repo_root=repo)
 
 
-def test_refresh_is_a_no_op_when_the_base_has_not_moved(repo):
+def test_refresh_is_a_no_op_when_the_base_has_not_moved(session, workspace, repo):
     git(repo, "branch", "integration/x", "main")
-    assert refresh_integration_branch(repo, "integration/x", "main") is False
+    move = mover(session, workspace, writer="test.refresh", why="refresh", repo_root=repo)
+    assert refresh_integration_branch(repo, "integration/x", "main", move=move) is False
     assert _sha(repo, "integration/x") == _sha(repo, "main")
 
 
@@ -253,7 +287,7 @@ def test_the_mcp_blocked_by_entry_keeps_its_reason_and_target_and_gains_no_remed
     orchestrator's prose hold line (`builtin_orchestrator._why`); this payload
     is a different reader and must not pick it up.
     """
-    from loregarden.mcp.ticket_edit_tools import blocked_by_summaries
+    from loregarden.services.ticket_state_payload import blocked_by_summaries
 
     ms = _ticket(session, workspace, "ms", kind=WorkItemType.MILESTONE)
     a = _ticket(session, workspace, "a", parent=ms, state=TicketState.DONE)
@@ -272,3 +306,27 @@ def test_the_mcp_blocked_by_entry_keeps_its_reason_and_target_and_gains_no_remed
     assert not any("loregarden_land_ticket" in str(value) for value in entries[0].values()), (
         f"the remedy clause belongs to the prose hold line only: {entries[0]}"
     )
+
+
+def test_an_initiatives_blocked_by_lists_its_unfinished_prerequisites(session):
+    """An initiative has no workspace to land in, so it is blocked by what is not done."""
+    from loregarden.services.ticket_state_payload import blocked_by_summaries
+
+    def initiative(external_id: str, state: TicketState) -> Ticket:
+        ticket = Ticket(
+            external_id=external_id,
+            workspace_id=None,
+            title=external_id,
+            state=state,
+            work_item_type=WorkItemType.INITIATIVE,
+        )
+        session.add(ticket)
+        session.commit()
+        session.refresh(ticket)
+        return ticket
+
+    later = initiative("later", TicketState.BACKLOG)
+    _depends(session, later, initiative("open-first", TicketState.IN_PROGRESS))
+    _depends(session, later, initiative("done-first", TicketState.DONE))
+
+    assert [e["external_id"] for e in blocked_by_summaries(session, later)] == ["open-first"]

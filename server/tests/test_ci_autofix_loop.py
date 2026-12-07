@@ -12,6 +12,7 @@ history rail.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from unittest import mock
 
@@ -35,6 +36,7 @@ from loregarden.services import (
     git_automation,
     github_pr_listing,
 )
+from loregarden.services import ci_service as ci_service_module
 from loregarden.services import publish_tree as publish_tree_module
 from loregarden.services.ci_checks import OpenPullRequest, rollup
 from loregarden.services.ci_poll_scheduler import poll_workspace
@@ -43,6 +45,7 @@ from loregarden.services.github_pr_listing import PR_PAGE_SIZE, GitHubReadError
 from loregarden.services.ticket_pull_request import GhCheck
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
+from sqlalchemy import event
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds
 from tests.worktree_helpers import (
@@ -271,6 +274,54 @@ def test_a_failing_pr_reopens_the_done_ticket_for_a_repair_turn(
     assert plan.timeout_seconds == settings.ci_auto_fix_timeout
 
 
+def test_a_fix_that_cannot_be_dispatched_is_recorded_refused(
+    session, workspace, repo, done_ticket, isolated_db, caplog
+):
+    branch = done_ticket.branch
+    refused = ci_autofix_dispatch.CIFixDispatch(False, "nothing could run it")
+    with (
+        mock.patch.object(ci_service_module, "dispatch_ci_fix", return_value=refused),
+        caplog.at_level(logging.WARNING, logger=ci_service_module.logger.name),
+    ):
+        _, outcome = _observe(
+            session, done_ticket, workspace, _pr(branch, _tip(repo, branch), FAILING)
+        )
+
+    assert outcome is not None
+    assert (outcome.refusal, outcome.detail) == (
+        AutoFixRefusal.DISPATCH_FAILED,
+        "nothing could run it",
+    )
+    assert any(r.levelno >= logging.WARNING for r in caplog.records), "a refused dispatch is logged"
+    with Session(isolated_db) as fresh:
+        (attempt,) = CIService(fresh).attempts(done_ticket.id)
+        assert attempt.status is AutoFixStatus.REFUSED
+        assert attempt.result_summary == "nothing could run it"
+        assert attempt.completed_at is not None
+
+
+def test_a_dispatched_attempt_is_committed_running(
+    session, workspace, repo, done_ticket, isolated_db
+):
+    branch = done_ticket.branch
+    _observe(session, done_ticket, workspace, _pr(branch, _tip(repo, branch), FAILING))
+
+    with Session(isolated_db) as fresh:
+        (attempt,) = CIService(fresh).attempts(done_ticket.id)
+        assert attempt.status is AutoFixStatus.RUNNING
+
+
+def test_a_pr_on_the_tickets_own_branch_syncs_nothing(session, workspace, repo, done_ticket):
+    branch = done_ticket.branch
+    with mock.patch.object(ci_service_module, "take_integration_branch") as take:
+        _, outcome = _observe(
+            session, done_ticket, workspace, _pr(branch, _tip(repo, branch), FAILING)
+        )
+
+    assert outcome is not None and outcome.dispatched, outcome
+    take.assert_not_called()
+
+
 def test_the_same_commit_is_one_result_and_one_attempt(session, workspace, repo, done_ticket):
     pr = _pr(done_ticket.branch, _tip(repo, done_ticket.branch), FAILING)
     _observe(session, done_ticket, workspace, pr)
@@ -280,6 +331,59 @@ def test_the_same_commit_is_one_result_and_one_attempt(session, workspace, repo,
     rows = session.exec(select(CIRunResult).where(CIRunResult.ticket_id == done_ticket.id)).all()
     assert len(rows) == 1
     assert len(CIService(session).attempts(done_ticket.id)) == 1
+
+
+def _ci_result_writes(session) -> list[str]:
+    """Every statement that writes `ci_run_results` on the session's engine, from now on."""
+    writes: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest) -> None:
+        if statement.lstrip().upper().startswith(("UPDATE", "INSERT")) and (
+            "ci_run_results" in statement
+        ):
+            writes.append(statement)
+
+    event.listen(session.get_bind(), "before_cursor_execute", record)
+    return writes
+
+
+def test_re_observing_an_unchanged_commit_writes_nothing(session, workspace, repo, done_ticket):
+    pr = _pr(done_ticket.branch, _tip(repo, done_ticket.branch), RUNNING)
+    first, _ = _observe(session, done_ticket, workspace, pr)
+    stamped = first.updated_at
+    writes = _ci_result_writes(session)
+
+    again, _ = _observe(session, done_ticket, workspace, pr)
+
+    assert writes == [], "a poll that learns nothing must not take the write lock"
+    assert again.id == first.id and again.updated_at == stamped
+
+
+def test_a_status_change_on_the_same_commit_is_written(session, workspace, repo, done_ticket):
+    sha = _tip(repo, done_ticket.branch)
+    first, _ = _observe(session, done_ticket, workspace, _pr(done_ticket.branch, sha, RUNNING))
+    stamped = first.updated_at
+    writes = _ci_result_writes(session)
+
+    passed, _ = _observe(session, done_ticket, workspace, _pr(done_ticket.branch, sha, PASSING))
+
+    assert writes, "a status change is news and is recorded"
+    assert passed.status is CIStatus.PASSING and passed.updated_at > stamped
+
+
+def test_a_head_pushed_back_to_an_older_commit_is_the_latest_again(
+    session, workspace, repo, done_ticket
+):
+    branch = done_ticket.branch
+    old = _tip(repo, branch)
+    _observe(session, done_ticket, workspace, _pr(branch, old, RUNNING))
+    new = commit_on(repo, branch, "feature.txt", "v2\n")
+    _observe(session, done_ticket, workspace, _pr(branch, new, RUNNING))
+    assert CIService(session).latest_result(done_ticket.id).head_sha == new
+
+    _observe(session, done_ticket, workspace, _pr(branch, old, RUNNING))
+
+    assert CIService(session).latest_result(done_ticket.id).head_sha == old
 
 
 def test_a_passing_fix_commit_settles_the_attempt_succeeded(session, workspace, repo, done_ticket):
@@ -339,6 +443,32 @@ def test_a_fix_turn_with_no_new_commit_fails_its_attempt(session, workspace, rep
     (attempt,) = CIService(session).attempts(done_ticket.id)
     assert attempt.status is AutoFixStatus.FAILED
     assert attempt.result_summary, "a failed attempt says why"
+
+
+@pytest.mark.parametrize(
+    ("state", "blocking"),
+    [(TicketState.BLOCKED, "Gate failed: lint\nmore detail"), (TicketState.WONT_DO, "")],
+    ids=["blocked", "abandoned"],
+)
+def test_a_fix_turn_that_ends_blocked_or_abandoned_fails_its_attempt(
+    session, workspace, repo, done_ticket, state, blocking
+):
+    pr = _pr(done_ticket.branch, _tip(repo, done_ticket.branch), FAILING)
+    _observe(session, done_ticket, workspace, pr)
+    done_ticket.state = state
+    done_ticket.blocking_issues = blocking
+    session.add(done_ticket)
+    session.commit()
+
+    _observe(session, done_ticket, workspace, pr)
+
+    (attempt,) = CIService(session).attempts(done_ticket.id)
+    assert attempt.status is AutoFixStatus.FAILED
+    assert attempt.completed_at is not None
+    if blocking:
+        # The first line of the block, not the whole of it.
+        assert "Gate failed: lint" in attempt.result_summary
+        assert "more detail" not in attempt.result_summary
 
 
 def test_a_ticket_still_in_flight_is_left_to_its_own_workflow(
@@ -584,8 +714,7 @@ def test_a_pr_maps_only_to_the_ticket_that_publishes_its_branch(session, workspa
 
 def test_a_workspace_whose_prs_cannot_be_listed_reports_it(session, workspace, gh_logs):
     gh_logs.return_value = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="no auth")
-    with mock.patch.dict(ci_poll_scheduler._last_list_error, clear=True):
-        poll = poll_workspace(session, workspace)
+    poll = poll_workspace(session, workspace)
     assert poll.errors and "no auth" in poll.errors[0]
 
 
@@ -598,8 +727,7 @@ def test_a_full_page_observes_what_it_read_and_reports_only_a_page_left_unread(
         _node(f"other/{n}", f"sha{n}", PASSING, number=100 + n) for n in range(PR_PAGE_SIZE - 1)
     ]
     gh_logs.return_value = _listing(nodes, has_next_page=has_next_page)
-    with mock.patch.dict(ci_poll_scheduler._last_list_error, clear=True):
-        poll = poll_workspace(session, workspace)
+    poll = poll_workspace(session, workspace)
 
     assert poll.observed == [done_ticket.external_id]
     if has_next_page:
@@ -610,8 +738,10 @@ def test_a_full_page_observes_what_it_read_and_reports_only_a_page_left_unread(
 
 def test_a_repeating_listing_failure_warns_once_not_every_tick(session, workspace, gh_logs, caplog):
     gh_logs.return_value = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="gone")
-    with mock.patch.dict(ci_poll_scheduler._last_list_error, clear=True):
+    with mock.patch.dict(ci_poll_scheduler._standing_errors, clear=True):
         polls = [poll_workspace(session, workspace) for _ in range(3)]
+        for poll in polls:
+            ci_poll_scheduler.report_tick_errors([poll])
 
     assert all(poll.errors for poll in polls), "every tick still reports the failure"
     warnings = [r for r in caplog.records if "could not list pull requests" in r.getMessage()]
@@ -630,6 +760,25 @@ def test_a_manual_trigger_with_nothing_failing_says_why(client, session, workspa
     res = client.post(f"/api/ci/trigger-auto-fix/{done_ticket.id}")
     assert res.status_code == 409
     assert res.json()["detail"]
+
+
+def test_the_override_endpoint_skips_the_result_and_status_shows_it(
+    client, session, workspace, repo, done_ticket
+):
+    pr = _pr(done_ticket.branch, _tip(repo, done_ticket.branch), RUNNING)
+    _observe(session, done_ticket, workspace, pr)
+
+    assert client.post(f"/api/ci/manual-override/{done_ticket.id}").status_code == 200
+
+    status = client.get(f"/api/ci/status/{done_ticket.id}").json()
+    assert status["ci_status"]["status"] == CIStatus.SKIPPED.value
+
+
+def test_a_ticket_with_no_ci_result_has_a_null_status_and_nothing_to_skip(client, done_ticket):
+    res = client.get(f"/api/ci/status/{done_ticket.id}")
+    assert (res.status_code, res.json()) == (200, {"ci_status": None, "auto_fix_history": []})
+
+    assert client.post(f"/api/ci/manual-override/{done_ticket.id}").status_code == 404
 
 
 # -- Reachable branches -------------------------------------------------------------

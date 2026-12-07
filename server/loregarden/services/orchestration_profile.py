@@ -211,7 +211,10 @@ class GitAutomationConfig(BaseModel):
     auto_resolve_conflicts: bool = True
     #: How many times the resolver agent may try before the ticket blocks.
     max_conflict_resolve_attempts: int = 2
-    #: Branch PRs target, and the branch a worktree is cut from.
+    #: Branch PRs target, and the branch a worktree is cut from. Read it through
+    #: `git_automation_config.base_branch`: a profile that leaves it unset means
+    #: the repository's own default branch, and only that accessor resolves it.
+    #: The `"main"` here is what an unreadable repository falls back to.
     base_branch: str = "main"
     #: Commands that must pass against the merge a land would publish, before
     #: its ref moves (lg-milestone-that-1238). Run in a detached worktree cut at
@@ -320,6 +323,18 @@ class MonitorConfig(BaseModel):
         return value
 
 
+class CanaryConfig(BaseModel):
+    """The nightly canary (`services.nightly_canary`) for a workspace on this profile.
+
+    On by default: the canary exists to find a broken workspace before a real
+    ticket does, and a check every workspace must opt into is one the broken
+    workspace never got. `enabled: false` is the per-workspace off switch; a
+    workspace with no profile of its own gets one by copying `default.yaml`.
+    """
+
+    enabled: bool = True
+
+
 class SubagentsConfig(BaseModel):
     spawn_via: str = "cli"
 
@@ -363,6 +378,7 @@ class OrchestrationProfile(BaseModel):
     boundary: BoundaryConfig = Field(default_factory=BoundaryConfig)
     retry_budget: RetryBudgetConfig = Field(default_factory=RetryBudgetConfig)
     monitor: MonitorConfig = Field(default_factory=MonitorConfig)
+    canary: CanaryConfig = Field(default_factory=CanaryConfig)
     approvals: ApprovalPolicyConfig = Field(default_factory=ApprovalPolicyConfig)
     subagents: SubagentsConfig = Field(default_factory=SubagentsConfig)
     #: Where this profile was read from, repo-relative POSIX — stamped by
@@ -376,6 +392,22 @@ class OrchestrationProfile(BaseModel):
     # max_stages_per_run, which resets per nested execute() call and so cannot
     # bound a whole unattended subtree run. 0 = unlimited, same convention.
     max_subtree_stages_per_run: int = 0
+
+    @property
+    def unattended_driver(self) -> OrchestrationDriver:
+        """The driver for a start that names none.
+
+        Never `EXTERNAL_MCP`. That driver spawns nothing here: it waits for a
+        terminal agent, and one that is there opens its own run and says so
+        (`driver` or `external_harness`). A start that names no driver came from
+        an approval, a lane, initiative autopilot or the Run button, so a profile
+        naming `external_mcp` used to open a run nobody drove. It read "Running"
+        until its lease expired, and autopilot then opened the next one
+        (lmkr-execution-leaves-11: 14 of them on 2026-11-20).
+        """
+        if self.driver is OrchestrationDriver.EXTERNAL_MCP:
+            return OrchestrationDriver.BUILTIN_AUTOPILOT
+        return self.driver
 
 
 def orchestration_dir() -> Path:

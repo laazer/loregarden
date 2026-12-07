@@ -28,7 +28,9 @@ from loregarden.models.domain.enums_exit_actions import (
     ExitActionResolutionMode,
 )
 from loregarden.models.domain.stage_input_enums import StageInput
+from loregarden.models.domain.start_hold import StartHold, ValidationReference
 from loregarden.models.domain.work_item_types import WorkItemType
+from loregarden.models.domain.work_kinds import WorkKind
 from pydantic import ConfigDict, model_validator
 from sqlmodel import Field, SQLModel
 
@@ -50,6 +52,18 @@ class ClassifyRoute(SQLModel):
 class ParallelAgentSpec(SQLModel):
     agent_id: str
     skill_name: str = ""
+    #: Docker capacity this ONE LANE books, not its stage. Declared here rather
+    #: than on the stage because a parallel stage's lanes do different work: a
+    #: `review` stage whose `visual_qa` lane drives a browser would charge the
+    #: same browser-sized grant to `architecture_reviewer`, `static_qa` and
+    #: `security_reviewer`, which start no container — four times the real claim,
+    #: and every review stage serialised behind it on a busy machine.
+    #: `stage_docker_capacity._footprint_stage` prefers the member whose
+    #: `agent_id` matches the run's.
+    docker_footprint: DockerFootprint = DockerFootprint.NONE
+    #: Explicit price, overriding the named size; see `WorkflowStageDef`.
+    docker_cpus: float = 0.0
+    docker_memory_mb: int = 0
 
 
 from loregarden.models.domain.schemas_exit_actions import (  # noqa: E402
@@ -122,6 +136,12 @@ class WorkflowStageDef(ExitActionsStage):
     # pruning every member leaves nothing required unresolved, and the ticket
     # derives DONE having implemented nothing.
     alternative_group: str = ""
+    # Names an AGENT group, unrelated to `alternative_group`: consecutive stages
+    # with the same non-empty key run as one CLI run (one agent turn walks every
+    # step in order), and their gates run once, combined, at the group's end.
+    # Empty means the stage stands alone. `core/agent_groups.py` holds the rules;
+    # `services/agent_group_validation.py` refuses a group that cannot be one run.
+    agent_group: str = ""
     # Whether the agent named above is a DEFAULT that a routing hint may
     # override, rather than the template's final word. True for a stage whose
     # specialist is chosen per ticket — picking a backend or frontend
@@ -146,6 +166,10 @@ class WorkflowStageView(SQLModel):
     stage_type: str = "agent"
     agents: list[ParallelAgentSpec] = Field(default_factory=list)
     model: str = ""
+    #: See `WorkflowStageDef.agent_group`.
+    agent_group: str = ""
+    #: True on a group's last step: where the group's combined gate runs.
+    gates_at_group_end: bool = False
 
 
 class WorkflowTransitionView(SQLModel):
@@ -244,6 +268,11 @@ class TicketSummary(SQLModel):
     #: first (`services.blocked_on.root_blockers_map`). Equal to the direct
     #: prerequisites when no chain is deeper than one.
     root_blockers: list[WaitingOnRef] = []
+    #: Why this leaf will not be dispatched, derived (`services.runnable_readiness`).
+    #: None when it is runnable AND when it is not a leaf — an assembly's own
+    #: hold is `subtree_start_hold`. Never `StartHold(codes=[])`: the client
+    #: renders nothing for an empty list, but that payload is a defect.
+    start_hold: StartHold | None = None
 
 
 class TicketStatusSummary(SQLModel):
@@ -321,19 +350,6 @@ class TicketDependencyRef(SQLModel):
     overridden: bool = False
 
 
-class TicketDependencyRequest(SQLModel):
-    """Add a "this ticket waits for depends_on" edge; accepts a UUID or external_id."""
-
-    depends_on: str
-
-
-class TicketRelationRequest(SQLModel):
-    """Relate this ticket to another (symmetric, non-blocking); accepts a UUID or
-    external_id."""
-
-    related_to: str
-
-
 class TicketSplit(SQLModel):
     """The orchestrator split this ticket into parts, before its own stages could run on."""
 
@@ -373,6 +389,22 @@ class TicketDetail(TicketSummary):
     checked_acceptance_criteria: list[str]
     #: What the spec ruled out of scope, each with its reason.
     out_of_scope: list[str] = Field(default_factory=list)
+    #: Why the ticket's branch changes nothing by design; "" when it should change something.
+    no_diff_reason: str = ""
+    #: Work model fields (design 2.1); see `services.piece_model`.
+    kind: WorkKind = WorkKind.BUILD
+    is_conceptual: bool = False
+    estimate_low_cycles: int | None = None
+    estimate_high_cycles: int | None = None
+    risk_cause: str = ""
+    risk_effect: str = ""
+    risk_impact: str = ""
+    is_integration_point: bool = False
+    is_theme: bool = False
+    #: Snapshotted when the conceptual flag was cleared; null while unresolved.
+    baseline_estimate_cycles: int | None = None
+    #: What showed the approach was tried or built; null while unset.
+    validation_reference: ValidationReference | None = None
     #: Tickets this one waits for (its prerequisites) and tickets waiting on it.
     dependencies: list[TicketDependencyRef] = Field(default_factory=list)
     dependents: list[TicketDependencyRef] = Field(default_factory=list)
@@ -416,14 +448,6 @@ class WorkspaceSummary(SQLModel):
     ticket_count: int
     blocked_count: int
     workflow_template_slug: str = ""
-
-
-class WorkspaceCreate(SQLModel):
-    slug: str
-    name: str
-    workflow_template_slug: str = "loregarden-tdd"
-    repo_path: str = "."
-    orchestration_profile_slug: str = ""
 
 
 class WorkspaceTemplateUpdate(SQLModel):
@@ -495,7 +519,9 @@ class HandoffCheckinRequest(SQLModel):
 
 class StartOrchestrationRequest(SQLModel):
     driver: OrchestrationDriver | None = None
-    max_stages: int | None = None
+    #: Null uses the profile's limit; 0 is unlimited, as in the profile. Negative
+    #: is refused: the loop only compares limits above zero, so -1 ran every stage.
+    max_stages: int | None = Field(default=None, ge=0)
     stop_at_stage_key: str | None = None
     auto_approve: bool = False
     #: Let the orchestrator sign off the design/plan stages' gate itself. Off
@@ -634,48 +660,6 @@ class RunUsage(SQLModel):
         )
 
 
-class CompleteStageRequest(SQLModel):
-    stage_key: str
-    next_agent: str = ""
-    next_stage_key: str = ""
-    outcome: str = "pass"  # pass | reject
-    blocking_issues: str = ""
-    advance: bool = True
-
-
-class StartStageRequest(SQLModel):
-    stage_key: str
-    agent_id: str = ""
-
-
-class BlockTicketRequest(SQLModel):
-    stage_key: str = ""
-    message: str
-
-
-class SkipStageRequest(SQLModel):
-    stage_key: str
-    reason: str = ""
-
-
-class AttachArtifactRequest(SQLModel):
-    kind: str = "log"
-    title: str = ""
-    content: dict[str, Any] = {}
-
-
-class RequestApprovalRequest(SQLModel):
-    stage_key: str
-    title: str = ""
-    impact: str = ""
-    level: str = "medium"
-
-
-class CompleteOrchestrationRequest(SQLModel):
-    status: OrchestrationRunStatus = OrchestrationRunStatus.SUCCEEDED
-    message: str = ""
-
-
 class OrchestrationRunView(SQLModel):
     id: str
     run_code: str
@@ -756,6 +740,9 @@ class GateTestCommandResult(SQLModel):
 
 class GateTestReport(SQLModel):
     repo_root: str
+    #: The commit of `repo_root` the commands ran on, in a throwaway copy; ""
+    #: when no copy could be made and nothing ran.
+    head: str = ""
     transition: str
     results: list[GateTestCommandResult] = Field(default_factory=list)
 
@@ -854,6 +841,8 @@ class UpdateTicketRequest(SQLModel):
     checked_acceptance_criteria: list[str] | None = None
     #: Replaces what the spec ruled out of scope; omit to leave it, [] to clear it.
     out_of_scope: list[str] | None = None
+    #: Why the ticket's branch changes nothing by design; omit to leave it, "" to clear it.
+    no_diff_reason: str | None = None
     #: Replaces the stored tags; omit to leave them alone, [] to clear them.
     tags: list[str] | None = None
     state: TicketState | None = None
@@ -877,44 +866,20 @@ class UpdateTicketRequest(SQLModel):
     #: override so the ticket inherits again — which is not the same as an
     #: override with every flag false.
     git_automation: dict[str, bool | int | str] | None = None
-
-
-class TicketPatchRequest(UpdateTicketRequest):
-    """`UpdateTicketRequest` plus the optimistic-concurrency token, for the PATCH edge.
-
-    The token lives on this edge model rather than on the shared DTO because
-    `UpdateTicketRequest` is constructed by eight internal system writers and is
-    handed to a shared applier that reads nothing new. A field there that the
-    applier never consults would read as supported on every one of those paths
-    while doing nothing — and the guard is deliberately called from the two
-    caller-driven edges, not from the applier, so the orchestrator's exemption
-    is structural rather than a flag that happened to be None. See
-    `services/ticket_revision_guard`.
-
-    `extra="forbid"` is inherited from the parent, so an unknown key is still a
-    422 rather than a silently discarded write.
-    """
-
-    #: The revision the caller's draft was seeded from. Omit it (or send null)
-    #: for today's last-write-wins behaviour; send it to have the edit refused
-    #: with a 409 if the row moved since.
-    expected_revision: int | None = None
-
-
-class TicketCreate(SQLModel):
-    #: Omitted for an initiative, which spans workspaces and binds to none.
-    workspace_slug: str = ""
-    title: str
-    work_item_type: WorkItemType = WorkItemType.TASK
-    parent_ticket_id: str | None = None
-    description: str = ""
-    acceptance_criteria: list[str] = []
-    priority: int = 3
-    milestone: str = ""
-    external_id: str = ""
-    #: Prerequisites it waits for, as UUIDs or external ids — written with the
-    #: ticket, so nothing can dispatch it before they are recorded.
-    depends_on: list[str] = []
+    #: Work model fields (see `services.piece_model`). `None` is "not supplied", except an
+    #: estimate bound sent as `None`, which clears it; the edit is judged on the state it leaves.
+    #: `is_conceptual` is deliberately absent: setting or clearing it is the recorded
+    #: "resolved" moment, which earns a validation reference, a baseline and a domain event,
+    #: so `services.conceptual_transitions.set_conceptual` is its only writer. The model
+    #: forbids extras, so a patch naming it is refused rather than silently dropped.
+    kind: WorkKind | None = None
+    estimate_low_cycles: int | None = None
+    estimate_high_cycles: int | None = None
+    risk_cause: str | None = None
+    risk_effect: str | None = None
+    risk_impact: str | None = None
+    is_integration_point: bool | None = None
+    is_theme: bool | None = None
 
 
 class ApprovalAction(SQLModel):
@@ -933,6 +898,9 @@ class ApprovalAction(SQLModel):
 class TriageMessageCreate(SQLModel):
     content: str
     auto_approve: bool = False
+    #: The assistant message holding the question card this message answers.
+    #: Refused when that card is not a question here or is already answered.
+    answers_question: str | None = None
 
 
 class BtwQuestionCreate(SQLModel):
@@ -983,7 +951,6 @@ class StudioAgentCreate(SQLModel):
     name: str
     description: str = ""
     role_body: str = ""
-    adapter: str = "claude"
     default_model: str = ""
     timeout: int = 600
     default_skill: str = ""
@@ -1011,7 +978,6 @@ class StudioAgentUpdate(SQLModel):
     name: str | None = None
     description: str | None = None
     role_body: str | None = None
-    adapter: str | None = None
     default_model: str | None = None
     timeout: int | None = None
     default_skill: str | None = None
@@ -1030,7 +996,6 @@ class StudioAgentView(SQLModel):
     description: str
     role_body: str
     role_file: str = ""
-    adapter: str
     default_model: str = ""
     timeout: int
     default_skill: str
@@ -1127,7 +1092,6 @@ class StudioMcpToolGuide(SQLModel):
 class StudioAgentPreviewProfile(SQLModel):
     description: str = ""
     model: str = ""
-    provider: str = ""
     default_skill: str = ""
     timeout: int = 0
     always_apply: bool | None = None
@@ -1145,7 +1109,6 @@ class StudioAgentPreviewRequest(SQLModel):
     name: str = "Preview Agent"
     description: str = ""
     role_body: str = ""
-    adapter: str = "claude"
     timeout: int = 600
     default_skill: str = ""
     mcp_enabled: bool = True
@@ -1181,6 +1144,8 @@ class StudioWorkflowStage(ExitActionsStage):
     timeout_seconds: int = 0
     #: See `WorkflowStageDef.alternative_group`.
     alternative_group: str = ""
+    #: See `WorkflowStageDef.agent_group`.
+    agent_group: str = ""
     #: See `WorkflowStageDef.agent_is_default`.
     agent_is_default: bool = False
     #: See `WorkflowStageDef.docker_footprint`. Here for the reason the comment
@@ -1242,7 +1207,6 @@ class StudioGeneratedAgent(SQLModel):
     slug: str = ""
     description: str = ""
     role_body: str = ""
-    adapter: str = "claude"
     default_skill: str = ""
     mcp_tools: list[str] = Field(default_factory=list)
 
@@ -1405,6 +1369,62 @@ class FinalizeHierarchyRequest(SQLModel):
 class FinalizeHierarchyResponse(SQLModel):
     created_ids: list[str]
     total_created: int
+
+
+class RunLogLineView(SQLModel):
+    """One rendered log line, as `run_log_stream` writes it into the log artifact."""
+
+    time: str = ""
+    tag: str = ""
+    text: str = ""
+
+
+class RunLogArtifact(SQLModel):
+    """The stored `{lines, live}` log artifact, as `services.log_storage` writes it.
+
+    Parsed rather than probed: the body comes back from the artifact store as plain JSON, and a
+    hand-rolled `isinstance` check at the boundary is the schema check this model is.
+    """
+
+    lines: list[RunLogLineView] = Field(default_factory=list)
+    #: The partial line being streamed right now; absent once the turn has ended.
+    live: str | None = None
+
+
+class RunLogView(SQLModel):
+    """One run's rendered log — GET /api/runs/{id}/log, for the run-log modal.
+
+    Mirrored on the client as `RunLog` in `client/src/api/runLogTypes.ts`.
+    """
+
+    id: str
+    run_code: str
+    agent_id: str
+    skill_name: str
+    stage_key: str
+    status: str
+    command: str
+    #: The CLI that ran the turn, resolved from `command` by
+    #: `services.cli_settings.adapter_for_command`. "" when the command is empty or names no
+    #: adapter, which the Hive map renders as `activity unknown — adapter not recorded` rather
+    #: than as an idle run (lg-hive-office-2784, S7). Never null: a missing key and `false` are
+    #: different answers on the client and both branches are reachable.
+    adapter: str = ""
+    #: Whether this adapter is one that writes `call ·` lines
+    #: (`services.tool_call_line.CALL_LINE_ADAPTERS`). A prediction about the log, not a reading
+    #: of it — observed call lines outrank it, so a run with lines reads as active either way.
+    call_lines_expected: bool = False
+    started_at: str | None = None
+    finished_at: str | None = None
+    #: Empty for runs that predate the log streamer, rather than a 404.
+    lines: list[RunLogLineView] = Field(default_factory=list)
+    live: str | None = None
+    stderr: str = ""
+    #: `tmux` or `file`, or "" for a row that records neither.
+    transport: str = ""
+    #: The `tmux attach` command for a live tmux run, composed server-side; "" when there is
+    #: nothing to attach to.
+    attach_command: str = ""
 
 
 class McpServerCreate(SQLModel):

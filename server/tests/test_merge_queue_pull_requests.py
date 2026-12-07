@@ -12,15 +12,20 @@ a push the author makes while the entry waits is adopted, never overwritten.
 
 from __future__ import annotations
 
+from pathlib import Path
+from unittest.mock import patch
+
 import pytest
 from loregarden.models.domain import (
     Approval,
     MergeQueueAdmission,
+    MergeQueueEntry,
     MergeQueueState,
+    MergeQueueStopReason,
     PullRequestState,
 )
 from loregarden.services.git_automation import push_commit_as
-from loregarden.services.merge_queue import QueueRefusal
+from loregarden.services.merge_queue import QueueRefusal, retry
 from loregarden.services.merge_queue_github import StagedPullRequest
 from loregarden.services.merge_queue_pull_heads import pin_ref
 from loregarden.services.merge_queue_reports import queue_card_title, report_stopped
@@ -185,7 +190,9 @@ def test_a_pr_that_fails_is_told_on_the_pr_and_gets_one_inbox_card(
     _cycle(session, workspace, authors)
     session.refresh(entry)
     assert entry.state is MergeQueueState.FAILED
-    report_stopped(session, entry)  # a later report refreshes the card, never duplicates it
+    report_stopped(
+        session, entry, MergeQueueStopReason.CHECKS_FAILED
+    )  # a later report refreshes the card, never duplicates it
 
     cards = session.exec(select(Approval).where(Approval.title == queue_card_title(entry))).all()
     assert len(cards) == 1
@@ -206,6 +213,39 @@ def test_a_closed_pr_and_a_trees_publish_pr_are_refused(session, workspace, repo
         enqueue_pull_request(session, workspace, PR + 1, github=authors)
 
 
+def test_a_pr_whose_head_cannot_be_fetched_is_refused_and_queues_nothing(
+    session, workspace, origin, authors, opened
+):
+    git(origin, "symbolic-ref", "-d", f"refs/pull/{PR}/head")
+
+    # Refused for the fetch, not mistaken for a head that moved while it was read.
+    with pytest.raises(QueueRefusal, match="fetch"):
+        enqueue_pull_request(session, workspace, PR, github=authors)
+
+    assert session.exec(select(MergeQueueEntry)).all() == []
+
+
+def test_a_push_between_the_read_and_the_fetch_is_refused_and_queues_nothing(
+    session, workspace, repo, authors, opened
+):
+    """The fetched head must be the head GitHub reported, or the queue would test a
+    commit nobody looked at under the PR's name."""
+    read = authors.read_pull_request
+
+    def read_then_author_pushes(number: int) -> StagedPullRequest:
+        reported = read(number)
+        _author_pushes(repo, "raced-read.txt")
+        return reported
+
+    with (
+        patch.object(authors, "read_pull_request", side_effect=read_then_author_pushes),
+        pytest.raises(QueueRefusal, match="moved"),
+    ):
+        enqueue_pull_request(session, workspace, PR, github=authors)
+
+    assert session.exec(select(MergeQueueEntry)).all() == []
+
+
 def test_a_push_leased_on_a_stale_head_is_refused(repo, origin, opened):
     newer = _author_pushes(repo, "raced.txt")
 
@@ -213,3 +253,77 @@ def test_a_push_leased_on_a_stale_head_is_refused(repo, origin, opened):
 
     assert not pushed.ok
     assert git(origin, "rev-parse", f"refs/heads/{BRANCH}") == newer
+
+
+def test_a_push_a_pre_push_hook_refuses_says_what_the_hook_said(repo, opened):
+    hooks = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / "pre-push"
+    hook.write_text("#!/bin/sh\necho 'py-tests: 1 failed (fixture drift)'\nexit 1\n")
+    hook.chmod(0o755)
+
+    pushed = push_commit_as(repo, BRANCH, git(repo, "rev-parse", "main"), lease=opened)
+
+    assert not pushed.ok
+    assert "failed to push" in pushed.detail
+    assert "py-tests: 1 failed (fixture drift)" in pushed.detail
+
+
+def _conflicting_pr(repo) -> None:
+    """The author's branch and main each rewrite `shared.txt`, so the PR conflicts."""
+    _author_pushes(repo, "shared.txt")
+    commit_file(repo, "main", "shared.txt", "shared.txt as main has it\n")
+    git(repo, "push", "-q", "origin", "main")
+
+
+def _author_resolves(repo) -> str:
+    """The author merges main into their branch, keeps main's side, and pushes."""
+    git(repo, "checkout", "-q", BRANCH)
+    git(repo, "fetch", "-q", "origin", "main")
+    git(repo, "merge", "-q", "-X", "theirs", "--no-edit", "origin/main")
+    sha = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "push", "-q", "--force", "origin", f"{sha}:refs/heads/{BRANCH}")
+    return sha
+
+
+def test_a_resolving_push_while_queued_is_adopted_before_the_stale_head_conflicts(
+    session, workspace, repo, authors, opened
+):
+    """The author's head is read before the cut, not after it.
+
+    It used to be read only after a clean cut, so a stale head that conflicted
+    failed the entry before the queue ever looked at the push that fixed it.
+    """
+    _conflicting_pr(repo)
+    entry = _enqueue(session, workspace, authors)
+    resolved = _author_resolves(repo)
+
+    _cycle(session, workspace, authors)
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.QUEUED, entry.detail
+    assert entry.head_sha == resolved
+
+    _cycle(session, workspace, authors)
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.TESTING, entry.detail
+
+
+def test_a_retry_after_a_conflict_stages_the_push_that_resolved_it(
+    session, workspace, repo, authors, opened
+):
+    """laazer/loregarden#879: a fix pushed after the failure, then a retry."""
+    _conflicting_pr(repo)
+    entry = _enqueue(session, workspace, authors)
+    _cycle(session, workspace, authors)
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.FAILED, entry.detail
+
+    resolved = _author_resolves(repo)
+    retry(session, entry.id)
+    _cycle(session, workspace, authors)  # adopt the resolving push
+    _cycle(session, workspace, authors)  # stage it
+    session.refresh(entry)
+
+    assert entry.head_sha == resolved
+    assert entry.state is MergeQueueState.TESTING, entry.detail

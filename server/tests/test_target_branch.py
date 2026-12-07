@@ -19,6 +19,7 @@ from loregarden.models.domain import (
 from loregarden.services import integration_merge_agent
 from loregarden.services.git_subprocess import scrubbed_git_env
 from loregarden.services.hierarchy_service import reparent_ticket
+from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_conflict_card import report_integration_conflict
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.target_branch import (
@@ -32,6 +33,7 @@ from loregarden.services.target_branch import (
     target_branch_name,
 )
 from sqlmodel import Session, select
+from tests.repo_templates import from_template
 
 
 def _git(args: list[str], *, cwd: Path) -> str:
@@ -47,7 +49,11 @@ def _git(args: list[str], *, cwd: Path) -> str:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    path = tmp_path / "repo"
+    """A one-commit repository on `main`, copied from a per-process template."""
+    return from_template(tmp_path / "repo", "target_branch_repo", _build_repo)
+
+
+def _build_repo(path: Path) -> None:
     path.mkdir()
     _git(["init", "-b", "main"], cwd=path)
     _git(["config", "user.email", "test@example.com"], cwd=path)
@@ -55,7 +61,6 @@ def repo(tmp_path: Path) -> Path:
     (path / "README.md").write_text("# test\n", encoding="utf-8")
     _git(["add", "."], cwd=path)
     _git(["commit", "-m", "init"], cwd=path)
-    return path
 
 
 @pytest.fixture
@@ -292,9 +297,12 @@ def test_creation_does_not_move_any_checkout(db_session: Session, workspace: Wor
     assert _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo) == "elsewhere"
 
 
-def test_a_missing_base_is_an_error_not_an_empty_branch(repo: Path):
+def test_a_missing_base_is_an_error_not_an_empty_branch(
+    db_session: Session, workspace: Workspace, repo: Path
+):
+    move = mover(db_session, workspace, writer="test.create", why="create", repo_root=repo)
     with pytest.raises(TargetBranchError, match="does not exist"):
-        ensure_integration_branch(repo, "integration/x", "no-such-base")
+        ensure_integration_branch(repo, "integration/x", "no-such-base", move=move)
     assert "integration/x" not in _branches(repo)
 
 

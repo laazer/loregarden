@@ -1,3 +1,4 @@
+// used-by: client/src/components/views/__tests__/chatPanePrimitives.test.tsx - the recorded verdicts that test holds the registry to
 /**
  * The verdict on every chat primitive, as a view container (557).
  *
@@ -89,6 +90,13 @@ export const CHAT_PRIMITIVE_VERDICTS: Record<PrimitiveKind, ChatPrimitiveAudit> 
     reason:
       "Two string settings. The approve/advance mutations act on the fetched ticket rather " +
       "than navigating, so they stay useful inside a pane.",
+  },
+  operator_question: {
+    verdict: "chat-bound",
+    needs: "`approval_id` and `ticket_id`, plus the `answer` the operator gave in the thread.",
+    reason:
+      "It stages an answer someone said in a conversation; without the thread there is no " +
+      "answer to stage, and the inbox and the ticket's Needs you already show the bare question.",
   },
   workspace: {
     verdict: "adaptable",
@@ -189,6 +197,48 @@ export const CHAT_PRIMITIVE_VERDICTS: Record<PrimitiveKind, ChatPrimitiveAudit> 
       "minted inside a chat exchange and surfaced nowhere else in the app, so the settings " +
       "field would be one no operator could fill. Its escalation also writes into a running " +
       "agent's input — an action that belongs where the conversation is.",
+  },
+  research_candidates: {
+    verdict: "chat-bound",
+    needs: "`question_id`; the card fetches the question's candidates and claims.",
+    reason:
+      "One id and a fetch, but a question id is minted by a research thread and named nowhere " +
+      "else yet; the library's research list is where a pane of it would come from.",
+  },
+  research_claim: {
+    verdict: "chat-bound",
+    needs: "a project `url` and a recorded `capability`; the card fetches the claim that stands.",
+    reason:
+      "Two strings and a fetch, but the capability is one a research question recorded, in " +
+      "the operator's words; the library source's Capabilities section is its pane.",
+  },
+  research_project: {
+    verdict: "chat-bound",
+    needs: "a project `url`; the card fetches every claim research recorded about it.",
+    reason:
+      "One string and a fetch, and it does have a pane: the library source's Capabilities " +
+      "section renders the same view. A project not yet in the library has nowhere else to be.",
+  },
+  research_diff: {
+    verdict: "chat-bound",
+    needs: "a `question_id` (and optionally a `run`); the card fetches what that run changed.",
+    reason:
+      "It answers one re-run of one question, in the thread that re-ran it; the candidates " +
+      "table is where the question's current state lives.",
+  },
+  pr_cycle: {
+    verdict: "chat-bound",
+    needs: "`workspace_slug` and `branch`, plus the push's `pre_push` result, which only the writer saw.",
+    reason:
+      "Its Repair button asks the thread's agent to fix the failure, so it needs the thread; " +
+      "the merge queue board is where a PR's place in line lives outside a conversation.",
+  },
+  review_shots: {
+    verdict: "chat-bound",
+    needs: "a ticket UUID and the capture ids of screenshots already stored for it.",
+    reason:
+      "It points at pictures while a conversation is about them; the review page and the " +
+      "approval card already show a ticket's screenshots outside a thread.",
   },
   giphy: {
     verdict: "chat-bound",

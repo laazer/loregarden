@@ -63,7 +63,7 @@ const STATE_LABEL: Record<MapItem["state"], string> = {
 export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: string }) {
   const map = useQuery({
     queryKey: ["living-map", scope, scopeRef],
-    queryFn: () => livingMapApi.get(scope, scopeRef),
+    queryFn: () => livingMapApi.refresh(scope, scopeRef),
     enabled: Boolean(scopeRef),
     refetchInterval: 15_000,
   });
@@ -261,7 +261,14 @@ export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: stri
                     ) : null}
                   </dl>
                   {selected.item.detail && selected.item.detail !== selected.item.title ? (
-                    <p className="living-map-detail-text">{selected.item.detail}</p>
+                    <div
+                      className="living-map-detail-text scroll-focus-ring"
+                      role="group"
+                      aria-label={`Detail for ${selected.item.title}`}
+                      tabIndex={0}
+                    >
+                      {selected.item.detail}
+                    </div>
                   ) : null}
                   <Button
                     variant="plain"

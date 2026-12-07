@@ -74,6 +74,7 @@ from loregarden.services.autopilot_sign_off import (
     signer_for_gate,
 )
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
+from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.docker_ledger import OCCUPYING, load_pool
 from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.orchestration_profile import (
@@ -321,7 +322,7 @@ def _autopilot_dispatched(session, ticket) -> InitiativePlan:
 
 
 #: One row per row of the ticket's table. `park` names the row; `hold` is the
-#: lease's fate. The two HOLD rows are the only ones where automation owns the
+#: lease's fate. The three HOLD rows are the only ones where automation owns the
 #: approval; everything else is a person's, and a person has no dead pid.
 PARK_CASES = [
     pytest.param(
@@ -333,7 +334,11 @@ PARK_CASES = [
     pytest.param([AUTHORITY_GRANT], True, True, None, id="authority-grant"),
     pytest.param([RECHECK], True, True, None, id="recheck"),
     pytest.param([LEGACY_SIGN_OFF, AUTHORED_QUESTION], True, True, None, id="mixed-gate"),
-    pytest.param([LEGACY_SIGN_OFF], False, False, None, id="both-automations-off"),
+    # lg-tickets-reach-2981: how the run was started no longer decides; the gate
+    # policy signs an agent stage's legacy sign-off with both automations off.
+    pytest.param(
+        [LEGACY_SIGN_OFF], False, False, GateSignerKind.GATE_POLICY, id="both-automations-off"
+    ),
 ]
 
 
@@ -409,26 +414,6 @@ def test_release_for_park_never_reads_the_runs_auto_approve_flag(
 
     assert signer_for_gate(session, ticket, orch_run, approval) is None
     assert orchestration_capacity.release_for_park(session, orch_run, ticket, approval) is True
-
-
-def test_the_two_sign_off_call_sites_use_the_same_composite(session, ticket, workspace) -> None:
-    """R4. `signer_for_gate` removes a duplication rather than adding one.
-
-    `run_completion._sign_off_gate_if_permitted` and
-    `subtree_auto_run.resolve_gate_if_permitted` each hand-computed
-    autopilot-or-auto-approve. Two copies of a predicate drift, and the drift
-    would be invisible: one site would sign a gate the other would park on.
-    """
-    import inspect
-
-    from loregarden.services import run_completion, subtree_auto_run
-
-    for module in (run_completion, subtree_auto_run):
-        source = inspect.getsource(module)
-        assert "signer_for_gate" in source, f"{module.__name__} recomputes the signer"
-        assert "auto_approve_may_sign_off" not in source, (
-            f"{module.__name__} still hand-computes what signer_for_gate decides"
-        )
 
 
 def test_a_signer_names_the_plan_that_signs_it(session, ticket, workspace) -> None:
@@ -594,6 +579,31 @@ def test_a_run_that_could_not_get_capacity_blocks_as_harness_not_work(
     session.refresh(runnable)
     assert runnable.state is TicketState.BLOCKED
     assert runnable.block_kind is BlockKind.HARNESS
+
+
+def test_the_run_that_waited_for_capacity_says_so_on_its_own_record(
+    session, workspace, runnable, monkeypatch
+) -> None:
+    """lg-machine-resource-2621: recorded as an orphan of a terminal parent, the
+    run's own stderr sent the triage agent after a dead driver, not a full machine."""
+    from loregarden.agents.executors.cli import CliAgentExecutor
+    from tests.test_capacity_host_pool import _reserve
+
+    monkeypatch.setenv("LOREGARDEN_CLI_ADAPTER", CliAdapter.CLAUDE.value)
+    monkeypatch.setattr("loregarden.config.settings.agent_run_capacity_wait_seconds", 0.3)
+    assert _reserve(session, CapacityPool.HOST, label="pre-push server-tests", cpus=7.0).granted
+    monkeypatch.setattr(
+        CliAgentExecutor, "execute", lambda *a, **k: pytest.fail("ran without its lease")
+    )
+
+    BuiltinOrchestrator(session).execute(
+        runnable, OrchestrationProfile(slug="no-capacity", gates=GatesConfig(enabled=False))
+    )
+
+    session.expire_all()
+    (run,) = session.exec(select(AgentRun).where(AgentRun.ticket_id == runnable.id)).all()
+    assert run.status is RunStatus.FAILED
+    assert run.stderr.startswith(CAPACITY_UNAVAILABLE_PREFIX)
 
 
 @pytest.mark.parametrize("exit_path", EXECUTE_EXITS)

@@ -32,6 +32,7 @@ COMPLETE = {
     "trigger": "GET / with no Host header",
     "path": "server/http.py:parse_header -> headers['host']",
     "impact": "the request returns 500 instead of 400",
+    "judgment": "a hand-written report with no checkout, so no test can show it",
 }
 ASIDE = {
     "summary": "the helper could be shorter",
@@ -283,3 +284,18 @@ def test_a_run_settled_twice_is_recorded_once(db_session, at_test_break):
 
     assert settled is not None and settled.status == "pass"
     assert len(_decisions(db_session, at_test_break, "reject_not_admitted")) == 1
+
+
+def test_a_resettled_unadmitted_reject_still_tells_the_lane_why(db_session, at_test_break):
+    run = _complete(
+        db_session,
+        at_test_break,
+        _stdout("needs_rework", findings=[], reroute_to_stage="test-design"),
+    )
+    settled = admit_run_report(
+        db_session, at_test_break, run, parse_stage_report(run.stdout or ""), priors=[]
+    )
+
+    assert settled is not None and settled.status == "pass"
+    assert unadmitted_reason([]) in (settled.reroute_context or "")
+    assert "'test-design'" in (settled.reroute_context or "")

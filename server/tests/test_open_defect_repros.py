@@ -44,6 +44,7 @@ Rules for this module:
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -54,22 +55,32 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from loregarden.config import settings
 from loregarden.main import app
 from loregarden.models.domain import (
     AgentRun,
+    AgentTransport,
+    Artifact,
     BlockKind,
     ProcessState,
     RunStatus,
+    Ticket,
+    TicketState,
     WorkItemType,
     Workspace,
 )
+from loregarden.services import run_resupervise
+from loregarden.services.artifact_service import list_ticket_artifacts
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.gate_runner import _run_command
 from loregarden.services.process_identity import liveness, record_process_identity
+from loregarden.services.run_output_files import paths_for
 from loregarden.services.ticket_service import TicketService
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
+from tests.repo_paths import REPO_ROOT
 
-_SCRIPTS = Path(__file__).resolve().parents[2] / ".lefthook" / "scripts"
+_SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
 PY_ORGANIZATION_GATE = [sys.executable, str(_SCRIPTS / "py_organization_check.py")]
 
 
@@ -406,3 +417,607 @@ def test_a_long_message_with_an_unclosed_bracket_keeps_most_of_itself(
         assert len(result) > under_test.limit // 2, (
             f"{label}: the cut kept {len(result)} of {under_test.limit} characters"
         )
+
+
+class _ShortenedRow(NamedTuple):
+    """One shortened feed row, and what it says about its own size."""
+
+    content_bytes: int
+    content_shown_bytes: int
+    truncated: bool
+
+
+@pytest.fixture
+def compact_oversized_feed_row(db_session: Session) -> _ShortenedRow:
+    """One artifact row whose stored text is compact, read back through the feed.
+
+    1,200 keys is the smallest round count that crosses the threshold: default
+    separators (`", "` / `": "`) add two bytes per key over the compact ones, so
+    the row re-encodes 2,399 bytes larger than it was stored. 1,100 keys does not
+    reproduce (stored 13,191, re-encoded 15,390, never shortened).
+
+    Built here and not in the test body, per this module's rules: a feed that
+    raised, or a row the bound declined to shorten, would otherwise read as a
+    healthy open defect instead of the broken repro it would be.
+    """
+    workspace = Workspace(slug="ws-compact-row", name="Compact row", repo_path="/tmp")
+    db_session.add(workspace)
+    db_session.commit()
+    db_session.refresh(workspace)
+    ticket = Ticket(
+        external_id="compact-row-1",
+        title="Compact row",
+        state=TicketState.IN_PROGRESS,
+        workspace_id=workspace.id,
+    )
+    db_session.add(ticket)
+    db_session.commit()
+    db_session.refresh(ticket)
+
+    raw = json.dumps({f"k{i:04d}": i for i in range(1200)}, separators=(",", ":"))
+    db_session.add(Artifact(ticket_id=ticket.id, kind="context", title="compact", content_json=raw))
+    db_session.commit()
+
+    rows = list_ticket_artifacts(db_session, ticket.id)["items"]
+    assert len(rows) == 1, "the fixture must produce exactly the row under test"
+    row = rows[0]
+    assert row.get("content_truncated") is True, (
+        "the row must be shortened for this to mean anything"
+    )
+    return _ShortenedRow(
+        content_bytes=row["content_bytes"],
+        content_shown_bytes=row["content_shown_bytes"],
+        truncated=True,
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "unfiled — open: surfaced by lg-milestone-that-1424's test-break stage. "
+        "`loregarden_create_ticket` refused the filing (that ticket already holds the maximum "
+        "five findings awaiting a scope decision), so the finding lives here and in that "
+        "stage's report until a person files it. `content_bytes` is the STORED text "
+        "(artifact_service.py:1389) and `content_shown_bytes` is the bounded content "
+        "RE-ENCODED with default separators (:1403), so a row stored with compact separators "
+        "re-encodes larger than it was stored: measured 14,491 stored against 16,380 shown. "
+        "The reader's status line then reads 'Showing the first 16.4 KB — loading all "
+        "14.5 KB', and AC11's partial tag says the same inversion. It is NOT an unmet 1424 "
+        "criterion — AC4 defines both fields exactly as implemented, and "
+        "test_a_row_over_the_limit_only_as_stored_text_is_not_shortened covers the opposite "
+        "direction on purpose. No in-app writer reaches it: every write goes through "
+        "OrchestrationCallbacks.attach_artifact with json.dumps(content), whose default "
+        "separators make stored >= re-encoded. A direct insert, an importer, or a future "
+        "writer choosing compact separators does. The fix is a decision about what the Size "
+        "column means, not a clamp: clamping shown to total trades one wrong number for "
+        "another."
+    ),
+)
+def test_a_shortened_feed_row_never_claims_more_than_it_stores(
+    compact_oversized_feed_row: _ShortenedRow,
+) -> None:
+    """The correct behaviour: a row cannot show more of itself than it has.
+
+    Both numbers the operator is shown come from this one row, and the whole
+    point of the pair is the sentence "showing the first X of Y". Y < X makes
+    that sentence false on the one surface built to answer "am I looking at the
+    whole of this output, or only its beginning?".
+    """
+    row = compact_oversized_feed_row
+
+    assert row.content_shown_bytes <= row.content_bytes, (
+        f"the row says it shows {row.content_shown_bytes} bytes of a stored {row.content_bytes}"
+    )
+
+
+@pytest.fixture
+def adopted_run_with_no_ticket(db_session: Session, tmp_path, monkeypatch) -> AgentRun:
+    """A workspace-scoped RUNNING run whose agent exited non-zero while no server watched."""
+    monkeypatch.setattr(settings, "run_log_dir", tmp_path / "run-logs")
+    (tmp_path / "run-logs").mkdir()
+    workspace = Workspace(slug="no-ticket-runs", name="No ticket", repo_path=str(tmp_path))
+    db_session.add(workspace)
+    db_session.commit()
+    run = AgentRun(
+        workspace_id=workspace.id,
+        ticket_id=None,
+        run_code="run_noticket1",
+        agent_id="baxter",
+        stage_key="",
+        status=RunStatus.RUNNING,
+        agent_pid=4242,
+        agent_pid_identity="a start time no later pid can wear",
+        agent_transport=AgentTransport.FILE,
+    )
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+    paths = paths_for(run.run_code, run.id)
+    paths.out.write_text("it broke\n", encoding="utf-8")
+    paths.err.write_text("Traceback: workspace scan\n", encoding="utf-8")
+    paths.rc.write_text("2", encoding="utf-8")
+    return run
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=IntegrityError,
+    reason="lg-run-durability-2826 — open: the resumed log streamer inserts a LOG artifact "
+    "with ticket_id NULL before _complete's no-ticket branch can settle the run",
+)
+def test_a_reattached_run_with_no_ticket_is_settled(
+    db_session: Session, adopted_run_with_no_ticket: AgentRun
+) -> None:
+    with patch.object(run_resupervise, "liveness", return_value=ProcessState.GONE):
+        run_resupervise.resupervise(adopted_run_with_no_ticket.id, interval_seconds=0)
+
+    db_session.expire_all()
+    run = db_session.get(AgentRun, adopted_run_with_no_ticket.id)
+    assert run.status is RunStatus.FAILED
+    assert "Traceback: workspace scan" in run.stderr
+
+
+# --- lg-cycles-one-2849: usage_status UNKNOWN at writers -----------------------
+
+
+_CLAUDE_MEASURED_ENVELOPE = json.dumps(
+    {
+        "type": "result",
+        "subtype": "success",
+        "result": "ok",
+        "usage": {
+            "input_tokens": 11,
+            "output_tokens": 7,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 100,
+        },
+        "modelUsage": {
+            "claude-opus-5": {"outputTokens": 7, "canonicalModel": "claude-opus-5"},
+        },
+    }
+)
+
+
+class _ChatUsageFixture(NamedTuple):
+    session: Session
+    workspace: Workspace
+    run: AgentRun
+
+
+@pytest.fixture
+def chat_owner_run_ready(db_session: Session, tmp_path: Path) -> _ChatUsageFixture:
+    """An owner AgentRun for a manage_run=False chat turn, with a real checkout."""
+    repo = tmp_path / "chat-usage-repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("chat usage\n", encoding="utf-8")
+    workspace = Workspace(
+        slug="chat-usage-ws",
+        name="Chat usage",
+        repo_path=str(repo),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    db_session.refresh(workspace)
+    run = AgentRun(
+        run_code="run_chat_usage",
+        workspace_id=workspace.id,
+        agent_id="triage",
+        stage_key="triage",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+    assert run.usage_status == "" or run.usage_status.value == ""
+    return _ChatUsageFixture(session=db_session, workspace=workspace, run=run)
+
+
+@pytest.fixture
+def oneshot_chat_turn_with_measured_envelope(
+    chat_owner_run_ready: _ChatUsageFixture, monkeypatch
+) -> _ChatUsageFixture:
+    """Drive `_run_oneshot` with a Claude result envelope on stdout; setup in fixture."""
+    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.services import agent_turn_runner, cli_agent_runner
+    from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_oneshot
+    from loregarden.services.cli_agent_runner import CliAgentProfile
+
+    fixture = chat_owner_run_ready
+
+    class _Proc:
+        returncode = 0
+        stdin = None
+        stderr = None
+        stdout = None
+
+        def communicate(self, timeout=None):
+            return (_CLAUDE_MEASURED_ENVELOPE.encode(), b"")
+
+        def kill(self) -> None:
+            return None
+
+    profile = CliAgentProfile(
+        agent_id="triage",
+        assistant_label="Triage",
+        cli_label="Triage",
+        stub_env="LOREGARDEN_TRIAGE_STUB_RESPONSE",
+        timeout_env="LOREGARDEN_TRIAGE_TIMEOUT_SECONDS",
+        tmp_prefix="triage-",
+        reply_cap=50_000,
+    )
+    monkeypatch.delenv(profile.stub_env, raising=False)
+    monkeypatch.setattr(
+        cli_agent_runner,
+        "build_triage_invocation",
+        lambda **kwargs: CliInvocation(
+            argv=["claude", "-p"],
+            adapter="claude",
+            model="claude-opus-5",
+            cwd=fixture.workspace.repo_path,
+        ),
+    )
+    monkeypatch.setattr(cli_agent_runner.subprocess, "Popen", lambda *a, **k: _Proc())
+    monkeypatch.setattr(cli_agent_runner, "get_agent", lambda _id: {"mcp_tools": []})
+    monkeypatch.setattr(cli_agent_runner, "resolve_agent_timeout", lambda *_a, **_k: 30)
+    monkeypatch.setattr(cli_agent_runner, "extract_triage_reply", lambda _out: "ok")
+    monkeypatch.setattr(agent_turn_runner, "lease_renewal", lambda _id: patch.object)
+
+    # lease_renewal is a context manager; replace with a no-op CM.
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(agent_turn_runner, "lease_renewal", lambda _id: nullcontext())
+
+    _run_oneshot(
+        AgentTurnRequest(
+            session=fixture.session,
+            workspace=fixture.workspace,
+            prompt="say ok",
+            profile=profile,
+            agent={"mcp_tools": []},
+            intent="execute",
+            adapter="claude",
+            stage_key="triage",
+            agent_id="triage",
+            run_id=fixture.run.id,
+            manage_run=False,
+        ),
+        read_only=False,
+        adapter="claude",
+    )
+    fixture.session.refresh(fixture.run)
+    return fixture
+
+
+@pytest.fixture
+def permission_bridge_chat_turn_with_measured_envelope(
+    chat_owner_run_ready: _ChatUsageFixture, monkeypatch
+) -> _ChatUsageFixture:
+    """Drive `_run_permission_bridge` with a measured Claude envelope on BridgeResult."""
+    from contextlib import nullcontext
+
+    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.agents.executors.permission_bridge import BridgeResult
+    from loregarden.services import agent_turn_runner
+    from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_permission_bridge
+    from loregarden.services.cli_agent_runner import CliAgentProfile
+
+    fixture = chat_owner_run_ready
+    profile = CliAgentProfile(
+        agent_id="triage",
+        assistant_label="Triage",
+        cli_label="Triage",
+        stub_env="LOREGARDEN_TRIAGE_STUB_RESPONSE",
+        timeout_env="LOREGARDEN_TRIAGE_TIMEOUT_SECONDS",
+        tmp_prefix="triage-",
+        reply_cap=50_000,
+    )
+    invocation = CliInvocation(
+        argv=["claude", "-p"],
+        adapter="claude",
+        model="claude-opus-5",
+        cwd=fixture.workspace.repo_path,
+    )
+    monkeypatch.delenv(profile.stub_env, raising=False)
+    monkeypatch.setattr(agent_turn_runner, "lease_renewal", lambda _id: nullcontext())
+    monkeypatch.setattr(
+        agent_turn_runner,
+        "build_interactive_invocation",
+        lambda **kwargs: invocation,
+    )
+    monkeypatch.setattr(
+        agent_turn_runner,
+        "resolve_model_for_adapter",
+        lambda *_a, **_k: "claude-opus-5",
+    )
+    monkeypatch.setattr(
+        agent_turn_runner,
+        "resolve_effort_for_adapter",
+        lambda *_a, **_k: "high",
+    )
+    monkeypatch.setattr(agent_turn_runner, "resolve_agent_timeout", lambda *_a, **_k: 30)
+    monkeypatch.setattr(
+        agent_turn_runner.PermissionBridgeRunner,
+        "run",
+        lambda self, **kwargs: BridgeResult(
+            status=RunStatus.SUCCEEDED,
+            stdout=_CLAUDE_MEASURED_ENVELOPE,
+            stderr="",
+        ),
+    )
+    monkeypatch.setattr(agent_turn_runner, "extract_triage_reply", lambda _out: "ok")
+    monkeypatch.setattr(
+        agent_turn_runner,
+        "_resolve_turn_root",
+        lambda request, run: Path(fixture.workspace.repo_path),
+    )
+
+    _run_permission_bridge(
+        AgentTurnRequest(
+            session=fixture.session,
+            workspace=fixture.workspace,
+            prompt="say ok",
+            profile=profile,
+            agent={"mcp_tools": [], "mcp_enabled": True},
+            intent="execute",
+            adapter="claude",
+            stage_key="triage",
+            agent_id="triage",
+            run_id=fixture.run.id,
+            manage_run=False,
+        )
+    )
+    fixture.session.refresh(fixture.run)
+    return fixture
+
+
+def test_oneshot_chat_turn_records_measured_usage_on_owner_run(
+    oneshot_chat_turn_with_measured_envelope: _ChatUsageFixture,
+) -> None:
+    """AC3/AC8: oneshot chat turn → owner_run MEASURED with matching counts."""
+    from loregarden.models.domain import RunUsageStatus
+
+    run = oneshot_chat_turn_with_measured_envelope.run
+    assert run.usage_status is RunUsageStatus.MEASURED
+    assert run.model == "claude-opus-5"
+    assert run.input_tokens == 11
+    assert run.output_tokens == 7
+    assert run.cache_read_tokens == 100
+
+
+def test_permission_bridge_chat_turn_records_measured_usage_on_owner_run(
+    permission_bridge_chat_turn_with_measured_envelope: _ChatUsageFixture,
+) -> None:
+    """AC3/AC8: permission_bridge chat turn → owner_run MEASURED with matching counts."""
+    from loregarden.models.domain import RunUsageStatus
+
+    run = permission_bridge_chat_turn_with_measured_envelope.run
+    assert run.usage_status is RunUsageStatus.MEASURED
+    assert run.model == "claude-opus-5"
+    assert run.input_tokens == 11
+    assert run.output_tokens == 7
+    assert run.cache_read_tokens == 100
+
+
+@pytest.fixture
+def external_run_with_usage_omitted(db_session: Session) -> AgentRun:
+    """An external_harness run settled with usage=None (harness omitted the block)."""
+    from loregarden.models.domain import ExternalHarness, RunUsageStatus
+    from loregarden.services.external_harness import _record_external_usage
+
+    workspace = Workspace(slug="ext-omit", name="ext", repo_path="/tmp")
+    db_session.add(workspace)
+    db_session.commit()
+    run = AgentRun(
+        run_code="run_ext_omit",
+        workspace_id=workspace.id,
+        agent_id="backend_implementer",
+        stage_key="implement",
+        status=RunStatus.RUNNING,
+        external_harness=ExternalHarness.CLAUDE_CODE,
+        model="claude-opus-5-5",
+    )
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+    assert run.usage_status is RunUsageStatus.UNKNOWN
+    _record_external_usage(db_session, run, usage=None, changed_paths=None)
+    db_session.refresh(run)
+    return run
+
+
+def test_external_harness_omit_usage_is_unavailable_not_unknown(
+    external_run_with_usage_omitted: AgentRun,
+) -> None:
+    """AC2/AC8: harness omitted usage → UNAVAILABLE, never UNKNOWN."""
+    from loregarden.models.domain import RunUsageStatus
+
+    run = external_run_with_usage_omitted
+    assert run.usage_status is RunUsageStatus.UNAVAILABLE
+    assert run.usage_status is not RunUsageStatus.UNKNOWN
+    assert run.usage_status.value != ""
+
+
+@pytest.fixture
+def never_spawned_stage_run_completed(db_session: Session) -> AgentRun:
+    """A stage AgentRun closed by complete_run with no CLI turn ever spawned."""
+    from loregarden.models.domain import RunUsageStatus
+    from loregarden.services.orchestration import OrchestrationService
+
+    workspace = Workspace(slug="never-spawn", name="never", repo_path="/tmp")
+    db_session.add(workspace)
+    db_session.commit()
+    run = AgentRun(
+        run_code="run_never_spawn",
+        workspace_id=workspace.id,
+        agent_id="backend_implementer",
+        stage_key="implement",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+    assert run.usage_status is RunUsageStatus.UNKNOWN
+    OrchestrationService(db_session).complete_run(
+        run,
+        status=RunStatus.CANCELLED,
+        stderr="Sibling tickets claim the same files",
+        advance_workflow=False,
+    )
+    db_session.refresh(run)
+    return run
+
+
+def test_never_spawned_stage_settle_is_not_run_not_unknown(
+    never_spawned_stage_run_completed: AgentRun,
+) -> None:
+    """AC4/AC8: never-spawned complete_run → NOT_RUN, never UNKNOWN."""
+    from loregarden.models.domain import RunUsageStatus
+
+    run = never_spawned_stage_run_completed
+    # Compare by value so the failure names the empty string today, not a missing
+    # enum member — NOT_RUN lands with the implement change.
+    assert run.usage_status is not RunUsageStatus.UNKNOWN
+    assert run.usage_status.value == "not_run"
+
+
+@pytest.fixture
+def planted_terminal_unknown_run(db_session: Session) -> AgentRun:
+    """A SUCCEEDED row with usage_status UNKNOWN, created at/after the invariant since."""
+    from datetime import datetime, timedelta, timezone
+
+    from loregarden.models.domain import RunUsageStatus
+    from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
+
+    since = TERMINAL_RUNS_HAVE_A_USAGE_STATUS.since
+    created = datetime(since.year, since.month, since.day, tzinfo=timezone.utc) + timedelta(hours=1)
+    workspace = Workspace(slug="planted-unknown", name="planted", repo_path="/tmp")
+    db_session.add(workspace)
+    db_session.commit()
+    run = AgentRun(
+        run_code="run_planted_unknown",
+        workspace_id=workspace.id,
+        agent_id="triage",
+        stage_key="triage",
+        status=RunStatus.SUCCEEDED,
+        usage_status=RunUsageStatus.UNKNOWN,
+        finished_at=created,
+        created_at=created,
+    )
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+    return run
+
+
+def test_usage_status_invariant_detects_a_planted_terminal_unknown(
+    db_session: Session, planted_terminal_unknown_run: AgentRun
+) -> None:
+    """AC6/AC8: detector reports a terminal UNKNOWN row created at/after since."""
+    from loregarden.services.run_usage_invariant import terminal_runs_without_a_usage_status
+
+    violations = terminal_runs_without_a_usage_status(db_session)
+    assert any(v.subject_id == planted_terminal_unknown_run.id for v in violations)
+
+
+@pytest.fixture
+def oneshot_recorder_raises(
+    chat_owner_run_ready: _ChatUsageFixture, monkeypatch
+) -> tuple[_ChatUsageFixture, list[str]]:
+    """Oneshot turn whose usage recorder raises; the turn must still settle."""
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
+
+    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.services import agent_turn_runner, cli_agent_runner
+    from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_oneshot
+    from loregarden.services.cli_agent_runner import CliAgentProfile
+
+    fixture = chat_owner_run_ready
+    warnings: list[str] = []
+
+    class _Proc:
+        returncode = 0
+        stdin = None
+        stderr = None
+        stdout = None
+
+        def communicate(self, timeout=None):
+            return (_CLAUDE_MEASURED_ENVELOPE.encode(), b"")
+
+        def kill(self) -> None:
+            return None
+
+    profile = CliAgentProfile(
+        agent_id="triage",
+        assistant_label="Triage",
+        cli_label="Triage",
+        stub_env="LOREGARDEN_TRIAGE_STUB_RESPONSE",
+        timeout_env="LOREGARDEN_TRIAGE_TIMEOUT_SECONDS",
+        tmp_prefix="triage-",
+        reply_cap=50_000,
+    )
+    monkeypatch.delenv(profile.stub_env, raising=False)
+    monkeypatch.setattr(agent_turn_runner, "lease_renewal", lambda _id: nullcontext())
+    monkeypatch.setattr(
+        cli_agent_runner,
+        "build_triage_invocation",
+        lambda **kwargs: CliInvocation(
+            argv=["claude"],
+            adapter="claude",
+            model="claude-opus-5",
+            cwd=fixture.workspace.repo_path,
+        ),
+    )
+    monkeypatch.setattr(cli_agent_runner.subprocess, "Popen", lambda *a, **k: _Proc())
+    monkeypatch.setattr(cli_agent_runner, "get_agent", lambda _id: {"mcp_tools": []})
+    monkeypatch.setattr(cli_agent_runner, "resolve_agent_timeout", lambda *_a, **_k: 30)
+    monkeypatch.setattr(cli_agent_runner, "extract_triage_reply", lambda _out: "ok")
+
+    import logging
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if record.levelno >= logging.WARNING:
+                warnings.append(record.getMessage())
+
+    handler = _Capture()
+    logging.getLogger("loregarden.services.agent_turn_runner").addHandler(handler)
+
+    monkeypatch.setattr(
+        "loregarden.agents.usage_record.parse_run_usage",
+        MagicMock(side_effect=RuntimeError("recorder boom")),
+    )
+
+    try:
+        _run_oneshot(
+            AgentTurnRequest(
+                session=fixture.session,
+                workspace=fixture.workspace,
+                prompt="say ok",
+                profile=profile,
+                agent={"mcp_tools": []},
+                intent="execute",
+                adapter="claude",
+                stage_key="triage",
+                agent_id="triage",
+                run_id=fixture.run.id,
+                manage_run=True,
+            ),
+            read_only=False,
+            adapter="claude",
+        )
+    finally:
+        logging.getLogger("loregarden.services.agent_turn_runner").removeHandler(handler)
+
+    fixture.session.refresh(fixture.run)
+    return fixture, warnings
+
+
+def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
+    oneshot_recorder_raises: tuple[_ChatUsageFixture, list[str]],
+) -> None:
+    """AC3: parse_run_usage raising logs warning and leaves the turn's real status."""
+    fixture, warnings = oneshot_recorder_raises
+    assert fixture.run.status is RunStatus.SUCCEEDED
+    assert any("boom" in w or "usage" in w.lower() for w in warnings)

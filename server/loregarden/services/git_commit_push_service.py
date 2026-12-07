@@ -6,9 +6,11 @@ import logging
 from collections.abc import Iterable
 from pathlib import Path
 
+from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.models.domain import Ticket
 from loregarden.services.branch_names import resolve_ticket_branch, validate_branch_name
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ticket_worktree import resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -22,7 +24,7 @@ class NothingToCommitError(ValueError):
     """Raised when the workspace has no working-tree changes to commit."""
 
 
-def paths_committed_since(repo_root: Path, base_sha: str) -> set[str] | None:
+def paths_committed_since(repo_root: Path, base_sha: str, tip: str = "HEAD") -> set[str] | None:
     """Paths the commits after `base_sha` touched, or None if git could not say.
 
     The companion to `working_tree_paths`, and the reason it is needed: a run
@@ -39,17 +41,54 @@ def paths_committed_since(repo_root: Path, base_sha: str) -> set[str] | None:
     An empty `base_sha` is not a failure — a repository with no commit at its
     start has nothing to diff against, and its work will be uncommitted anyway,
     so the dirty set already covers it.
+
+    Only the run's own commits count: the non-merge commits on HEAD's first
+    parents since `base_sha`. A `git diff base..HEAD` also charged the run with
+    everything a merge brought in. lg-reference-sources-2160's survey run had
+    `origin/main` merged into its branch mid-run, recorded the 35 files main
+    carried, and the carried-work guard then refused to land a branch with "no
+    commit of its own". Merged-in commits sit on a merge's second parent, so the
+    first-parent walk skips them, the same walk `carries_own_work` takes. A
+    fast-forward onto another branch has no merge to skip and is still counted.
     """
     if not base_sha:
         return set()
     proc = git_reading(
-        ["diff", "--name-only", "-z", f"{base_sha}..HEAD"],
+        [
+            "log",
+            "--first-parent",
+            "--no-merges",
+            "--format=",
+            "--name-only",
+            "-z",
+            f"{base_sha}..{tip}",
+        ],
         repo_root=repo_root,
-        describing=f"diff {base_sha}..HEAD",
+        describing=f"log {base_sha}..{tip}",
     )
     if proc is None:
         return None
     return {path for path in proc.stdout.split("\0") if path}
+
+
+def paths_merged_in_since(repo_root: Path, base_sha: str, tip: str) -> set[str] | None:
+    """Paths `base_sha..tip` changed that no own commit on its first parents touched.
+
+    What merges alone brought onto the branch, which a run recorded before
+    `paths_committed_since` walked first parents claimed as its own. None when
+    git could not say, for the same reason as there.
+    """
+    if not base_sha:
+        return set()
+    own = paths_committed_since(repo_root, base_sha, tip)
+    proc = git_reading(
+        ["diff", "--name-only", "-z", f"{base_sha}..{tip}"],
+        repo_root=repo_root,
+        describing=f"diff {base_sha}..{tip}",
+    )
+    if own is None or proc is None:
+        return None
+    return {path for path in proc.stdout.split("\0") if path} - own
 
 
 def working_tree_paths(repo_root: Path) -> set[str] | None:
@@ -160,16 +199,28 @@ def commit_all_dirty_in(repo_root: Path, message: str) -> bool:
     return _add_and_commit(repo_root, message, working_tree_paths(repo_root) or set())
 
 
+def _ignored(repo_root: Path, paths: set[str]) -> set[str]:
+    """Those of ``paths`` that git ignores and does not track."""
+    checked = run_git(
+        ["check-ignore", "--stdin", "-z"],
+        cwd=repo_root,
+        input="\0".join(sorted(paths)),
+        capture_output=True,
+        text=True,
+    )
+    if checked.returncode not in (0, 1):  # 1 is "none of them"
+        raise ValueError((checked.stderr or "git check-ignore failed").strip())
+    return {path for path in checked.stdout.split("\0") if path}
+
+
 def _add_and_commit(repo_root: Path, message: str, live: set[str]) -> bool:
     if not live:
         return False
 
-    add = run_git(
-        ["add", "--", *sorted(live)],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-    )
+    # A path that is dirty and ignored was untracked with `git rm --cached`: the
+    # index already holds its removal, and `git add` of it is an error.
+    to_add = sorted(live - _ignored(repo_root, live))
+    add = run_git(["add", "--", *to_add], cwd=repo_root, capture_output=True, text=True)
     if add.returncode != 0:
         raise ValueError((add.stderr or add.stdout or "git add failed").strip())
 
@@ -197,7 +248,7 @@ def commit_and_push_ticket_branch(session: Session, ticket: Ticket) -> dict:
     """
     workspace = workspace_for_ticket(session, ticket)
     if not workspace:
-        raise ValueError("Workspace not found")
+        raise UnknownWorkspaceSlug(ticket.external_id)
 
     if not (resolve_workspace_root(workspace) / ".git").exists():
         raise ValueError("Workspace repo is not a git repository")
@@ -211,7 +262,7 @@ def commit_and_push_ticket_branch(session: Session, ticket: Ticket) -> dict:
     validate_branch_name(branch)
 
     add = run_git(
-        ["add", "-A"],
+        ["add", "-A", *excluding_own_files(repo_root)],
         cwd=repo_root,
         capture_output=True,
         text=True,

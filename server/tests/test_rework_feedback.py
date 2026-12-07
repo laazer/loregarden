@@ -24,12 +24,12 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import criterion_split_creator  # noqa: F401 — installs the creator
-from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
-from loregarden.services.block_classification import (
+from loregarden.models.domain.block_kinds import (
     BLOCKING_POINTER_PHRASE,
     LEGACY_BLOCKING_POINTER_PHRASE,
 )
+from loregarden.services import criterion_split_creator  # noqa: F401 — installs the creator
+from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.criterion_ledger import settlements_of
 from loregarden.services.rework_feedback import (
@@ -45,6 +45,7 @@ from loregarden.services.workflow_state import (
 )
 from loregarden.testing.factories import COMPLETE_BLOCKING_FINDING, findings_fragment
 from sqlmodel import Session, select
+from tests.test_block_text_guard import _store_raw
 
 # A finding longer than record_blocking_issue's 200-char inline cap — the exact
 # case that used to be discarded down to a pointer.
@@ -151,8 +152,9 @@ def test_stage_context_uses_full_ledger_over_truncated_blocking_issues(
     record_rework_feedback(
         db_session, ticket, target_stage="implement", from_stage="verify", context=LONG_FINDING
     )
-    # Simulate the UI field having only the short pointer it keeps for long input.
-    ticket.blocking_issues = f"Stage 'verify' {phrase} for details."
+    # Simulate the UI field having only the short pointer it kept for long input,
+    # stored past the ORM as those rows were: the guard refuses it now.
+    _store_raw(db_session, ticket, f"Stage 'verify' {phrase} for details.")
 
     run = AgentRun(
         run_code="r",
@@ -538,6 +540,44 @@ def test_at_the_cap_unmet_criteria_split_off_and_the_stage_passes(
         select(WorkflowInstance).where(WorkflowInstance.ticket_id == ticket.id)
     ).one()
     assert parse_stage_map(instance, stages)["test-break"] is StageStatus.DONE
+
+
+def test_at_the_cap_a_criterion_named_with_its_reason_still_splits(
+    db_session: Session, monkeypatch, tmp_path
+):
+    """lg-code-knowledge-1113: the reviewer named each criterion by its heading and the reason
+    it failed; matched word for word, none moved and the ticket paused for a person."""
+    from loregarden.agents.executors.cli import CliAgentExecutor
+    from loregarden.services.orchestration_profile import OrchestrationProfile
+
+    ticket, _ = _setup_single_stage(
+        db_session, tmp_path, stage_key="test-break", next_agent="test_breaker"
+    )
+    parent = _under_a_capability(db_session, ticket)
+    for i in range(MAX_REWORK_REROUTES):
+        record_rework_feedback(
+            db_session,
+            ticket,
+            target_stage="test-design",
+            from_stage="test-break",
+            context=f"prior {i}",
+        )
+    decorated = f"{UNMET} (the parse error still drops the arm's name)"
+
+    def fake_execute(self, run: AgentRun, worker_ticket: Ticket, **kwargs):
+        return self.orchestration.complete_run(
+            run,
+            status=RunStatus.SUCCEEDED,
+            stdout=_report_unmet("needs_rework", "test-design", [decorated]),
+            stderr="",
+        )
+
+    monkeypatch.setattr(CliAgentExecutor, "execute", fake_execute)
+    BuiltinOrchestrator(db_session).execute(
+        ticket, OrchestrationProfile(slug="rework-int"), max_stages=1
+    )
+
+    _assert_split(db_session, ticket, parent)
 
 
 def test_at_the_cap_a_parallel_stage_splits_what_its_lenses_named(db_session: Session, monkeypatch):

@@ -18,7 +18,24 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from loregarden.models.domain import Approval, ApprovalKind, StageStatus, Ticket
+from loregarden.models.domain import (
+    STAGE_RERUNNING_APPROVAL_KINDS,
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
+    StageStatus,
+    Ticket,
+    WorkflowInstance,
+    WorkflowStageDef,
+)
+from loregarden.services.rework_pause import pause_retry_stage
+from loregarden.services.sibling_overlap_resolution import (
+    WAIT_REFUSED_PREFIX,
+    is_sibling_overlap_park,
+    wait_for_siblings,
+)
+from loregarden.services.ticket_dependencies import DependencyCycleError
+from loregarden.services.ticket_state_service import RESOLVED_STATES
 from loregarden.services.unresolved_ledger import (
     HUMAN_AGENT_ID,
     LedgerActor,
@@ -35,6 +52,27 @@ if TYPE_CHECKING:
     from loregarden.services.orchestration import OrchestrationService
 
 logger = logging.getLogger(__name__)
+
+
+def refuse_rerunning_a_closed_ticket(session: Session, approval: Approval) -> None:
+    """Refuse, before anything is recorded, an answer that would re-run a closed ticket's stage.
+
+    The answer's own effect runs after the approval row commits, so a ticket
+    that cannot take it (`done -> in_progress` is not a chosen move) used to fail
+    the request with the answer already stored: the card read "Overridden" beside
+    a "Resolve approval failed" toast (lg-conversation-that-2733). A `wont_do`
+    ticket did take it, and was silently revived. Ignore stays open: it closes
+    the card without moving the ticket.
+    """
+    if approval.kind not in STAGE_RERUNNING_APPROVAL_KINDS or not approval.ticket_id:
+        return
+    ticket = session.get(Ticket, approval.ticket_id)
+    if ticket is None or ticket.state not in RESOLVED_STATES:
+        return
+    raise ValueError(
+        f"{ticket.external_id} is {ticket.state.value}, so this answer has no stage to act on. "
+        "Reopen the ticket (move it to backlog) to act on it, or ignore the question to close it."
+    )
 
 
 def apply_park_resolution(
@@ -60,24 +98,81 @@ def apply_park_resolution(
     send unsatisfactory *work* back to an earlier stage; a `core.bare` checkout
     is not a defect in the plan, and re-running the planner would fix nothing
     while consuming a rework round.
+
+    Rejecting a sibling-overlap park is "wait" instead: the ticket is linked to
+    wait for the siblings and the stage goes back to PENDING, where the
+    dependency hold keeps it until they land (`services.sibling_overlap_park`).
     """
     instance, stages = orchestration._resolve_stages(ticket)
     if not instance or not stages or not approval.stage_key:
         return False
 
+    resume = approved
     if approved:
         set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.PENDING)
         ticket.dispatch_waiver_stage_key = approval.stage_key
         ticket.dispatch_waiver_approval_id = approval.id
         ticket.blocking_issues = ""
     else:
-        set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.BLOCKED)
-        ticket.blocking_issues = response_text.strip() or approval.impact
+        waits, refusal = _wait_for_siblings_instead(session, ticket, approval)
+        if waits:
+            set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.PENDING)
+            ticket.blocking_issues = ""
+            resume = True
+        else:
+            set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.BLOCKED)
+            ticket.blocking_issues = refusal or response_text.strip() or approval.impact
 
     session.add(ticket)
     session.add(instance)
     session.commit()
-    return approved
+    return resume
+
+
+def _wait_for_siblings_instead(
+    session: Session, ticket: Ticket, approval: Approval
+) -> tuple[bool, str]:
+    """Whether a rejected park made ``ticket`` wait for its siblings, and why not if it could not.
+
+    Only a *rejected* overlap park waits. An ignored one is a person dismissing
+    a stale card, and linking edges on their behalf would order work nobody chose.
+    """
+    if not is_sibling_overlap_park(approval) or approval.status is not ApprovalStatus.REJECTED:
+        return False, ""
+    try:
+        wait_for_siblings(session, ticket, approval)
+    except DependencyCycleError as exc:
+        logger.warning("could not make %s wait for its siblings: %s", ticket.external_id, exc)
+        return False, f"{WAIT_REFUSED_PREFIX} {exc}"
+    return True, ""
+
+
+def _retry_pause(
+    session: Session,
+    orchestration: OrchestrationService,
+    ticket: Ticket,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    approval: Approval,
+) -> None:
+    """ "Retry without waiving": re-dispatch where another round can change the verdict."""
+    retry_key = pause_retry_stage(session, ticket, approval, stages)
+    if retry_key == approval.stage_key:
+        set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.PENDING)
+        return
+    apply_stage_route(
+        ticket,
+        instance,
+        stages,
+        orchestration._resolve_transitions(ticket),
+        from_key=approval.stage_key,
+        outcome="reject",
+        next_stage_key=retry_key,
+        blocking_issues=(
+            f"Rework pause on '{approval.stage_key}' retried by a person: "
+            f"'{retry_key}' gets another round on the open items."
+        ),
+    )
 
 
 def apply_gate_resolution(
@@ -138,7 +233,7 @@ def apply_gate_resolution(
                 for name in open_names:
                     waive(session, ticket, name, reason, human)
             elif open_names:
-                set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.PENDING)
+                _retry_pause(session, orchestration, ticket, instance, stages, approval)
                 session.add(ticket)
                 session.add(instance)
                 session.commit()

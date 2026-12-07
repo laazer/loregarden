@@ -12,6 +12,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import pytest
 from loregarden.models.domain import (
     AUTO_FIXABLE_CONDITIONS,
     AgentRun,
@@ -25,6 +26,8 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowTemplate,
 )
+from loregarden.models.domain.workflow_monitor import MonitorFinding
+from loregarden.services import workflow_monitor
 from loregarden.services.builtin_orchestrator import STAGE_TIMEOUT_BUDGETS
 from loregarden.services.run_duration_stats import DEFAULT_LOOKBACK_DAYS, MIN_SAMPLES
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
@@ -37,6 +40,7 @@ from loregarden.services.workflow_monitor import (
     sweep,
 )
 from sqlalchemy import event
+from sqlalchemy.exc import InvalidRequestError
 from sqlmodel import Session, select
 from tests.factories import make_workspace, make_workspace_ticket
 
@@ -246,6 +250,31 @@ def test_a_long_running_run_is_reported_as_stalled(db_session: Session):
     findings = [f for f in scan(db_session) if f.condition is MonitorCondition.STALLED_RUN]
     assert len(findings) == 1
     assert findings[0].evidence["basis"] in {"stage median", "fallback"}
+
+
+def test_a_stalled_run_reads_the_same_on_every_sweep(db_session: Session):
+    """Text that counted elapsed time changed every 30s sweep, so the finding and
+    its escalation Bug were rewritten for as long as the run stayed stalled."""
+    ticket = make_workspace_ticket(db_session, "monitor-stalled-stable")
+    _run(
+        db_session,
+        ticket,
+        stage_key="implement",
+        status=RunStatus.RUNNING,
+        started_at=datetime.now(timezone.utc) - timedelta(hours=24),
+    )
+
+    def stalled():
+        return next(f for f in scan(db_session) if f.condition is MonitorCondition.STALLED_RUN)
+
+    first = stalled()
+    with patch(
+        "loregarden.services.workflow_monitor._utcnow",
+        return_value=datetime.now(timezone.utc) + timedelta(hours=2),
+    ):
+        later = stalled()
+
+    assert (later.summary, later.evidence) == (first.summary, first.evidence)
 
 
 def test_a_run_that_just_started_is_not_stalled(db_session: Session):
@@ -762,6 +791,27 @@ def test_clearing_leaves_findings_the_scan_does_not_own(db_session: Session):
     assert [row.title for row in _finding_rows(db_session)] == [title]
 
 
+def test_clearing_counts_and_commits_what_it_removed(db_session: Session):
+    ticket = make_workspace_ticket(db_session, "monitor-count")
+    stale = f"{MonitorCondition.STALLED_RUN.value}:implement"
+    db_session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=MonitorArtifactKind.FINDING.value,
+            title=stale,
+            content_json=json.dumps(
+                {"condition": MonitorCondition.STALLED_RUN.value, "stage_key": "implement"}
+            ),
+        )
+    )
+    db_session.commit()
+
+    assert workflow_monitor.clear_resolved_findings(db_session, []) == 1
+    with Session(db_session.get_bind()) as other:
+        assert other.exec(select(Artifact).where(Artifact.title == stale)).all() == []
+    assert workflow_monitor.clear_resolved_findings(db_session, []) == 0
+
+
 def test_workspace_scoped_findings_are_not_persisted(db_session: Session):
     """They have no ticket_id, and artifacts.ticket_id is NOT NULL behind an
     enforced foreign key. Recomputed on read instead of hung on a invented row."""
@@ -780,8 +830,37 @@ def test_workspace_scoped_findings_are_not_persisted(db_session: Session):
 
 
 def test_record_findings_ignores_findings_with_no_ticket(db_session: Session):
-    assert record_findings(db_session, []) == 0
+    ticketless = MonitorFinding(
+        condition=MonitorCondition.STALLED_RUN, stage_key="implement", summary="stalled"
+    )
+    assert record_findings(db_session, [ticketless]) == 0
     assert _finding_rows(db_session) == []
+
+
+def test_a_recorded_finding_keeps_when_it_was_first_seen(db_session: Session):
+    ticket = make_workspace_ticket(db_session, "monitor-first-seen")
+    finding = MonitorFinding(
+        condition=MonitorCondition.STALLED_RUN,
+        ticket_id=ticket.id,
+        stage_key="implement",
+        summary="stalled",
+    )
+    first, later = (
+        datetime(2026, 11, 1, tzinfo=timezone.utc),
+        datetime(2026, 11, 2, tzinfo=timezone.utc),
+    )
+
+    with patch.object(workflow_monitor, "_utcnow", side_effect=[first, later]):
+        touched = [record_findings(db_session, [finding]), record_findings(db_session, [finding])]
+
+    assert touched == [1, 1]
+    with Session(db_session.get_bind()) as fresh:
+        (row,) = fresh.exec(
+            select(Artifact).where(Artifact.kind == MonitorArtifactKind.FINDING.value)
+        ).all()
+    payload = json.loads(row.content_json)
+    assert (payload["first_seen"], payload["last_seen"]) == (first.isoformat(), later.isoformat())
+    assert payload["occurrences"] == 2
 
 
 def test_an_empty_ticket_id_reads_as_every_ticket_not_as_a_half_answer(db_session: Session):
@@ -901,3 +980,61 @@ def test_the_sweep_does_not_load_run_output(db_session: Session):
     for sql in agent_run_selects:
         assert "agent_runs.stdout" not in sql, sql
         assert "agent_runs.stderr" not in sql, sql
+
+
+def test_reading_a_run_the_monitor_loaded_never_pulls_its_output(db_session: Session):
+    """`agent_runs` stores output inline; a lazy load here was 277MB per sweep."""
+    ticket = make_workspace_ticket(db_session, "monitor-no-output")
+    ticket_id = ticket.id
+    _run(db_session, ticket, stage_key="implement", orch_id=None)
+    db_session.expunge_all()
+
+    (run,) = _runs(db_session, ticket_id)
+
+    with pytest.raises(InvalidRequestError):
+        _ = run.stdout
+    with pytest.raises(InvalidRequestError):
+        _ = run.stderr
+
+
+def test_a_sweep_records_before_it_escalates_and_escalates_before_it_repairs(
+    db_session: Session,
+):
+    """Recording first keeps the evidence of what a repair removes; escalating
+    from this sweep's start counts only findings this sweep saw again."""
+    order: list[str] = []
+    started: list[datetime] = []
+    before = datetime.now(timezone.utc)
+
+    def scanned(_session: Session) -> list[MonitorFinding]:
+        order.append("scan")
+        return []
+
+    def escalated(_session: Session, *, sweep_started_at: datetime) -> None:
+        order.append("escalate")
+        started.append(sweep_started_at)
+
+    def recorded(_session: Session, _findings: list[MonitorFinding]) -> int:
+        order.append("record")
+        return 7
+
+    with (
+        patch.object(workflow_monitor, "scan", side_effect=scanned),
+        patch.object(workflow_monitor, "record_findings", side_effect=recorded),
+        patch.object(workflow_monitor, "escalate_recurring_findings", side_effect=escalated),
+        patch.object(
+            workflow_monitor, "apply_autofixes", side_effect=lambda *_: order.append("repair")
+        ),
+        patch.object(
+            workflow_monitor,
+            "clear_resolved_findings",
+            side_effect=lambda *_: order.append("clear"),
+        ),
+        patch.object(
+            workflow_monitor, "_utcnow", side_effect=lambda: order.append("clock") or before
+        ),
+    ):
+        assert sweep(db_session) == 7
+
+    assert order == ["clock", "scan", "record", "escalate", "repair", "clear"]
+    assert started == [before]

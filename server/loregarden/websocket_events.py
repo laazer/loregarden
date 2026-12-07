@@ -34,10 +34,6 @@ def _now_iso() -> str:
 QUEUE_TOPIC = "queue"
 
 
-def _worktree_topic(worktree_id: str) -> str:
-    return f"worktree:{worktree_id}"
-
-
 def emit_execution_update() -> None:
     """The queue changed.
 
@@ -47,39 +43,6 @@ def emit_execution_update() -> None:
     event_hub.publish(
         QUEUE_TOPIC,
         {"type": "execution_update", "timestamp": _now_iso()},
-    )
-
-
-def emit_conflict_detected(
-    worktree_id: str,
-    run_id: str,
-    conflicts: list[dict[str, Any]],
-    preview: dict[str, Any],
-    severity: str,
-) -> None:
-    """A dry-run merge found conflicts in this worktree."""
-    event_hub.publish(
-        _worktree_topic(worktree_id),
-        {
-            "type": "conflict_detected",
-            "worktreeId": worktree_id,
-            "runId": run_id,
-            "timestamp": _now_iso(),
-            "data": {"conflicts": conflicts, "preview": preview, "severity": severity},
-        },
-    )
-
-
-def emit_conflict_resolved(worktree_id: str, run_id: str) -> None:
-    """Conflicts in this worktree are gone — resolved by hand or auto-merged."""
-    event_hub.publish(
-        _worktree_topic(worktree_id),
-        {
-            "type": "conflict_resolved",
-            "worktreeId": worktree_id,
-            "runId": run_id,
-            "timestamp": _now_iso(),
-        },
     )
 
 
@@ -132,6 +95,37 @@ def emit_run_completed(
                 "ticketTitle": ticket_title,
                 "stageKey": stage_key,
                 "agentId": agent_id,
+            },
+        },
+    )
+
+
+def emit_provider_switched(
+    run_id: str,
+    *,
+    ticket_id: str | None,
+    stage_key: str,
+    from_adapter: str,
+    to_adapter: str,
+    cause: str,
+) -> None:
+    """A stage run was dispatched on a fallback provider because its own refused.
+
+    On the queue topic, beside `run_completed`, so a client watching runs sees a
+    switched run arrive as one, not as an ordinary dispatch.
+    """
+    event_hub.publish(
+        QUEUE_TOPIC,
+        {
+            "type": "provider_switched",
+            "timestamp": _now_iso(),
+            "data": {
+                "runId": run_id,
+                "ticketId": ticket_id,
+                "stageKey": stage_key,
+                "fromAdapter": from_adapter,
+                "toAdapter": to_adapter,
+                "cause": cause,
             },
         },
     )

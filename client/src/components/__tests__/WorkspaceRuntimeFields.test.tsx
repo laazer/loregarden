@@ -148,18 +148,18 @@ test("an adapter that takes no pins reports only the adapter", () => {
   expect(summary).not.toHaveTextContent("cli-default");
 });
 
-test("with no provider pinned, the effective line credits each stage's agent", () => {
+test("with no provider pinned, the effective line names local process default", () => {
   renderFields(
     { cli_adapter: "default" },
     {
       ...OPTIONS,
       effective: {
-        cli_adapter: "",
-        cli_adapter_source: "agent",
+        cli_adapter: "local",
+        cli_adapter_source: "process",
         model: "",
-        model_source: "agent",
+        model_source: "cli-default",
         effort: "",
-        effort_source: "agent",
+        effort_source: "cli-default",
         supports_model: false,
         supports_effort: false,
       },
@@ -167,8 +167,9 @@ test("with no provider pinned, the effective line credits each stage's agent", (
   );
 
   const summary = screen.getByText(/Currently runs as:/);
-  expect(summary).toHaveTextContent("each stage's agent");
-  expect(summary).not.toHaveTextContent("global");
+  expect(summary).toHaveTextContent("local (process default)");
+  expect(summary).not.toHaveTextContent("each stage's agent");
+  expect(summary).not.toHaveTextContent("agent");
 });
 
 test("runtimeSettingsEqual notices an effort-only change", () => {
@@ -759,4 +760,51 @@ test("the id input survives every discovery state for both providers that have o
       cleanup();
     }
   }
+});
+
+// --- A saved Codex pin is shown as itself --------------------------------------
+// blobert's workspace pinned gpt-5.5 after Codex stopped serving it to ChatGPT
+// accounts. The Select had no such option, so it showed "Default" while every
+// Codex run failed on the pinned model.
+
+const CODEX_CATALOG = {
+  codex_models: [CODEX_SENTINEL, { id: "gpt-5.6-luna", label: "GPT-5.6-Luna" }],
+  codex_unlisted_models: [{ id: "gpt-5.6-terra", label: "GPT-5.6-Terra" }],
+};
+
+function selectedLabel(): string {
+  const select = screen.getByLabelText("Codex model") as HTMLSelectElement;
+  return select.selectedOptions[0]?.textContent ?? "";
+}
+
+test("a codex pin the account no longer runs is flagged, not shown as Default", () => {
+  renderFields(
+    { cli_adapter: "codex", codex_model: "gpt-5.5" },
+    withDiscovery({ codex: { status: "fresh" } }, CODEX_CATALOG),
+  );
+
+  expect(selectedLabel()).toBe("gpt-5.5 (not available to this Codex account)");
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "gpt-5.5 is not available to the signed-in Codex account",
+  );
+});
+
+test("a codex pin to a model Codex hides but runs reads as that model", () => {
+  renderFields(
+    { cli_adapter: "codex", codex_model: "gpt-5.6-terra" },
+    withDiscovery({ codex: { status: "fresh" } }, CODEX_CATALOG),
+  );
+
+  expect(selectedLabel()).toBe("GPT-5.6-Terra (hidden in Codex's own picker)");
+  expect(screen.queryByText(/not available/)).not.toBeInTheDocument();
+});
+
+test("a codex pin is not flagged while the catalogue cannot be read", () => {
+  renderFields(
+    { cli_adapter: "codex", codex_model: "gpt-5.5" },
+    withDiscovery({ codex: { status: "unavailable", detail: "Codex CLI not found." } }),
+  );
+
+  expect(selectedLabel()).toBe("gpt-5.5");
+  expect(screen.queryByText(/not available to the signed-in/)).not.toBeInTheDocument();
 });

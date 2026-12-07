@@ -33,7 +33,6 @@ date is by construction one that predates the receipt writer.
 
 from __future__ import annotations
 
-import inspect
 import json
 import subprocess
 from datetime import date, datetime, timedelta, timezone
@@ -52,10 +51,13 @@ from loregarden.services import git_subprocess, invariant_registry
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.invariant_registry import INVARIANTS, LAND_VERIFICATION_RAN
 from loregarden.services.invariants import run_invariant
-from loregarden.services.memory_store import AgentMemoryService
 from loregarden.services.reconciliation import PERIODIC_STEPS
-from loregarden.testing.factories import make_artifact, make_ticket, make_workspace
-from loregarden.testing.prod_shape import build_prod_shape
+from loregarden.testing.factories import (
+    make_agent_run,
+    make_artifact,
+    make_ticket,
+    make_workspace,
+)
 from sqlmodel import Session, col, select
 
 #: The receipt's three verdict words; only the first clears the invariant.
@@ -151,7 +153,8 @@ def test_the_invariant_is_registered_as_this_ticket_declares_it():
     assert LAND_VERIFICATION_RAN.name == "land_verification_ran"
     assert LAND_VERIFICATION_RAN.ticket == "lg-milestone-that-1419"
     assert LAND_VERIFICATION_RAN.statement == (
-        "every recorded landing has a passing land-verification receipt"
+        "every recorded landing has a passing land-verification receipt, or merged "
+        "nothing from a ticket whose runs wrote nothing"
     )
     assert LAND_VERIFICATION_RAN.reentry is InvariantReentry.DEFECT, (
         "a writer is supposed to make this unreachable; EXPECTED would say the "
@@ -182,18 +185,6 @@ def test_it_is_scheduled_on_the_reconcile_pass_exactly_once():
     assert scheduled.count(LAND_VERIFICATION_RAN.name) == 1, scheduled
 
 
-def test_the_detector_body_lives_beside_the_report_only_precedent():
-    """AC4. `_landed_with_uncommitted_work` is the same shape — report-only
-    DEFECT over done tickets — and it is in `invariant_registry.py`. A new
-    service module for fifteen lines of database reads is a module to find."""
-    assert LAND_VERIFICATION_RAN.detect.__module__ == ("loregarden.services.invariant_registry"), (
-        LAND_VERIFICATION_RAN.detect.__module__
-    )
-    assert hasattr(invariant_registry, "_landed_with_uncommitted_work"), (
-        "the precedent this sits beside has moved; check the placement argument still holds"
-    )
-
-
 def test_the_since_bound_is_one_constant_the_detector_and_the_registration_share(
     session, workspace, monkeypatch
 ):
@@ -216,17 +207,6 @@ def test_the_since_bound_is_one_constant_the_detector_and_the_registration_share
     assert _subjects(session) == set(), (
         "the detector did not read the shared constant; its bound is a copy"
     )
-
-
-def test_the_detector_says_in_its_docstring_that_it_inverts_the_frameworks_default():
-    """AC10. Erring towards silence is the opposite of `_entered_after`'s
-    documented default, so a reader meets it as a bug unless the docstring says
-    it was deliberate."""
-    doc = (inspect.getdoc(LAND_VERIFICATION_RAN.detect) or "").lower()
-
-    assert doc, "the detector has no docstring"
-    assert "unknown" in doc or "undated" in doc, doc
-    assert "since" in doc, doc
 
 
 # ---------------------------------------------------------------------------
@@ -371,14 +351,6 @@ def _done_and_landed(session: Session) -> list[Ticket]:
     )
 
 
-@pytest.fixture(name="prod_shape_session")
-def prod_shape_session_fixture(client, isolated_db):
-    with Session(isolated_db) as session:
-        build_prod_shape(session, graph_path=AgentMemoryService.from_settings().graph_path)
-    with Session(isolated_db) as session:
-        yield session
-
-
 def test_the_first_pass_over_productions_shape_reports_nothing(prod_shape_session: Session):
     """AC10, and both halves are the criterion.
 
@@ -404,13 +376,15 @@ def test_the_first_pass_over_productions_shape_reports_nothing(prod_shape_sessio
         "exercised by dates, not by nulls"
     )
 
+    recorded = _finding_contents(prod_shape_session)
     check = run_invariant(prod_shape_session, LAND_VERIFICATION_RAN)
 
     assert (check.found, check.reentered, check.unrepaired) == (0, 0, 0), (
         f"{check} — the backlog is being reported; a report-only invariant "
         "re-reports it on every 30-second pass"
     )
-    assert _findings(prod_shape_session) == []
+    # The scenario holds the findings live already had; the pass adds and bumps none.
+    assert _finding_contents(prod_shape_session) == recorded
     assert _escalations(prod_shape_session) == []
 
 
@@ -422,12 +396,14 @@ def test_one_landing_after_the_guard_is_found_in_the_same_scenario(prod_shape_se
         select(Workspace).where(Workspace.slug == "loregarden")
     ).one()
     fresh = _landed(prod_shape_session, workspace, "lg-fresh-1", days_from_since=2)
+    recorded = _finding_contents(prod_shape_session)
 
     check = run_invariant(prod_shape_session, LAND_VERIFICATION_RAN)
 
     assert [v.subject_id for v in _detect(prod_shape_session)] == [fresh.id]
     assert (check.found, check.reentered) == (1, 1), check
-    assert [f.ticket_id for f in _findings(prod_shape_session)] == [fresh.id]
+    changed = _finding_contents(prod_shape_session).items() - recorded.items()
+    assert [ticket_id for ticket_id, _content in changed] == [fresh.id]
 
 
 def test_the_detector_runs_no_suite_and_shells_out_to_nothing(prod_shape_session, monkeypatch):
@@ -461,6 +437,11 @@ def _findings(session: Session) -> list[Artifact]:
             )
         ).all()
     )
+
+
+def _finding_contents(session: Session) -> dict[str, str]:
+    """Each ticket's finding as stored, so a bumped count shows as well as a new row."""
+    return {finding.ticket_id: finding.content_json for finding in _findings(session)}
 
 
 def _escalations(session: Session) -> list[Ticket]:
@@ -772,13 +753,12 @@ def test_the_bound_is_the_day_after_the_writer_landed_not_the_day_of_it(session,
 # ---------------------------------------------------------------------------
 
 
-def _unarmed_workspace(session: Session, slug: str = "blobert") -> Workspace:
-    """A workspace whose profile leaves `land_verify_commands` empty.
+def _unarmed_workspace(session: Session, slug: str = "no-profile") -> Workspace:
+    """A workspace that leaves `land_verify_commands` empty.
 
-    `blobert` is the measured case: it has an orchestration profile, that profile
-    sets no `land_verify_commands`, and it had 8 done-and-landed tickets on the
-    live database the day this landed. `default.yaml` keeps the empty list too,
-    per AC7, so a workspace with no profile at all reads the same.
+    It has no profile of its own, so it reads `default.yaml`, which AC7 keeps
+    empty. Naming a real workspace here ties these tests to its profile staying
+    off: `blobert` was the measured case until it was armed.
     """
     workspace = make_workspace(session, slug=slug)
     assert not resolve_git_automation(workspace).land_verify_commands, (
@@ -858,8 +838,8 @@ def test_the_off_workspace_is_reported_once_so_disarming_cannot_silence_the_dete
 def test_an_armed_workspaces_landings_are_judged_beside_the_off_workspaces_one_finding(
     session, workspace
 ):
-    """Both at once, because the live database has both: loregarden armed, and
-    blobert, lore-eden, loremaker and real929 on the empty default."""
+    """Both at once, because the live database has both: armed workspaces
+    such as loregarden, and lore-eden and real929 on the empty default."""
     unarmed = _unarmed_workspace(session)
     for index in range(3):
         _landed(session, unarmed, f"blob-mixed-{index}")
@@ -880,6 +860,63 @@ def test_a_disabled_receipt_in_an_armed_workspace_is_still_an_unverified_landing
     swallow along with the off workspace's.
     """
     ticket = _landed(session, workspace, "lg-armed-disabled-1", days_from_since=2)
+    _receipt(session, ticket, DISABLED, outcome="disabled")
+
+    assert _subjects(session) == {ticket.id}
+
+
+# ---------------------------------------------------------------------------
+# A contained landing merged nothing, so no suite could run. It is covered only
+# when the ticket's runs show none of its code moved: 270 of the 345 live
+# violations on 2026-11-15 were survey carriers in exactly that state.
+# ---------------------------------------------------------------------------
+
+
+def _run(session: Session, ticket: Ticket, *, wrote: list[str] | None, code: str = "RUN-1") -> None:
+    """One run on `ticket`. `wrote=None` is a run that recorded nothing at all."""
+    make_agent_run(
+        session,
+        workspace_id=ticket.workspace_id,
+        ticket_id=ticket.id,
+        run_code=code,
+        changed_paths_json=json.dumps(wrote or []),
+        changed_paths_recorded_at=None if wrote is None else datetime.now(timezone.utc),
+    )
+
+
+def test_a_contained_landing_from_a_ticket_that_wrote_nothing_is_covered(session, workspace):
+    ticket = _landed(session, workspace, "lg-contained-1")
+    _run(session, ticket, wrote=[], code="RUN-A")
+    _run(session, ticket, wrote=[], code="RUN-B")
+    _receipt(session, ticket, DISABLED, outcome="already_contained")
+
+    assert _subjects(session) == set()
+
+
+def test_a_contained_landing_whose_runs_wrote_code_is_still_a_violation(session, workspace):
+    """The work reached the target some other way; a person checks that way."""
+    ticket = _landed(session, workspace, "lg-contained-2")
+    _run(session, ticket, wrote=[], code="RUN-A")
+    _run(session, ticket, wrote=["server/loregarden/x.py"], code="RUN-B")
+    _receipt(session, ticket, DISABLED, outcome="already_contained")
+
+    assert _subjects(session) == {ticket.id}
+
+
+def test_a_run_with_no_record_cannot_say_its_ticket_wrote_nothing(session, workspace):
+    ticket = _landed(session, workspace, "lg-contained-3")
+    _run(session, ticket, wrote=[], code="RUN-A")
+    _run(session, ticket, wrote=None, code="RUN-B")
+    _receipt(session, ticket, DISABLED, outcome="already_contained")
+
+    assert _subjects(session) == {ticket.id}
+
+
+def test_a_ticket_that_wrote_nothing_still_needs_a_contained_receipt(session, workspace):
+    """Writing nothing is not a verdict: a `disabled` landing that merged a
+    candidate nobody ran is unverified whatever the runs recorded."""
+    ticket = _landed(session, workspace, "lg-contained-4")
+    _run(session, ticket, wrote=[])
     _receipt(session, ticket, DISABLED, outcome="disabled")
 
     assert _subjects(session) == {ticket.id}

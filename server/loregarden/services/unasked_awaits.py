@@ -12,9 +12,10 @@ was set by hand, through the manual edit's stage statuses, which accepted
 
 Every writer that raises a gate writes the approval in the same commit as the
 stage or before it. The manual edit now refuses `awaiting` unless the stage
-already has its pending approval (`refuse_unasked_awaits`); the rows already in
-the state are blocked and settled here, so the operator sees a block with a
-reason and a requeue runs the stage.
+already has its pending approval (`refuse_unasked_awaits`). The rows already in
+the state are re-run (`parked_stage_resume.rerun_unasked_awaits`), so the stage's
+own gate asks; the ones that cannot be re-run are blocked and settled here, so
+the operator sees a block with a reason (lg-tickets-reach-2975).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from dataclasses import dataclass
 
 from loregarden.db.closed_workflow_guard import CLOSED_STATES
 from loregarden.models.domain import (
+    ADVISORY_APPROVAL_KINDS,
     Approval,
     ApprovalStatus,
     StageStatus,
@@ -61,7 +63,10 @@ def _asked(session: Session, ticket_ids: Iterable[str]) -> set[tuple[str, str]]:
         return set()
     rows = session.exec(
         select(Approval.ticket_id, Approval.stage_key).where(
-            col(Approval.ticket_id).in_(ids), Approval.status == ApprovalStatus.PENDING
+            col(Approval.ticket_id).in_(ids),
+            Approval.status == ApprovalStatus.PENDING,
+            # A carried-on-past question parks no stage, so it is not what `awaiting` asks for.
+            col(Approval.kind).not_in(ADVISORY_APPROVAL_KINDS),
         )
     ).all()
     return {(ticket_id, stage_key) for ticket_id, stage_key in rows if ticket_id}

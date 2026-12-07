@@ -32,7 +32,10 @@ from loregarden.models.domain import (
     TicketState,
     UpdateTicketRequest,
 )
+from loregarden.models.domain.block_kinds import is_block_pointer
+from loregarden.services import missing_input_decision
 from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.decision_fold import fold_question_into_decision, pending_question_restated
 from loregarden.services.interruption_messages import (
     DISPATCH_REFUSED_TERMINAL_PARENT_PREFIX,
     INTERRUPTED_RUN_MESSAGE,
@@ -48,6 +51,7 @@ from loregarden.services.operation_criteria import (
     pending_operation_criteria,
     split_operation_criteria,
 )
+from loregarden.services.operator_relay_record import RelayRecord, relay_record
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.ticket_stage_control import StageControl
@@ -96,6 +100,7 @@ _HARNESS_SIGNATURES = (
     "died of an infrastructure failure",
     "Workspace Trust Required",
     "usage limit",
+    "hit your session limit",
     "could not examine",
     CAPACITY_UNAVAILABLE_PREFIX,
 )
@@ -174,9 +179,26 @@ def _decision_rounds(session: Session, ticket: Ticket, stage_key: str) -> int:
     )
 
 
-def _raise_decision(
-    session: Session, ticket: Ticket, *, stage_key: str, message: str, options: list[str]
+def raise_decision(
+    session: Session,
+    ticket: Ticket,
+    *,
+    stage_key: str,
+    message: str,
+    options: list[str],
+    annotations: dict[str, object] | None = None,
 ) -> Approval:
+    """The pending decision on `stage_key`, filed now unless one is already open.
+
+    Public for `operator_questions`, whose blocking questions are this same
+    decision raised before the stage reports `blocked`; the report that follows
+    finds it open and files nothing twice. `annotations` are stored beside the
+    question in `tool_input_json` (an operator question's default and target).
+
+    A stage report's decision (no `annotations`) over a pending operator
+    question on the stage offering the same options is the same choice: the
+    question becomes this decision rather than a second card (`decision_fold`).
+    """
     existing = session.exec(
         select(Approval).where(
             Approval.ticket_id == ticket.id,
@@ -187,6 +209,13 @@ def _raise_decision(
     ).first()
     if existing is not None:
         return existing
+    restated = (
+        pending_question_restated(session, ticket, stage_key, options)
+        if annotations is None
+        else None
+    )
+    if restated is not None:
+        return fold_question_into_decision(session, restated, message)
     rounds = _decision_rounds(session, ticket, stage_key) + 1
     if rounds >= DECISION_ROUNDS_BEFORE_PARK_OFFER and PARK_OPTION not in options:
         options = [*options, PARK_OPTION]
@@ -202,7 +231,9 @@ def _raise_decision(
         level="high",
         stage_key=stage_key,
         impact=message,
-        tool_input_json=json.dumps(_decision_question(stage_key, message, options)),
+        tool_input_json=json.dumps(
+            {**_decision_question(stage_key, message, options), **(annotations or {})}
+        ),
         status=ApprovalStatus.PENDING,
     )
     session.add(approval)
@@ -267,25 +298,16 @@ def record_block(
     )
     session.commit()
     if kind is BlockKind.DECISION:
-        _raise_decision(
+        raise_decision(
             session, ticket, stage_key=stage_key, message=message, options=list(options or [])
         )
     return kind
 
 
-#: What `record_blocking_issue` leaves inline when the real message went to an
-#: error artifact — classifying this text would call every long block `work`.
-#: New writes name the Timeline tab; rows stored before the Errors tab merged
-#: into it still carry the legacy wording, so both must be recognised.
-BLOCKING_POINTER_PHRASE = "hit a blocking issue — see the Timeline tab"
-LEGACY_BLOCKING_POINTER_PHRASE = "hit a blocking issue — see the Errors tab"
-_BLOCKING_POINTER_PHRASES = (BLOCKING_POINTER_PHRASE, LEGACY_BLOCKING_POINTER_PHRASE)
-
-
 def block_message_for(session: Session, ticket: Ticket) -> str:
     """The block's own words: the inline text, or the artifact it points at."""
     inline = ticket.blocking_issues or ""
-    if not any(phrase in inline for phrase in _BLOCKING_POINTER_PHRASES):
+    if not is_block_pointer(inline):
         return inline
     artifact = session.exec(
         select(Artifact)
@@ -311,11 +333,39 @@ def chosen_option(approval: Approval, answers: dict[str, str | list[str]] | None
     return str(raw or "").strip()
 
 
+def with_operator_words(choice: str, response_text: str, relay: RelayRecord | None = None) -> str:
+    """A person's pick, with whatever they typed beside it.
+
+    The card sends the pick and the typed words separately. Reading `pick or
+    words` kept only the pick, so on blob-sprite-studio-190 "Reject — regenerate
+    canonical (say what is wrong)" reached the agent with nothing said, and the
+    agent guessed the defects itself.
+
+    When an agent relayed the answer (`operator_relay`), the text beside the pick
+    is the agent's note, not the operator's: labelling it as their words put an
+    agent's paraphrase in the operator's mouth on blob-sprite-studio-192. The
+    operator's own words come from the relay record, and the note is named as
+    the relaying agent's.
+    """
+    words = response_text.strip()
+    if not words or words == choice:
+        return choice or words
+    if relay is not None:
+        said = f"In the operator's words: {relay.operator_words}"
+        if words != relay.operator_words:
+            said += f"\nNote from {relay.relayed_by}, who relayed it: {words}"
+        return f"{choice}\n{said}" if choice else said
+    if not choice:
+        return words
+    return f"{choice}\nIn the operator's words: {words}"
+
+
 #: What each way of acting on an answer is called in the history.
 _DECISION_OUTCOMES: dict[OrchestratorDecision, str] = {
     OrchestratorDecision.REQUEUED_AFTER_DECISION: "requeued there",
     OrchestratorDecision.PARKED_AFTER_DECISION: "parked the ticket",
     OrchestratorDecision.ADVANCED_AFTER_DECISION: "carried it out and moved the stage on",
+    OrchestratorDecision.CLOSED_AFTER_DECISION: "closed the ticket as done",
 }
 
 
@@ -397,6 +447,26 @@ def resolve_block_decision(
     if choice in OPERATION_DECISION_OPTIONS:
         _settle_operation_criteria(session, orch, ticket, approval, choice=choice)
         return True
+    if missing_input_decision.is_missing_input_answer(choice):
+        relay = relay_record(approval)
+        record_decision_outcome(
+            session,
+            ticket,
+            approval,
+            choice=with_operator_words(choice, response_text, relay),
+            decision=missing_input_decision.outcome_of(choice),
+        )
+        # The operator's own words, never a relaying agent's note or the echoed pick.
+        words = relay.operator_words if relay is not None else response_text
+        return missing_input_decision.carry_out(
+            session,
+            orch,
+            ticket,
+            approval,
+            choice=choice,
+            words="" if words.strip() == choice else words,
+        )
+    choice = with_operator_words(choice, response_text, relay_record(approval))
     record_decision_outcome(session, ticket, approval, choice=choice)
     requeue_stage(
         session,

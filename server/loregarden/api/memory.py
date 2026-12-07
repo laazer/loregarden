@@ -1,4 +1,8 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from loregarden.api.operation_inputs import OperationBody, OperationQuery
+from loregarden.api.operation_routes import refusal, run_rest_operation
 from loregarden.db.session import get_session
 from loregarden.models.domain import MemoryNodeType, MemoryRelationType
 from loregarden.services import memory_curation, memory_graph_health
@@ -17,13 +21,14 @@ from loregarden.services.memory_config import (
     memory_config_defaults,
 )
 from loregarden.services.memory_curation import MergeConflictError, Proposal
-from loregarden.services.memory_graph_health import GraphHealthReading, GraphHealthReport
-from loregarden.services.memory_links import MemoryRelationError
-from loregarden.services.memory_store import (
-    AgentMemoryService,
+from loregarden.services.memory_errors import (
     MemoryNodeNotFoundError,
     MemoryWriteNotAppliedError,
 )
+from loregarden.services.memory_graph_health import GraphHealthReading, GraphHealthReport
+from loregarden.services.memory_links import MemoryRelationError
+from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.operations import OperationId
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
@@ -50,9 +55,15 @@ def _memory_config_response() -> dict:
     }
 
 
+class MemoryStatusQuery(OperationQuery, operation=OperationId.MEMORY_STATUS):
+    """Whose memory graph to report on."""
+
+
 @router.get("/status")
-def memory_status(workspace_slug: str = "") -> dict:
-    return AgentMemoryService.from_settings().status(workspace_slug=workspace_slug)
+def memory_status(
+    query: Annotated[MemoryStatusQuery, Query()], session: Session = Depends(get_session)
+) -> dict:
+    return run_rest_operation(session, OperationId.MEMORY_STATUS, query.model_dump())
 
 
 @router.get("/briefings")
@@ -88,15 +99,8 @@ def put_memory_config(body: MemoryConfigBody) -> dict:
     return _memory_config_response()
 
 
-class DiscreditBody(BaseModel):
-    # Stripped before validation, so a whitespace-only reason fails `min_length`.
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    workspace_slug: str = ""
-    discredited: bool
-    #: Required: this changes what every future agent run is briefed with, and
-    #: a change nobody can explain later is the thing history exists to prevent.
-    reason: str = Field(min_length=1, max_length=2000)
+class DiscreditBody(OperationBody, operation=OperationId.MEMORY_DISCREDIT, supplied={"node_id"}):
+    """A node marked wrong or restored, and why."""
 
 
 def _graph_call(action):
@@ -203,17 +207,15 @@ def set_memory_node_discredited(
     node_id: str, body: DiscreditBody, session: Session = Depends(get_session)
 ) -> MemoryNodeRecord:
     """Mark a node wrong, or restore it. The reason is stored with the change."""
-    service = AgentMemoryService.from_settings()
-    _graph_call(
-        lambda: service.set_discredited(
-            node_id=node_id,
-            workspace_slug=body.workspace_slug,
-            discredited=body.discredited,
-            reason=body.reason,
-            writer="operator",
+    return _graph_call(
+        lambda: run_rest_operation(
+            session,
+            OperationId.MEMORY_DISCREDIT,
+            {"node_id": node_id, **body.model_dump()},
+            # Graph not configured: a state of this installation, as `_graph_call` says.
+            refusals={ValueError: refusal(409)},
         )
     )
-    return _record(session, service, node_id, body.workspace_slug)
 
 
 class WorkspaceBody(BaseModel):
@@ -320,24 +322,21 @@ def merge_memory_nodes(
     )
 
 
-class RelationBody(BaseModel):
-    workspace_slug: str = ""
-    source_id: str = Field(min_length=1)
-    target_id: str = Field(min_length=1)
-    relation_type: MemoryRelationType
+class RelationBody(
+    OperationBody,
+    operation=OperationId.MEMORY_RELATION_CREATE,
+    # The page always names the edge's type; an agent's defaults to `related`.
+    required={"relation_type"},
+    typed={"relation_type": MemoryRelationType},
+):
+    """A typed edge between two memory nodes."""
 
 
 @router.post("/relations")
-def create_memory_relation(body: RelationBody) -> dict:
+def create_memory_relation(body: RelationBody, session: Session = Depends(get_session)) -> dict:
     """Assert a typed edge — how an operator resolves a contradiction by marking
     one side superseded. Same rules as the MCP tool: both nodes must exist, no
     self-edges, and restating an edge returns it."""
-    service = AgentMemoryService.from_settings()
-    return _graph_call(
-        lambda: service.create_relation(
-            source_id=body.source_id,
-            target_id=body.target_id,
-            relation_type=body.relation_type,
-            workspace_slug=body.workspace_slug,
-        )
+    return run_rest_operation(
+        session, OperationId.MEMORY_RELATION_CREATE, body.model_dump(mode="json")
     )

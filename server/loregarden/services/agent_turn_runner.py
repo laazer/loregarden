@@ -12,17 +12,25 @@ That keeps switching providers a runtime choice instead of a per-surface fork.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from loregarden.agents.cli_adapters import build_interactive_invocation, permission_bypass_enabled
+from loregarden.agents.cli_adapters import (
+    CliInvocation,
+    build_interactive_invocation,
+    permission_bypass_enabled,
+)
 from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
 from loregarden.agents.tool_grants import agent_tool_grants
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.agents.usage_record import record_usage
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatMessage,
@@ -56,12 +64,36 @@ from loregarden.services.run_concurrency import (
     find_blocking_chat_run,
     new_run_code,
 )
+from loregarden.services.run_failure import set_run_status
+from loregarden.services.run_lease import lease_renewal
 from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
+logger = logging.getLogger(__name__)
+
 TurnIntent = Literal["advisory", "execute"]
 TurnStrategy = Literal["permission_bridge", "writable_oneshot", "advisory_oneshot"]
+
+
+def _record_owner_usage(
+    session: Session, run: AgentRun, *, stdout: str, invocation: CliInvocation
+) -> None:
+    """Write usage onto the run being settled; never become the turn's outcome.
+
+    A shared Session must stay usable after a recorder failure — rollback here
+    so the settle that follows can still commit the turn's real status
+    (lg-cycles-one-2849).
+    """
+    try:
+        record_usage(session, run, stdout=stdout, invocation=invocation)
+    except Exception:  # noqa: BLE001 — recorder must not become the turn's outcome
+        session.rollback()
+        logger.warning(
+            "Failed to record usage for chat run %s; turn continues without figures",
+            run.id,
+            exc_info=True,
+        )
 
 
 @dataclass(frozen=True)
@@ -149,10 +181,8 @@ def adapter_capabilities(adapter: str) -> AdapterCapabilities:
     )
 
 
-def capabilities_for_workspace(
-    workspace: Workspace, *, agent_adapter: str = "claude"
-) -> AdapterCapabilities:
-    selected = resolve_effective_adapter(agent_adapter=agent_adapter, workspace=workspace)
+def capabilities_for_workspace(workspace: Workspace) -> AdapterCapabilities:
+    selected = resolve_effective_adapter(workspace=workspace)
     return adapter_capabilities(selected)
 
 
@@ -259,16 +289,15 @@ class AgentTurnResult:
 def run_agent_turn(request: AgentTurnRequest) -> AgentTurnResult:
     """Execute one turn with the shared adapter strategy map."""
     selected = (request.adapter or "").strip() or resolve_effective_adapter(
-        agent_adapter=request.agent.get("adapter", "claude"),
         workspace=request.workspace,
     )
     strategy = resolve_turn_strategy(selected, request.intent)
     if strategy == "permission_bridge":
         reply, run_id = _run_permission_bridge(request)
     elif strategy == "writable_oneshot":
-        reply, run_id = _run_oneshot(request, read_only=False)
+        reply, run_id = _run_oneshot(request, read_only=False, adapter=selected)
     else:
-        reply, run_id = _run_oneshot(request, read_only=True)
+        reply, run_id = _run_oneshot(request, read_only=True, adapter=selected)
     return AgentTurnResult(reply=reply, strategy=strategy, adapter=selected, run_id=run_id)
 
 
@@ -381,7 +410,10 @@ def _finish_run(session: Session, run_id: str, *, status: RunStatus, stderr: str
     run = session.get(AgentRun, run_id)
     if not run:
         return
-    run.status = status
+    # Chat settles skip orchestration.complete_run, so the NOT_RUN backstop
+    # lives here for never-spawned / recorder-failed turns.
+    ensure_terminal_usage_status(session, run)
+    set_run_status(run, status, failure_text=stderr)
     run.stderr = stderr[:4000]
     run.finished_at = datetime.now(timezone.utc)
     session.add(run)
@@ -435,68 +467,92 @@ def _run_permission_bridge(request: AgentTurnRequest) -> tuple[str, str]:
     )
     timeout = resolve_agent_timeout(request.agent, request.profile.timeout_env)
     run = _start_run(request)
-    root = _resolve_checkout(request, run)
-    thinking = ChatTurnThinkingSink(request.turn_id) if request.turn_id else None
-    try:
-        with TemporaryDirectory(prefix=request.profile.tmp_prefix) as tmp:
-            prompt_file = Path(tmp) / "prompt.md"
-            prompt_file.write_text(request.prompt, encoding="utf-8")
-            invocation = build_interactive_invocation(
-                adapter="claude",
-                prompt_file=prompt_file,
-                workspace_root=root,
-                claude_model=claude_model,
-                claude_effort=resolve_effort_for_adapter("claude", request.workspace),
-                partial_messages=thinking is not None,
-                db_session=request.session,
-                # Chat surfaces — not pipeline stages. Keep interactive MCP open.
-                orchestrated=False,
-                tool_grants=agent_tool_grants(request.agent),
-                mcp_tools=list(request.agent.get("mcp_tools") or []),
-                mcp_enabled=bool(request.agent.get("mcp_enabled", True)),
-                surface=request.surface,
-                agent_slug=request.agent.get("slug") or request.agent_id,
-                extra_dirs=request.extra_dirs,
+    # Renewed for the whole turn, checkout included. Chat turns run on their own
+    # thread outside `supervised`, so without this nothing stamped the lease and
+    # the sweep reaped every Home turn that outran AGENT_RUN_LEASE mid-answer
+    # (7 home-chat runs, `last_seen_at` never set, in the fortnight to 2026-11-12).
+    with lease_renewal(run.id):
+        root = _resolve_checkout(request, run)
+        thinking = ChatTurnThinkingSink(request.turn_id) if request.turn_id else None
+        try:
+            with TemporaryDirectory(prefix=request.profile.tmp_prefix) as tmp:
+                prompt_file = Path(tmp) / "prompt.md"
+                prompt_file.write_text(request.prompt, encoding="utf-8")
+                invocation = build_interactive_invocation(
+                    adapter="claude",
+                    prompt_file=prompt_file,
+                    workspace_root=root,
+                    claude_model=claude_model,
+                    claude_effort=resolve_effort_for_adapter("claude", request.workspace),
+                    partial_messages=thinking is not None,
+                    db_session=request.session,
+                    # Chat surfaces — not pipeline stages. Keep interactive MCP open.
+                    orchestrated=False,
+                    # ...and name this turn, so a stage it checks out is its own.
+                    chat_run_id=run.id,
+                    tool_grants=agent_tool_grants(request.agent),
+                    mcp_tools=list(request.agent.get("mcp_tools") or []),
+                    mcp_enabled=bool(request.agent.get("mcp_enabled", True)),
+                    surface=request.surface,
+                    agent_slug=request.agent.get("slug") or request.agent_id,
+                    extra_dirs=request.extra_dirs,
+                )
+                bridge_kwargs: dict = {
+                    "run_id": run.id,
+                    "invocation": invocation,
+                    "prompt": request.prompt,
+                    "timeout_seconds": timeout,
+                    "streamer": thinking,
+                }
+                if request.ticket is not None:
+                    bridge_kwargs["ticket"] = request.ticket
+                else:
+                    bridge_kwargs["workspace"] = request.workspace
+                    if request.workspace_stage_key:
+                        bridge_kwargs["workspace_stage_key"] = request.workspace_stage_key
+                result = PermissionBridgeRunner(
+                    request.session, track_workflow_stage=request.track_workflow_stage
+                ).run(**bridge_kwargs)
+        except Exception as exc:
+            _settle(request, run, status=RunStatus.FAILED, stderr=str(exc))
+            raise
+        finally:
+            if thinking:
+                thinking.close()
+
+        # Record before settle on every exit path that has stdout, including
+        # failure / empty reply — the partial envelope is still the bill.
+        # Named `record_usage` here so the writer census sees the call (AC5).
+        try:
+            record_usage(
+                request.session,
+                run,
+                stdout=result.stdout or "",
+                invocation=invocation,
             )
-            bridge_kwargs: dict = {
-                "run_id": run.id,
-                "invocation": invocation,
-                "prompt": request.prompt,
-                "timeout_seconds": timeout,
-                "streamer": thinking,
-            }
-            if request.ticket is not None:
-                bridge_kwargs["ticket"] = request.ticket
-            else:
-                bridge_kwargs["workspace"] = request.workspace
-                if request.workspace_stage_key:
-                    bridge_kwargs["workspace_stage_key"] = request.workspace_stage_key
-            result = PermissionBridgeRunner(
-                request.session, track_workflow_stage=request.track_workflow_stage
-            ).run(**bridge_kwargs)
-    except Exception as exc:
-        _settle(request, run, status=RunStatus.FAILED, stderr=str(exc))
-        raise
-    finally:
-        if thinking:
-            thinking.close()
-
-    reply = cap_reply(
-        extract_triage_reply(result.stdout),
-        request.profile.reply_cap,
-        label=request.profile.assistant_label,
-    )
-    if result.status != RunStatus.SUCCEEDED:
-        _settle(request, run, status=result.status, stderr=result.stderr)
-        raise RuntimeError(result.stderr or f"Agent run {result.status.value}")
-    if not reply:
-        _settle(request, run, status=RunStatus.FAILED, stderr=result.stderr or "empty response")
-        raise RuntimeError("Agent returned an empty response")
-    _settle(request, run, status=RunStatus.SUCCEEDED, stderr="")
-    return reply, run.id
+        except Exception:  # noqa: BLE001 — recorder must not become the turn's outcome
+            request.session.rollback()
+            logger.warning(
+                "Failed to record usage for chat run %s; turn continues without figures",
+                run.id,
+                exc_info=True,
+            )
+        reply = cap_reply(
+            extract_triage_reply(result.stdout),
+            request.profile.reply_cap,
+            label=request.profile.assistant_label,
+        )
+        if result.status != RunStatus.SUCCEEDED:
+            _settle(request, run, status=result.status, stderr=result.stderr)
+            raise RuntimeError(result.stderr or f"Agent run {result.status.value}")
+        if not reply:
+            _settle(request, run, status=RunStatus.FAILED, stderr=result.stderr or "empty response")
+            raise RuntimeError("Agent returned an empty response")
+        _settle(request, run, status=RunStatus.SUCCEEDED, stderr="")
+        return reply, run.id
 
 
-def _run_oneshot(request: AgentTurnRequest, *, read_only: bool) -> tuple[str, str]:
+def _run_oneshot(request: AgentTurnRequest, *, read_only: bool, adapter: str) -> tuple[str, str]:
     run: AgentRun | None = None
     run_id = request.run_id
     if request.manage_run and not read_only:
@@ -508,35 +564,47 @@ def _run_oneshot(request: AgentTurnRequest, *, read_only: bool) -> tuple[str, st
     # and that run is still what a worktree has to be attributed to — reading it
     # here is what lets an acting turn cut a tree instead of falling back to
     # reuse-only and writing into the shared checkout.
-    owner_run = run
-    if owner_run is None and run_id and not read_only:
-        owner_run = request.session.get(AgentRun, run_id)
+    # Every turn that carries a run renews its lease while the agent answers; see
+    # `_run_permission_bridge`. A read-only turn handed an existing run renews it
+    # too: `renew_agent_run_lease` stamps only a run that is still in flight.
+    with lease_renewal(run_id) if run_id else nullcontext():
+        owner_run = run
+        if owner_run is None and run_id and not read_only:
+            owner_run = request.session.get(AgentRun, run_id)
 
-    root = _resolve_turn_root(request, owner_run)
-    thinking = ChatTurnThinkingSink(request.turn_id) if request.turn_id else None
-    try:
-        reply = run_cli_agent_turn(
-            request.profile,
-            workspace=request.workspace,
-            prompt=request.prompt,
-            user_prompt=request.user_prompt,
-            run_id="" if read_only else run_id,
-            workspace_slug=request.workspace.slug or "",
-            granted_tools=(None if read_only else list(request.agent.get("mcp_tools") or [])),
-            read_only=read_only,
-            thinking_sink=thinking,
-            workspace_root=root,
-            surface=request.surface,
-            extra_dirs=request.extra_dirs,
-        )
-    except Exception as exc:
+        root = _resolve_turn_root(request, owner_run)
+        thinking = ChatTurnThinkingSink(request.turn_id) if request.turn_id else None
+
+        def usage_sink(invocation: CliInvocation, stdout: str) -> None:
+            if owner_run is None:
+                return
+            _record_owner_usage(request.session, owner_run, stdout=stdout, invocation=invocation)
+
+        try:
+            reply = run_cli_agent_turn(
+                request.profile,
+                workspace=request.workspace,
+                prompt=request.prompt,
+                user_prompt=request.user_prompt,
+                run_id="" if read_only else run_id,
+                workspace_slug=request.workspace.slug or "",
+                granted_tools=(None if read_only else list(request.agent.get("mcp_tools") or [])),
+                read_only=read_only,
+                thinking_sink=thinking,
+                workspace_root=root,
+                surface=request.surface,
+                extra_dirs=request.extra_dirs,
+                adapter=adapter,
+                usage_sink=usage_sink if owner_run is not None else None,
+            )
+        except Exception as exc:
+            if run is not None:
+                _settle(request, run, status=RunStatus.FAILED, stderr=str(exc))
+            raise
+        finally:
+            if thinking:
+                thinking.close()
+
         if run is not None:
-            _settle(request, run, status=RunStatus.FAILED, stderr=str(exc))
-        raise
-    finally:
-        if thinking:
-            thinking.close()
-
-    if run is not None:
-        _settle(request, run, status=RunStatus.SUCCEEDED, stderr="")
-    return reply, run_id or ""
+            _settle(request, run, status=RunStatus.SUCCEEDED, stderr="")
+        return reply, run_id or ""

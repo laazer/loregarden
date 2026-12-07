@@ -7,10 +7,15 @@ keeps the ref as ``legacy_external_id``. These tests therefore look rows up by
 the ref they submitted, under the column it lands in.
 """
 
+from types import SimpleNamespace
+
+import pytest
 from fastapi.testclient import TestClient
 from loregarden.models.domain import Ticket, WorkItemType
+from loregarden.services.finalize_hierarchy import _resolve_parent
 from loregarden.services.ticket_ids import resolve
 from sqlmodel import Session, select
+from tests.factories import make_ticket, make_workspace
 
 
 class TestFinalizeHierarchyHappyPath:
@@ -380,7 +385,7 @@ class TestFinalizeHierarchyValidation:
                 ],
             },
         )
-        assert res.status_code in (400, 422)
+        assert res.status_code == 422
 
     def test_missing_title(self, client: TestClient):
         """Endpoint rejects work item without title."""
@@ -435,11 +440,8 @@ class TestFinalizeHierarchyEdgeCases:
                 "hierarchy": [],
             },
         )
-        # Empty hierarchy should either succeed with 0 created or fail with clear error
-        assert res.status_code in (201, 400)
-        if res.status_code == 201:
-            body = res.json()
-            assert body.get("total_created") == 0
+        assert res.status_code == 201
+        assert res.json() == {"created_ids": [], "total_created": 0}
 
     def test_hierarchy_with_sibling_nodes(self, client: TestClient, db_session: Session):
         """Finalize hierarchy with multiple siblings at same level."""
@@ -865,7 +867,7 @@ class TestFinalizeHierarchyDefaultValues:
         ticket = db_session.exec(
             select(Ticket).where(Ticket.legacy_external_id == "test-default-desc")
         ).first()
-        assert ticket.description == "" or ticket.description is None
+        assert ticket.description == ""
 
 
 class TestFinalizeHierarchyAdvancedTypeValidation:
@@ -1203,7 +1205,7 @@ class TestFinalizeHierarchyAtomicityAdvanced:
             count = len(
                 db_session.exec(select(Ticket).where(Ticket.legacy_external_id == ext_id)).all()
             )
-            assert count == 0 or count == 1  # At most the pre-existing one
+            assert count == 0, ext_id
 
 
 class TestFinalizeHierarchyAcceptanceCriteria:
@@ -1399,3 +1401,58 @@ class TestFinalizeHierarchyAcceptanceCriteria:
         for ticket_id in body["created_ids"]:
             ticket = db_session.get(Ticket, ticket_id)
             assert ticket is not None
+
+
+# --- _resolve_parent, one node at a time ---------------------------------------
+
+
+def _node(work_item_type: WorkItemType, parent_ticket_id: str | None = None):
+    return SimpleNamespace(work_item_type=work_item_type, parent_ticket_id=parent_ticket_id)
+
+
+@pytest.fixture(name="two_workspaces")
+def two_workspaces_fixture(db_session: Session):
+    here = make_workspace(db_session, slug="here")
+    there = make_workspace(db_session, slug="there")
+    return here, there
+
+
+def test_a_named_parent_that_does_not_exist_is_refused(db_session, two_workspaces):
+    here, _ = two_workspaces
+    with pytest.raises(ValueError):
+        _resolve_parent(db_session, _node(WorkItemType.FEATURE), ws=here, parent_id="missing")
+
+
+def test_a_linked_parent_that_does_not_exist_is_refused(db_session, two_workspaces):
+    here, _ = two_workspaces
+    with pytest.raises(ValueError):
+        _resolve_parent(db_session, _node(WorkItemType.FEATURE, "missing"), ws=here, parent_id=None)
+
+
+def test_a_linked_parent_in_another_workspace_is_refused(db_session, two_workspaces):
+    here, there = two_workspaces
+    elsewhere = make_ticket(
+        db_session, workspace_id=there.id, work_item_type=WorkItemType.MILESTONE
+    )
+    with pytest.raises(ValueError):
+        _resolve_parent(
+            db_session, _node(WorkItemType.FEATURE, elsewhere.id), ws=here, parent_id=None
+        )
+
+
+@pytest.mark.parametrize("parent_in_workspace", [True, False], ids=["same-workspace", "initiative"])
+def test_a_linked_parent_here_or_workspaceless_is_the_parent(
+    db_session, two_workspaces, parent_in_workspace
+):
+    here, _ = two_workspaces
+    parent = (
+        make_ticket(db_session, workspace_id=here.id, work_item_type=WorkItemType.MILESTONE)
+        if parent_in_workspace
+        else make_ticket(db_session, workspace_id=None, work_item_type=WorkItemType.INITIATIVE)
+    )
+    child_type = WorkItemType.FEATURE if parent_in_workspace else WorkItemType.MILESTONE
+
+    assert (
+        _resolve_parent(db_session, _node(child_type, parent.id), ws=here, parent_id=None)
+        == parent.id
+    )

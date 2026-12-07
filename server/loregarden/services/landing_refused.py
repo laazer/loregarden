@@ -13,7 +13,11 @@ target's tip as its first parent and the branch's as its second. A new commit
 on either side is a different landing and earns another attempt. A failing
 suite does not change on its own, so `FAILED` stands until a tip moves.
 `UNAVAILABLE` (a timeout, a command that could not start) is a fact about the
-machine at the time, so it stands only for `UNAVAILABLE_RETRY_AFTER`.
+machine at the time, so it stands only for `UNAVAILABLE_RETRY_AFTER` — once.
+The same tips refused twice running is not the machine: lg-code-knowledge-1055
+reported "could not run" every two hours for ten hours because a test module
+failed to import, which no wait changes. A refusal that repeats the one before
+it at the same tips stands until a tip moves, whatever its outcome.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from loregarden.core.timestamps import as_utc
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket, TicketState
 from loregarden.models.domain.enums import GateOutcome, utcnow
 from loregarden.services.git_merge_noco import rev
-from loregarden.services.land_verification import RECEIPT_FAILED
+from loregarden.services.land_verification import RECEIPT_FAILED, VerifyOutcome
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -50,6 +54,9 @@ class _Receipt(BaseModel):
     status: str
     outcome: str = ""
     candidate_sha: str = ""
+    command: str = ""
+    exit_code: int | None = None
+    output: str = ""
 
 
 @dataclass(frozen=True)
@@ -60,6 +67,11 @@ class Refusal:
     outcome: GateOutcome
     target_sha: str
     source_sha: str
+    #: What the refused command said, so a landing that meets this refusal again
+    #: can brief a repair turn without re-running the suite.
+    command: str = ""
+    exit_code: int | None = None
+    output: str = ""
 
     def stands_at(self, now: datetime) -> bool:
         """Whether this refusal still answers for its tips at `now`."""
@@ -134,11 +146,43 @@ def _refusal(row: Artifact, repo_root: Path) -> Refusal | None:
     if tips is None:
         return None
     return Refusal(
-        at=as_utc(row.created_at), outcome=outcome, target_sha=tips[0], source_sha=tips[1]
+        at=as_utc(row.created_at),
+        outcome=outcome,
+        target_sha=tips[0],
+        source_sha=tips[1],
+        command=receipt.command,
+        exit_code=receipt.exit_code,
+        output=receipt.output,
     )
 
 
-def refused_at_tips(
+def latest_receipt_verdict(session: Session, ticket: Ticket) -> VerifyOutcome | None:
+    """The ticket's newest land verification receipt as the verdict it recorded,
+    or None when it has no receipt, or its newest one cannot be read (logged)."""
+    row = session.exec(
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.LAND_VERIFICATION)
+        .order_by(col(Artifact.created_at).desc())
+        .limit(1)
+    ).first()
+    if row is None:
+        return None
+    try:
+        receipt = _Receipt.model_validate(json.loads(row.content_json))
+        outcome = GateOutcome(receipt.outcome)
+    except (ValueError, ValidationError):
+        logger.warning("land verification receipt %s cannot be read as a verdict", row.id)
+        return None
+    return VerifyOutcome(
+        ok=receipt.status != RECEIPT_FAILED,
+        outcome=outcome,
+        command=receipt.command,
+        exit_code=receipt.exit_code,
+        output=receipt.output,
+    )
+
+
+def refusal_at_tips(
     session: Session,
     ticket: Ticket,
     repo_root: Path,
@@ -146,18 +190,32 @@ def refused_at_tips(
     target_sha: str,
     source_sha: str,
     now: datetime | None = None,
-) -> bool:
-    """Whether the latest land verification refused exactly these tips, and
-    that refusal still stands (see the module docstring)."""
-    latest = recent_refusals(session, ticket, repo_root, limit=1)
-    if not latest:
+) -> Refusal | None:
+    """The latest land verification's refusal, when it refused exactly these
+    tips and still stands (see the module docstring); otherwise None."""
+    refusals = recent_refusals(session, ticket, repo_root, limit=2)
+    if not refusals:
+        return None
+    latest = refusals[0]
+    if (latest.target_sha, latest.source_sha) != (target_sha, source_sha):
+        return None
+    return latest if _stands(refusals, 0, now or utcnow()) else None
+
+
+def _stands(refusals: Sequence[Refusal], index: int, now: datetime) -> bool:
+    """Whether ``refusals[index]`` still answers for its tips at ``now``.
+
+    ``refusals`` is newest first. A refusal stands on its own terms
+    (`Refusal.stands_at`), or because the one before it refused the same tips:
+    the wait an `UNAVAILABLE` earns is spent on the first retry, not renewed.
+    """
+    refusal = refusals[index]
+    if refusal.stands_at(now):
+        return True
+    if index + 1 >= len(refusals):
         return False
-    refusal = latest[0]
-    return (
-        refusal.target_sha == target_sha
-        and refusal.source_sha == source_sha
-        and refusal.stands_at(now or utcnow())
-    )
+    earlier = refusals[index + 1]
+    return (earlier.target_sha, earlier.source_sha) == (refusal.target_sha, refusal.source_sha)
 
 
 @dataclass(frozen=True)
@@ -190,11 +248,11 @@ def landings_retried_on_refused_tips(session: Session) -> Sequence[RetriedRefusa
         workspace = workspace_for_ticket(session, ticket)
         if workspace is None:
             continue
-        pair = recent_refusals(session, ticket, resolve_workspace_root(workspace), limit=2)
-        if len(pair) < 2:
+        refusals = recent_refusals(session, ticket, resolve_workspace_root(workspace), limit=3)
+        if len(refusals) < 2:
             continue
-        retry, first = pair
+        retry, first = refusals[0], refusals[1]
         same_tips = (retry.target_sha, retry.source_sha) == (first.target_sha, first.source_sha)
-        if same_tips and first.stands_at(retry.at):
+        if same_tips and _stands(refusals, 1, retry.at):
             retried.append(RetriedRefusal(ticket=ticket, retry=retry, first=first))
     return retried

@@ -34,7 +34,11 @@ from loregarden.services.exit_action_ledger import gate_is_operator_judgment_onl
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.studio_routing import is_terminal_stage
-from loregarden.services.ticket_rollup import reconcile_ancestors
+from loregarden.services.ticket_rollup import (
+    own_reason_to_stay_open,
+    reconcile_ancestors,
+    reconcile_parent,
+)
 from loregarden.services.ticket_state_service import choose
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlmodel import Session, select
@@ -48,11 +52,20 @@ def finalize_aggregator_ticket(
     to marking it DONE directly when it doesn't (an older instance / template drift,
     which would otherwise raise "Workflow has no done stage" and block the parent).
     A parent whose own stage is mid-flight (RUNNING/AWAITING from a pre-aggregator
-    run) is left as-is rather than force-finalized."""
+    run) is left as-is rather than force-finalized, and so is one whose own branch
+    carries work that landed nowhere or whose own criteria are unanswered: forcing
+    its stages shut would close it past both, so the rollup holds it blocked and
+    says why (`ticket_rollup.own_reason_to_stay_open`)."""
     if ticket.state in StateMachine.TERMINAL_TICKET_STATES or ticket.workflow_stage_status in (
         StageStatus.RUNNING,
         StageStatus.AWAITING,
     ):
+        return
+    if own_reason_to_stay_open(session, ticket):
+        if reconcile_parent(session, ticket):
+            session.add(ticket)
+            session.commit()
+            reconcile_ancestors(session, ticket)
         return
     _, stages = orch._resolve_stages(ticket)
     if stages and any(is_terminal_stage(s) for s in stages):
@@ -168,8 +181,8 @@ def resolve_gate_if_permitted(
         approval.resolving_orchestration_run_id = orch_run.id
         session.add(approval)
         session.commit()
-    if design_plan:
-        record_design_plan_sign_off(session, ticket, orch_run, stage.key)
+    if design_plan and approval is not None:
+        record_design_plan_sign_off(session, ticket, orch_run, approval)
     elif approval is not None and signer is not None:
         record_sign_off(session, ticket, orch_run, approval, signer)
     session.refresh(ticket)

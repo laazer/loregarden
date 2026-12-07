@@ -10,6 +10,7 @@ import {
 } from "../chat/ChatMessageActions";
 import { ComposerCommandMenu } from "../chat/ComposerCommandMenu";
 import { ComposerNotes } from "../chat/ComposerNotes";
+import { GardenBed } from "../chat/GardenBed";
 import { LiveThinkingStream } from "../chat/LiveThinkingStream";
 import { MarkdownContent } from "../chat/MarkdownContent";
 import { StreamingReply } from "../chat/StreamingReply";
@@ -24,11 +25,12 @@ import {
   withLivePlans,
 } from "../chat/primitives/agentPlan";
 import { widestPrimitiveSize } from "../chat/primitives/primitiveFrame";
-import type { ChatPart } from "../chat/primitives/types";
+import type { ChatPart, PrimitiveSubmit, ThreadPrimitiveSubmit } from "../chat/primitives/types";
 import {
   chatMessageBody,
   chatRoleLabel,
   isUserChatRole,
+  laterUserReplies,
   type ChatMessageView,
 } from "../chat/chatUtils";
 import { useStickToBottom } from "../chat/useStickToBottom";
@@ -47,6 +49,17 @@ function latestAssistantMessageId(messages: ChatMessageView[]): string | null {
     if (!isUserChatRole(messages[i].role)) return messages[i].id;
   }
   return null;
+}
+
+/**
+ * A card's reply, tagged with the message the card came in, so the server can
+ * refuse a second answer to the same question.
+ */
+function bindReplyToMessage(
+  send: ThreadPrimitiveSubmit | undefined,
+  messageId: string,
+): PrimitiveSubmit | undefined {
+  return send ? (content) => send(content, { answersQuestion: messageId }) : undefined;
 }
 
 function useRespondingFlash(messages: ChatMessageView[], isBusy: boolean): boolean {
@@ -89,6 +102,9 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   trailingStatus,
   showAssistantAvatar = true,
   onPrimitiveSubmit,
+  tabIndex,
+  role,
+  "aria-label": ariaLabel,
 }: {
   messages: ChatMessageView[];
   emptyMessage?: string;
@@ -126,8 +142,20 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   trailingStatus?: ReactNode;
   /** When false, assistant turns are bubble-only (Baxter main chat look). */
   showAssistantAvatar?: boolean;
-  /** Lets interactive primitives, such as Q&A, send a user reply. */
-  onPrimitiveSubmit?: (content: string) => void;
+  /**
+   * Lets interactive primitives, such as Q&A, send a user reply. A card in a
+   * settled message sends it with that message's id as `answersQuestion`.
+   */
+  onPrimitiveSubmit?: ThreadPrimitiveSubmit;
+  /**
+   * Makes the scroller itself a tab stop, for a host whose thread can hold
+   * nothing focusable (plain-text replies): without one, arrow keys and Page
+   * Up/Down cannot scroll it. Pair it with `scroll-focus-ring` in `className`.
+   */
+  tabIndex?: number;
+  /** With `tabIndex`: `"group"`, so the focused scroller announces its name. */
+  role?: "group";
+  "aria-label"?: string;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -150,6 +178,10 @@ export const StudioChatMessages = memo(function StudioChatMessages({
     () => withLivePlans(messages, thinking.plans, supersededPlans),
     [messages, thinking.plans, supersededPlans],
   );
+  // Which later user reply, if any, answers each message's cards. The same pass
+  // `primitiveHistory` runs for the dock's artifacts panel, so the two surfaces
+  // cannot disagree about a card they both render.
+  const laterReplies = useMemo(() => laterUserReplies(shownMessages), [shownMessages]);
   const threadPlanIdentities = useMemo(
     () =>
       new Set(
@@ -179,6 +211,9 @@ export const StudioChatMessages = memo(function StudioChatMessages({
       <div
         ref={listRef}
         className={["lg-chat-messages", "ticket-studio-messages", className].filter(Boolean).join(" ")}
+        tabIndex={tabIndex}
+        role={role}
+        aria-label={ariaLabel}
       >
         <p className="lg-chat-messages-empty ticket-studio-messages-empty">
           {emptyMessage ?? "No messages yet."}
@@ -192,6 +227,9 @@ export const StudioChatMessages = memo(function StudioChatMessages({
     <div
       ref={listRef}
       className={["lg-chat-messages", "ticket-studio-messages", className].filter(Boolean).join(" ")}
+      tabIndex={tabIndex}
+      role={role}
+      aria-label={ariaLabel}
     >
       {shownMessages.map((message) => {
         const isUser = isUserChatRole(message.role);
@@ -207,9 +245,11 @@ export const StudioChatMessages = memo(function StudioChatMessages({
             !supersededPlans.has(agentPlanPartKey(message.id, index)),
         );
         const hasNonTextParts = nonTextParts.length > 0;
+        const laterUserReply = laterReplies.get(message.id) ?? null;
+        const submitReply = bindReplyToMessage(onPrimitiveSubmit, message.id);
         const partsSize = widestPrimitiveSize(nonTextParts);
         const leadingReasoning = leadingParts.length ? (
-          <PrimitiveParts parts={leadingParts} onSubmit={onPrimitiveSubmit} />
+          <PrimitiveParts parts={leadingParts} onSubmit={onPrimitiveSubmit} laterUserReply={null} />
         ) : null;
         const textBody =
           parts?.length && hasNonTextParts
@@ -240,7 +280,9 @@ export const StudioChatMessages = memo(function StudioChatMessages({
           // payload one hover away.
           const oneShotTask = runSummary ? null : agentPlanRequestTask(body);
           return (
-            <div key={message.id} className="lg-chat-turn lg-chat-turn--user">
+            // Addressable like a reply: the Artifacts tab's "Show in chat" leads
+            // to the turn that sent an image.
+            <div key={message.id} data-message-id={message.id} className="lg-chat-turn lg-chat-turn--user">
               <div className="lg-chat-user-col">
                 {runSummary ? (
                   <div className="lg-chat-action-chip" title={body}>
@@ -309,7 +351,11 @@ export const StudioChatMessages = memo(function StudioChatMessages({
               </div>
             ) : null}
             {hasNonTextParts ? (
-              <PrimitiveParts parts={nonTextParts} onSubmit={onPrimitiveSubmit} />
+              <PrimitiveParts
+                parts={nonTextParts}
+                onSubmit={submitReply}
+                laterUserReply={laterUserReply}
+              />
             ) : null}
           </>
         );
@@ -337,14 +383,22 @@ export const StudioChatMessages = memo(function StudioChatMessages({
                     </div>
                   ) : cardIsTheReply ? (
                     <div className="lg-chat-assistant-cards">
-                      <PrimitiveParts parts={nonTextParts} onSubmit={onPrimitiveSubmit} />
+                      <PrimitiveParts
+                        parts={nonTextParts}
+                        onSubmit={submitReply}
+                        laterUserReply={laterUserReply}
+                      />
                     </div>
                   ) : (
                     <div style={{ flex: 1 }} />
                   )}
                 </div>
                 {hasNonTextParts && !cardIsTheReply ? (
-                  <PrimitiveParts parts={nonTextParts} onSubmit={onPrimitiveSubmit} />
+                  <PrimitiveParts
+                    parts={nonTextParts}
+                    onSubmit={submitReply}
+                    laterUserReply={laterUserReply}
+                  />
                 ) : null}
                 {actionsRow}
               </div>
@@ -416,6 +470,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
             ) : (
               <>
                 <div className="lg-chat-loading-track" aria-hidden>
+                  <GardenBed />
                   <div className="lg-chat-loading-walker">
                     {/* Always the walk cycle: the track paces this avatar from
                         end to end, and `thinking` is the sleep row — which read

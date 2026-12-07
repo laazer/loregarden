@@ -1,6 +1,6 @@
 """Deleting a source from the reference library.
 
-Twelve child tables go, in an order SQLite's foreign-key check accepts; the
+Sixteen child tables go, in an order SQLite's foreign-key check accepts; the
 tickets the source's passes wrote stay exactly as they are, learnings included;
 initiative memberships are released through the unlink path that created them;
 a pending admission card is withdrawn rather than rejected; and a source with a
@@ -18,13 +18,27 @@ from unittest import mock
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.models.domain import Approval, ApprovalStatus, Ticket, WorkItemType
+from loregarden.models.domain import (
+    Approval,
+    ApprovalStatus,
+    BaxterChatSession,
+    ChatThreadMode,
+    Ticket,
+    WorkItemType,
+)
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.survey_area_tables import SurveyArea, SurveySourceArea
 from loregarden.models.domain.survey_enums import (
     LibraryState,
     SurveyEpistemic,
     SurveyFindingClaim,
     SurveyFindingStatus,
+)
+from loregarden.models.domain.survey_research_tables import (
+    SurveyCapabilityClaim,
+    SurveyResearchCandidate,
+    SurveyResearchQuestion,
+    SurveySourceResearch,
 )
 from loregarden.models.domain.survey_tables import (
     SurveyCoverage,
@@ -78,6 +92,12 @@ CHILD_TABLES: tuple[tuple[type, str], ...] = (
     (SurveyPassTicket, "pass"),
     (SurveyFindingEvidence, "finding"),
     (SurveyUnknownEvidence, "unknown"),
+    (SurveySourceArea, "source"),
+    (SurveySourceResearch, "source"),
+    # Emptied of this source by NULLing `source_id`: the row survives, so what
+    # this counts is that nothing still points at the deleted source.
+    (SurveyResearchCandidate, "source"),
+    (SurveyCapabilityClaim, "source"),
 )
 
 
@@ -110,7 +130,7 @@ def _rows_for(session: Session, built, model: type, through: str) -> int:
 
 
 def _remaining(session: Session, built) -> dict[str, int]:
-    """Name → surviving row count, for every one of the twelve child tables."""
+    """Name → surviving row count, for every one of the sixteen child tables."""
     return {
         model.__tablename__: _rows_for(session, built, model, through)
         for model, through in CHILD_TABLES
@@ -133,19 +153,64 @@ def ctx_fixture(isolated_db, tmp_path):
     session.close()
 
 
+def _add_area_and_research_rows(session: Session, built) -> None:
+    """The four child tables the project-area and research work added, which
+    `populated_source` does not build: an area mapping, the research question a
+    queued source came from, its candidate row, and a capability claim.
+
+    Built here rather than in `populated_source`, because only this delete is
+    required to empty all sixteen; every other caller of the builder counts the
+    rows it already had.
+    """
+    area = SurveyArea(workspace_id=built.source.workspace_id, slug="memory", name="Memory")
+    thread = BaxterChatSession(
+        workspace_id=built.source.workspace_id, title="Rigging", mode=ChatThreadMode.RESEARCH
+    )
+    session.add_all([area, thread])
+    session.commit()
+    question = SurveyResearchQuestion(
+        workspace_id=built.source.workspace_id,
+        thread_id=thread.id,
+        question="Which repos gate their own pipeline?",
+    )
+    session.add(question)
+    session.commit()
+    session.add_all(
+        [
+            SurveySourceArea(source_id=built.source.id, area_id=area.id, reason="the operator"),
+            SurveySourceResearch(source_id=built.source.id, question_id=question.id),
+            SurveyResearchCandidate(
+                question_id=question.id,
+                url=built.source.url,
+                name=built.source.name,
+                source_id=built.source.id,
+            ),
+            SurveyCapabilityClaim(
+                url=built.source.url,
+                source_id=built.source.id,
+                capability="gates its own pipeline",
+                question_id=question.id,
+            ),
+        ]
+    )
+    session.commit()
+
+
 @pytest.fixture(name="built")
 def built_fixture(ctx):
     """One source with a row in every child table, nothing being read."""
     session, world, tmp_path = ctx
-    return populated_source(
+    built = populated_source(
         session, world, write_tree(tmp_path / "widget", {"gate.py": "g", "docs/why.md": "w"})
     )
+    _add_area_and_research_rows(session, built)
+    return built
 
 
 # ───────────────────────── criterion 1 · the order ─────────────────────────
 
 
-def test_the_delete_empties_all_twelve_child_tables_and_removes_the_source(ctx, built):
+def test_the_delete_empties_all_sixteen_child_tables_and_removes_the_source(ctx, built):
     """The whole of criterion 1: every child row gone, the source row gone, and
     no foreign-key error on the way — the order is the module's only content."""
     session, _world, _tmp = ctx
@@ -239,6 +304,32 @@ def test_every_table_referencing_a_source_is_covered(isolated_db):
         f"{sorted(covered - set(delete_module.DELETED_TABLES))}, stale "
         f"{sorted(set(delete_module.DELETED_TABLES) - covered)}"
     )
+
+
+def test_research_candidates_and_claims_survive_with_their_backlink_cleared(ctx, built):
+    """What the research saw outlives the library source, like the tickets do.
+
+    `survey_research_candidates.source_id` and `survey_capability_claims.source_id`
+    are nullable backlinks on rows owned by a research question and a URL, so
+    the delete clears the pointer instead of destroying the record.
+    """
+    session, _world, _tmp = ctx
+    candidate_id = session.exec(
+        select(SurveyResearchCandidate.id).where(
+            SurveyResearchCandidate.source_id == built.source.id
+        )
+    ).one()
+    claim_id = session.exec(
+        select(SurveyCapabilityClaim.id).where(SurveyCapabilityClaim.source_id == built.source.id)
+    ).one()
+
+    delete_source(session, built.source.id)
+
+    session.expire_all()
+    candidate = session.get(SurveyResearchCandidate, candidate_id)
+    claim = session.get(SurveyCapabilityClaim, claim_id)
+    assert candidate is not None and candidate.source_id is None
+    assert claim is not None and claim.source_id is None
 
 
 def test_deleting_a_source_that_does_not_exist_is_a_not_found(ctx):

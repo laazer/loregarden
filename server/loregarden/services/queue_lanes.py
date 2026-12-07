@@ -41,7 +41,6 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
-from loregarden.services.drain import is_draining, stamp_refusal
 from loregarden.services.parallel_queue import (
     LIVE_ORCHESTRATION_STATUSES,
     LIVE_RUN_STATUSES,
@@ -50,6 +49,12 @@ from loregarden.services.parallel_queue import (
     claim_lane_slot,
     release_slot,
     tickets_holding_lanes,
+)
+from loregarden.services.queue_refusals import (
+    record_refusal,
+    refuse_second_lane,
+    refused_before_claim,
+    server_stopping_reason,
 )
 from loregarden.services.queue_repair import (
     REPAIR_ATTEMPT_CAP,
@@ -60,11 +65,14 @@ from loregarden.services.queue_repair import (
     rerun_refusal,
     resolve_repair_route,
 )
+from loregarden.services.queue_repair_settle import reblock_settled
 from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_with_nothing
+from loregarden.services.queue_waiting import already_queued, reuse_entry
 from loregarden.services.slot_claim_healing import (
     claim_orphaned_orchestrations,
     release_nested_slot_claims,
 )
+from loregarden.services.slot_pool import fitted_slot_numbers
 from loregarden.websocket_events import emit_execution_update
 from sqlmodel import Session, col, select
 
@@ -101,6 +109,7 @@ class LaneDispatcher(Protocol):
         auto_repair: bool = True,
         max_stages: int | None = None,
         timeout_seconds: int | None = None,
+        idempotency_key: str = "",
     ) -> OrchestrationRun | None: ...
 
 
@@ -133,6 +142,10 @@ class QueueLaneService:
 
     # ---- reading -------------------------------------------------------
 
+    def visible_lane_numbers(self) -> list[int]:
+        """The lanes as they stand once fitted, for a reader; fits nothing."""
+        return fitted_slot_numbers(self.session, self.max_concurrent)
+
     def lane_numbers(self) -> list[int]:
         self.slots.initialize_slots()
         rows = self.session.exec(select(AgentSlot).order_by(AgentSlot.slot_number)).all()
@@ -150,24 +163,6 @@ class QueueLaneService:
 
     # ---- writing -------------------------------------------------------
 
-    def already_queued(
-        self, *, ticket_id: str, entry_kind: QueueEntryKind, stage_key: str
-    ) -> QueuedRun | None:
-        """A queued entry for this exact request, if one is already waiting.
-
-        Keyed on (ticket, kind, stage) rather than ticket alone: "run this one
-        stage" and "run everything left" are different asks, and two different
-        stages of one ticket may legitimately both be waiting.
-        """
-        return self.session.exec(
-            select(QueuedRun).where(
-                QueuedRun.ticket_id == ticket_id,
-                QueuedRun.status == QueuePosition.QUEUED,
-                QueuedRun.entry_kind == entry_kind,
-                QueuedRun.stage_key == stage_key,
-            )
-        ).first()
-
     def add_to_lane(
         self,
         *,
@@ -183,6 +178,7 @@ class QueueLaneService:
         max_stages: int | None = None,
         timeout_seconds: int | None = None,
         force: bool = False,
+        idempotency_key: str = "",
     ) -> dict:
         """Put a ticket in a lane, starting it if the lane is idle.
 
@@ -212,32 +208,11 @@ class QueueLaneService:
                 f"{self.max_concurrent}. Pick a lane from 1 to {self.max_concurrent}."
             )
 
-        existing = self.already_queued(
-            ticket_id=ticket.id, entry_kind=entry_kind, stage_key=stage_key
+        existing = already_queued(
+            self.session, ticket_id=ticket.id, entry_kind=entry_kind, stage_key=stage_key
         )
         if existing is not None:
-            # Retrying a refused request must not append a second entry for work
-            # already in line. Three retries once produced three entries for one
-            # (ticket, stage), and each would later promote and re-run that
-            # stage — one of them dispatched a real agent against a stage that
-            # had been done for 26 minutes, and moved the workflow cursor
-            # backwards onto it (lg-workflow-integrity-568).
-            logger.info(
-                "Admission reusing queued entry %s for ticket %s stage %r",
-                existing.id,
-                ticket.id,
-                stage_key,
-            )
-            return {
-                "status": "queued",
-                "slot_number": existing.slot_number,
-                "entry_id": existing.id,
-                "position": existing.position,
-                "message": (
-                    f"Already queued in slot {existing.slot_number} "
-                    f"at position {existing.position}."
-                ),
-            }
+            return reuse_entry(self.session, existing, idempotency_key=idempotency_key)
 
         waiting = self.waiting_in_lane(slot_number)
         entry = QueuedRun(
@@ -259,6 +234,7 @@ class QueueLaneService:
             max_stages=max_stages,
             timeout_seconds=timeout_seconds,
             force=force,
+            idempotency_key=idempotency_key,
         )
         self.session.add(entry)
         self.session.commit()
@@ -321,12 +297,20 @@ class QueueLaneService:
         property, that a refused dispatch must not strand a lane, so the release
         below is what makes claiming first safe.
         """
-        if is_draining():
-            # Before the claim: taking a lane for work that will not start is
-            # the strand this path was rewritten to avoid.
-            head = next(iter(self.waiting_in_lane(slot_number)), None)
-            if head is not None:
-                stamp_refusal(self.session, head)
+        # Every refusal that needs no dispatch is answered before the claim. The
+        # reconcile pass retries each idle lane with work every 30 seconds, and a
+        # head refused for a standing reason used to cost a claim, a re-stamp of
+        # the same reason, and a release on every pass: three write transactions
+        # that changed nothing, each taking SQLite's file lock.
+        waiting = next(iter(self.waiting_in_lane(slot_number)), None)
+        if waiting is None:
+            return None
+        if stopping := server_stopping_reason():
+            # Taking a lane for work that will not start is the strand this path
+            # was rewritten to avoid.
+            record_refusal(self.session, waiting, stopping)
+            return None
+        if refused_before_claim(self.session, waiting, slot_number):
             return None
 
         slot = claim_lane_slot(self.session, slot_number)
@@ -363,23 +347,9 @@ class QueueLaneService:
             release_slot(self.session, slot)
             return self.start_lane_head(slot_number)
 
-        # 645: this lane is already claimed, so ask about the others. A ticket
-        # holding one lane must not take a second — whichever column recorded
-        # the first, and whichever way this one would be recorded.
-        elsewhere = tickets_holding_lanes(self.session, exclude_slot=slot_number).get(ticket.id)
-        if elsewhere:
-            logger.warning(
-                "Lane %d refused for ticket %s: it already holds lane(s) %s",
-                slot_number,
-                ticket.id,
-                elsewhere,
-            )
-            head.failure_reason = (
-                f"ticket already occupies lane(s) {elsewhere}; one lane per ticket"
-            )
-            head.last_failed_at = datetime.now(timezone.utc)
-            self.session.add(head)
-            self.session.commit()
+        # 645, asked again under the claim: the read before it raced any
+        # admission that landed in between.
+        if refuse_second_lane(self.session, head, slot_number):
             release_slot(self.session, slot)
             return None
 
@@ -388,6 +358,9 @@ class QueueLaneService:
             return None
         slot.assigned_at = datetime.now(timezone.utc)
         head.status = QueuePosition.ACTIVE
+        # Why it had not started is over. Kept, it would stand in the history as
+        # the reason the run it started ended.
+        head.failure_reason = ""
         head.promoted_at = datetime.now(timezone.utc)
         head.started_at = datetime.now(timezone.utc)
         self.session.add(slot)
@@ -642,6 +615,7 @@ class QueueLaneService:
             auto_repair=head.auto_repair,
             max_stages=head.max_stages,
             timeout_seconds=head.timeout_seconds,
+            idempotency_key=head.idempotency_key,
         )
         if orch_run is None:
             return False
@@ -984,6 +958,12 @@ class QueueLaneService:
         self.session.commit()
         if slot is not None:
             release_slot(self.session, slot)
+        # After the release, so a ticket that restarted elsewhere is seen holding
+        # that lane, and before the next head starts, which may be this ticket.
+        ticket = self.session.get(Ticket, entry.ticket_id)
+        if ticket is not None:
+            reblock_settled(self.session, entry, ticket)
+        if slot is not None:
             self.start_lane_head(slot.slot_number)
 
     def _slot_holding(self, entry: QueuedRun) -> AgentSlot | None:

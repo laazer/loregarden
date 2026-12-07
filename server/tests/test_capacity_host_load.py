@@ -4,13 +4,16 @@ On 2026-11-09 a suite granted "heavy" (4 of the host ceiling's 7 cpus) ran at lo
 average 41-72 on 10 cores: the window server, a browser and the dev server's
 reloader used about 7 cores the ledger never saw. The properties:
 
-- busy cores outside the ledger are measured beside the ceiling, capped at the
-  core count, without counting the ledger's own holders twice;
+- busy cores outside the ledger are measured beside the ceiling as cpu
+  utilisation (busy fraction × cores), not the load average, without counting
+  the ledger's own holders twice;
+- an idle machine with a high load average (I/O-bound threads) holds nothing back;
 - a failed load read counts the machine as busy, never as idle (fail closed);
 - that load holds back a claim of a core or more while the ledger holds
   anything, and is ignored for small claims, for an empty ledger (make's `-l`
   rule) and after a claim's patience runs out, so it cannot starve the line;
-- the board's shortfall names the same free figure the drain judged by.
+- the board's shortfall names the same free figure the drain judged by, and
+  says how much of the gap is outside load.
 """
 
 from __future__ import annotations
@@ -29,9 +32,10 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import docker_leases, host_capacity
+from loregarden.services import docker_board, docker_leases, host_capacity
 from loregarden.services.docker_capacity import Ceiling
 from loregarden.services.docker_ledger import load_pool, shortfalls
+from loregarden.services.host_capacity import CpuTicks
 from sqlmodel import Session
 
 _PROBED = Ceiling(cpus=7.0, memory_mb=48000, leases=6, source=DockerCeilingSource.PROBE)
@@ -42,30 +46,33 @@ def _load(value: float):
 
 
 def _fails() -> float:
-    raise OSError(22, "getloadavg failed")
+    raise OSError(22, "host_statistics failed")
 
 
 # ---- measuring --------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("load", "held", "external"),
+    ("busy", "held", "external"),
     [
-        (9.0, 4.0, 5.0),  # 9 busy, 4 of them the ledger's own
-        (60.0, 4.0, 6.0),  # a load of 60 on 10 cores is "full", not 56 more cores
-        (2.0, 4.0, 0.0),  # holders not yet in the 1-minute average
-        (3.5, 0.0, 3.5),
+        (0.9, 4.0, 5.0),  # 9 of 10 cores busy, 4 of them the ledger's own
+        (1.0, 4.0, 6.0),  # a saturated machine
+        (0.2, 4.0, 0.0),  # holders not using all they booked
+        (0.35, 0.0, 3.5),
     ],
 )
-def test_outside_load_is_busy_cores_less_what_the_ledger_holds(load, held, external) -> None:
+def test_outside_load_is_busy_cores_less_what_the_ledger_holds(busy, held, external) -> None:
     measured = host_capacity.external_cpus(
-        ncpu=10, ceiling_cpus=7.0, held_cpus=held, read_load=_load(load)
+        ncpu=10, ceiling_cpus=7.0, held_cpus=held, read_load=_load(busy)
     )
 
     assert (measured.cpus, measured.error) == (external, "")
 
 
-@pytest.mark.parametrize(("reader", "cause"), [(_fails, "getloadavg failed"), (_load(-1), "-1")])
+@pytest.mark.parametrize(
+    ("reader", "cause"),
+    [(_fails, "host_statistics failed"), (_load(-0.1), "-0.1"), (_load(1.5), "1.5")],
+)
 def test_an_unreadable_load_counts_the_machine_as_busy(reader, cause) -> None:
     measured = host_capacity.external_cpus(
         ncpu=10, ceiling_cpus=7.0, held_cpus=1.0, read_load=reader
@@ -73,6 +80,140 @@ def test_an_unreadable_load_counts_the_machine_as_busy(reader, cause) -> None:
 
     assert measured.cpus == 7.0
     assert cause in measured.error
+
+
+def test_the_load_average_does_not_drive_the_measurement() -> None:
+    """2026-12-02: load average 12.95 on 10 cores read as 8 busy cores while
+    `top` showed 62% idle. Only utilisation counts."""
+    with mock.patch.object(host_capacity.os, "getloadavg", return_value=(12.95, 12.0, 11.0)):
+        measured = host_capacity.external_cpus(
+            ncpu=10, ceiling_cpus=7.0, held_cpus=2.0, read_load=_load(0.38)
+        )
+
+    assert measured.cpus == 1.8
+
+
+# ---- sampling ----------------------------------------------------------------
+
+
+class _Ticks:
+    """Hands out canned snapshots in order, and counts the reads."""
+
+    def __init__(self, *snapshots: CpuTicks) -> None:
+        self.snapshots = list(snapshots)
+        self.reads = 0
+
+    def __call__(self) -> CpuTicks:
+        self.reads += 1
+        return self.snapshots.pop(0)
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def _sampler(ticks, clock: _Clock, *, modulus: int = 0):
+    return host_capacity._BusySampler(  # noqa: SLF001 - the sampler is the unit under test
+        read_ticks=ticks, clock=clock, sleep=clock.sleep, modulus=modulus
+    )
+
+
+def test_a_first_reading_waits_until_enough_ticks_have_passed() -> None:
+    """Apple silicon publishes ticks in bursts: a few, then nothing for ~1s."""
+    ticks = _Ticks(
+        CpuTicks(busy=0, idle=0),
+        CpuTicks(busy=0, idle=0),  # between bursts
+        CpuTicks(busy=4, idle=8),  # a trickle, too few to mean anything
+        CpuTicks(busy=304, idle=708),  # the burst
+    )
+    clock = _Clock()
+
+    assert _sampler(ticks, clock)() == pytest.approx(304 / 1012)
+    assert len(clock.slept) == 2 and ticks.reads == 4
+
+
+def test_a_recent_reading_is_the_delta_since_the_last_without_waiting() -> None:
+    ticks = _Ticks(
+        CpuTicks(busy=0, idle=0), CpuTicks(busy=100, idle=200), CpuTicks(busy=1300, idle=500)
+    )
+    clock = _Clock()
+    sample = _sampler(ticks, clock)
+    sample()
+    clock.now += 15  # the drain's re-measure interval
+
+    assert sample() == pytest.approx(0.8)
+    assert clock.slept == [] and ticks.reads == 3
+
+
+def test_a_stale_previous_reading_is_not_averaged_over() -> None:
+    ticks = _Ticks(
+        CpuTicks(busy=0, idle=0),
+        CpuTicks(busy=100, idle=900),  # an hour ago: 10% busy
+        CpuTicks(busy=50000, idle=50000),
+        CpuTicks(busy=50900, idle=50100),  # now: 90% busy
+    )
+    clock = _Clock()
+    sample = _sampler(ticks, clock)
+    sample()
+    clock.now += 3600
+
+    assert sample() == pytest.approx(0.9)
+
+
+def test_counters_that_never_advance_fail_after_the_deadline() -> None:
+    frozen = CpuTicks(busy=50, idle=50)
+    clock = _Clock()
+    sample = _sampler(lambda: frozen, clock)
+
+    with pytest.raises(OSError, match="did not advance"):
+        sample()
+    assert sum(clock.slept) >= host_capacity._MAX_SAMPLE_SECONDS  # noqa: SLF001
+
+
+def test_a_wrapped_32_bit_counter_is_read_as_the_ticks_that_passed() -> None:
+    modulus = 1 << 32
+    ticks = _Ticks(CpuTicks(busy=modulus - 100, idle=1000), CpuTicks(busy=300, idle=1600))
+
+    assert _sampler(ticks, _Clock(), modulus=modulus)() == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (CpuTicks(busy=50, idle=50), CpuTicks(busy=50, idle=50)),  # no time passed
+        (CpuTicks(busy=50, idle=50), CpuTicks(busy=40, idle=60)),  # went backwards
+    ],
+)
+def test_counters_that_did_not_advance_fail_rather_than_read_idle(before, after) -> None:
+    with pytest.raises(OSError, match="did not advance"):
+        host_capacity.busy_fraction(before, after)
+
+
+def test_proc_stat_counts_iowait_as_idle_and_guest_time_once() -> None:
+    text = "cpu  10 2 3 100 50 1 1 4 7 0\ncpu0 10 2 3 100 50 1 1 4 7 0\nintr 1\n"
+
+    # busy = user 10 + nice 2 + system 3 + irq 1 + softirq 1 + steal 4;
+    # idle = idle 100 + iowait 50; guest 7 is inside user already.
+    assert host_capacity._proc_stat_ticks(text) == CpuTicks(busy=21, idle=150)  # noqa: SLF001
+
+
+def test_proc_stat_without_a_cpu_line_is_a_failed_read() -> None:
+    with pytest.raises(OSError, match="no aggregate cpu line"):
+        host_capacity._proc_stat_ticks("intr 1\n")  # noqa: SLF001
+
+
+def test_this_machine_reads_a_busy_fraction() -> None:
+    """The real reader on whatever platform runs the suite: in range, no error."""
+    assert 0.0 <= host_capacity.read_busy_fraction() <= 1.0
 
 
 @pytest.mark.parametrize(
@@ -110,7 +251,7 @@ def probed_fixture(monkeypatch) -> None:
 
 
 def test_a_host_measurement_records_the_outside_load(session, probed) -> None:
-    with mock.patch.object(host_capacity.os, "getloadavg", return_value=(9.5, 0.0, 0.0)):
+    with mock.patch.object(host_capacity, "read_busy_fraction", return_value=0.95):
         docker_leases.refresh_ceiling(session, pool_name=CapacityPool.HOST)
 
     row = load_pool(session, CapacityPool.HOST)
@@ -120,16 +261,16 @@ def test_a_host_measurement_records_the_outside_load(session, probed) -> None:
 
 
 def test_a_failed_load_read_is_recorded_as_busy_and_says_why(session, probed) -> None:
-    with mock.patch.object(host_capacity.os, "getloadavg", side_effect=OSError(5, "nope")):
+    with mock.patch.object(host_capacity, "read_busy_fraction", side_effect=OSError(5, "nope")):
         docker_leases.refresh_ceiling(session, pool_name=CapacityPool.HOST)
 
     row = load_pool(session, CapacityPool.HOST)
     assert row.external_cpus == row.ceiling_cpus > 0
-    assert "could not read the load average" in row.probe_error
+    assert "could not read cpu utilisation" in row.probe_error
 
 
 def test_a_waiter_is_judged_by_a_fresh_load_reading(session, probed) -> None:
-    with mock.patch.object(host_capacity.os, "getloadavg", return_value=(10.0, 0.0, 0.0)):
+    with mock.patch.object(host_capacity, "read_busy_fraction", return_value=1.0):
         docker_leases.refresh_ceiling(session, pool_name=CapacityPool.HOST)
         holder = _reserve(session, label="suite", cpus=1.0)
         waiter = _reserve(session, label="second suite", cpus=2.0)
@@ -139,10 +280,27 @@ def test_a_waiter_is_judged_by_a_fresh_load_reading(session, probed) -> None:
     row.probed_at = utcnow() - timedelta(seconds=settings.host_load_max_age_seconds + 1)
     session.add(row)
     session.commit()
-    with mock.patch.object(host_capacity.os, "getloadavg", return_value=(1.0, 0.0, 0.0)):
+    with mock.patch.object(host_capacity, "read_busy_fraction", return_value=0.1):
         promoted = docker_leases.drain_waiters(session)
 
     assert promoted == [waiter.lease_id]
+
+
+def test_an_idle_machine_with_a_high_load_average_holds_nothing_back(session, probed) -> None:
+    """The 2026-12-02 shape: a 2-cpu claim beside a holder, load average 12.95
+    on 10 cores, 62% idle. It once waited its whole patience; it fits now."""
+    with (
+        mock.patch.object(host_capacity.os, "getloadavg", return_value=(12.95, 12.0, 11.0)),
+        mock.patch.object(host_capacity, "read_busy_fraction", return_value=0.38),
+    ):
+        docker_leases.refresh_ceiling(session, pool_name=CapacityPool.HOST)
+        assert _reserve(session, label="suite", cpus=2.0).granted
+        # Measured with the suite holding, as the drain re-measures every 15s.
+        docker_leases.refresh_ceiling(session, pool_name=CapacityPool.HOST)
+        waiter = _reserve(session, label="client-tests", cpus=2.0)
+
+    assert load_pool(session, CapacityPool.HOST).external_cpus == 1.8
+    assert waiter.granted
 
 
 # ---- granting ---------------------------------------------------------------
@@ -198,7 +356,21 @@ def test_outside_load_holds_back_a_claim_beside_a_holder(session) -> None:
     assert not waiter.granted
     lease = session.get(DockerLease, waiter.lease_id)
     (short,) = shortfalls(CapacityPool.HOST, load_pool(session, CapacityPool.HOST), lease)
-    assert (short.resource, short.free) == (CapacityResource.CPUS, 0.0)
+    assert (short.resource, short.free, short.outside_load) == (CapacityResource.CPUS, 0.0, 6.0)
+
+
+def test_the_board_explains_a_gap_between_available_and_free(session) -> None:
+    """ "5 available" beside "0 free" once had nothing between them saying why."""
+    _host(session, external=4.0)
+    assert _reserve(session, label="stack", cpus=1.0).granted
+    _reserve(session, label="suite", cpus=4.0)
+
+    board = docker_board.capacity_status(session)
+
+    assert board["host"]["available"]["cpus"] == 6.0
+    assert board["host"]["available_after_load"] == {"cpus": 2.0}
+    (gap,) = [gap for gap in board["head_shortfall"] if gap["pool"] == "host"]
+    assert (gap["free"], gap["outside_load"]) == (2.0, 4.0)
 
 
 def test_the_held_back_claim_is_granted_when_the_load_goes(session) -> None:

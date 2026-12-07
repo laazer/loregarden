@@ -1,6 +1,6 @@
-"""Removing a source from the reference library, with its twelve child tables.
+"""Removing a source from the reference library, with its sixteen child tables.
 
-`SurveySource` is the parent of twelve child tables and not one of them is
+`SurveySource` is the parent of sixteen child tables and not one of them is
 `ON DELETE CASCADE`, while SQLite's foreign-key check is enforced here. So this
 is a service operation whose entire content is an *order*, and the order lives
 in exactly one function:
@@ -17,7 +17,13 @@ in exactly one function:
     6.  survey_evidence
     7.  survey_coverage
     8.  survey_passes
-    9.  survey_source_workspaces — then one commit for phases 1-9
+    9.  survey_source_workspaces, survey_source_areas and survey_source_research
+        — the rows that only tie the source to something else — plus the
+        research backlinks (`survey_research_candidates.source_id`,
+        `survey_capability_claims.source_id`), which are NULLed rather than
+        deleted: a candidate belongs to its research question and a claim to a
+        URL, both of which outlive the library source. Then one commit for
+        phases 1-9
     10. survey_source_initiatives, through `initiatives.unlink_initiative`, which
         owns `survey_initiative_members` too and commits as it goes
     11. the pending admission card, withdrawn through `inbox.close_cards`
@@ -61,6 +67,12 @@ from datetime import datetime
 from loregarden.core.timestamps import as_utc, iso_utc
 from loregarden.models.domain import Approval, Ticket
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.survey_area_tables import SurveySourceArea
+from loregarden.models.domain.survey_research_tables import (
+    SurveyCapabilityClaim,
+    SurveyResearchCandidate,
+    SurveySourceResearch,
+)
 from loregarden.models.domain.survey_tables import (
     SurveyCoverage,
     SurveyEvidence,
@@ -103,6 +115,12 @@ DELETED_TABLES: tuple[str, ...] = (
     "survey_pass_tickets",
     "survey_finding_evidence",
     "survey_unknown_evidence",
+    "survey_source_areas",
+    "survey_source_research",
+    # Emptied of *this source* by NULLing the backlink, not by destroying the
+    # row: both outlive the library source they happened to point at.
+    "survey_research_candidates",
+    "survey_capability_claims",
 )
 
 #: Why the card is withdrawn, stored on the approval the way a person's own
@@ -227,11 +245,35 @@ def _phase(session: Session, *statements) -> None:
     session.flush()
 
 
+def _clear_research_backlinks(session: Session, source_id: str) -> None:
+    """Phase 9's other half: the two nullable pointers at the source held by
+    rows that must survive it.
+
+    A research candidate belongs to the question that proposed it and a
+    capability claim to the URL it is about; both record what the research saw,
+    which deleting a library source does not undo — the same reason the tickets
+    the passes wrote stay. So the backlink goes and the row stays, where
+    `survey_source_areas` and `survey_source_research` (the source's own ties)
+    go with it.
+    """
+    for candidate in session.exec(
+        select(SurveyResearchCandidate).where(SurveyResearchCandidate.source_id == source_id)
+    ).all():
+        candidate.source_id = None
+        session.add(candidate)
+    for claim in session.exec(
+        select(SurveyCapabilityClaim).where(SurveyCapabilityClaim.source_id == source_id)
+    ).all():
+        claim.source_id = None
+        session.add(claim)
+    session.flush()
+
+
 def _release_initiatives(session: Session, source_id: str) -> None:
     """Phase 10, through the path that created the memberships.
 
     `unlink_initiative` clears `survey_initiative_members` and the link row
-    itself — two of the twelve tables — and keeps a membership another source or
+    itself — two of the sixteen tables — and keeps a membership another source or
     a person also added. It is called once per remaining link row, and the loop
     is driven off what remains, so a delete interrupted here is completed by
     re-running it.
@@ -323,7 +365,10 @@ def delete_source(session: Session, source_id: str) -> DeleteResult:
     _phase(
         session,
         select(SurveySourceWorkspace).where(SurveySourceWorkspace.source_id == source_id),
+        select(SurveySourceArea).where(SurveySourceArea.source_id == source_id),
+        select(SurveySourceResearch).where(SurveySourceResearch.source_id == source_id),
     )
+    _clear_research_backlinks(session, source_id)
     session.commit()
 
     _release_initiatives(session, source_id)

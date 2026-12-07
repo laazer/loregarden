@@ -8,6 +8,7 @@ continuation mints that run up front and binds ``BaxterChatMessage.run_id``.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -15,6 +16,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -26,6 +28,7 @@ from loregarden.models.domain import (
     RunStatus,
     Workspace,
 )
+from loregarden.models.domain.chat_primitives import PrCyclePart
 from loregarden.services.baxter_chat_service import (
     BAXTER_CHAT_CLI_PROFILE,
     UNTITLED_SESSION_TITLE,
@@ -41,8 +44,14 @@ from loregarden.services.chat_attachments import (
     dump_attachments_json,
     load_attachments_json,
 )
-from loregarden.services.chat_primitives import EMPTY_PARTS_JSON, cli_card_corrector, settle_reply
+from loregarden.services.chat_primitives import (
+    EMPTY_PARTS_JSON,
+    cli_card_corrector,
+    parts_to_jsonable,
+    settle_reply,
+)
 from loregarden.services.chat_publish import publish_chat_turn
+from loregarden.services.chat_question_answer import ensure_home_question_open
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
 from loregarden.services.chat_wait import (
@@ -56,6 +65,7 @@ from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import apply_runtime_overrides
 from loregarden.services.interruption_messages import restart_interruption_message
 from loregarden.services.run_concurrency import new_run_code
+from loregarden.services.run_failure import set_run_status
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from loregarden.skills.registry import list_skills
 from sqlmodel import Session, col, select
@@ -76,6 +86,7 @@ def start_baxter_chat_turn(
     *,
     skill_name: str = "",
     attachments: Sequence[ChatAttachment] = (),
+    answers_question: str | None = None,
 ) -> tuple[BaxterChatMessage, BaxterChatMessage]:
     """Persist the user message and a pending assistant row, then return.
 
@@ -85,6 +96,8 @@ def start_baxter_chat_turn(
     the user row so the background worker reads it from the same place it reads
     the message — the request thread is long gone by then. ``attachments``
     ride there for the same reason; a turn may be files alone, with no text.
+    ``answers_question`` names the question card this turn answers, which must
+    still be open (see ``chat_question_answer``).
     """
     text = content.strip()
     if not text and not attachments:
@@ -103,6 +116,8 @@ def start_baxter_chat_turn(
             f"{TRIAGE_AGENT_NAME} is still working on this conversation — wait for the "
             "current turn to finish."
         )
+    if answers_question:
+        ensure_home_question_open(session, chat_session.id, answers_question)
 
     user_message = BaxterChatMessage(
         session_id=chat_session.id,
@@ -191,7 +206,12 @@ def _settle(
         run = session.get(AgentRun, assistant.run_id)
         if run:
             failed = status != "complete"
-            run.status = RunStatus.FAILED if failed else RunStatus.SUCCEEDED
+            ensure_terminal_usage_status(session, run)
+            set_run_status(
+                run,
+                RunStatus.FAILED if failed else RunStatus.SUCCEEDED,
+                failure_text=content,
+            )
             if failed:
                 run.stderr = content[:4000]
             run.finished_at = datetime.now(timezone.utc)
@@ -352,7 +372,8 @@ def fail_interrupted_baxter_chat_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
-                run.status = RunStatus.FAILED
+                ensure_terminal_usage_status(session, run, interrupted=True)
+                set_run_status(run, RunStatus.FAILED, failure_text=message)
                 run.stderr = message[:4000]
                 run.finished_at = datetime.now(timezone.utc)
                 session.add(run)
@@ -405,12 +426,18 @@ def _publish_lock(chat_session_id: str) -> threading.Lock:
         return _PUBLISH_LOCKS.setdefault(chat_session_id, threading.Lock())
 
 
-def _record_publish_outcome(session: Session, chat_session_id: str, summary: str) -> None:
+def _record_publish_outcome(
+    session: Session,
+    chat_session_id: str,
+    summary: str,
+    cycle: PrCyclePart | None = None,
+) -> None:
     """Put the publish result in the thread, as a message of its own.
 
     It cannot ride on the reply any more — the reply settled before publishing
     started, which is the point. A `system` row rather than an `assistant` one
-    because Baxter did not say this; the control plane did.
+    because Baxter did not say this; the control plane did. A publish that
+    pushed carries a `pr_cycle` card, which follows the branch from there.
     """
     if not summary:
         return
@@ -420,6 +447,7 @@ def _record_publish_outcome(session: Session, chat_session_id: str, summary: str
             role="system",
             content=summary,
             status="complete",
+            parts_json=json.dumps(parts_to_jsonable([cycle])) if cycle else EMPTY_PARTS_JSON,
         )
     )
     session.commit()
@@ -450,7 +478,12 @@ def execute_chat_publish_background(chat_session_id: str, run_id: str) -> None:
                 )
                 return
             if outcome is not None:
-                _record_publish_outcome(session, chat_session_id, outcome.summary())
+                _record_publish_outcome(
+                    session,
+                    chat_session_id,
+                    outcome.summary(),
+                    outcome.cycle_part(workspace.slug),
+                )
     except Exception:
         # The reply has already settled, so nothing here can wedge the composer.
         # It can still lose the only record of where an operator's work went,

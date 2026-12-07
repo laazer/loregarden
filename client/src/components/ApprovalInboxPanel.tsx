@@ -1,9 +1,10 @@
 import { useDialogDismiss } from "../hooks/useDialogDismiss";
 import { type Approval } from "../api/client";
-import { navigateToTicket } from "../lib/useAppNavigation";
+import { navigateToReview, navigateToTicket } from "../lib/useAppNavigation";
 import { useNotificationStore } from "../state/notificationStore";
-import { useUiStore } from "../state/uiStore";
+import { useUiStore, type InboxSectionKey } from "../state/uiStore";
 import { IconCloseButton } from "./IconCloseButton";
+import { InboxSection } from "./inbox/InboxSection";
 import { ApprovalsList, usePendingApprovalCount } from "./inbox/ApprovalsList";
 
 function toneAccent(tone: string): string {
@@ -38,13 +39,21 @@ function formatWhen(iso: string): string {
 export function ApprovalInboxPanel() {
   const inboxOpen = useUiStore((s) => s.inboxOpen);
   const setInboxOpen = useUiStore((s) => s.setInboxOpen);
+  const inboxCollapsed = useUiStore((s) => s.inboxCollapsed);
+  const toggleSection = useUiStore((s) => s.toggleInboxSection);
+  const isCollapsed = (key: InboxSectionKey) => inboxCollapsed.includes(key);
   const notifications = useNotificationStore((s) => s.notifications);
   const dismissNotification = useNotificationStore((s) => s.dismiss);
   const clearNotifications = useNotificationStore((s) => s.clear);
 
   // Every workspace: an approval is blocking a run, and hiding one because the
   // sidebar is pointed elsewhere is how a run sits parked for an afternoon.
-  const approvalCount = usePendingApprovalCount("", inboxOpen);
+  // `coldFailure` comes back beside the count because the two zeros are not the
+  // same zero, and only the hook holding the query can tell them apart.
+  const { count: approvalCount, coldFailure: approvalsColdFailure } = usePendingApprovalCount(
+    "",
+    inboxOpen,
+  );
 
   /**
    * Inspect opens the ticket's Approvals tab, which lists this card with the
@@ -58,16 +67,30 @@ export function ApprovalInboxPanel() {
     setInboxOpen(false);
   };
 
+  // Playtest / Open in Review: the page it opens is the one on screen, so the
+  // drawer closes as it does for Inspect.
+  const openReview = (approval: Approval) => {
+    navigateToReview(approval);
+    setInboxOpen(false);
+  };
+
   // Escape and the overlay agree: both close the inbox. Above the early
   // return, because a hook that runs only while the panel is open changes
   // the hook count between renders.
   useDialogDismiss(inboxOpen ? () => setInboxOpen(false) : null);
 
+
   if (!inboxOpen) return null;
 
   const notificationCount = notifications.length;
   const totalCount = approvalCount + notificationCount;
-  const empty = approvalCount === 0 && notificationCount === 0;
+  // A cold approvals failure counts as zero, so without the third conjunct a
+  // server that is down renders "Inbox zero — nothing needs your attention":
+  // a confident false statement that outlives the toast. Taking the other
+  // branch mounts `ApprovalsList`, which reports the failure where the cards
+  // would be. A failed refetch over data the drawer already has is not a cold
+  // failure, so the cards and the counts stay exactly as they were.
+  const empty = approvalCount === 0 && notificationCount === 0 && !approvalsColdFailure;
 
   return (
     <>
@@ -83,23 +106,41 @@ export function ApprovalInboxPanel() {
             <IconCloseButton onClick={() => setInboxOpen(false)} />
           </div>
         </div>
-        <div style={{ flex: 1, overflowY: "auto", padding: 16 }}>
+        <div className="inbox-panel-body">
           {!empty ? (
             <>
-              <section className="inbox-section" aria-label="Pending approvals">
-                <div className="inbox-section-header">
-                  <span className="inbox-section-title">Approvals</span>
-                  <span className="count-pill">{approvalCount}</span>
-                </div>
-                <ApprovalsList workspaceSlug="" isActive={inboxOpen} onInspect={inspectApproval} />
-              </section>
+              <InboxSection
+                heading="h2"
+                title="Approvals"
+                label="Pending approvals"
+                count={approvalCount}
+                collapsed={isCollapsed("approvals")}
+                onToggle={() => toggleSection("approvals")}
+                // Folded, the list's own error line is out of sight and the
+                // count reads zero.
+                notice={approvalsColdFailure ? "Could not load" : undefined}
+              >
+                <ApprovalsList
+                  workspaceSlug=""
+                  isActive={inboxOpen}
+                  onInspect={inspectApproval}
+                  onOpenReview={openReview}
+                  groupFolding={{
+                    isCollapsed: (slug) => isCollapsed(`approvals/${slug}`),
+                    onToggle: (slug) => toggleSection(`approvals/${slug}`),
+                  }}
+                />
+              </InboxSection>
 
-              <section className="inbox-section" aria-label="Run notifications">
-                <div className="inbox-section-header">
-                  <span className="inbox-section-title">Notifications</span>
-                  <span className="count-pill">{notificationCount}</span>
-                  <div style={{ flex: 1 }} />
-                  {notificationCount > 0 ? (
+              <InboxSection
+                heading="h2"
+                title="Notifications"
+                label="Run notifications"
+                count={notificationCount}
+                collapsed={isCollapsed("notifications")}
+                onToggle={() => toggleSection("notifications")}
+                actions={
+                  notificationCount > 0 ? (
                     <button
                       type="button"
                       className="btn-secondary inbox-clear-btn"
@@ -107,8 +148,9 @@ export function ApprovalInboxPanel() {
                     >
                       Clear all
                     </button>
-                  ) : null}
-                </div>
+                  ) : null
+                }
+              >
                 {notifications.map((n) => (
                   <article
                     key={n.id}
@@ -149,7 +191,7 @@ export function ApprovalInboxPanel() {
                 {notifications.length === 0 ? (
                   <div className="inbox-empty-hint">No notifications yet</div>
                 ) : null}
-              </section>
+              </InboxSection>
             </>
           ) : (
             <div style={{ textAlign: "center", color: "var(--txm)", padding: 40 }}>

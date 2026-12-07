@@ -42,6 +42,7 @@ from uuid import uuid4
 
 from loregarden.models.domain.enums import str_enum_column, utcnow
 from loregarden.models.domain.enums_capacity import (
+    CapacityClass,
     CapacityPool,
     DockerCeilingSource,
     DockerFootprint,
@@ -49,6 +50,7 @@ from loregarden.models.domain.enums_capacity import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
+from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 #: The docker pool's row. Named rather than implied, so a query reading the
@@ -165,6 +167,16 @@ class DockerLease(SQLModel, table=True):
         default=DockerFootprint.CUSTOM,
         sa_column=str_enum_column(DockerFootprint, DockerFootprint.CUSTOM),
     )
+    #: A sweep holds the one sweep slot of `repo_key`'s repository; see
+    #: `services/sweep_limit.py`. The column's DEFAULT reads a lease written by a
+    #: build that predates it back as ordinary work.
+    capacity_class: CapacityClass = Field(
+        default=CapacityClass.ORDINARY,
+        sa_column=str_enum_column(CapacityClass, CapacityClass.ORDINARY),
+    )
+    #: The repository the work runs in, as its git common directory, so every
+    #: worktree of one repository shares one key. Empty when the caller named none.
+    repo_key: str = ""
     #: The RESOLVED price, not re-derived from `footprint` later. Retuning the
     #: weights table must not retroactively change what a live lease is
     #: accounted at.
@@ -177,9 +189,17 @@ class DockerLease(SQLModel, table=True):
     compose_project: str = ""
     container_names_json: str = "[]"
 
-    #: FIFO order among waiters. Strictly head-of-line: a large claim at the head
-    #: is not skipped by a small one behind it.
+    #: FIFO order among waiters. Head-of-line: a large claim at the head is not
+    #: skipped, except by a small standing claim that cannot delay it
+    #: (`services/capacity_passing.py`). A prioritized waiter's position sits in
+    #: a band below every normal one (`docker_ledger.priority_position`), so the
+    #: one ordering key every reader already sorts by puts it first.
     position: int = 0
+    #: Why this lease was put ahead of the line; empty when it never was.
+    #: Required to prioritize, and shown on the board, so a jump is always
+    #: attributable.
+    priority_reason: str = ""
+    prioritized_at: datetime | None = None
     ttl_seconds: int = 900
 
     requested_at: datetime = Field(default_factory=utcnow)
@@ -218,5 +238,85 @@ class DockerLease(SQLModel, table=True):
     progress_total: int | None = None
     progress_at: datetime | None = None
 
+    #: When the held command's process tree was last sampled, and when a sample
+    #: last found it using CPU (`services/capacity_activity.py`). Null on a lease
+    #: nothing samples, which says nothing about whether it is working.
+    cpu_sampled_at: datetime | None = None
+    cpu_active_at: datetime | None = None
+
+    #: The highest reading any ONE SAMPLE of the held command's process tree
+    #: took, with the interval and the number of readings it is a peak over.
+    #: Named `observed_peak` and not `peak` because that is what it is: the
+    #: sampler reads the tree once every `capacity_activity.SAMPLE_INTERVAL_
+    #: SECONDS` (60), so a browser peaking between two readings is not measured
+    #: and this number is below the true peak by an unknown amount. A figure
+    #: presented as a bound that is an estimate is the dishonesty the whole
+    #: ledger exists to avoid, so the field name carries the caveat rather than
+    #: leaving it to whoever renders it. The BOUND is the reserved footprint.
+    #: Null where nothing sampled this lease — not measured is not zero.
+    observed_peak_memory_mb: int | None = None
+    #: Always null from the per-minute sampler: `ps` reports no disk figure at
+    #: all, per process or otherwise. Carried so a different instrument (a `du`
+    #: over the lease's compose project, a different cost) can fill it without
+    #: a schema change, and left null rather than filled with a number nobody
+    #: measured.
+    observed_peak_disk_mb: int | None = None
+    observed_peak_sample_interval_seconds: float | None = None
+    #: How many readings the peak is over. A reading the sampler could not take
+    #: does not count, so this is not the number of attempts.
+    observed_peak_sample_count: int = 0
+
+    #: How the held command ended, for a lease `capacity run` held: its exit
+    #: status (128+N for signal N), and the host's free memory and load per cpu
+    #: sampled as it ended. They are what decided a CAPACITY_KILLED end, kept
+    #: so the board can say why a red was not counted. Null where no command ran
+    #: under the lease, or the host could not be read.
+    exit_code: int | None = None
+    host_memory_available_pct: float | None = None
+    host_load_per_cpu: float | None = None
+
     note: str = ""
     created_at: datetime = Field(default_factory=utcnow)
+
+
+#: The command name a workspace's default push footprint is stored under. Not a
+#: lefthook command name: lefthook keys are YAML map keys and `*` would have to
+#: be quoted to be one.
+DEFAULT_PUSH_COMMAND = "*"
+
+
+class WorkspacePushFootprint(SQLModel, table=True):
+    """What one pre-push command of one workspace reserves on the host ledger.
+
+    Per command, not per repo: one instrumented pass (coverage, a race
+    detector, leak detection) can multiply a suite's memory several times, and
+    one number for the repo either starves the machine or gets the run killed.
+    The row under `DEFAULT_PUSH_COMMAND` covers every command without its own.
+    Read at push time by `loregarden capacity run --push-command`, so resizing
+    needs no reinstall of the workspace's hooks.
+    """
+
+    __tablename__ = "workspace_push_footprints"
+    __table_args__ = (UniqueConstraint("workspace_id", "command"),)
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    workspace_id: str = Field(foreign_key="workspaces.id", index=True)
+    command: str = DEFAULT_PUSH_COMMAND
+    footprint: DockerFootprint = Field(
+        default=DockerFootprint.HEAVY,
+        sa_column=str_enum_column(DockerFootprint, DockerFootprint.HEAVY),
+    )
+    #: The price, for `DockerFootprint.CUSTOM`; zero otherwise.
+    cpus: float = 0.0
+    memory_mb: int = 0
+    #: An expensive instrument the command applies (`--cov`, `-race`,
+    #: `--detectLeaks`), and the tests it is for and what it would catch there.
+    #: All three or none: an instrument applied over a whole tier is a footprint
+    #: decision, and the row has to say what it buys. `instrument_select` is the
+    #: tests it runs over, as test paths relative to the runner's test root,
+    #: space-separated; the wrapper hands it to the command, which runs those
+    #: under the instrument and the rest without it.
+    instrument: str = ""
+    instrument_for: str = ""
+    instrument_select: str = ""
+    updated_at: datetime = Field(default_factory=utcnow)

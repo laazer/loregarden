@@ -15,7 +15,6 @@ function draftPreview(part: AgentPart): StudioAgentPreview {
     profile: {
       description: String(draft.description ?? ""),
       model: String(draft.model ?? ""),
-      provider: String(draft.adapter ?? draft.provider ?? ""),
       default_skill: String(draft.default_skill ?? ""),
       timeout: Number(draft.timeout ?? 600),
       always_apply: null,
@@ -62,11 +61,6 @@ export function AgentPrimitive({ part }: { part: AgentPart }) {
       meta={
         profile ? (
           <>
-            {profile.provider ? (
-              <span className="lg-primitive-fact">
-                Provider <b>{profile.provider}</b>
-              </span>
-            ) : null}
             {profile.model ? (
               <span className="lg-primitive-fact">
                 Model <b>{profile.model}</b>
@@ -83,7 +77,14 @@ export function AgentPrimitive({ part }: { part: AgentPart }) {
     >
       {firstLines.length ? (
         <div className="lg-primitive-terminal">
-          <pre className="lg-primitive-terminal-body">{firstLines.join("\n")}</pre>
+          <pre
+            className="lg-primitive-terminal-body scroll-focus-ring"
+            role="group"
+            aria-label="Agent role text"
+            tabIndex={0}
+          >
+            {firstLines.join("\n")}
+          </pre>
         </div>
       ) : (
         <p className="lg-primitive-card-sub">This agent has no role text yet.</p>

@@ -1,4 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+
+import { reviewApi } from "../api/reviewApi";
 
 import { useActiveChatSession } from "../hooks/useActiveChatSession";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
@@ -6,11 +9,14 @@ import { formatApprovalResolveError } from "../utils/approvalErrors";
 import { CopilotDockHeader } from "./CopilotDockHeader";
 import { DockResizeHandle } from "./DockResizeHandle";
 import { PendingApprovalsSection } from "./PendingApprovalsSection";
-import { ChatArtifactsList } from "./chat/ChatArtifactsList";
+import { ChatArtifactsPanel } from "./chat/ChatArtifactsPanel";
+import { chatArtifactItems } from "./chat/chatVisuals";
+import { DockHandoffs } from "./chat/DockHandoffs";
 import { DockChatWelcome } from "./chat/DockChatWelcome";
 import { GardenSky } from "./GardenSky";
 import { ChatHistoryRail } from "./chat/ChatHistoryRail";
-import { showsChatWalker } from "../lib/chatSession";
+import { sendCardAnswer, showsChatWalker } from "../lib/chatSession";
+import type { ThreadPrimitiveSubmit } from "./chat/primitives/types";
 import { primitiveHistory } from "./chat/primitiveHistory";
 import { Button } from "./ui/Button";
 import { showChatMessage } from "../lib/chatJump";
@@ -88,11 +94,30 @@ export function CopilotDock() {
   const setTab = (next: DockTab) => setTabFor({ conversation, tab: next });
   const chatRef = useRef<HTMLDivElement>(null);
   const messages = session?.messages;
-  const artifacts = useMemo(() => primitiveHistory(messages ?? []), [messages]);
+  const archiveScope = archive?.scope ?? "";
+  const archiveSessionId = archive?.sessionId ?? "";
+  const artifacts = useMemo(
+    () =>
+      chatArtifactItems(
+        messages ?? [],
+        primitiveHistory(messages ?? []),
+        archiveSessionId ? { scope: archiveScope, sessionId: archiveSessionId } : null,
+      ),
+    [messages, archiveScope, archiveSessionId],
+  );
 
   const showTerminal = terminalOpen && Boolean(keptSlug);
   const mountTerminal = Boolean(keptSlug);
   const showChat = open && Boolean(session);
+  // The pictures a ticket's stages attached as evidence: polled while the chat
+  // is showing, so one a stage attaches meanwhile appears without a reload.
+  const ticketVisuals = useQuery({
+    queryKey: ["ticket-visuals", ticketId],
+    queryFn: () => reviewApi.ticketVisuals(ticketId ?? ""),
+    enabled: Boolean(ticketId) && showChat,
+    refetchInterval: 30_000,
+  });
+  const evidenceCount = ticketId ? (ticketVisuals.data?.items.length ?? 0) : 0;
   const panelsVisible = showChat || showTerminal;
   // Published for the layout, which collapses a right-docked column to the bar
   // when nothing is showing. Before paint, so opening a panel never flashes
@@ -112,6 +137,51 @@ export function CopilotDock() {
   // in the empty thread instead: a sidebar is too narrow for a rail, and hid them.
   const showHistory = Boolean(archive) && historyOpen;
   const openers = session && !composerBlocked ? promptsFor(promptKind, branch) : [];
+  // On a ticket the approvals are the ticket's, not this turn's: its stages
+  // raise them whatever the chat is doing. Pinned to the foot of the thread
+  // they read as the latest reply and hid the walker, so there they are pinned
+  // above the turns instead. Elsewhere an approval is the agent asking in this
+  // conversation, and stays in the thread.
+  const approvalsInThread = !ticketId;
+  const approvalsPinned = !approvalsInThread && pendingApprovals.length > 0;
+  const approvals = pendingApprovals.length ? (
+    <PendingApprovalsSection
+      variant="ask"
+      approvals={pendingApprovals}
+      submittingApprovalId={
+        resolveApproval.isPending
+          ? resolveApproval.variables?.id ?? null
+          : null
+      }
+      submitError={
+        resolveApproval.isError
+          ? formatApprovalResolveError(resolveApproval.error)
+          : null
+      }
+      onApprove={(approval, payload) =>
+        resolveApproval.mutate({
+          id: approval.id,
+          action: "approve",
+          ...payload,
+        })
+      }
+      onRecheck={(approval, payload) =>
+        resolveApproval.mutate({
+          id: approval.id,
+          action: "recheck",
+          ...payload,
+        })
+      }
+      onReject={(approval, payload) =>
+        resolveApproval.mutate({
+          id: approval.id,
+          action: "reject",
+          ...payload,
+        })
+      }
+    />
+  ) : null;
+
   // Loading draws nothing: a welcome flashing in front of a thread that is
   // about to arrive would read as the conversation being gone.
   const showWelcome =
@@ -120,7 +190,7 @@ export function CopilotDock() {
     session?.messages.length === 0 &&
     !showsChatWalker(Boolean(session?.isBusy), session?.runStatus) &&
     session?.runStatus !== "waiting" &&
-    pendingApprovals.length === 0;
+    !(approvalsInThread && pendingApprovals.length > 0);
 
   const sendQuick = (content: string) => {
     if (!session || session.isBusy || session.loadError || composerBlocked) return;
@@ -129,6 +199,12 @@ export function CopilotDock() {
       // MutationCache toast reports the failure and session.error renders it.
     });
   };
+
+  const answerCard: ThreadPrimitiveSubmit = (content, options) =>
+    sendCardAnswer(session, content, options?.answersQuestion, {
+      agentName: assistantLabel,
+      blocked: composerBlocked,
+    });
 
   return (
     <div
@@ -153,7 +229,7 @@ export function CopilotDock() {
             <DockTabs
               idPrefix={titleId}
               tab={tab}
-              artifactCount={artifacts.length}
+              artifactCount={artifacts.length + evidenceCount}
               onSelect={setTab}
             />
             <div
@@ -164,9 +240,11 @@ export function CopilotDock() {
               hidden={tab !== "artifacts"}
             >
               {tab === "artifacts" ? (
-                <ChatArtifactsList
-                  entries={artifacts}
-                  onSubmit={sendQuick}
+                <ChatArtifactsPanel
+                  items={artifacts}
+                  ticketId={ticketId ?? null}
+                  visuals={ticketVisuals}
+                  onSubmit={answerCard}
                   onShowInChat={(messageId) => {
                     setTab("chat");
                     // After the chat panel is shown again: a hidden turn cannot scroll into view.
@@ -174,6 +252,15 @@ export function CopilotDock() {
                   }}
                 />
               ) : null}
+            </div>
+            <div
+              className="copilot-dock-tab-panel copilot-dock-artifacts"
+              role="tabpanel"
+              id={`${titleId}-panel-handoffs`}
+              aria-labelledby={`${titleId}-tab-handoffs`}
+              hidden={tab !== "handoffs"}
+            >
+              {tab === "handoffs" ? <DockHandoffs ticketId={ticketId} /> : null}
             </div>
             <div
               ref={chatRef}
@@ -187,6 +274,14 @@ export function CopilotDock() {
               {/* The chat page's night sky, behind the turns. Its vines stay on
                   the page: a sidebar has no room for them. */}
               <GardenSky />
+              {approvalsPinned ? (
+                <aside className="copilot-dock-approvals" aria-labelledby={`${titleId}-approvals`}>
+                  <h3 id={`${titleId}-approvals`} className="copilot-dock-approvals-title">
+                    Waiting on you <span className="copilot-dock-approvals-count">{pendingApprovals.length}</span>
+                  </h3>
+                  {approvals}
+                </aside>
+              ) : null}
               {showWelcome ? (
                 <DockChatWelcome
                   assistantLabel={assistantLabel}
@@ -205,7 +300,7 @@ export function CopilotDock() {
                 emptyMessage={session.isLoading ? "" : (composerBlocked ?? undefined)}
                 isThinking={
                   showsChatWalker(session.isBusy, session.runStatus) &&
-                  pendingApprovals.length === 0
+                  !(approvalsInThread && approvals)
                 }
                 trailingStatus={
                   session.runStatus === "waiting" && session.wait ? (
@@ -218,49 +313,17 @@ export function CopilotDock() {
                 // The action bar already shows the agent beside the composer; a
                 // head on every reply only spent the thread's width.
                 showAssistantAvatar={false}
-                className="copilot-dock-messages"
-                onPrimitiveSubmit={(content) => sendQuick(content)}
+                // On a ticket the thread can hold nothing focusable (plain-text
+                // replies, approvals pinned above it), so the scroller is its
+                // own tab stop or the keyboard cannot scroll it.
+                className="copilot-dock-messages scroll-focus-ring"
+                role="group"
+                aria-label="Conversation"
+                tabIndex={0}
+                onPrimitiveSubmit={answerCard}
                 // Agent questions arrive as approvals, not messages — show them
                 // as the agent's ask inside the thread, not as dock chrome.
-                trailingAsk={
-                  pendingApprovals.length ? (
-                    <PendingApprovalsSection
-                      variant="ask"
-                      approvals={pendingApprovals}
-                      submittingApprovalId={
-                        resolveApproval.isPending
-                          ? resolveApproval.variables?.id ?? null
-                          : null
-                      }
-                      submitError={
-                        resolveApproval.isError
-                          ? formatApprovalResolveError(resolveApproval.error)
-                          : null
-                      }
-                      onApprove={(approval, payload) =>
-                        resolveApproval.mutate({
-                          id: approval.id,
-                          action: "approve",
-                          ...payload,
-                        })
-                      }
-                      onRecheck={(approval, payload) =>
-                        resolveApproval.mutate({
-                          id: approval.id,
-                          action: "recheck",
-                          ...payload,
-                        })
-                      }
-                      onReject={(approval, payload) =>
-                        resolveApproval.mutate({
-                          id: approval.id,
-                          action: "reject",
-                          ...payload,
-                        })
-                      }
-                    />
-                  ) : null
-                }
+                trailingAsk={approvalsInThread ? approvals : null}
               />
               )}
             </div>
@@ -304,13 +367,15 @@ export function CopilotDock() {
   );
 }
 
-type DockTab = "chat" | "artifacts";
+type DockTab = "chat" | "artifacts" | "handoffs";
 
-const DOCK_TABS: readonly DockTab[] = ["chat", "artifacts"];
+const DOCK_TABS: readonly DockTab[] = ["chat", "artifacts", "handoffs"];
+
+const DOCK_TAB_LABEL: Record<DockTab, string> = { chat: "Chat", artifacts: "Artifacts", handoffs: "Handoffs" };
 
 /**
- * The conversation, or everything it has made. Arrow keys move between the
- * two as a tablist's do; the panels stay mounted so the thread keeps its
+ * The conversation, everything it has made, or what the agents behind it handed
+ * each other. Arrow keys move between them as a tablist's do; the panels stay mounted so the thread keeps its
  * scroll position across a switch.
  */
 function DockTabs({
@@ -327,7 +392,8 @@ function DockTabs({
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
     event.preventDefault();
-    const next = DOCK_TABS[(DOCK_TABS.indexOf(tab) + 1) % DOCK_TABS.length];
+    const step = event.key === "ArrowRight" ? 1 : DOCK_TABS.length - 1;
+    const next = DOCK_TABS[(DOCK_TABS.indexOf(tab) + step) % DOCK_TABS.length];
     onSelect(next);
     document.getElementById(`${idPrefix}-tab-${next}`)?.focus();
   };
@@ -345,7 +411,7 @@ function DockTabs({
           className={`copilot-dock-tab${tab === id ? " is-on" : ""}`}
           onClick={() => onSelect(id)}
         >
-          {id === "chat" ? "Chat" : "Artifacts"}
+          {DOCK_TAB_LABEL[id]}
           {id === "artifacts" && artifactCount > 0 ? <span className="copilot-dock-tab-count">{artifactCount}</span> : null}
         </Button>
       ))}

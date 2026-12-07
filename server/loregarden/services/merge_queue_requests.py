@@ -23,13 +23,21 @@ from loregarden.models.domain import (
 )
 from loregarden.services import merge_queue
 from loregarden.services.git_automation_config import base_branch
-from loregarden.services.merge_queue import STATE_STEP, STEPS, Admission, Candidate, QueueRefusal
+from loregarden.services.merge_queue import (
+    STATE_STEP,
+    STEPS,
+    Admission,
+    Candidate,
+    QueueNotFound,
+    QueueRefusal,
+)
 from loregarden.services.merge_queue_github import (
     CheckReading,
     GhQueueGitHub,
     QueueGitHub,
     StagedPullRequest,
-    read_required,
+    gating_checks,
+    read_gating,
 )
 from loregarden.services.merge_queue_pull_heads import fetch_pull_head
 from loregarden.services.publish_ref import PUBLISH_PREFIX, publish_ref_for
@@ -50,7 +58,10 @@ class EntryView(BaseModel):
     ticket_id: str | None
     ticket_external_id: str
     ticket_title: str
+    #: Lifetime sequence number in the workspace, for ordering; not a place in line.
     position: int
+    #: Live entries in line before this one; 0 for the head and a finished one.
+    ahead: int
     state: MergeQueueState
     #: Why a live entry is not moving; "" when nothing holds it.
     wait: MergeQueueWait
@@ -98,15 +109,14 @@ def _can_withdraw(entry: MergeQueueEntry) -> bool:
     return step is not None and STEPS[step].cancellable
 
 
-def _can_retry(entry: MergeQueueEntry) -> bool:
-    return entry.state in (
-        MergeQueueState.FAILED,
-        MergeQueueState.TIMED_OUT,
-        MergeQueueState.WITHDRAWN,
+def _can_retry(session: Session, entry: MergeQueueEntry) -> bool:
+    """Stopped, and not replaced by a later entry for the same work (whose retry refuses)."""
+    return entry.state in merge_queue.STOPPED_STATES and not merge_queue.is_superseded(
+        session, entry
     )
 
 
-def _fields(session: Session, entry: MergeQueueEntry, head_id: str | None) -> dict:
+def _fields(session: Session, entry: MergeQueueEntry, head_id: str | None, ahead: int) -> dict:
     ticket = merge_queue.entry_ticket(session, entry)
     return {
         "id": entry.id,
@@ -114,6 +124,7 @@ def _fields(session: Session, entry: MergeQueueEntry, head_id: str | None) -> di
         "ticket_external_id": ticket.external_id if ticket else "",
         "ticket_title": ticket.title if ticket else "",
         "position": entry.position,
+        "ahead": ahead,
         "state": entry.state,
         "wait": entry.wait,
         "is_head": entry.id == head_id,
@@ -131,7 +142,7 @@ def _fields(session: Session, entry: MergeQueueEntry, head_id: str | None) -> di
         "conflicted_files": entry.conflicted_files(),
         "artifact_ref": entry.artifact_ref,
         "can_withdraw": _can_withdraw(entry),
-        "can_retry": _can_retry(entry),
+        "can_retry": _can_retry(session, entry),
         "enqueued_at": entry.enqueued_at,
         "state_changed_at": entry.state_changed_at,
     }
@@ -145,11 +156,15 @@ def _head_id(session: Session, workspace_id: str) -> str | None:
 def queue_view(session: Session, workspace: Workspace, *, limit: int = 50) -> QueueView:
     """The live entries in order, then the most recent finished ones."""
     head_id = _head_id(session, workspace.id)
+    entries = merge_queue.entries_for(session, workspace.id, limit=limit)
+    # entries_for lists the live entries first, in line order, so a live
+    # entry's index is its count ahead; one query instead of one per entry.
+    live_ids = {entry.id for entry in merge_queue.live_entries(session, workspace.id)}
     return QueueView(
         workspace_slug=workspace.slug,
         entries=[
-            EntryView(**_fields(session, entry, head_id))
-            for entry in merge_queue.entries_for(session, workspace.id, limit=limit)
+            EntryView(**_fields(session, entry, head_id, index if entry.id in live_ids else 0))
+            for index, entry in enumerate(entries)
         ],
         head_id=head_id,
     )
@@ -205,14 +220,30 @@ def ticket_queue_view(session: Session, ticket: Ticket) -> TicketQueueView:
         return TicketQueueView(
             root_ticket_id=root.id, root_external_id=root.external_id, entry=None, ahead=0
         )
-    live = merge_queue.live_entries(session, latest.workspace_id)
-    ahead = next((index for index, entry in enumerate(live) if entry.id == latest.id), 0)
+    ahead = merge_queue.ahead_of(session, latest)
     return TicketQueueView(
         root_ticket_id=root.id,
         root_external_id=root.external_id,
-        entry=EntryView(**_fields(session, latest, _head_id(session, latest.workspace_id))),
+        entry=EntryView(**_fields(session, latest, _head_id(session, latest.workspace_id), ahead)),
         ahead=ahead,
     )
+
+
+def pull_request_queue_entry(
+    session: Session, workspace: Workspace, pr_number: int
+) -> EntryView | None:
+    """The latest entry for PR ``pr_number`` in ``workspace``'s queue, or None if never queued."""
+    latest = session.exec(
+        select(MergeQueueEntry)
+        .where(MergeQueueEntry.workspace_id == workspace.id)
+        .where(MergeQueueEntry.pr_number == pr_number)
+        .order_by(col(MergeQueueEntry.enqueued_at).desc())
+        .limit(1)
+    ).first()
+    if latest is None:
+        return None
+    ahead = merge_queue.ahead_of(session, latest)
+    return EntryView(**_fields(session, latest, _head_id(session, workspace.id), ahead))
 
 
 def entry_detail(
@@ -224,14 +255,14 @@ def entry_detail(
 ) -> EntryDetail:
     """One entry; a testing entry's checks are read from GitHub when ``live``.
 
-    Raises `LookupError` for an unknown id and `GitHubReadError` when the live
+    Raises `QueueNotFound` for an unknown id and `GitHubReadError` when the live
     read fails. The recorded checks are not offered in that case: they are a
     cycle old, and passing them off as the answer is what the caller asked
     not to get.
     """
     entry = session.get(MergeQueueEntry, entry_id)
     if entry is None:
-        raise LookupError(f"no merge queue entry {entry_id}")
+        raise QueueNotFound(f"no merge queue entry {entry_id}")
     head_id = _head_id(session, entry.workspace_id)
     checks = _READINGS.validate_python(entry.checks())
     checks_live = False
@@ -239,7 +270,7 @@ def entry_detail(
         checks = _live_checks(github or _github(session, entry.workspace_id), entry)
         checks_live = True
     return EntryDetail(
-        **_fields(session, entry, head_id),
+        **_fields(session, entry, head_id, merge_queue.ahead_of(session, entry)),
         checks=checks,
         checks_live=checks_live,
     )
@@ -247,8 +278,8 @@ def entry_detail(
 
 def _live_checks(github: QueueGitHub, entry: MergeQueueEntry) -> list[CheckReading]:
     """The entry's required checks on its PR head, as GitHub reports them now."""
-    required = github.required_contexts(entry.base_branch)
-    return read_required(github.read_pull_request(entry.pr_number).checks, required)
+    gating = gating_checks(github, entry.base_branch, entry.head_sha)
+    return read_gating(github.read_pull_request(entry.pr_number).checks, gating.contexts)
 
 
 def enqueue_ticket(

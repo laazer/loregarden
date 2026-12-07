@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CHAT_PRIMITIVES_VERSION = 1
 
@@ -117,6 +117,22 @@ class GatePart(BaseModel):
     title: str | None = None
 
 
+class OperatorQuestionPart(BaseModel):
+    """An agent's question to the operator, with the answer they gave in chat staged.
+
+    The card is the inbox card itself: the operator presses Confirm or Override,
+    and only that press records the answer, so a model emitting this card
+    answers nothing. An agent the operator told what to answer relays it
+    instead (`services.operator_relay`); this card is for when that is unclear.
+    """
+
+    primitive: Literal["operator_question"] = "operator_question"
+    approval_id: str
+    ticket_id: str
+    answer: str | None = None
+    title: str | None = None
+
+
 class TerminalLine(BaseModel):
     kind: Literal["command", "stdout", "stderr", "status"] = "stdout"
     text: str
@@ -207,10 +223,45 @@ class CommitPart(BaseModel):
     title: str | None = None
 
 
+#: A choice card offers this many options, or none. One option is not a choice,
+#: and past four the operator is reading a list, not picking from one.
+QA_MIN_OPTIONS = 2
+QA_MAX_OPTIONS = 4
+
+
+class QAOption(BaseModel):
+    """One answer the operator can pick with a click instead of typing it."""
+
+    label: str = Field(min_length=1, max_length=80)
+    description: str = ""
+
+
 class QAItem(BaseModel):
+    """One question. With `options` it is a choice the operator clicks; without, free text.
+
+    `allow_other` adds a free-text answer beside the options, for when none fits.
+    It means nothing without options, where the whole answer is free text already.
+    """
+
     id: str
     question: str
     answer: str = ""
+    options: list[QAOption] = Field(default_factory=list, max_length=QA_MAX_OPTIONS)
+    allow_other: bool = False
+
+    @model_validator(mode="after")
+    def _options_are_a_choice(self) -> QAItem:
+        if len(self.options) == 1:
+            raise ValueError(
+                f"a choice needs {QA_MIN_OPTIONS}-{QA_MAX_OPTIONS} options, got 1; "
+                "ask it as a free-text question instead"
+            )
+        labels = [option.label.strip() for option in self.options]
+        if any(not label for label in labels):
+            raise ValueError("an option label cannot be blank")
+        if len(set(labels)) != len(labels):
+            raise ValueError("option labels must be distinct")
+        return self
 
 
 class QAPart(BaseModel):
@@ -271,6 +322,100 @@ class GiphyPart(BaseModel):
     caption: str | None = None
 
 
+#: A stored review capture's file name — `review_kit._CAPTURE_ID`.
+_CAPTURE_ID_PATTERN = r"^[0-9a-f]{32}\.(png|jpg|gif|webp)$"
+#: The ticket UUID the captures are filed under — `review_kit._TICKET_ID`.
+_CAPTURE_TICKET_PATTERN = r"^[0-9a-fA-F-]{8,64}$"
+
+
+class ReviewShot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    capture_id: str = Field(pattern=_CAPTURE_ID_PATTERN)
+    caption: str = ""
+
+
+class ReviewShotsPart(BaseModel):
+    """Screenshots a stage captured for a ticket, shown to the operator in chat.
+
+    Names stored captures, never a path or URL: an agent shows a picture by
+    attaching it as evidence first (``loregarden_attach_evidence``,
+    ``review.screenshots``), which copies the file in. A file the agent only
+    reads with its own tools reaches nobody else.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    primitive: Literal["review_shots"] = "review_shots"
+    ticket_id: str = Field(pattern=_CAPTURE_TICKET_PATTERN)
+    shots: list[ReviewShot] = Field(min_length=1, max_length=12)
+    title: str | None = None
+
+
+class ResearchCandidatesPart(BaseModel):
+    """A research question's comparison table, read from the record by id.
+
+    Carries only the id on purpose: the card fetches the candidates and claims
+    as recorded, so it cannot show a claim the service refused.
+    """
+
+    primitive: Literal["research_candidates"] = "research_candidates"
+    question_id: str
+    title: str | None = None
+
+
+class ResearchClaimPart(BaseModel):
+    """One project and one capability: the claim that stands and the lines behind it.
+
+    Names the project and capability, not a claim id, so the card always shows
+    the claim that stands now, a person's refutation included.
+    """
+
+    primitive: Literal["research_claim"] = "research_claim"
+    url: str
+    capability: str
+    title: str | None = None
+
+
+class ResearchProjectPart(BaseModel):
+    """Everything research knows about one project, across every question, read by URL."""
+
+    primitive: Literal["research_project"] = "research_project"
+    url: str
+    title: str | None = None
+
+
+class ResearchDiffPart(BaseModel):
+    """What one run of a research question changed, read from the record by question id."""
+
+    primitive: Literal["research_diff"] = "research_diff"
+    question_id: str
+    #: The run it describes; None for the question's latest run.
+    run: int | None = None
+    title: str | None = None
+
+
+class PrCyclePart(BaseModel):
+    """A branch's way to the base: pre-push checks, then PR checks, then the merge queue.
+
+    ``pre_push`` is the one stage nothing can read back later, so the writer
+    records it; the card reads the PR and its queue entry live by ``branch``
+    (or ``pr_number`` when the PR's head is not that branch).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    primitive: Literal["pr_cycle"] = "pr_cycle"
+    workspace_slug: str
+    branch: str
+    pr_number: int | None = Field(default=None, gt=0)
+    #: How the push's pre-push suite went; "unknown" when nothing recorded it.
+    pre_push: Literal["passed", "failed", "unknown"] = "unknown"
+    #: The failing push's output, which is what a repair turn needs to read.
+    pre_push_detail: str = ""
+    title: str | None = None
+
+
 ChatPart = Annotated[
     TextPart
     | ThinkingPart
@@ -284,6 +429,7 @@ ChatPart = Annotated[
     | AgentPart
     | WorkflowPart
     | GatePart
+    | OperatorQuestionPart
     | TerminalPart
     | EditPart
     | CalendarPart
@@ -294,7 +440,13 @@ ChatPart = Annotated[
     | CommitPart
     | QAPart
     | BtwPart
-    | GiphyPart,
+    | GiphyPart
+    | ReviewShotsPart
+    | ResearchCandidatesPart
+    | ResearchClaimPart
+    | ResearchProjectPart
+    | ResearchDiffPart
+    | PrCyclePart,
     Field(discriminator="primitive"),
 ]
 
@@ -312,6 +464,7 @@ KNOWN_PRIMITIVES = frozenset(
         "agent",
         "workflow",
         "gate",
+        "operator_question",
         "terminal",
         "edit",
         "calendar",
@@ -323,5 +476,11 @@ KNOWN_PRIMITIVES = frozenset(
         "qa",
         "btw",
         "giphy",
+        "review_shots",
+        "research_candidates",
+        "research_claim",
+        "research_project",
+        "research_diff",
+        "pr_cycle",
     }
 )

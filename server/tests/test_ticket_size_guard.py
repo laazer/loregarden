@@ -67,10 +67,12 @@ from loregarden.testing.prod_shape import CALIBRATION, build_prod_shape, prod_sh
 from sqlmodel import Session, select
 from tests.factories import make_ticket
 from tests.mcp_helpers import call_mcp
+from tests.repo_paths import REPO_ROOT
+from tests.source_ast import parse_path
 
 SERVER_ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = SERVER_ROOT / "loregarden"
-CLIENT_ROOT = SERVER_ROOT.parent / "client"
+CLIENT_ROOT = REPO_ROOT / "client"
 
 
 def _criteria(n: int) -> list[str]:
@@ -922,6 +924,11 @@ UNGUARDED_WRITERS: dict[str, str] = {
         "the test factory: suites plant the over-cap rows the guard exists to refuse, which is "
         "exactly what this module's own AC3 tests do"
     ),
+    "loregarden/testing/factories.py::make_runnable": (
+        "the same test factory, writing the ONE criterion that makes a fixture's ticket "
+        "runnable (lg-work-model-2853 AC1) rather than any caller-supplied content: it can "
+        "only ever shorten a list, so it cannot grow one past the cap"
+    ),
 }
 
 #: Every writer that must call a growth guard before it writes.
@@ -931,6 +938,7 @@ GUARDED_WRITERS: frozenset[str] = frozenset(
         "loregarden/services/ticket_service.py::_create_ticket_impl",
         "loregarden/services/finalize_hierarchy.py::_build_ticket",
         "loregarden/services/monitor_escalation.py::_refresh_bug",
+        "loregarden/services/intervention_review.py::_update",
     }
 )
 
@@ -1047,7 +1055,7 @@ def _call_write(node: ast.Call, *, ticket_aware: bool) -> str:
 
 def _module_write_sites(path: pathlib.Path, rel: str) -> dict[str, list[str]]:
     """One module's ticket-content write sites, by `module::function`."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree = parse_path(path)
     ticket_aware = _is_ticket_aware(tree)
     owners = _function_owners(tree)
     sites: dict[str, list[str]] = {}
@@ -1084,7 +1092,7 @@ def _content_write_sites(
 
 def _guard_calls(path: pathlib.Path, function: str) -> set[str]:
     """Which growth guards `function` calls, anywhere inside its own body."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree = parse_path(path)
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function:
             return {
@@ -1096,6 +1104,7 @@ def _guard_calls(path: pathlib.Path, function: str) -> set[str]:
     return set()
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_ticket_content_writer_is_a_guarded_seam_or_a_named_exception():
     """The census, and ``prevented_by`` for the invariant.
 
@@ -1228,6 +1237,7 @@ def test_the_census_sees_every_way_a_writer_can_dodge_the_scanner(tmp_path, dodg
     )
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_the_census_scanner_over_reports_nothing_on_the_tree_it_scans():
     """The other half of the control: hardening must not invent sites.
 

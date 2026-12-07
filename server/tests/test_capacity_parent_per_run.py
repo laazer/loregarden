@@ -379,7 +379,9 @@ def test_a_parent_whose_ledger_read_raises_fails_the_gate_rather_than_passing_it
     assert not ran.exists()
 
 
-def test_the_two_refusals_name_the_same_two_numbers(session, workspace, ticket) -> None:
+def test_the_two_refusals_name_the_same_two_numbers(
+    session, workspace, ticket, monkeypatch
+) -> None:
     """R2/R3. One refusal reaches the operator through the ticket and one
     through the capacity board, and they must agree.
 
@@ -398,6 +400,8 @@ def test_the_two_refusals_name_the_same_two_numbers(session, workspace, ticket) 
     # Fill the machine so nothing can be booked ahead of the line, then ask for
     # a SERVICE child the 0.5 parent cannot cover.
     _reserve(session, CapacityPool.HOST, label="pre-push server-tests", cpus=6.5)
+    # The gate re-asks while the pool moves; nothing ends here, so it stalls out.
+    monkeypatch.setattr("loregarden.config.settings.gate_capacity_wait_seconds", 0.3)
 
     ledger_refusal = reserve_child(
         session,
@@ -467,9 +471,9 @@ def test_the_1912_sequence_pays_the_capacity_line_once_not_twice(
     # 29 minutes came out of: a 4.0-cpu head that does not fit, in front of a
     # *gate's* claim. Parking it before the parent is acquired asks something
     # else — that a 0.5-cpu claim queued behind a head which never fits is
-    # granted anyway, which is FIFO backfill (lg-machine-resource-1925) and is
-    # out of this ticket's scope. The run still pays the line at most once,
-    # which is what `_waited` counts below.
+    # granted anyway, which is `capacity_passing`'s rule and has its own tests.
+    # The run still pays the line at most once, which is what `_waited` counts
+    # below.
     blocked = _reserve(session, CapacityPool.HOST, label="land-verify lg-other-1", cpus=4.0)
     assert blocked.state is DockerGrantState.QUEUED, (
         "the head of the line must not fit, or there is no head-of-line to replay"

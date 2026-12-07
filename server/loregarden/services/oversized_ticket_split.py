@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 
+from loregarden.db.started_brick_children_guard import scope_control_refinement
+from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.models.domain import (
     VALID_HIERARCHY,
     ArtifactKind,
@@ -277,20 +279,29 @@ def _split(
 
 
 def _persist(session: Session, ticket: Ticket, children: list[HierarchyWorkItem]) -> list[str]:
-    """Create the children under ``ticket``, chained so they run in proposal order."""
+    """Create the children under ``ticket``, chained so they run in proposal order.
+
+    Under `scope_control_refinement(ticket.id)`, because a split is asked at
+    every stage boundary and so routinely gives children to a brick whose stages
+    have started — which `started_brick_children_guard` otherwise refuses,
+    naming scope control as where mid-run work goes. This IS that path. The
+    admission names only this ticket, so any other parent write that lands in
+    the same flush is still judged.
+    """
     workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
-        raise ValueError(f"Workspace not found for ticket {ticket.external_id}")
+        raise UnknownWorkspaceSlug(ticket.external_id)
     # Refs derive from the parent so a model-chosen slug cannot collide with a
     # live ticket; they become the children's legacy ids.
     for index, child in enumerate(children, start=1):
         child.external_id = f"{ticket.external_id}-part-{index}"
         child.parent_ticket_id = ticket.id
-    child_ids = finalize_hierarchy(session, workspace_slug=workspace.slug, hierarchy=children)
-    dependencies = TicketDependencyService(session)
-    for earlier, later in zip(child_ids, child_ids[1:], strict=False):
-        dependencies.add_dependency(later, earlier, created_by=SPLIT_CREATED_BY)
-    ensure_review_child(session, ticket, created_by=SPLIT_CREATED_BY)
+    with scope_control_refinement(ticket.id):
+        child_ids = finalize_hierarchy(session, workspace_slug=workspace.slug, hierarchy=children)
+        dependencies = TicketDependencyService(session)
+        for earlier, later in zip(child_ids, child_ids[1:], strict=False):
+            dependencies.add_dependency(later, earlier, created_by=SPLIT_CREATED_BY)
+        ensure_review_child(session, ticket, created_by=SPLIT_CREATED_BY)
     return child_ids
 
 
@@ -300,7 +311,7 @@ def _invoke_split_model(session: Session, ticket: Ticket, prompt: str) -> str:
         return stub
     workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
-        raise ValueError(f"Workspace not found for ticket {ticket.external_id}")
+        raise UnknownWorkspaceSlug(ticket.external_id)
     return run_cli_agent_turn(
         TICKET_SPLIT_CLI_PROFILE,
         workspace=workspace,

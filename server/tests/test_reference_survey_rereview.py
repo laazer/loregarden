@@ -28,6 +28,7 @@ from loregarden.services.reference_survey.errors import SurveyError
 from loregarden.services.reference_survey.passes import store_map
 from loregarden.services.reference_survey.rereview import (
     RereviewSettingsIn,
+    fetch_changes,
     queue_due,
     save_settings,
     set_excluded,
@@ -294,3 +295,30 @@ def test_an_agent_takes_a_source_out_through_the_queue_tool(ctx):
             orchestrated=True,
             run_id="",
         )
+
+
+@pytest.mark.parametrize(
+    ("url", "since", "page", "gh_calls"),
+    [
+        ("https://github.com/acme/widget", "", None, 0),
+        ("ftp://github.com/acme/widget", PINNED, None, 0),
+        ("https://gitlab.com/acme/widget", PINNED, None, 0),
+        ("https://github.com/acme/widget", PINNED, [], 1),
+        ("https://github.com/acme/widget", PINNED[:12], [_commit(PINNED, "Reviewed")], 1),
+    ],
+    ids=["no-since", "not-a-repo-url", "not-github", "no-commits", "not-moved"],
+)
+def test_changes_github_cannot_describe_are_refused_as_unavailable(url, since, page, gh_calls):
+    """Each refusal is UpstreamUnavailable, which the feeder turns into a refused
+    pass, and none goes on to ask GitHub for a comparison."""
+    responses = {} if page is None else {"repos/acme/widget/commits": page}
+    source = SurveySource(url=url, commits_since_review=None)
+    survey_pass = SurveyPass(since_commit=since)
+
+    with (
+        mock.patch.object(upstream, "run_gh", side_effect=_gh(responses)) as gh,
+        pytest.raises(upstream.UpstreamUnavailable),
+    ):
+        fetch_changes(source, survey_pass, max_commits=5)
+
+    assert gh.call_count == gh_calls

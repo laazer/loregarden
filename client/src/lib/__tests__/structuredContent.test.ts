@@ -1,4 +1,5 @@
 import {
+  asCapturedShots,
   asDiffLines,
   asKeyValueRows,
   asRecordTable,
@@ -94,5 +95,24 @@ describe("recurring artifact shapes", () => {
     expect(unwrapSingleRecord({ handoff: { from_agent: "spec" }, empty: [] })).toEqual({ from_agent: "spec" });
     expect(unwrapSingleRecord({ handoff: { from_agent: "spec" }, note: "kept" })).toBeNull();
     expect(unwrapSingleRecord({ message: "a string" })).toBeNull();
+  });
+});
+
+describe("asCapturedShots", () => {
+  const id = `${"a".repeat(32)}.png`;
+
+  it("reads a review kit's screenshots, caption and scene optional", () => {
+    expect(asCapturedShots([{ capture_id: id, caption: "Start view" }, { capture_id: id, scene: "s.tscn" }])).toEqual([
+      { captureId: id, caption: "Start view", scene: "" },
+      { captureId: id, caption: "", scene: "s.tscn" },
+    ]);
+  });
+
+  it("refuses anything that is not a stored capture", () => {
+    expect(asCapturedShots([])).toBeNull();
+    expect(asCapturedShots([{ capture_id: "../etc/passwd", caption: "x" }])).toBeNull();
+    expect(asCapturedShots([{ capture_id: `${"a".repeat(32)}.svg` }])).toBeNull();
+    expect(asCapturedShots([{ capture_id: id, path: "/tmp/x.png" }])).toBeNull();
+    expect(asCapturedShots([{ capture_id: id }, "a string"])).toBeNull();
   });
 });

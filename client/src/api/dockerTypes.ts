@@ -68,6 +68,12 @@ export interface LeaseProgress {
   reported_at: string | null;
 }
 
+/** How long since a held command last used CPU or reported progress. */
+export interface LeaseActivity {
+  idle_seconds: number;
+  looks_hung: boolean;
+}
+
 export interface DockerLeaseRow {
   lease_id: string;
   status: "waiting" | "held" | "released" | "orphaned";
@@ -94,10 +100,21 @@ export interface DockerLeaseRow {
   container_names: string[];
   /** Place in line, from 1, for a waiter; null for a holder. */
   position: number | null;
+  /**
+   * Why this lease was put ahead of the line (loregarden_prioritize_capacity_lease
+   * or `capacity-run.sh --priority`); null when it never was. Kept on a holder
+   * too, so the board still says why it started before its turn.
+   */
+  priority_reason: string | null;
+  /** ISO-8601: when it was put ahead of the line; null when it never was. */
+  prioritized_at: string | null;
   expires_at: string | null;
   expires_in_seconds: number | null;
   /** Null when nothing on record can predict it — unknown, not soon. */
   estimated_wait_seconds: number | null;
+  /** The range about eight waits in ten fall in; null where none can be stated. */
+  estimated_wait_low_seconds: number | null;
+  estimated_wait_high_seconds: number | null;
   estimate_basis: EstimateBasis;
   poll_count: number;
   /** ISO-8601: when the claim was made. */
@@ -106,6 +123,8 @@ export interface DockerLeaseRow {
   held_seconds: number | null;
   /** How far the held command says it has got; null if it never reported. */
   progress: LeaseProgress | null;
+  /** Null when nothing recent measured it: unknown, not idle. */
+  activity: LeaseActivity | null;
   /** How long a waiter has been in line; null for a holder. */
   waiting_seconds: number | null;
   /** Since a waiter last polled (or was queued); null for a holder. */
@@ -129,6 +148,11 @@ export interface CapacityShortfall {
   resource: CapacityResource;
   needed: number;
   free: number;
+  /**
+   * Busy cores outside the ledger counted as held for this claim, so `free`
+   * is below ceiling - in_use by this much. 0 when load is not holding it back.
+   */
+  outside_load: number;
 }
 
 export interface DockerUnverifiable {
@@ -141,7 +165,17 @@ export interface DockerUnverifiable {
 export interface CapacityPoolSummary {
   ceiling: DockerCeiling;
   in_use: DockerCapacityAmounts;
+  /**
+   * Busy cores outside the ledger: cpu utilisation times the core count,
+   * less what leases hold. Host pool only; always 0 on the docker pool.
+   * Admission counts it as held for claims of a core or more, so a pool can
+   * book almost nothing and still have no cpu free.
+   */
+  external_cpus: number;
+  /** Ceiling less what leases hold, ignoring outside load. */
   available: DockerCapacityAmounts;
+  /** Cpus free to a claim the load gate applies to: `available` less `external_cpus`. */
+  available_after_load: { cpus: number };
 }
 
 /**

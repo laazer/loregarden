@@ -16,6 +16,7 @@ from loregarden.services.git_subprocess import (
     GH_BINARY_ENV,
     GH_USER_ENV,
     GIT_LOCATION_ENV_VARS,
+    SERVER_GIT_ENV,
     GhAccountUnavailable,
     gh_token_for_user,
     run_gh,
@@ -23,6 +24,7 @@ from loregarden.services.git_subprocess import (
     scrubbed_git_env,
 )
 from sqlmodel import Session
+from tests.source_ast import parse_source
 
 
 @pytest.fixture(name="session")
@@ -76,7 +78,8 @@ def test_scrubbed_git_env_drops_repo_bindings():
 
 def test_scrubbed_git_env_drops_every_location_var():
     polluted = dict.fromkeys(GIT_LOCATION_ENV_VARS, "/elsewhere")
-    assert scrubbed_git_env(polluted) == {}
+    # Only the marker remains: sync-deps.sh leaves a worktree the server made alone.
+    assert scrubbed_git_env(polluted) == {SERVER_GIT_ENV: "1"}
 
 
 def test_scrubbed_git_env_defaults_to_ambient_environment(monkeypatch):
@@ -225,7 +228,7 @@ def _gh_argv_sites(source: str) -> list[int]:
         return []
     return [
         node.lineno
-        for node in ast.walk(ast.parse(source))
+        for node in ast.walk(parse_source(source))
         if isinstance(node, ast.List | ast.Tuple)  # py-org: allow-isinstance — AST node type
         and node.elts
         and isinstance(node.elts[0], ast.Constant)  # py-org: allow-isinstance — AST node type
@@ -233,6 +236,7 @@ def _gh_argv_sites(source: str) -> list[int]:
     ]
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_module_builds_a_gh_argv_outside_run_gh():
     """`run_gh` is the one seam: its binary override is how tests keep the real `gh` out."""
     package = Path(loregarden.__file__).parent

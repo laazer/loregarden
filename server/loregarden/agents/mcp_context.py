@@ -13,6 +13,8 @@ from typing import Any
 from lore_eden.instances.ports import instance_url
 from loregarden.config import settings
 from loregarden.mcp.caller import (
+    CHAT_RUN_ENV,
+    CHAT_RUN_HEADER,
     ORCHESTRATED_ENV,
     ORCHESTRATED_HEADER,
     RUN_ID_ENV,
@@ -21,6 +23,7 @@ from loregarden.mcp.caller import (
 from loregarden.models.domain import (
     AgentRun,
     CliAdapter,
+    ContractAudience,
     ControlPlaneTransport,
     Ticket,
     WorkflowStageDef,
@@ -28,7 +31,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.mcp_registry import cli_server_entries
 from loregarden.services.sandbox_endpoint import SandboxMcpUrlError, require_this_instance
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -37,6 +40,13 @@ MCP_DOC_REL = Path("agents/common_assets/loregarden_mcp_v1.md")
 MEMORY_DOC_REL = Path("agents/common_assets/memory_protocol_v1.md")
 WORKFLOW_ENFORCEMENT_DOC_REL = Path("agents/common_assets/workflow_enforcement_v1.md")
 UI_PRIMITIVES_DOC_REL = Path("agents/common_assets/ui_primitives_v1.md")
+
+# Prompt-block caps for the common assets the CLI executor embeds. A doc over its
+# cap is cut at a section boundary at runtime and the tail never reaches the agent,
+# so `test_common_asset_caps` renders each one against these and fails first.
+CONTROL_PLANE_MODULE_CAP = 12000
+MEMORY_PROTOCOL_MODULE_CAP = 8000
+UI_PRIMITIVES_MODULE_CAP = 6000
 STAGE_REPORT_SECTION_TITLE = "STAGE REPORT CONTRACT"
 _SECTION_DIVIDER_RE = re.compile(r"^-{20,}\s*$", re.MULTILINE)
 MCP_SERVER_NAME = "loregarden"
@@ -49,6 +59,16 @@ CLI_TOOL_COMMAND = "./scripts/loregarden-cli.sh mcp call"
 #: Where cursor-agent looks for MCP servers, relative to its project root and to
 #: the home directory. It has no flag for any other location.
 CURSOR_MCP_CONFIG_REL = Path(".cursor/mcp.json")
+
+#: The headers cursor's loregarden entry must send for a run to reach the server
+#: as itself. cursor takes no per-run MCP config, so the entry interpolates the
+#: identity `_as_supervised` puts in the agent's environment; outside a run the
+#: variables are unset, cursor sends the placeholder verbatim, and the server
+#: reads that as "not orchestrated, no run" (verified against cursor-agent).
+CURSOR_RUN_IDENTITY_HEADERS: dict[str, str] = {
+    ORCHESTRATED_HEADER: f"${{env:{ORCHESTRATED_ENV}}}",
+    RUN_ID_HEADER: f"${{env:{RUN_ID_ENV}}}",
+}
 
 #: The adapters this process actually wires its MCP server into — the union of
 #: what ``append_mcp_cli_args`` and ``mcp_cli_env`` configure. Both read it, so
@@ -63,6 +83,16 @@ _TRANSPORT_BLOCK_RE = re.compile(
     r"[ \t]*<!--\s*loregarden:transport=(?P<transport>\w+)\s*-->\n"
     r"(?P<body>.*?)"
     r"[ \t]*<!--\s*/loregarden:transport\s*-->\n?",
+    re.DOTALL,
+)
+
+
+#: Marks a passage of the stage-report contract as one `ContractAudience`'s rules.
+#: Same shape as the transport marker, for the same reason.
+_AUDIENCE_BLOCK_RE = re.compile(
+    r"[ \t]*<!--\s*loregarden:audience=(?P<audience>\w+)\s*-->\n"
+    r"(?P<body>.*?)"
+    r"[ \t]*<!--\s*/loregarden:audience\s*-->\n?",
     re.DOTALL,
 )
 
@@ -111,6 +141,14 @@ def resolve_control_plane_transport(
     return ControlPlaneTransport.MCP
 
 
+class _CursorMcpServer(BaseModel):
+    """One server entry in cursor's ``mcp.json``; only its headers are read."""
+
+    model_config = ConfigDict(extra="allow")
+
+    headers: dict[str, str] = {}
+
+
 class _CursorMcpConfig(BaseModel):
     """The one part of cursor's ``mcp.json`` this process reads."""
 
@@ -126,6 +164,12 @@ def cursor_config_names_loregarden(project_root: Path) -> bool:
     can only pre-approve what those files already name. Blobert has neither, so
     every blobert cursor run was told its MCP tools were pre-configured, got
     "MCP server does not exist: loregarden", and improvised raw JSON-RPC.
+
+    An entry that does not forward ``CURSOR_RUN_IDENTITY_HEADERS`` does not
+    count: its calls reach the server as no run, so a run's own spec edits read
+    as the spec changing under it (lg-work-model-2853 hit the rework cap on
+    that) and the stage deny-list never applies. The CLI carries the identity
+    in its environment, so that run gets the CLI transport instead.
     """
     return any(
         _names_loregarden(path)
@@ -146,7 +190,8 @@ def _names_loregarden(config_path: Path) -> bool:
         )
         return False
     try:
-        config = _CursorMcpConfig.model_validate_json(text)
+        named = _CursorMcpConfig.model_validate_json(text).mcpServers.get(MCP_SERVER_NAME)
+        entry = None if named is None else _CursorMcpServer.model_validate(named)
     except ValidationError:
         # cursor cannot load it either, so the CLI transport is the true answer;
         # the warning is what tells the operator their config is broken.
@@ -156,7 +201,23 @@ def _names_loregarden(config_path: Path) -> bool:
             exc_info=True,
         )
         return False
-    return MCP_SERVER_NAME in config.mcpServers
+    if entry is None:
+        return False
+    missing = {
+        name: value
+        for name, value in CURSOR_RUN_IDENTITY_HEADERS.items()
+        if entry.headers.get(name) != value
+    }
+    if missing:
+        logger.warning(
+            "Cursor MCP config %s names %s but does not forward the run's identity "
+            "(headers %s); this run gets the CLI transport, which carries it",
+            config_path,
+            MCP_SERVER_NAME,
+            json.dumps(missing),
+        )
+        return False
+    return True
 
 
 def tool_reference(name: str, transport: ControlPlaneTransport) -> str:
@@ -245,14 +306,17 @@ def _default_mcp_transport() -> str:
     return "http"
 
 
-def _orchestration_headers(*, orchestrated: bool, run_id: str) -> dict[str, str]:
+def _orchestration_headers(
+    *, orchestrated: bool, run_id: str, chat_run_id: str = ""
+) -> dict[str, str]:
     """What an HTTP MCP client sends to say which supervised run it belongs to.
 
     The run id rides only beside the orchestrated flag: a chat or terminal
-    session has no run whose memory writes it could claim.
+    session has no run whose memory writes it could claim. A chat turn sends its
+    own turn's id under a header of its own instead (`mcp.caller.CHAT_RUN_HEADER`).
     """
     if not orchestrated:
-        return {}
+        return {CHAT_RUN_HEADER: chat_run_id} if chat_run_id else {}
     headers = {ORCHESTRATED_HEADER: "1"}
     if run_id:
         headers[RUN_ID_HEADER] = run_id
@@ -271,7 +335,12 @@ def supervised_run_env(run_id: str) -> dict[str, str]:
     return env
 
 
-def _stdio_server_env(*, orchestrated: bool, run_id: str) -> dict[str, str]:
+def chat_turn_env(chat_run_id: str) -> dict[str, str]:
+    """The environment that marks a process as belonging to chat turn ``chat_run_id``."""
+    return {CHAT_RUN_ENV: chat_run_id} if chat_run_id else {}
+
+
+def _stdio_server_env(*, orchestrated: bool, run_id: str, chat_run_id: str = "") -> dict[str, str]:
     """The stdio counterpart of `_orchestration_headers`, plus the in-process wiring."""
     env = {
         "LOREGARDEN_MCP_INPROCESS": "1",
@@ -279,19 +348,25 @@ def _stdio_server_env(*, orchestrated: bool, run_id: str) -> dict[str, str]:
     }
     if orchestrated:
         env.update(supervised_run_env(run_id))
+    else:
+        env.update(chat_turn_env(chat_run_id))
     return env
 
 
-def loregarden_mcp_server_entry(*, orchestrated: bool = False, run_id: str = "") -> dict[str, Any]:
+def loregarden_mcp_server_entry(
+    *, orchestrated: bool = False, run_id: str = "", chat_run_id: str = ""
+) -> dict[str, Any]:
     transport = _default_mcp_transport()
     if transport == "http":
         entry: dict[str, Any] = {"type": "http", "url": resolve_mcp_url()}
-        headers = _orchestration_headers(orchestrated=orchestrated, run_id=run_id)
+        headers = _orchestration_headers(
+            orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
+        )
         if headers:
             entry["headers"] = headers
         return entry
     script = settings.repo_root / "scripts" / "mcp-server.sh"
-    env = _stdio_server_env(orchestrated=orchestrated, run_id=run_id)
+    env = _stdio_server_env(orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id)
     return {
         "type": "stdio",
         "command": str(script),
@@ -306,6 +381,7 @@ def loregarden_mcp_cli_config_json(
     orchestrated: bool = False,
     run_id: str = "",
     granted_servers: Sequence[str] | None = None,
+    chat_run_id: str = "",
 ) -> str:
     """Claude Code `--mcp-config` payload (full settings shape with mcpServers).
 
@@ -344,7 +420,9 @@ def loregarden_mcp_cli_config_json(
                 logger.info("MCP servers withheld by agent grant: %s", ", ".join(dropped))
             registered = {name: entry for name, entry in registered.items() if name in allowed}
         servers.update(registered)
-    servers[MCP_SERVER_NAME] = loregarden_mcp_server_entry(orchestrated=orchestrated, run_id=run_id)
+    servers[MCP_SERVER_NAME] = loregarden_mcp_server_entry(
+        orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
+    )
     return json.dumps({"mcpServers": servers})
 
 
@@ -352,7 +430,9 @@ def mcp_cli_injection_enabled() -> bool:
     return os.environ.get("LOREGARDEN_DISABLE_MCP_CLI", "").lower() not in {"1", "true", "yes"}
 
 
-def _opencode_mcp_server_entry(*, orchestrated: bool, run_id: str) -> dict[str, Any]:
+def _opencode_mcp_server_entry(
+    *, orchestrated: bool, run_id: str, chat_run_id: str = ""
+) -> dict[str, Any]:
     """Loregarden's entry in OpenCode's own MCP config vocabulary.
 
     OpenCode names the two transports ``remote``/``local`` and puts a stdio
@@ -360,7 +440,9 @@ def _opencode_mcp_server_entry(*, orchestrated: bool, run_id: str) -> dict[str, 
     none of which matches the shape ``loregarden_mcp_server_entry`` renders for
     Claude Code. Translating here keeps that difference in one place.
     """
-    entry = loregarden_mcp_server_entry(orchestrated=orchestrated, run_id=run_id)
+    entry = loregarden_mcp_server_entry(
+        orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
+    )
     if entry["type"] == "http":
         remote: dict[str, Any] = {"type": "remote", "url": entry["url"], "enabled": True}
         if entry.get("headers"):
@@ -374,7 +456,9 @@ def _opencode_mcp_server_entry(*, orchestrated: bool, run_id: str) -> dict[str, 
     }
 
 
-def loregarden_mcp_opencode_config_json(*, orchestrated: bool = False, run_id: str = "") -> str:
+def loregarden_mcp_opencode_config_json(
+    *, orchestrated: bool = False, run_id: str = "", chat_run_id: str = ""
+) -> str:
     """``OPENCODE_CONFIG_CONTENT`` payload wiring Loregarden's MCP server in.
 
     OpenCode has no ``--mcp-config`` flag; an inline config is the only per-run
@@ -388,14 +472,16 @@ def loregarden_mcp_opencode_config_json(*, orchestrated: bool = False, run_id: s
         {
             "mcp": {
                 MCP_SERVER_NAME: _opencode_mcp_server_entry(
-                    orchestrated=orchestrated, run_id=run_id
+                    orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
                 )
             }
         }
     )
 
 
-def mcp_cli_env(*, adapter: str, orchestrated: bool = False, run_id: str = "") -> dict[str, str]:
+def mcp_cli_env(
+    *, adapter: str, orchestrated: bool = False, run_id: str = "", chat_run_id: str = ""
+) -> dict[str, str]:
     """Environment an agent subprocess needs to see Loregarden's MCP server.
 
     The argv-based counterpart is ``append_mcp_cli_args``; opencode is the one
@@ -406,7 +492,7 @@ def mcp_cli_env(*, adapter: str, orchestrated: bool = False, run_id: str = "") -
         return {}
     return {
         "OPENCODE_CONFIG_CONTENT": loregarden_mcp_opencode_config_json(
-            orchestrated=orchestrated, run_id=run_id
+            orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
         )
     }
 
@@ -419,6 +505,7 @@ def append_mcp_cli_args(
     orchestrated: bool = False,
     run_id: str = "",
     granted_servers: Sequence[str] | None = None,
+    chat_run_id: str = "",
 ) -> None:
     """Inject Loregarden MCP into headless Claude/Cursor/Codex agent subprocesses.
 
@@ -426,8 +513,10 @@ def append_mcp_cli_args(
     MCP dispatch layer). Chat surfaces — triage, Home, branch triage, Ticket
     Studio — must pass ``orchestrated=False`` so interactive MCP stays open.
     ``run_id`` names the supervised run, so memory writes record where they came
-    from. cursor cannot carry it: it reads its MCP servers from its own config,
-    and receives only ``--approve-mcps`` here.
+    from. ``chat_run_id`` names a chat turn instead (never beside ``orchestrated``),
+    so a stage that chat checks out is recorded as its own. cursor cannot take it here: it reads its MCP servers from its own
+    config, which forwards the run's environment as headers
+    (``CURSOR_RUN_IDENTITY_HEADERS``), and receives only ``--approve-mcps``.
 
     ``granted_servers`` is an agent's per-agent server grant; only the claude
     adapter can express it, because only claude receives the server list as argv.
@@ -448,6 +537,7 @@ def append_mcp_cli_args(
                     orchestrated=orchestrated,
                     run_id=run_id,
                     granted_servers=granted_servers,
+                    chat_run_id=chat_run_id,
                 ),
             ]
         )
@@ -459,7 +549,7 @@ def append_mcp_cli_args(
         # Chat and stage runs share that need — only the orchestrated env flag
         # differs (pipeline deny list).
         script = settings.repo_root / "scripts" / "mcp-server.sh"
-        env = _stdio_server_env(orchestrated=orchestrated, run_id=run_id)
+        env = _stdio_server_env(orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id)
         argv.extend(
             [
                 "-c",
@@ -524,15 +614,94 @@ def load_ui_primitives_doc(agent_context_dir: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def load_stage_report_contract_doc(agent_context_dir: Path) -> str:
-    """Body of the workflow-enforcement module's STAGE REPORT CONTRACT section.
+def select_audience_blocks(text: str, audience: ContractAudience) -> str:
+    """Keep the unmarked passages and the ones marked for ``audience``.
+
+    A marker naming an audience that does not exist would drop its passage for
+    every run, which is a prompt quietly missing rules rather than a short one,
+    so it raises.
+    """
+    known = {member.value for member in ContractAudience}
+
+    def _keep(match: re.Match[str]) -> str:
+        if match.group("audience") not in known:
+            raise ValueError(
+                f"stage-report contract names unknown audience {match.group('audience')!r}"
+            )
+        return match.group("body") if match.group("audience") == audience.value else ""
+
+    return _AUDIENCE_BLOCK_RE.sub(_keep, text)
+
+
+#: Workspace agent_context dirs already warned about falling back, so the
+#: warning is once per process rather than once per dispatch.
+_contract_fallback_warned: set[str] = set()
+
+
+class StageReportContract(BaseModel):
+    """The STAGE REPORT CONTRACT section an agent is given, and where it came from.
+
+    ``text`` is empty only when neither the workspace nor this control plane has
+    the section. ``fallback`` is True when the workspace's own copy lacked it and
+    this control plane's was used instead.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    text: str
+    source: Path | None
+    fallback: bool
+
+
+def resolve_stage_report_contract(
+    agent_context_dir: Path, *, audience: ContractAudience
+) -> StageReportContract:
+    """The workspace's STAGE REPORT CONTRACT section, or this control plane's.
+
+    The workspace's own copy wins when it has the section: a workspace may have
+    tuned it. When it does not, this control plane's copy is used rather than
+    an empty contract, because no installer carries the module into other
+    workspaces: loremaker's had no such section, and every one of its stages
+    parked at preflight before an agent ran (2026-11-22). The doctor
+    check reports the fallback as a warning, so the gap stays visible.
+    """
+    own = agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL
+    text = _contract_section(own, audience)
+    if text:
+        return StageReportContract(text=text, source=own, fallback=False)
+    shared = settings.agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL
+    if shared.resolve() == own.resolve():
+        return StageReportContract(text="", source=None, fallback=False)
+    text = _contract_section(shared, audience)
+    if not text:
+        return StageReportContract(text="", source=None, fallback=False)
+    return StageReportContract(text=text, source=shared, fallback=True)
+
+
+def load_stage_report_contract_doc(agent_context_dir: Path, *, audience: ContractAudience) -> str:
+    """Body of the workflow-enforcement module's STAGE REPORT CONTRACT section, for ``audience``.
 
     Only that section is injected. The rest of the module is v1-era and
     contradicts the run context agents are already given — it points them at
     ticket markdown files that do not exist, and pins a stage enum that predates
-    `workflow_templates`, whose values would poison `reroute_to_stage`.
+    `workflow_templates`, whose values would poison `reroute_to_stage`. Within it,
+    the rules only a judging stage uses (findings, rechecks, when a reject
+    stands) reach only a judging stage. Falls back to this control plane's copy
+    (`resolve_stage_report_contract`).
     """
-    path = agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL
+    contract = resolve_stage_report_contract(agent_context_dir, audience=audience)
+    if contract.fallback and str(agent_context_dir) not in _contract_fallback_warned:
+        _contract_fallback_warned.add(str(agent_context_dir))
+        logger.warning(
+            "%s has no %s section; agents get this control plane's copy from %s",
+            agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL,
+            STAGE_REPORT_SECTION_TITLE,
+            contract.source,
+        )
+    return contract.text
+
+
+def _contract_section(path: Path, audience: ContractAudience) -> str:
     if not path.is_file():
         return ""
     # Dividers split the module into alternating title and body chunks, so the
@@ -540,7 +709,7 @@ def load_stage_report_contract_doc(agent_context_dir: Path) -> str:
     chunks = _SECTION_DIVIDER_RE.split(path.read_text(encoding="utf-8"))
     for index, chunk in enumerate(chunks[:-1]):
         if chunk.strip().startswith(STAGE_REPORT_SECTION_TITLE):
-            return chunks[index + 1].strip()
+            return select_audience_blocks(chunks[index + 1], audience).strip()
     return ""
 
 
@@ -624,7 +793,13 @@ def build_mcp_run_context(
     workspace: Workspace,
     stage_def: WorkflowStageDef | None = None,
     transport: ControlPlaneTransport,
+    offer_stage_ask: bool = False,
 ) -> str:
+    """The control-plane block of a stage prompt.
+
+    ``offer_stage_ask`` is False for a judging stage, which the ask tool refuses
+    (`services.stage_ask`): telling it about the tool would invite a refusal.
+    """
     lines = [
         *_transport_header_lines(transport),
         "",
@@ -646,6 +821,7 @@ def build_mcp_run_context(
         + " and optional `search`, `parent_external_id`, or `state` filters",
         "- `loregarden_get_ticket` responses include a `hierarchy` block "
         "(parent, siblings, children)",
+        *_stage_ask_lines(ticket, transport, offer=offer_stage_ask),
         "",
         f"- ticket_id: `{ticket.id}`",
         f"- external_id: `{ticket.external_id}`",
@@ -682,6 +858,26 @@ def build_mcp_run_context(
     return "\n".join(lines)
 
 
+def _stage_ask_lines(ticket: Ticket, transport: ControlPlaneTransport, *, offer: bool) -> list[str]:
+    if not offer:
+        return []
+    call = tool_invocation(
+        "loregarden_ask_earlier_stage",
+        transport,
+        {
+            "ticket_id": ticket.external_id,
+            "stage_key": "<earlier stage>",
+            "question": "<one question>",
+        },
+    )
+    return [
+        "",
+        "**Ask an earlier stage instead of re-deriving it:** when you need a fact an earlier "
+        "stage on this ticket found, or why it decided something, ask its session: " + call + ".",
+        "It answers read-only from what it did, within a few minutes; the call waits for it.",
+    ]
+
+
 def _handoff_section_lines(
     stage_def: WorkflowStageDef | None, transport: ControlPlaneTransport
 ) -> list[str]:
@@ -711,8 +907,9 @@ def _handoff_section_lines(
         f"{tool_reference('loregarden_write_handoff', transport)} "
         "(structured `checklist`, not hand-written YAML). It renders canonical schema, computes the "
         "counters, validates against the workspace handoff gate, and returns violations on FAIL so you "
-        "fix and retry before the orchestrator runs the blocking transition gate. Use the exact "
-        "`item_key`/`item` labels from the frozen catalog for your `(from_agent → to_agent)` pair.",
+        "fix and retry before the orchestrator runs the blocking transition gate. Write the "
+        "`(from_agent → to_agent)` pair the run context names under *Your handoff pair*, with the "
+        "frozen catalog's exact `item_key`/`item` labels when it has an entry for that pair.",
     ]
 
 

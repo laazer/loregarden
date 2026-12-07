@@ -40,6 +40,7 @@ from loregarden.services.repair_brief import repair_brief_for
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds
+from tests.source_ast import parse_source
 
 PARALLEL_STAGE = "script_review"
 
@@ -291,8 +292,9 @@ BLOCK_WRITERS: dict[str, str] = {
         "dispatch (a denied permission, a scope denial) and the run it is inside then finishes "
         "through complete_run, which settles the block with the run's own message"
     ),
-    "api/orchestration.py:callback_block": "delegates: orchestration_callbacks.block_ticket",
-    "mcp/tools.py:execute_tool": "delegates: orchestration_callbacks.block_ticket",
+    "services/operations/run_callbacks.py:_block_ticket": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/approval_resolution.py:apply_park_resolution": (
         "exempt: a person rejected the park, so the block is their own decision, taken in the "
         "inbox item that is still in front of them — there is nothing to classify for them and "
@@ -320,26 +322,50 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/gate_recovery.py:_block_after_gate_failure": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
+    "services/gate_recovery.py:_park_on_unrun_gate": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/gate_parked_sweep.py:block_parked": "settles",
+    "services/parent_gate_budget.py:block_spent": "settles",
     "services/unasked_awaits.py:block_unasked_awaits": "settles",
     "services/orchestration_callbacks.py:pause_for_rework_decision": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
     "services/parallel_stage.py:_block_on_checkout_failure": "settles",
+    "services/parallel_stage.py:_block_on_environment_fault": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
+    "services/parallel_stage.py:_park_on_usage_limit": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/parallel_stage.py:_route_parallel_stage_failures": "settles",
     "services/parallel_stage.py:reconcile_parallel_stage": "settles",
     "services/run_completion.py:_reroute_or_block_for_rework": "settles",
     "services/run_completion.py:settle_stage_after_failed_completion": "settles",
     "services/run_completion.py:_block_for_usage_limit": "settles",
     "services/run_completion.py:_parked_for_network": "settles",
+    "services/run_completion.py:_settled_by_provider_fallback": "settles",
     "services/run_completion.py:_advance_clean_exit": "settles",
     "services/run_completion.py:_held_for_operation_criteria": "settles",
     "services/run_completion.py:_rearmed_for_transient_retry": "settles",
     "services/run_completion.py:advance_stage_after_run": "settles",
     "services/run_completion.py:_block_on_report": "settles",
     "services/run_service.py:settle_stranded_stages": "settles",
+    "services/run_service.py:_hold_idle_ticket": "delegates: orchestration_callbacks.block_ticket",
+    "services/queue_repair_settle.py:reblock_settled": (
+        "exempt: it restores a block that was already settled when it first blocked, with the "
+        "kind recorded then; the lane hold that re-armed it was that settlement's repair, and "
+        "it only ends once the hold's caps refuse another attempt, so a fresh settlement would "
+        "arm the very repair turn that was just refused"
+    ),
     "services/criterion_gate.py:_block": "delegates: orchestration_callbacks.block_ticket",
     "services/readiness_gate.py:block_if_unready": "delegates: orchestration_callbacks.block_ticket",
+    "services/readiness_gate.py:_hold_for_workspace": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
+    "services/readiness_gate.py:_hold_for_answers": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/stage_retry_budget.py:enforce_stage_retry_budget": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
@@ -411,7 +437,7 @@ def _sources() -> dict[str, str]:
 
 @functools.cache
 def _tree(relative: str) -> ast.Module:
-    return ast.parse(_sources()[relative], filename=relative)
+    return parse_source(_sources()[relative], relative)
 
 
 def _trees_mentioning(*needles: str) -> list[tuple[str, ast.Module]]:
@@ -443,6 +469,7 @@ def _discovered_block_writers() -> dict[str, bool]:
     return found
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_block_writer_is_enumerated_and_answers_for_its_block():
     """AC6. A new path that leaves a ticket blocked must say which it is."""
     discovered = _discovered_block_writers()

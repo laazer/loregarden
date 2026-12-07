@@ -22,10 +22,12 @@ worktrees has no business being either.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
@@ -51,6 +53,7 @@ from lore_eden.instances import (
 from loregarden.config import settings
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.path_resolve import resolve_sqlite_path, sqlite_url_for_path
+from loregarden.services.review_kit import snapshot_captures
 from loregarden.services.signal_relay import SignalRelay, Terminated
 from loregarden.services.workspace_instance_templates import WorkspaceTemplateSource
 
@@ -124,16 +127,109 @@ def _worktree_param() -> tuple[TemplateParam, dict[str, Worktree]]:
     )
 
 
-def snapshot_database(target: Path) -> None:
+#: Pages per `Connection.backup` step, and it must stay -1: one step, holding
+#: the source read lock for the whole copy.
+#:
+#: Any N > 0 releases that lock between steps, and SQLite then restarts the
+#: entire backup whenever an EXTERNAL process writes the source. Both callers
+#: copy a live-written database, so that restart is the normal case, not the
+#: edge: measured on a 615 MB source with a writer committing every 50 ms,
+#: `remaining` went back UP 1087 times and the copy finished only once the
+#: writer stopped, at 61 s, against 0.21 s for -1. The live database is 8.1 GB
+#: and takes ~240 s to copy while the dev server writes its WAL in 13 of every
+#: 19 seconds, so a stepped copy could never converge at all.
+#: `test_the_database_copy_converges_while_main_keeps_writing` holds this.
+SNAPSHOT_BACKUP_PAGES = -1
+
+#: How often the progress watcher stats the destination. The caller does the
+#: rate limiting on top of this (see `sandbox_snapshot`, which prints at most
+#: one line per 2 s and only on a TTY); one `stat` twice a second costs nothing.
+PROGRESS_POLL_SECONDS = 0.5
+
+#: sqlite3's own `Connection.backup(progress=…)` signature: (status, remaining,
+#: pagecount). `pagecount` is the total, so the first call already carries the
+#: size of the whole copy.
+BackupProgress = Callable[[int, int, int], None]
+
+
+def _page_geometry(connection: sqlite3.Connection) -> tuple[int, int]:
+    """The source's ``(page_count, page_size)``, known before the first byte moves."""
+    pages = connection.execute("PRAGMA page_count").fetchone()[0]
+    size = connection.execute("PRAGMA page_size").fetchone()[0]
+    return int(pages), int(size)
+
+
+@contextlib.contextmanager
+def _progress_watcher(
+    target: Path, pagecount: int, page_size: int, progress: BackupProgress | None
+) -> Iterator[None]:
+    """Report the copy's real progress from the destination's measured growth.
+
+    A single-step backup cannot report through sqlite's own callback — that
+    fires once, on completion, which is the four minutes of silence this
+    replaces. The destination does grow throughout the step, though, because
+    the destination pager spills to the file as its cache fills: measured
+    18.7 → 53.2 → 87.8 → 123.2 MB across one 123 MB copy. So the fraction
+    reported here is read from the bytes actually on disk over a page count
+    known up front — a true percentage, not a spinner.
+
+    The callback keeps sqlite's own ``(status, remaining, pagecount)`` shape, so
+    a caller cannot tell where the numbers came from and needs no change.
+    """
+    if progress is None or pagecount <= 0 or page_size <= 0:
+        yield
+        return
+
+    stop = threading.Event()
+
+    def watch() -> None:
+        while not stop.wait(PROGRESS_POLL_SECONDS):
+            try:
+                written = target.stat().st_size // page_size
+            # silent-ok: the destination does not exist until the backup's first
+            # spill, and the next poll 0.5 s later reads it; the copy's own
+            # failure is raised by `backup` on the calling thread regardless.
+            except OSError:
+                continue
+            # The file exists, empty, from the moment the backup opens it, so a
+            # poll that lands before the first spill measures nothing written.
+            # That is not a reading: it would report 0% as if it were measured.
+            if written == 0:
+                continue
+            progress(0, max(pagecount - written, 0), pagecount)
+
+    thread = threading.Thread(target=watch, name="snapshot-progress", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=PROGRESS_POLL_SECONDS * 4)
+
+
+def snapshot_database(target: Path, *, progress: BackupProgress | None = None) -> None:
     """A consistent copy of main's database, taken while main keeps writing.
 
     Through SQLite's backup API rather than a file copy: a copy of a WAL
     database taken mid-write can be torn, and one missing its ``-wal`` file is
     missing whatever has not been checkpointed yet.
+
+    The copy is one `backup` step (`SNAPSHOT_BACKUP_PAGES` is -1), which holds
+    the source read lock throughout, so an external writer cannot restart it.
+    That is what makes it converge against a source main is still writing.
+
+    ``progress`` keeps sqlite's own ``(status, remaining, pagecount)`` shape,
+    but a single step would only fire it on completion — which is the four
+    minutes of total silence this replaced. So it is driven instead from the
+    destination's measured growth over the source's page count, which is known
+    before the first byte moves: a true percentage rather than a spinner. See
+    `_progress_watcher`.
     """
     source = resolve_sqlite_path(settings.database_url, settings.repo_root)
     with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as src, sqlite3.connect(target) as dst:
-        src.backup(dst)
+        pagecount, page_size = _page_geometry(src)
+        with _progress_watcher(target, pagecount, page_size, progress):
+            src.backup(dst, pages=SNAPSHOT_BACKUP_PAGES)
 
 
 class ServerTemplate:
@@ -167,8 +263,10 @@ class ServerTemplate:
         if not (server_dir / "pyproject.toml").is_file():
             raise TemplateParamError(f"{tree.path} has no server/pyproject.toml to run")
         db_path = ctx.instance_dir / "loregarden.db"
+        captures_dir = ctx.instance_dir / "review-captures"
         if DatabaseMode(values["database"]) == DatabaseMode.SNAPSHOT:
             snapshot_database(db_path)
+            snapshot_captures(captures_dir)
         return LaunchSpec(
             project=PROJECT,
             name=request.name or f"server-{tree.branch or tree.path.name}",
@@ -196,6 +294,7 @@ class ServerTemplate:
                 # inherited these would write its experiments into it.
                 "LOREGARDEN_OBSIDIAN_VAULT_DIR": "",
                 "LOREGARDEN_MEMORY_SQLITE_URL": "",
+                "LOREGARDEN_REVIEW_CAPTURES_DIR": str(captures_dir),
             },
             port_range=SERVER_PORT_RANGE,
             health_path="/health",
@@ -251,6 +350,19 @@ class ClientTemplate:
             command=[
                 "sh",
                 "-c",
+                # The node preflight comes first, and any non-zero exit stops
+                # the command: under a Node older than client/package.json
+                # engines.node, Vite dies on syntax it cannot parse and still
+                # exits 0, so the instance would report only a readiness
+                # timeout naming neither Node nor the version needed. Refused
+                # here, a bad node costs neither an `npm ci` nor a Vite start,
+                # and the checker's own stderr (version found, range required)
+                # is inherited into the instance log. The range is the
+                # checker's to read from client/package.json; it is never
+                # copied into Python. Non-zero rather than exit 1, because the
+                # checker's exit 2 ("cannot check the Node version") is no
+                # evidence the bad state was avoided.
+                "node scripts/check-node-version.cjs || exit $?; "
                 'test -d node_modules || npm ci; exec npm run dev -- --host "$1" --port "$2" --strictPort',
                 "vite",
                 "{host}",

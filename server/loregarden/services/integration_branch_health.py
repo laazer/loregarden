@@ -34,19 +34,22 @@ from pathlib import Path
 
 from loregarden.core.state_machine import StateMachine
 from loregarden.db.session import engine
-from loregarden.models.domain import Ticket, Workspace
+from loregarden.models.domain import Approval, ApprovalKind, Ticket, Workspace
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
 from loregarden.services.git_automation_config import base_branch
 from loregarden.services.git_merge_noco import MergeOutcome, merge_preview
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.integration_conflict_card import (
+    CONFLICT_CARD_PREFIX,
     clear_integration_conflict,
+    conflict_card_title,
     report_integration_conflict,
 )
 from loregarden.services.integration_merge_agent import merge_base_by_agent
 from loregarden.services.integration_merge_budget import merge_turn_refusal
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
+from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.work_landed import work_is_on
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
@@ -134,6 +137,52 @@ def _preview(repo_root: Path, branch_sha: str, base_sha: str) -> MergeOutcome:
         if cached.ok or cached.conflicted:
             _PREVIEWS[key] = cached
     return cached
+
+
+def refuse_closing_conflicted(session: Session, approval: Approval) -> None:
+    """Raise `ValueError` when ``approval`` is a conflict card whose branch still conflicts.
+
+    The card closes itself once the branch takes its base, so closing it by hand
+    only ever hides a conflict that is still there. lor-shared-groundwork-52's
+    card was closed six times in ninety minutes with the conflict unresolved;
+    each close was followed by the next child's cut filing it again, and the
+    tree's children stayed blocked behind it the whole time. A card whose
+    branch is gone is closable: deleting the branch is how a tree is abandoned.
+    """
+    if approval.kind is not ApprovalKind.HUMAN_ACTION or not approval.title.startswith(
+        CONFLICT_CARD_PREFIX
+    ):
+        return
+    root = session.get(Ticket, approval.ticket_id) if approval.ticket_id else None
+    workspace = workspace_for_ticket(session, root) if root else None
+    if root is None or workspace is None:
+        logger.warning(
+            "Conflict card %s names no ticket or workspace; not checking it", approval.id
+        )
+        return
+    repo_root = resolve_workspace_root(workspace)
+    if not (repo_root / ".git").exists():
+        return
+    base = base_branch(workspace)
+    tips = _tips(repo_root, base)
+    base_sha = tips.pop(base, "")
+    branch = next((name for name in tips if conflict_card_title(name, base) == approval.title), "")
+    if not branch or not base_sha:
+        return
+    outcome = _preview(repo_root, tips[branch], base_sha)
+    if outcome.conflicted:
+        raise ValueError(
+            f"`{branch}` still cannot take `{base}` (conflicts in "
+            f"{', '.join(outcome.conflicted_files) or 'files git did not name'}), so closing "
+            "this card would leave every stage run in the tree refusing to start with nothing "
+            f"saying why. Merge `{base}` into `{branch}` and the card closes by itself; to "
+            f"abandon the tree, delete `{branch}` first."
+        )
+    if not outcome.ok:
+        raise ValueError(
+            f"Could not check whether `{branch}` takes `{base}` yet ({outcome.detail}), so this "
+            "card stays open. Try again once git can read the repository."
+        )
 
 
 def check_workspace(session: Session, workspace: Workspace) -> list[BranchHealth]:

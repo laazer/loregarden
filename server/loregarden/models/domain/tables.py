@@ -5,14 +5,13 @@ from datetime import datetime
 from uuid import uuid4
 
 from loregarden.models.domain.block_kinds import BlockKind
-from loregarden.models.domain.chat_enums import BaxterChatScope
+from loregarden.models.domain.chat_enums import BaxterChatScope, ChatThreadMode
 from loregarden.models.domain.enums import (
     DEFAULT_COMPATIBILITY_POSTURE,
     ApprovalKind,
     ApprovalStatus,
     BoundaryVerdict,
     BtwStatus,
-    CycleStatus,
     EventType,
     ExternalHarness,
     MemoryBriefingAssembly,
@@ -37,7 +36,9 @@ from loregarden.models.domain.enums import (
     utcnow,
 )
 from loregarden.models.domain.process_enums import AgentTransport
+from loregarden.models.domain.provider_fallback_enums import ProviderUnavailableCause
 from loregarden.models.domain.work_item_types import WorkItemType
+from loregarden.models.domain.work_kinds import WorkKind
 from sqlalchemy import CheckConstraint, Column, Index, UniqueConstraint
 from sqlalchemy.orm import deferred
 from sqlmodel import AutoString, Field, SQLModel
@@ -77,6 +78,10 @@ class Workspace(SQLModel, table=True):
     lmstudio_effort: str = ""
     opencode_effort: str = ""
     permission_allowlist_json: str = "[]"
+    #: The ordered providers a stage run moves to when its own is unavailable:
+    #: a JSON list of `FallbackChainEntry`. "[]" keeps one provider, then park
+    #: or block. See `services.provider_fallback`.
+    cli_fallback_chain_json: str = "[]"
     # Workspace-wide default; a ticket or any of its ancestors may override it.
     compatibility_posture: str = DEFAULT_COMPATIBILITY_POSTURE.value
     created_at: datetime = Field(default_factory=utcnow)
@@ -84,20 +89,6 @@ class Workspace(SQLModel, table=True):
     # lists it apart from the active ones. Display only: its tickets, runs and
     # instances are untouched, and restoring clears it.
     archived_at: datetime | None = None
-
-
-class Cycle(SQLModel, table=True):
-    __tablename__ = "cycles"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    workspace_id: str = Field(foreign_key="workspaces.id", index=True)
-    name: str
-    status: CycleStatus = Field(
-        default=CycleStatus.PLANNED,
-        sa_column=str_enum_column(CycleStatus, CycleStatus.PLANNED),
-    )
-    goal: str = ""
-    created_at: datetime = Field(default_factory=utcnow)
 
 
 class WorkflowTemplate(SQLModel, table=True):
@@ -190,13 +181,41 @@ class Ticket(SQLModel, table=True):
         sa_column=str_enum_column(WorkItemType, WorkItemType.TASK, index=True),
     )
     parent_ticket_id: str | None = Field(default=None, foreign_key="tickets.id", index=True)
-    cycle_id: str | None = Field(default=None, foreign_key="cycles.id", index=True)
+    # Work model (design 2.1): what the work is for, independent of depth.
+    kind: WorkKind = Field(
+        default=WorkKind.BUILD, sa_column=str_enum_column(WorkKind, WorkKind.BUILD, index=True)
+    )
+    # An unknown region: estimate range + risk record, no runnable work yet.
+    is_conceptual: bool = Field(default=False)
+    # Cycles, integer; both set or both null (services.piece_model).
+    estimate_low_cycles: int | None = None
+    estimate_high_cycles: int | None = None
+    #: The point estimate snapshotted when the conceptual flag was cleared, which
+    #: actual cycles are compared against. Null until the piece is resolved; the
+    #: range bounds above stay, so the original uncertainty remains auditable.
+    baseline_estimate_cycles: int | None = None
+    #: What showed the approach was tried or built, not only reasoned: a
+    #: `ValidationReference` as JSON (`models.domain.start_hold`). Blank means
+    #: unset; any shape other than the two discriminated ones is refused on clear.
+    validation_reference_json: str = ""
+    risk_cause: str = ""
+    risk_effect: str = ""
+    risk_impact: str = ""
+    # Descendants' work lands on this ticket's branch; its subtree sits in one workspace.
+    is_integration_point: bool = Field(default=False)
+    # A standing Inventory area: never completes, holds no blueprint.
+    is_theme: bool = Field(default=False)
     acceptance_criteria_json: str = "[]"
     #: The criteria an operator has ticked off, by text (services.acceptance_criteria).
     checked_criteria_json: str = "[]"
     #: What the spec ruled out of this ticket's scope, each entry with its reason;
     #: same shape as the criteria. Reviewers check findings against it (scope_round).
     out_of_scope_json: str = "[]"
+    #: Why this ticket's own branch changes nothing by design (its deliverable
+    #: lands in another repository, say). Non-empty, the stages that declare the
+    #: diff as an input run without one (`stage_readiness`); empty, an empty
+    #: branch at such a stage blocks it.
+    no_diff_reason: str = ""
     #: Free-form labels, a JSON array of strings (see services.ticket_tags for the
     #: one place they are normalized). Not a table: tags carry no attributes of
     #: their own and are only ever read alongside the ticket that owns them.
@@ -497,22 +516,49 @@ class AgentRun(SQLModel, table=True):
     )
     #: Why a failed run failed, in the block vocabulary: `HARNESS` when it never
     #: got to do the work (a CLI usage limit, auth, a spawn failure, loregarden's
-    #: own crash), `WORK` when it did and the result was refused. Written by the
-    #: integration merge turn, whose attempt budget counts only `WORK`
-    #: (lg-milestone-that-959). Null on success and on runs that do not record it.
+    #: own crash), `WORK` when it did and the result was refused, `CONFLICT` when
+    #: its checkout could not take its target. Written with the status by
+    #: `services.run_failure.set_run_status`, the only writer of FAILED; the
+    #: integration merge turn's attempt budget counts only `WORK`
+    #: (lg-milestone-that-959). Null on any other status.
     failure_kind: BlockKind | None = Field(
         default=None,
         sa_column=str_enum_column(BlockKind, nullable=True),
+    )
+    #: Set on a run dispatched on a fallback-chain provider: the provider its
+    #: stage moved off, the one it moved to, and why (`services.provider_fallback`).
+    #: "" / None on a run that did not switch.
+    fallback_from_adapter: str = ""
+    fallback_to_adapter: str = ""
+    fallback_cause: ProviderUnavailableCause | None = Field(
+        default=None,
+        sa_column=str_enum_column(ProviderUnavailableCause, nullable=True),
     )
     #: The CLI session this run's turn ran in, read from its `result` envelope
     #: (claude, cursor). "" when it reported none. A rework round may resume it.
     cli_session_id: str = ""
     #: Set on a rework round (`services/rework_resume`): the rework finding it
     #: answers, and either the run whose session it resumed or why it ran fresh.
-    #: All three "" means the run was not a rework round.
+    #: All three "" means the run was not a rework round. An ask (`asked_by_run_id`)
+    #: also sets `resumed_from_run_id`, to the earlier run it asked.
     rework_feedback_id: str = ""
     resumed_from_run_id: str = ""
     resume_skip_reason: str = ""
+    #: The agent group this run dispatched; "" for an ungrouped run (`agent_run_groups`).
+    agent_group_key: str = ""
+    #: JSON list of the step keys this run was given, in order; "[]" when ungrouped.
+    covered_stage_keys_json: str = "[]"
+    #: What this run told the stages after it (its report's `notes_for_next_stage`):
+    #: files, symbols and gotchas they would otherwise rediscover (`stage_digest`).
+    next_stage_notes: str = ""
+    #: Set on an ask (`services/stage_ask`): the stage run that asked the earlier
+    #: stage whose session this run resumed (`resumed_from_run_id`). "" otherwise.
+    asked_by_run_id: str = ""
+    #: Set on an external-harness stage run a ticket chat checked out
+    #: (`begin_external_stage` called from a Baxter turn): that turn's run id.
+    #: The chat is the writer behind such a run, so it is not shut out of the
+    #: worktree by it (`triage_service.resolve_ticket_chat_mode`). "" otherwise.
+    checked_out_by_run_id: str = ""
     #: Lane and attempt this dispatch was keyed by, and when it was first executed (`dispatch_key`).
     dispatch_key: str = ""
     execution_claimed_at: datetime | None = None
@@ -911,7 +957,6 @@ class StudioAgent(SQLModel, table=True):
     name: str
     description: str = ""
     role_body: str = ""
-    adapter: str = "claude"
     default_model: str = ""
     timeout: int = Field(default=600, ge=30)
     default_skill: str = ""
@@ -1159,6 +1204,9 @@ class BaxterChatSession(SQLModel, table=True):
     initiative_id: str | None = Field(default=None, foreign_key="tickets.id", index=True)
     # The ticket this thread's feature loop builds, or None when it runs none.
     feature_ticket_id: str | None = Field(default=None, foreign_key="tickets.id", index=True)
+    # What the thread is for; a research thread gets read-only tools (see
+    # `services.baxter_chat_research`).
+    mode: ChatThreadMode = Field(sa_column=str_enum_column(ChatThreadMode, ChatThreadMode.GENERAL))
     # Derived from the first operator message unless the operator renames it.
     title: str = ""
     runtime_json: str = "{}"

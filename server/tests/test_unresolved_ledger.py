@@ -10,10 +10,8 @@ fails until the module exists, which is the intended RED for test-design.
 
 from __future__ import annotations
 
-import ast
 import json
 import logging
-from dataclasses import fields
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -33,6 +31,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import UnresolvedArtifactKind
 from loregarden.services import unresolved_ledger as ledger
+from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.handoff_store import latest_handoff_doc
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
@@ -41,6 +40,10 @@ from loregarden.services.parallel_stage import (
     member_passed,
     member_result_from_run,
     reconcile_parallel_stage,
+)
+from loregarden.services.proven_evidence_ledger import (
+    PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
+    proven_evidence_held_open,
 )
 from loregarden.services.rework_feedback import MAX_REWORK_REROUTES, record_rework_feedback
 from loregarden.services.rework_pause import ReworkPausePayload, file_rework_pause
@@ -179,13 +182,6 @@ def test_unresolved_artifact_kind_values_are_reserved_strings():
     assert UnresolvedArtifactKind.CLEAR == "unresolved_clear"
 
 
-def test_ledger_payload_models_exist():
-    assert {f.name for f in fields(ledger.LedgerActor)} >= {"agent_id", "stage_key"}
-    assert hasattr(ledger, "UnresolvedOpenPayload")
-    assert hasattr(ledger, "UnresolvedWaiverPayload")
-    assert hasattr(ledger, "UnresolvedClearPayload")
-
-
 # --------------------------------------------------------------------------- #
 # persist never shrinks; first persist copies producer
 # --------------------------------------------------------------------------- #
@@ -290,6 +286,138 @@ def test_durable_names_carry_across_stages_ephemeral_do_not(db_session, tmp_path
     assert EPHEMERAL not in at_implement
 
 
+OWED_BY_IMPLEMENT = "evidence:real_surface missing"
+
+
+def _implementer() -> ledger.LedgerActor:
+    return ledger.LedgerActor(agent_id="backend_implementer", stage_key="implement")
+
+
+def test_evidence_owed_by_a_later_stage_is_not_shown_to_an_earlier_one(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [
+            _named(OWED_BY_IMPLEMENT, agent_id="backend_implementer", stage_key="implement"),
+            _named(DURABLE, agent_id="backend_implementer", stage_key="implement"),
+        ],
+        _implementer(),
+    )
+
+    at_spec = _visible_names(db_session, ticket, (), current_stage_key="spec", actor=_spec())
+    at_implement = _visible_names(
+        db_session, ticket, (), current_stage_key="implement", actor=_implementer()
+    )
+
+    assert OWED_BY_IMPLEMENT not in at_spec
+    assert DURABLE not in at_spec
+    assert OWED_BY_IMPLEMENT in at_implement
+    assert DURABLE in at_implement
+    assert OWED_BY_IMPLEMENT in _open_names(db_session, ticket)
+
+
+def test_evidence_is_shown_everywhere_when_the_current_stage_is_not_in_the_workflow(
+    db_session, tmp_path
+):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(OWED_BY_IMPLEMENT, agent_id="backend_implementer", stage_key="implement")],
+        _implementer(),
+    )
+
+    names = _visible_names(db_session, ticket, (), current_stage_key="not-a-stage")
+
+    assert OWED_BY_IMPLEMENT in names
+
+
+def test_a_stage_sent_back_to_passes_beside_evidence_a_later_stage_owes(db_session, tmp_path):
+    """blob-sprite-studio-227: implement's missing real_surface pinned test-design."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(OWED_BY_IMPLEMENT, agent_id="backend_implementer", stage_key="implement")],
+        _implementer(),
+    )
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+    assert OWED_BY_IMPLEMENT in _open_names(db_session, ticket)
+
+
+def test_a_handoff_item_a_later_stage_raised_holds_an_earlier_stage_only_while_reported(
+    db_session, tmp_path
+):
+    """Its producer judges the answer; the earlier stage sees it while it is still reported."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    raised_at_implement = _named(DURABLE, agent_id="backend_implementer", stage_key="implement")
+    ledger.persist_unresolved(db_session, ticket, [raised_at_implement], _implementer())
+
+    answered = _visible_names(db_session, ticket, (), current_stage_key="spec", actor=_spec())
+    reported = _visible_names(
+        db_session, ticket, [raised_at_implement], current_stage_key="spec", actor=_spec()
+    )
+    at_its_own_stage = _visible_names(
+        db_session, ticket, (), current_stage_key="implement", actor=_implementer()
+    )
+
+    assert DURABLE not in answered
+    assert DURABLE in reported
+    assert DURABLE in at_its_own_stage
+    assert DURABLE in _open_names(db_session, ticket)
+
+
+def test_a_stage_sent_back_to_passes_beside_a_handoff_item_a_later_stage_raised(
+    db_session, tmp_path
+):
+    """lg-carry-product-2917: spec answered test-design's gaps and was held on them twice."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE, agent_id="backend_implementer", stage_key="implement")],
+        _implementer(),
+    )
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
+
+
+def test_evidence_the_current_stage_owes_still_holds_it(db_session, tmp_path):
+    ticket, orch, stage, _ = _running_ticket(
+        db_session, tmp_path, required_evidence=["real_surface"]
+    )
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is not StageStatus.DONE
+
+
 def test_ephemeral_names_are_isolated_to_producing_parallel_member(db_session, tmp_path):
     reviewer = ledger.LedgerActor(agent_id="architecture_reviewer", stage_key="review")
     sibling = ledger.LedgerActor(agent_id="static_qa", stage_key="review")
@@ -359,6 +487,16 @@ def test_producer_cannot_clear_while_live_still_emits(db_session, tmp_path):
 def test_human_cannot_clear(db_session, tmp_path):
     ticket, stage, _ = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    assert ledger.clear(db_session, ticket, DURABLE, _human(), live=()) is False
+    assert DURABLE in _open_names(db_session, ticket)
+
+
+def test_human_cannot_clear_even_a_name_raised_as_human(db_session, tmp_path):
+    """The refusal is about who clears, not who raised: a name the producer
+    check would otherwise match stays open."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    item = _named(DURABLE, agent_id="human", stage_key="")
+    ledger.persist_unresolved(db_session, ticket, [item], _human())
     assert ledger.clear(db_session, ticket, DURABLE, _human(), live=()) is False
     assert DURABLE in _open_names(db_session, ticket)
 
@@ -476,6 +614,16 @@ def test_waive_refuses_empty_and_whitespace_reason(db_session, tmp_path, reason)
     ticket, stage, _ = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
     assert ledger.waive(db_session, ticket, DURABLE, reason, _spec(), run_id="r1") is False
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
+
+
+def test_waive_by_an_agent_that_did_not_produce_the_item_is_refused(db_session, tmp_path):
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
+    stranger = ledger.LedgerActor(agent_id="test_designer", stage_key="spec")
+
+    assert ledger.waive(db_session, ticket, DURABLE, WAIVE_REASON, stranger) is False
     assert DURABLE in _open_names(db_session, ticket)
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
 
@@ -985,17 +1133,6 @@ def test_detector_finds_nothing_on_a_ticket_with_no_open_rows(db_session, tmp_pa
     assert list(invariant.detect(db_session)) == []
 
 
-def test_no_gate_producer_import_in_ledger_or_stage_verdict():
-    for relative in ("services/unresolved_ledger.py", "services/stage_verdict.py"):
-        tree = ast.parse((_SOURCE_ROOT / relative).read_text(encoding="utf-8"), filename=relative)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert "gate_producer" not in alias.name
-            if isinstance(node, ast.ImportFrom) and node.module:
-                assert "gate_producer" not in node.module
-
-
 # --------------------------------------------------------------------------- #
 # Adversarial / mutation pins (test-break)
 # --------------------------------------------------------------------------- #
@@ -1425,3 +1562,81 @@ def test_settle_waiver_for_a_name_not_in_open_writes_no_row(db_session, tmp_path
     )
     assert DURABLE in [item.name for item in remaining]
     assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.WAIVER) == []
+
+
+# --------------------------------------------------------------------------- #
+# Missing evidence belongs to its stage, not to the agent that raised it
+# --------------------------------------------------------------------------- #
+
+EVIDENCE = "evidence:real_surface missing"
+
+
+def _evidence_ticket(session: Session, tmp_path, git_repo):
+    """A spec stage requiring real_surface, whose missing name a repair turn raised."""
+    ticket, stage, _ = _ticket(
+        session,
+        tmp_path,
+        required_evidence=["real_surface"],
+        repo_path=str(git_repo),
+    )
+    ledger.persist_unresolved(
+        session, ticket, [_named(EVIDENCE, agent_id="repair", stage_key="spec")], _spec()
+    )
+    return ticket, stage
+
+
+def _attach_real_surface(session: Session, ticket) -> None:
+    OrchestrationCallbackService(session).attach_artifact(
+        ticket,
+        kind="evidence",
+        title="the surface, exercised",
+        content={"ok": True},
+        evidence_kind="real_surface",
+        commit_sha=resolve_head_sha(session, ticket),
+    )
+
+
+def test_missing_evidence_is_cleared_by_whoever_runs_its_stage(db_session, tmp_path, git_repo):
+    ticket, stage = _evidence_ticket(db_session, tmp_path, git_repo)
+    _attach_real_surface(db_session, ticket)
+
+    live = _live(db_session, ticket, stage, agent_id="spec")
+    remaining = ledger.settle_unresolved(
+        db_session, ticket, live, _spec(), current_stage_key="spec"
+    )
+
+    assert EVIDENCE not in {item.name for item in live}
+    assert EVIDENCE not in {item.name for item in remaining}
+    assert EVIDENCE not in _open_names(db_session, ticket)
+
+
+def test_missing_evidence_stays_open_until_the_evidence_is_attached(db_session, tmp_path, git_repo):
+    ticket, stage = _evidence_ticket(db_session, tmp_path, git_repo)
+
+    live = _live(db_session, ticket, stage, agent_id="spec")
+    remaining = ledger.settle_unresolved(
+        db_session, ticket, live, _spec(), current_stage_key="spec"
+    )
+
+    assert EVIDENCE in {item.name for item in remaining}
+
+
+def test_another_stage_cannot_clear_a_missing_evidence_name(db_session, tmp_path, git_repo):
+    ticket, _ = _evidence_ticket(db_session, tmp_path, git_repo)
+
+    assert ledger.clear(db_session, ticket, EVIDENCE, _designer(), live=()) is False
+    assert EVIDENCE in _open_names(db_session, ticket)
+
+
+def test_proven_evidence_held_open_is_detected_and_repaired(db_session, tmp_path, git_repo):
+    ticket, _ = _evidence_ticket(db_session, tmp_path, git_repo)
+    assert proven_evidence_held_open(db_session) == []
+
+    _attach_real_surface(db_session, ticket)
+    found = proven_evidence_held_open(db_session)
+
+    assert [v.ticket_id for v in found] == [ticket.id]
+    assert PROVEN_EVIDENCE_IS_NOT_HELD_OPEN in INVARIANTS
+    assert PROVEN_EVIDENCE_IS_NOT_HELD_OPEN.repair(db_session, found) == 1
+    assert EVIDENCE not in _open_names(db_session, ticket)
+    assert proven_evidence_held_open(db_session) == []

@@ -8,7 +8,6 @@ what `origin/main` ships.
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 from unittest import mock
@@ -31,9 +30,9 @@ from loregarden.models.domain import DoctorCheck, DoctorStatus, Workspace
 from loregarden.services import doctor
 from loregarden.services.git_subprocess import run_git
 from sqlmodel import select
+from tests.repo_paths import REPO_ROOT
 
 ROOT = "0151_ticket_criteria_checked"
-REPO_ROOT = Path(os.environ.get("LOREGARDEN_REPO_ROOT") or Path(__file__).resolve().parents[2])
 
 
 def _noop(conn) -> None:
@@ -190,6 +189,7 @@ def test_no_merged_id_has_been_renamed_or_removed():
     when they are missing is deliberate — skipping would make the one check
     that sees a rename optional.
     """
+    # branch-rule: a migration id main has shipped is never renamed or removed
     fork_point = run_git(
         ["merge-base", "HEAD", SHIPPED_REF],
         cwd=REPO_ROOT,

@@ -39,6 +39,8 @@ from loregarden.services.branch_names import (
 from loregarden.services.git_automation_config import enabled_steps
 from loregarden.services.git_subprocess import run_gh, run_git
 from loregarden.services.orchestration_profile import GitAutomationConfig
+from loregarden.services.own_tree_files import excluding_own_files
+from loregarden.services.push_checkout import PushCheckoutError, push_checkout
 from loregarden.services.workspace_paths import resolve_run_root, resolve_workspace_root
 from sqlmodel import Session
 
@@ -171,7 +173,7 @@ def _fail_text(result: subprocess.CompletedProcess, fallback: str) -> str:
 
 
 def _commit(repo_root: Path, subject: PublishSubject) -> StepResult:
-    add = _git(["add", "-A"], repo_root)
+    add = _git(["add", "-A", *excluding_own_files(repo_root)], repo_root)
     if add.returncode != 0:
         return StepResult("commit", False, _fail_text(add, "git add failed"))
 
@@ -228,16 +230,42 @@ def push_commit_as(
         held = listed.stdout.split()[0] if listed.stdout.split() else ""
     else:
         held = lease
-    push = run_git(
-        ["push", f"--force-with-lease={ref}:{held}", "origin", f"{head}:{ref}"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        env={**os.environ, PUSH_STAGED_ENV: head, PUSH_STAGED_BASE_ENV: base},
-    )
+    try:
+        # From a checkout on ``head``, not ``repo_root``: the pre-push hook reads
+        # the checkout's lefthook.yml, and the primary checkout may be behind or
+        # dirty (services/push_checkout.py).
+        with push_checkout(repo_root, head) as checkout:
+            push = run_git(  # py-org: allow-ref-write - a PR branch on the remote, leased on the head just read; integration_branch_moves governs integration branches, not PR heads
+                ["push", f"--force-with-lease={ref}:{held}", "origin", f"{head}:{ref}"],
+                cwd=checkout,
+                capture_output=True,
+                text=True,
+                env={**os.environ, PUSH_STAGED_ENV: head, PUSH_STAGED_BASE_ENV: base},
+            )
+    except PushCheckoutError as exc:
+        return StepResult("push", False, f"could not check out {head[:12]} to push from: {exc}")
     if push.returncode != 0:
-        return StepResult("push", False, _fail_text(push, "git push failed"))
+        return StepResult("push", False, _push_failure(push))
     return StepResult("push", True, f"pushed {head[:12]} as {branch}")
+
+
+#: How much of a refused push's stdout the failure keeps: the end of a pre-push
+#: hook's report, which names the command that failed and why.
+_HOOK_TAIL_LINES = 15
+
+
+def _push_failure(push: subprocess.CompletedProcess[str]) -> str:
+    """Git's own refusal, then the end of what a pre-push hook printed.
+
+    Git writes "failed to push some refs" to stderr, while lefthook reports the
+    failing command on stdout; the stderr alone left blobert#117 saying only
+    that six pushes failed, never that its pre-push suite had refused them.
+    """
+    refusal = _fail_text(push, "git push failed")
+    tail = (push.stdout or "").strip().splitlines()[-_HOOK_TAIL_LINES:]
+    if not tail or not push.stderr:
+        return refusal
+    return refusal + "\npre-push output ends:\n" + "\n".join(tail)
 
 
 def _gh(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:

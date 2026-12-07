@@ -34,6 +34,9 @@ class _GitHub:
             raise GitHubReadError("gh timed out after 30s")
         return list(REQUIRED)
 
+    def commit_checks(self, sha: str) -> list[GhCheck]:
+        return []
+
     def read_pull_request(self, number: int) -> StagedPullRequest:
         return StagedPullRequest(
             number=number,
@@ -117,6 +120,36 @@ def test_the_waiting_head_says_what_it_waits_on(client, queue):
     assert by_id[head_id]["wait"] == MergeQueueWait.CHECKS_RUNNING.value
     assert by_id[head_id]["is_head"] and not by_id[behind_id]["is_head"]
     assert by_id[head_id]["can_withdraw"], "waiting on checks is cancellable"
+
+
+def test_each_entry_says_how_many_are_ahead_of_it(client, isolated_db, queue):
+    head_id, behind_id = queue
+    with Session(isolated_db) as session:
+        behind = session.get(MergeQueueEntry, behind_id)
+        transition(session, behind, MergeQueueState.QUEUED, state=MergeQueueState.WITHDRAWN)
+        ws = session.exec(select(Workspace).where(Workspace.slug == "mq")).one()
+        ticket = session.exec(select(Ticket).where(Ticket.external_id == "lg-1")).one()
+        last = enqueue(
+            session,
+            ticket,
+            ws,
+            Candidate(
+                9,
+                "https://github.com/o/r/pull/9",
+                "publish/integration/lg-1",
+                "integration/lg-1",
+                "d" * 40,
+                "main",
+            ),
+        ).entry
+        last_id = last.id
+
+    listed = client.get("/api/merge-queue/mq").json()
+    ahead = {entry["id"]: entry["ahead"] for entry in listed["entries"]}
+
+    assert ahead == {head_id: 0, last_id: 1, behind_id: 0}, "a withdrawn entry holds no place"
+    detail = client.get(f"/api/merge-queue/entries/{last_id}?live=false").json()
+    assert detail["ahead"] == 1
 
 
 def test_the_heads_detail_reads_its_checks_live(client, queue):
@@ -274,3 +307,115 @@ def test_the_overview_lists_each_workspace_that_has_held_an_entry(client, isolat
 
     assert [view["workspace_slug"] for view in body["queues"]] == ["mq"]
     assert [entry["pr_number"] for entry in body["queues"][0]["entries"]] == [7, 8]
+
+
+def _gh_view(pr_number: int, *, returncode: int = 0, stderr: str = ""):
+    payload = {
+        "number": pr_number,
+        "url": f"https://github.com/o/r/pull/{pr_number}",
+        "title": "Rename the editor",
+        "state": "OPEN",
+        "headRefName": "publish/integration/lg-1",
+        "statusCheckRollup": [
+            {"name": "Server (Python)", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        ],
+    }
+    proc = mock.Mock(
+        returncode=returncode, stdout="" if returncode else json.dumps(payload), stderr=stderr
+    )
+    return mock.patch("loregarden.services.ticket_pull_request.run_gh", return_value=proc)
+
+
+def test_pr_cycle_reads_the_branchs_pr_and_its_queue_entry(client, queue):
+    head_id, _ = queue
+    with _gh_view(7) as run_gh:
+        response = client.get(
+            "/api/merge-queue/mq/pr-cycle", params={"branch": "publish/integration/lg-1"}
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert run_gh.call_args.args[0][:3] == ["pr", "view", "publish/integration/lg-1"]
+    assert body["pull_request"]["lookup"] == "found"
+    assert body["pull_request"]["pull_request"]["checks"] == [
+        {"name": "Server (Python)", "outcome": "passing", "url": ""}
+    ]
+    assert body["entry"]["id"] == head_id
+    assert body["entry"]["state"] == "testing"
+
+
+def test_pr_cycle_asks_by_number_when_given_one(client, queue):
+    _, behind_id = queue
+    with _gh_view(8) as run_gh:
+        response = client.get(
+            "/api/merge-queue/mq/pr-cycle", params={"branch": "x", "pr_number": 8}
+        )
+
+    assert run_gh.call_args.args[0][:3] == ["pr", "view", "8"]
+    assert response.json()["entry"]["id"] == behind_id
+
+
+def test_pr_cycle_for_a_pr_never_queued_has_no_entry(client, queue):
+    with _gh_view(99):
+        body = client.get("/api/merge-queue/mq/pr-cycle", params={"branch": "chat/x"}).json()
+
+    assert body["pull_request"]["lookup"] == "found"
+    assert body["entry"] is None
+
+
+def test_pr_cycle_keeps_no_pr_apart_from_a_failed_read(client, queue):
+    with _gh_view(0, returncode=1, stderr='no pull requests found for branch "chat/x"'):
+        none = client.get("/api/merge-queue/mq/pr-cycle", params={"branch": "chat/x"}).json()
+    with _gh_view(0, returncode=1, stderr="HTTP 502: bad gateway"):
+        failed = client.get("/api/merge-queue/mq/pr-cycle", params={"branch": "chat/x"}).json()
+
+    assert none["pull_request"] == {"lookup": "none", "pull_request": None, "error": ""}
+    assert failed["pull_request"]["lookup"] == "failed"
+    assert failed["pull_request"]["error"] == "HTTP 502: bad gateway"
+    assert failed["entry"] is None
+
+
+def test_pr_cycle_for_an_unknown_workspace_is_a_404(client):
+    assert client.get("/api/merge-queue/nope/pr-cycle", params={"branch": "x"}).status_code == 404
+
+
+def _ticket_in_another_workspace(isolated_db) -> str:
+    with Session(isolated_db) as session:
+        other = Workspace(slug="other", name="other", repo_path="/nonexistent")
+        session.add(other)
+        session.commit()
+        ticket = Ticket(
+            external_id="ot-1",
+            workspace_id=other.id,
+            title="elsewhere",
+            work_item_type=WorkItemType.FEATURE,
+        )
+        session.add(ticket)
+        session.commit()
+        return ticket.id
+
+
+@pytest.mark.parametrize("by", ["id", "external_id"])
+def test_enqueue_refuses_a_ticket_from_another_workspace_rather_than_queue_it_here(
+    client, isolated_db, queue, by
+):
+    """The route once queued whatever ticket it resolved under the URL's workspace."""
+    ticket_id = _ticket_in_another_workspace(isolated_db)
+    with (
+        mock.patch.object(
+            merge_queue_requests, "published_branch", return_value=("integration/ot-1", "e" * 40)
+        ),
+        mock.patch.object(merge_queue_requests, "GhQueueGitHub") as gh,
+    ):
+        gh.return_value.open_pull_request.return_value = (9, "https://github.com/o/r/pull/9")
+        response = client.post(
+            "/api/merge-queue/mq/entries",
+            json={"ticket_id": ticket_id if by == "id" else "ot-1"},
+        )
+
+    assert response.status_code == 400, response.text
+    with Session(isolated_db) as session:
+        queued = session.exec(
+            select(MergeQueueEntry).where(MergeQueueEntry.ticket_id == ticket_id)
+        ).all()
+    assert queued == []

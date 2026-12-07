@@ -3,6 +3,29 @@
 from datetime import datetime, timezone
 from enum import Enum, StrEnum
 
+# Re-exported so `models.domain.enums` stays the one address for a domain
+# vocabulary; they live next door only because this module hit its size cap.
+from loregarden.models.domain.doctor_enums import (
+    DoctorCheck as DoctorCheck,
+)
+from loregarden.models.domain.doctor_enums import (
+    DoctorStatus as DoctorStatus,
+)
+from loregarden.models.domain.memory_enums import (
+    MemoryBriefingAssembly as MemoryBriefingAssembly,
+)
+from loregarden.models.domain.memory_enums import (
+    MemoryBriefingOutcome as MemoryBriefingOutcome,
+)
+from loregarden.models.domain.memory_enums import (
+    MemoryStoreKind as MemoryStoreKind,
+)
+from loregarden.models.domain.memory_enums import (
+    MemoryStoreState as MemoryStoreState,
+)
+from loregarden.models.domain.memory_enums import (
+    RetrievalEmptiness as RetrievalEmptiness,
+)
 from sqlalchemy import Column
 from sqlalchemy import Enum as SAEnum
 
@@ -247,12 +270,6 @@ COMPATIBILITY_POSTURE_CONTRACT: dict[CompatibilityPosture, str] = {
 }
 
 
-class CycleStatus(str, Enum):
-    PLANNED = "planned"
-    ACTIVE = "active"
-    COMPLETED = "completed"
-
-
 class StageStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
@@ -286,88 +303,36 @@ class RunStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
-class DoctorStatus(str, Enum):
-    """A doctor check's outcome. WARN exists because several of these matter only
-    in a running dev loop, and failing a dispatch over one would be worse than
-    the condition it reports."""
+class SnapshotPhase(str, Enum):
+    """The two copies `loregarden sandbox snapshot` makes, in order.
 
-    PASS = "pass"
-    WARN = "warn"
-    FAIL = "fail"
-
-
-class DoctorCheck(str, Enum):
-    """The environment traps this control plane hits repeatedly.
-
-    Each one has cost a real run and each is currently prevented by an agent
-    remembering it, which is the thing worth replacing. See `services.doctor`.
+    Named because the original failure was one line of SQLite wording that said
+    which *library call* failed and not which copy — and the two have very
+    different costs, the database being a measured ~4 minutes against a memory
+    graph's fraction of a second. Every human line the snapshot prints carries
+    one of these as its prefix.
     """
 
-    #: `core.bare` true in a working checkout — every work-tree git operation
-    #: then fails with a misleading exit-128 checkout error.
-    GIT_CORE_BARE = "git_core_bare"
-    #: GIT_DIR / GIT_WORK_TREE in the ambient environment, where they beat `cwd`
-    #: and point work at the wrong repository.
-    GIT_ENV_LEAK = "git_env_leak"
-    #: The database resolved relative to a worktree, which answers every ticket
-    #: query with a silent zero instead of an error.
-    DB_RESOLUTION = "db_resolution"
-    #: A migration applied under an id the build no longer registers. Branches
-    #: claim the next free number when they are WRITTEN and main moves before
-    #: they MERGE, so renumbering on rebase is routine here — five collisions in
-    #: one day, 2026-09-10. The renumbered migration then runs a SECOND time
-    #: under its new id, which is survivable only while every migration happens
-    #: to be idempotent, and nothing enforces that (lg-workflow-integrity-712).
-    MIGRATION_LEDGER = "migration_ledger"
-    #: Two `db/versions/` migrations that follow the same id. Two branches
-    #: merged against one tip with no textual conflict, so the build orders them
-    #: by id — which need not be the order the live database applied them in.
-    MIGRATION_CHAIN = "migration_chain"
+    #: The review screenshots, copied first and cheapest. It prints no line of
+    #: its own on the happy path — AC4 fixes the two prefixes a *human line* may
+    #: carry — but a failure here is labelled like any other, because an
+    #: unlabelled one reached the operator as a raw `shutil.Error` tuple repr.
+    CAPTURES = "captures"
+    DATABASE = "database"
+    MEMORY = "memory"
 
-    #: Backend `.py` edits newer than the reload sentinel, so a running dev
-    #: server is still serving the code the fix replaced.
-    BACKEND_RELOAD_SENTINEL = "backend_reload_sentinel"
-    #: No usable credential for the configured agent CLI, which reports "not
-    #: logged in" in a way that reads as a code bug.
-    CLI_CREDENTIALS = "cli_credentials"
-    #: Where the branch stands against its remote.
-    GIT_PORTABILITY = "git_portability"
-    #: A repository with no commit at all, which several git helpers assume away.
-    REPO_HAS_COMMIT = "repo_has_commit"
-    #: The stage-report contract reaches the agent's prompt empty, so every
-    #: stage in the workspace fails on a report it was never told how to write.
-    STAGE_REPORT_CONTRACT = "stage_report_contract"
-    #: A toolchain the execution tree declares it needs but has not installed —
-    #: a `package.json` with no `node_modules`, and the like.
-    TOOLCHAIN_INSTALLED = "toolchain_installed"
-    #: The git directory the run must write to is not writable, so the agent
-    #: produces work it can never stage.
-    GIT_WRITABLE = "git_writable"
-    #: A configured transition-gate command that does not resolve from the
-    #: directory the agent will run it in.
-    GATE_COMMANDS_RESOLVE = "gate_commands_resolve"
-    #: A Studio draft that no longer matches the template it publishes to, so
-    #: pressing publish would roll the live workflow back. Nobody opens Studio
-    #: between a template-editing migration and the next publish, so this is the
-    #: only thing that reports it.
-    STUDIO_DRAFT_DRIFT = "studio_draft_drift"
-    #: The docker capacity ledger cannot see the machine it is booking, or holds
-    #: leases it is unable to reap because the probe itself failed. Both make the
-    #: ceiling a claim rather than a measurement.
-    DOCKER_CAPACITY = "docker_capacity"
-    #: Containers running that no lease and no configured baseline explains. The
-    #: ledger is advisory, so nothing else can tell a ledger everybody uses from
-    #: one everybody ignores — both report capacity free and reap nothing.
-    DOCKER_UNACCOUNTED = "docker_unaccounted"
-    #: tmux absent, so detached agent runs fall back to the file transport.
-    #: Survival is unaffected — that is the wrapper's job — but there is then no
-    #: session for an operator to attach to, and reported here so the fallback
-    #: is visible BEFORE a run rather than inferred from a column after one.
-    AGENT_DETACH_TRANSPORT = "agent_detach_transport"
-    #: Which `gh` account loregarden's PR, merge and issue calls act as. With
-    #: several signed in and none configured, it is whichever is active — one
-    #: here was read-only on every workspace repo while `git push` still worked.
-    GH_ACCOUNT = "gh_account"
+
+class MemoryGraphStatus(str, Enum):
+    """What became of one workspace directory's memory graph in a snapshot.
+
+    ABSENT and UNREADABLE are deliberately distinct: a workspace that has
+    recorded no memories has no graph and that is normal, while a graph file
+    that exists and is not a database is the fault worth naming.
+    """
+
+    COPIED = "copied"
+    ABSENT = "absent"
+    UNREADABLE = "unreadable"
 
 
 class PortabilityState(str, Enum):
@@ -489,10 +454,24 @@ class ArtifactKind(StrEnum):
     #: A ticket's answers for the PR "User-facing surfaces" section: the question,
     #: action and real data, or why nobody can see the change (`services.ux_answers`).
     UX_ANSWERS = "ux_answers"
+    #: One `visual_qa` lane's structured verdict: what it compared at what size,
+    #: an explicit empty at each severity, its accepted differences and baseline,
+    #: and its captures by id (`services.visual_qa_result`). Sits beside the
+    #: stage's `real_surface` evidence rather than replacing it.
+    VISUAL_QA_RESULT = "visual_qa_result"
+    #: What `loregarden_launch_instance` answered a ticket's run: ok, or the
+    #: manager's refusal and its kind (`services.instance_launch_record`). Lets the
+    #: visual lane's non-capture be confirmed as the machine's fault.
+    INSTANCE_LAUNCH = "instance_launch"
     #: A bug ticket's answers for the PR "Fix coverage" section: how rows already
     #: in the bad state are repaired, which invariant catches re-entry, which test
     #: proves prevention, and the learning (`services.fix_coverage`).
     FIX_COVERAGE = "fix_coverage"
+    #: One claim we believe without proof: the artifact it is owed, the fallback
+    #: named and not built, and the reason it joined the class
+    #: (`services.asserted_not_proven`). The column stays `str`, so this member
+    #: needs no migration.
+    ASSERTED_NOT_PROVEN = "asserted_not_proven"
     #: One landing's verification receipt: whether a suite ran against the tree
     #: this ticket landed, and what it said (`services.land_verification`). A
     #: kind of its own rather than a title convention, because the Outputs tab's
@@ -529,6 +508,11 @@ class StageBudgetArtifactKind(StrEnum):
     #: The ticket is parked until a provider's usage limit resets, and the
     #: reconcile pass resumes it then. See `services.usage_limit_wait`.
     USAGE_LIMIT_WAIT = "stage_usage_limit_wait"
+    #: One row per provider a stage moved off, keyed to the run that died, so a
+    #: (ticket, stage) never tries the same provider twice for the same cause,
+    #: and the orchestrator re-dispatches the stage it re-armed. See
+    #: `services.provider_fallback`.
+    PROVIDER_FALLBACK_TRIED = "stage_provider_fallback_tried"
 
 
 class GateFaultAttribution(StrEnum):
@@ -732,6 +716,9 @@ class RunUsageStatus(str, Enum):
 
     UNKNOWN is the empty string, so every row written before this column existed
     reads back as "nobody recorded a reason" rather than as a measurement.
+    NOT_RUN and INTERRUPTED close the same gap for settles that never had a
+    figure to parse: the CLI was never spawned, or it was live and the run was
+    reaped before a recorder ran (lg-cycles-one-2849).
     """
 
     UNKNOWN = ""
@@ -741,6 +728,10 @@ class RunUsageStatus(str, Enum):
     UNAVAILABLE = "unavailable"
     #: This adapter has no usage surface, so nothing was expected.
     UNSUPPORTED = "unsupported"
+    #: The run settled without a CLI turn ever being spawned.
+    NOT_RUN = "not_run"
+    #: A CLI turn was live and the run was reaped before usage was recorded.
+    INTERRUPTED = "interrupted"
 
 
 class StageVerdictChannel(str, Enum):
@@ -789,6 +780,9 @@ class ApprovalKind(str, Enum):
     #: way a CLI_QUESTION does, so the inbox renders it the same; resolving it
     #: records the choice as a checkpoint and requeues the ticket itself.
     BLOCK_DECISION = "block_decision"
+    #: A workflow agent's question it carried on past with a stated default
+    #: (`services.operator_questions`). Holds nothing until the gate does.
+    OPERATOR_QUESTION = "operator_question"
 
 
 class BlockOrigin(str, Enum):
@@ -899,6 +893,12 @@ class EventType(str, Enum):
     #: workspace gate. Distinct from the outcome events above: those record
     #: what happened, this records why (lg-workflow-integrity-734).
     ORCHESTRATOR_DECISION = "OrchestratorDecision"
+    #: A piece's conceptual flag cleared or re-set — the recorded "resolved"
+    #: moment and its legitimate reverse (design 2.1 §2.1). One event per
+    #: transition, append-only: the baseline and the validation reference
+    #: recorded on a clear are what a later cycle comparison reads, so a
+    #: history keeping only the latest state answers nothing.
+    PIECE_CONCEPTUAL_CHANGED = "PieceConceptualChanged"
 
 
 class QueueOperationType(str, Enum):
@@ -944,6 +944,26 @@ class GateOutcome(str, Enum):
     def reached_no_verdict(self) -> bool:
         """The gate could not say pass or fail: it never ran, or never finished."""
         return self in (GateOutcome.UNAVAILABLE, GateOutcome.TIMEOUT)
+
+
+class TransitionScriptVerdict(str, Enum):
+    """What a workspace's transition-gate script said about one stage edge.
+
+    `UNMODELED` is the one that matters: the script rejected the edge's *name*
+    ("invalid choice", "unknown transition"), so none of its gates ran for that
+    edge and the evaluation passes anyway. A stage renamed or added in the
+    workflow builder turns every edge the script keys by name into this, which
+    is how blob-sprite-studio-185's lint gate stopped running with nothing
+    saying so (lg-milestone-that-2831). It is recorded on the gate evaluation
+    rather than only logged, so the edge stays findable and the builder can warn.
+    """
+
+    #: The workspace has no transition script.
+    NOT_CONFIGURED = "not_configured"
+    #: The script accepted the edge and ran its gates (passed or failed).
+    MODELED = "modeled"
+    #: The script rejected the edge's name; none of its gates ran.
+    UNMODELED = "unmodeled"
 
 
 class GateFixTier(str, Enum):
@@ -1248,67 +1268,6 @@ class DevDocsError(StrEnum):
     INDEX_INVALID = "index_invalid"
 
 
-class MemoryBriefingOutcome(str, Enum):
-    """What one inherited-wisdom assembly actually did.
-
-    The distinction the whole briefing-telemetry ticket turns on is
-    ``STORE_ERROR``/``NO_STORE`` versus ``EMPTY``: a vault that would not open
-    and a vault that opened and held nothing produce the same empty prompt
-    section, and collapsing them is how retrieval stayed dead for a month
-    without anyone noticing.
-    """
-
-    BUILT = "built"
-    EMPTY = "empty"
-    STORE_ERROR = "store_error"
-    NO_STORE = "no_store"
-    SKIPPED = "skipped"
-
-
-class MemoryStoreKind(str, Enum):
-    """The stores a briefing reads, plus the factory that builds them.
-
-    ``CHECKPOINTS``, ``VAULT`` and ``GRAPH`` are real stores and are the only
-    keys ever present in ``store_states_json``. ``SERVICE`` is the store-factory
-    pseudo-store: it appears only in ``store_errors``, when
-    ``AgentMemoryService.from_settings()`` itself raised and no store was ever
-    reached.
-    """
-
-    CHECKPOINTS = "checkpoints"
-    VAULT = "vault"
-    GRAPH = "graph"
-    SERVICE = "service"
-
-
-class MemoryStoreState(str, Enum):
-    """What one store *was* during an assembly — never what its row count implies.
-
-    ``NOT_QUERIED`` is load-bearing. ``recall_related`` returns before touching
-    either recall store when the query tokenises to no terms, so neither READ
-    (nothing was read) nor UNCONFIGURED (the store exists) is true of it. It
-    never contributes to ``STORE_ERROR`` and never counts as READ.
-    """
-
-    READ = "read"
-    UNCONFIGURED = "unconfigured"
-    ERRORED = "errored"
-    NOT_QUERIED = "not_queried"
-
-
-class MemoryBriefingAssembly(str, Enum):
-    """Which prompt-assembly path built a briefing.
-
-    ``DISPATCH`` is supervised dispatch; ``RENDER`` is ``render_stage_prompt``,
-    which the terminal handoff also goes through. Two assemblies for one run is
-    a live path, and without this a legitimate pair is indistinguishable from a
-    double write.
-    """
-
-    DISPATCH = "dispatch"
-    RENDER = "render"
-
-
 class ChatSurface(StrEnum):
     """An operator-facing chat rail.
 
@@ -1371,7 +1330,6 @@ class ToolGrantWarningCode(StrEnum):
     otherwise accept a setting and change nothing.
     """
 
-    ADAPTER_IGNORES_GRANTS = "adapter_ignores_grants"
     AUTO_APPROVED_EXCLUDED = "auto_approved_excluded"
     ALL_MCP_EXCLUDED = "all_mcp_excluded"
     EMPTY_ALLOWLIST = "empty_allowlist"
@@ -1424,6 +1382,11 @@ class ChatAdvisoryCause(StrEnum):
     #: turn answers but does not act, so the two cannot collide. Clears itself
     #: when that run finishes.
     STAGE_RUN_IN_FLIGHT = "stage_run_in_flight"
+    #: A research thread: searches and reads other projects, records what it
+    #: finds, and never edits code. Working as intended, like ASIDE_OBSERVER.
+    RESEARCH_THREAD = "research_thread"
+    #: A research thread on an adapter that cannot be held to read-only tools.
+    ADAPTER_CANNOT_RESEARCH = "adapter_cannot_research"
 
 
 class ClassifyBasis(StrEnum):
@@ -1469,3 +1432,12 @@ class RemovalOutcome(StrEnum):
     #: Every premise held, the removal failed, and the checkout is now under an
     #: unguessable name that only the reported path knows.
     PARKED = "parked"
+
+
+class StudioPromptMode(StrEnum):
+    """Which instructions close a Ticket Studio scoper prompt."""
+
+    CHAT = "chat"
+    CLARIFY = "clarify"
+    SCOPE = "scope"
+    SURVEY = "survey"

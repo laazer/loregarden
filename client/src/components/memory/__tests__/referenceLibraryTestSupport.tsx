@@ -32,6 +32,9 @@ export const INITIATIVE = {
   milestones: [],
   progress: { resolved: 0, total: 0 },
   workspaces: ["loregarden"],
+  autopilot: false,
+  agents_running: 0,
+  active_tickets: [],
 } as Awaited<ReturnType<typeof api.initiatives>>[number];
 
 export function Path() {
@@ -102,5 +105,6 @@ export function installLibraryMocks() {
   mockApi.referenceLibrary.mockResolvedValue(LIBRARY);
   mockApi.referenceSource.mockResolvedValue(DEEP);
   mockApi.initiatives.mockResolvedValue([INITIATIVE]);
+  mockApi.referenceAreas.mockResolvedValue([]);
   mockApi.referenceTopics.mockResolvedValue(TOPICS);
 }

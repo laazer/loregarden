@@ -32,9 +32,13 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     WorkflowTemplate,
 )
+from loregarden.services.agent_group_runs import run_covered_keys
 from loregarden.services.capacity_errors import CapacityUnavailable
 from loregarden.services.capacity_line import renew_orchestration_lease, wait_while_line_moves
+from loregarden.services.docker_capacity import resolve_weights
 from loregarden.services.docker_leases import DockerReservation, release_lease, reserve
+from loregarden.services.run_cancellation import cancel_requested
+from loregarden.services.run_wait_log import RunWaitLog
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -101,16 +105,26 @@ def docker_capacity_for_stage(
 
     if reservation.state is DockerGrantState.QUEUED:
         orchestration_run_id = run.orchestration_run_id
+        run_id = run.id
+        lease_id = reservation.lease_id
+        log = RunWaitLog(run)
+
+        def on_poll() -> None:
+            # The log first: it writes on its own connection, which the renewal's
+            # uncommitted write would lock out.
+            log.waiting(session, lease_id)
+            if orchestration_run_id:
+                renew_orchestration_lease(session, orchestration_run_id)
+
         reservation = wait_while_line_moves(
             session,
             reservation,
             stall_seconds=budget,
-            on_poll=(
-                (lambda: renew_orchestration_lease(session, orchestration_run_id))
-                if orchestration_run_id
-                else None
-            ),
+            on_poll=on_poll,
+            stop_requested=lambda: cancel_requested(run_id),
         )
+        if reservation.granted:
+            log.granted()
 
     if not reservation.granted:
         # Give the place in line back rather than leaving a waiter nobody will
@@ -120,7 +134,7 @@ def docker_capacity_for_stage(
             release_lease(session, reservation.lease_id, reason=DockerLeaseEndReason.ABANDONED)
         raise DockerCapacityUnavailable(
             f"Stage {stage.key} needs {footprint.value} docker capacity and did not get it: "
-            f"nothing ahead in line finished for {budget:.0f}s — {reservation.message}"
+            f"the line stopped moving — {reservation.message}"
         )
 
     try:
@@ -136,7 +150,11 @@ def stage_def_for_run(session: Session, run: AgentRun) -> WorkflowStageDef | Non
     docstring — but it is logged, because "this stage declares no footprint" and
     "nobody could work out what this stage declares" are different facts.
     """
-    stage_key = (run.stage_key or "").strip()
+    return _stage_def(session, run, (run.stage_key or "").strip())
+
+
+def _stage_def(session: Session, run: AgentRun, stage_key: str) -> WorkflowStageDef | None:
+    """`stage_key`'s definition in the template `run`'s ticket runs under, or None (logged)."""
     if not stage_key or not run.ticket_id:
         return None
 
@@ -173,6 +191,67 @@ def stage_def_for_run(session: Session, run: AgentRun) -> WorkflowStageDef | Non
     return None
 
 
+def group_docker_def(session: Session, run: AgentRun) -> WorkflowStageDef | None:
+    """The heaviest docker footprint among a group run's covered steps, or None.
+
+    One run works every covered step, so it holds the largest claim any of them
+    declared, compared as (memory, cpus); a tie goes to the earliest step.
+    """
+    members = [_stage_def(session, run, key) for key in run_covered_keys(run)]
+    heaviest: WorkflowStageDef | None = None
+    heaviest_weights = (0, 0.0)
+    for member in members:
+        if member is None or member.docker_footprint is DockerFootprint.NONE:
+            continue
+        cpus, memory_mb = resolve_weights(
+            member.docker_footprint, cpus=member.docker_cpus, memory_mb=member.docker_memory_mb
+        )
+        if heaviest is None or (memory_mb, cpus) > heaviest_weights:
+            heaviest, heaviest_weights = member, (memory_mb, cpus)
+    return heaviest
+
+
+def _footprint_stage(session: Session, run: AgentRun) -> WorkflowStageDef | None:
+    """The footprint `run` holds: its lane's, its stage's, or its group's heaviest."""
+    if run_covered_keys(run):
+        return group_docker_def(session, run)
+    stage = stage_def_for_run(session, run)
+    return stage if stage is None else _lane_footprint(stage, run)
+
+
+def _lane_footprint(stage: WorkflowStageDef, run: AgentRun) -> WorkflowStageDef:
+    """`stage` priced for THIS LANE, where the run is one member of a parallel stage.
+
+    A parallel stage's members do different work. `review` runs an architecture
+    reviewer, a static analyser, a security reviewer and a visual lane that
+    drives a browser; only the last one starts anything. A footprint on the
+    stage is charged to all four, which makes the declared bound four times the
+    real one and serialises every review stage behind it on a busy machine. So
+    the matching member's declaration REPLACES the stage's rather than adding to
+    it: a lane that declares nothing books nothing, whatever its stage says.
+
+    A run whose agent is no member of the stage falls back to the stage's own
+    footprint. That is the group-run and misconfiguration case, and the fallback
+    direction is deliberate: a lookup that refused the dispatch would turn a
+    naming mismatch into an outage.
+    """
+    if not stage.parallel_agents:
+        return stage
+    lane = next(
+        (member for member in stage.parallel_agents if member.agent_id == (run.agent_id or "")),
+        None,
+    )
+    if lane is None:
+        return stage
+    return stage.model_copy(
+        update={
+            "docker_footprint": lane.docker_footprint,
+            "docker_cpus": lane.docker_cpus,
+            "docker_memory_mb": lane.docker_memory_mb,
+        }
+    )
+
+
 @contextmanager
 def stage_docker_capacity(session: Session, run: AgentRun) -> Iterator[DockerReservation | None]:
     """Hold whatever docker capacity this run's stage declared, for its duration.
@@ -181,7 +260,7 @@ def stage_docker_capacity(session: Session, run: AgentRun) -> Iterator[DockerRes
     the one signal that means "this run is still alive" on every execution path.
     Yields `None` for the overwhelmingly common stage that declared nothing.
     """
-    stage = stage_def_for_run(session, run)
+    stage = _footprint_stage(session, run)
     if stage is None or stage.docker_footprint is DockerFootprint.NONE:
         with nullcontext():
             yield None

@@ -52,7 +52,6 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.workflow_monitor import MonitorFinding, MonitorFindingView
 from loregarden.services.active_workspaces import active_workspaces
-from loregarden.services.builtin_orchestrator import STAGE_TIMEOUT_BUDGETS
 from loregarden.services.interruption_messages import CONTROL_PLANE_DEATH_MESSAGES
 from loregarden.services.monitor_escalation import escalate_recurring_findings
 from loregarden.services.monitor_harness_cluster import detect_harness_failure_clusters
@@ -64,9 +63,10 @@ from loregarden.services.orchestration_profile import (
 from loregarden.services.run_duration_stats import (
     MIN_SAMPLES,
     DurationStats,
-    load_duration_stats,
+    cached_duration_stats,
     load_stage_duration_profiles,
 )
+from loregarden.services.stage_timeouts import STAGE_TIMEOUT_BUDGETS
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.studio_routing import SKIP_CONDITIONS
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
@@ -290,13 +290,17 @@ def _detect_stalled_runs(runs: list[AgentRun], stats: DurationStats) -> list[Mon
                 condition=MonitorCondition.STALLED_RUN,
                 ticket_id=run.ticket_id,
                 stage_key=run.stage_key or "",
+                # Stated as the start, not the elapsed time. Text that grows on
+                # every sweep rewrote the finding and its escalation Bug's
+                # description every 30s for as long as the run stayed stalled;
+                # the page already shows how long the finding has stood.
                 summary=(
-                    f"Run has been RUNNING for {elapsed.total_seconds() / 3600:.1f}h, "
+                    f"Run started {started:%Y-%m-%d %H:%M} UTC is still RUNNING, "
                     f"past the {bound.total_seconds() / 3600:.1f}h bound for this stage."
                 ),
                 evidence={
                     "run_id": run.id,
-                    "elapsed_seconds": str(int(elapsed.total_seconds())),
+                    "started_at": started.isoformat(),
                     "bound_seconds": str(int(bound.total_seconds())),
                     "basis": "stage median" if median else "fallback",
                 },
@@ -609,7 +613,7 @@ def scan(session: Session, *, ticket_id: str | None = None) -> list[MonitorFindi
     ticket that did not cause them.
     """
     runs = _runs(session, ticket_id)
-    stats = load_duration_stats(session)
+    stats = cached_duration_stats(session)
 
     findings = [
         *_detect_stage_thrash(runs, stats),

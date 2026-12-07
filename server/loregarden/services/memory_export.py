@@ -41,6 +41,13 @@ def export_node_to_vault(
         discredited=bool(node.get("discredited")),
         derived=True,
         aliases=list(node.get("aliases") or []),
+        # Flat `<qualified_name>@<fingerprint>` strings (368): the one
+        # spelling an Obsidian reader and a grep both resolve. The anchor
+        # RECORD stays in the graph, which is the authority for it.
+        anchors=[
+            f"{anchor['qualified_name']}@{anchor['fingerprint']}"
+            for anchor in node.get("anchors") or []
+        ],
     )
     return {"id": note.id, "path": note.path, "updated_at": note.updated_at}
 
@@ -94,7 +101,7 @@ def rebuild_workspace_exports(
     if not slug:
         raise ValueError("workspace_slug is required for rebuild_workspace_exports")
 
-    graph = service._graph_for_workspace(slug)
+    graph = service.graph_for_workspace(slug)
     if not graph:
         raise ValueError("Memory graph SQLite is not configured; cannot rebuild exports.")
     if not service.obsidian:

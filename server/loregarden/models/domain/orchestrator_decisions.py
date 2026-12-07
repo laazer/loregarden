@@ -55,6 +55,10 @@ class OrchestratorDecision(StrEnum):
     #: (a spec's operation criteria split or kept), so it did, and the stage
     #: moved on rather than running its agent again.
     ADVANCED_AFTER_DECISION = "advanced_after_decision"
+    #: A person answered that a stage's missing diff is no defect (the work
+    #: needed no change on the ticket's branch), so the ticket was closed as
+    #: done instead of requeueing a stage that would refuse again.
+    CLOSED_AFTER_DECISION = "closed_after_decision"
     #: A harness/work block got its one repair turn: the stage was re-armed
     #: under the repair agent instead of waiting for a person (750).
     DISPATCHED_REPAIR = "dispatched_repair"
@@ -93,6 +97,10 @@ class OrchestratorDecision(StrEnum):
     #: A person started a held ticket anyway. The prerequisites unmet at that
     #: moment stop holding it; one linked later holds it again.
     PREREQUISITES_OVERRIDDEN = "prerequisites_overridden"
+    #: A ticket claimed files an in-flight sibling in its landing tree claims,
+    #: before writing any, so it was linked to wait for that sibling rather
+    #: than parked for a person (`sibling_overlap_order`).
+    ORDERED_AFTER_OVERLAPPING_SIBLING = "ordered_after_overlapping_sibling"
     #: A held or parked ticket's prerequisites all landed, so it was resumed.
     RELEASED_ON_PREREQUISITES = "released_on_prerequisites"
     #: A blocked ticket was deferred: it stays blocked, and its dependents
@@ -125,6 +133,10 @@ class OrchestratorDecision(StrEnum):
     #: criterion answered for at the ticket's HEAD and nothing under it
     #: decided in a person's place (`criteria_sign_off`).
     SIGNED_OFF_ON_CRITERIA = "signed_off_on_criteria"
+    #: The gate was closed without a person because the ticket's review kit
+    #: says nothing in the change is a person's to judge, and says what proved
+    #: it instead (`unjudged_gates`).
+    SIGNED_OFF_NOTHING_TO_JUDGE = "signed_off_nothing_to_judge"
     #: A stage's declared inputs (`required_inputs`) were missing, so it was not
     #: started: the ticket blocked, or a start by hand was refused, naming them
     #: (`stage_readiness`). The evidence carries an estimate of the tokens spared.
@@ -145,6 +157,11 @@ class OrchestratorDecision(StrEnum):
     #: treated as a reject: the stage proceeded as passed (`finding_bar`). The
     #: evidence carries every finding it reported.
     REJECT_NOT_ADMITTED = "reject_not_admitted"
+    #: A review, verify or gate reject stood on the tests its blocking findings
+    #: named, run at the rejected commit (`reject_tests`). The evidence names the
+    #: criteria they answer, the tests, and which failed, were not run, or were
+    #: refuted; the criteria check reruns them at HEAD before the gate.
+    REJECT_TESTS_RECORDED = "reject_tests_recorded"
     #: A review, verify or gate stage reported findings that do not block, each
     #: with its disposition, and they are on record rather than dropped.
     FINDINGS_RECORDED = "findings_recorded"

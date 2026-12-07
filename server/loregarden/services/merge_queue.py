@@ -36,8 +36,11 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
-from sqlalchemy import func, update
+from loregarden.services.canary_guard import canary_refusal
+from loregarden.services.merge_queue_cards import close_card
+from sqlalchemy import and_, exists, func, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -130,6 +133,10 @@ class QueueRefusal(ValueError):
     """A withdraw or retry the entry's state does not allow; nothing was changed."""
 
 
+class QueueNotFound(LookupError):
+    """The entry, or the workspace, a merge queue request names does not exist."""
+
+
 def live_entries(session: Session, workspace_id: str) -> list[MergeQueueEntry]:
     """Every entry not yet terminal, in queue order."""
     return list(
@@ -142,16 +149,82 @@ def live_entries(session: Session, workspace_id: str) -> list[MergeQueueEntry]:
     )
 
 
+#: Terminal states a retry can re-queue; an entry in one stays on the board
+#: with its reason until it is retried or a later entry for its work replaces it.
+STOPPED_STATES = MERGE_QUEUE_TERMINAL_STATES - {MergeQueueState.MERGED}
+
+
+def later_entry_for_same_work():
+    """SQL: a later entry (higher position) for the same pull request exists.
+
+    Re-enqueuing a stopped PR admits a NEW row rather than moving the old one,
+    so the stopped attempt stays behind. Once a later entry for the same work
+    exists, the stopped one is history: it no longer says what the operator
+    must act on, and its Retry would re-queue a head the PR has moved past.
+    Matched by PR number alone: a tree re-publishes onto the same publish
+    ref, so its PR keeps its number, while two entries of one ticket can be
+    different, both-real pull requests.
+    """
+    later = aliased(MergeQueueEntry)
+    return exists().where(
+        and_(
+            later.workspace_id == MergeQueueEntry.workspace_id,
+            later.position > MergeQueueEntry.position,
+            MergeQueueEntry.pr_number > 0,
+            later.pr_number == MergeQueueEntry.pr_number,
+        )
+    )
+
+
+def is_superseded(session: Session, entry: MergeQueueEntry) -> bool:
+    """Whether a later entry for ``entry``'s pull request exists."""
+    return (
+        entry.state in STOPPED_STATES
+        and session.exec(
+            select(MergeQueueEntry.id)
+            .where(MergeQueueEntry.id == entry.id)
+            .where(later_entry_for_same_work())
+        ).first()
+        is not None
+    )
+
+
 def entries_for(session: Session, workspace_id: str, *, limit: int = 50) -> list[MergeQueueEntry]:
-    """The live entries in order, then the most recent finished ones, newest first."""
+    """The live entries in order, then the most recent finished ones, newest first.
+
+    A stopped entry whose work was queued again later is left out: the later
+    entry (live, landed or stopped itself) is the one that answers for it.
+    """
+    stopped = col(MergeQueueEntry.state).in_(list(STOPPED_STATES))
     finished = session.exec(
         select(MergeQueueEntry)
         .where(MergeQueueEntry.workspace_id == workspace_id)
         .where(col(MergeQueueEntry.state).in_(list(MERGE_QUEUE_TERMINAL_STATES)))
+        .where(~and_(stopped, later_entry_for_same_work()))
         .order_by(col(MergeQueueEntry.state_changed_at).desc())
         .limit(limit)
     ).all()
     return [*live_entries(session, workspace_id), *finished]
+
+
+def ahead_of(session: Session, entry: MergeQueueEntry) -> int:
+    """Live entries in line before ``entry``; 0 for the head and for a finished entry.
+
+    ``position`` is a lifetime sequence number (the next after the highest the
+    workspace ever used), so it is no place in line: the 18th PR ever queued
+    is at the head when the 17 before it have landed.
+    """
+    if entry.state in MERGE_QUEUE_TERMINAL_STATES:
+        return 0
+    live = live_entries(session, entry.workspace_id)
+    return next((index for index, other in enumerate(live) if other.id == entry.id), 0)
+
+
+def place_in_line(ahead: int) -> str:
+    """``ahead`` in words, for an admission's detail."""
+    if ahead == 0:
+        return "queued at the head of the line"
+    return f"queued behind {ahead} {'entry' if ahead == 1 else 'entries'}"
 
 
 def head_entry(session: Session, workspace_id: str) -> MergeQueueEntry | None:
@@ -173,6 +246,9 @@ def enqueue(
 ) -> Admission:
     """Admit ``candidate`` for ``ticket`` (None for a PR admitted by number), or say why not."""
     label = candidate_label(ticket, candidate.pr_number)
+    refused = canary_refusal(session, ticket, writer="merge_queue.enqueue") if ticket else None
+    if refused is not None:
+        return Admission(MergeQueueAdmission.CANARY, refused)
     if candidate.pr_number <= 0:
         return Admission(
             MergeQueueAdmission.NO_PULL_REQUEST,
@@ -219,6 +295,7 @@ def _take_new_head(session: Session, entry: MergeQueueEntry, candidate: Candidat
         staged_tree="",
         staged_base_sha="",
         testing_started_at=None,
+        auto_retries=0,
         detail=f"new work {candidate.head_sha[:12]} replaced {previous[:12]}; staging again",
     )
     if not moved:
@@ -272,16 +349,18 @@ def _insert(
                 )
             continue  # lost the position to a concurrent admission; read the next one
         session.refresh(entry)
+        # A stop of this PR's asks for a decision this admission just made.
+        close_card(session, entry, reason=f"PR #{entry.pr_number} queued again")
+        ahead = ahead_of(session, entry)
         logger.info(
-            "Merge queue %s: admitted PR #%s (%s) at position %s",
+            "Merge queue %s: admitted PR #%s (%s) at position %s, %s ahead",
             workspace.slug,
             entry.pr_number,
             candidate_label(ticket, entry.pr_number),
             entry.position,
+            ahead,
         )
-        return Admission(
-            MergeQueueAdmission.ADMITTED, f"queued at position {entry.position}", entry
-        )
+        return Admission(MergeQueueAdmission.ADMITTED, place_in_line(ahead), entry)
     raise RuntimeError(
         f"could not claim a merge queue position in {workspace.slug} after "
         f"{_POSITION_ATTEMPTS} concurrent admissions"
@@ -373,14 +452,15 @@ def withdraw(session: Session, entry_id: str, *, reason: str = "") -> MergeQueue
 def retry(session: Session, entry_id: str) -> MergeQueueEntry:
     """Send a failed, timed-out or withdrawn entry to the back of the queue."""
     entry = _entry(session, entry_id)
-    if entry.state not in (
-        MergeQueueState.FAILED,
-        MergeQueueState.TIMED_OUT,
-        MergeQueueState.WITHDRAWN,
-    ):
+    if entry.state not in STOPPED_STATES:
         raise QueueRefusal(
             f"PR #{entry.pr_number} is {entry.state.value}; only a failed, timed-out or "
             "withdrawn entry can be retried"
+        )
+    if is_superseded(session, entry):
+        raise QueueRefusal(
+            f"PR #{entry.pr_number} was queued again after this attempt; that later entry "
+            "answers for it"
         )
     duplicate = _live_with_head(session, entry.workspace_id, entry.head_sha)
     if duplicate is not None:
@@ -401,6 +481,8 @@ def retry(session: Session, entry_id: str) -> MergeQueueEntry:
                 staged_base_sha="",
                 testing_started_at=None,
                 artifact_ref="",
+                # A person's retry is a fresh judgment: the automatic budget is back.
+                auto_retries=0,
                 detail="retried; waiting its turn",
             )
         except IntegrityError:
@@ -409,6 +491,7 @@ def retry(session: Session, entry_id: str) -> MergeQueueEntry:
         if not moved:
             raise QueueRefusal(f"PR #{entry.pr_number} moved while being retried; read it again")
         session.refresh(entry)
+        close_card(session, entry, reason=f"PR #{entry.pr_number} retried")
         return entry
     raise RuntimeError(f"could not claim a merge queue position for PR #{entry.pr_number}")
 
@@ -416,5 +499,5 @@ def retry(session: Session, entry_id: str) -> MergeQueueEntry:
 def _entry(session: Session, entry_id: str) -> MergeQueueEntry:
     entry = session.get(MergeQueueEntry, entry_id)
     if entry is None:
-        raise LookupError(f"no merge queue entry {entry_id}")
+        raise QueueNotFound(f"no merge queue entry {entry_id}")
     return entry

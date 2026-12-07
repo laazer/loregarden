@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo } from "react";
 
 import { ApiError, api, type Approval, type BaxterChatSnapshot, type WorkspaceRuntimeSettings } from "../api/client";
+import type { BaxterChatThreadMode } from "../api/chatTypes";
 import { baxterChatApi } from "../api/baxterChatApi";
 import type { ChatSession } from "../lib/chatSession";
 import { isRunStatusBusy } from "../lib/chatSession";
@@ -17,8 +18,12 @@ export interface BaxterChatSessionBinding extends ChatSession {
   pendingApprovals: Approval[];
   openSession: (id: string) => void;
   startNewChat: () => void;
-  /** Create a fresh thread and send into it, in that order. */
-  sendInNewChat: (content: string) => Promise<unknown>;
+  /**
+   * Create a fresh thread and send into it, in that order — with the files the
+   * turn carries, which are uploaded against the created thread, never the one
+   * the caller happened to have open.
+   */
+  sendInNewChat: (content: string, options?: { files?: File[] }) => Promise<unknown>;
   /**
    * Branch the open thread: copy settled history into a new session, switch to
    * it, and optionally send `body` as the first new turn.
@@ -38,6 +43,39 @@ export interface BaxterChatSessionBinding extends ChatSession {
   runtime: WorkspaceRuntimeSettings;
   setRuntime: (runtime: WorkspaceRuntimeSettings) => Promise<void>;
   isSavingRuntime: boolean;
+  /** General or research; a research thread reads and records, and never edits code. */
+  mode: BaxterChatThreadMode;
+  setMode: (mode: BaxterChatThreadMode) => Promise<unknown>;
+  isSettingMode: boolean;
+}
+
+/** What one turn carries: its text, an optional skill, its files, and what it answers. */
+interface TurnRequest {
+  content: string;
+  skill?: string;
+  files?: File[];
+  answersQuestion?: string;
+}
+
+/**
+ * One turn into `sessionId`: its files uploaded first, then the message.
+ *
+ * Module level and shared by both send paths, so neither can drift from the
+ * other about which thread a file is filed under. Uploaded one at a time and
+ * before the turn: the turn names files by id, and a failed upload rejects the
+ * whole send rather than quietly sending a thinner one.
+ */
+async function postTurn(
+  scope: string,
+  sessionId: string,
+  { content, skill = "", files = [], answersQuestion }: TurnRequest,
+) {
+  const attachmentIds: string[] = [];
+  for (const file of files) {
+    const stored = await api.uploadBaxterChatAttachment(scope, sessionId, file);
+    attachmentIds.push(stored.id);
+  }
+  return api.sendBaxterChatMessage(scope, sessionId, content, skill, attachmentIds, answersQuestion);
 }
 
 /** What one fork asks for: where to cut, and an optional first turn on the branch. */
@@ -134,29 +172,14 @@ export function useBaxterChatSessionAt(
 
   const sendMessage = useMutation({
     meta: { errorTitle: "Send message" },
-    mutationFn: async ({
-      content,
-      skill = "",
-      files = [],
-    }: {
-      content: string;
-      skill?: string;
-      files?: File[];
-    }) => {
+    mutationFn: async (turn: TurnRequest) => {
       let id = sessionId;
       if (!id) {
         const created = await api.createBaxterChatSession(scope);
         id = created.id;
         setSessionId(id);
       }
-      // Uploaded one at a time, before the turn: the turn names files by id,
-      // and a failed upload rejects the whole send rather than a thinner one.
-      const attachmentIds: string[] = [];
-      for (const file of files) {
-        const stored = await api.uploadBaxterChatAttachment(scope, id, file);
-        attachmentIds.push(stored.id);
-      }
-      return api.sendBaxterChatMessage(scope, id, content, skill, attachmentIds);
+      return postTurn(scope, id, turn);
     },
     onSuccess: (result) => {
       // The POST returns the thread with the user turn already on it, so the
@@ -175,13 +198,21 @@ export function useBaxterChatSessionAt(
   // Creating the thread first makes the target explicit.
   const sendInNewChat = useMutation({
     meta: { errorTitle: "Send message" },
-    mutationFn: async (content: string) => {
+    mutationFn: async ({ content, files }: { content: string; files?: File[] }) => {
       const created = await api.createBaxterChatSession(scope);
       setSessionId(created.id);
-      return api.sendBaxterChatMessage(scope, created.id, content);
+      return postTurn(scope, created.id, { content, files });
     },
     onSuccess: (result) => {
       qc.setQueryData(baxterChatSessionKey(scope, result.id), result);
+      invalidateArchive();
+    },
+    onSettled: () => {
+      // On the failing path too: the create may well have landed before the
+      // POST did not, so the archive holds a thread the listing has not seen.
+      // Only the archive — the thread itself came back on the POST, and
+      // re-reading it here would overwrite that with a snapshot taken before
+      // the turn landed.
       invalidateArchive();
     },
   });
@@ -267,6 +298,31 @@ export function useBaxterChatSessionAt(
     },
   });
 
+  const saveMode = useMutation({
+    meta: { errorTitle: "Switch chat mode" },
+    mutationFn: async (mode: BaxterChatThreadMode) => {
+      let id = sessionId;
+      if (!id) {
+        const created = await api.createBaxterChatSession(scope);
+        id = created.id;
+        setSessionId(id);
+        invalidateArchive();
+      }
+      return api.setBaxterChatMode(scope, id, mode);
+    },
+    onSuccess: (updated) => {
+      qc.setQueryData(baxterChatSessionKey(scope, updated.id), updated);
+    },
+  });
+
+  // The two spellings of "send a turn", so the newer one's outcome is the
+  // thread's: a retry that succeeds through `send` must not go on reporting the
+  // hand-off's failure, and a hand-off must not go on reporting an earlier
+  // send's. React Query keeps a failed mutation's error until that same
+  // mutation runs again, which is never on the path that recovered.
+  const latestSend =
+    sendInNewChat.submittedAt > sendMessage.submittedAt ? sendInNewChat : sendMessage;
+
   // Home chat publishes the capability matrix rather than the resolved intent,
   // so read the same two flags `resolve_chat_intent` reads. Unknown counts as
   // capable: a first paint that warned "advisory" and then took it back on load
@@ -281,8 +337,14 @@ export function useBaxterChatSessionAt(
     title: snapshot.data?.title ?? "",
     messages: snapshot.data?.messages ?? [],
     pendingApprovals: snapshot.data?.pending_approvals ?? [],
-    // The in-flight POST covers the gap before the first poll reports "running".
-    isBusy: isRunStatusBusy(snapshot.data?.run_status) || sendMessage.isPending,
+    // The in-flight POST covers the gap before the first poll reports
+    // "running"; the new-chat hand-off needs it from before its thread even
+    // exists, or the composer sits unlocked beside an empty thread and a second
+    // Enter starts a second session.
+    isBusy:
+      isRunStatusBusy(snapshot.data?.run_status) ||
+      sendMessage.isPending ||
+      sendInNewChat.isPending,
     runStatus: snapshot.data?.run_status,
     wait: snapshot.data?.wait ?? null,
     activeTurnId: snapshot.data?.active_turn_id ?? null,
@@ -292,14 +354,20 @@ export function useBaxterChatSessionAt(
     // A missing thread is recovered from above, so it is not a load failure.
     loadError:
       snapshot.isError && !(snapshot.error instanceof ApiError && snapshot.error.status === 404),
-    error: sendMessage.isError
-      ? (sendMessage.error as Error)?.message || "Failed to send message"
+    error: latestSend.isError
+      ? (latestSend.error as Error)?.message || "Failed to send message"
       : saveRuntime.isError
         ? (saveRuntime.error as Error)?.message || "Failed to save model settings"
       : null,
     send: (content: string, options) =>
-      sendMessage.mutateAsync({ content, skill: options?.skill, files: options?.files }),
-    sendInNewChat: (content: string) => sendInNewChat.mutateAsync(content),
+      sendMessage.mutateAsync({
+        content,
+        skill: options?.skill,
+        files: options?.files,
+        answersQuestion: options?.answersQuestion,
+      }),
+    sendInNewChat: (content: string, options) =>
+      sendInNewChat.mutateAsync({ content, files: options?.files }),
     forkSession: (body = "") => forkSession.mutateAsync({ body }),
     forkFromMessage: (messageId: string) =>
       forkSession.mutateAsync({ throughMessageId: messageId }),
@@ -315,5 +383,8 @@ export function useBaxterChatSessionAt(
       await saveRuntime.mutateAsync(runtime);
     },
     isSavingRuntime: saveRuntime.isPending,
+    mode: snapshot.data?.mode ?? "general",
+    setMode: (mode) => saveMode.mutateAsync(mode),
+    isSettingMode: saveMode.isPending,
   };
 }

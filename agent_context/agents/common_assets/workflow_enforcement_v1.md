@@ -62,12 +62,18 @@ foreground and only the ones your change reaches (`common_assets/test_selection_
 
 ```
 <<<LOREGARDEN_STAGE_REPORT>>>
-{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket this one waits for, when blocked_kind is tickets>"], "findings": [{"summary": "<the defect, one sentence>", "blocking": true, "trigger": "<how it is reached>", "path": "<what runs from there to the defect>", "impact": "<what a person using it meets>"}, {"summary": "<a finding that does not block>", "blocking": false, "disposition": "documented_exception|assigned_ticket|out_of_scope", "ticket": "<external id, for assigned_ticket>"}], "rechecks": [{"id": "P1", "resolved": true, "note": "<what you checked>"}]}
+<!-- loregarden:audience=judging -->
+{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket this one waits for, when blocked_kind is tickets>"], "findings": [{"summary": "<the defect, one sentence>", "blocking": true, "trigger": "<how it is reached>", "path": "<what runs from there to the defect>", "impact": "<what a person using it meets>", "test": "<path::test_name of the test you wrote, failing now>", "judgment": "<only when no test can show it: why>"}, {"summary": "<a finding that does not block>", "blocking": false, "disposition": "documented_exception|assigned_ticket|out_of_scope", "ticket": "<external id, for assigned_ticket>"}], "rechecks": [{"id": "P1", "resolved": true, "note": "<what you checked>"}]}
+<!-- /loregarden:audience -->
+<!-- loregarden:audience=other -->
+{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket this one waits for, when blocked_kind is tickets>"], "notes_for_next_stage": "<where the code is and the traps, for the stages after you>"}
+<!-- /loregarden:audience -->
 <<<END_STAGE_REPORT>>>
 ```
 
 Field rules:
 - `status`: `pass` if this stage's work is complete and correct; `fail` or `needs_rework` if it is not (e.g. static QA found real violations, a reviewer rejected the diff, tests could not be made to pass); `blocked` if you cannot proceed at all (e.g. missing credentials, an ambiguous requirement only a human can resolve) — unlike `fail`/`needs_rework`, this halts the ticket for human review rather than rerouting for automatic rework. Work that a **different agent** must do is **not** `blocked` — it is `needs_rework` with a reroute. In particular, if you are a scope-limited implementer (e.g. the frontend implementer, restricted to `client/**`) and the ticket needs changes in another agent's area (e.g. `server/**`), do the part inside your own scope, then report `needs_rework` and hand the rest off — do not report `blocked`. Loregarden already routes a cross-scope write denial to the agent that owns that path; reserve `blocked` for something no agent can advance without a human.
+<!-- loregarden:audience=judging -->
 - **Reject only for an unmet acceptance criterion.** `fail` and `needs_rework` mean *this
   ticket's stated criteria are not satisfied yet*. They do not mean "I found something real".
   Before rejecting, name the acceptance criterion your finding makes false, and put it in
@@ -82,7 +88,11 @@ Field rules:
   it sits next to. If the new ticket cannot start until
   other work lands, pass those tickets in `depends_on` when you create it: a dependency written
   only in the description holds nothing, and the ticket is dispatched straight into the wall.
-  A run may file three tickets; findings that are instances of one defect are one ticket.
+  A run may file three tickets, and a ticket's runs three over its whole life; findings that
+  are instances of one defect are one ticket. Only the first round files: a re-review (your
+  agent already finished this stage on this ticket) and a ticket that is itself a finding of a
+  finding file nothing. In those cases, and past the budget, the finding goes in your report's
+  `findings` with `"blocking": false` and a disposition, where it is kept.
 
   This is the difference between a review that converges and one that does not. A defect
   *family* — "the gate can be made to examine nothing", "the parser mishandles some inputs" —
@@ -95,12 +105,21 @@ Field rules:
 
 - `findings` (**review, verify and gate stages**): everything you found, one object each.
   A `fail` or `needs_rework` from one of these stages is a reject **only if at least one
-  finding has `"blocking": true` and a non-empty `trigger`, `path` and `impact`**:
+  finding has `"blocking": true`, a non-empty `trigger`, `path` and `impact`, and a failing
+  `test` or a `judgment`**:
   - `trigger`: a reachable way in — the request, input or sequence that reaches the defect.
   - `path`: the code that runs from that trigger to the defect, by file and function.
   - `impact`: what a person using the system meets because of it.
+  - `test`: **a test you wrote that fails now because of this defect**, as `path::test_name`
+    (pytest) or `path::"exact name"` (jest). Write it in the test module for that surface,
+    run it, and watch it fail. Test the pattern, not the one site: if the defect is "errors
+    drop the arm name", the test covers every arm, so the fix cannot land on one and leave
+    the rest. Loregarden runs it before your reject stands: a test that is not in the
+    checkout, or that passes, is no reject. The implementer's job is to make it pass, and
+    the gate reruns it. Change no other file. Only when no test can show the defect (copy,
+    layout, a design call), leave `test` out and say why in `judgment`.
   A reject with no such finding is not treated as a reject: the stage proceeds as passed and
-  the ticket's history says why. A finding you cannot give all three for does not block. Every
+  the ticket's history says why. A finding you cannot give all of these for does not block. Every
   finding that does not block names its `disposition`: `documented_exception` (known and
   accepted, with the reason in `summary`), `assigned_ticket` (already covered by planned work;
   put its external id in `ticket`), or `out_of_scope`. It is recorded, not dropped. Through the
@@ -111,6 +130,7 @@ Field rules:
   `needs_rework` only when at least one is `"resolved": false`; that is the only reject this
   round has. Anything new you find goes in `findings` with `"blocking": false` and a
   disposition: it is recorded, and it does not send the work back in this round.
+<!-- /loregarden:audience -->
 - `unmet_criteria`: when `status` is `fail` or `needs_rework`, the acceptance criteria your
   finding makes false — the grounds for the rejection, not a restatement of it. Delivered to the
   target stage alongside `reroute_context`, so the agent redoing the work knows what "done" would
@@ -164,6 +184,11 @@ Field rules:
 - `waiting_on`: only with `blocked_kind: tickets`. External ids (`lg-milestone-that-1314`), one
   per ticket this one waits for. An id that does not resolve, or a ticket already done and
   landed, turns the report into an ordinary block that says so.
+- `notes_for_next_stage`: optional, for planning, spec, test and implement stages. What the
+  next stage would otherwise spend its first turns rediscovering: the files and symbols that
+  matter (`path:line` where you can), and the traps you hit. Pointers, not a report; at most a
+  few lines. It is shown to the later stages on this ticket beside the files you changed and
+  read. Leave it out when there is nothing they would not find at once.
 - **Nulls are fine.** `reroute_to_stage`, `reroute_context` and `unmet_criteria` may each be `null`, empty, or omitted entirely when they do not apply — all three spellings mean the same thing to the parser. `status` and `confidence` are the two fields that must carry a real value, since they are the verdict itself.
 
 If you emit no report, or a malformed one, the orchestrator **blocks the stage** (fail-closed).
@@ -186,7 +211,8 @@ of finishing a stage. Leave your work in the tree. A stage that commits by hand
 races the orchestrator's own commit and can strand half the change.
 
 **`git stash` is forbidden** — see TESTING DISCIPLINE below for why, and for what
-to do instead.
+to do instead. A guard refuses the command; only `list`, `show`, `create`,
+`store` and `apply <commit SHA>` run.
 
 If you believe a git operation is genuinely required and cannot be left to the
 orchestrator, say so in your stage report rather than doing it.

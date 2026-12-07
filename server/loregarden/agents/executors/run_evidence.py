@@ -18,9 +18,15 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliAdapter, CliInvocation
+from loregarden.agents.cli_adapters import CliInvocation
 from loregarden.agents.executors.read_paths import record_read_paths
-from loregarden.agents.run_usage import parse_run_usage, usage_status_for
+from loregarden.agents.usage_absent import (  # noqa: F401 - re-export for callers
+    ensure_terminal_usage_status,
+    mark_interrupted_usage_if_cli_evidence,
+    mark_usage_absent,
+    run_has_cli_evidence,
+)
+from loregarden.agents.usage_record import record_usage
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.services.artifact_records import RUN_CONTEXT_ARTIFACT_TITLE
 from loregarden.services.git_commit_push_service import paths_committed_since
@@ -144,33 +150,6 @@ def _committed_since_start(tree: TreeSnapshot, start_sha: str) -> set[str] | Non
     return paths_committed_since(tree.repo_root, start_sha)
 
 
-def record_usage(
-    session: Session, run: AgentRun, *, stdout: str, invocation: CliInvocation
-) -> None:
-    """Store what this run consumed, and what it was charged against.
-
-    Two sources, in that order of authority. The CLI's own usage event is
-    what the provider billed, so it wins; the invocation's pins are the
-    fallback for the model and effort, and are all there is for an adapter
-    that reports no usage at all.
-
-    Anything neither source knows is left NULL. A killed run, an adapter
-    with no usage surface and a stream that ended before its usage event
-    all land here, and every one of them is *unmeasured* — writing a zero
-    would put them in a cost average as free work.
-    """
-    usage = parse_run_usage(stdout, adapter=CliAdapter(invocation.adapter))
-    run.input_tokens = usage.input_tokens
-    run.output_tokens = usage.output_tokens
-    run.cache_read_tokens = usage.cache_read_tokens
-    run.cache_write_tokens = usage.cache_write_tokens
-    run.model = usage.model or invocation.model or None
-    run.effort = usage.effort or invocation.effort or None
-    run.usage_status = usage_status_for(usage, adapter=CliAdapter(invocation.adapter))
-    session.add(run)
-    session.commit()
-
-
 def record_run_evidence(
     session: Session,
     run: AgentRun,
@@ -189,3 +168,38 @@ def record_run_evidence(
     record_changed_paths(session, run, repo_root, paths_before)
     record_read_paths(session, run, stdout, repo_root)
     record_usage(session, run, stdout=stdout, invocation=invocation)
+
+
+def record_finished_run_evidence(
+    session: Session,
+    run: AgentRun,
+    *,
+    repo_root: Path,
+    paths_before: set[str],
+    stdout: str,
+    invocation: CliInvocation,
+) -> None:
+    """`record_run_evidence` for a run that has finished, which the recording cannot fail.
+
+    An OSError reading the evidence (an argument the OS will not stat) used to
+    reach the executor's spawn handler, which completed a finished run as
+    FAILED with "Failed to spawn agent CLI" and threw its work away
+    (lg-verdict-outcome-137's two plan lenses). The run keeps its own status;
+    the evidence stamps stay unset, which is how readers tell "nobody looked"
+    from "read nothing", and the failure is logged with its traceback.
+    """
+    try:
+        record_run_evidence(
+            session,
+            run,
+            repo_root=repo_root,
+            paths_before=paths_before,
+            stdout=stdout,
+            invocation=invocation,
+        )
+    except OSError:
+        logger.exception(
+            "Could not record evidence for run %s; it completes with its own status "
+            "and no read/changed paths",
+            run.run_code,
+        )

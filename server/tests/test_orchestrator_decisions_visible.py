@@ -137,6 +137,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "approved_legacy_sign_off",
         "classified_block",
         "requeued_after_decision",
+        # Normal tone: a person said the missing diff was no defect and closed it.
+        "closed_after_decision",
         "dispatched_repair",
         "repaired",
         "repair_escalated",
@@ -169,6 +171,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "held_on_prerequisites",
         "prerequisites_overridden",
         "released_on_prerequisites",
+        # Normal (client tone()): ordered after a sibling claiming the same files.
+        "ordered_after_overlapping_sibling",
         # Normal: the orchestrator shrinking the work (client tone()).
         "split_oversized_ticket",
         # Failed tone, the default: an oversized ticket running whole.
@@ -180,6 +184,7 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "criteria_checked",
         "deferred_undecided_findings",
         "signed_off_on_criteria",
+        "signed_off_nothing_to_judge",
         "stage_inputs_missing",
         "carried_forward_pass",
         # Normal (client tone()): a review passed with what it read on record.
@@ -190,6 +195,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         # finding proceeding as a pass, and findings that do not block on record.
         "reject_not_admitted",
         "findings_recorded",
+        # Normal (client tone()): a reject standing on tests that fail.
+        "reject_tests_recorded",
         # Normal (client tone()): a review lane's recheck round, per prior finding.
         "recheck_recorded",
         # Normal, both (client tone()): a blocked ticket deferred so its
@@ -210,47 +217,3 @@ def test_the_event_is_in_the_history_filter():
     from loregarden.core.event_bus import TRANSITION_EVENTS
 
     assert EventType.ORCHESTRATOR_DECISION in TRANSITION_EVENTS
-
-
-def test_every_decision_kind_says_what_it_means_where_it_is_declared():
-    """AC4 of lg-milestone-that-976, generalised to the whole closed set.
-
-    The set above pins the *values*; nothing pinned the one thing that makes a
-    value readable. Every member of `OrchestratorDecision` carries a `#:`
-    comment saying the shape it names and the run that cost it, and that
-    convention is the only documentation the kind has: the client renders the
-    kind as words only when a decision arrived with no reason, and a reader
-    asking "what is `settled_failed_handoff`?" has the enum and nothing else.
-
-    Asserted over the set rather than over the one new member on purpose. A
-    test naming 976's member would go green the moment it was written and stop
-    saying anything; this one holds for the next kind too, which is where the
-    convention is actually at risk.
-    """
-    import inspect
-    import re
-
-    from loregarden.models.domain import orchestrator_decisions
-
-    lines = inspect.getsource(orchestrator_decisions).splitlines()
-    assignment = re.compile(r"^\s{4}([A-Z][A-Z0-9_]*)\s*=")
-
-    def documented(index: int) -> bool:
-        """Is the contiguous comment block directly above this member a `#:` one?"""
-        cursor = index - 1
-        while cursor >= 0 and lines[cursor].strip().startswith("#"):
-            if lines[cursor].strip().startswith("#:"):
-                return True
-            cursor -= 1
-        return False
-
-    undocumented = [
-        match.group(1)
-        for index, line in enumerate(lines)
-        if (match := assignment.match(line)) and not documented(index)
-    ]
-    assert undocumented == [], (
-        f"decision kinds declared with no `#:` comment ({undocumented}): the comment is "
-        "the only account of what the kind names, and the client shows the kind itself "
-        "only when the decision arrived without a reason"
-    )

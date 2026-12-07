@@ -51,6 +51,35 @@ def chat_role_blocks(agent: dict, *, surface: ChatSurface) -> list[str]:
     return titled_block(AGENT_ROLE_HEADING, role_body, cap=ROLE_BODY_CAP)
 
 
+#: On blob-sprite-studio-190 this rail told the operator "sleeves are fixed,
+#: v0012 onward are short-sleeve" over five long-sleeved drafts. It had
+#: expected its instruction to land, and another agent's note said "sleeves
+#: fixed" meaning fixed to long. Neither was a look. Held in both postures:
+#: an advisory turn can still read files and MCP records, so it can check.
+CLAIMS_NEED_A_CHECK = (
+    "Never tell the operator something is fixed, landed, or now looks right unless you "
+    "checked it in this turn: opened the image or file, measured it, or ran the check. "
+    "Say what you checked. Your own earlier turn, an instruction you passed on, and "
+    "another agent's report are claims, not checks; repeat one only as a claim, with "
+    "who made it. When the operator says it is still wrong, look before you answer: "
+    "they are looking at it and you may not be."
+)
+
+
+#: The workspace's CLAUDE.md tells an agent to ask with `loregarden_ask_operator`
+#: and log assumptions with `loregarden_append_checkpoint`. Both belong to a
+#: stage run: one sends a stage's work back, the other files under a run id.
+#: The initiative planner, asked to expand init-hive-office-6, spent two calls
+#: on them from a chat turn, which has neither, before answering in its reply.
+CHAT_IS_NOT_A_STAGE_RUN = (
+    "This turn is a conversation with the operator, not a pipeline stage run. Ask your "
+    "questions and state your assumptions in this reply: the operator reads it. "
+    "Do not call `loregarden_ask_operator` or `loregarden_append_checkpoint`: they belong to "
+    "a stage run, and here they either fail for want of a stage or run id or file into an "
+    "inbox and a log while the operator is waiting on this reply."
+)
+
+
 def chat_advisory_blocks(advisory_reason: str = "") -> list[str]:
     """What to tell a rail that has no tools this turn.
 
@@ -76,6 +105,8 @@ def chat_advisory_blocks(advisory_reason: str = "") -> list[str]:
         "If you need a lookup, call the Loregarden MCP tools, which stay available on "
         "this read-only turn. If one is genuinely unavailable to you, say so plainly "
         "rather than inventing a way to do it.",
+        CLAIMS_NEED_A_CHECK,
+        CHAT_IS_NOT_A_STAGE_RUN,
     ]
     if advisory_reason:
         # Naming the cause turns "I can't do that" into something the operator
@@ -91,6 +122,29 @@ def chat_advisory_blocks(advisory_reason: str = "") -> list[str]:
             ]
         )
     return sections
+
+
+#: On blob-sprite-studio-227 (2026-12-04) the ticket rail ended five turns in a
+#: row with numbered "shall I…?" questions for steps the operator had just asked
+#: for, then checked an implement stage out to itself, left ~1,200 lines
+#: uncommitted, and told the operator its own checkout was another agent it
+#: could not reach. Held in every executing turn, on every rail.
+DO_WHAT_WAS_ASKED = (
+    "A step the operator asked for, or said yes to, is the go-ahead: do it in this turn. "
+    "Do not end a turn asking them to confirm what they just asked for. Ask only for a "
+    "real fork (two reasonable paths with different results), an irreversible or "
+    "outward-facing action they have not asked for, or input you cannot get from the "
+    "snapshot, the code, or an MCP call."
+)
+OWN_YOUR_CHECKOUT = (
+    "A stage you check out with loregarden_begin_external_stage is yours: you are the "
+    "writer behind that run. Commit the work and release it with "
+    "loregarden_finish_external_stage before the turn ends, or say exactly what is left "
+    "and that the run is still yours. Never leave it open with the work uncommitted, and "
+    "never describe your own checkout as another agent. Never skip git hooks "
+    "(--no-verify, -n, LEFTHOOK=0, LEFTHOOK_EXCLUDE): if a hook cannot run, fix what it "
+    "needs or stop and say so."
+)
 
 
 def chat_posture_blocks(
@@ -113,7 +167,11 @@ def chat_posture_blocks(
         "You have real tool access in this workspace — file read/write, git, shell, and "
         "the Loregarden MCP tools where the runtime supports them.",
         "Investigate before answering: read code, run tests, reproduce failures.",
+        CLAIMS_NEED_A_CHECK,
+        CHAT_IS_NOT_A_STAGE_RUN,
         "When you find an actionable fix, make it directly rather than only describing it.",
+        DO_WHAT_WAS_ASKED,
+        OWN_YOUR_CHECKOUT,
         "If you start work in the background and cannot register it with "
         "loregarden_register_chat_wait, the whole reply constraint for that work is: "
         "I started X in the background; it will not report back here — "
@@ -169,14 +227,42 @@ def chat_ui_primitives_blocks() -> list[str]:
         "When a live card helps more than prose, emit a fenced `loregarden` JSON",
         "block with a `primitive` field. Prefer thin refs (ticket_id, agent_id).",
         "Kinds: thinking, ticket, ticket_workflow, parent_ticket, ticket_list,",
-        "status_column, kanban, filterable_kanban, agent, workflow, gate,",
+        "status_column, kanban, filterable_kanban, agent, workflow, gate, operator_question,",
         "terminal, edit, calendar, calendar_event, workspace, todo_list,",
-        "branch_history, commit, qa, giphy.",
+        "branch_history, commit, qa, giphy, review_shots, research_candidates, research_claim,",
+        "research_project, research_diff, pr_cycle.",
         "Rules:",
+        "- Reading an image with your own tools shows it to you, not the operator.",
+        "  To show one, emit `review_shots` with the ticket's UUID `ticket_id` and",
+        "  `shots` [{capture_id, caption}] naming captures already stored for it.",
+        "  A new image is stored by attaching it with `loregarden_attach_evidence`",
+        "  (content_json.review.screenshots); never say an image is in chat otherwise.",
         "- Never invent ticket/agent ids. Only reference ids from the live",
         "  snapshot or resolved references above, or ids returned by MCP after",
         "  you create/look them up.",
         "- `ticket` / `ticket_list` / `kanban` cards are for existing tickets only.",
+        "- `research_candidates` takes the `question_id` a research thread recorded;",
+        "  outside a research thread there is none to show.",
+        "- `research_claim` takes a project `url` and one recorded `capability`;",
+        "  it shows the claim that stands and the cited source lines.",
+        "- `research_project` takes a project `url`; it shows every claim research",
+        "  recorded about it, across questions, and whether it is in the library.",
+        "- `research_diff` takes a `question_id` (and optionally a `run`); it shows",
+        "  what the question's latest run added, dropped and changed.",
+        "- `pr_cycle` takes `workspace_slug` and `branch` (and `pr_number` when the",
+        "  PR's head is another branch); it follows the branch from pre-push to PR",
+        "  checks to the merge queue. Set `pre_push` only from a push you saw finish.",
+        "- Agents' questions to the operator: `loregarden_list_operator_questions`",
+        "  lists them (a `ticket_id`, or a `workspace_slug` for every open one).",
+        "  When the operator tells you how to answer one, or any inbox item (a gate,",
+        "  a permission), answer it with `loregarden_relay_operator_answer`, quoting",
+        "  their words in `operator_words` exactly; the server refuses words they",
+        "  did not write. Only on their instruction, never on your own judgment.",
+        "  Say it is answered only when the tool returns its status. When what they",
+        "  want is unclear, emit `operator_question` with its `approval_id` (the",
+        "  question `id`), `ticket_id`, and your best reading as `answer`; the card",
+        "  stages it for their press. A confirm changes nothing; an override sends",
+        "  the stage it `affects` back to redo its work.",
         "- `ticket_list` takes `ticket_ids` (a flat list of id strings) or",
         "  `parent_ticket_id`; it has no `items` or per-row notes. With neither,",
         "  it shows every ticket, so name the rows. Put notes in prose.",
@@ -203,10 +289,17 @@ def chat_ui_primitives_blocks() -> list[str]:
         "  Do not end an execution turn while actionable items remain.",
         "  Stop only after all items are checked, or after emitting a `qa`",
         "  card for a concrete blocker, required approval, or operator input.",
+        "  A step the operator already asked for or approved is not a blocker:",
+        "  do it; never emit a `qa` card asking them to confirm it again.",
         "- To ask the operator before proceeding, emit `qa`: one or more",
-        "  free-text questions in `items`. It has no choices or options field;",
-        "  to offer choices, list them in the question or in prose above it.",
+        "  questions in `items`. When the answer is one of a few known choices",
+        "  (restart, skip, wait…), give the item 2-4 `options`, each a short",
+        "  `label` and an optional `description`; the operator clicks one and it",
+        "  comes back as their next message. Set `allow_other: true` when none of",
+        "  the options may fit. Leave `options` out for a free-text answer.",
         '  Example: ```loregarden\\n{"primitive":"qa","title":"Before I file it",'
-        '"items":[{"id":"scope","question":"File it in loregarden or blobert?"}]}\\n```',
+        '"items":[{"id":"scope","question":"Where should I file it?",'
+        '"options":[{"label":"loregarden"},{"label":"blobert"}],'
+        '"allow_other":true}]}\\n```',
         "- After creating a ticket via MCP, emit `ticket` with the real returned id.",
     ]

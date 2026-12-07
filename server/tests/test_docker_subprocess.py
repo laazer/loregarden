@@ -37,6 +37,8 @@ from loregarden.services.docker_subprocess import (
         ["version"],
         ["compose", "-p", "proj", "ps"],
         ["--context", "desktop", "ps"],
+        ["--debug", "ps"],
+        ["compose", "--dry-run", "ps"],
     ],
 )
 def test_read_verbs_are_allowed(args: list[str]) -> None:
@@ -53,6 +55,8 @@ def test_read_verbs_are_allowed(args: list[str]) -> None:
         ["kill", "abc"],
         ["rm", "-f", "abc"],
         ["system", "prune", "-f"],
+        ["--debug", "rm", "abc"],
+        ["compose", "--dry-run", "down"],
         [],
     ],
 )

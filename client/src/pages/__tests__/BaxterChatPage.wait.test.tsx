@@ -51,6 +51,7 @@ describe("BaxterChatPage — a waiting turn", () => {
       scope: "workspace",
       initiative_id: null,
       host_workspace_slug: "loregarden",
+      mode: "general",
       ...NO_WORKBENCH,
       title: "Push",
       messages: [
@@ -75,6 +76,8 @@ describe("BaxterChatPage — a waiting turn", () => {
         log_path: "/tmp/lg-wait/push.log",
         registered_at: "2026-10-27T21:00:00Z",
         deadline: "2026-10-27T23:00:00Z",
+        log_line: "",
+        landing: null,
       },
       created_at: "2026-10-27T21:00:00Z",
       updated_at: "2026-10-27T21:00:01Z",
@@ -109,6 +112,7 @@ describe("BaxterChatPage — a waiting turn", () => {
       scope: "workspace",
       initiative_id: null,
       host_workspace_slug: "loregarden",
+      mode: "general",
       ...NO_WORKBENCH,
       title: "Push",
       messages: [
@@ -122,6 +126,8 @@ describe("BaxterChatPage — a waiting turn", () => {
         log_path: "/tmp/lg-wait/push.log",
         registered_at: "2026-10-27T21:00:00Z",
         deadline: "2026-10-27T23:00:00Z",
+        log_line: "",
+        landing: null,
       },
       created_at: "2026-10-27T21:00:00Z",
       updated_at: "2026-10-27T21:00:01Z",
@@ -142,6 +148,7 @@ describe("BaxterChatPage — a waiting turn", () => {
       scope: "workspace",
       initiative_id: null,
       host_workspace_slug: "loregarden",
+      mode: "general",
       ...NO_WORKBENCH,
       title: "Stopped",
       messages: [
