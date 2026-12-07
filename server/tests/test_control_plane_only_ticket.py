@@ -43,6 +43,7 @@ from loregarden.db.versions.product_tdd_template import STAGES as PRODUCT_TDD_ST
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
+    ArtifactKind,
     CriterionDisposition,
     CriterionSettlement,
     MemoryBriefingAssembly,
@@ -50,9 +51,11 @@ from loregarden.models.domain import (
     StageInput,
     StageStatus,
     Ticket,
+    TicketDependency,
     TicketState,
     WorkflowStageDef,
     WorkflowTemplate,
+    WorkItemType,
     Workspace,
     Worktree,
 )
@@ -64,13 +67,21 @@ from loregarden.services.criterion_gate_stages import check_due, gate_of
 from loregarden.services.gate_approvals import gate_would_skip_work
 from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.overlap_order_invariant import (
+    remove_unfounded_overlap_orders,
+    unfounded_overlap_orders,
+)
+from loregarden.services.path_claims import sibling_overlaps, ticket_claims
 from loregarden.services.seed import seed_database
+from loregarden.services.sibling_overlap_order import ORDER_CREATED_BY
 from loregarden.services.stage_readiness import missing_inputs
+from loregarden.services.ticket_dependencies import TicketDependencyService
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from sqlmodel import Session, select
-from tests.factories import make_orchestration_run, make_workspace_ticket
+from tests.factories import make_orchestration_run, make_ticket, make_workspace_ticket
 
 #: The criterion a control-plane-only ticket settles against an artifact revision.
 CRITERION = "The revised workflow template is the one the artifact names"
@@ -80,6 +91,9 @@ DECLARATION = (
     "The deliverable is control-plane state in this repository: a workflow-template "
     "revision. Nothing in the tree changes."
 )
+
+#: A file a sibling's plan names, for the ordering tests at the end.
+PLANNED_FILE = "server/loregarden/services/land_ticket.py"
 
 #: The judge stages that declare `diff` as a required input, in order.
 JUDGE_STAGES = ("verify", "review", "gate")
@@ -497,3 +511,94 @@ def test_an_ordinary_ticket_sees_none_of_it(two_prompts):
     ]
     stray = [line for line in added if line not in section and line != "## No diff by design"]
     assert stray == [], f"these reach a ticket with no declaration: {stray}"
+
+
+# --- R10's two readers: keyed on the field, not on its wording -------------
+#
+# Weakness this section exposes. R10 (the scope round's amendment) adds the two
+# *readers* of `Ticket.no_diff_reason` whose comments teach the narrow theory —
+# `path_claims._planned_paths` ("changes nothing in this repository … names
+# files elsewhere") and `overlap_order_invariant`'s module docstring. The
+# criterion says their behaviour does not change: a ticket with ANY
+# `no_diff_reason` still contributes no planned path and still has its stale
+# ordering edge removed.
+#
+# Nothing in the suite held that. Every `no_diff_reason` fixture in
+# `test_path_claims.py` and `test_sibling_overlap_order.py` spells the reason
+# "The deliverable is another repository", so the smallest wrong edit an
+# implementer rewriting those comments can make — reading the *prose* rather
+# than the field, `if "another repository" in ticket.no_diff_reason` — passes
+# both of those files whole. These two tests fail under exactly that mutant and
+# pass at HEAD. They live here rather than in those two files so that
+# criterion 12's "both pass unchanged" stays literally checkable.
+
+
+@pytest.fixture(name="order_siblings")
+def order_siblings_fixture(db_session: Session) -> tuple[Ticket, Ticket]:
+    """Two in-flight siblings under one milestone; the second is this ticket's shape."""
+    seeded = db_session.exec(select(Ticket)).first()
+    milestone = make_ticket(
+        db_session,
+        workspace_id=seeded.workspace_id,
+        external_id="ms-cp-order",
+        work_item_type=WorkItemType.MILESTONE,
+    )
+    first, second = (
+        make_ticket(
+            db_session,
+            workspace_id=seeded.workspace_id,
+            external_id=f"cp-order-{n}",
+            parent_ticket_id=milestone.id,
+            state=TicketState.IN_PROGRESS,
+        )
+        for n in (1, 2)
+    )
+    second.no_diff_reason = DECLARATION
+    db_session.add(second)
+    db_session.commit()
+    return first, second
+
+
+def _plan_of(session: Session, ticket: Ticket, files: list[str]) -> None:
+    OrchestrationCallbackService(session).attach_artifact(
+        ticket,
+        kind=ArtifactKind.PLAN,
+        title="Plan",
+        content={"approach": "x", "modules_touched": files},
+    )
+
+
+def test_a_control_plane_declaration_claims_no_planned_path_either(db_session, order_siblings):
+    """R10 / criterion 12. `_planned_paths` keys on the field being set, not on
+    the reason naming another repository: a control-plane declaration — whose
+    deliverable *is* in this repository — claims nothing its plan named, so
+    neither sibling is ordered behind the other."""
+    first, second = order_siblings
+    assert "another repository" not in DECLARATION  # the mutant's hook, absent on purpose
+    _plan_of(db_session, first, [PLANNED_FILE])
+    _plan_of(db_session, second, ["server/loregarden/ — UNTOUCHED"])
+
+    assert ticket_claims(db_session, second) == {}
+    assert sibling_overlaps(db_session, second) == []
+    assert sibling_overlaps(db_session, first) == []
+
+
+def test_a_stale_ordering_edge_is_removed_for_a_control_plane_declaration_too(
+    db_session, order_siblings
+):
+    """R10 / criterion 12. The same for the invariant: an edge linked from a plan
+    before the guard landed is unfounded whichever of the two cases the
+    declaration names."""
+    first, second = order_siblings
+    _plan_of(db_session, first, [PLANNED_FILE])
+    # The 887 shape: the edge only ever existed because this prose was read as a
+    # claim on every file beneath it, so the overlap stands unless the guard holds.
+    _plan_of(db_session, second, ["server/loregarden/ — UNTOUCHED"])
+    TicketDependencyService(db_session).add_dependency(
+        second.id, first.id, created_by=ORDER_CREATED_BY
+    )
+
+    [violation] = unfounded_overlap_orders(db_session)
+    assert violation.ticket_id == second.id
+    assert remove_unfounded_overlap_orders(db_session, [violation]) == 1
+    assert db_session.exec(select(TicketDependency)).all() == []
