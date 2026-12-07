@@ -270,11 +270,16 @@ def _planned_paths(session: Session, ticket: Ticket) -> set[str]:
     """The files ``ticket``'s newest plan predicts it will write.
 
     None for a ticket with a `no_diff_reason`: it has declared that its branch
-    changes nothing in this repository, so its plan predicts no write here. Its
-    `modules_touched` then names files elsewhere, or says what it leaves alone:
+    carries no change, and the field does not say which of the two reasons
+    holds — the deliverable is control-plane state in this repository (an
+    artifact revision, a ticket edit, a workflow-template change), or it lands
+    in another repository. Either reason means its plan predicts no write to
+    this tree, so its `modules_touched` names no file here: it may name files
+    elsewhere, name nothing at all, or say what it leaves alone.
     lg-carry-product-887's "server/loregarden/ — UNTOUCHED" was read as a claim
-    on every server file and ordered it behind three unrelated siblings. What
-    such a ticket really changes or declares still counts.
+    on every server file and ordered it behind three unrelated siblings. Read
+    the field, not its prose. What such a ticket really changes or declares
+    still counts.
     """
     if ticket.no_diff_reason:
         return set()
