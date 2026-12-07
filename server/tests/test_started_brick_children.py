@@ -813,24 +813,6 @@ def test_no_documentation_still_describes_the_admission_as_a_boolean():
     )
 
 
-#: The two tests below assert what the guard's docstrings must say once R1 lands,
-#: and the guard still cites the test this stage deleted. They are committed
-#: RED the way `test_open_defect_repros.py` commits one (CLAUDE.md, "A finding
-#: is a claim until it is runnable"): `strict` turns the XPASS into a failure the
-#: moment the docstrings are rewritten, so whoever rewrites them deletes this
-#: marker in the same commit rather than leaving a test nobody re-reads.
-_DOCSTRINGS_NOT_REWRITTEN_YET = pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-work-model-2945 — open: db/started_brick_children_guard.py still cites "
-        "test_no_unrelated_ticket_is_parented_onto_a_started_brick_inside_the_admission "
-        "and names none of _DOCUMENTED_TESTS. Rewrite both docstrings, then delete "
-        "this marker and its two usages."
-    ),
-)
-
-
-@_DOCSTRINGS_NOT_REWRITTEN_YET
 def test_both_guard_docstrings_name_the_tests_that_verify_the_admission():
     """AC4: both docstrings "name that test by path and claim nothing it cannot
     verify".
@@ -851,7 +833,6 @@ def test_both_guard_docstrings_name_the_tests_that_verify_the_admission():
     )
 
 
-@_DOCSTRINGS_NOT_REWRITTEN_YET
 def test_every_test_the_guard_module_names_exists_in_this_file():
     """A named test that has been renamed or deleted is a citation to nothing,
     and nothing else here would notice: the two tests above only check that
