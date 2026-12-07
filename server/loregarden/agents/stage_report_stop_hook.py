@@ -33,7 +33,7 @@ settling as a pass after the run. Both read the database the server names
 with ``--db``, read-only, and let the stop through, saying why on stderr,
 whenever they cannot run.
 
-Wired in by ``cli_adapters.stage_report_hook_settings``; run as
+Wired in by ``agent_hook_settings.stage_report_hook_settings``; run as
 ``python -m loregarden.agents.stage_report_stop_hook --db <path>``.
 """
 

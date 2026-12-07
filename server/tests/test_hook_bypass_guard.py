@@ -18,7 +18,7 @@ from unittest import mock
 
 import pytest
 from loregarden.agents import hook_bypass_guard
-from loregarden.agents.cli_adapters import chat_hook_settings, stage_run_hook_settings
+from loregarden.agents.agent_hook_settings import chat_hook_settings, stage_run_hook_settings
 from loregarden.agents.executors.tool_auto_approve import (
     denied_cli_tool_message,
     is_chat_auto_approved_cli_tool,
