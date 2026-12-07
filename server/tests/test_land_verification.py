@@ -609,6 +609,20 @@ def test_a_passing_verification_with_undecodable_output_passes(tmp_path):
     assert "ok" in outcome.output and "bad" in outcome.output, outcome.output
 
 
+def test_a_verify_command_does_not_inherit_the_servers_repo_root(tmp_path):
+    """lg-code-knowledge-1335: the server's LOREGARDEN_REPO_ROOT names the primary
+    checkout, so a tree-scanning test read main instead of the checkout under test."""
+    probe = shlex.join(
+        [sys.executable, "-c", "import os; print(os.environ.get('LOREGARDEN_REPO_ROOT', 'unset'))"]
+    )
+
+    with mock.patch.dict("os.environ", {"LOREGARDEN_REPO_ROOT": "/primary/checkout"}):
+        outcome = run_verify_command(probe, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert outcome.ok, outcome.output
+    assert outcome.output.strip() == "unset"
+
+
 def test_undecodable_output_from_a_command_that_timed_out_is_kept(tmp_path):
     """The timeout path reads what was written before the kill on its own."""
     command = _writes_raw(tmp_path, _UNDECODABLE, exit_code=0, then="time.sleep(30)")
