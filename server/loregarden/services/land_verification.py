@@ -60,7 +60,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.capacity_environment import grant_environment
+from loregarden.services.capacity_environment import REPO_ROOT_ENV, grant_environment
 from loregarden.services.capacity_line import OrchestrationLeaseKeepAlive
 from loregarden.services.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.docker_capacity import CLASS_WEIGHTS, resolve_weights
@@ -248,6 +248,13 @@ def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> Lan
     return LandVerifier(note="", verify=verify)
 
 
+def _verify_base_env() -> dict[str, str]:
+    """The ambient environment minus what names a checkout other than `cwd`."""
+    env = scrubbed_git_env()
+    env.pop(REPO_ROOT_ENV, None)
+    return env
+
+
 def run_verify_command(
     command: str,
     cwd: Path,
@@ -279,6 +286,12 @@ def run_verify_command(
     checkout and exit 0: a pass over a tree nobody read, which is the channel
     this module closes.
 
+    `LOREGARDEN_REPO_ROOT` is dropped for the same reason. The server exports
+    it pointing at the primary checkout, and a loregarden test that scans the
+    tree resolves `settings.repo_root` from it, so it read main and failed a
+    ticket whose own checkout passed (lg-code-knowledge-1335). Unset, the
+    child finds the checkout it runs in.
+
     `extra_env` is what `_verify_candidate` adds for this landing: the diff
     base (`LAND_BASE_ENV`) and the progress file the lease copies
     (`PROGRESS_ENV`).
@@ -303,7 +316,7 @@ def run_verify_command(
     granted = grant_environment(cpus) if cpus > 0 else {}
     try:
         returncode, raw_output = _run_to_deadline(
-            argv, cwd=cwd, env={**scrubbed_git_env(), **granted, **(extra_env or {})}
+            argv, cwd=cwd, env={**_verify_base_env(), **granted, **(extra_env or {})}
         )
     except OSError as exc:
         # Not on PATH, or there and not executable. A fact about the machine,
