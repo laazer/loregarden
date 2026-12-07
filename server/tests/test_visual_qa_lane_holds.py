@@ -278,20 +278,27 @@ def _record_not_captured(session: Session, ticket: Ticket, missing: list[str]) -
 
 
 def _declare_runner(session: Session, ticket: Ticket) -> None:
-    """Commit tinkercg's runner too, so the workspace declares both files."""
+    """Commit tinkercg's Review-page runner too."""
     workspace = session.get(Workspace, ticket.workspace_id)
     (Path(workspace.repo_path) / ".loregarden" / "review.yaml").write_text(
         json.dumps({"launch": {"command": ["npm", "run", "dev"]}}), encoding="utf-8"
     )
 
 
+def _undeclare_instance(session: Session, ticket: Ticket) -> None:
+    """Take tinkercg's only instance template away, so the lane has nothing to drive."""
+    workspace = session.get(Workspace, ticket.workspace_id)
+    (Path(workspace.repo_path) / ".loregarden" / "instances.yaml").unlink()
+
+
 def test_a_not_captured_record_does_not_let_the_lane_pass(db_session: Session, ticket: Ticket):
-    """The criterion's reason for existing. tinkercg has no runner yet, so the
-    lane's first real dispatch there cannot capture — and that must read as an
-    explicit non-pass, never a silent green. The server confirms the runner is
+    """The criterion's reason for existing. A workspace with no instance gives
+    the lane nothing to drive, so it cannot capture — and that must read as an
+    explicit non-pass, never a silent green. The server confirms the instance is
     missing, so the non-pass is a block for a person's hands, not a rework
     round (lg-tickets-reach-2970).
     """
+    _undeclare_instance(db_session, ticket)
     _record_not_captured(
         db_session, ticket, [".loregarden/review.yaml", ".loregarden/instances.yaml"]
     )
@@ -302,17 +309,25 @@ def test_a_not_captured_record_does_not_let_the_lane_pass(db_session: Session, t
     assert verdict.block_kind is BlockKind.HUMAN_ACTION
     detail = " ".join(item.detail for item in verdict.unresolved)
     assert "tinkercg" in detail, detail
-    assert ".loregarden/review.yaml" in detail, detail
-    # instances.yaml IS declared: the fault names what the server found
-    # missing, not what the lane claimed.
-    assert ".loregarden/instances.yaml" not in detail, detail
+    assert ".loregarden/instances.yaml" in detail, detail
+    # The lane also claimed review.yaml, which the lane never uses: the fault
+    # names what the server found missing, not what the lane claimed.
+    assert ".loregarden/review.yaml" not in detail, detail
 
 
-def test_a_not_captured_where_the_workspace_declares_both_files_stays_a_rework_hold(
-    db_session: Session, ticket: Ticket
+@pytest.mark.parametrize("runner", [False, True], ids=["instance-only", "instance-and-runner"])
+def test_a_not_captured_where_the_workspace_declares_an_instance_stays_a_rework_hold(
+    db_session: Session, ticket: Ticket, runner: bool
 ):
-    """The lane could have captured, so its non-capture is its own to redo."""
-    _declare_runner(db_session, ticket)
+    """The lane could have captured, so its non-capture is its own to redo.
+
+    With no review.yaml too: that is loregarden's own shape (built-in instance
+    templates, no runner), where the lane has captured eleven times. Owing the
+    runner blocked lg-work-model-2925 and two others for a file the lane never
+    launches.
+    """
+    if runner:
+        _declare_runner(db_session, ticket)
     _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
 
     verdict = _lane_verdict(db_session, ticket, VISUAL_QA_AGENT_ID)
@@ -404,7 +419,8 @@ def test_a_missing_declaration_blocks_once_and_never_spends_a_rework_round(
     review into the same missing file, so the block still comes first and the
     rejection rides along in its message.
     """
-    _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
+    _undeclare_instance(db_session, ticket)
+    _record_not_captured(db_session, ticket, [".loregarden/instances.yaml"])
 
     ok, _ = _reconcile_review(db_session, ticket, _members(db_session, ticket, rejecting=rejecting))
 
@@ -420,7 +436,7 @@ def test_a_missing_declaration_blocks_once_and_never_spends_a_rework_round(
     cards = _human_action_cards(db_session, ticket)
     assert len(cards) == 1, cards
     assert "tinkercg" in cards[0].impact
-    assert ".loregarden/review.yaml" in cards[0].impact
+    assert ".loregarden/instances.yaml" in cards[0].impact
     if rejecting:
         assert rejecting in cards[0].impact, "the other lane's rejection is kept for the resume"
 
@@ -430,7 +446,6 @@ def test_a_non_capture_the_workspace_could_have_captured_is_still_sent_back(
 ):
     """AC3: today's behaviour for any other non-capture — the lane's held pass
     reruns the review stage, and that round is counted."""
-    _declare_runner(db_session, ticket)
     _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
 
     ok, _ = _reconcile_review(db_session, ticket, _members(db_session, ticket))
@@ -682,7 +697,8 @@ def test_an_unreadable_design_output_keeps_a_non_capture_a_block(
         )
     )
     db_session.commit()
-    _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
+    _undeclare_instance(db_session, ticket)
+    _record_not_captured(db_session, ticket, [".loregarden/instances.yaml"])
 
     assert visual_qa_environment_fault(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
     assert missing_visual_qa_result(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)

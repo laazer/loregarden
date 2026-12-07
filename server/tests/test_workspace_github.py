@@ -32,7 +32,7 @@ from fastapi.testclient import TestClient
 from loregarden.config import settings
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Workspace
-from loregarden.services import git_subprocess, workspace_repository
+from loregarden.services import git_subprocess, workspace_bootstrap, workspace_repository
 from loregarden.services.operations import Transport
 from sqlmodel import Session, select
 
@@ -433,6 +433,32 @@ def test_a_push_whose_remote_main_does_not_match_is_not_reported_as_done(
     assert states[PUSH_STEP] == FAILED, report
     assert report["ok"] is False, report
     assert states[ORIGIN_STEP] == DONE, report
+
+
+@pytest.mark.parametrize(
+    ("existing", "state"),
+    [
+        ("git@github.com:laazer/tinkercg.git", ALREADY),
+        ("ssh://git@github.com/laazer/tinkercg.git", ALREADY),
+        ("https://github.com/Laazer/TinkerCG.git", ALREADY),
+        ("git@github.com:laazer/other.git", FAILED),
+        ("git@github.com:someone-else/tinkercg.git", FAILED),
+    ],
+)
+def test_a_rerun_reads_origin_in_either_spelling_as_already_and_another_repo_as_failed(
+    tmp_path: Path, existing: str, state: str
+) -> None:
+    """tinkercg's operator switched gh's https origin to SSH (2026-12-06), so the
+    server's background `git ls-remote` stopped asking the macOS keychain for a
+    password. A re-run must read that as the same repository, and still refuse
+    to repoint an origin naming a different one."""
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "remote", "add", "origin", existing)
+
+    outcome = workspace_bootstrap._origin(tmp_path, "https://github.com/laazer/tinkercg")
+
+    assert outcome.state.value == state, outcome
+    assert _git(tmp_path, "remote", "get-url", "origin").strip() == existing
 
 
 # ---- criterion 6: the GitHub steps on a re-run ------------------------------------

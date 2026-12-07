@@ -3,6 +3,15 @@
 The only module that may persist, drop, or waive a named unresolved item.
 persist never shrinks. clear (producer + live gone; for a missing-evidence
 name, its stage + live gone) and waive (non-empty reason) are the only drops. Do not import gate_producer.
+
+Durable names carry forward, never backward: a stage is not held by a name a
+later stage raised (`_item_visible`'s `later_stages`). A missing-evidence name
+is owed by a later stage (blob-sprite-studio-227). A handoff item raised later
+is a complaint the later stage sent back to be answered, and only it may judge
+the answer: lg-carry-product-2917's spec answered test-design's
+`spec_gaps_reported` and was held on it twice while test-design, the one agent
+that could clear it, never ran. Either name stays open and holds its own stage
+again when the workflow reaches it.
 """
 
 from __future__ import annotations
@@ -16,6 +25,7 @@ from loregarden.models.domain import Artifact, Ticket
 from loregarden.models.domain.enums import UnresolvedArtifactKind, utcnow
 from loregarden.services.stage_report import WaiverItem
 from loregarden.services.stage_verdict import UnresolvedItem
+from loregarden.services.workflow_service import resolve_ticket_stages
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlmodel import Session, col, select
 
@@ -23,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 HUMAN_AGENT_ID = "human"
 EVIDENCE_PREFIX = "evidence:"
+HANDOFF_PREFIX = "handoff:"
 
 
 @dataclass(frozen=True)
@@ -124,6 +135,7 @@ def visible_unresolved(
 ) -> tuple[UnresolvedItem, ...]:
     """Persisted ∪ live, filtered by durable/ephemeral. No writes."""
     by_name: dict[str, UnresolvedItem] = {}
+    later = _stages_after(session, ticket, current_stage_key)
     waived = _waived_names(session, ticket)
     # How an item reads to the agent (`detail`, `is_claim`) is derived on every
     # pass rather than stored; only the name and its producer are. So a name the
@@ -139,6 +151,8 @@ def visible_unresolved(
             current_stage_key=current_stage_key,
             actor=actor,
             durable=item.durable or _is_durable(item.name),
+            later_stages=later,
+            live=item.name in live_by_name,
         ):
             fresh = live_by_name.get(item.name)
             by_name[item.name] = UnresolvedItem(
@@ -158,6 +172,8 @@ def visible_unresolved(
             current_stage_key=current_stage_key,
             actor=actor,
             durable=_is_durable(item.name),
+            later_stages=later,
+            live=True,
         ):
             by_name[item.name] = item
     return tuple(by_name[name] for name in sorted(by_name))
@@ -383,7 +399,7 @@ def _producing_stage(item: UnresolvedOpenItem) -> str:
 
 
 def _is_durable(name: str) -> bool:
-    return name.startswith("handoff:") or is_evidence_name(name)
+    return is_handoff_name(name) or is_evidence_name(name)
 
 
 def _open_item_from_live(
@@ -407,7 +423,21 @@ def _item_visible(
     current_stage_key: str,
     actor: LedgerActor | None,
     durable: bool,
+    later_stages: frozenset[str],
+    live: bool,
 ) -> bool:
+    # A missing-evidence name is owed by the stage whose required_evidence names
+    # it, and that stage re-derives it live at its own exit. Shown to a stage
+    # ordered before it (a ticket sent back to test-design), it is a debt that
+    # stage can neither pay nor clear, so it would hold that stage forever.
+    if is_evidence_name(name) and stage_key in later_stages:
+        return False
+    # A handoff item a later stage raised is its request to this stage, and
+    # only its producer may judge the answer (`_producer_matches`). Once the
+    # latest handoff stops reporting it, holding this stage on it sends the
+    # stage back to itself, and the producer never runs to clear it.
+    if is_handoff_name(name) and stage_key in later_stages and not live:
+        return False
     if durable or _is_durable(name):
         return True
     if stage_key != current_stage_key:
@@ -417,8 +447,24 @@ def _item_visible(
     return True
 
 
+def _stages_after(session: Session, ticket: Ticket, current_stage_key: str) -> frozenset[str]:
+    """Keys of the stages ordered after ``current_stage_key`` in the ticket's workflow.
+
+    Empty when the current stage is not in the workflow, so nothing is hidden on a guess.
+    """
+    _, stages = resolve_ticket_stages(session, ticket)
+    current = next((stage for stage in stages if stage.key == current_stage_key), None)
+    if current is None:
+        return frozenset()
+    return frozenset(stage.key for stage in stages if stage.order > current.order)
+
+
 def is_evidence_name(name: str) -> bool:
     return name.startswith(EVIDENCE_PREFIX)
+
+
+def is_handoff_name(name: str) -> bool:
+    return name.startswith(HANDOFF_PREFIX)
 
 
 def _may_clear(item: UnresolvedOpenItem, actor: LedgerActor) -> bool:
