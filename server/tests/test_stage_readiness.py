@@ -254,9 +254,30 @@ def test_the_missing_diff_names_the_declaration_that_waives_it(db_session, ticke
 # repository". A ticket whose deliverable is control-plane state in THIS
 # repository — an artifact revision, a ticket edit, a workflow-template change
 # — is described by none of them, and that is what left lg-code-knowledge-2647
-# with no route a person could recognise. The remedy's own verbatim text is
-# pinned by this ticket's repro in `test_open_defect_repros.py`, which moves
-# here when it XPASSes; these two cover the other two strings on the route.
+# with no route a person could recognise.
+
+
+def test_a_missing_diff_remedy_names_the_control_plane_case_not_only_another_repository(
+    db_session, ticket, checkout
+):
+    """AC2, VERBATIM. This ticket's repro, moved out of
+    `test_open_defect_repros.py` once it XPASSed, per that module's convention.
+
+    The two honest reasons an empty branch is correct are "the work is in
+    another repository" and "the deliverable is control-plane state in this
+    one". The remedy named the first and not the second, so the operator of a
+    control-plane-only ticket read it as "nobody did the work" — and the words
+    are the whole fix, so it must name the case AND still point at the tool
+    that records it.
+    """
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert missing.remedy == (
+        "Re-run the stage that writes the code, or close the ticket if nothing needed "
+        "changing. If this ticket's deliverable is not the tree — control-plane state "
+        "(an artifact revision, a ticket edit, a workflow-template change) or another "
+        "repository — say so with loregarden_update_ticket no_diff_reason=<why> and "
+        "requeue the ticket."
+    )
 
 
 def test_the_missing_diff_names_which_of_the_two_cases_it_believes(

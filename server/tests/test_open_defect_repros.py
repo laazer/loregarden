@@ -66,7 +66,6 @@ from loregarden.models.domain import (
     RunStatus,
     Ticket,
     TicketState,
-    WorkflowTemplate,
     WorkItemType,
     Workspace,
 )
@@ -74,17 +73,11 @@ from loregarden.services import run_resupervise
 from loregarden.services.artifact_service import list_ticket_artifacts
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.gate_runner import _run_command
-from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.process_identity import liveness, record_process_identity
 from loregarden.services.run_output_files import paths_for
-from loregarden.services.seed import seed_database
-from loregarden.services.stage_readiness import MissingInput, missing_inputs
 from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_worktree import TicketCheckout
-from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
-from tests.factories import make_workspace_ticket
+from sqlmodel import Session
 from tests.repo_paths import REPO_ROOT
 
 _SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
@@ -1028,81 +1021,3 @@ def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
     fixture, warnings = oneshot_recorder_raises
     assert fixture.run.status is RunStatus.SUCCEEDED
     assert any("boom" in w or "usage" in w.lower() for w in warnings)
-
-
-@pytest.fixture
-def missing_diff_refusal(db_session: Session, tmp_path: Path) -> MissingInput:
-    """The refusal a judge stage gets for an empty branch with nothing declared.
-
-    Built through the real path — a repository on a ticket branch cut from
-    `main` with no change of its own, and `stage_readiness` reading it with git
-    — so the strings asserted below are the ones an operator and an agent are
-    actually handed. In a fixture, not the test body: a setup failure here is an
-    ERROR, which `xfail` does not swallow, where the same failure in the body
-    would look exactly like a healthy open defect.
-    """
-    repo = _repo(tmp_path / "cp-repo")
-    seed_database(db_session)
-    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one()
-    template = WorkflowTemplate(
-        slug="cp-repro",
-        name="Control plane repro",
-        stages_json=json.dumps(
-            [
-                {"key": "implement", "name": "Implement", "agent_id": "b", "order": 1},
-                {
-                    "key": "verify",
-                    "name": "Verify",
-                    "agent_id": "verifier",
-                    "order": 2,
-                    "stage_type": "verify",
-                    "required_inputs": ["diff"],
-                },
-                {"key": "done", "name": "Done", "order": 3, "terminal": True},
-            ]
-        ),
-    )
-    db_session.add(template)
-    db_session.flush()
-    workspace.workflow_template_id = template.id
-    workspace.repo_path = str(repo)
-    db_session.add(workspace)
-    db_session.commit()
-    ticket = make_workspace_ticket(db_session, "cp-repro-1")
-    OrchestrationService(db_session).ensure_workflow_instance(ticket, commit=True)
-    _, stages = resolve_ticket_stages(db_session, ticket)
-    verify = next(stage for stage in stages if stage.key == "verify")
-    with patch(
-        "loregarden.services.stage_readiness.resolve_ticket_checkout",
-        return_value=TicketCheckout(repo, "main"),
-    ):
-        [missing] = missing_inputs(db_session, ticket, verify)
-    return missing
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-code-knowledge-2653 — open: the remedy for an empty branch offers only "
-    "'if its work lands in another repository by design', so a ticket whose deliverable "
-    "is control-plane state in THIS repository (an artifact revision, a ticket edit, a "
-    "workflow-template change) is described by no route the operator is shown; that is "
-    "what left lg-code-knowledge-2647 with nothing but a hand-close",
-)
-def test_a_missing_diff_remedy_names_the_control_plane_case_not_only_another_repository(
-    missing_diff_refusal: MissingInput,
-) -> None:
-    """AC2. The two honest reasons an empty branch is correct are "the work is in
-    another repository" and "the deliverable is control-plane state in this one".
-    The refusal names the first and not the second, so the operator of a
-    control-plane-only ticket reads it as "nobody did the work".
-
-    Asserted VERBATIM because the words are the whole fix: the remedy must name
-    the case AND still point at the tool that records it.
-    """
-    assert missing_diff_refusal.remedy == (
-        "Re-run the stage that writes the code, or close the ticket if nothing needed "
-        "changing. If this ticket's deliverable is not the tree — control-plane state "
-        "(an artifact revision, a ticket edit, a workflow-template change) or another "
-        "repository — say so with loregarden_update_ticket no_diff_reason=<why> and "
-        "requeue the ticket."
-    )
