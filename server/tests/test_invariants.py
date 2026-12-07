@@ -50,7 +50,7 @@ from loregarden.services.queue_slot_claims import RESERVATION_GRACE
 from loregarden.services.reconciliation import PERIODIC_STEPS
 from loregarden.testing.factories import make_ticket
 from sqlmodel import Session, col, select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 #: A ticket named by external id, never by a bare number (`ticket_ids.resolve_one`).
 EXTERNAL_ID = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)+-\d+$")
@@ -116,7 +116,11 @@ def test_every_defect_invariant_points_at_a_prevention_test_that_exists(invarian
     which a rename would otherwise make silently.
     """
     path, _, name = invariant.prevented_by.partition("::")
-    file = REPO_ROOT / path
+    # OWN_CHECKOUT_ROOT, not REPO_ROOT: `prevented_by` always names a test in
+    # the same tree as the invariant it is declared beside, so a branch that
+    # adds both must resolve it in its OWN checkout. Through the override, an
+    # invariant this branch registered looks like it points at a missing test.
+    file = OWN_CHECKOUT_ROOT / path
     assert file.is_file(), f"{invariant.name}: {path} does not exist"
     assert name in _test_functions(file), f"{invariant.name}: {path} has no {name}"
 

@@ -809,14 +809,56 @@ def test_a_copied_outcome_carries_its_target_and_no_error(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+#: lg-carry-product-2951 criterion 1. A memory-root directory NAME reaches the
+#: single `#` summary comment, and `scripts/sandbox.sh` sources that stdout, so
+#: each of these five characters gets its own scenario.
+#:
+#: The label is the parametrize parameter and the hostile name is the value,
+#: because the label reaches both the `env-{scenario}.sh` filename and pytest's
+#: node id — a `\n` or a `/` in either is a failure of the harness rather than
+#: of the thing under test.
+#:
+#: Each name is planted with `invalid=`, and that is the whole point: only the
+#: `unreadable` clause of `cli/sandbox._memory_summary` INTERPOLATES a directory
+#: name. `valid=` is copied and merely counted, `bare=` becomes "N directories
+#: held none" and is never named — so the same scenario built either of those
+#: ways passes `bash -n` while the hostile name never reaches stdout at all.
+HOSTILE_MEMORY_DIR_NAMES = {
+    "newline": "we\nird",
+    "backtick": "we`id`ird",
+    "dollar": "we$(id)ird",
+    "quote": "we'ird",
+    "semicolon": "we;ird",
+}
+
+#: What the `#` comment must be seen to say, per scenario. The newline case is
+#: FLATTENED by `cli/sandbox._one_line`, and asserting the flattened form is
+#: what proves `_one_line` ran rather than the fixture having asserted nothing.
+HOSTILE_NAME_IN_COMMENT = {**HOSTILE_MEMORY_DIR_NAMES, "newline": "we ird"}
+
+
 @pytest.mark.parametrize(
     "scenario",
-    ["skip", "fail", "both", "clean", "unconfigured", "empty_root"],
+    [
+        "skip",
+        "fail",
+        "both",
+        "clean",
+        "unconfigured",
+        "empty_root",
+        *HOSTILE_MEMORY_DIR_NAMES,
+    ],
 )
 def test_stdout_still_parses_as_shell(tmp_path, capsys, scenario):
     """HARD CONSTRAINT: `scripts/sandbox.sh:62-68` redirects this command's stdout
     into `env.sh` and `source`s it. A human line there is a bash syntax error and
     the sandbox dies ON THE FIX. Checked twice: per line, and with `bash -n`.
+
+    The five hostile-name scenarios are lg-carry-product-2951 criterion 1: a
+    memory-root directory whose name holds a newline, a backtick, a `$`, a quote
+    or a `;` cannot change the SHAPE of the comment. They assert the name is on
+    stdout as well as that bash accepted the file, because a scenario that only
+    ran `bash -n` would pass while proving nothing (R1).
     """
     main_db = _db(tmp_path / "loregarden.db", "main")
     builds = {
@@ -825,6 +867,10 @@ def test_stdout_still_parses_as_shell(tmp_path, capsys, scenario):
         "both": {"invalid": ("blobert",), "valid": ("loregarden",), "bare": ("Learnings",)},
         "clean": {"valid": ("blobert", "loregarden")},
         "empty_root": {"bare": ("BlogPosts", "Checkpoints")},
+        **{
+            label: {"invalid": (name,), "valid": ("loregarden",)}
+            for label, name in HOSTILE_MEMORY_DIR_NAMES.items()
+        },
     }
     memory = None if scenario == "unconfigured" else _vault(tmp_path / "vault", **builds[scenario])
     into = tmp_path / "sb"
@@ -838,6 +884,18 @@ def test_stdout_still_parses_as_shell(tmp_path, capsys, scenario):
             f"{scenario}: {line!r} on stdout would be sourced by scripts/sandbox.sh"
         )
     assert out.count("\n#") == 0, "exactly one `#` comment, the line the wrapper echoes"
+
+    if scenario in HOSTILE_MEMORY_DIR_NAMES:
+        comment = next(line for line in out.splitlines() if line.startswith("# "))
+        expected = HOSTILE_NAME_IN_COMMENT[scenario]
+        assert f"1 unreadable ({expected})" in comment, (
+            f"{scenario}: the lost workspace is not named in {comment!r}; a scenario that "
+            "does not put the hostile name on stdout proves nothing about sanitizing it"
+        )
+        # The raw name may only appear in its flattened form: a surviving
+        # newline would have split the comment and re-opened the injection.
+        assert HOSTILE_MEMORY_DIR_NAMES[scenario] in comment or scenario == "newline"
+        assert "we\nird" not in out
 
     bash = shutil.which("bash")
     assert bash, "bash is the shell scripts/sandbox.sh sources this with"

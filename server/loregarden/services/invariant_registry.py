@@ -175,6 +175,9 @@ from loregarden.services.unresolved_ledger import (
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
 from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
+from loregarden.services.workspace_slug_invariant import (
+    WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
+)
 from loregarden.services.worktree_invariants import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     CHECKOUTS_KEEP_THEIR_BRANCH,
@@ -1422,6 +1425,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
     TICKET_BRANCHES_HOLD_HISTORY,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
+    WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,

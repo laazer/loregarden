@@ -305,3 +305,121 @@ describe("AC9 — the lane actually reads the three-valued outcome", () => {
     expect(runner).toContain(NOT_MEASURED);
   });
 });
+
+/**
+ * AC6 (lg-carry-product-2926) — the check keeps applying to letter-free text.
+ *
+ * The tempting narrowing after a `·` is reported is WCAG's incidental-text
+ * carve-out: exempt text carrying no letters or digits. Measured, that
+ * exemption's ENTIRE effect on this codebase would be to silence the check's
+ * only true positive — across 26 surfaces and 7,865 painted pairs, the one
+ * `unreadable-contrast` finding was this glyph. `isLargeText` stays the only
+ * carve-out, and it is size-based.
+ *
+ * The decision is "change nothing", so the risk is that it is reintroduced
+ * later without anyone noticing. These are the pins. Each asserts
+ * `kind === "measured-bad"` AND `measured > 0`, never `findings.length` alone:
+ * a zero-sized jsdom box makes the check return `not-measured` with an EMPTY
+ * findings list, so `findings.length === 0` is satisfied by a check that
+ * measured nothing (`usabilityCheck.ts:323`).
+ */
+describe("AC6 — no letter/digit exemption: a letter-free glyph is still held to 4.5:1", () => {
+  /** The separator as `QueueRunningSlot.tsx:62` renders it, spaces and all. */
+  const MIDDOT = " · ";
+
+  /** `--bd2` on `--bg2`: the 1.7:1 pair the filing run measured on /machine/lanes. */
+  const BD2_ON_BG2 = "color: rgb(53, 69, 92); background-color: rgb(24, 32, 46);";
+
+  it("the trap control: without layout the same markup is NOT measured", () => {
+    /* Run first, deliberately. It is the proof that the assertions below are
+     * about the check's verdict and not about an empty findings list — this
+     * case has an empty findings list too, and it means the opposite. */
+    const outcome = check(render(`<span style="${BD2_ON_BG2}">${MIDDOT}</span>`));
+
+    expect(outcome.kind).toBe(NOT_MEASURED);
+    expect(outcome.measured).toBe(0);
+    expect(outcome.findings).toEqual([]);
+  });
+
+  describe("on a sized box", () => {
+    beforeEach(withLayout);
+
+    it("reports the 1.7:1 separator pair as measured-bad", () => {
+      const outcome = check(
+        render(`<span class="queue-hierarchy-sep" style="${BD2_ON_BG2}">${MIDDOT}</span>`),
+      );
+
+      expect(outcome.kind).toBe(MEASURED_BAD);
+      expect(outcome.measured).toBeGreaterThan(0);
+      expect(outcome.findings.map((f) => f.kind)).toContain(KIND);
+    });
+
+    it.each([
+      ["a bare middot with no surrounding spaces", "·"],
+      ["punctuation only", "—"],
+      ["a bullet between two spaces", MIDDOT],
+      ["several separators", "· · ·"],
+      ["a glyph with no letters and no digits at all", "»"],
+    ])("%s under 4.5:1 is still reported", (_label, textNode) => {
+      /* Kills the family of exemptions keyed on the CONTENT: "no letters",
+       * "no alphanumerics", "one character", "punctuation only", "whitespace
+       * either side". Each would silence at least one of these rows. */
+      const outcome = check(render(`<span style="${BD2_ON_BG2}">${textNode}</span>`));
+
+      expect(outcome.kind).toBe(MEASURED_BAD);
+      expect(outcome.measured).toBeGreaterThan(0);
+    });
+
+    it("a letter-free glyph at micro size is still reported", () => {
+      /* The separator is painted at `--fs-micro` (11px) / `--fs-small` (12px).
+       * Kills the exemption dressed as a size rule — small text is held to a
+       * HIGHER bar, never a lower one. */
+      const outcome = check(
+        render(`<span style="${BD2_ON_BG2} font-size: 11px;">${MIDDOT}</span>`),
+      );
+
+      expect(outcome.kind).toBe(MEASURED_BAD);
+      expect(outcome.measured).toBeGreaterThan(0);
+    });
+
+    it("the control: a letter-free glyph ABOVE 4.5:1 is measured-good", () => {
+      /* Without this, a check that reported every letter-free glyph as bad
+       * would pass every assertion above. */
+      const outcome = check(render(`<span style="${READABLE}">${MIDDOT}</span>`));
+
+      expect(outcome.kind).toBe(MEASURED_GOOD);
+      expect(outcome.measured).toBeGreaterThan(0);
+    });
+
+    it("isLargeText remains the one carve-out, and it still applies", () => {
+      /* The symmetric half: pinning "no content exemption" must not be read as
+       * "no exemption at all". A 24px glyph between 3:1 and 4.5:1 is good. */
+      const outcome = check(
+        render(`<span style="color: rgb(99, 99, 99); background-color: rgb(0, 0, 0); font-size: 24px;">${MIDDOT}</span>`),
+      );
+
+      expect(outcome.kind).toBe(MEASURED_GOOD);
+      expect(outcome.measured).toBeGreaterThan(0);
+    });
+
+    it("the same 24px glyph under 3:1 is reported, so the carve-out is not a hole", () => {
+      const outcome = check(
+        render(`<span style="${BD2_ON_BG2} font-size: 24px;">${MIDDOT}</span>`),
+      );
+
+      expect(outcome.kind).toBe(MEASURED_BAD);
+      expect(outcome.measured).toBeGreaterThan(0);
+    });
+
+    it("exposes no letter/digit exemption as a constant or a flag", () => {
+      /* A named export is how such a carve-out would arrive, and the test
+       * above only catches it once it is WIRED IN. This catches it at the
+       * boundary, before a later caller reaches for it. */
+      const exported = Object.keys(usabilityCheck);
+
+      expect(exported.filter((name) => /incidental|letter|alphanumeric|glyph/i.test(name))).toEqual(
+        [],
+      );
+    });
+  });
+});

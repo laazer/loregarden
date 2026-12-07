@@ -20,7 +20,7 @@ from loregarden.services.initiative_plan_service import plan_view
 from loregarden.services.initiative_planner_service import MAX_PLAN_CHARS, plan_digest
 from loregarden.services.initiative_service import load_initiative, milestones_under
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.workspace_paths import resolve_workspace_root, workspace_repo_exists
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, select
 
@@ -70,7 +70,7 @@ class ChatOwner:
 
 
 def _checked_out(workspace: Workspace | None) -> bool:
-    return workspace is not None and resolve_workspace_root(workspace).is_dir()
+    return workspace is not None and workspace_repo_exists(workspace)
 
 
 def _initiative_host(session: Session, initiative_id: str) -> Workspace | None:

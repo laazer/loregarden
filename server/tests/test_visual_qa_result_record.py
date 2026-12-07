@@ -10,11 +10,28 @@ The shape these rules take comes from the prior art the ticket records
 (PilotDeck's "P0/P1/P2 remaining: none.", brocrew's baseline separation) — read
 artifact 9fe70569-2002-463b-9975-8428b34ffaab, not this docstring, for the
 numbers behind them.
+
+**lg-carry-product-2709 adds R7 here: the as-built block.** `BuiltSurface` lives
+on `services.ux_answers` — it is a section of the SURFACE RECORD, amended onto
+the design output rather than a second report beside it — but its refusals are
+pure-model and belong in this module, which is where a honesty rule of the lane's
+own record is proven with no Session, no stage and no MCP.
+
+Its refusals being on the model rather than in `missing_ux_answers` is deliberate
+and is the one exception to that ticket's split: no stored row carries
+`built_surface`, so a model-level refusal about it cannot turn one of the 194 into
+a raise. `test_ux_answers_recorded_shapes_still_validate.py` holds the line that
+makes that true.
+
+Reached as `ux_answers.BuiltSurface` rather than imported by name, so this module
+still collects while the implementation is red.
 """
 
 from __future__ import annotations
 
 import pytest
+from loregarden.services import ux_answers
+from loregarden.services.review_kit import captures_root
 from loregarden.services.visual_qa_result import (
     AcceptedDifference,
     AcceptedLimitOutcome,
@@ -37,6 +54,48 @@ IMPLEMENTATION_ID = "b" * 32 + ".png"
 
 DESKTOP = {"label": "desktop", "width_css_px": 1440, "height_css_px": 900}
 PHONE = {"label": "phone", "width_css_px": 390, "height_css_px": 844}
+
+
+#: What `review_kit._store_capture` writes: an image the review page can serve.
+#: Existence is the only question `review_kit.capture_exists` owns, so the
+#: content is deliberately not load-bearing — but it is a real image, because a
+#: fixture that could not have come from the store teaches the wrong shape.
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+
+
+def capture_ids_cited(payload: dict) -> list[str]:
+    """Every capture id ``payload`` references: the evidence list and both sides.
+
+    Both `Capture` sides are OPTIONAL — absent on a `not_claimed` record — so an
+    absent side is skipped rather than dereferenced, which is the same trap
+    `visual_qa_result._missing_evidence` has to avoid. Deduped in order: the
+    canonical payload cites the same two ids in its evidence list AND on both
+    sides, which is the honest shape.
+    """
+    ids = list(payload.get("evidence_capture_ids") or [])
+    for side in ("reference", "implementation"):
+        capture = payload.get(side)
+        if capture:
+            ids.append(capture["capture_id"])
+    return list(dict.fromkeys(ids))
+
+
+def store_captures(ticket_id: str, *capture_ids: str) -> None:
+    """Write bytes where the store keeps ``ticket_id``'s captures.
+
+    PER-TICKET, as `review_kit._store_capture` writes them (lg-carry-product-2946):
+    `captures_root()` is `settings.review_captures_dir`, which `conftest` points
+    at each test's own `tmp_path`. A flat `captures_root()/<capture_id>` would be
+    a different store — the one the lane's evidence hold must NOT read, because
+    all 188 live capture ids are missing from it.
+
+    Any test that records a CAPTURED verdict through the tool stores the captures
+    it cites, because a lane that recorded an id attached the screenshot first.
+    """
+    directory = captures_root() / ticket_id
+    directory.mkdir(parents=True, exist_ok=True)
+    for capture_id in capture_ids:
+        (directory / capture_id).write_bytes(PNG)
 
 
 def _capture(capture_id: str, **overrides) -> dict:
@@ -619,3 +678,283 @@ def test_a_hold_cannot_be_recorded_as_already_satisfied():
     """The vocabulary has one value on purpose: a lane cannot discharge a hold
     that exists because no automated check can reach the fact."""
     assert {status.value for status in HoldStatus} == {"outstanding"}
+
+
+# =====================================================================================
+# lg-carry-product-2709 R7: the as-built block and its own refusals.
+# =====================================================================================
+
+#: The five oklch values, the content width and the deck cap the surveyed
+#: artifact recorded — a shape, not a schema. R7 and S-2 both say there is NO
+#: fixed schema of which values are measured.
+_BUILT = {
+    "recorded_from": "client/src/pages/Review.tsx",
+    "measured_values": [
+        {"name": "content max width", "value": "90rem"},
+        {"name": "body type", "value": "15px/1.55"},
+        {"name": "keyboard focus outline", "value": "2px"},
+    ],
+    "disposition": "ship",
+    "requested_fixes": [],
+    "standard_components_only": True,
+    "non_standard_found": [],
+}
+
+
+def _built(**overrides) -> dict:
+    payload = dict(_BUILT)
+    payload["measured_values"] = [dict(value) for value in _BUILT["measured_values"]]
+    payload.update(overrides)
+    return payload
+
+
+def _built_refused(**overrides) -> str:
+    with pytest.raises((ValidationError, ValueError)) as caught:
+        ux_answers.BuiltSurface.model_validate(_built(**overrides))
+    return str(caught.value)
+
+
+def _record_with(built: dict | None, **design) -> None:
+    """Validate a surface record carrying `built` and `design` together.
+
+    R7's third refusal reads the design output's `mode` and the built block
+    together, so it can only be exercised on the composed record.
+    """
+    payload = {
+        "question": "Which review lanes have looked at this ticket in a browser?",
+        "action": "Open the visual lane's captures from the review row",
+        "real_data": "4 lanes over 204 recorded visual_qa runs",
+        "primary_target": "client/src/pages/Review.tsx",
+        "global_system_effect": "scoped_adaptation",
+        "global_system_note": "Approved by the product owner against revision 11; review page only",
+        **design,
+    }
+    if built is not None:
+        payload["built_surface"] = built
+    ux_answers.UxAnswers.model_validate(payload)
+
+
+def test_the_built_surface_is_assembled_from_named_submodels():
+    """Pins the vocabulary the visual lane's tool schema and its role brief share.
+
+    These names travel the same three places the record's own do: the
+    `loregarden_record_visual_qa_result` schema, the role body that tells the
+    lane what to measure, and the surface record a later reader opens to see
+    whether the build kept its contract.
+    """
+    built = getattr(ux_answers, "BuiltSurface", None)
+    assert built is not None, "R7 adds `BuiltSurface` to services.ux_answers"
+    measured = getattr(ux_answers, "MeasuredValue", None)
+    assert measured is not None, "R7 adds `MeasuredValue` to services.ux_answers"
+
+    assert set(built.model_fields) == {
+        "recorded_from",
+        "measured_values",
+        "disposition",
+        "requested_fixes",
+        "standard_components_only",
+        "non_standard_found",
+    }
+    assert set(measured.model_fields) == {"name", "value"}
+
+
+def test_the_canonical_built_surface_validates():
+    """The baseline. Without it a validator that refuses everything would read
+    as eight passing refusal tests."""
+    built = ux_answers.BuiltSurface.model_validate(_built())
+
+    assert built.disposition == "ship"
+    assert [value.name for value in built.measured_values] == [
+        "content max width",
+        "body type",
+        "keyboard focus outline",
+    ]
+
+
+# ---- the disposition is one word from a closed set -----------------------------------
+
+
+def test_the_disposition_vocabulary_is_exactly_three_words():
+    """By equality, for the same reason as the mode vocabulary: a fourth
+    disposition is a product decision, and a `>=` assertion would let one in."""
+    disposition = getattr(ux_answers, "Disposition", None)
+    assert disposition is not None, "R7 adds `Disposition` to services.ux_answers"
+
+    assert {member.value for member in disposition} == {
+        "ship",
+        "ship_with_fixes",
+        "do_not_ship",
+    }
+
+
+def test_a_fourth_disposition_is_refused_by_the_enum_itself():
+    with pytest.raises(ValueError):
+        ux_answers.Disposition("ship_later")
+
+
+def test_a_disposition_is_required_so_a_built_block_cannot_be_silent():
+    """A default of `ship` is the dangerous one: a lane that recorded its
+    measurements and no verdict would read as having shipped it."""
+    field = ux_answers.BuiltSurface.model_fields["disposition"]
+
+    assert field.is_required(), "a built block with no disposition claims nothing"
+
+
+# ---- at least one measured value on a captured surface -------------------------------
+
+
+def test_a_built_surface_with_no_measured_value_is_refused():
+    """R7's first refusal. "Recorded from the render rather than the intent" is
+    the whole point of the block; one with no measurement is the intent again."""
+    assert "measured" in _built_refused(measured_values=[]).lower()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param({"name": "", "value": "90rem"}, id="no-name"),
+        pytest.param({"name": "content max width", "value": ""}, id="no-value"),
+    ],
+)
+def test_a_measured_value_that_names_nothing_or_measures_nothing_is_refused(value: dict):
+    """Kills `len(measured_values) >= 1`: one empty pair has length one and
+    measures nothing, which is how a form gets filled with placeholders."""
+    assert _built_refused(measured_values=[value])
+
+
+def test_there_is_no_fixed_schema_of_which_values_are_measured():
+    """S-2, settled by the spec stage, and the mutation it exists to stop.
+
+    The surveyed artifact's own set (oklch paper and ink, a 90rem width, a deck
+    cap, 15px/1.55 body, a 2px outline) is picker-local. A fixed list of
+    required names becomes a form filled with placeholders — exactly how the
+    three free-text answers failed in the first place — so a wholly different
+    set of names must validate.
+    """
+    built = ux_answers.BuiltSurface.model_validate(
+        _built(
+            measured_values=[
+                {"name": "row height at the largest lane count", "value": "28px"},
+                {"name": "severity gutter width", "value": "4px"},
+            ]
+        )
+    )
+
+    assert len(built.measured_values) == 2
+
+
+# ---- requested fixes follow the disposition ------------------------------------------
+
+
+@pytest.mark.parametrize("disposition", ["ship_with_fixes", "do_not_ship"])
+def test_a_disposition_that_asks_for_fixes_must_name_them(disposition: str):
+    """R7's second refusal. A `do_not_ship` with no requested fix is a verdict
+    the implementer cannot act on, and the next round has to guess."""
+    refusal = _built_refused(disposition=disposition, requested_fixes=[])
+
+    assert "requested_fixes" in refusal or "fix" in refusal.lower(), refusal
+
+
+@pytest.mark.parametrize("disposition", ["ship_with_fixes", "do_not_ship"])
+def test_an_empty_string_is_not_a_requested_fix(disposition: str):
+    """Kills `if not self.requested_fixes`, which `[""]` satisfies."""
+    assert _built_refused(disposition=disposition, requested_fixes=[""])
+
+
+def test_a_ship_disposition_needs_no_requested_fixes():
+    """The honest clean pass. Kills the mutant that demands a fix on every
+    disposition, which would make a clean review unrecordable."""
+    built = ux_answers.BuiltSurface.model_validate(_built(disposition="ship"))
+
+    assert built.requested_fixes == []
+
+
+def test_a_ship_disposition_may_still_carry_a_note_of_fixes_already_made():
+    """Non-empty `requested_fixes` on a `ship` is not refused: the rule is
+    one-directional, and refusing it would make "ship, after these" unsayable."""
+    built = ux_answers.BuiltSurface.model_validate(
+        _built(disposition="ship", requested_fixes=["raised the gutter before recording"])
+    )
+
+    assert built.requested_fixes
+
+
+# ---- the operate buildability answer -------------------------------------------------
+
+
+def _operate_refusal(built: dict) -> str:
+    """The refusal for an `operate` record carrying `built`, as its own message.
+
+    Asserted on the TEXT, not merely on the raise. Before `built_surface` exists
+    on the model, `extra="forbid"` raises for it on every payload here — so a
+    bare `pytest.raises` would be green today for a rule nobody had written, and
+    green afterwards for a rule written to refuse something else.
+    """
+    with pytest.raises((ValidationError, ValueError)) as caught:
+        _record_with(
+            built,
+            mode="operate",
+            signature_move=["the severity gutter gradient"],
+            standard_components=["Button", "Select"],
+        )
+    refusal = str(caught.value)
+    # Pydantic prints the rejected input dict, so "non_standard_found" appears
+    # inside an `extra_forbidden` message too — which would make both callers
+    # green for the wrong reason while `built_surface` is not on the model yet.
+    assert "extra_forbidden" not in refusal, (
+        "`built_surface` is not a field of `UxAnswers` yet, so this is the model refusing an "
+        f"unknown key rather than R7's operate rule: {refusal}"
+    )
+    return refusal
+
+
+def test_an_operate_surface_owes_the_standard_components_answer():
+    """R7's third refusal: on an `operate` surface `standard_components_only` is
+    owed. `None` is the unexamined case and must not read as True — "a comp an
+    engineer could not build from the platform's standard components is a
+    picture of the tool, not the tool" is a question the lane has to answer."""
+    refusal = _operate_refusal(_built(standard_components_only=None))
+
+    assert "standard_components_only" in refusal, refusal
+
+
+def test_an_operate_surface_that_found_non_standard_components_must_name_them():
+    """ "with `non_standard_found` NAMED whenever it is false". A false with no
+    names is a finding nobody can act on."""
+    refusal = _operate_refusal(_built(standard_components_only=False, non_standard_found=[]))
+
+    assert "non_standard_found" in refusal, refusal
+
+
+def test_an_operate_surface_that_names_what_it_found_is_accepted():
+    """The honest `false`. Kills the mutant that refuses every false, which
+    would make "I found a non-standard control" unrecordable and push the lane
+    to claim True."""
+    _record_with(
+        _built(
+            standard_components_only=False,
+            non_standard_found=["a hand-rolled div styled as a table row"],
+            disposition="ship_with_fixes",
+            requested_fixes=["replace the div grid with a real <table>"],
+        ),
+        mode="operate",
+        signature_move=["the severity gutter gradient"],
+        standard_components=["Button", "Select"],
+    )
+
+
+@pytest.mark.parametrize("mode", ["persuade", "read", "experience"])
+def test_a_non_operate_surface_is_not_asked_the_standard_components_question(mode: str):
+    """R7 branches on the design output's mode being `operate`, as R5 does.
+
+    Kills the question asked of every mode, which would hold every `experience`
+    surface's amendment on a restraint the survey says is Operate's alone.
+    """
+    _record_with(_built(standard_components_only=None), mode=mode)
+
+
+def test_a_built_surface_on_a_record_with_no_mode_is_not_refused_for_it():
+    """The 194 stored rows carry no mode, and a ticket amended before R4's
+    refusal reaches its design stage is one of them. Unknown is not `operate`:
+    guessing it would hold an amendment on a question nobody was asked."""
+    _record_with(_built(standard_components_only=None))

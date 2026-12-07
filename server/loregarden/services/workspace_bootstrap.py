@@ -30,8 +30,9 @@ import logging
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import assert_never
 
-from loregarden.models.domain import Workspace
+from loregarden.models.domain import Workspace, WorkspaceRootReason
 from loregarden.services import workspace_github as github
 from loregarden.services import workspace_integration as integration
 from loregarden.services.git_subprocess import run_git
@@ -39,7 +40,7 @@ from loregarden.services.organization_gate_service import HOOK_CONFIG_FILE, inst
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from loregarden.services.workspace_github import GithubTarget
 from loregarden.services.workspace_integration import Installer, InstallerError, InstallState
-from loregarden.services.workspace_paths import empty_repo_path_reason, resolve_workspace_root
+from loregarden.services.workspace_paths import resolve_workspace_root_with_reason
 from loregarden.services.workspace_remote import web_url_for
 from loregarden.services.workspace_repository import (
     SEED_LEFTHOOK,
@@ -136,6 +137,21 @@ def _report(workspace: Workspace, root: Path, results: list[StepResult], follow_
         steps=results,
         ok=failed is None,
         failed_step=failed,
+    )
+
+
+def _no_repo_path_refusal(workspace: Workspace) -> str:
+    """Why a workspace recording no path at all is refused before any rung runs.
+
+    Names the slug and the token so the operator knows which row to fix, and
+    deliberately does NOT print what the empty string resolved to: that is
+    loregarden's own checkout, and every rung below would write into it and
+    report the workspace bootstrapped.
+    """
+    return (
+        f"Workspace {workspace.slug} records an empty repo_path, so it has no repository: "
+        "the empty string is not a path, and resolving it would reach loregarden's own "
+        "checkout. Set repo_path to this project's checkout."
     )
 
 
@@ -391,11 +407,20 @@ def bootstrap_workspace(
     rungs are skipped and nothing is created anywhere. Stops at the first
     failure, marks the rungs after it skipped, and writes nothing more.
     """
-    refusal = empty_repo_path_reason(workspace)
-    if refusal is not None:
-        return _refused(workspace, refusal)
+    root, reason = resolve_workspace_root_with_reason(workspace)
+    match reason:
+        case WorkspaceRootReason.EMPTY_REPO_PATH:
+            return _refused(workspace, _no_repo_path_refusal(workspace))
+        case WorkspaceRootReason.ORDINARY | WorkspaceRootReason.ROOT_NOT_A_DIRECTORY:
+            # A root that is not there yet is the normal case for a new
+            # workspace, not a refusal: `_repo` is the rung whose whole job is
+            # calling `initialize_repository` to create the repository at that
+            # path, so refusing here would make bootstrapping any new workspace
+            # impossible.
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
 
-    root = resolve_workspace_root(workspace)
     results: list[StepResult] = []
     follow_up = ""
     repo_follow_up: str | None = None
