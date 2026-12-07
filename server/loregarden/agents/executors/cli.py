@@ -11,7 +11,7 @@ from loregarden.agents.cli_adapters import (
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
-from loregarden.agents.evidence_context import build_evidence_ledger
+from loregarden.agents.evidence_context import ticket_evidence_ledger
 from loregarden.agents.executors.dirty_checkout import park_on_dirty_checkout
 from loregarden.agents.executors.dispatch_warnings import (
     warn_before_run,
@@ -76,7 +76,7 @@ from loregarden.services.cli_settings import get_ticket_orchestration_runtime
 from loregarden.services.code_map import code_map_reference
 from loregarden.services.compatibility_posture import resolve_compatibility_posture
 from loregarden.services.dispatch_key import executed_once
-from loregarden.services.evidence import FULL_SUITE_EVIDENCE_KIND
+from loregarden.services.evidence import FULL_SUITE_EVIDENCE_KIND, FULL_SUITE_SKILL
 from loregarden.services.exit_action_dispatch import assign_dispatch_exit_actions
 from loregarden.services.finding_bar import is_judging
 from loregarden.services.git_boundary import read_boundary, stamp_run_boundary
@@ -133,10 +133,6 @@ logger = logging.getLogger(__name__)
 # keeps streaming, it may run until an absolute ceiling of this multiple of that
 # budget, so a long-but-progressing test run is no longer killed mid-progress
 # while a chatty runaway is still bounded.
-# The skill whose stage runs the full regression suite; it is told to record its
-# green result as commit-scoped evidence. Consumers reuse that via the general
-# evidence ledger (build_evidence_ledger), so only the producer is keyed on skill.
-_FULL_SUITE_SKILL = "run_tests"
 
 
 def _stage_phrase(run: AgentRun) -> str:
@@ -888,7 +884,7 @@ class CliAgentExecutor:
         The *consumer* side — a later stage reusing this instead of re-running —
         lives in the general evidence ledger (`build_evidence_ledger`), not here.
         """
-        if skill_name != _FULL_SUITE_SKILL:
+        if skill_name != FULL_SUITE_SKILL:
             return ""
         return (
             "When the full suite passes, record it as reusable proof so a later stage "
@@ -1056,7 +1052,7 @@ class CliAgentExecutor:
         is_verify = stage_def is not None and stage_def.stage_type == VERIFY_STAGE_TYPE
         is_synthesis = skill_name == SYNTHESIS_SKILL
         full_suite_note = self._full_suite_producer_note(skill_name)
-        evidence_ledger = build_evidence_ledger(self.session, ticket, tree, is_verify=is_verify)
+        evidence_ledger = ticket_evidence_ledger(self.session, ticket, tree, is_verify=is_verify)
 
         # Ordered prompt blocks. Add a section by inserting a block here rather
         # than threading another conditional through the assembly; each block
