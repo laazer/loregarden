@@ -20,13 +20,12 @@ from unittest import mock
 
 import pytest
 from loregarden.agents import cli_adapters, shared_stash_guard
+from loregarden.agents.agent_hook_settings import chat_hook_settings, stage_run_hook_settings
 from loregarden.agents.cli_adapters import (
     STASH_GUARD_UNSUPPORTED,
     build_interactive_invocation,
     build_triage_invocation,
-    chat_hook_settings,
     resolve_cli_invocation,
-    stage_run_hook_settings,
 )
 from loregarden.agents.executors.tool_auto_approve import (
     denied_cli_tool_message,
