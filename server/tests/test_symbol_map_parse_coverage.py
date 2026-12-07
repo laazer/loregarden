@@ -627,10 +627,21 @@ def test_the_defect_row_is_a_detached_frozen_value():
 
 
 def test_the_enumeration_joins_the_package_surface():
-    """AC6. `unparsed_files` is in `__all__`, and the surface stays sorted."""
+    """AC6. `unparsed_files` is in `__all__`, the surface stays sorted, and
+    every exported name is in the docstring's function table.
+
+    No hardcoded count: main added `claim_verdicts` and `refresh_at_run_entry`
+    to `__all__` after this ticket's surface was measured, and a count
+    asserted beside `__all__` reds on the next sibling that exports anything.
+    The invariant this ticket actually needs — the docstring's function table
+    does not drift from `__all__` — is checked directly instead.
+    """
     assert "unparsed_files" in PACKAGE_SURFACE
     assert list(PACKAGE_SURFACE) == sorted(PACKAGE_SURFACE)
-    assert len(PACKAGE_SURFACE) == 8
+
+    init = (_SOURCE_ROOT / "services" / "symbol_map" / "__init__.py").read_text(encoding="utf-8")
+    for name in PACKAGE_SURFACE:
+        assert f"{name}(" in init, f"{name} is in __all__ but not in the docstring's table"
 
 
 def test_the_package_docstring_no_longer_claims_the_old_surface():

@@ -86,9 +86,10 @@ PREDICATE_SCOPE: dict[str, PredicateScope] = {
     "services/land_ticket.py:_Landing.is_a_landing": PredicateScope.SELF,
     # This stage key, against the workflow's terminal stage.
     "services/block_repair.py:is_terminal_stage_key": PredicateScope.SELF,
-    # The stored column on one worktree row: THIS checkout conflicts with its
-    # target. Nothing about the other worktrees in the same tree.
-    "models/domain/git_tables.py:Worktree.has_conflicts": PredicateScope.SELF,
+    # Worktree.has_conflicts existed when AC3 named it; main's #969 ("remove
+    # uncalled worktree endpoints, root test folders and their columns")
+    # dropped the column (drop_worktree_conflicts.py), and this branch never
+    # touched it. No entry here now — the discovery scan agrees.
     # One pull request's own mergeability, read from `raw.mergeable`.
     "services/ticket_pull_request.py:PullRequestStatus.has_conflicts": PredicateScope.SELF,
     # The same PR's own draft flag, on both the raw gh payload and the view.
@@ -268,7 +269,9 @@ def test_the_criterions_named_six_are_all_covered():
         "services/ticket_size_limits.py:is_oversized",
         "services/land_ticket.py:_Landing.is_a_landing",
         "services/block_repair.py:is_terminal_stage_key",
-        "models/domain/git_tables.py:Worktree.has_conflicts",
+        # models/domain/git_tables.py:Worktree.has_conflicts named here by AC3
+        # existed when the criterion was written; main's #969 dropped the
+        # column, and it is no longer a predicate anything can classify.
         "services/ticket_pull_request.py:PullRequestStatus.has_conflicts",
     }
 
