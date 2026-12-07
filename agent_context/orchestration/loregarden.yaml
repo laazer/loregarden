@@ -36,6 +36,19 @@ gates:
     - node {loregarden_root}/.lefthook/scripts/ts_motion_check.cjs --repo {workspace_root} --scope worktree
     # loregarden only for now: it reads the app's entry from client/index.html.
     - node {loregarden_root}/.lefthook/scripts/ts_unreachable_check.cjs --repo {workspace_root} --scope worktree
+    # Type checks. mypy ran only at pre-commit and `tsc -b` only at pre-push, so
+    # no stage boundary type-checked anything and review agents ran both by
+    # hand: 189 of 916 review-class runs in the 30 days to 2026-12-07, and one
+    # type error still reached review. No fixer pairs with either: a type error
+    # is a code decision, so it goes to the stage's own agent.
+    # mypy on the changed server/script Python since the merge base, in the
+    # checked tree's own environment (uv builds one in a ticket worktree).
+    - bash {loregarden_root}/.lefthook/scripts/mypy-changed.sh --repo {workspace_root} --scope worktree
+    # The whole client, as `tsc -b` checks it, but with no incremental state:
+    # a ticket worktree's node_modules (and the build info in it) is the parent
+    # checkout's, shared by every tree. Exits 69 with no toolchain, where a
+    # bare `npx --no-install tsc` exits 1 and reads as a type error.
+    - bash {loregarden_root}/.lefthook/scripts/client-typecheck.sh --repo {workspace_root}
   autofix_commands:
     - bash -c "cd server && uv run ruff check --fix ."
     - bash -c "cd server && uv run ruff format ."
@@ -74,6 +87,12 @@ gates:
   # its keep, the evidence for lowering it is the XPASS/fix rate of attempt 3,
   # not the argument above.
   autofix_max_agent_attempts: 3
+  # `stack` (2 cpu / 4 GB), not the `service` default sized when this set was
+  # static analysis alone (7s, 85 MB). client-typecheck.sh, measured
+  # 2026-12-07: 22s wall, ~29 CPU-seconds, 1.42 GB peak RSS, which `service`'s
+  # 1 GB under-books. Against the parent-lease arithmetic in GatesConfig (6
+  # lanes at 0.5 + 6 agent runs at 0.25 + one gate) that is 6.5 of 7.0 cpu.
+  capacity_footprint: stack
 subagents:
   spawn_via: cli
 callbacks:
