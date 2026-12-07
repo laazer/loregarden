@@ -82,6 +82,8 @@ from loregarden.services.invariant_registry import (
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
+    FINISHED_TICKETS_RELEASE_LANDED_TREES,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     HELD_REPAIRS_READ_IN_PROGRESS,
@@ -500,6 +502,14 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # ref to its commits after the removal failed (lg-external-harness-1166).
     # Report-only; the commits may still be wanted.
     _invariant(CHECKOUTS_KEEP_THEIR_BRANCH),
+    # A finished ticket's tree whose work is on base, kept until the next boot
+    # because the startup sweep is the only pass that retires one
+    # (lg-worktrees-branches-3058). Not at startup: `reconcile_worktrees` already
+    # decides every such tree there, on the same premises.
+    _invariant(FINISHED_TICKETS_RELEASE_LANDED_TREES, at_startup=False),
+    # A finished ticket's tree holding committed work its base does not.
+    # Report-only; landing it or discarding it is a person's call.
+    _invariant(FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK),
     # A recorded unresolved name that left OPEN without CLEAR/WAIVER is an
     # unaudited delete. Restore the previous OPEN; do not invent an audit row.
     _invariant(UNRESOLVED_OPEN_SHRINK_IS_AUDITED),

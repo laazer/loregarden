@@ -42,6 +42,7 @@ from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select
 from tests.worktree_helpers import (
     git,
+    judged_on_the_record_alone,
     land_branch_onto,
     make_repo,
     make_run,
@@ -193,7 +194,8 @@ def test_a_half_written_receipt_is_never_a_receipt(session, workspace, landed_sh
     session.add(ticket)
     session.commit()
 
-    answer = resolve_receipt(session, _row(session, ticket))
+    with judged_on_the_record_alone():
+        answer = resolve_receipt(session, _row(session, ticket))
 
     assert isinstance(answer, Unresolved), (
         f"landed_sha={ticket.landed_sha!r} landed_branch={ticket.landed_branch!r} "
@@ -391,3 +393,63 @@ def test_no_arm_turns_a_failed_git_call_into_a_verdict(session, workspace, arm):
     assert isinstance(answer, Unresolved), f"the {arm} arm answered a verdict it could not reach"
     assert answer.detail, "an unresolved probe says what it could not do"
     assert Path(row.worktree_path).is_dir()
+
+
+# ---------------------------------------------------------------------------
+# lg-worktrees-branches-3058 — a ticket closed with no landing on record
+# ---------------------------------------------------------------------------
+
+
+def test_a_ticket_tree_squashed_into_base_with_no_landing_recorded_resolves_a_receipt(
+    session, workspace
+):
+    """Closing a ticket by hand, or through a PR's `Ticket:` line, records no
+    `landed_sha`. When the branch's content is already in base, nothing in the
+    tree is kept anywhere else, so the tree has a receipt."""
+    repo = Path(workspace.repo_path)
+    ticket = _ticket(session, workspace)
+    tree = _tree_for(session, workspace, ticket)
+    _commit_in(tree)
+    git(repo, "merge", "-q", "--squash", ticket.branch)
+    git(repo, "commit", "-q", "-m", "squash the ticket's work")
+    assert not ticket.landed_sha
+
+    answer = resolve_receipt(session, _row(session, ticket))
+
+    assert isinstance(answer, Receipt)
+    assert answer.branch == "main"
+    assert answer.sha == git(repo, "rev-parse", "main").stdout.strip()
+
+
+def test_a_ticket_tree_holding_work_its_base_does_not_still_has_no_receipt(session, workspace):
+    """Only the part of the branch already in base counts: one more commit the
+    base does not hold, and the tree is kept as before."""
+    repo = Path(workspace.repo_path)
+    ticket = _ticket(session, workspace)
+    tree = _tree_for(session, workspace, ticket)
+    _commit_in(tree)
+    git(repo, "merge", "-q", "--squash", ticket.branch)
+    git(repo, "commit", "-q", "-m", "squash the ticket's work")
+    _commit_in(tree, name="more.txt", body="work base has not seen\n")
+
+    answer = resolve_receipt(session, _row(session, ticket))
+
+    assert isinstance(answer, Unresolved)
+    assert answer.reason is KeepReason.NO_RECEIPT
+
+
+def test_a_ticket_tree_whose_base_changed_the_same_file_since_has_no_receipt(session, workspace):
+    """Content is compared file by file: base holding a different version of a
+    file the branch changed is not base holding the branch's work."""
+    repo = Path(workspace.repo_path)
+    ticket = _ticket(session, workspace)
+    tree = _tree_for(session, workspace, ticket)
+    _commit_in(tree, body="the ticket's version\n")
+    (repo / "work.txt").write_text("someone else's version\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base writes the same file")
+
+    answer = resolve_receipt(session, _row(session, ticket))
+
+    assert isinstance(answer, Unresolved)
+    assert answer.reason is KeepReason.NO_RECEIPT
