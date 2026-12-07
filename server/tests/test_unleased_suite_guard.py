@@ -16,12 +16,8 @@ from unittest import mock
 
 import pytest
 from loregarden.agents import unleased_suite_guard
-from loregarden.agents.cli_adapters import (
-    build_triage_invocation,
-    chat_hook_settings,
-    resolve_cli_invocation,
-    stage_run_hook_settings,
-)
+from loregarden.agents.agent_hook_settings import chat_hook_settings, stage_run_hook_settings
+from loregarden.agents.cli_adapters import build_triage_invocation, resolve_cli_invocation
 from loregarden.agents.executors.tool_auto_approve import denied_cli_tool_message
 from loregarden.agents.unleased_suite_guard import denial
 from tests.repo_paths import REPO_ROOT
