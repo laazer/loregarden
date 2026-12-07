@@ -43,8 +43,10 @@ from enum import StrEnum
 
 from loregarden.agents.registry import UI_DESIGN_AGENT_ID
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket
+from loregarden.services.artifact_write import write_artifact
+from loregarden.services.path_claims import is_repo_relative
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlmodel import Session, col, select
+from sqlmodel import Session, select
 
 # Mirrors `.github/scripts/pr_ux_section_check.py`, which cannot be imported from
 # here (it runs from the repository in CI, with no loregarden install); a test
@@ -64,6 +66,36 @@ class UxState(StrEnum):
     ERROR = "error"
     IN_FLIGHT = "in_flight"
     KEYBOARD = "keyboard"
+
+
+#: What a surface is FOR, from the surveyed impeccable taxonomy. Four words and
+#: no fifth: the same instruction inverts across them ("quieter" on an operator
+#: surface means less colour and less motion, not a more restrained palette), so
+#: an output that decides anything before naming the mode has decided it in some
+#: other mode's terms. A fifth term is a product decision and arrives as its own
+#: ticket, which is why `test_the_surface_mode_vocabulary_is_exactly_four_words`
+#: asserts the member set by equality.
+class SurfaceMode(StrEnum):
+    PERSUADE = "persuade"
+    OPERATE = "operate"
+    READ = "read"
+    EXPERIENCE = "experience"
+
+
+#: How far a surface's design decisions reach. Silence is not either answer:
+#: a per-surface decision that does not say whether it changes the global design
+#: system is read as changing it by the next agent that finds it, so the field
+#: has no default and `_undecided` names it.
+class GlobalSystemEffect(StrEnum):
+    SCOPED_ADAPTATION = "scoped_adaptation"
+    CHANGES_GLOBAL_SYSTEM = "changes_global_system"
+
+
+#: The visual lane's one-word verdict on what was actually built.
+class Disposition(StrEnum):
+    SHIP = "ship"
+    SHIP_WITH_FIXES = "ship_with_fixes"
+    DO_NOT_SHIP = "do_not_ship"
 
 
 #: A proper name, a path or a URL — what an "exact destination" looks like when
@@ -162,26 +194,145 @@ class DesignHold(_Section):
     reason: str = ""
 
 
+class MeasuredValue(_Section):
+    """One value read off the render: what it is, and what it measured.
+
+    Name and value, with the unit inside the value, and no fixed schema of which
+    values are measured — a fixed list of required names becomes a form filled
+    with placeholders, which is how the three free-text answers failed in the
+    first place.
+    """
+
+    name: str = ""
+    value: str = ""
+
+
+class BuiltSurface(_Section):
+    """What the visual lane measured on the surface that was actually built.
+
+    Unlike every other section here, this one's refusals are ON THE MODEL. That
+    is the one deliberate exception to this module's split, and it is safe for
+    exactly one reason: no stored row carries `built_surface`, so a model-level
+    refusal about it cannot turn one of the 194 recorded rows into a raise.
+    `test_ux_answers_recorded_shapes_still_validate.py` holds that line.
+
+    The rule that reads this block TOGETHER with the design output's `mode` is
+    on `UxAnswers` rather than here, because only the composed record knows the
+    mode the surface was designed in.
+    """
+
+    recorded_from: str
+    measured_values: list[MeasuredValue] = Field(default_factory=list)
+    #: No default: a block that recorded its measurements and no verdict would
+    #: read as having shipped.
+    disposition: Disposition
+    requested_fixes: list[str] = Field(default_factory=list)
+    #: Three-valued on purpose. `None` is the unexamined case and must not read
+    #: as True; an `operate` surface owes a real answer (`_operate_answer`).
+    standard_components_only: bool | None = None
+    non_standard_found: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _honestly(self) -> BuiltSurface:
+        if not _named(self.measured_values, lambda value: value.name and value.value):
+            raise ValueError(
+                "a captured surface records at least one measured value, each with a name and "
+                "a value (the unit inside the value): a block with none is the intent again, "
+                "not what was built"
+            )
+        if self.disposition is not Disposition.SHIP and not _named(self.requested_fixes):
+            raise ValueError(
+                f"a disposition of {self.disposition.value} names its requested_fixes: a "
+                "verdict with no fix asked for is one the implementer cannot act on"
+            )
+        return self
+
+
+def _named(entries: list, answered=bool) -> bool:
+    """Whether `entries` holds at least one entry that answers something.
+
+    A one-entry list of blanks is the shape a form gets filled with, and it has
+    the length every `len(...) >= 1` guard asks for.
+    """
+    return any(answered(entry) for entry in entries)
+
+
 class UxAnswers(BaseModel):
     """The three answers, or the reason there are none. One line each: the check
     reads a field to the end of its line."""
 
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    #: `use_attribute_docstrings`: the field prose below is what the recording
+    #: tool's generated schema advertises to the design stage, so a field's
+    #: existence and its meaning are written in one place. It goes HERE, on the
+    #: model that declares the fields, because the config on a subclass (the
+    #: tool's `Call`, `services/operations/ux_answers_operations.py`) does not
+    #: reach a parent's fields. A `#:` comment is invisible to pydantic.
+    model_config = ConfigDict(
+        extra="forbid", str_strip_whitespace=True, use_attribute_docstrings=True
+    )
 
     question: str = ""
+    """One sentence from the operator's side: what this surface answers for them."""
     action: str = ""
+    """The link, button or filter they use next."""
     real_data: str = ""
+    """What it showed on real data (task sandbox), with at least one measured number."""
     no_change_reason: str = ""
+    """Instead of the three: why nobody can see this change (20+ characters)."""
 
-    #: Decided sections. Every one defaults to empty, and nothing here is
-    #: required on the model — see the module docstring for why that is the
-    #: whole design rather than an oversight.
+    # Decided sections. Every one defaults to empty, and nothing here is
+    # required on the model — see the module docstring for why that is the
+    # whole design rather than an oversight.
     state_copy: list[StateCopy] = Field(default_factory=list)
+    """Each state's literal copy and the controls that stay usable in it."""
     error_state: ErrorState | None = None
+    """What the error state does with the operator's draft, a retry and a dismissal."""
     thresholds: list[Threshold] = Field(default_factory=list)
+    """Every number the design decided, with the alternative it beat and why."""
     tie_breaks: list[TieBreak] = Field(default_factory=list)
+    """Each choice made, and the asymmetry that decided it."""
     accepted_limits: list[AcceptedLimit] = Field(default_factory=list)
+    """Each boundary the design does not claim, and why it does not claim it."""
     holds: list[DesignHold] = Field(default_factory=list)
+    """What a person must establish, what they do, and why no check can reach it."""
+
+    # The surface record's own subject: the files this output governs. Shape-
+    # validated repo-relative and never checked against the disk — the design
+    # stage runs BEFORE the implementer writes them, so an existence check
+    # would refuse every honest design on a new surface.
+    primary_target: str = ""
+    """The repo-relative source file this design governs, e.g.
+    client/src/pages/Review.tsx. It need not exist on disk yet."""
+    related_targets: list[str] = Field(default_factory=list)
+    """The other repo-relative files it governs. A second surface goes here:
+    there is one surface record per ticket."""
+
+    # What the surface is for, and the authority its decisions carry. Both
+    # refuse silence in `_undecided` rather than defaulting: a default mode
+    # makes every unnamed surface read as an operator one and silences the
+    # restraint below, and a default effect makes silence claim an answer.
+    mode: SurfaceMode | None = None
+    """What the surface is for: persuade, operate, read or experience. There is
+    no default, because the same instruction inverts across them."""
+    signature_move: list[str] = Field(default_factory=list)
+    """On an operate surface: the ONE move that is this surface's own. The mode
+    lends type, palette, density and one signature move — never the layout, the
+    navigation model or the controls."""
+    standard_components: list[str] = Field(default_factory=list)
+    """On an operate surface: the platform components it is built from."""
+    global_system_effect: GlobalSystemEffect | None = None
+    """scoped_adaptation or changes_global_system. Silence is not either answer."""
+    global_system_note: str = ""
+    """The bound in words (20+ characters): who approved it, against which
+    revision, and how far the decision reaches."""
+
+    built_surface: BuiltSurface | None = None
+    """What the visual lane measured, amended on by `amend_with_built_surface`
+    and written by nothing else. Held back from the design stage's own tool."""
+    revision: int = 0
+    """What makes the amendment findable: it lives inside `content_json`, so
+    `latest_ux_answers` sorts on it in Python rather than in SQL. Held back from
+    the design stage's own tool."""
 
     @model_validator(mode="after")
     def _as_the_check_reads_them(self) -> UxAnswers:
@@ -216,6 +367,30 @@ class UxAnswers(BaseModel):
             raise ValueError(
                 "real_data has no number in it: say what the sandbox showed (how many rows, the "
                 "largest case), not that it looked fine"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _the_operate_buildability_answer(self) -> UxAnswers:
+        """R7's third refusal, which needs the mode and the built block together.
+
+        Only fires where BOTH are present. An unknown mode is not `operate`:
+        every stored row carries none, and guessing would hold an amendment on
+        a question nobody was asked.
+        """
+        if self.built_surface is None or self.mode is not SurfaceMode.OPERATE:
+            return self
+        built = self.built_surface
+        if built.standard_components_only is None:
+            raise ValueError(
+                "an operate surface owes standard_components_only: a comp an engineer could "
+                "not build from the platform's standard components is a picture of the tool, "
+                "not the tool, and an unanswered question is not a yes"
+            )
+        if not built.standard_components_only and not _named(built.non_standard_found):
+            raise ValueError(
+                "standard_components_only is false, so non_standard_found names what was "
+                "found: a finding with no names is one nobody can act on"
             )
         return self
 
@@ -287,10 +462,96 @@ def _undecided(answers: UxAnswers) -> list[str]:
     if answers.no_change_reason:
         return []
     return [
+        *_targets_undecided(answers),
+        *_mode_undecided(answers),
+        *_authority_undecided(answers),
         *_states_undecided(answers.state_copy),
         *_error_state_undecided(answers.error_state, answers.accepted_limits),
         *_argument_undecided(answers),
     ]
+
+
+def _targets_undecided(answers: UxAnswers) -> list[str]:
+    """R1: the record names the files it governs, and names them repo-relative.
+
+    Shape only, and never the disk: this runs before the implementer writes the
+    file, so a path not yet there is an honest answer.
+    """
+    owed: list[str] = []
+    if not answers.primary_target:
+        owed.append(
+            "primary_target: the repo-relative source file this design governs "
+            "(client/src/pages/Review.tsx), which the surface record is keyed to"
+        )
+    elif not is_repo_relative(answers.primary_target):
+        owed.append(
+            f"primary_target: {answers.primary_target!r} is not repo-relative — no leading "
+            "/ or ~, no .. segment, no URL scheme and no drive letter"
+        )
+    owed.extend(
+        f"related_targets: {target!r} is not a repo-relative source file"
+        for target in answers.related_targets
+        if not target or not is_repo_relative(target)
+    )
+    return owed
+
+
+def _mode_undecided(answers: UxAnswers) -> list[str]:
+    """R4 and R5: the mode is named, and on an `operate` surface it restrains.
+
+    The restraint is Operate's alone — the same instruction inverts across modes
+    — so a `persuade` or `experience` surface is asked for none of it. Each of
+    the three refusals names its own field: a stage told "the operate restraint
+    is not satisfied" has to guess which of three to fix.
+    """
+    if answers.mode is None:
+        return [
+            "mode: what this surface is for, one of "
+            + ", ".join(member.value for member in SurfaceMode)
+            + " (there is no default; the same instruction inverts across them)"
+        ]
+    if answers.mode is not SurfaceMode.OPERATE:
+        return []
+    owed: list[str] = []
+    moves = [move for move in answers.signature_move if move]
+    if not moves:
+        owed.append(
+            "signature_move: an operate surface is lent type, palette, density and ONE "
+            "signature move — name it"
+        )
+    elif len(answers.signature_move) > 1:
+        owed.append(
+            f"signature_move: {len(answers.signature_move)} moves are named, and the "
+            "restraint is one"
+        )
+    if not _named(answers.standard_components):
+        owed.append(
+            "standard_components: the platform components this surface is built from — a comp "
+            "an engineer could not build from them is a picture of the tool, not the tool"
+        )
+    return owed
+
+
+def _authority_undecided(answers: UxAnswers) -> list[str]:
+    """R6: the bound is one of two words plus a substantive note.
+
+    Silence is refused rather than read as either answer, because a decision
+    that does not say whether it changes the global design system is read as
+    changing it by the next agent that finds it.
+    """
+    owed: list[str] = []
+    if answers.global_system_effect is None:
+        owed.append(
+            "global_system_effect: "
+            + " or ".join(member.value for member in GlobalSystemEffect)
+            + " — silence is not either answer"
+        )
+    if not _answered(answers.global_system_note, MIN_WAIVER):
+        owed.append(
+            f"global_system_note: a real note ({MIN_WAIVER}+ characters) naming the approver, "
+            "the revision and how far the decision reaches"
+        )
+    return owed
 
 
 def _states_undecided(decided: list[StateCopy]) -> list[str]:
@@ -369,10 +630,13 @@ def _argument_undecided(answers: UxAnswers) -> list[str]:
         if not limit.reason:
             owed.append(f"why the design does not claim {limit.boundary or 'a named boundary'}")
     for hold in answers.holds:
-        hold_fields = (("person", hold.person), ("act", hold.act), ("reason", hold.reason))
+        # Not `named`: this function already binds that to a threshold's own
+        # name above, and re-binding one local to a str and then to a tuple of
+        # pairs is what mypy's `str-unpack` catches.
+        parts = (("person", hold.person), ("act", hold.act), ("reason", hold.reason))
         owed.extend(
-            f"a release hold's {name}; a hold with none is one nobody owns"
-            for name, value in hold_fields
+            f"a release hold's {part}; a hold with none is one nobody owns"
+            for part, value in parts
             if not value
         )
     return owed
@@ -381,20 +645,80 @@ def _argument_undecided(answers: UxAnswers) -> list[str]:
 def latest_ux_answers(session: Session, ticket: Ticket) -> UxAnswers | None:
     """The answers last recorded for ``ticket``, or None when it has none.
 
+    Latest is ``max(revision, created_at)``, computed in Python: `revision`
+    lives inside `content_json` and is not a column, so there is nothing to
+    ORDER BY. The visual lane's amendment carries `revision + 1`, and it can
+    share a `created_at` with the design output it amends — a tie SQLite breaks
+    by rowid, which is to say by luck.
+
     A recorded artifact that no longer validates raises ``ValueError`` naming
-    it: this module wrote it, so a row that fails is a defect, not an answer, and
-    the caller reports it rather than reading it as "no answers".
+    THAT row: this module wrote it, so a row that fails is a defect, not an
+    answer, and whoever reads the hold is sent to the row that failed rather
+    than to one that validates fine.
     """
-    artifact = session.exec(
-        select(Artifact)
-        .where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.UX_ANSWERS)
-        .order_by(col(Artifact.created_at).desc())
-    ).first()
-    if artifact is None:
+    artifacts = session.exec(
+        select(Artifact).where(
+            Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.UX_ANSWERS
+        )
+    ).all()
+    recorded = [(_validated(ticket, artifact), artifact) for artifact in artifacts]
+    if not recorded:
         return None
+    answers, _artifact = max(recorded, key=lambda entry: (entry[0].revision, entry[1].created_at))
+    return answers
+
+
+def _validated(ticket: Ticket, artifact: Artifact) -> UxAnswers:
     try:
         return UxAnswers.model_validate(json.loads(artifact.content_json or "{}"))
     except (ValidationError, ValueError) as exc:
         raise ValueError(
             f"{ticket.external_id}'s recorded UX answers ({artifact.id}) no longer validate: {exc}"
         ) from exc
+
+
+def amend_with_built_surface(session: Session, ticket: Ticket, built: BuiltSurface) -> UxAnswers:
+    """Amend ``ticket``'s surface record with what the visual lane measured.
+
+    The ONE writer of the as-built half, and it takes no design field: the lane
+    is the agent a reader judges by this record, so what stands between it and
+    editing the contract it reports on is that its door cannot carry one. Every
+    design field is copied verbatim from the latest record and the new row is
+    appended — artifacts are append-only, and the design output must stay
+    readable, because it is the record of what was PROMISED.
+
+    Raises ``ValueError`` when the ticket has no record to amend: minting the
+    first `ux_answers` row a ticket ever had would be the lane writing the
+    design output nobody wrote.
+    """
+    current = latest_ux_answers(session, ticket)
+    if current is None:
+        raise ValueError(
+            f"{ticket.external_id} has no recorded UX answers to amend: the as-built block goes "
+            "on the design stage's own record, and there is none. Record the design output with "
+            "`loregarden_record_ux_answers` first."
+        )
+    # Re-validated rather than copied through `model_copy`, which skips every
+    # validator: the operate buildability rule reads the design output's mode
+    # and this block together, and a lane that sends an unanswered one is told
+    # here rather than storing a record the next reader refuses.
+    amended = UxAnswers.model_validate(
+        current.model_dump(mode="json", by_alias=True, exclude_none=True)
+        | {
+            "built_surface": built.model_dump(mode="json"),
+            "revision": current.revision + 1,
+        }
+    )
+    write_artifact(
+        session,
+        ticket,
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.UX_ANSWERS,
+            title="UX answers",
+            content_json=json.dumps(
+                amended.model_dump(mode="json", by_alias=True, exclude_none=True)
+            ),
+        ),
+    )
+    return amended
