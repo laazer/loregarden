@@ -48,6 +48,7 @@ from loregarden.agents.prompt_blocks import (
     AGENT_ROLE_HEADING,
     ROLE_BODY_CAP,
     PromptTruncation,
+    no_diff_body,
     raw_block,
     titled_block,
 )
@@ -1084,9 +1085,9 @@ class CliAgentExecutor:
                 "## Out of scope",
                 "\n".join(f"- {item}" for item in load_criteria(ticket.out_of_scope_json)),
             ),
-            # The branch is empty on purpose: the work, and its evidence, are
-            # elsewhere, so a stage reading the diff reads this instead.
-            titled_block("## No diff by design", ticket.no_diff_reason),
+            # The branch is empty on purpose (control-plane state, or another
+            # repository), so this is what a stage reading the diff reads.
+            titled_block("## No diff by design", no_diff_body(ticket.no_diff_reason)),
             # High in the prompt: these govern whether the agent runs or re-runs
             # work, so they must land before the role text that tells it to.
             titled_block("## Full test suite", full_suite_note),
