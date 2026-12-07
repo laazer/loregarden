@@ -76,7 +76,7 @@ def _refreshes() -> tuple[tuple[str, str, str], ...]:
 
 
 def _seed(role_file: str) -> str:
-    return (settings.agent_context_dir / role_file).read_text(encoding="utf-8")
+    return (settings.seed_context_dir / role_file).read_text(encoding="utf-8")
 
 
 def _marker_for(slug: str) -> tuple[str, str]:
