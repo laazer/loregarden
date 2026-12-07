@@ -8690,94 +8690,18 @@
   "workspace_slug": "loremaker"
  },
  {
-  "condition": "timeout_floor_stale",
+  "condition": "failure_cluster",
   "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "backend-impl",
-  "summary": "Stage 'backend-impl' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "2100",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "branch-triage",
-  "summary": "Stage 'branch-triage' has 0 successful duration samples (need 3); configured floor is 2100s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "2100",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "domain_consultation",
-  "summary": "Stage 'domain_consultation' has 0 successful duration samples (need 3); configured floor is 2100s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "frontend-impl",
-  "summary": "Stage 'frontend-impl' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
+   "failed": "2",
+   "stage_rate": "0.01",
+   "total": "368",
+   "workspace_rate": "0.00"
   },
   "first_seen": null,
   "last_seen": null,
   "occurrences": 1,
   "stage_key": "gate",
-  "summary": "Stage 'gate' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
+  "summary": "Stage 'gate' failed 2 of 368 runs (1%) against a workspace rate of 0%.",
   "ticket_external_id": "",
   "ticket_id": "",
   "ticket_state": null,
@@ -8785,18 +8709,18 @@
   "workspace_slug": ""
  },
  {
-  "condition": "timeout_floor_stale",
+  "condition": "failure_cluster",
   "evidence": {
-   "configured_floor_seconds": "2700",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
+   "failed": "3",
+   "stage_rate": "0.01",
+   "total": "371",
+   "workspace_rate": "0.00"
   },
   "first_seen": null,
   "last_seen": null,
   "occurrences": 1,
   "stage_key": "implement",
-  "summary": "Stage 'implement' has 0 successful duration samples (need 3); configured floor is 2700s. Not enough data to compare against the timeout floor.",
+  "summary": "Stage 'implement' failed 3 of 371 runs (1%) against a workspace rate of 0%.",
   "ticket_external_id": "",
   "ticket_id": "",
   "ticket_state": null,
@@ -8804,56 +8728,151 @@
   "workspace_slug": ""
  },
  {
-  "condition": "timeout_floor_stale",
+  "condition": "failure_cluster",
   "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "learning",
-  "summary": "Stage 'learning' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1200",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "plan",
-  "summary": "Stage 'plan' has 0 successful duration samples (need 3); configured floor is 1200s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1200",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
+   "failed": "1",
+   "stage_rate": "0.00",
+   "total": "373",
+   "workspace_rate": "0.00"
   },
   "first_seen": null,
   "last_seen": null,
   "occurrences": 1,
   "stage_key": "review",
-  "summary": "Stage 'review' has 0 successful duration samples (need 3); configured floor is 1200s. Not enough data to compare against the timeout floor.",
+  "summary": "Stage 'review' failed 1 of 373 runs (0%) against a workspace rate of 0%.",
+  "ticket_external_id": "",
+  "ticket_id": "",
+  "ticket_state": null,
+  "ticket_title": "",
+  "workspace_slug": ""
+ },
+ {
+  "condition": "failure_cluster",
+  "evidence": {
+   "failed": "1",
+   "stage_rate": "0.00",
+   "total": "367",
+   "workspace_rate": "0.00"
+  },
+  "first_seen": null,
+  "last_seen": null,
+  "occurrences": 1,
+  "stage_key": "spec",
+  "summary": "Stage 'spec' failed 1 of 367 runs (0%) against a workspace rate of 0%.",
+  "ticket_external_id": "",
+  "ticket_id": "",
+  "ticket_state": null,
+  "ticket_title": "",
+  "workspace_slug": ""
+ },
+ {
+  "condition": "failure_cluster",
+  "evidence": {
+   "failed": "1",
+   "stage_rate": "0.00",
+   "total": "367",
+   "workspace_rate": "0.00"
+  },
+  "first_seen": null,
+  "last_seen": null,
+  "occurrences": 1,
+  "stage_key": "test-break",
+  "summary": "Stage 'test-break' failed 1 of 367 runs (0%) against a workspace rate of 0%.",
+  "ticket_external_id": "",
+  "ticket_id": "",
+  "ticket_state": null,
+  "ticket_title": "",
+  "workspace_slug": ""
+ },
+ {
+  "condition": "failure_cluster",
+  "evidence": {
+   "failed": "1",
+   "stage_rate": "0.00",
+   "total": "368",
+   "workspace_rate": "0.00"
+  },
+  "first_seen": null,
+  "last_seen": null,
+  "occurrences": 1,
+  "stage_key": "verify",
+  "summary": "Stage 'verify' failed 1 of 368 runs (0%) against a workspace rate of 0%.",
+  "ticket_external_id": "",
+  "ticket_id": "",
+  "ticket_state": null,
+  "ticket_title": "",
+  "workspace_slug": ""
+ },
+ {
+  "condition": "timeout_floor_stale",
+  "evidence": {
+   "configured_floor_seconds": "1800",
+   "min_samples": "3",
+   "sample_count": "0",
+   "workspace_slug": "blobert"
+  },
+  "first_seen": null,
+  "last_seen": null,
+  "occurrences": 1,
+  "stage_key": "backend-impl",
+  "summary": "Stage 'backend-impl' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
+  "ticket_external_id": "",
+  "ticket_id": "",
+  "ticket_state": null,
+  "ticket_title": "",
+  "workspace_slug": ""
+ },
+ {
+  "condition": "timeout_floor_stale",
+  "evidence": {
+   "configured_floor_seconds": "2100",
+   "min_samples": "3",
+   "sample_count": "0",
+   "workspace_slug": "blobert"
+  },
+  "first_seen": null,
+  "last_seen": null,
+  "occurrences": 1,
+  "stage_key": "branch-triage",
+  "summary": "Stage 'branch-triage' has 0 successful duration samples (need 3); configured floor is 2100s. Not enough data to compare against the timeout floor.",
+  "ticket_external_id": "",
+  "ticket_id": "",
+  "ticket_state": null,
+  "ticket_title": "",
+  "workspace_slug": ""
+ },
+ {
+  "condition": "timeout_floor_stale",
+  "evidence": {
+   "configured_floor_seconds": "2100",
+   "min_samples": "3",
+   "sample_count": "0",
+   "workspace_slug": "blobert"
+  },
+  "first_seen": null,
+  "last_seen": null,
+  "occurrences": 1,
+  "stage_key": "domain_consultation",
+  "summary": "Stage 'domain_consultation' has 0 successful duration samples (need 3); configured floor is 2100s. Not enough data to compare against the timeout floor.",
+  "ticket_external_id": "",
+  "ticket_id": "",
+  "ticket_state": null,
+  "ticket_title": "",
+  "workspace_slug": ""
+ },
+ {
+  "condition": "timeout_floor_stale",
+  "evidence": {
+   "configured_floor_seconds": "1800",
+   "min_samples": "3",
+   "sample_count": "0",
+   "workspace_slug": "blobert"
+  },
+  "first_seen": null,
+  "last_seen": null,
+  "occurrences": 1,
+  "stage_key": "frontend-impl",
+  "summary": "Stage 'frontend-impl' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
   "ticket_external_id": "",
   "ticket_id": "",
   "ticket_state": null,
@@ -8873,101 +8892,6 @@
   "occurrences": 1,
   "stage_key": "script_review",
   "summary": "Stage 'script_review' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "spec",
-  "summary": "Stage 'spec' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1500",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "test-break",
-  "summary": "Stage 'test-break' has 0 successful duration samples (need 3); configured floor is 1500s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "test-design",
-  "summary": "Stage 'test-design' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "triage",
-  "summary": "Stage 'triage' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "blobert"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "verify",
-  "summary": "Stage 'verify' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
   "ticket_external_id": "",
   "ticket_id": "",
   "ticket_state": null,
@@ -9053,101 +8977,6 @@
  {
   "condition": "timeout_floor_stale",
   "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "lore-eden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "gate",
-  "summary": "Stage 'gate' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "2700",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "lore-eden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "implement",
-  "summary": "Stage 'implement' has 0 successful duration samples (need 3); configured floor is 2700s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "lore-eden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "learning",
-  "summary": "Stage 'learning' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1200",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "lore-eden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "plan",
-  "summary": "Stage 'plan' has 0 successful duration samples (need 3); configured floor is 1200s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1200",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "lore-eden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "review",
-  "summary": "Stage 'review' has 0 successful duration samples (need 3); configured floor is 1200s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
    "configured_floor_seconds": "900",
    "min_samples": "3",
    "sample_count": "0",
@@ -9158,101 +8987,6 @@
   "occurrences": 1,
   "stage_key": "script_review",
   "summary": "Stage 'script_review' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "lore-eden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "spec",
-  "summary": "Stage 'spec' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1500",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "lore-eden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "test-break",
-  "summary": "Stage 'test-break' has 0 successful duration samples (need 3); configured floor is 1500s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "lore-eden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "test-design",
-  "summary": "Stage 'test-design' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "lore-eden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "triage",
-  "summary": "Stage 'triage' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "lore-eden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "verify",
-  "summary": "Stage 'verify' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
   "ticket_external_id": "",
   "ticket_id": "",
   "ticket_state": null,
@@ -9338,64 +9072,6 @@
  {
   "condition": "timeout_floor_stale",
   "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "1",
-   "workspace_slug": "loregarden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "gate",
-  "summary": "Stage 'gate' has 1 successful duration sample (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loregarden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "learning",
-  "summary": "Stage 'learning' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1200",
-   "measured_p95_seconds": "1380",
-   "right_censoring_caveat": "The sample consists only of runs that completed under the ceiling then in force, so the measured p95 may understate the true tail.",
-   "sample_count": "5",
-   "workspace_slug": "loregarden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "plan",
-  "summary": "Stage 'plan' configured timeout floor is 1200s but measured p95 is 1380s over 5 successful runs. The sample consists only of runs that completed under the ceiling then in force, so the measured p95 may understate the true tail.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
    "configured_floor_seconds": "900",
    "min_samples": "3",
    "sample_count": "0",
@@ -9406,101 +9082,6 @@
   "occurrences": 1,
   "stage_key": "script_review",
   "summary": "Stage 'script_review' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "1",
-   "workspace_slug": "loregarden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "spec",
-  "summary": "Stage 'spec' has 1 successful duration sample (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1500",
-   "min_samples": "3",
-   "sample_count": "1",
-   "workspace_slug": "loregarden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "test-break",
-  "summary": "Stage 'test-break' has 1 successful duration sample (need 3); configured floor is 1500s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "1",
-   "workspace_slug": "loregarden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "test-design",
-  "summary": "Stage 'test-design' has 1 successful duration sample (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "1",
-   "workspace_slug": "loregarden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "triage",
-  "summary": "Stage 'triage' has 1 successful duration sample (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "2",
-   "workspace_slug": "loregarden"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "verify",
-  "summary": "Stage 'verify' has 2 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
   "ticket_external_id": "",
   "ticket_id": "",
   "ticket_state": null,
@@ -9586,101 +9167,6 @@
  {
   "condition": "timeout_floor_stale",
   "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loremaker"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "gate",
-  "summary": "Stage 'gate' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "2700",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loremaker"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "implement",
-  "summary": "Stage 'implement' has 0 successful duration samples (need 3); configured floor is 2700s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loremaker"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "learning",
-  "summary": "Stage 'learning' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1200",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loremaker"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "plan",
-  "summary": "Stage 'plan' has 0 successful duration samples (need 3); configured floor is 1200s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1200",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loremaker"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "review",
-  "summary": "Stage 'review' has 0 successful duration samples (need 3); configured floor is 1200s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
    "configured_floor_seconds": "900",
    "min_samples": "3",
    "sample_count": "0",
@@ -9691,101 +9177,6 @@
   "occurrences": 1,
   "stage_key": "script_review",
   "summary": "Stage 'script_review' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loremaker"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "spec",
-  "summary": "Stage 'spec' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1500",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loremaker"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "test-break",
-  "summary": "Stage 'test-break' has 0 successful duration samples (need 3); configured floor is 1500s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loremaker"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "test-design",
-  "summary": "Stage 'test-design' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "900",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loremaker"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "triage",
-  "summary": "Stage 'triage' has 0 successful duration samples (need 3); configured floor is 900s. Not enough data to compare against the timeout floor.",
-  "ticket_external_id": "",
-  "ticket_id": "",
-  "ticket_state": null,
-  "ticket_title": "",
-  "workspace_slug": ""
- },
- {
-  "condition": "timeout_floor_stale",
-  "evidence": {
-   "configured_floor_seconds": "1800",
-   "min_samples": "3",
-   "sample_count": "0",
-   "workspace_slug": "loremaker"
-  },
-  "first_seen": null,
-  "last_seen": null,
-  "occurrences": 1,
-  "stage_key": "verify",
-  "summary": "Stage 'verify' has 0 successful duration samples (need 3); configured floor is 1800s. Not enough data to compare against the timeout floor.",
   "ticket_external_id": "",
   "ticket_id": "",
   "ticket_state": null,

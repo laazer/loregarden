@@ -26,9 +26,9 @@ from datetime import datetime
 from loregarden.models.domain import (
     AgentRun,
     KnowledgeGraphSource,
-    LearningOutcomeRung,
     MemoryNodeType,
     MemoryOriginKind,
+    OutcomeRung,
     RelationDirection,
     utcnow,
 )
@@ -171,7 +171,7 @@ class MemoryNodeRecord(BaseModel):
     relations: list[NodeRelation]
     superseded_by: list[NodeRef]
     confidence: ConfidenceView
-    ladder: dict[LearningOutcomeRung, int]
+    ladder: dict[OutcomeRung, int]
 
 
 def _graph_node(row: dict) -> GraphNode:

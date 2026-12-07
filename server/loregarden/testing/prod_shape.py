@@ -50,7 +50,11 @@ from loregarden.testing.factories import (
     make_ticket,
     make_workspace,
 )
-from loregarden.testing.prod_shape_activity import add_activity
+from loregarden.testing.prod_shape_activity import (
+    AgentRunShape,
+    add_activity,
+    add_agent_outcomes,
+)
 from loregarden.testing.prod_shape_fallback import add_fallback_shape
 from loregarden.testing.prod_shape_findings import add_invariant_findings
 from loregarden.testing.prod_shape_handoffs import handoff_doc
@@ -249,6 +253,9 @@ class ProdShapeSummary(BaseModel):
     landings: int
     ci_attempts: int
     activity_events: int
+    #: Agent Studio's index: the agents, and the observed run history it ranks
+    #: them by (`prod_shape_activity.add_agent_outcomes`).
+    agent_outcomes: AgentRunShape
     tree: TreeSummary
     #: The reference library's sources (`prod_shape_survey`).
     survey_sources: int
@@ -503,6 +510,7 @@ def build_prod_shape(
     landings = _add_landings(session, all_tickets)
     ci_attempts = _add_ci_history(session, all_tickets)
     activity_events = add_activity(session, random.Random(_RNG_SEED + 2), prod_shape_id)
+    agent_outcomes = add_agent_outcomes(session, prod_shape_id)
     tree = add_tree_shape(
         session,
         all_tickets,
@@ -548,6 +556,7 @@ def build_prod_shape(
         landings=landings,
         ci_attempts=ci_attempts,
         activity_events=activity_events,
+        agent_outcomes=agent_outcomes,
         tree=tree,
         survey_sources=survey_sources,
         merge_queue_entries=merge_queue_entries,
@@ -659,7 +668,7 @@ _WORKED_PIPELINE: list[tuple[str, list[tuple[str, str]], list[RunStatus]]] = [
         [("planner", f"plan-{lens}") for lens in ("simplest", "risk", "seams", "user", "ops")],
         [RunStatus.SUCCEEDED] * 5,
     ),
-    ("ui-design", [("ui_design_decision", "")], [RunStatus.SUCCEEDED]),
+    ("ui-design", [("ui-design-decision", "")], [RunStatus.SUCCEEDED]),
     ("plan-synthesis", [("planner", "plan-synthesis")], [RunStatus.SUCCEEDED]),
     ("spec", [("spec", "")], [RunStatus.FAILED, RunStatus.SUCCEEDED]),
     ("test-design", [("test_designer", "")], [RunStatus.SUCCEEDED]),

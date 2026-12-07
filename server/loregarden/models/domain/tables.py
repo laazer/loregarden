@@ -35,6 +35,7 @@ from loregarden.models.domain.enums import (
     str_enum_column,
     utcnow,
 )
+from loregarden.models.domain.outcome_enums import OutcomeRung, UndeterminedReason
 from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.models.domain.provider_fallback_enums import ProviderUnavailableCause
 from loregarden.models.domain.work_item_types import WorkItemType
@@ -526,6 +527,30 @@ class AgentRun(SQLModel, table=True):
         default=None,
         sa_column=str_enum_column(BlockKind, nullable=True),
     )
+    #: The four-rung grade the control plane *observed* for this run, or NULL.
+    #: Written only by `services/observed_outcome.settle_observed_outcomes`,
+    #: from recorded events, artifacts and ticket states — never from anything
+    #: the run's agent reported about itself (lg-verdict-outcome-137, S4).
+    observed_outcome: OutcomeRung | None = Field(
+        default=None,
+        sa_column=str_enum_column(OutcomeRung, nullable=True),
+    )
+    #: Why a graded run carries no rung. Exactly one of this and the column
+    #: above is set on a graded run; both NULL with a stamp is a state the
+    #: disposition type forbids.
+    observed_undetermined: UndeterminedReason | None = Field(
+        default=None,
+        sa_column=str_enum_column(UndeterminedReason, nullable=True),
+    )
+    #: When the settle pass graded this run. NULL across all three columns means
+    #: *nobody has graded it yet*, which is what candidate selection reads — a
+    #: NULL rung alone cannot say that, because an Undetermined run has one too.
+    #:
+    #: Deliberately unindexed, with the other two: this table carries deferred
+    #: `stdout` inline and is scanned by every reaper, so an index is paid on
+    #: every write for a read nobody has measured yet (0127 measured 277MB of
+    #: I/O per pass before `status` was indexed against a number). Measure first.
+    observed_outcome_at: datetime | None = None
     #: Set on a run dispatched on a fallback-chain provider: the provider its
     #: stage moved off, the one it moved to, and why (`services.provider_fallback`).
     #: "" / None on a run that did not switch.

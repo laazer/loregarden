@@ -367,7 +367,7 @@
    "ticket_external_id": "lg-m5-220",
    "ticket_id": "a1df1dea-2d44-596d-86f7-22c0e4cf7d33",
    "ticket_title": "Surface the approval inbox for parked stages",
-   "to_agent": "ui_design_decision",
+   "to_agent": "ui-design-decision",
    "total_required_items": 1,
    "unreadable": "",
    "workspace_slug": "loregarden"
@@ -636,7 +636,7 @@
     }
    ],
    "created_at": "2026-09-11T01:01:30",
-   "from_agent": "ui_design_decision",
+   "from_agent": "ui-design-decision",
    "id": "60b1caae-51cc-5f65-afbd-a74b4304d822",
    "note": "",
    "required_items_met": 3,
@@ -687,7 +687,7 @@
    "ticket_external_id": "lg-m5-220",
    "ticket_id": "a1df1dea-2d44-596d-86f7-22c0e4cf7d33",
    "ticket_title": "Surface the approval inbox for parked stages",
-   "to_agent": "ui_design_decision",
+   "to_agent": "ui-design-decision",
    "total_required_items": 3,
    "unreadable": "",
    "workspace_slug": "loregarden"
@@ -704,7 +704,7 @@
     }
    ],
    "created_at": "2026-09-11T00:22:40",
-   "from_agent": "ui_design_decision",
+   "from_agent": "ui-design-decision",
    "id": "7659f3a7-800c-5a2b-9662-eb52a723b618",
    "note": "",
    "required_items_met": 1,
