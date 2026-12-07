@@ -4,6 +4,7 @@ import { useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { TicketDetail } from "../api/client";
 import type { ValidationReference } from "../api/types";
+import { ticketPath } from "../lib/appNavigation";
 import { describeError, pushToast } from "../state/toastStore";
 import { IconCloseButton } from "./IconCloseButton";
 import { Button } from "./ui/Button";
@@ -182,7 +183,7 @@ export function ResolveConceptualModal({
           />
           <p className="modal-hint">
             {kind === "ticket"
-              ? "A done ticket that tried the approach — its shareable id or its UUID."
+              ? "A done ticket this piece is linked to: a prerequisite, a ticket above or below it in the tree, or a related one. Paste its shareable id or UUID — link it from Linked tickets first if it isn't."
               : "An artifact on this piece that shows what was built."}
           </p>
         </div>
@@ -208,9 +209,28 @@ export function ResolveConceptualModal({
         </div>
 
         {refusal ? (
-          <p className="form-error" role="alert">
-            {refusal}
-          </p>
+          <>
+            <p className="form-error" role="alert">
+              {refusal}
+            </p>
+            {/* The one control a refusal leads to, and only ever after one: 86%
+                of pieces have no admitted done ticket at all, so the operator
+                usually has to go and make the link. A new tab, because the
+                typed reference id and baseline live in this dialog's state and
+                in-app navigation would throw them away — and stacking a second
+                dialog on an open one is worse. It names the PIECE, not the id
+                that was refused: the stranger's page is the one page that
+                cannot help. */}
+            <p className="modal-hint" style={{ marginTop: 4 }}>
+              <a
+                href={ticketPath(ticket.external_id || ticket.id)}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open {ticket.external_id || ticket.id} to link a ticket
+              </a>
+            </p>
+          </>
         ) : null}
       </div>
 
