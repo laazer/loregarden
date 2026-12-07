@@ -22,7 +22,6 @@ from loregarden.models.domain.memory_enums import MemoryNodeType
 from loregarden.models.domain.survey_enums import (
     LearningsAvailability,
     LibraryState,
-    SurveyPassStatus,
     SurveySourceStatus,
     SurveyUnknownStatus,
 )
@@ -41,7 +40,11 @@ from loregarden.services.reference_survey.areas import area_labels_by_source
 from loregarden.services.reference_survey.discovery import DiscoveryView, recent_discoveries
 from loregarden.services.reference_survey.errors import SurveyNotFound
 from loregarden.services.reference_survey.initiatives import LinkedInitiative, linked_initiatives
-from loregarden.services.reference_survey.passes import coverage_report, pass_counts
+from loregarden.services.reference_survey.passes import (
+    coverage_report,
+    dispatched_passes,
+    pass_counts,
+)
 from loregarden.services.reference_survey.queue import target_workspaces
 from loregarden.services.reference_survey.record import finding_evidence, render_finding
 from loregarden.services.reference_survey.schedule import QueueSchedule, queue_schedule
@@ -67,6 +70,15 @@ class LibraryRow(BaseModel):
     last_read_at: datetime | None
     tickets: int
     unresolved_refs: int
+    #: Findings recorded against the source, in total.
+    findings: int
+    #: Unknowns raised against it, in total — every status, unlike
+    #: `open_unknowns`. Both are carried: the list column wants the open ones,
+    #: and the delete warning wants what the delete destroys. Rendering
+    #: `open_unknowns` as "unknowns destroyed" silently undercounts.
+    unknowns: int
+    #: Coverage entries recorded against it, in total.
+    coverage_entries: int
     open_unknowns: int
     approval_id: str | None
     priority: int
@@ -212,13 +224,12 @@ def _states(session: Session, sources: list[SurveySource]) -> dict[str, LibraryS
             )
         ).all()
     )
-    reading = set(
-        session.exec(
-            select(SurveyPass.source_id).where(
-                col(SurveyPass.source_id).in_(ids), SurveyPass.status == SurveyPassStatus.DISPATCHED
-            )
-        ).all()
-    )
+    # `passes.dispatched_passes` is the one predicate for "being read now",
+    # shared with `delete.delete_source`'s refusal so the two cannot drift: a
+    # delete refused as reading and a row that reads as Reading are one
+    # decision. A surveyed source under re-review holds a dispatched pass too,
+    # and reads as Reading while that pass runs rather than as Surveyed.
+    reading = set(dispatched_passes(session, ids))
     states: dict[str, LibraryState] = {}
     for source in sources:
         if source.status is SurveySourceStatus.PROPOSED:
@@ -226,10 +237,13 @@ def _states(session: Session, sources: list[SurveySource]) -> dict[str, LibraryS
             states[source.id] = (
                 LibraryState.AWAITING_APPROVAL if awaiting else LibraryState.CANDIDATE
             )
+        elif source.id in reading and source.status in (
+            SurveySourceStatus.ACTIVE,
+            SurveySourceStatus.DONE,
+        ):
+            states[source.id] = LibraryState.READING
         elif source.status is SurveySourceStatus.ACTIVE:
-            states[source.id] = (
-                LibraryState.READING if source.id in reading else LibraryState.QUEUED
-            )
+            states[source.id] = LibraryState.QUEUED
         elif source.status is SurveySourceStatus.DONE:
             states[source.id] = LibraryState.SURVEYED
         else:
@@ -279,12 +293,31 @@ def _rows(session: Session, sources: list[SurveySource]) -> list[LibraryRow]:
             select(SurveyDiscovery).where(col(SurveyDiscovery.id).in_(discovery_ids))
         ).all()
     }
-    unknowns = Counter(
+    open_unknown_counts = Counter(
         session.exec(
             select(SurveyUnknown.source_id).where(
                 col(SurveyUnknown.source_id).in_(ids),
                 SurveyUnknown.status == SurveyUnknownStatus.OPEN,
             )
+        ).all()
+    )
+    # Totals, for the delete warning: what the delete destroys, not what is
+    # still open. Batched the same way as the counts above rather than fetched
+    # per row when a modal opens — `library_detail` opens each served
+    # workspace's memory-graph SQLite, and a count must never cost that.
+    unknown_totals = Counter(
+        session.exec(
+            select(SurveyUnknown.source_id).where(col(SurveyUnknown.source_id).in_(ids))
+        ).all()
+    )
+    finding_totals = Counter(
+        session.exec(
+            select(SurveyFinding.source_id).where(col(SurveyFinding.source_id).in_(ids))
+        ).all()
+    )
+    coverage_totals = Counter(
+        session.exec(
+            select(SurveyCoverage.source_id).where(col(SurveyCoverage.source_id).in_(ids))
         ).all()
     )
     serving: dict[str, list[str]] = defaultdict(list)
@@ -314,7 +347,10 @@ def _rows(session: Session, sources: list[SurveySource]) -> list[LibraryRow]:
                 last_read_at=last,
                 tickets=tickets[source.id],
                 unresolved_refs=unresolved[source.id],
-                open_unknowns=unknowns[source.id],
+                findings=finding_totals[source.id],
+                unknowns=unknown_totals[source.id],
+                coverage_entries=coverage_totals[source.id],
+                open_unknowns=open_unknown_counts[source.id],
                 approval_id=source.approval_id
                 if states[source.id] is LibraryState.AWAITING_APPROVAL
                 else None,
