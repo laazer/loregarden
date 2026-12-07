@@ -382,6 +382,7 @@ def loregarden_mcp_cli_config_json(
     run_id: str = "",
     granted_servers: Sequence[str] | None = None,
     chat_run_id: str = "",
+    project_servers: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Claude Code `--mcp-config` payload (full settings shape with mcpServers).
 
@@ -402,8 +403,13 @@ def loregarden_mcp_cli_config_json(
     ``granted_servers`` restricts the registered servers to an agent's own grant.
     ``None`` means every enabled server, which is what every caller did before
     per-agent grants existed and what stage runs still do.
+
+    ``project_servers`` are the workspace's own ``.mcp.json`` servers, carried
+    into the payload for a run isolated with ``--strict-mcp-config`` (which would
+    otherwise drop them). Written first, so the registry and loregarden win a
+    name clash; not subject to the agent grant, because they never were.
     """
-    servers: dict[str, dict] = {}
+    servers: dict[str, dict] = dict(project_servers or {})
     if session is not None:
         try:
             registered = cli_server_entries(session)
@@ -424,6 +430,43 @@ def loregarden_mcp_cli_config_json(
         orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
     )
     return json.dumps({"mcpServers": servers})
+
+
+class _ProjectMcpConfig(BaseModel):
+    """The part of a workspace's ``.mcp.json`` an isolated run carries over."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    mcpServers: dict[str, dict[str, Any]] = {}  # noqa: N815 - Claude Code's own key
+
+
+PROJECT_MCP_CONFIG_NAME = ".mcp.json"
+
+
+def project_mcp_servers(project_root: Path) -> dict[str, dict[str, Any]] | None:
+    """The servers ``project_root/.mcp.json`` declares; ``{}`` when it has none.
+
+    ``None`` means the file exists but could not be read, which is not the same
+    answer as "declares nothing": the caller then must not run strict, or the
+    workspace's servers would vanish from the run without a word.
+    """
+    path = project_root / PROJECT_MCP_CONFIG_NAME
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        logger.warning(
+            "Could not read %s; this run keeps your user MCP servers", path, exc_info=True
+        )
+        return None
+    try:
+        return _ProjectMcpConfig.model_validate_json(raw).mcpServers
+    except ValidationError:
+        logger.warning(
+            "Could not parse %s; this run keeps your user MCP servers", path, exc_info=True
+        )
+        return None
 
 
 def mcp_cli_injection_enabled() -> bool:
@@ -506,6 +549,7 @@ def append_mcp_cli_args(
     run_id: str = "",
     granted_servers: Sequence[str] | None = None,
     chat_run_id: str = "",
+    isolate_in: Path | None = None,
 ) -> None:
     """Inject Loregarden MCP into headless Claude/Cursor/Codex agent subprocesses.
 
@@ -523,12 +567,19 @@ def append_mcp_cli_args(
 
     opencode is absent by design: it has no MCP flag, so its config rides in the
     subprocess environment instead — see ``mcp_cli_env``.
+
+    ``isolate_in`` (claude only) is the run's working tree. When given, the run
+    gets exactly that tree's ``.mcp.json`` servers, the registry and loregarden
+    (``--strict-mcp-config``) — not the operator's user-scope servers, which
+    are personal, unrelated to the ticket, and cost every turn their tool
+    names and instructions. Leave it out for a human's own terminal session.
     """
     if not mcp_cli_injection_enabled():
         return
     if _adapter_or_none(adapter) not in MCP_WIRED_ADAPTERS:
         return
     if adapter == "claude":
+        project_servers = project_mcp_servers(isolate_in) if isolate_in is not None else None
         argv.extend(
             [
                 "--mcp-config",
@@ -538,9 +589,12 @@ def append_mcp_cli_args(
                     run_id=run_id,
                     granted_servers=granted_servers,
                     chat_run_id=chat_run_id,
+                    project_servers=project_servers,
                 ),
             ]
         )
+        if project_servers is not None:
+            argv.append("--strict-mcp-config")
     elif adapter == "cursor" and "--approve-mcps" not in argv:
         argv.append("--approve-mcps")
     elif adapter == "codex":

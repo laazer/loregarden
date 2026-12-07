@@ -288,7 +288,7 @@ def _undecided(answers: UxAnswers) -> list[str]:
         return []
     return [
         *_states_undecided(answers.state_copy),
-        *_error_state_undecided(answers.error_state),
+        *_error_state_undecided(answers.error_state, answers.accepted_limits),
         *_argument_undecided(answers),
     ]
 
@@ -310,7 +310,26 @@ def _states_undecided(decided: list[StateCopy]) -> list[str]:
     return owed
 
 
-def _error_state_undecided(error_state: ErrorState | None) -> list[str]:
+def _declines(limits: list[AcceptedLimit], property_name: str) -> bool:
+    """Whether an accepted limit, with its reason, names ``property_name`` as not claimed.
+
+    A property is named by its own word in the limit's boundary ("the error state
+    is NOT dismissible"). A limit with no reason does not count: it is owed
+    already, by `_argument_undecided`.
+    """
+    word = re.compile(rf"\b{re.escape(property_name)}\b", re.IGNORECASE)
+    return any(limit.reason and word.search(limit.boundary) for limit in limits)
+
+
+def _error_state_undecided(
+    error_state: ErrorState | None, limits: list[AcceptedLimit]
+) -> list[str]:
+    """What the error state owes. Each property is claimed by default; a design
+    that argues against one says so in `accepted_limits`, with its reason, which
+    the visual lane then reports as accepted rather than as a finding. A bare
+    `False` is refused: lg-code-knowledge-1342 decided its "could not check"
+    card must not be dismissible, since dismissing it reads as "no collision",
+    and had no way to say so."""
     if error_state is None:
         return [
             "the error state's four properties (error_state: draft_survives, retry_offered, "
@@ -322,9 +341,10 @@ def _error_state_undecided(error_state: ErrorState | None) -> list[str]:
         ("dismissible", error_state.dismissible),
     )
     owed = [
-        f"error_state.{name}, which this design does not claim"
+        f"error_state.{name}: claim it, or name it in accepted_limits with the reason "
+        "this design does not"
         for name, is_claimed in claimed
-        if not is_claimed
+        if not is_claimed and not _declines(limits, name)
     ]
     if not _names_a_destination(error_state.recovery_destination):
         owed.append(
@@ -349,10 +369,10 @@ def _argument_undecided(answers: UxAnswers) -> list[str]:
         if not limit.reason:
             owed.append(f"why the design does not claim {limit.boundary or 'a named boundary'}")
     for hold in answers.holds:
-        named = (("person", hold.person), ("act", hold.act), ("reason", hold.reason))
+        hold_fields = (("person", hold.person), ("act", hold.act), ("reason", hold.reason))
         owed.extend(
             f"a release hold's {name}; a hold with none is one nobody owns"
-            for name, value in named
+            for name, value in hold_fields
             if not value
         )
     return owed
