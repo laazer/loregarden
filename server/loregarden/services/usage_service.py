@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 from loregarden.config import settings
-from loregarden.services import claude_session_usage, codex_usage
+from loregarden.services import claude_header_usage, claude_session_usage, codex_usage
 from loregarden.services.cli_settings import resolve_effective_adapter, resolve_model_for_adapter
 from loregarden.services.transcript_token_index import TranscriptRow, scan_tokens_by_model
 from loregarden.services.usage_rate_limit import (
@@ -820,21 +820,58 @@ def _claude_usage_from_session_key(
     )
 
 
+def _claude_usage_from_headers(
+    client: httpx.Client,
+    oauth_result: ProviderUsage,
+) -> ProviderUsage | None:
+    """Second attempt at live meters: the rate-limit headers of a one-token call.
+
+    Works with the inference-scoped setup token the OAuth route refuses. Returns
+    None with no credential at all, leaving the OAuth result's login diagnosis
+    in place. A failed probe returns its own error, since once a token exists
+    the probe's failure is the actionable one. Rate-limit bookkeeping is carried
+    over from the OAuth attempt, as in the session-key route.
+    """
+    oauth = _claude_oauth()
+    access_token = str((oauth or {}).get("accessToken") or "").strip()
+    if not access_token:
+        return None
+    carried = {
+        "provider": "claude",
+        "plan": oauth_result.plan,
+        "logged_in": True,
+        "breakdown": oauth_result.breakdown or _scan_claude_logs(),
+        "rate_limited_until": oauth_result.rate_limited_until,
+        "rate_limit_streak": oauth_result.rate_limit_streak,
+        "rate_limited_credential": oauth_result.rate_limited_credential,
+    }
+    try:
+        body = claude_header_usage.fetch_usage_body(client, access_token)
+    except claude_header_usage.HeaderUsageUnavailable as exc:
+        return ProviderUsage(**carried, error=exc.message)
+    return ProviderUsage(**carried, meters=_claude_meters_from_body(body))
+
+
 def _fetch_claude_usage(
     client: httpx.Client,
     cache_entry: dict[str, Any] | None = None,
 ) -> ProviderUsage:
-    """Live Claude usage, preferring OAuth and falling back to the session key.
+    """Live Claude usage: OAuth, then the header probe, then the session key.
 
     The OAuth route is tried first because it's the official one. It can fail
     with no usable credential at all, or succeed at the HTTP level yet yield no
     meters if the payload shape moves — both are treated as "no live data" and
-    hand off to the fallback.
+    hand off to the fallbacks. The header probe comes before the session key
+    because it needs only the credential the OAuth route already read.
     """
     oauth_result = _fetch_claude_usage_oauth(client, cache_entry)
     if oauth_result.meters:
         return oauth_result
-    return _claude_usage_from_session_key(client, oauth_result) or oauth_result
+    header_result = _claude_usage_from_headers(client, oauth_result)
+    if header_result is not None and header_result.meters:
+        return header_result
+    fallback = header_result or oauth_result
+    return _claude_usage_from_session_key(client, fallback) or fallback
 
 
 def _cursor_state_db() -> Path:

@@ -155,7 +155,12 @@ it.
   stays live is a real answer and must be said out loud ("nothing is interactive
   while loading"); silence is not an answer.
 - **`error_state`**: `draft_survives`, `retry_offered`, `dismissible` — each one
-  a claim the implementer is held to — and `recovery_destination`, the exact
+  a claim the implementer is held to. Each is claimed by default; where the
+  design argues against one (an error that must not be dismissed because
+  dismissing it reads as "all clear"), set it false AND name it in
+  `accepted_limits` by its own word, with the reason. A bare false is refused.
+  Never record true to pass the check: the implementer builds what you claim.
+  Then `recovery_destination`, the exact
   destination the control opens where the cause has a known recovery. "Somewhere
   useful" names nothing and is refused.
 - **`thresholds`**: every number the design argued, with the alternative it
