@@ -518,9 +518,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "Set or clear a piece's conceptual flag. Clearing it is the recorded "
             '"resolved" moment and is refused unless the piece has acceptance criteria '
             "and you pass a validation_reference showing the approach was tried or built "
-            "- {kind: ticket, ticket_id: <a DONE ticket>} or {kind: artifact, artifact_id: "
-            "<an artifact on this piece>} - plus a baseline_estimate_cycles inside the "
-            "piece's own estimate range, which is then kept as its baseline. Re-setting it "
+            "- {kind: ticket, ticket_id: <a DONE ticket that is a prerequisite of this "
+            "piece, sits in its subtree, or is related to it>} or {kind: artifact, "
+            "artifact_id: <an artifact on this piece>} - plus a baseline_estimate_cycles "
+            "inside the piece's own estimate range, which is then kept as its baseline. Re-setting it "
             "(is_conceptual true) needs a written reason instead. Each transition is one "
             "event on the ticket's history; a refusal names the condition that failed."
         ),
