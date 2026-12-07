@@ -35,6 +35,7 @@ from loregarden.services.capacity_blocks import (
     capacity_block_violations,
     refile_capacity_violations,
 )
+from loregarden.services.cleared_piece_evidence import CLEARED_PIECES_NAME_ADMITTED_EVIDENCE
 from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
 from loregarden.services.closed_ticket_cards import (
@@ -1373,6 +1374,7 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
+    CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
     EXTERNAL_RUNS_RECORD_THEIR_START,
     QUEUED_OVERRIDES_APPLY,
