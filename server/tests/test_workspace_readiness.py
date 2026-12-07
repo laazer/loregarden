@@ -634,6 +634,7 @@ def test_the_doctor_passes_a_workspace_whose_root_is_an_ordinary_repository(
 
     assert finding.status is DoctorStatus.PASS, finding.finding
 
+
 # ---- lg-intervention-guards-3027: a hold whose gap is gone is reported -------------
 
 
