@@ -24,6 +24,7 @@ for and both of which have a test here:
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -467,9 +468,11 @@ def test_module_is_marked_for_registry_checks(request: pytest.FixtureRequest):
 # ---- the enterers of the admission (AC4, second census) ---------------------
 
 #: Every module under `loregarden/` that enters `scope_control_refinement()`.
-#: In the shape of `PARENT_WRITERS` above and for the same reason: the admission
-#: turns the guard off for the whole flush, so a new entrant is a new hole, and
-#: it must fail at the commit that adds it rather than at a later review.
+#: In the shape of `PARENT_WRITERS` above and for the same reason: each entrant
+#: is a new place the guard is relaxed FOR THE PARENT THAT ENTRANT NAMES, so the
+#: list of entrants must fail at the commit that adds one rather than at a later
+#: review. (The admission is `ContextVar[frozenset[str]]`, not a flag: see
+#: `test_inside_an_admission_a_different_started_brick_is_still_refused`.)
 SCOPE_CONTROL_ENTERERS: dict[str, str] = {
     "services/criterion_split_creator.py": (
         "the gatekeeper's criterion split: it files the criteria it peeled off as "
@@ -482,6 +485,10 @@ SCOPE_CONTROL_ENTERERS: dict[str, str] = {
 }
 
 _ENTERS_RE = re.compile(r"\bscope_control_refinement\s*\(")
+
+#: A call that opens the admission with NO parent named. The whole value of the
+#: narrowing is lost at such a call site, so no enterer may contain one.
+_BARE_ADMISSION_RE = re.compile(r"\bscope_control_refinement\s*\(\s*\)")
 
 
 def test_the_scope_control_enterer_census_covers_every_module():
@@ -501,38 +508,363 @@ def test_the_scope_control_enterer_census_covers_every_module():
     }
 
     assert entering == set(SCOPE_CONTROL_ENTERERS), (
-        "The scope-control admission turns the started-brick guard off for the "
-        "whole flush. These modules enter it and are not in the census: "
+        "Each module entering the scope-control admission relaxes the "
+        "started-brick guard for the parent it names, so every entrant is "
+        "enumerated here. These enter it and are not in the census: "
         f"{sorted(entering - set(SCOPE_CONTROL_ENTERERS))}; these are listed and no "
         f"longer enter it: {sorted(set(SCOPE_CONTROL_ENTERERS) - entering)}."
     )
 
 
 @pytest.mark.parametrize("enterer", sorted(SCOPE_CONTROL_ENTERERS))
-def test_no_unrelated_ticket_is_parented_onto_a_started_brick_inside_the_admission(
-    db_session: Session, enterer: str
-):
-    """AC4: "the admission is either narrowed to the writes its caller names or
-    the census asserts, per enterer, that no ticket other than its own children
-    can be parented onto a started brick inside its context."
+def test_no_enterer_opens_an_admission_naming_no_parent(enterer: str):
+    """AC4, the narrowing half: the admission is only as narrow as its callers
+    make it, and `scope_control_refinement()` with no argument asks for nothing
+    while reading, to a later maintainer, like "scope control is happening".
 
-    `_IN_SCOPE_CONTROL` is a plain boolean, so inside the context the guard
-    returns before judging anything: every ticket in the flush is admitted, not
-    only the children the split is creating. A split that touches an unrelated
-    ticket's parent — or any writer that runs inside the same flush — reparents
-    it onto a started brick with no refusal, which is the rule this guard
-    exists to hold.
+    A third enterer that writes a bare context fails here at the commit that
+    adds it, naming the module and the line.
     """
-    assert enterer in SCOPE_CONTROL_ENTERERS
+    source = (_SOURCE_ROOT / enterer).read_text(encoding="utf-8")
 
-    started = _start_stage(
-        db_session, _brick(db_session, f"sbc-admit-{enterer.count('/')}"), StageStatus.RUNNING
+    bare = [
+        line_no
+        for line_no, line in enumerate(source.splitlines(), start=1)
+        if _BARE_ADMISSION_RE.search(line)
+    ]
+
+    assert not bare, (
+        f"{enterer} opens scope_control_refinement() with no parent at "
+        f"line(s) {bare}. Pass the started brick the write names — the "
+        "criterion split has `parent_id`, the oversized split has `ticket.id` "
+        "— or the guard is relaxed for every parent in that flush."
     )
-    unrelated = _feature_under(
-        db_session, _brick(db_session, "sbc-admit-home"), f"sbc-admit-loose-{enterer[-12:]}"
+
+
+def test_the_bare_admission_detector_tells_the_two_call_shapes_apart():
+    """The test above is only worth its green if its matcher can go red.
+
+    A matcher that merely looks for `scope_control_refinement(` matches the
+    guard module's own `def` line and every prose mention; one that looks for
+    the literal `()` must still survive whitespace. Both halves are asserted
+    here so the census above cannot pass by matching nothing.
+    """
+    assert _BARE_ADMISSION_RE.search("    with scope_control_refinement():")
+    assert _BARE_ADMISSION_RE.search("    with scope_control_refinement( ):")
+
+    assert not _BARE_ADMISSION_RE.search("    with scope_control_refinement(ticket.id):")
+    assert not _BARE_ADMISSION_RE.search("    with scope_control_refinement(parent_id):")
+    assert not _BARE_ADMISSION_RE.search(
+        "def scope_control_refinement(parent_id: str | None = None):"
     )
+
+
+# ---- what the admission actually admits (AC4, the narrowed branch) ----------
+
+
+def _admitted_child(session: Session, parent: Ticket, title: str) -> Ticket:
+    """Create a FEATURE directly under ``parent`` through the real writer."""
+    return TicketService(session).create_ticket(
+        workspace_slug="loregarden",
+        title=title,
+        work_item_type=WorkItemType.FEATURE,
+        parent_ticket_id=parent.id,
+    )
+
+
+def test_inside_an_admission_the_named_brick_gains_its_child(db_session: Session):
+    """§4.1: scope control IS the sanctioned path, so the enterers' own write
+    must succeed. Without this, the narrowing could be "admit nothing" and
+    every other test in this section would still pass.
+    """
+    started = _start_stage(db_session, _brick(db_session, "sbc-adm-own"), StageStatus.RUNNING)
+
+    with scope_control_refinement(started.id):
+        child = _admitted_child(db_session, started, "sbc-adm-own-child")
+
+    assert child.parent_ticket_id == started.id
+
+
+def test_inside_an_admission_a_different_started_brick_is_still_refused(db_session: Session):
+    """AC4: the admission is "narrowed to the writes its caller names".
+
+    A flush carries more than its caller's own writes. This is the assertion the
+    narrowing exists for, and the one that kills the boolean the admission used
+    to be: with a flag, or with any check of the shape "an admission is open",
+    brick B would be admitted here because brick A's caller opened a context.
+    """
+    brick_a = _start_stage(db_session, _brick(db_session, "sbc-adm-a"), StageStatus.RUNNING)
+    brick_b = _start_stage(db_session, _brick(db_session, "sbc-adm-b"), StageStatus.RUNNING)
+    loose = _feature_under(db_session, _brick(db_session, "sbc-adm-home"), "sbc-adm-loose")
+
+    with scope_control_refinement(brick_a.id), pytest.raises(StartedBrickChildRefused):
+        loose.parent_ticket_id = brick_b.id
+        db_session.add(loose)
+        db_session.flush()
+
+    db_session.rollback()
+    assert db_session.exec(select(Ticket).where(Ticket.parent_ticket_id == brick_b.id)).all() == []
+
+
+def test_an_admission_naming_no_parent_admits_nothing(db_session: Session):
+    """ "Naming no parent admits no parent, because an admission that names
+    nothing has asked for nothing."
+
+    The default argument is the hole a later caller reaches for when it does not
+    know its parent; it must buy that caller nothing at all.
+    """
+    started = _start_stage(db_session, _brick(db_session, "sbc-adm-bare"), StageStatus.RUNNING)
 
     with scope_control_refinement(), pytest.raises(StartedBrickChildRefused):
-        unrelated.parent_ticket_id = started.id
-        db_session.add(unrelated)
-        db_session.flush()
+        _admitted_child(db_session, started, "sbc-adm-bare-child")
+
+    db_session.rollback()
+    assert db_session.exec(select(Ticket).where(Ticket.parent_ticket_id == started.id)).all() == []
+
+
+def test_the_admission_does_not_outlive_its_context(db_session: Session):
+    """ "It is a context manager rather than a flag, so the admission lasts
+    exactly one call and nothing can leave it on."
+
+    Kills the mutant that sets the ContextVar and never resets the token: the
+    first scope-control split of a process would otherwise leave its brick
+    permanently open to children for every later request on that task.
+    """
+    started = _start_stage(db_session, _brick(db_session, "sbc-adm-after"), StageStatus.RUNNING)
+
+    with scope_control_refinement(started.id):
+        _admitted_child(db_session, started, "sbc-adm-after-inside")
+    db_session.commit()
+
+    with pytest.raises(StartedBrickChildRefused):
+        _admitted_child(db_session, started, "sbc-adm-after-outside")
+
+    db_session.rollback()
+
+
+def test_the_admission_is_released_when_the_body_raises(db_session: Session):
+    """The same reset, on the path a `finally` is needed for.
+
+    A split that fails half way through (a hierarchy refusal, a dependency
+    error) must not leave its brick admitted; this is the mutant where the
+    `reset` is written after the `yield` with no `try`.
+    """
+    started = _start_stage(db_session, _brick(db_session, "sbc-adm-raise"), StageStatus.RUNNING)
+
+    with pytest.raises(RuntimeError, match="split failed"), scope_control_refinement(started.id):
+        raise RuntimeError("split failed")
+
+    with pytest.raises(StartedBrickChildRefused):
+        _admitted_child(db_session, started, "sbc-adm-raise-child")
+
+    db_session.rollback()
+
+
+def test_nested_admissions_union_and_unwind_one_at_a_time(db_session: Session):
+    """ "Nesting composes: the admitted set is the union of the parents named by
+    the contexts currently open."
+
+    The oversized split calls `finalize_hierarchy`, which may itself enter the
+    admission, so this is a live shape and not a hypothetical. It kills two
+    mutants at once: a `set()` that REPLACES on entry (the outer brick would be
+    refused inside the inner context) and a reset that clears the whole set on
+    the inner exit (the outer brick would be refused after it).
+    """
+    outer = _start_stage(db_session, _brick(db_session, "sbc-nest-outer"), StageStatus.RUNNING)
+    inner = _start_stage(db_session, _brick(db_session, "sbc-nest-inner"), StageStatus.RUNNING)
+
+    with scope_control_refinement(outer.id):
+        with scope_control_refinement(inner.id):
+            assert _admitted_child(db_session, inner, "sbc-nest-inner-child")
+            assert _admitted_child(db_session, outer, "sbc-nest-outer-child-1")
+        db_session.commit()
+
+        with pytest.raises(StartedBrickChildRefused):
+            _admitted_child(db_session, inner, "sbc-nest-inner-after")
+        db_session.rollback()
+
+        assert _admitted_child(db_session, outer, "sbc-nest-outer-child-2")
+        db_session.commit()
+
+
+def test_an_admission_does_not_leak_into_a_concurrent_task(db_session: Session):
+    """ "A ContextVar, so it is per task and cannot leak across a concurrent
+    request."
+
+    That sentence is the reason the admission is not a module-level global, and
+    nothing else in this file can tell the two apart: a plain global passes
+    every test above. Two tasks run from the same root context; the second
+    attempts its write while the first is inside its admission.
+    """
+    started = _start_stage(db_session, _brick(db_session, "sbc-adm-task"), StageStatus.RUNNING)
+
+    async def exercise() -> None:
+        inside = asyncio.Event()
+        may_leave = asyncio.Event()
+
+        async def enterer() -> None:
+            with scope_control_refinement(started.id):
+                inside.set()
+                await may_leave.wait()
+
+        async def bystander() -> None:
+            await inside.wait()
+            try:
+                with pytest.raises(StartedBrickChildRefused):
+                    _admitted_child(db_session, started, "sbc-adm-task-child")
+            finally:
+                may_leave.set()
+
+        await asyncio.gather(enterer(), bystander())
+
+    asyncio.run(exercise())
+
+    db_session.rollback()
+    assert db_session.exec(select(Ticket).where(Ticket.parent_ticket_id == started.id)).all() == []
+
+
+def test_the_admission_is_keyed_on_the_parent_and_not_on_the_caller_s_own_children(
+    db_session: Session,
+):
+    """The ceiling of the narrowing, asserted so no docstring can overstate it.
+
+    AC4 offers two shapes and the shipped one is the left: the admission names a
+    PARENT. Inside `scope_control_refinement(A.id)` a ticket the caller never
+    created can therefore be moved under A, and that is by design — the
+    enterers do not know their children's ids before creating them. This test
+    exists to fail if someone re-keys the admission to child ids without
+    re-reading AC4, and to stop any prose claiming "only its own children".
+    """
+    started = _start_stage(db_session, _brick(db_session, "sbc-adm-key"), StageStatus.RUNNING)
+    loose = _feature_under(db_session, _brick(db_session, "sbc-adm-key-home"), "sbc-adm-key-loose")
+
+    with scope_control_refinement(started.id):
+        reparent_ticket(db_session, loose, started.id)
+        db_session.commit()
+
+    db_session.refresh(loose)
+    assert loose.parent_ticket_id == started.id
+
+
+# ---- the documentation claims only what the tests above verify (AC4) -------
+
+#: The name the admission carried while it was a boolean, built by concatenation
+#: so that this assertion does not match its own source text.
+_RETIRED_FLAG_NAME = "_IN_SCOPE" + "_CONTROL"
+
+#: Claims that were true of that boolean and are false of the ContextVar. Split
+#: for the same reason.
+_RETIRED_CLAIMS = (
+    "turns the guard off " + "for the whole flush",
+    "turns the started-brick " + "guard off for the whole flush",
+)
+
+#: The tests the two docstrings in the guard module must name, because they are
+#: what verifies the sentence those docstrings make about the admission.
+_DOCUMENTED_TESTS = (
+    "test_no_enterer_opens_an_admission_naming_no_parent",
+    "test_inside_an_admission_the_named_brick_gains_its_child",
+    "test_inside_an_admission_a_different_started_brick_is_still_refused",
+    "test_an_admission_naming_no_parent_admits_nothing",
+    "test_the_admission_does_not_outlive_its_context",
+)
+
+#: A cited test name. The negative lookahead keeps the module's own path,
+#: `tests/test_started_brick_children.py`, from reading as a cited function.
+_TEST_NAME_RE = re.compile(r"\btest_[a-z0-9_]+\b(?!\.py)")
+
+#: Only a `def` line defines a test; a name quoted in a docstring or in the
+#: xfail reason above must not satisfy the citation check below.
+_TEST_DEF_RE = re.compile(r"^def (test_[a-z0-9_]+)", re.MULTILINE)
+
+
+def _documented_sources() -> dict[str, str]:
+    return {
+        "loregarden/db/started_brick_children_guard.py": (
+            _SOURCE_ROOT / "db" / "started_brick_children_guard.py"
+        ).read_text(encoding="utf-8"),
+        "tests/test_started_brick_children.py": Path(__file__).read_text(encoding="utf-8"),
+    }
+
+
+def test_no_documentation_still_describes_the_admission_as_a_boolean():
+    """AC4: the guard's documentation must "claim nothing it cannot verify".
+
+    The admission was a boolean once, and prose outlives code: a reader told the
+    context "turns the guard off" is told the opposite of what
+    `test_inside_an_admission_a_different_started_brick_is_still_refused`
+    proves, and goes looking for a hole that is not there — or trusts one that
+    is. Asserting on prose is normally a smell; here the prose IS the criterion.
+    """
+    offenders = {
+        label: [
+            line_no
+            for line_no, line in enumerate(source.splitlines(), start=1)
+            if _RETIRED_FLAG_NAME in line or any(claim in line for claim in _RETIRED_CLAIMS)
+        ]
+        for label, source in _documented_sources().items()
+    }
+    offenders = {label: lines for label, lines in offenders.items() if lines}
+
+    assert not offenders, (
+        "These lines describe the admission as the flag it no longer is "
+        f"({_RETIRED_FLAG_NAME} was removed; it is a ContextVar of admitted "
+        f"parent ids): {offenders}."
+    )
+
+
+#: The two tests below assert what the guard's docstrings must say once R1 lands,
+#: and the guard still cites the test this stage deleted. They are committed
+#: RED the way `test_open_defect_repros.py` commits one (CLAUDE.md, "A finding
+#: is a claim until it is runnable"): `strict` turns the XPASS into a failure the
+#: moment the docstrings are rewritten, so whoever rewrites them deletes this
+#: marker in the same commit rather than leaving a test nobody re-reads.
+_DOCSTRINGS_NOT_REWRITTEN_YET = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "lg-work-model-2945 — open: db/started_brick_children_guard.py still cites "
+        "test_no_unrelated_ticket_is_parented_onto_a_started_brick_inside_the_admission "
+        "and names none of _DOCUMENTED_TESTS. Rewrite both docstrings, then delete "
+        "this marker and its two usages."
+    ),
+)
+
+
+@_DOCSTRINGS_NOT_REWRITTEN_YET
+def test_both_guard_docstrings_name_the_tests_that_verify_the_admission():
+    """AC4: both docstrings "name that test by path and claim nothing it cannot
+    verify".
+
+    Naming a test that asserts something else is the same defect as naming no
+    test: the docstring's claim about per-caller narrowing is only as good as
+    the test it points at, and the previous version pointed at one that opened a
+    context naming no parent.
+    """
+    source = _documented_sources()["loregarden/db/started_brick_children_guard.py"]
+
+    assert "tests/test_started_brick_children.py" in source
+
+    missing = [name for name in _DOCUMENTED_TESTS if name not in source]
+    assert not missing, (
+        "The guard module's docstrings must name the tests that verify what "
+        f"they claim about the admission; these are not named: {missing}."
+    )
+
+
+@_DOCSTRINGS_NOT_REWRITTEN_YET
+def test_every_test_the_guard_module_names_exists_in_this_file():
+    """A named test that has been renamed or deleted is a citation to nothing,
+    and nothing else here would notice: the two tests above only check that
+    certain names are present.
+    """
+    source = _documented_sources()["loregarden/db/started_brick_children_guard.py"]
+    defined = set(_TEST_DEF_RE.findall(Path(__file__).read_text(encoding="utf-8")))
+
+    cited = set(_TEST_NAME_RE.findall(source))
+    assert cited, "The guard module cites no test at all."
+
+    missing = sorted(cited - defined)
+    assert not missing, (
+        "The guard module's docstrings cite tests that do not exist in "
+        f"tests/test_started_brick_children.py: {missing}."
+    )
