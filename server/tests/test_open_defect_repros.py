@@ -1021,3 +1021,81 @@ def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
     fixture, warnings = oneshot_recorder_raises
     assert fixture.run.status is RunStatus.SUCCEEDED
     assert any("boom" in w or "usage" in w.lower() for w in warnings)
+
+
+@pytest.fixture
+def control_plane_ticket_ready_for_gate(db_session: Session) -> Ticket:
+    """A ticket whose deliverable is declared control-plane-only, every criterion
+    settled against a named artifact revision, and no AgentRun has ever
+    succeeded at its `gate` stage.
+
+    lg-code-knowledge-2653's shape: the branch is empty by design
+    (`no_diff_reason` set), so `stage_readiness` already waives the DIFF input
+    for verify/review. Nothing waives `gate_would_skip_work`'s separate
+    "an agent must have succeeded here" check, so this ticket can never reach
+    DONE through its own workflow no matter how fully its criteria are
+    answered for.
+    """
+    from loregarden.models.domain import CriterionDisposition, CriterionSettlement
+
+    workspace = Workspace(slug="control-plane-gate", name="cp-gate", repo_path="/tmp")
+    db_session.add(workspace)
+    db_session.commit()
+    db_session.refresh(workspace)
+
+    ticket = Ticket(
+        external_id="cp-gate-1",
+        title="A design artifact revision, with no tree diff by design",
+        state=TicketState.IN_PROGRESS,
+        workspace_id=workspace.id,
+        no_diff_reason="The deliverable is a workflow-template revision; nothing in the tree changes.",
+    )
+    db_session.add(ticket)
+    db_session.commit()
+    db_session.refresh(ticket)
+
+    criterion = "The revised template is the one named in the artifact"
+    ticket.acceptance_criteria_json = json.dumps([criterion])
+    db_session.add(ticket)
+
+    artifact = Artifact(
+        ticket_id=ticket.id, kind="design", title="Revised workflow template", content_json="{}"
+    )
+    db_session.add(artifact)
+    db_session.commit()
+    db_session.refresh(artifact)
+
+    db_session.add(
+        CriterionSettlement(
+            ticket_id=ticket.id,
+            criterion=criterion,
+            disposition=CriterionDisposition.MET,
+            evidence_artifact_id=artifact.id,
+            commit_sha="deadbeef",
+        )
+    )
+    db_session.commit()
+    db_session.refresh(ticket)
+    return ticket
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-code-knowledge-2653 — open: gate_would_skip_work requires a SUCCEEDED "
+    "AgentRun at the gate stage key regardless of no_diff_reason or settled criteria, "
+    "so a control-plane-only ticket can never satisfy a required, non-skippable gate "
+    "through its normal workflow and the only exit is a hand-set state=done",
+)
+def test_a_control_plane_only_ticket_satisfies_its_gate_without_an_agent_run(
+    db_session: Session, control_plane_ticket_ready_for_gate: Ticket
+) -> None:
+    """AC1/AC3: a settled criteria ledger plus the named artifact revision is
+    the gate's non-manual evidence for a ticket whose surface is not the tree.
+    """
+    from loregarden.models.domain import WorkflowStageDef
+    from loregarden.services.gate_approvals import gate_would_skip_work
+
+    ticket = control_plane_ticket_ready_for_gate
+    gate_stage = WorkflowStageDef(key="gate", name="Quality Gate", agent_id="gatekeeper")
+
+    assert gate_would_skip_work(db_session, ticket, gate_stage) == ""
