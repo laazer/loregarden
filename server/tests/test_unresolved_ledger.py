@@ -311,8 +311,9 @@ def test_evidence_owed_by_a_later_stage_is_not_shown_to_an_earlier_one(db_sessio
     )
 
     assert OWED_BY_IMPLEMENT not in at_spec
-    assert DURABLE in at_spec
+    assert DURABLE not in at_spec
     assert OWED_BY_IMPLEMENT in at_implement
+    assert DURABLE in at_implement
     assert OWED_BY_IMPLEMENT in _open_names(db_session, ticket)
 
 
@@ -352,6 +353,53 @@ def test_a_stage_sent_back_to_passes_beside_evidence_a_later_stage_owes(db_sessi
     db_session.refresh(ticket)
     assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
     assert OWED_BY_IMPLEMENT in _open_names(db_session, ticket)
+
+
+def test_a_handoff_item_a_later_stage_raised_holds_an_earlier_stage_only_while_reported(
+    db_session, tmp_path
+):
+    """Its producer judges the answer; the earlier stage sees it while it is still reported."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    raised_at_implement = _named(DURABLE, agent_id="backend_implementer", stage_key="implement")
+    ledger.persist_unresolved(db_session, ticket, [raised_at_implement], _implementer())
+
+    answered = _visible_names(db_session, ticket, (), current_stage_key="spec", actor=_spec())
+    reported = _visible_names(
+        db_session, ticket, [raised_at_implement], current_stage_key="spec", actor=_spec()
+    )
+    at_its_own_stage = _visible_names(
+        db_session, ticket, (), current_stage_key="implement", actor=_implementer()
+    )
+
+    assert DURABLE not in answered
+    assert DURABLE in reported
+    assert DURABLE in at_its_own_stage
+    assert DURABLE in _open_names(db_session, ticket)
+
+
+def test_a_stage_sent_back_to_passes_beside_a_handoff_item_a_later_stage_raised(
+    db_session, tmp_path
+):
+    """lg-carry-product-2917: spec answered test-design's gaps and was held on them twice."""
+    ticket, orch, stage, _ = _running_ticket(db_session, tmp_path)
+    ledger.persist_unresolved(
+        db_session,
+        ticket,
+        [_named(DURABLE, agent_id="backend_implementer", stage_key="implement")],
+        _implementer(),
+    )
+    run = _agent_run(
+        db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
+    )
+
+    OrchestrationService(db_session).complete_run(
+        run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
+    )
+
+    db_session.refresh(ticket)
+    assert _stage_status(db_session, ticket, stage.key) is StageStatus.DONE
+    assert DURABLE in _open_names(db_session, ticket)
+    assert _kind_rows(db_session, ticket, UnresolvedArtifactKind.CLEAR) == []
 
 
 def test_evidence_the_current_stage_owes_still_holds_it(db_session, tmp_path):
