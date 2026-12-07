@@ -271,6 +271,50 @@ def test_an_error_state_that_does_not_claim_a_required_property_is_sent_back(
     assert property_name.split("_")[0] in held.lower(), held
 
 
+def test_an_error_state_property_declined_in_accepted_limits_with_a_reason_passes(
+    db_session: Session, ticket: Ticket
+):
+    """A design may argue against a property, as lg-code-knowledge-1342 argued its
+    "could not check" card must not be dismissible, by naming it as a boundary it
+    does not claim, with the reason."""
+    _record(
+        db_session,
+        ticket,
+        **_ui_output(
+            error_state=_error_state(dismissible=False),
+            accepted_limits=[
+                {
+                    "boundary": "the error state is NOT dismissible",
+                    "reason": "dismissing it leaves a card that reads as no collision",
+                }
+            ],
+        ),
+    )
+
+    assert _held(db_session, ticket) == ""
+
+
+@pytest.mark.parametrize(
+    "limit",
+    [
+        {"boundary": "the error state is NOT dismissible", "reason": ""},
+        {"boundary": "retry is not offered", "reason": "a retry cannot differ"},
+    ],
+    ids=["no-reason", "names-another-property"],
+)
+def test_a_declined_property_needs_a_reasoned_limit_naming_it(
+    db_session: Session, ticket: Ticket, limit: dict
+):
+    _record(
+        db_session,
+        ticket,
+        **_ui_output(error_state=_error_state(dismissible=False), accepted_limits=[limit]),
+    )
+
+    held = _held(db_session, ticket)
+    assert "error_state.dismissible" in held, held
+
+
 def test_a_ui_output_with_no_error_state_block_is_sent_back(db_session: Session, ticket: Ticket):
     _record(db_session, ticket, **_ui_output(error_state=None))
 
