@@ -6,6 +6,7 @@
  * rather than a truncated run id.
  */
 
+import { CAUSE_PHRASE, isUnavailableCause, providerName } from "./providerFallback";
 import type { QueueEvent } from "./queueSocket";
 import { pushInboxNotification } from "../state/notificationStore";
 import { pushToast, type ToastInput } from "../state/toastStore";
@@ -49,6 +50,18 @@ export function queueEventToToast(event: QueueEvent): ToastInput {
       tone: failed ? "error" : "success",
       title: failed ? "Run failed" : "Run complete",
       message: `${subject} finished as ${event.data?.status ?? "unknown"}.`,
+    };
+  }
+
+  if (event.type === "provider_switched") {
+    const from = providerName(event.data?.fromAdapter ?? "");
+    const to = providerName(event.data?.toAdapter ?? "");
+    const cause = event.data?.cause ?? "";
+    const why = isUnavailableCause(cause) ? ` (${from} ${CAUSE_PHRASE[cause]})` : "";
+    return {
+      tone: "warning",
+      title: "Provider switched",
+      message: `${runSubject(event.data)} moved from ${from} to ${to}${why}.`,
     };
   }
 

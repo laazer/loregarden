@@ -18,8 +18,19 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus, StageStatus, Ticket
+from loregarden.models.domain import (
+    STAGE_RERUNNING_APPROVAL_KINDS,
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
+    StageStatus,
+    Ticket,
+    WorkflowInstance,
+    WorkflowStageDef,
+)
+from loregarden.services.rework_pause import pause_retry_stage
 from loregarden.services.sibling_overlap_resolution import (
+    WAIT_REFUSED_PREFIX,
     is_sibling_overlap_park,
     wait_for_siblings,
 )
@@ -41,19 +52,6 @@ if TYPE_CHECKING:
     from loregarden.services.orchestration import OrchestrationService
 
 logger = logging.getLogger(__name__)
-
-#: The kinds whose answer re-runs a stage (`ApprovalService._apply_ticket_resolution`
-#: dispatches each): a park re-dispatches it, a decision or an operator's
-#: override requeues it. A gate or rework pause is not here: answering a stale one
-#: on a closed ticket marks or routes a stage and moves nothing, and operators do
-#: clear them that way.
-STAGE_RERUNNING_APPROVAL_KINDS = frozenset(
-    {
-        ApprovalKind.STAGE_PARK,
-        ApprovalKind.BLOCK_DECISION,
-        ApprovalKind.OPERATOR_QUESTION,
-    }
-)
 
 
 def refuse_rerunning_a_closed_ticket(session: Session, approval: Approval) -> None:
@@ -145,8 +143,36 @@ def _wait_for_siblings_instead(
         wait_for_siblings(session, ticket, approval)
     except DependencyCycleError as exc:
         logger.warning("could not make %s wait for its siblings: %s", ticket.external_id, exc)
-        return False, f"Could not wait for the overlapping siblings: {exc}"
+        return False, f"{WAIT_REFUSED_PREFIX} {exc}"
     return True, ""
+
+
+def _retry_pause(
+    session: Session,
+    orchestration: OrchestrationService,
+    ticket: Ticket,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    approval: Approval,
+) -> None:
+    """ "Retry without waiving": re-dispatch where another round can change the verdict."""
+    retry_key = pause_retry_stage(session, ticket, approval, stages)
+    if retry_key == approval.stage_key:
+        set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.PENDING)
+        return
+    apply_stage_route(
+        ticket,
+        instance,
+        stages,
+        orchestration._resolve_transitions(ticket),
+        from_key=approval.stage_key,
+        outcome="reject",
+        next_stage_key=retry_key,
+        blocking_issues=(
+            f"Rework pause on '{approval.stage_key}' retried by a person: "
+            f"'{retry_key}' gets another round on the open items."
+        ),
+    )
 
 
 def apply_gate_resolution(
@@ -207,7 +233,7 @@ def apply_gate_resolution(
                 for name in open_names:
                     waive(session, ticket, name, reason, human)
             elif open_names:
-                set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.PENDING)
+                _retry_pause(session, orchestration, ticket, instance, stages, approval)
                 session.add(ticket)
                 session.add(instance)
                 session.commit()

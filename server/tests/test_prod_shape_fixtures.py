@@ -27,20 +27,26 @@ from loregarden.db.session import get_session
 from loregarden.main import app
 from loregarden.models.domain import AgentRun, Artifact, Ticket
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import initiative_suggestions
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.models.domain.enums_exit_actions import RuntimeAvailability
+from loregarden.services import initiative_suggestions, provider_fallback_settings
 from loregarden.testing.prod_shape import (
     CALIBRATION,
-    build_prod_shape,
     ci_history_ticket,
     prod_shape_id,
 )
 from loregarden.testing.prod_shape_activity import WINDOW as ACTIVITY_WINDOW
 from sqlalchemy import func
 from sqlmodel import Session, col, select
-from tests.repo_paths import REPO_ROOT
+from tests.prod_shape_templates import (
+    ProdShapeTemplate,
+    build_prod_shape_template,
+    restore_prod_shape,
+)
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-FIXTURES = REPO_ROOT / "client" / "src" / "test" / "fixtures" / "prod-shape"
+# The fixtures are committed in *this* tree, so they are located from this file rather than
+# through `REPO_ROOT`, which an inherited `LOREGARDEN_REPO_ROOT` can point at another checkout.
+FIXTURES = OWN_CHECKOUT_ROOT / "client" / "src" / "test" / "fixtures" / "prod-shape"
 RECORD = os.environ.get("LOREGARDEN_RECORD_FIXTURES") == "1"
 
 #: Written at record time and therefore different on every run; pinned so the
@@ -53,6 +59,8 @@ _VOLATILE = {
     "since",
     "enqueued_at",
     "state_changed_at",
+    "recorded_at",
+    "reset_at",
 }
 _PINNED = "2026-09-28T00:00:00Z"
 
@@ -73,6 +81,8 @@ ENDPOINTS = {
     # The scenario's worked ticket, at the live p90 of runs and artifact rows.
     "ticket-history-artifacts.json": ("/api/tickets/{worked_ticket}/artifacts", {}),
     "ticket-history-ledger.json": ("/api/tickets/{worked_ticket}/ledger", {}),
+    # Settings → Agent runtime: the fallback order and the providers out now.
+    "fallback-chain-loregarden.json": ("/api/workspaces/loregarden/fallback-chain", {}),
     # The Baxter dock's Handoffs tab: the worked ticket's chain, and the
     # workspace's newest handoffs.
     "handoffs-worked-ticket.json": ("/api/handoffs", {"ticket_id": "{worked_ticket}"}),
@@ -129,6 +139,19 @@ _STAMPED = {
 #: time, after the pin, so pace still measures every completion in the window.
 _CLOCKED = {"initiative-suggestions.json"}
 
+#: Fixtures that report what this machine has installed and signed in to,
+#: recorded against a fixed machine so CI and a laptop record the same file:
+#: LM Studio absent, Codex with no credential the probe can read.
+_PROBED = {"fallback-chain-loregarden.json"}
+
+
+def _probed_credentials() -> dict[str, RuntimeAvailability]:
+    return {
+        "claude_profile": RuntimeAvailability.AVAILABLE,
+        "cursor_profile": RuntimeAvailability.AVAILABLE,
+        "codex_profile": RuntimeAvailability.UNAVAILABLE,
+    }
+
 
 def _pin_ids(value):
     if isinstance(value, dict):  # py-org: allow-isinstance
@@ -148,16 +171,22 @@ def _pin(value):
     return value
 
 
+@pytest.fixture(name="bare_prod_shape", scope="module")
+def bare_prod_shape_fixture(tmp_path_factory, schema_template) -> ProdShapeTemplate:
+    """The scenario alone, over the bare schema, built once per module; see
+    `tests/prod_shape_templates.py`."""
+    return build_prod_shape_template(tmp_path_factory.mktemp("bare-prod-shape"), schema_template)
+
+
 @pytest.fixture(name="api")
-def api_fixture(isolated_db):
+def api_fixture(isolated_db, bare_prod_shape):
     """The real app over the scenario alone — no bootstrap seed, whose ids are random."""
 
     def session_override():
         with Session(isolated_db) as session:
             yield session
 
-    with Session(isolated_db) as session:
-        build_prod_shape(session, graph_path=AgentMemoryService.from_settings().graph_path)
+    restore_prod_shape(bare_prod_shape, isolated_db, graphs=True)
     app.dependency_overrides[get_session] = session_override
     try:
         yield TestClient(app)
@@ -183,6 +212,19 @@ def test_fixture_matches_the_api(api, isolated_db, name):
             pinned = datetime.fromisoformat(_PINNED.replace("Z", "+00:00")).astimezone(timezone.utc)
             stack.enter_context(
                 mock.patch.object(initiative_suggestions, "clock", return_value=pinned)
+            )
+        if name in _PROBED:
+            stack.enter_context(
+                mock.patch.object(
+                    provider_fallback_settings,
+                    "adapter_available",
+                    side_effect=lambda adapter: adapter != "lmstudio",
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    provider_fallback_settings, "probe_credentials", _probed_credentials
+                )
             )
         response = api.get(
             path.format(
@@ -219,10 +261,9 @@ def test_fixture_matches_the_api(api, isolated_db, name):
     )
 
 
-def test_worked_ticket_matches_its_calibration(isolated_db):
+def test_worked_ticket_matches_its_calibration(bare_prod_shape):
     """The history the Timeline and Outputs fixtures are recorded from is the
     live p90 — a drifted scenario is a fixture again."""
-    with Session(isolated_db) as session:
-        summary = build_prod_shape(session)
+    summary = bare_prod_shape.summary
     assert summary.worked_runs == CALIBRATION.worked_runs
     assert summary.worked_artifacts == CALIBRATION.worked_artifacts

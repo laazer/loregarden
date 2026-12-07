@@ -223,6 +223,22 @@ def test_a_directory_claim_overlaps_a_file_beneath_it(session, tree):
     assert overlap.shared[0].path == "server/loregarden/services/"
 
 
+def test_a_no_diff_ticket_claims_what_it_changes_but_not_what_it_plans(session, tree):
+    task, sibling = tree["task"], tree["sibling"]
+    task.no_diff_reason = "The deliverable is another repository."
+    session.add(task)
+    session.commit()
+    _plan(session, task, ["server/loregarden/ — UNTOUCHED"])
+    _plan(session, sibling, [LAND])
+
+    assert ticket_claims(session, task) == {}
+    assert sibling_overlaps(session, task) == []
+    assert sibling_overlaps(session, sibling) == []
+
+    _changed(session, task, LAND)  # a fact outranks the declaration
+    assert ticket_claims(session, task) == {LAND: PathClaimSource.OBSERVED}
+
+
 def test_a_ticket_that_claims_nothing_has_no_overlaps(session, tree):
     _changed(session, tree["sibling"], LAND)
 

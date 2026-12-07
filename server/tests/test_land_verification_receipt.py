@@ -51,6 +51,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from unittest import mock
 
@@ -110,8 +111,9 @@ def session_fixture(isolated_db):
 
 #: The functions in `land_ticket` that may record a landing. A `_record` call in
 #: any other function is a landing path this file does not exercise, and
-#: therefore one the receipt may silently skip.
-RECORDING_FUNCTIONS = frozenset({"land_ticket", "_held_without_shared_history"})
+#: therefore one the receipt may silently skip. `_land` is `land_ticket`'s body,
+#: behind its canary guard; the scenarios below reach it through `land_ticket`.
+RECORDING_FUNCTIONS = frozenset({"_land", "_held_without_shared_history"})
 
 
 def _record_call_sites(source: Path) -> dict[str, int]:
@@ -666,10 +668,10 @@ def test_the_armed_commands_are_in_the_only_form_that_can_execute():
     assert script[0] == "bash" and (REPO_ROOT / script[1]).is_file(), script
     assert shlex.split(JEST_COMMAND)[:3] == ["npm", "--prefix", "client"]
     # The base `_verify_candidate` exports is the one the script narrows by.
-    assert 'BASE="$(push_base "$ROOT")"' in (REPO_ROOT / script[1]).read_text(encoding="utf-8")
+    assert 'BASE="$(select_base "$ROOT")"' in (REPO_ROOT / script[1]).read_text(encoding="utf-8")
     push_base = REPO_ROOT / ".lefthook" / "scripts" / "push-base.sh"
     resolved = subprocess.run(
-        ["bash", "-c", 'source "$1" && push_base "$2"', "_", str(push_base), str(REPO_ROOT)],
+        ["bash", "-c", 'source "$1" && select_base "$2"', "_", str(push_base), str(REPO_ROOT)],
         env={**os.environ, LAND_BASE_ENV: "the-exported-base"},
         capture_output=True,
         text=True,
@@ -744,9 +746,12 @@ def test_the_server_command_runs_what_the_landing_reaches_from_the_detached_root
     root, and the target's tip as `LAND_BASE_ENV`. The "landing" touches one
     small test file, so the script must narrow to it rather than run the full
     suite that timed out lg-milestone-that-2250's landing seven times.
+
+    The file is small for the test's own sake: it used to be
+    `test_pytest_target_selection.py`, whose 119 tests made this one 33-44s.
     """
     require_commands("uv")
-    touched = detached / "server" / "tests" / "test_pytest_target_selection.py"
+    touched = detached / "server" / "tests" / "test_repo_paths.py"
     touched.write_text(
         touched.read_text(encoding="utf-8") + "\n\n# the landing\n", encoding="utf-8"
     )
@@ -950,18 +955,27 @@ def test_no_verdict_word_is_filtered_out_of_the_outputs_tab(status):
 LANDED_SHA_WRITERS = frozenset(
     {
         ("loregarden/services/land_ticket.py", "_record"),
-        ("loregarden/services/publish_tree.py", "publish_tree"),
+        # `publish_tree`'s body, behind its canary guard.
+        ("loregarden/services/publish_tree.py", "_publish"),
         ("loregarden/testing/prod_shape.py", "_add_landings"),
     }
 )
 
 
 def _landed_sha_writers() -> set[tuple[str, str]]:
-    """Every `<expr>.landed_sha = …` under `loregarden/`, by file and function."""
+    """Every `<expr>.landed_sha = …` under `loregarden/`, by file and function.
+
+    Only files that spell the attribute are parsed: an assignment target names
+    it verbatim (after NFKC, as Python normalizes identifiers), and parsing the
+    whole package is most of this test's cost.
+    """
     package = REPO_ROOT / "server" / "loregarden"
     found: set[tuple[str, str]] = set()
     for source in sorted(package.rglob("*.py")):
-        tree = ast.parse(source.read_text(encoding="utf-8"))
+        text = source.read_text(encoding="utf-8")
+        if "landed_sha" not in unicodedata.normalize("NFKC", text):
+            continue
+        tree = ast.parse(text)
         for node in ast.walk(tree):
             if not isinstance(
                 node, ast.FunctionDef | ast.AsyncFunctionDef

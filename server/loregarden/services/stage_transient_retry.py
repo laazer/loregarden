@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 
 from loregarden.models.domain import (
     AgentRun,
@@ -74,6 +75,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.interruption_messages import CONTROL_PLANE_DEATH_MESSAGES
 from loregarden.services.orchestration_profile import RetryBudgetConfig
+from loregarden.services.provider_fallback import switch_armed_for_run
 from loregarden.services.stage_report import is_transient_failure
 from sqlmodel import Session, select
 
@@ -221,6 +223,29 @@ def record_transient_retry(
     session.commit()
 
 
+def recharge_after_requeue(
+    session: Session,
+    ticket_id: str,
+    stage_key: str,
+    *,
+    charged: int,
+    reason: str,
+    message: Callable[[int], str],
+) -> None:
+    """Bring the stage's markers back up to ``charged`` after a requeue cleared them.
+
+    `requeue_stage` gives the stage a fresh budget (`refresh_stage_retry_budget`
+    → `clear_transient_retries`), so a caller that counts what was spent, requeues,
+    then records one more re-run leaves one marker every time and its budget never
+    fills. ``charged`` is what was spent before the requeue plus this re-run;
+    ``message(attempt)`` words the marker for the 1-based attempt it records.
+    """
+    for attempt in range(count_transient_retries(session, ticket_id, stage_key), charged):
+        record_transient_retry(
+            session, ticket_id, stage_key, run_id="", reason=reason, message=message(attempt + 1)
+        )
+
+
 def armed_for_run(session: Session, ticket_id: str, stage_key: str, run_id: str) -> bool:
     """Whether this stage was re-armed for a transient retry of ``run_id``.
 
@@ -287,7 +312,11 @@ def stage_rearmed_for_latest_run(session: Session, ticket: Ticket, stage_key: st
     latest = latest_run_for_stage(session, ticket, stage_key)
     if latest is None:
         return False
-    return armed_for_run(session, ticket.id, stage_key, latest.id)
+    # A move to the next provider re-arms the stage the same way, under its own
+    # marker kind so the two budgets never read each other (`provider_fallback`).
+    return armed_for_run(session, ticket.id, stage_key, latest.id) or switch_armed_for_run(
+        session, ticket.id, stage_key, latest.id
+    )
 
 
 def retry_exhausted_message(stage_key: str, attempts: int, detail: str) -> str:

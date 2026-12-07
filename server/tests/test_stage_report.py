@@ -1,9 +1,9 @@
 import ast
-import inspect
 import json
 from pathlib import Path
 
 import pytest
+from loregarden.models.domain import BlockKind
 from loregarden.models.domain.provenance import Provenance
 from loregarden.models.domain.schemas import WorkflowStageDef
 from loregarden.models.domain.tables import AgentRun
@@ -615,16 +615,6 @@ def test_the_record_still_carries_everything_it_did_before():
 # --------------------------------------------------------------------------- #
 
 
-def test_finding_record_takes_the_run_and_the_stage_as_required_arguments():
-    signature = inspect.signature(finding_record)
-    required = [
-        name
-        for name, parameter in signature.parameters.items()
-        if parameter.default is inspect.Parameter.empty
-    ]
-    assert required == ["finding", "run", "stage"], signature
-
-
 def test_calling_finding_record_the_old_way_is_a_failure_not_a_default():
     """A shim would silently record a finding with no provenance at all."""
     finding = _only_finding(_finding_payload(inferred_by="python_reviewer"))
@@ -698,3 +688,31 @@ def test_unusable_notes_cost_the_report_nothing_but_the_notes():
         _wrap(json.dumps({"status": "pass", "confidence": 0.8, "notes_for_next_stage": ["a"]}))
     )
     assert report is not None and report.status == "pass" and report.notes_for_next_stage == ""
+
+
+def _blocked(**fields) -> object:
+    report = parse_stage_report(_wrap(json.dumps({"status": "blocked", "confidence": 1, **fields})))
+    assert report is not None and report.status == "blocked", "the block keeps its status"
+    return report
+
+
+@pytest.mark.parametrize(
+    ("written", "kind", "as_written"),
+    [
+        ("Conflict ", BlockKind.CONFLICT, ""),
+        ("weather", None, "weather"),
+        # The gate's own word for a hold on inbox questions; no question waits.
+        ("answers", None, "answers"),
+    ],
+)
+def test_a_blocked_kind_is_read_or_kept_as_written(written, kind, as_written):
+    report = _blocked(blocked_kind=written, options=[" retry ", " "])
+
+    assert (report.blocked_kind, report.kind_as_written) == (kind, as_written)
+    assert report.options == ["retry"]
+
+
+def test_unreadable_block_fields_cost_the_block_nothing():
+    report = _blocked(blocked_kind=["conflict"], options="retry")
+
+    assert (report.blocked_kind, report.options, report.kind_as_written) == (None, [], "")

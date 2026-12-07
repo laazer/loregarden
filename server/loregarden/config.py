@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from loregarden.models.domain.process_enums import AgentTransport
@@ -28,25 +28,40 @@ class Settings(BaseSettings):
 
     repo_root: Path = _find_repo_root()
     database_url: str = "sqlite:///data/loregarden.db"
-    #: Connections held open for the database pool, and the burst headroom above
-    #: it. Together they must cover everything that can want a connection at
-    #: once: one per in-flight sync request (FastAPI runs those in AnyIO's worker
-    #: threadpool, forty threads by default), plus every ``/ws/queue`` snapshot,
-    #: the reconciliation timer and run streaming.
+    #: Idle connections the database pool keeps, and how many more it may open
+    #: (-1: no limit). A limit deadlocks. FastAPI runs a sync endpoint in AnyIO's
+    #: forty threads, and one with a response model then queues for a *second*
+    #: turn on those threads to validate its response, with its session still
+    #: holding a connection. So connections held are bounded by requests in
+    #: flight, not by threads: at 20 + 40, past about a hundred requests, sixty
+    #: finished endpoints wait for a thread while forty threads wait for a
+    #: connection, and only the thirty-second pool timeout breaks it. On
+    #: 2026-11-25 that stopped the server until it was restarted.
     #:
-    #: Sizing them below that does not shed load, it relocates the queue — from
-    #: the threadpool, where waiting costs latency, to the connection pool, where
-    #: it costs a thirty-second timeout and a failed request. The values these
-    #: replace were SQLAlchemy's defaults, five and ten, which are meant for
-    #: databases where a connection is a server-side process. A SQLite
-    #: connection is a file handle; there is nothing to conserve by rationing it.
+    #: A SQLite connection is two descriptors (database and WAL), and the server
+    #: raises its limit to 65536 (``core.open_file_limit``), so descriptors run
+    #: out past twenty thousand requests in flight. SQLite keeps a closed
+    #: connection's database descriptor for reuse while any other is open, so the
+    #: count after a burst stays at that burst's peak and does not grow.
     db_pool_size: int = 20
-    db_max_overflow: int = 40
+    db_max_overflow: int = -1
     #: Seconds between reconciliation passes. Short enough that a wedged lane or
     #: a stranded stage clears itself well inside the time it takes an operator
     #: to notice; 0 or less turns the timer off and leaves repair to startup,
     #: which is the cadence this replaced.
     reconcile_interval_seconds: float = 30.0
+    #: The nightly workspace canary (`services.nightly_canary`), started by the
+    #: reconciliation pass. Off here turns it off everywhere; a workspace's
+    #: profile (`canary.enabled`) turns it off for that workspace alone.
+    nightly_canary_enabled: bool = True
+    #: The UTC hour a night's canaries may start from (7 is 02:00 US Eastern),
+    #: and how many hours after it they still may. A server down for the whole
+    #: window skips that night rather than starting one mid-day.
+    nightly_canary_utc_hour: int = Field(default=7, ge=0, le=23)
+    nightly_canary_window_hours: int = Field(default=4, ge=1, le=24)
+    #: A canary still unfinished this long after it started is failed, naming
+    #: the stage it was on.
+    nightly_canary_timeout_hours: float = Field(default=8.0, gt=0)
     #: Host the network-wait probe connects to (port 443) to decide whether a
     #: ticket parked on an unreachable provider can resume. Empty disables
     #: network waits: an unreachable provider then spends its transient retries.
@@ -64,6 +79,12 @@ class Settings(BaseSettings):
     reference_survey_interval_seconds: float = 120.0
     #: Survey passes running at once. Each holds a queue lane like any ticket.
     reference_survey_max_concurrent_passes: int = 1
+    #: A launched branch instance unused this long is stopped (`services/instance_idle.py`);
+    #: its record stays, exited, with the reason. One whose launching run is still live is
+    #: never stopped. Non-positive is off.
+    instance_idle_stop_minutes: float = 30.0
+    #: How often the idle instance sweep runs. Non-positive is off.
+    instance_idle_sweep_seconds: float = 60.0
     #: Files a map-bounded pass is assigned; one entry over it is still assigned whole.
     reference_survey_pass_file_budget: int = 60
     # Push-on-edit: how often the worker drains edited tickets (0 disables the
@@ -104,13 +125,27 @@ class Settings(BaseSettings):
     #: operator's `kill-server` or `~/.tmux.conf` cannot reach the agents on it.
     agent_tmux_socket: str = "loregarden"
     agent_context_dir: Path = Path("agent_context")
+    #: The agent_context/ of the checkout this code runs from, which `repo_root`
+    #: may not be: the CLI points `repo_root` at the primary checkout to reach the
+    #: shared database. A migration copies seed files that ship in its own commit,
+    #: so it reads them here; set below, never from the environment.
+    seed_context_dir: Path = Path("agent_context")
     workflow_templates_dir: Path = Path("agent_context/workflows")
-    cli_adapter: str = "local"
+    #: The harness a run uses when no env, ticket or workspace pin names one. Never
+    #: `local`: that is a test stub that runs no model and reports `pass`, and when
+    #: it was this default every stage in a workspace with no provider passed
+    #: without doing anything (lg-protocol-executors-2843). Tests pin it via
+    #: `LOREGARDEN_CLI_ADAPTER` in conftest.
+    cli_adapter: str = "claude"
     claude_model: str = ""
     cursor_model: str = ""
     codex_model: str = ""
     lmstudio_base_url: str = "http://127.0.0.1:1234/v1"
     lmstudio_model: str = ""
+    #: Default-off closed-decision shadow beside classify DEFAULT
+    #: (lg-code-knowledge-1140). When true, records a DecisionResult without
+    #: steering the dispatched agent.
+    classify_shadow_decision: bool = False
     #: How many fresh-context iterations one LM Studio stage may take. Small
     #: local models drown in an ever-growing conversation long before a stage is
     #: done, so each iteration restarts from a prompt rebuilt out of the
@@ -193,6 +228,18 @@ class Settings(BaseSettings):
     merge_queue_check_timeout_seconds: float = 5400.0
     # Restages one entry may take (base moved, push refused) before it fails.
     merge_queue_max_attempts: int = 6
+    # Automatic retries one entry may spend on recoverable stops (checks timed
+    # out, a flaky check, a failed base fetch) before its card asks a person
+    # (`merge_queue_stop_reasons`). 2 because, in the 30 days to 2026-12-04,
+    # one PR's suite-time check failed twice on a tree that then landed.
+    merge_queue_auto_retries: int = 2
+    # Checks whose failure alone is retried rather than judged: each failed and
+    # then passed on the same tree every time the queue saw it (4/4 then).
+    merge_queue_flaky_checks: list[str] = ["Suite time (vs main)"]
+    # While a queue's head is testing or merging, its cycle also runs this often
+    # (`ci_poll_scheduler.run_merge_queue_fast_tick`): the head's own PR is read,
+    # never `gh pr list`, so it lands seconds after its last check. 0 disables.
+    merge_queue_fast_poll_seconds: float = 15.0
     # The dev server fast-forwards its own checkout onto landed main and reloads
     # (`services.follow_main`). Off by default so no test, sandbox or ad-hoc
     # server moves a checkout; `scripts/dev-server.sh` turns it on.
@@ -226,9 +273,10 @@ class Settings(BaseSettings):
     # poll. Capped hard: the call runs inside an agent's turn and spends the
     # run's wall-clock budget.
     docker_lease_inline_wait_max_seconds: float = 10.0
-    # A stage that declared a footprint waits this long for capacity before its
-    # run fails. The orchestrator is a background thread, so it may block where
-    # an MCP handler may not.
+    # A stage that declared a footprint waits in line while it moves; when nothing
+    # ahead has finished or been seen working for this long its run fails
+    # (services/capacity_line.py). The orchestrator is a background thread, so it
+    # may block where an MCP handler may not.
     docker_stage_wait_seconds: float = 300.0
     # Wait estimation and poll back-pressure. The estimate is what makes the
     # poll interval honest — a fixed interval wastes calls on a long wait and
@@ -265,14 +313,16 @@ class Settings(BaseSettings):
     host_load_max_age_seconds: float = 15.0
     # Every agent run holds a small host lease for its lifetime (see
     # services/run_capacity.py). A run waits in line while it moves; when nothing
-    # ahead has finished for this long it fails naming who holds the line
-    # (services/capacity_line.py). It once failed after this long however fast the
-    # line moved, which blocked a survey pass behind an orderly queue of suites.
+    # ahead has finished or been seen working for this long it fails naming who
+    # holds the line (services/capacity_line.py). It once failed after this long
+    # however fast the line moved, which blocked a survey pass behind an orderly
+    # queue of suites.
     agent_run_capacity_enabled: bool = True
     agent_run_capacity_wait_seconds: float = 1800.0
     # A transition's gate commands keep their place in line while it moves; when
-    # nothing ahead has finished for this long the gate reports UNAVAILABLE naming
-    # who holds the line — never passes unexamined (services/capacity_line.py).
+    # nothing ahead has finished or been seen working for this long the gate
+    # reports UNAVAILABLE naming who holds the line — never passes unexamined
+    # (services/capacity_line.py).
     gate_capacity_wait_seconds: float = 1800.0
 
     @field_validator("repo_root")
@@ -294,6 +344,7 @@ class Settings(BaseSettings):
 settings = Settings()
 settings.run_log_dir = settings.repo_root / settings.run_log_dir
 settings.agent_context_dir = settings.repo_root / settings.agent_context_dir
+settings.seed_context_dir = _find_repo_root() / "agent_context"
 settings.workflow_templates_dir = settings.repo_root / settings.workflow_templates_dir
 
 

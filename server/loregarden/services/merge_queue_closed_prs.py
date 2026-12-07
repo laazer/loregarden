@@ -1,7 +1,7 @@
 """A stopped merge-queue entry whose pull request was closed has nothing left to wait for.
 
 A failed or timed-out entry stays on Home and the Lanes page as "stopped and
-waiting on someone" until its PR is queued again (`_later_entry_for_same_work`).
+waiting on someone" until its PR is queued again (`later_entry_for_same_work`).
 A PR closed or merged outside the queue after its entry stopped never is, so
 the entry waited forever: withdraw refuses a finished entry and retry would
 stage a closed PR. PR #879 sat there after #880 landed its content.
@@ -21,8 +21,8 @@ from loregarden.models.domain.pull_request_enums import PullRequestState
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.merge_queue import is_superseded, transition
+from loregarden.services.merge_queue_cards import close_card
 from loregarden.services.merge_queue_github import GhQueueGitHub, QueueGitHub
-from loregarden.services.merge_queue_reports import close_card
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 

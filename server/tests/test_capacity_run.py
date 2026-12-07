@@ -51,12 +51,31 @@ from loregarden.services.capacity_run import (
     run_holding,
 )
 from loregarden.services.docker_ledger import load_pool
+from loregarden.services.host_pressure import HostReading
+from loregarden.services.push_footprint import FootprintSpec, set_push_footprint
+from loregarden.testing.factories import make_workspace
 from loregarden.testing.lefthook_config import hook_jobs
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
 from tests.repo_paths import REPO_ROOT
 
 SERVER_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def calm_host():
+    """A host with room, so a red here is RELEASED on any machine running the suite.
+
+    `run_holding` samples the real host as a command ends, and a CI runner past
+    two loads per cpu would otherwise turn every `exit 7` in this module into a
+    CAPACITY_KILLED end. `test_capacity_killed.py` covers the other readings.
+    """
+    with mock.patch.object(
+        capacity_run,
+        "sample_host",
+        return_value=HostReading(memory_available_pct=60.0, load_per_cpu=0.5),
+    ):
+        yield
 
 
 @pytest.fixture(name="session")
@@ -145,7 +164,12 @@ def test_the_cli_runs_the_command_in_the_callers_directory(tmp_path) -> None:
         ttl=None,
         workspace=None,
         parent_lease="",
+        priority=None,
         started_file="started",
+        capacity_class="ordinary",
+        repo=None,
+        push_command=None,
+        run_timeout=None,
     )
 
     with (
@@ -158,6 +182,38 @@ def test_the_cli_runs_the_command_in_the_callers_directory(tmp_path) -> None:
 
     assert held.call_args.kwargs["cwd"] == caller
     assert held.call_args.kwargs["started_file"] == caller / "started"
+
+
+def _parse_capacity_run(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    capacity_cli.register(parser.add_subparsers())
+    return parser.parse_args(["run", *argv])
+
+
+def test_the_cli_passes_a_priority_reason_to_the_request(tmp_path) -> None:
+    args = _parse_capacity_run(
+        ["--label", "fix", "--footprint", "heavy", "--priority", "unblocks the queue", "--", "true"]
+    )
+
+    with (
+        mock.patch.dict(os.environ, {capacity_cli.CALLER_CWD_ENV: str(tmp_path)}),
+        mock.patch.object(capacity_cli.db_session, "init_db"),
+        mock.patch.object(capacity_cli, "run_holding", return_value=0) as held,
+        pytest.raises(SystemExit),
+    ):
+        capacity_cli._run(args)
+
+    assert held.call_args.args[1].priority_reason == "unblocks the queue"
+
+
+def test_the_cli_refuses_a_blank_priority_reason(tmp_path) -> None:
+    args = _parse_capacity_run(
+        ["--label", "fix", "--footprint", "heavy", "--priority", "  ", "--", "true"]
+    )
+
+    with mock.patch.object(capacity_cli, "run_holding") as held, pytest.raises(UsageError):
+        capacity_cli._run(args)
+    held.assert_not_called()
 
 
 def test_the_cli_refuses_a_caller_directory_that_is_gone(tmp_path) -> None:
@@ -428,7 +484,12 @@ def test_the_cli_exits_75_when_the_line_stopped_moving(tmp_path) -> None:
         ttl=None,
         workspace=None,
         parent_lease="",
+        priority=None,
         started_file=None,
+        capacity_class="ordinary",
+        repo=None,
+        push_command=None,
+        run_timeout=None,
     )
     stalled = CapacityQueueStalled("still queued — 3 ahead")
 
@@ -824,3 +885,78 @@ def test_the_cli_script_records_the_callers_repo_root_before_defaulting_it(
         assert (Path(resolved) / "scripts" / "loregarden-cli.sh").is_file()
     else:
         assert resolved == caller_root
+
+
+def test_a_push_command_hands_its_recorded_instrument_and_selection_to_the_command(
+    session, host, tmp_path
+) -> None:
+    """The real path: the row, the CLI, the lease, and the held command's environment."""
+    del host
+    make_workspace(session, slug="blobert")
+    set_push_footprint(
+        session,
+        "blobert",
+        FootprintSpec(
+            "py-tests",
+            DockerFootprint.LIGHT,
+            instrument="--cov",
+            instrument_for="changed lines under diff-cover",
+            instrument_select="tests/api tests/core",
+        ),
+    )
+    seen = tmp_path / "seen"
+    # Not nested under whatever lease runs this suite (a pre-push holds one): the
+    # parent defaults from the environment when the arguments are parsed.
+    with mock.patch.dict(os.environ):
+        os.environ.pop(capacity_cli.LEASE_ENV, None)
+        args = _parse_capacity_run(
+            [
+                "--label",
+                "push",
+                "--workspace",
+                "blobert",
+                "--push-command",
+                "py-tests",
+                "--",
+                "sh",
+                "-c",
+                f'printf "%s|%s" "$LOREGARDEN_INSTRUMENT" "$LOREGARDEN_INSTRUMENT_SELECT" > {seen}',
+            ]
+        )
+        with (
+            mock.patch.dict(os.environ, {capacity_cli.CALLER_CWD_ENV: str(tmp_path)}),
+            mock.patch.object(capacity_cli.db_session, "init_db"),
+            pytest.raises(SystemExit) as exited,
+        ):
+            capacity_cli._run(args)
+
+        assert exited.value.code == 0
+        assert seen.read_text() == "--cov|tests/api tests/core"
+
+
+@pytest.mark.parametrize(("holding", "lines"), [(3, 3), (5, 4)])
+def test_the_line_names_the_first_holders_and_counts_the_rest(holding, lines):
+    """Three holders by name; beyond that one line says how many more, so a
+    long line does not scroll the wait out of view."""
+    granted = datetime.now(timezone.utc) - timedelta(minutes=5)
+    front = [
+        DockerLease(
+            status=DockerLeaseStatus.HELD,
+            holder_label=f"suite {index}",
+            pool=CapacityPool.HOST,
+            footprint=DockerFootprint.HEAVY,
+            cpus=_HEAVY_CPUS,
+            memory_mb=_HEAVY_MB,
+            position=index,
+            granted_at=granted + timedelta(seconds=index),
+        )
+        for index in range(holding)
+    ]
+
+    said = capacity_run._holder_lines(front)
+
+    assert len(said) == lines
+    named = [i for i in range(holding) if any(f"'suite {i}'" in line for line in said)]
+    assert named == list(range(min(holding, 3)))
+    if holding > 3:
+        assert str(holding - 3) in said[-1]

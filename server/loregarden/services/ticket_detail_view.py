@@ -28,10 +28,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import artifact_service
 from loregarden.services.acceptance_criteria import load_checked, load_criteria
-from loregarden.services.artifact_service import (
-    ensure_diff_artifact,
-    ensure_test_artifact,
-)
+from loregarden.services.artifact_service import diff_for_read, tests_for_read
 from loregarden.services.base_delivery import delivery_of
 from loregarden.services.block_classification import block_message_for
 from loregarden.services.blocked_on import (
@@ -49,7 +46,12 @@ from loregarden.services.hierarchy_service import child_count
 from loregarden.services.log_storage import read_log_lines
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.piece_model import (
+    parse_stored_validation_reference,
+    piece_fields_of,
+)
 from loregarden.services.run_errors import normalize_timeout_stderr
+from loregarden.services.runnable_readiness import runnable_start_hold
 from loregarden.services.studio_routing import ticket_stage_agent
 from loregarden.services.ticket_activity import (
     activity_for,
@@ -62,8 +64,9 @@ from loregarden.services.ticket_relations import TicketRelationService
 from loregarden.services.ticket_split_view import ticket_split
 from loregarden.services.ticket_state_service import RESOLVED_STATES
 from loregarden.services.ticket_tags import load_tags
-from loregarden.services.workflow_routing import normalize_transitions_for_api
+from loregarden.services.workflow_routing import normalize_transitions
 from loregarden.services.workflow_service import (
+    resolve_ticket_transitions,
     workspace_for,
 )
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
@@ -124,10 +127,16 @@ def ticket_summary(
     run_code: str | None = None,
     stuck: StuckPage | None = None,
     children: int | None = None,
+    owned_children: bool | None = None,
 ) -> TicketSummary:
-    """``activity``, ``run_code``, ``stuck`` and ``children`` are passed in by list endpoints,
-    which resolve the whole page in one batch each; single-ticket callers let
-    them resolve themselves."""
+    """``activity``, ``run_code``, ``stuck``, ``children`` and ``owned_children`` are
+    passed in by list endpoints, which resolve the whole page in one batch each;
+    single-ticket callers let them resolve themselves.
+
+    ``children`` counts EVERY child (the tree pane's number); ``owned_children``
+    is the leaf predicate the start hold is derived from, which excludes findings
+    nobody has decided. They are two facts and not one — see
+    `services.runnable_readiness`."""
     stuck = stuck or StuckPage.of(session, [ticket])
     ws = workspace_for(session, ticket.workspace_id)
     orch = OrchestrationService(session)
@@ -166,6 +175,7 @@ def ticket_summary(
         agent_retry=stuck.agent_retry.get(ticket.id),
         waiting_on=stuck.waiting_on.get(ticket.id, []),
         root_blockers=stuck.root_blockers.get(ticket.id, []),
+        start_hold=runnable_start_hold(session, ticket, owned_children=owned_children),
     )
 
 
@@ -406,13 +416,14 @@ def _transient_retries(artifacts: Sequence[Artifact]) -> list[dict]:
 
 
 def _backfill(session: Session, ticket: Ticket, grouped: dict) -> None:
-    """Capture a missing or stale diff and test result, and say when a stage
-    is waiting on the operator."""
+    """Fill in a missing or stale diff and test result, and say when a stage
+    is waiting on the operator. Stores nothing: the run that changes the work
+    stores them (`refresh_execution_artifacts`)."""
     workspace = workspace_for(session, ticket.workspace_id)
     if workspace:
-        grouped["diff"] = ensure_diff_artifact(session, ticket=ticket, workspace=workspace)
+        grouped["diff"] = diff_for_read(session, ticket=ticket, workspace=workspace)
         if not grouped["tests"] or not _test_artifact_is_valid(grouped["tests"] or {}):
-            grouped["tests"] = ensure_test_artifact(session, ticket=ticket)
+            grouped["tests"] = tests_for_read(session, ticket=ticket)
     if not grouped.get("live") and ticket.workflow_stage_status == StageStatus.AWAITING:
         grouped["live"] = "Awaiting your approval in Triage or Inbox…"
 
@@ -473,18 +484,19 @@ def _prerequisite_refs(
 
 
 def ticket_detail(session: Session, ticket: Ticket) -> TicketDetail:
-    """The ticket page's payload.
+    """The ticket page's payload. A read: it writes nothing.
 
-    Not a pure read: `reconcile_ticket` repairs the ticket and its parent when
-    they disagree with the workflow, and `artifacts_grouped` backfills a missing
-    diff or test artifact. Both write only when something was missing or wrong.
+    It used to repair on the way, reconciling the ticket with its workflow and
+    storing a missing diff or test artifact. The stages and cursor it shows are
+    derived from the workflow without writing (`stage_views_for_read`), so the
+    repair changed nothing on screen: on live, 329 of 3,371 tickets would have
+    been rewritten by a load and none would have read differently. Parents are
+    repaired by the sweep (`reconcile_all_parents`).
     """
     orch = OrchestrationService(session)
-    orch.reconcile_ticket(ticket)
-    session.refresh(ticket)
     summary = ticket_summary(session, ticket)
     template = orch.get_template_for_ticket(ticket)
-    transitions = normalize_transitions_for_api(template.transitions_json) if template else []
+    transitions = normalize_transitions(resolve_ticket_transitions(session, ticket))
     posture = resolve_compatibility_posture(session, ticket)
     prereq_ids, dependent_ids = _dependency_edge_ids(session, ticket.id)
     criteria = load_criteria(ticket.acceptance_criteria_json)
@@ -494,6 +506,10 @@ def ticket_detail(session: Session, ticket: Ticket) -> TicketDetail:
         acceptance_criteria=criteria,
         checked_acceptance_criteria=load_checked(ticket.checked_criteria_json, criteria),
         out_of_scope=load_criteria(ticket.out_of_scope_json),
+        no_diff_reason=ticket.no_diff_reason,
+        **piece_fields_of(ticket),
+        baseline_estimate_cycles=ticket.baseline_estimate_cycles,
+        validation_reference=parse_stored_validation_reference(ticket.validation_reference_json),
         dependencies=_prerequisite_refs(session, ticket, prereq_ids),
         dependents=_dependency_refs(session, dependent_ids),
         related=_dependency_refs(session, TicketRelationService(session).related(ticket.id)),

@@ -15,7 +15,7 @@ integration branch itself. It runs the `repair` agent in a throwaway worktree
 detached at the branch's tip, mid-merge. The agent stages its resolution; this
 module writes the merge commit with `commit-tree`, signed as `git_merge_noco`
 signs, and moves the branch only when the commit holds both tips, no conflict
-marker, and passes the workspace gates on what it adds over the base. The move
+marker, and passes the workspace gates on what the resolution itself wrote. The move
 is a compare-and-swap, so a sibling that landed meanwhile is never lost; the
 next dispatch merges again.
 
@@ -23,9 +23,17 @@ The commit is not made with `git commit` because pre-commit grades the staged
 files, and a merge stages every file the base changed: a finding the base
 already carries refused the merge as if this turn wrote it
 (lg-milestone-that-491: three conflicts resolved, 214 tests green, refused for
-`enums.py` being over the size cap on `main`). The gates run here instead,
-scoped to the diff from the base tip, which is what the branch's own pull
-request to the base will be graded on.
+`enums.py` being over the size cap on `main`). The gates run here instead.
+
+They grade the resolution, not the branch. Graded only from the base tip, the
+branch's own commits were graded again under rules adopted after they landed:
+lor-shared-groundwork-52's turns resolved both conflicts and were refused twice
+for an `isinstance` and a silent except its children had landed weeks before,
+so every child in the tree stayed blocked on debt the merge did not write and
+could not clear. A line the resolution wrote is new against *both* tips, so it
+appears in a grading from the base tip and in one from the branch tip; only
+findings in both refuse the turn. The branch's own debt is graded where it
+belongs, once, on the tree's pull request to the base.
 
 The turn is recorded as an `AgentRun` on the tree's root, so the operator can
 read what it did, and its failures are what the attempt budget counts. When
@@ -44,7 +52,10 @@ import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from loregarden.agents.cli_adapters import CliInvocation
 from loregarden.agents.registry import REPAIR_AGENT_ID, get_agent
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.agents.usage_record import record_usage
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus, Ticket, Workspace, utcnow
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.cli_agent_runner import (
@@ -73,6 +84,7 @@ from loregarden.services.integration_merge_budget import (
     refused_turns,
 )
 from loregarden.services.organization_gate_service import (
+    CheckerResult,
     OrganizationScope,
     check_merge_drops,
     check_repo,
@@ -190,6 +202,7 @@ def merge_base_by_agent(
             # 2026-10-16).
             with lease_renewal(run.id):
                 resolution, reply = _merge_in_worktree(
+                    session,
                     workspace,
                     root,
                     run,
@@ -265,6 +278,8 @@ def _finish_run(session: Session, run: AgentRun, resolution: MergeResolution, re
         # Every failure path below names its kind; one that does not is
         # counted, so a missed path costs a retry rather than buying endless ones.
         logger.warning("Merge turn %s failed without a kind; counting it", run.run_code)
+    # Merge settles skip complete_run; close UNKNOWN for never-spawned turns.
+    ensure_terminal_usage_status(session, run)
     set_run_status(
         run,
         RunStatus.SUCCEEDED if resolution.ok else RunStatus.FAILED,
@@ -288,6 +303,7 @@ def _finish_run(session: Session, run: AgentRun, resolution: MergeResolution, re
 
 
 def _merge_in_worktree(
+    session: Session,
     workspace: Workspace,
     root: Ticket,
     run: AgentRun,
@@ -315,6 +331,7 @@ def _merge_in_worktree(
         if merged.returncode != 0:
             # Exit 1 with conflicts is the expected start; the agent finishes it.
             turn = _attempt(
+                session,
                 workspace,
                 root,
                 run,
@@ -363,6 +380,7 @@ def _cli_refused(detail: str) -> bool:
 
 
 def _attempt(
+    session: Session,
     workspace: Workspace,
     root: Ticket,
     run: AgentRun,
@@ -381,6 +399,7 @@ def _attempt(
     try:
         return AgentTurn(
             reply=_run_agent(
+                session,
                 workspace,
                 root,
                 run,
@@ -436,7 +455,7 @@ def _settle(
     verdict = _keeps_branch_work(tree, branch=branch)
     if not verdict.ok:
         return verdict
-    return _grade(tree, base=base, base_sha=base_sha)
+    return _grade(tree, base=base, base_sha=base_sha, branch_sha=branch_sha)
 
 
 def _keeps_branch_work(tree: Path, *, branch: str) -> MergeResolution:
@@ -515,6 +534,7 @@ def _commit_staged_merge(
 
 
 def _run_agent(
+    session: Session,
     workspace: Workspace,
     root: Ticket,
     run: AgentRun,
@@ -534,6 +554,18 @@ def _run_agent(
     if not agent:
         raise ValueError(f"Unknown integration merge agent: {REPAIR_AGENT_ID}")
     budget = resolve_agent_timeout(agent, INTEGRATION_MERGE_CLI_PROFILE.timeout_env)
+
+    def usage_sink(invocation: CliInvocation, stdout: str) -> None:
+        try:
+            record_usage(session, run, stdout=stdout, invocation=invocation)
+        except Exception:  # noqa: BLE001 — recorder must not become the turn's outcome
+            session.rollback()
+            logger.warning(
+                "Failed to record usage for merge turn %s; turn continues without figures",
+                run.id,
+                exc_info=True,
+            )
+
     return run_cli_agent_turn(
         INTEGRATION_MERGE_CLI_PROFILE,
         workspace=workspace,
@@ -553,6 +585,7 @@ def _run_agent(
         # Streamed into the run's log as it arrives: a turn killed by its timeout
         # still shows what it did (both turns on lg-milestone-that-1216 left nothing).
         thinking_sink=bootstrap_run_log(run),
+        usage_sink=usage_sink,
     )
 
 
@@ -648,15 +681,25 @@ def _verify(
     return MergeResolution(True)
 
 
-def _grade(tree: Path, *, base: str, base_sha: str) -> MergeResolution:
-    """The workspace gates on what the merge at HEAD adds over the base tip.
+def _grade(tree: Path, *, base: str, base_sha: str, branch_sha: str) -> MergeResolution:
+    """The workspace gates on what the resolution at HEAD wrote.
 
-    `worktree` scope diffs from `merge-base(base_sha, HEAD)`, which is the base
-    tip itself once HEAD contains it, so the base's own content is never graded
-    here: only the branch's work and the resolution.
+    `worktree` scope diffs from `merge-base(<tip>, HEAD)`, which is the tip
+    itself once HEAD contains it. From the base tip that is the branch's work
+    plus the resolution; from the branch tip, the base's work plus the
+    resolution. The resolution is the only part of both, so a gate fails the
+    turn only with a finding both gradings report, or when it could not run in
+    either. Every gate is diff-scoped by location, so a finding on a line the
+    resolution wrote is the same text in both.
     """
-    results = check_repo(tree, OrganizationScope.WORKTREE, base=base_sha)
-    failing = [result for result in results if not result.ok]
+    from_base = check_repo(tree, OrganizationScope.WORKTREE, base=base_sha)
+    if all(result.ok for result in from_base):
+        return MergeResolution(True)
+    from_branch = {
+        result.checker: result
+        for result in check_repo(tree, OrganizationScope.WORKTREE, base=branch_sha)
+    }
+    failing = _resolution_failures(from_base, from_branch)
     if not failing:
         return MergeResolution(True)
     lines: list[str] = []
@@ -673,6 +716,30 @@ def _grade(tree: Path, *, base: str, base_sha: str) -> MergeResolution:
     if any(result.findings for result in failing):
         return _refused(detail)
     return _unable(detail)
+
+
+def _resolution_failures(
+    from_base: list[CheckerResult], from_branch: dict[str, CheckerResult]
+) -> list[CheckerResult]:
+    """The gates the resolution fails: failing from both tips, findings in common.
+
+    A gate that passes from either tip passed on every line the resolution
+    wrote. A gate that ran in neither grading, or in only one, cannot be
+    narrowed and is kept whole: it is the turn's "could not grade", not a pass.
+    """
+    failing: list[CheckerResult] = []
+    for result in from_base:
+        other = from_branch.get(result.checker)
+        if result.ok or (other is not None and other.ok):
+            continue
+        if other is None or not (result.findings and other.findings):
+            failing.append(result)
+            continue
+        theirs = set(other.findings)
+        shared = [finding for finding in result.findings if finding in theirs]
+        if shared:
+            failing.append(replace(result, findings=shared))
+    return failing
 
 
 def _move_branch(tree: Path, *, branch: str, expected: str, move: MoveRef) -> MergeResolution:

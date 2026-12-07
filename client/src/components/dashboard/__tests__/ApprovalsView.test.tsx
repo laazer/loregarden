@@ -200,6 +200,34 @@ describe("ApprovalsView", () => {
     expect(mockApi.approvalHistory).toHaveBeenCalledWith("ticket_1");
   });
 
+  it("shows the operator's words beside an answer an agent relayed for them", async () => {
+    mockApi.approvalHistory.mockResolvedValue([
+      {
+        id: "h1",
+        title: "Approve canonical v0015?",
+        kind: "operator_question" as const,
+        stage_key: "generate",
+        stage_name: "Generate",
+        status: "rejected" as const,
+        resolved_by: "operator_relay",
+        resolved_at: "2026-12-02T10:00:00Z",
+        ticket_id: "ticket_1",
+        ticket_external_id: "blob-sprite-studio-190",
+        relay: {
+          operator_words: "the sleeves should be short",
+          source: "outside_loregarden" as const,
+          relayed_by: "Claude Code",
+          message_id: "",
+        },
+      },
+    ]);
+    renderView();
+
+    const row = await screen.findByRole("button", { name: /Approve canonical v0015/ });
+    expect(row).toHaveTextContent("Rejected");
+    expect(row).toHaveTextContent("Claude Code relayed “the sleeves should be short”, said outside Loregarden");
+  });
+
   it("says when past decisions fail to load instead of showing none", async () => {
     mockApi.approvalHistory.mockRejectedValue(new Error("history down"));
     renderView();

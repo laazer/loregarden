@@ -106,10 +106,17 @@ export type Lease = {
   heldSeconds: number
   position: number | null
   waitSeconds: number | null
+  /** The range the wait likely falls in; null when there is none to state. */
+  waitLowSeconds: number | null
+  waitHighSeconds: number | null
   /** Set when the lease belongs to a ticket's run; it is then drawn on that lane's card. */
   ticketId: string
   runId: string
   progress: Progress | null
+  /** Since the held command last used CPU or reported; null when the server does not measure it. */
+  idleSeconds: number | null
+  /** The server's verdict: no CPU and no progress for long enough to say so. */
+  looksHung: boolean
   /** A waiter that stopped asking: it will be dropped from the line. */
   pollStalled: boolean
 }

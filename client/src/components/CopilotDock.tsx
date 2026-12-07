@@ -1,4 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+
+import { reviewApi } from "../api/reviewApi";
 
 import { useActiveChatSession } from "../hooks/useActiveChatSession";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
@@ -6,12 +9,14 @@ import { formatApprovalResolveError } from "../utils/approvalErrors";
 import { CopilotDockHeader } from "./CopilotDockHeader";
 import { DockResizeHandle } from "./DockResizeHandle";
 import { PendingApprovalsSection } from "./PendingApprovalsSection";
-import { ChatArtifactsList } from "./chat/ChatArtifactsList";
+import { ChatArtifactsPanel } from "./chat/ChatArtifactsPanel";
+import { chatArtifactItems } from "./chat/chatVisuals";
 import { DockHandoffs } from "./chat/DockHandoffs";
 import { DockChatWelcome } from "./chat/DockChatWelcome";
 import { GardenSky } from "./GardenSky";
 import { ChatHistoryRail } from "./chat/ChatHistoryRail";
-import { showsChatWalker } from "../lib/chatSession";
+import { sendCardAnswer, showsChatWalker } from "../lib/chatSession";
+import type { ThreadPrimitiveSubmit } from "./chat/primitives/types";
 import { primitiveHistory } from "./chat/primitiveHistory";
 import { Button } from "./ui/Button";
 import { showChatMessage } from "../lib/chatJump";
@@ -89,11 +94,30 @@ export function CopilotDock() {
   const setTab = (next: DockTab) => setTabFor({ conversation, tab: next });
   const chatRef = useRef<HTMLDivElement>(null);
   const messages = session?.messages;
-  const artifacts = useMemo(() => primitiveHistory(messages ?? []), [messages]);
+  const archiveScope = archive?.scope ?? "";
+  const archiveSessionId = archive?.sessionId ?? "";
+  const artifacts = useMemo(
+    () =>
+      chatArtifactItems(
+        messages ?? [],
+        primitiveHistory(messages ?? []),
+        archiveSessionId ? { scope: archiveScope, sessionId: archiveSessionId } : null,
+      ),
+    [messages, archiveScope, archiveSessionId],
+  );
 
   const showTerminal = terminalOpen && Boolean(keptSlug);
   const mountTerminal = Boolean(keptSlug);
   const showChat = open && Boolean(session);
+  // The pictures a ticket's stages attached as evidence: polled while the chat
+  // is showing, so one a stage attaches meanwhile appears without a reload.
+  const ticketVisuals = useQuery({
+    queryKey: ["ticket-visuals", ticketId],
+    queryFn: () => reviewApi.ticketVisuals(ticketId ?? ""),
+    enabled: Boolean(ticketId) && showChat,
+    refetchInterval: 30_000,
+  });
+  const evidenceCount = ticketId ? (ticketVisuals.data?.items.length ?? 0) : 0;
   const panelsVisible = showChat || showTerminal;
   // Published for the layout, which collapses a right-docked column to the bar
   // when nothing is showing. Before paint, so opening a panel never flashes
@@ -176,6 +200,12 @@ export function CopilotDock() {
     });
   };
 
+  const answerCard: ThreadPrimitiveSubmit = (content, options) =>
+    sendCardAnswer(session, content, options?.answersQuestion, {
+      agentName: assistantLabel,
+      blocked: composerBlocked,
+    });
+
   return (
     <div
       className={`copilot-dock${edgeClass}${keptOnlyClass}`}
@@ -199,7 +229,7 @@ export function CopilotDock() {
             <DockTabs
               idPrefix={titleId}
               tab={tab}
-              artifactCount={artifacts.length}
+              artifactCount={artifacts.length + evidenceCount}
               onSelect={setTab}
             />
             <div
@@ -210,9 +240,11 @@ export function CopilotDock() {
               hidden={tab !== "artifacts"}
             >
               {tab === "artifacts" ? (
-                <ChatArtifactsList
-                  entries={artifacts}
-                  onSubmit={sendQuick}
+                <ChatArtifactsPanel
+                  items={artifacts}
+                  ticketId={ticketId ?? null}
+                  visuals={ticketVisuals}
+                  onSubmit={answerCard}
                   onShowInChat={(messageId) => {
                     setTab("chat");
                     // After the chat panel is shown again: a hidden turn cannot scroll into view.
@@ -288,7 +320,7 @@ export function CopilotDock() {
                 role="group"
                 aria-label="Conversation"
                 tabIndex={0}
-                onPrimitiveSubmit={(content) => sendQuick(content)}
+                onPrimitiveSubmit={answerCard}
                 // Agent questions arrive as approvals, not messages — show them
                 // as the agent's ask inside the thread, not as dock chrome.
                 trailingAsk={approvalsInThread ? approvals : null}

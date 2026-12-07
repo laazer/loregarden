@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     TicketState,
     UpdateTicketRequest,
     WorkItemType,
+    WorkKind,
 )
 from loregarden.services.acceptance_criteria import CRITERIA_MODES, load_criteria, merge_criteria
 from loregarden.services.agent_ticket_filing import (
@@ -38,6 +39,11 @@ from loregarden.services.agent_ticket_filing import (
     record_filing,
 )
 from loregarden.services.discovered_work import record_discovery
+from loregarden.services.intervention_guard import (
+    BlockSnapshot,
+    guard_cleared_block,
+    snapshot_block,
+)
 from loregarden.services.operations.advertised import one_of, one_of_values
 from loregarden.services.operations.spec import (
     Caller,
@@ -48,6 +54,7 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.piece_model import ESTIMATE_BOUNDS, PIECE_FIELD_NAMES, parse_kind
 from loregarden.services.ticket_dependencies import resolve_prerequisites
 from loregarden.services.ticket_detail_view import ticket_detail
 from loregarden.services.ticket_revision_guard import guard_ticket_revision
@@ -100,6 +107,28 @@ class TicketCreateArgs(BaseModel):
     description: nothing dispatches a ticket until these are done and landed. Cannot be this
     ticket's parent or any ancestor — a parent is done only when its children are.
     """
+    kind: str | None = Field(default=None, json_schema_extra=one_of(WorkKind))
+    """What the work is for, independent of its type. Default: fix for a bug, else build."""
+    is_conceptual: bool = False
+    """An unknown region carrying an estimate range and a risk record, with no runnable work yet.
+    Requires estimate_low_cycles, estimate_high_cycles, risk_cause, risk_effect and risk_impact.
+    """
+    estimate_low_cycles: int | None = None
+    """Low end of the estimate range, in whole cycles (0 or more). Set both bounds or neither."""
+    estimate_high_cycles: int | None = None
+    """High end of the estimate range, in whole cycles; not below the low end."""
+    risk_cause: str = ""
+    """Risk record: what could go wrong (required when conceptual)."""
+    risk_effect: str = ""
+    """Risk record: what that does (required when conceptual)."""
+    risk_impact: str = ""
+    """Risk record: what it costs (required when conceptual)."""
+    is_integration_point: bool = False
+    """Descendants' work lands on this ticket's branch; its whole subtree must share one
+    workspace.
+    """
+    is_theme: bool = False
+    """A standing Inventory area: never completes and never holds a blueprint."""
 
 
 @dataclass(frozen=True)
@@ -172,6 +201,7 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
         depends_on=prerequisites,
         created_by="agent" if run is not None else "user",
         on_insert=on_insert,
+        **args.model_dump(include=set(PIECE_FIELD_NAMES)),
     )
     if run is not None:
         record_filing(session, run, ticket)
@@ -240,6 +270,11 @@ class TicketUpdateArgs(BaseModel):
     """What the spec rules out of this ticket's scope, one entry each, written as '<what> — <why>'.
     Replaces the stored list; read the ticket first. Reviewers check findings against it.
     """
+    no_diff_reason: str | None = None
+    """Why this ticket's own branch changes nothing by design, e.g. its deliverable lands in
+    another repository. Set, the verify and review stages run without a diff instead of blocking
+    on an empty branch, and their agents read this reason. Send "" to clear it.
+    """
     tags: list[str] | None = None
     """Free-form labels. Replaces the stored tags outright — read the ticket first and resend the
     ones to keep. Send [] to clear them.
@@ -270,6 +305,28 @@ class TicketUpdateArgs(BaseModel):
     stage_updates: dict[str, StageStatus] | None = None
     compatibility_posture: str | None = None
     git_automation: dict[str, bool | int | str] | None = None
+    kind: str | None = Field(default=None, json_schema_extra=one_of(WorkKind))
+    """New kind: what the work is for, independent of its type."""
+    # `is_conceptual` is NOT here. Clearing it is the recorded "resolved" moment and
+    # earns a validation reference, a baseline and an event, so it belongs to
+    # `OperationId.PIECE_CONCEPTUAL_SET` (`operations/conceptual.py`) alone; a patch
+    # naming it is refused by `UpdateTicketRequest`'s forbidden extras.
+    estimate_low_cycles: int | None = None
+    """New low end of the estimate range, in whole cycles. Both bounds stay set or both null."""
+    estimate_high_cycles: int | None = None
+    """New high end of the estimate range, in whole cycles; not below the low end."""
+    risk_cause: str | None = None
+    """New risk cause."""
+    risk_effect: str | None = None
+    """New risk effect."""
+    risk_impact: str | None = None
+    """New risk impact."""
+    is_integration_point: bool | None = None
+    """Whether descendants' work lands on this ticket's branch; refused if its subtree already
+    spans workspaces.
+    """
+    is_theme: bool | None = None
+    """Whether this is a standing Inventory area."""
 
 
 #: Fields that reach `UpdateTicketRequest` as they arrive.
@@ -279,6 +336,7 @@ _AS_SENT = frozenset(
         "title",
         "description",
         "out_of_scope",
+        "no_diff_reason",
         "checked_acceptance_criteria",
         "branch",
         "workflow_stage_key",
@@ -289,6 +347,13 @@ _AS_SENT = frozenset(
         "stage_updates",
         "compatibility_posture",
         "git_automation",
+        "estimate_low_cycles",
+        "estimate_high_cycles",
+        "risk_cause",
+        "risk_effect",
+        "risk_impact",
+        "is_integration_point",
+        "is_theme",
     }
 )
 
@@ -328,6 +393,9 @@ def collect_update_fields(ticket: Ticket, args: TicketUpdateArgs) -> dict[str, A
     """
     refuse_unpaired_stage_status(args.stage_key, args.stage_status)
     fields = args.model_dump(include=_AS_SENT, exclude_none=True)
+    # A bound sent as null is a clear, not "not supplied": it must reach the
+    # applier so the range is judged on the state it leaves.
+    fields.update(args.model_dump(include=set(ESTIMATE_BOUNDS) & args.model_fields_set))
     if args.stage_key and args.stage_status is None and args.workflow_stage_key is None:
         # A stage with no status moves the cursor to it, as `set_ticket_workflow`
         # does; `update_ticket_manual` would otherwise drop the key and answer 200.
@@ -335,6 +403,8 @@ def collect_update_fields(ticket: Ticket, args: TicketUpdateArgs) -> dict[str, A
         fields["workflow_stage_key"] = args.stage_key.strip()
     if args.state is not None:
         fields["state"] = TicketState(args.state)
+    if args.kind is not None:
+        fields["kind"] = parse_kind(args.kind)
     fields.update(_criteria_fields(ticket, args))
     if args.tags is not None:
         fields["tags"] = normalize_tags(args.tags)
@@ -343,6 +413,18 @@ def collect_update_fields(ticket: Ticket, args: TicketUpdateArgs) -> dict[str, A
             raise ValueError(f"Invalid priority {args.priority}: must be in [1, 3]")
         fields["priority"] = args.priority
     return fields
+
+
+def _guard_if_unblocked(
+    session: Session, ticket: Ticket, blocked: BlockSnapshot | None, caller: Caller
+) -> None:
+    """A person moved the ticket out of its block, so its cause ends in its guard.
+
+    A person is a caller outside a supervised run: the page's manual update, or
+    the operator's own session.
+    """
+    if blocked is not None and ticket.state is not TicketState.BLOCKED and not caller.orchestrated:
+        guard_cleared_block(session, ticket, blocked)
 
 
 def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
@@ -360,7 +442,8 @@ def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
         # ticket, as it always has.
         raise ValueError(
             "Nothing to update — supply at least one of: state, auto_state, title, "
-            "description, priority, acceptance_criteria, out_of_scope, tags, parent."
+            "description, priority, acceptance_criteria, out_of_scope, no_diff_reason, tags, "
+            "parent."
         )
     # After the fields guard, so a refused call does not claim the row. Not in
     # `update_ticket_manual`: its system writers must never fail on contention.
@@ -368,7 +451,9 @@ def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
         guard_ticket_revision(
             session, ticket_id=ticket.id, expected_revision=args.expected_revision
         )
+    blocked = snapshot_block(ticket)
     OrchestrationService(session).update_ticket_manual(ticket, UpdateTicketRequest(**fields))
+    _guard_if_unblocked(session, ticket, blocked, caller)
     return ticket
 
 
@@ -393,7 +478,7 @@ class TicketWorkflowArgs(BaseModel):
     """
 
 
-def _set_workflow(session: Session, args: TicketWorkflowArgs, _caller: Caller) -> Ticket:
+def _set_workflow(session: Session, args: TicketWorkflowArgs, caller: Caller) -> Ticket:
     """Both halves go through `update_ticket_manual`, so a stage reset gets the
     retry-budget refresh and state reconciliation the panel's own edit gets."""
     ticket = OrchestrationCallbackService(session).resolve_ticket(ticket_id=args.ticket_id)
@@ -413,7 +498,9 @@ def _set_workflow(session: Session, args: TicketWorkflowArgs, _caller: Caller) -
 
     if not fields:
         raise ValueError("Nothing to change — supply workflow_template_slug, stage_key, or both.")
+    blocked = snapshot_block(ticket)
     OrchestrationService(session).update_ticket_manual(ticket, UpdateTicketRequest(**fields))
+    _guard_if_unblocked(session, ticket, blocked, caller)
     return ticket
 
 

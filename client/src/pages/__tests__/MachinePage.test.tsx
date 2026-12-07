@@ -28,6 +28,7 @@ jest.mock("../../api/dockerApi", () => ({
       ceiling: { cpus: 5, memory_mb: 9942, leases: 4, source: "probe", probed_at: null, error: "" },
       in_use: { cpus: 0, memory_mb: 0, leases: 0 },
       available: { cpus: 5, memory_mb: 9942, leases: 4 },
+      available_after_load: { cpus: 5 },
       host: {
         ceiling: {
           cpus: 12,
@@ -39,6 +40,7 @@ jest.mock("../../api/dockerApi", () => ({
         },
         in_use: { cpus: 0, memory_mb: 0, leases: 0 },
         available: { cpus: 12, memory_mb: 32768, leases: 4 },
+        available_after_load: { cpus: 12 },
       },
       holders: [],
       waiting: [],

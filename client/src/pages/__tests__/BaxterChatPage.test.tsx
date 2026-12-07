@@ -99,6 +99,7 @@ describe("BaxterChatPage", () => {
         "Hello Baxter",
         "",
         [],
+        undefined,
       );
     });
     await waitFor(() => {
@@ -245,6 +246,7 @@ describe("BaxterChatPage", () => {
         "What is next here?",
         "",
         [],
+        undefined,
       );
     });
   });
@@ -288,6 +290,7 @@ describe("BaxterChatPage", () => {
         "Where are we?",
         "",
         [],
+        undefined,
       );
     });
   });
@@ -424,6 +427,7 @@ describe("BaxterChatPage", () => {
         "What broke here?",
         "",
         ["att-trace.log"],
+        undefined,
       ),
     );
     // Taken once: a later visit to the chat page does not resend them.
@@ -802,6 +806,7 @@ describe("BaxterChatPage", () => {
         "",
         "",
         ["att-trace.log"],
+        undefined,
       ),
     );
     expect(mockedApi.uploadBaxterChatAttachment).toHaveBeenCalledWith("loregarden", "s1", file);
@@ -834,6 +839,7 @@ describe("BaxterChatPage", () => {
         "Find the most valuable ticket",
         "",
         [],
+        undefined,
       ),
     );
   });

@@ -7,6 +7,7 @@ real worktree, a real local branch, and what the fake was asked to delete.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from unittest import mock
 
@@ -230,7 +231,7 @@ def test_a_refused_merge_cleans_up_nothing(session, workspace, ticket, repo, git
 
 
 def test_a_worktree_with_uncommitted_work_is_kept_and_said_so(
-    session, workspace, ticket, repo, github
+    session, workspace, ticket, repo, github, caplog
 ):
     tree = repo.parent / "lg-1-tree"
     git(repo, "worktree", "add", "-q", str(tree), BRANCH)
@@ -266,8 +267,12 @@ def test_a_worktree_with_uncommitted_work_is_kept_and_said_so(
     (tree / "unsaved.txt").write_text("work in progress\n")
     github(FakeGitHub(_pr()))
 
-    result = merge_and_clean_up(session, ticket, workspace, number=7, head_sha=SHA)
+    with caplog.at_level(logging.WARNING, logger=pull_request_merge.__name__):
+        result = merge_and_clean_up(session, ticket, workspace, number=7, head_sha=SHA)
 
+    failed = [step for step in result.steps if not step.ok]
+    warnings = [r for r in caplog.records if r.name == pull_request_merge.__name__]
+    assert [r.levelno for r in warnings] == [logging.WARNING] * len(failed)
     by_step = {step.step: step for step in result.steps}
     assert not by_step[f"worktree {tree}"].ok
     assert "uncommitted" in by_step[f"worktree {tree}"].detail
@@ -308,6 +313,25 @@ def test_a_published_pr_cleans_up_the_branch_it_publishes_and_its_remote_name(
     assert git(repo, "branch", "--list", BRANCH).stdout.strip() == ""
     remote = f"repos/{{owner}}/{{repo}}/git/refs/heads/{publish_ref_for(BRANCH)}"
     assert fake.did("api", "-X", "DELETE", remote)
+
+
+@pytest.mark.parametrize(
+    "pr",
+    [_pr(headRefName="main", baseRefName="release"), _pr(baseRefName=BRANCH)],
+    ids=["head-is-the-workspace-base", "head-is-the-prs-own-base"],
+)
+def test_a_pr_whose_head_is_a_base_is_merged_and_its_branch_kept(
+    session, workspace, ticket, repo, github, pr
+):
+    branch = pr["headRefName"]
+    fake = github(FakeGitHub(pr))
+
+    result = merge_and_clean_up(session, ticket, workspace, number=7, head_sha=SHA)
+
+    assert result.merge_commit == "m" * 40
+    assert [(step.step, step.ok) for step in result.steps] == [("branch", False)]
+    assert not fake.did("api", "-X", "DELETE")
+    assert git(repo, "branch", "--list", branch).stdout.strip()
 
 
 def test_a_blocked_pr_names_its_unsigned_commits_and_a_clean_one_is_not_asked(

@@ -14,33 +14,55 @@ The ledger only sees processes that reserve through it, and on 2026-11-09 the
 window server, a browser, `fseventsd`, Bluetooth and the dev server's reloader
 used about 7 cores between them while a suite held a "heavy" 4 of the 7 — load
 average 41-72, 0% idle. `external_cpus` is that missing figure: busy cores
-(the 1-minute load average, capped at the core count) less what the ledger
-holds. The drain reads it through `docker_ledger.load_gate_cpus`.
+(the fraction of cpu time not idle since the last reading, times the core
+count) less what the ledger holds. The drain reads it through
+`docker_ledger.load_gate_cpus`.
+
+**Busy cores, not the load average.** This used to read the 1-minute load
+average, as make does. On macOS that counts threads blocked on I/O and trails
+the machine by a minute, so an idle but I/O-heavy box looks full: on
+2026-12-02 a pre-push claim of 2 cpus waited out its full patience (600s) with
+`external_cpus` 8.0 from a load average of 12.95 while `top` showed 62% idle,
+about 6 free cores. The kernel's cpu tick counters say what the load average
+only suggests — how much of each core's time was spent running something —
+so the reading is `host_statistics(HOST_CPU_LOAD_INFO)` on darwin and
+`/proc/stat` on Linux, both in-process (see `_read_physical_memory` for why
+this module does not fork). A tick counter is cumulative, so a reading is the
+difference between two snapshots: the previous one this process took, when it
+is recent enough to describe now, else one taken now and another once enough
+ticks have passed (`_MIN_SAMPLE_TICKS`; about a second on Apple silicon).
+Time a core spends waiting on I/O is idle time here (`iowait` on Linux is
+counted as idle), which is the point: a core waiting on the disk can run a
+test.
 
 It holds a claim back the way GNU make's `-l` does (`mirror/make` `src/job.c` at
 `c63a5bc6`, `start_waiting_job`: a job waits on
 `job_slots_used > 0 && load_too_high()`).
 Two parts of make's rule carry over unchanged: the load counts only while
 something is already running, so an empty ledger always admits its head and
-the line cannot deadlock on load nobody in it can release; and make adds its
-own recently started jobs to a load average that has not caught up with them,
-which here is subtracting `held_cpus`. Two parts differ. Make fails open when
-`getloadavg` fails (it warns and treats load as 0); this module fails closed,
-counting the whole ceiling as busy. And make waits indefinitely, while a claim
-here is held back for at most `host_load_patience_seconds` of its wait: an
-agent's 0.25-cpu lease is always held, so make's "nothing running" escape would
-rarely open, and a box that is always busy would otherwise starve the line.
-Claims under `host_load_gate_min_cpus` (agent runs, light services) are never
-held back: their wait budget is shorter than a busy afternoon.
+the line cannot deadlock on load nobody in it can release; and make subtracts
+its own recently started jobs from the load it judges by, which here is
+subtracting `held_cpus`. Three parts differ. Make measures load with
+`getloadavg`; this measures utilisation, for the reason above. Make fails open
+when `getloadavg` fails (it warns and treats load as 0); this module fails
+closed, counting the whole ceiling as busy. And make waits indefinitely, while
+a claim here is held back for at most `host_load_patience_seconds` of its
+wait: an agent's 0.25-cpu lease is always held, so make's "nothing running"
+escape would rarely open, and a box that is always busy would otherwise starve
+the line. Claims under `host_load_gate_min_cpus` (agent runs, light services)
+are never held back: their wait budget is shorter than a busy afternoon.
 """
 
 from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import functools
 import logging
 import os
 import sys
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -52,18 +74,171 @@ from loregarden.services.docker_capacity import Ceiling
 logger = logging.getLogger(__name__)
 
 _BYTES_PER_MB = 1024 * 1024
+#: macOS reads its counters through libc/Mach; everything else through procfs/sysconf.
+_ON_DARWIN = sys.platform == "darwin"  # py-org: allow-string - sys.platform is Python's vocabulary
 
 #: Reads physical memory in bytes, raising OSError with the reason when it cannot.
 #: Injected so tests hand in a canned size or failure.
 MemoryReader = Callable[[], int]
 
-#: Reads the 1-minute load average, raising OSError when it cannot. Injected for tests.
+#: Reads the fraction of all cores' time spent busy, in [0, 1], raising OSError
+#: when it cannot. Injected for tests.
 LoadReader = Callable[[], float]
 
+#: A reading spans at least this many cpu ticks (all cores together), so it is
+#: an average over real time rather than one scheduler tick. Linux counts 100
+#: per core per second, so 10 cores reach it in 0.1s. Apple silicon publishes
+#: its counters in bursts about once a second (measured 2026-12-02: a few
+#: ticks every 12ms, then nothing for ~0.95s), so there a fresh reading
+#: usually waits for the next burst.
+_MIN_SAMPLE_TICKS = 200
+#: How long a fresh reading waits for those ticks before failing (closed).
+_MAX_SAMPLE_SECONDS = 2.0
+_SAMPLE_STEP_SECONDS = 0.05
+#: A previous snapshot older than this averages over too long to describe now,
+#: so a fresh one is taken instead. The drain re-measures every
+#: `host_load_max_age_seconds` (15s) while anyone waits, inside this.
+_MAX_DELTA_SECONDS = 60.0
 
-def _read_load_average() -> float:
-    """The 1-minute load average, read in-process (`getloadavg(3)`), as make reads it."""
-    return os.getloadavg()[0]
+
+@dataclass(frozen=True)
+class CpuTicks:
+    """Cumulative cpu time across all cores, in clock ticks, split busy/idle."""
+
+    busy: int
+    idle: int
+
+
+#: Darwin's `natural_t` tick counters are 32-bit and wrap; Linux's do not.
+_DARWIN_TICK_MODULUS = 1 << 32
+_HOST_CPU_LOAD_INFO = 3  # <mach/host_info.h>
+_CPU_STATE_USER, _CPU_STATE_SYSTEM, _CPU_STATE_IDLE, _CPU_STATE_NICE = range(4)
+_PROC_STAT = "/proc/stat"
+
+
+class _DarwinHost:
+    """libc's Mach entry points, bound once: `mach_host_self()` hands out a new
+    port right on every call, so asking for it per reading would leak them."""
+
+    def __init__(self) -> None:
+        self.libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        self.libc.mach_host_self.restype = ctypes.c_uint32
+        self.port = self.libc.mach_host_self()
+
+
+@functools.cache
+def _darwin_host() -> _DarwinHost:
+    return _DarwinHost()
+
+
+def _darwin_ticks() -> CpuTicks:
+    host = _darwin_host()
+    info = (ctypes.c_uint32 * 4)()
+    count = ctypes.c_uint32(len(info))
+    status = host.libc.host_statistics(host.port, _HOST_CPU_LOAD_INFO, info, ctypes.byref(count))
+    if status != 0:
+        raise OSError(f"host_statistics(HOST_CPU_LOAD_INFO) returned kern_return_t {status}")
+    busy = info[_CPU_STATE_USER] + info[_CPU_STATE_SYSTEM] + info[_CPU_STATE_NICE]
+    return CpuTicks(busy=busy, idle=info[_CPU_STATE_IDLE])
+
+
+def _proc_stat_ticks(text: str) -> CpuTicks:
+    """The aggregate `cpu` line of `/proc/stat`: user nice system idle iowait
+    irq softirq steal [guest guest_nice]. Guest time is already inside user and
+    nice, so it is not added again; iowait is idle (the module docstring says
+    why)."""
+    for line in text.splitlines():
+        fields = line.split()
+        if fields and fields[0] == "cpu":
+            values = [int(v) for v in fields[1:9]]
+            if len(values) < 8:
+                values += [0] * (8 - len(values))
+            user, nice, system, idle, iowait, irq, softirq, steal = values
+            return CpuTicks(busy=user + nice + system + irq + softirq + steal, idle=idle + iowait)
+    raise OSError(f"{_PROC_STAT} has no aggregate cpu line")
+
+
+def _read_cpu_ticks() -> CpuTicks:
+    if _ON_DARWIN:
+        return _darwin_ticks()
+    try:
+        with open(_PROC_STAT, encoding="ascii") as handle:
+            text = handle.read()
+        return _proc_stat_ticks(text)
+    except ValueError as exc:
+        raise OSError(f"could not parse {_PROC_STAT}: {exc}") from exc
+
+
+def _ticks_between(before: CpuTicks, after: CpuTicks, modulus: int) -> tuple[int, int]:
+    busy = after.busy - before.busy
+    idle = after.idle - before.idle
+    if modulus:
+        busy %= modulus
+        idle %= modulus
+    return busy, idle
+
+
+def busy_fraction(before: CpuTicks, after: CpuTicks, *, modulus: int = 0) -> float:
+    """The share of cpu time between two snapshots that was busy.
+
+    `modulus` undoes a counter that wrapped (darwin's are 32-bit). Raises
+    OSError when no time passed or the counters went backwards, rather than
+    answering 0 for "could not tell".
+    """
+    busy, idle = _ticks_between(before, after, modulus)
+    total = busy + idle
+    if busy < 0 or idle < 0 or total <= 0:
+        raise OSError(f"cpu tick counters did not advance ({before} -> {after})")
+    return busy / total
+
+
+class _BusySampler:
+    """The busy fraction since this process's previous reading.
+
+    Holds the last snapshot so a long-lived server judges by the time since it
+    last looked (about `host_load_max_age_seconds`) without waiting; a fresh
+    process, or one whose last look is stale, reads until `_MIN_SAMPLE_TICKS`
+    have passed or `_MAX_SAMPLE_SECONDS` run out.
+    """
+
+    def __init__(
+        self,
+        *,
+        read_ticks: Callable[[], CpuTicks],
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        modulus: int = 0,
+    ) -> None:
+        self._read_ticks = read_ticks
+        self._clock = clock
+        self._sleep = sleep
+        self._modulus = modulus
+        self._lock = threading.Lock()
+        self._last: tuple[float, CpuTicks] | None = None
+
+    def __call__(self) -> float:
+        with self._lock:
+            started = self._clock()
+            last = self._last
+            if last is not None and started - last[0] <= _MAX_DELTA_SECONDS:
+                before = last[1]
+            else:
+                before = self._read_ticks()
+            after = self._read_ticks()
+            while (
+                sum(_ticks_between(before, after, self._modulus)) < _MIN_SAMPLE_TICKS
+                and self._clock() - started < _MAX_SAMPLE_SECONDS
+            ):
+                self._sleep(_SAMPLE_STEP_SECONDS)
+                after = self._read_ticks()
+            self._last = (self._clock(), after)
+            return busy_fraction(before, after, modulus=self._modulus)
+
+
+read_busy_fraction: LoadReader = _BusySampler(
+    read_ticks=_read_cpu_ticks,
+    modulus=_DARWIN_TICK_MODULUS if _ON_DARWIN else 0,
+)
 
 
 @dataclass(frozen=True)
@@ -83,23 +258,22 @@ def external_cpus(
     ncpu: int,
     ceiling_cpus: float,
     held_cpus: float,
-    read_load: LoadReader = _read_load_average,
+    read_load: LoadReader | None = None,
 ) -> ExternalLoad:
     """Busy cores less what the ledger holds; see the module docstring.
 
-    The load average is capped at the core count: a load of 60 on 10 cores says
-    the machine is full, not that 50 more cores are busy. The ledger's own
-    holders are assumed to use what they hold, so their part is not counted
-    twice; a holder using more than it booked is counted as outside load, which
-    is the truth about the machine either way.
+    The ledger's own holders are assumed to use what they hold, so their part
+    is not counted twice; a holder using more than it booked is counted as
+    outside load, which is the truth about the machine either way.
     """
+    reader = read_load or read_busy_fraction
     try:
-        load = read_load()
+        busy = reader()
     except OSError as exc:
-        return ExternalLoad(cpus=ceiling_cpus, error=f"could not read the load average: {exc}")
-    if load < 0:
-        return ExternalLoad(cpus=ceiling_cpus, error=f"load average read as {load}")
-    return ExternalLoad(cpus=round(max(0.0, min(float(ncpu), load) - held_cpus), 2))
+        return ExternalLoad(cpus=ceiling_cpus, error=f"could not read cpu utilisation: {exc}")
+    if not 0.0 <= busy <= 1.0:
+        return ExternalLoad(cpus=ceiling_cpus, error=f"cpu busy fraction read as {busy}")
+    return ExternalLoad(cpus=round(max(0.0, busy * ncpu - held_cpus), 2))
 
 
 def _read_physical_memory() -> int:
@@ -111,7 +285,7 @@ def _read_physical_memory() -> int:
     process alone outran the timeout (2026-10-03, load average ~28). The value
     is constant for the machine's uptime; reading it should not need a process.
     """
-    if sys.platform != "darwin":
+    if not _ON_DARWIN:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
     value = ctypes.c_uint64(0)
@@ -196,7 +370,7 @@ def resolve_host_ceiling(
 
 
 def host_external_load(
-    ceiling: Ceiling, *, held_cpus: float, read_load: LoadReader = _read_load_average
+    ceiling: Ceiling, *, held_cpus: float, read_load: LoadReader | None = None
 ) -> ExternalLoad:
     """The outside load to record beside `ceiling`; zero where it is not measured.
 

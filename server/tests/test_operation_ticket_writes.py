@@ -9,6 +9,8 @@ the REST side, where it was missing.
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
+from loregarden.models.domain import Ticket
+from loregarden.services.operations.ticket_writes import TicketUpdateArgs, collect_update_fields
 
 
 def _milestone(client: TestClient) -> dict:
@@ -92,3 +94,22 @@ def test_an_empty_patch_still_answers_with_the_ticket(client: TestClient):
 
     assert res.status_code == 200, res.text
     assert res.json()["id"] == ticket["id"]
+
+
+def test_a_stage_named_alone_becomes_only_a_cursor_move():
+    """Not a stage edit as well: `update_ticket_manual` drops a status-less stage key."""
+    fields = collect_update_fields(
+        Ticket(workspace_id="w", title="t"),
+        TicketUpdateArgs(ticket_id="lg-x-1", stage_key=" implement "),
+    )
+
+    assert fields == {"workflow_stage_key": "implement"}
+
+
+def test_tags_are_normalized_before_they_are_written():
+    fields = collect_update_fields(
+        Ticket(workspace_id="w", title="t"),
+        TicketUpdateArgs(ticket_id="lg-x-1", tags=[" ui ", "UI", "", "perf"]),
+    )
+
+    assert fields == {"tags": ["ui", "perf"]}

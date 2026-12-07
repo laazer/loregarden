@@ -156,6 +156,7 @@ describe("WorkspaceGatesPanel", () => {
     api.orchestrationProfile.mockResolvedValue(profile({ gates_commands: ["true", "false"] }));
     api.testWorkspaceGates.mockResolvedValue({
       repo_root: "/repo/blobert",
+      head: "0123456789abcdef",
       transition: "implement_to_verify",
       results: [
         { template: "true", command: "true", outcome: "passed", message: "", stdout: "", stderr: "", duration_ms: 12 },
@@ -173,6 +174,7 @@ describe("WorkspaceGatesPanel", () => {
     expect(screen.getByText("Failed · 1.5 s")).toBeInTheDocument();
     expect(screen.getByText("lint error")).toBeInTheDocument();
     expect(screen.getByText(/1 passed · 1 failed/)).toBeInTheDocument();
+    expect(screen.getByText(/on a clean copy of \/repo\/blobert at 0123456789ab/)).toBeInTheDocument();
     expect(api.updateWorkspaceGates).not.toHaveBeenCalled();
   });
 
@@ -180,6 +182,7 @@ describe("WorkspaceGatesPanel", () => {
     api.orchestrationProfile.mockResolvedValue(profile({ gates_commands: ["slow"] }));
     api.testWorkspaceGates.mockResolvedValue({
       repo_root: "/repo/blobert",
+      head: "0123456789abcdef",
       transition: "implement_to_verify",
       results: [
         {

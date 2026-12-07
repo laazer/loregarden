@@ -33,6 +33,15 @@ WORKERS_ENV = "LOREGARDEN_CAPACITY_WORKERS"
 #: machine already full enough to make it queue.
 XDIST_AUTO_WORKERS_ENV = "PYTEST_XDIST_AUTO_NUM_WORKERS"
 
+#: A push command's recorded instrument (`--cov`, `-race`) and the test paths it
+#: runs over, space-separated, a leading `!` excluding a path from those before
+#: it. The runner applies the instrument to that selection
+#: and runs the rest of its suite without it, so which tests carry the cost is a
+#: footprint row (`loregarden_set_push_footprint`), not a line in its script.
+#: Both unset when nothing is recorded, and the runner keeps its own default.
+INSTRUMENT_ENV = "LOREGARDEN_INSTRUMENT"
+INSTRUMENT_SELECT_ENV = "LOREGARDEN_INSTRUMENT_SELECT"
+
 #: Where the caller stood before `scripts/loregarden-cli.sh` moved into
 #: `server/` to start uv. The held command runs there, so a relative path in it
 #: means what the caller meant. The command does not inherit it: a nested
@@ -59,6 +68,13 @@ def grant_environment(cpus: float) -> dict[str, str]:
     """The variables that tell a child how much of the machine it was granted."""
     workers = str(worker_count(cpus))
     return {CPUS_ENV: f"{cpus:g}", WORKERS_ENV: workers, XDIST_AUTO_WORKERS_ENV: workers}
+
+
+def instrument_environment(instrument: str, select: str) -> dict[str, str]:
+    """What a held push command learns about its recorded instrument; {} with none."""
+    if not instrument or not select:
+        return {}
+    return {INSTRUMENT_ENV: instrument, INSTRUMENT_SELECT_ENV: select}
 
 
 def child_environment(reservation: DockerReservation, base: Mapping[str, str]) -> dict[str, str]:

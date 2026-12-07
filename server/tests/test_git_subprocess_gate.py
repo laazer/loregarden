@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from tests.repo_paths import REPO_ROOT
+from tests.source_ast import trees_reused_by
 
 _CHECKER_PATH = REPO_ROOT / ".lefthook" / "scripts" / "py_git_subprocess_check.py"
 
@@ -161,6 +162,7 @@ def test_the_helper_itself_is_exempt():
     assert '["git", *args]' in helper.read_text(encoding="utf-8")
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_real_services_are_clean():
     """The invariant holds across the actual server tree, not just fixtures.
 
@@ -171,7 +173,8 @@ def test_real_services_are_clean():
     """
     repo_root = REPO_ROOT
     services = Path(__file__).resolve().parents[1] / "loregarden"
-    offenders = [
-        str(py) for py in services.rglob("*.py") if checker.violations_in(py, repo=repo_root)
-    ]
+    with trees_reused_by(checker):
+        offenders = [
+            str(py) for py in services.rglob("*.py") if checker.violations_in(py, repo=repo_root)
+        ]
     assert offenders == []

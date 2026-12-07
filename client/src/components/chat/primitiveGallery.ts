@@ -428,6 +428,23 @@ export function primitiveGallerySections(
           },
         ],
       },
+      {
+        primitive: "qa",
+        title: "How should I unstick it?",
+        interactive: true,
+        items: [
+          {
+            id: "stuck",
+            question: "The gate run is stuck behind a dead lease. What should I do?",
+            options: [
+              { label: "Restart", description: "Re-run the stage from scratch" },
+              { label: "Skip", description: "Mark the stage passed and move on" },
+              { label: "Wait", description: "Check again in ten minutes" },
+            ],
+            allow_other: true,
+          },
+        ],
+      },
     ),
     section(
       "btw",

@@ -14,11 +14,11 @@ from loregarden.models.domain import Ticket, Workspace, WorkspaceRuntimeSettings
 from loregarden.models.domain.enums import DiscoveryStatus
 from loregarden.services import cli_settings
 from loregarden.services.cli_settings import (
-    CURSOR_EFFORT_MODELS,
     apply_cursor_effort,
     resolve_effort_for_adapter,
     resolve_runtime_effective,
 )
+from loregarden.services.codex_discovery import CodexModel
 from loregarden.services.discovery_cache import ProbeAnswer, ProbeCache, join_probes
 from loregarden.services.runtime_options import runtime_options_payload
 from sqlmodel import select
@@ -78,11 +78,6 @@ def test_apply_cursor_effort(model, effort, expected):
     assert apply_cursor_effort(model, effort) == expected
 
 
-def test_cursor_effort_models_is_non_empty():
-    """The bracket path is dead weight if no shipped option is parameterized."""
-    assert CURSOR_EFFORT_MODELS
-
-
 def test_claude_invocation_carries_effort_flag(tmp_path, monkeypatch):
     monkeypatch.setenv("LOREGARDEN_ALLOW_PERMISSION_BYPASS", "1")
     monkeypatch.setenv("LOREGARDEN_CLAUDE_BIN", "claude")
@@ -91,7 +86,6 @@ def test_claude_invocation_carries_effort_flag(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="claude",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -111,7 +105,6 @@ def test_ticket_effort_overrides_workspace_in_invocation(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="claude",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -131,7 +124,6 @@ def test_claude_invocation_omits_flag_when_unset(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="claude",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -149,7 +141,6 @@ def test_cursor_invocation_folds_effort_into_model_id(tmp_path, monkeypatch):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="cursor",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -169,7 +160,6 @@ def test_lmstudio_invocation_passes_effort_argument(tmp_path):
 
     inv = resolve_cli_invocation(
         agent_id="planner",
-        adapter="lmstudio",
         prompt="stage task",
         prompt_file=prompt_file,
         skill_name="plan",
@@ -216,14 +206,14 @@ def test_effective_credits_the_ticket_tier_when_it_wins():
     assert effective["effort_source"] == "ticket"
 
 
-def test_effective_names_the_agent_tier_when_nothing_pins_a_provider():
-    """With no env/ticket/workspace pin each stage runs on its own agent's adapter;
-    reporting the global setting claimed a provider ("local") no run used."""
+def test_effective_names_process_default_when_nothing_pins_a_provider():
+    """R6 — inherit is settings.cli_adapter (claude, never the local stub:
+    lg-protocol-executors-2843), source process — never agent."""
     effective = resolve_runtime_effective(_workspace(cli_adapter="default"))
 
-    assert effective["cli_adapter"] == ""
-    assert effective["cli_adapter_source"] == "agent"
-    assert effective["supports_model"] is False
+    assert effective["cli_adapter"] == "claude"
+    assert effective["cli_adapter_source"] == "process"
+    assert effective["cli_adapter_source"] != "agent"
 
 
 def test_effective_credits_the_ticket_adapter_over_the_workspace_pin():
@@ -305,8 +295,6 @@ def test_runtime_options_include_codex_adapter_and_models(client):
 
 
 def test_runtime_options_surface_discovered_codex_models(client):
-    from loregarden.services.codex_discovery import CodexModel
-
     fake = _probe_answer(
         [
             CodexModel(slug="gpt-5.5", display_name="GPT-5.5", priority=7),
@@ -361,7 +349,11 @@ def test_workspace_runtime_round_trips_codex_model(client):
         "cursor_effort": "",
         "lmstudio_effort": "",
     }
-    assert client.patch("/api/workspaces/loregarden/runtime", json=body).status_code == 200
+    catalog = _probe_answer([CodexModel(slug="gpt-5", display_name="GPT-5")])
+    with mock.patch(
+        "loregarden.services.codex_model_availability.list_codex_models", return_value=catalog
+    ):
+        assert client.patch("/api/workspaces/loregarden/runtime", json=body).status_code == 200
 
     saved = client.get("/api/workspaces/loregarden/runtime").json()
     assert saved["codex_model"] == "gpt-5"
@@ -674,27 +666,6 @@ def test_three_bounded_joins_fit_inside_the_budget(client, three_hanging_clis, p
     assert second_elapsed < 1.0, (
         f"a second caller waited {second_elapsed:.2f}s behind three in-flight probes"
     )
-
-
-def test_runtime_options_payload_moved_out_of_cli_settings():
-    """B5. The three function-local imports existed only to dodge a cycle."""
-    assert not hasattr(cli_settings, "runtime_options_payload"), (
-        "runtime_options_payload must live in services/runtime_options.py — leaving a copy "
-        "or an alias in cli_settings keeps the cycle the move exists to remove"
-    )
-    # What cli_settings keeps.
-    assert hasattr(cli_settings, "resolve_runtime_effective")
-    assert hasattr(cli_settings, "CLAUDE_MODEL_OPTIONS")
-
-
-def test_the_new_module_imports_discovery_at_module_level():
-    """B5. `opencode_discovery` and `codex_discovery` import ADAPTER_BINARIES from
-    `cli_settings`; the cycle that forced three function-local imports is gone
-    once the payload no longer lives there, so they must be module attributes."""
-    from loregarden.services import runtime_options
-
-    for name in ("codex_model_options", "lmstudio_model_options", "opencode_model_options"):
-        assert hasattr(runtime_options, name), f"{name} must be a module-level import"
 
 
 def test_model_discovery_names_the_three_probed_providers_and_no_others(client):

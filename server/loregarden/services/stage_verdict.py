@@ -26,6 +26,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.evidence import has_evidence, resolve_head_sha
 from loregarden.services.fix_coverage import missing_fix_coverage
+from loregarden.services.gate_prep import missing_review_kit
 from loregarden.services.handoff_store import latest_handoff_doc
 from loregarden.services.operation_criteria import pending_operation_criteria
 from loregarden.services.operator_questions import gate_hold_detail, is_gate_stage
@@ -35,6 +36,10 @@ from loregarden.services.stage_report import StageReport
 from loregarden.services.studio_routing import is_agentless_stage, took_light_route
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ux_answers import missing_ux_answers
+from loregarden.services.visual_qa_result import (
+    missing_visual_qa_result,
+    visual_qa_environment_fault,
+)
 from loregarden.services.workflow_service import resolve_ticket_stages
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session
@@ -52,10 +57,14 @@ _RANK: tuple[StageReportStatus, ...] = (
 _ROUTING_PASS = "pass"
 _ROUTING_REJECT = "reject"
 
+#: The unresolved name of a run's own report claim: `report:<status>`.
+REPORT_CLAIM_PREFIX = "report:"
 _TOOL_REJECT_NAME = "tool:reject"
 _UNJUDGEABLE_EVIDENCE_NAME = "evidence:unjudgeable"
 _UX_ANSWERS_NAME = "ux_answers missing"
 _FIX_COVERAGE_NAME = "fix_coverage missing"
+_REVIEW_KIT_NAME = "review_kit missing"
+_VISUAL_QA_NAME = "visual_qa_result missing"
 _OPERATION_CRITERIA_NAME = "operation_criteria pending"
 _OPERATOR_QUESTIONS_NAME = "operator_questions unanswered"
 #: A waiver in the run's report does not clear these: the signal is live, read
@@ -174,6 +183,25 @@ class StageVerdict:
             StageReportStatus.NEEDS_REWORK if self.status is StageReportStatus.PASS else self.status
         )
         return replace(self, status=status, unresolved=remaining)
+
+
+@dataclass(frozen=True)
+class StageCompletion:
+    """What a `complete_stage` claimed, and what the derivation made of it."""
+
+    claimed: StageReportStatus
+    verdict: StageVerdict
+
+    @property
+    def accepted(self) -> bool:
+        """Whether the claim stood: a pass derived PASS, a reject derived a send-back.
+
+        A reject that derives BLOCKED did not stand either: the stage blocks
+        instead of routing where the caller asked.
+        """
+        if self.claimed is StageReportStatus.PASS:
+            return self.verdict.status is StageReportStatus.PASS
+        return self.verdict.status in (StageReportStatus.NEEDS_REWORK, StageReportStatus.FAIL)
 
 
 def claim_from_tool_outcome(outcome: str) -> StageReportStatus:
@@ -367,7 +395,7 @@ def _claimed_signals(
     signals: list[VerdictSignal] = []
     if report is not None:
         status = _report_status(report)
-        item_key = "report:pass" if status is StageReportStatus.PASS else f"report:{status.value}"
+        item_key = f"{REPORT_CLAIM_PREFIX}{status.value}"
         signals.append(
             VerdictSignal(
                 source="claimed",
@@ -540,6 +568,13 @@ def _evidence_signals(
                 outcome=None,
                 producer_agent_id=agent_id,
                 producer_stage_key=stage_def.key,
+                # Named, so the agent knows which proof it owes once HEAD resolves.
+                detail=(
+                    f"Required evidence ({', '.join(required)}) cannot be judged: this "
+                    "ticket's commit (HEAD) could not be resolved, so no evidence can be "
+                    "matched to it. Make sure the work is in a git checkout, then attach it "
+                    "with loregarden_attach_evidence."
+                ),
             )
         ]
     missing = [
@@ -556,6 +591,46 @@ def _evidence_signals(
             producer_stage_key=stage_def.key,
         )
         for kind in missing
+    ]
+
+
+def _visual_qa_signals(
+    session: Session, ticket: Ticket, agent_id: str, *, stage_key: str
+) -> list[VerdictSignal]:
+    """The visual lane's hold, or its environment fault, or nothing.
+
+    Agent-scoped to the visual lane: `parallel_stage.member_result` calls
+    `collect_signals` with the LANE's agent id, so the other three reviewers in
+    the same stage never see this. A non-capture the server confirms as a
+    missing workspace declaration is BLOCKED for a person's hands rather than
+    sent back: no rework round can commit another repository's file, and each
+    one spent counts toward the loop cap (lg-tickets-reach-2970).
+    """
+    fault = visual_qa_environment_fault(session, ticket, agent_id=agent_id)
+    if fault:
+        return [
+            VerdictSignal(
+                source="visual_qa_result",
+                item_key=_VISUAL_QA_NAME,
+                outcome=StageReportStatus.BLOCKED,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
+                detail=fault,
+                block_kind=BlockKind.HUMAN_ACTION,
+            )
+        ]
+    missing = missing_visual_qa_result(session, ticket, agent_id=agent_id)
+    if not missing:
+        return []
+    return [
+        VerdictSignal(
+            source="visual_qa_result",
+            item_key=_VISUAL_QA_NAME,
+            outcome=StageReportStatus.NEEDS_REWORK,
+            producer_agent_id=agent_id,
+            producer_stage_key=stage_key,
+            detail=missing,
+        )
     ]
 
 
@@ -587,6 +662,19 @@ def _folded_pass_held_signals(
                 producer_agent_id=agent_id,
                 producer_stage_key=stage_key,
                 detail=coverage_missing,
+            )
+        )
+    signals.extend(_visual_qa_signals(session, ticket, agent_id, stage_key=stage_key))
+    kit_missing = missing_review_kit(session, ticket, stage_key=stage_key)
+    if kit_missing:
+        signals.append(
+            VerdictSignal(
+                source="review_kit",
+                item_key=_REVIEW_KIT_NAME,
+                outcome=StageReportStatus.NEEDS_REWORK,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
+                detail=kit_missing,
             )
         )
     signals.extend(_read_evidence_signals(session, ticket, agent_id, stage_key=stage_key))

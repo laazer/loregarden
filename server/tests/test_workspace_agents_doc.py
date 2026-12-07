@@ -147,7 +147,8 @@ def test_an_explicit_slug_overrides_the_recorded_one(tmp_path: Path):
     assert _install(target, slug="lore-eden") == 0
     text = target.read_text()
     assert "workspace_slug=lore-eden" in text
-    assert "blobert" not in text
+    # The slug, not the bare word: the rendered paths name this checkout, which may contain it.
+    assert "workspace_slug=blobert" not in text
 
 
 def test_paths_point_into_the_loregarden_checkout(tmp_path: Path):
@@ -199,3 +200,17 @@ def test_wrapper_refuses_a_slug_for_several_workspaces(tmp_path: Path):
     )
     assert result.returncode == 2
     assert "one workspace" in result.stderr
+
+
+def test_the_block_sends_merges_through_the_queue_with_the_workspaces_slug(tmp_path: Path):
+    target = tmp_path / "AGENTS.md"
+    assert _install(target, slug="blobert") == 0
+    text = target.read_text()
+    cli = _ROOT / "scripts" / "loregarden-cli.sh"
+    assert f"{cli} mcp call loregarden_enqueue_merge pr_number=<n> workspace_slug=blobert" in text
+    assert f"{cli} merge-queue wait <entry-id>" in text
+    # The wait it names is a real subcommand, not prose that drifted from the CLI.
+    result = subprocess.run(
+        [str(cli), "merge-queue", "wait", "--help"], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr

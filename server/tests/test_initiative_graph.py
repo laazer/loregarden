@@ -22,6 +22,7 @@ from loregarden.models.domain import (
     ScheduleMode,
     ScheduleStatus,
     ScheduleTargetInput,
+    StartWorkStatus,
     Ticket,
     TicketDependency,
     TicketState,
@@ -36,7 +37,12 @@ from loregarden.services.initiative_autopilot import (
     set_autopilot,
     start_ready_work,
 )
-from loregarden.services.initiative_graph import NEEDS_PERSON_TAG, lane_for
+from loregarden.services.initiative_graph import (
+    NEEDS_PERSON_TAG,
+    PlanGraphBuilder,
+    PlanNode,
+    lane_for,
+)
 from loregarden.services.initiative_plan_service import plan_view, update_plan
 from loregarden.services.ticket_service import TicketService
 from loregarden.services.ticket_tags import load_tags, serialize_tags
@@ -124,6 +130,12 @@ def _item(
     lane: str | None = None,
     tags: tuple[str, ...] = (),
     state: TicketState | None = None,
+    #: Work items here are runnable by default. A leaf with no acceptance
+    #: criteria is held at every work driver (lg-work-model-2853 AC1), so a
+    #: criteria-less default would make every autopilot test in the suite
+    #: assert the hold rather than the scheduling it is about. Tests ABOUT the
+    #: hold pass `acceptance_criteria=[]` and say so.
+    acceptance_criteria: list[str] | None = None,
 ) -> Ticket:
     ticket = make_ticket(
         session,
@@ -134,6 +146,9 @@ def _item(
         work_item_type=WorkItemType.FEATURE,
         state=state,
         resolved_at=NOW - timedelta(days=1) if state == TicketState.DONE else None,
+        acceptance_criteria=(
+            ["It does what the plan says"] if acceptance_criteria is None else acceptance_criteria
+        ),
     )
     all_tags = [*tags, *([f"tcg-lane-{lane}"] if lane else [])]
     if all_tags:
@@ -565,9 +580,14 @@ def test_starting_named_work_refuses_what_is_not_ready(db_session, workspaces, q
 
     outcome = start_ready_work(db_session, initiative.id, [ready.id, waiting.id, "nope"], actor="t")
 
-    assert outcome[ready.id] == "queued"
-    assert outcome[waiting.id].startswith("not ready: waiting (waiting on ready)")
-    assert outcome["nope"] == "not part of this initiative's plan"
+    # `StartWorkOutcome`, not the `dict[str, str]` this used to read: the status
+    # is the machine-readable half and `detail` the operator's sentence
+    # (lg-work-model-2853 AC1). Same three oracles, on the structured answer.
+    assert outcome[ready.id].status is StartWorkStatus.QUEUED
+    assert outcome[waiting.id].status is StartWorkStatus.NOT_READY
+    assert outcome[waiting.id].detail.startswith("not ready: waiting (waiting on ready)")
+    assert outcome["nope"].status is StartWorkStatus.NOT_IN_PLAN
+    assert outcome["nope"].detail == "not part of this initiative's plan"
     assert _queued(lanes) == [ready.id]
 
 
@@ -666,7 +686,9 @@ def test_a_sandbox_never_starts_runs(db_session, workspaces, queue):
         outcome = start_ready_work(db_session, initiative.id, [item.id], actor="t")
 
     assert lanes.add_to_lane.call_count == 0
-    assert outcome[item.id].startswith("refused")
+    assert outcome[item.id].status is StartWorkStatus.REFUSED
+    # A sandbox refusal is not a start hold: nothing on this ticket clears it.
+    assert outcome[item.id].start_hold is None
 
 
 @pytest.mark.parametrize(
@@ -700,3 +722,25 @@ def test_the_plan_endpoint_takes_an_external_id(client, db_session, workspaces):
 
     assert res.status_code == 200, res.text
     assert res.json()["id"] == initiative.id
+
+
+def _graph(edges: dict[str, list[str]]) -> dict[str, PlanNode]:
+    """Nodes keyed by name, each listing the names it depends on."""
+    nodes = {
+        name: PlanNode(ticket=Ticket(title=name), lane="a", milestone_id=None) for name in edges
+    }
+    for name, deps in edges.items():
+        nodes[name].deps = list(deps)
+        for dep in deps:
+            nodes[dep].dependents.append(name)
+    return nodes
+
+
+def test_topological_order_puts_each_ticket_after_its_prerequisites():
+    nodes = _graph({"a": [], "b": ["a"], "c": ["b", "a"], "d": ["b", "c"]})
+    assert PlanGraphBuilder._topological(nodes, set(nodes)) == ["a", "b", "c", "d"]
+
+
+def test_topological_order_leaves_out_dependents_outside_the_set():
+    nodes = _graph({"a": [], "b": ["a"]})
+    assert PlanGraphBuilder._topological(nodes, {"a"}) == ["a"]

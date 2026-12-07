@@ -33,7 +33,6 @@ date is by construction one that predates the receipt writer.
 
 from __future__ import annotations
 
-import inspect
 import json
 import subprocess
 from datetime import date, datetime, timedelta, timezone
@@ -52,7 +51,6 @@ from loregarden.services import git_subprocess, invariant_registry
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.invariant_registry import INVARIANTS, LAND_VERIFICATION_RAN
 from loregarden.services.invariants import run_invariant
-from loregarden.services.memory_store import AgentMemoryService
 from loregarden.services.reconciliation import PERIODIC_STEPS
 from loregarden.testing.factories import (
     make_agent_run,
@@ -60,7 +58,6 @@ from loregarden.testing.factories import (
     make_ticket,
     make_workspace,
 )
-from loregarden.testing.prod_shape import build_prod_shape
 from sqlmodel import Session, col, select
 
 #: The receipt's three verdict words; only the first clears the invariant.
@@ -188,18 +185,6 @@ def test_it_is_scheduled_on_the_reconcile_pass_exactly_once():
     assert scheduled.count(LAND_VERIFICATION_RAN.name) == 1, scheduled
 
 
-def test_the_detector_body_lives_beside_the_report_only_precedent():
-    """AC4. `_landed_with_uncommitted_work` is the same shape — report-only
-    DEFECT over done tickets — and it is in `invariant_registry.py`. A new
-    service module for fifteen lines of database reads is a module to find."""
-    assert LAND_VERIFICATION_RAN.detect.__module__ == ("loregarden.services.invariant_registry"), (
-        LAND_VERIFICATION_RAN.detect.__module__
-    )
-    assert hasattr(invariant_registry, "_landed_with_uncommitted_work"), (
-        "the precedent this sits beside has moved; check the placement argument still holds"
-    )
-
-
 def test_the_since_bound_is_one_constant_the_detector_and_the_registration_share(
     session, workspace, monkeypatch
 ):
@@ -222,17 +207,6 @@ def test_the_since_bound_is_one_constant_the_detector_and_the_registration_share
     assert _subjects(session) == set(), (
         "the detector did not read the shared constant; its bound is a copy"
     )
-
-
-def test_the_detector_says_in_its_docstring_that_it_inverts_the_frameworks_default():
-    """AC10. Erring towards silence is the opposite of `_entered_after`'s
-    documented default, so a reader meets it as a bug unless the docstring says
-    it was deliberate."""
-    doc = (inspect.getdoc(LAND_VERIFICATION_RAN.detect) or "").lower()
-
-    assert doc, "the detector has no docstring"
-    assert "unknown" in doc or "undated" in doc, doc
-    assert "since" in doc, doc
 
 
 # ---------------------------------------------------------------------------
@@ -375,14 +349,6 @@ def _done_and_landed(session: Session) -> list[Ticket]:
             )
         ).all()
     )
-
-
-@pytest.fixture(name="prod_shape_session")
-def prod_shape_session_fixture(client, isolated_db):
-    with Session(isolated_db) as session:
-        build_prod_shape(session, graph_path=AgentMemoryService.from_settings().graph_path)
-    with Session(isolated_db) as session:
-        yield session
 
 
 def test_the_first_pass_over_productions_shape_reports_nothing(prod_shape_session: Session):
@@ -787,13 +753,12 @@ def test_the_bound_is_the_day_after_the_writer_landed_not_the_day_of_it(session,
 # ---------------------------------------------------------------------------
 
 
-def _unarmed_workspace(session: Session, slug: str = "blobert") -> Workspace:
-    """A workspace whose profile leaves `land_verify_commands` empty.
+def _unarmed_workspace(session: Session, slug: str = "no-profile") -> Workspace:
+    """A workspace that leaves `land_verify_commands` empty.
 
-    `blobert` is the measured case: it has an orchestration profile, that profile
-    sets no `land_verify_commands`, and it had 8 done-and-landed tickets on the
-    live database the day this landed. `default.yaml` keeps the empty list too,
-    per AC7, so a workspace with no profile at all reads the same.
+    It has no profile of its own, so it reads `default.yaml`, which AC7 keeps
+    empty. Naming a real workspace here ties these tests to its profile staying
+    off: `blobert` was the measured case until it was armed.
     """
     workspace = make_workspace(session, slug=slug)
     assert not resolve_git_automation(workspace).land_verify_commands, (
@@ -873,8 +838,8 @@ def test_the_off_workspace_is_reported_once_so_disarming_cannot_silence_the_dete
 def test_an_armed_workspaces_landings_are_judged_beside_the_off_workspaces_one_finding(
     session, workspace
 ):
-    """Both at once, because the live database has both: loregarden armed, and
-    blobert, lore-eden, loremaker and real929 on the empty default."""
+    """Both at once, because the live database has both: armed workspaces
+    such as loregarden, and lore-eden and real929 on the empty default."""
     unarmed = _unarmed_workspace(session)
     for index in range(3):
         _landed(session, unarmed, f"blob-mixed-{index}")

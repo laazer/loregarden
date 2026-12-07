@@ -21,6 +21,7 @@ import re
 
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus
 from loregarden.services.block_classification import classify_block_message, is_checkout_conflict
+from loregarden.services.cli_auth_errors import is_cli_auth_failure, missing_adapter_binary
 
 #: How a stage's run reports the checkout that failed before the agent started
 #: (`agents/executors/cli.py`, `services/parallel_stage.py`). The prefix is
@@ -61,8 +62,12 @@ def classify_run_failure(text: str) -> BlockKind:
         return BlockKind.CONFLICT
     if lowered.startswith(CHECKOUT_FAILED_PREFIX.lower()):
         return BlockKind.HARNESS
-    if any(sig in lowered for sig in _CREDENTIAL_SIGNATURES):
+    if any(sig in lowered for sig in _CREDENTIAL_SIGNATURES) or is_cli_auth_failure(message):
         return BlockKind.HUMAN_ACTION
+    if missing_adapter_binary(message):
+        # The CLI was never spawned, so the work was never tried. This read as
+        # WORK and earned a repair turn that could not start either.
+        return BlockKind.HARNESS
     if any(sig in lowered for sig in _RUN_HARNESS_SIGNATURES):
         return BlockKind.HARNESS
     return classify_block_message(message)

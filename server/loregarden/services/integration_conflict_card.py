@@ -44,9 +44,13 @@ logger = logging.getLogger(__name__)
 RESOLVED_BY_SWEEP = "automation"
 
 
+#: Every conflict card's title starts so; `conflict_card_title` is the whole key.
+CONFLICT_CARD_PREFIX = "Merge conflict: "
+
+
 def conflict_card_title(branch: str, base: str) -> str:
     """The card's title, and the key that keeps it to one per branch."""
-    return f"Merge conflict: {branch} cannot take {base}"
+    return f"{CONFLICT_CARD_PREFIX}{branch} cannot take {base}"
 
 
 def _message(branch: str, base: str, files: tuple[str, ...], automatic: str) -> str:

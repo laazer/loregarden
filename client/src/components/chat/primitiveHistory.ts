@@ -46,6 +46,7 @@ const KIND_LABELS: Record<string, string> = {
   qa: "Question",
   btw: "Aside",
   giphy: "GIF",
+  review_shots: "Screenshots",
   research_candidates: "Research",
   research_claim: "Research claim",
   research_project: "Research project",
@@ -74,6 +75,14 @@ function firstQuestion(part: ChatPart | UnknownPart): string {
   return typeof question === "string" ? question.trim() : "";
 }
 
+/** What a screenshots card shows: its first caption, never the ticket id it is filed under. */
+function firstCaption(part: ChatPart | UnknownPart): string {
+  if (part.primitive !== "review_shots") return "";
+  const shots = (part as { shots?: { caption?: unknown }[] }).shots ?? [];
+  const caption = Array.isArray(shots) ? shots[0]?.caption : undefined;
+  return typeof caption === "string" ? caption.trim() : "";
+}
+
 /**
  * The most specific name a card carries, falling back to its kind. A question
  * or an aside is named by what it asks, never by the ticket id it carries.
@@ -84,6 +93,7 @@ export function primitiveLabel(part: ChatPart | UnknownPart): string {
     stringField(part, "question") ||
     stringField(part, "prompt") ||
     firstQuestion(part) ||
+    firstCaption(part) ||
     stringField(part, "ticket_id") ||
     stringField(part, "slug") ||
     stringField(part, "workflow_slug") ||

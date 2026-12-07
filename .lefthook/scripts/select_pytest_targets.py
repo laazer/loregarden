@@ -47,6 +47,14 @@ much:
   by `import`, never through the package graph, so before this every hook-only
   change ran the full suite: 32 minutes for a 20-line shell fix. A script no
   test names still selects zero, and zero still means everything.
+* A test fixture (a non-Python file under `server/tests/`, such as a recorded
+  `.json` or `.jsonl` payload) selects the tests that name it, and the tests
+  importing a helper that names it. Tests open fixtures by name
+  (`FIXTURES / "run_75d1f3_tool_calls.jsonl"`), so the import graph never sees
+  them. A new fixture used to send its whole landing to the full suite: two
+  fixture files, read by two test files, made lg-hive-office-2784's 31-file
+  landing a full run of 8680 tests over 29 minutes. A fixture nothing names
+  still selects zero, and zero still means everything.
 * Markdown outside `agent_context/` (`CLAUDE.md`, `AGENTS.md`, the PR template,
   `docs/`) is read the same way, by name, so it takes the same path: the tests
   that name it, and the tests of any script that names it. A one-line doc fix
@@ -55,7 +63,7 @@ much:
   registry and other `importlib.import_module("loregarden.x")` dispatch does not
   slip through.
 
-* `--nearest` (a push, whose PR gets CI's full run) keeps the tests within
+* `--nearest` (a push or a landing; either way a PR gets CI's full run) keeps the tests within
   `NEAREST_HOPS` imports of a changed module. 284 of the package's 1019 modules
   are one import cycle, so "reaches" is most of the suite for almost any service:
   a median of 611 of 835 files over the 472 commits to 2026-11-24 that changed a
@@ -63,16 +71,35 @@ much:
   the graph reaches at all were within two hops, at a median of 233 files. A
   changed module with no test that near keeps its nearest ones, and the tests
   that read the package's source (`rglob("*.py")`) or name the changed file are
-  kept at any distance. A landing does not pass it: nothing runs after a landing
-  that would catch the miss.
+  kept at any distance. A landing passes it too: a land verification is the
+  first check of a ticket's work on its tree, not the last. Every landing on an
+  integration branch opens or updates the tree's PR (`tree_open_pr`), and the
+  merge queue runs CI's full suite on that PR merged onto main before anything
+  reaches main. Without it, a 3-file change to `services/doctor.py` selected 636
+  files, and lg-milestone-that-2820 was stopped at the 30-minute wall limit.
+
+* `--budget N` (a push, or a landing with a larger N) caps the run at N files, closest first, and never exits
+  2: where the selector would otherwise ask for everything (an unmappable path,
+  nothing reachable, an empty diff, a module it cannot parse) it runs what the
+  mappable part of the change reaches, or, when that is nothing, an even spread
+  of N files across the sorted test files, so a `conftest.py` change still runs
+  a sample. What it leaves out goes to stderr. On 2026-11-25 pre-push suites
+  held this machine's capacity for 1-4 hours each, at load 60-77, while CI ran
+  the same full suite in about 9 minutes on 4 shards; CI and the merge queue
+  require that full run before anything lands, so a push only needs a fast
+  first signal. A landing passes a larger one (300 by default, push-base.sh):
+  uncapped, a change near `enums.py` selected ~640 files and ran into the
+  30-minute wall limit, and a full-suite fallback cannot finish inside it.
 
 What can still be missed: a test that reaches changed code through a data file,
 a subprocess, or a name assembled at runtime. CI still runs the whole suite on
 every PR, so the cost of a miss is a slower signal, never an unguarded merge.
 
-Usage: select_pytest_targets.py --repo PATH --base REF [--nearest] [--run-first-out FILE]
+Usage: select_pytest_targets.py --repo PATH --base REF [--nearest] [--budget N]
+                                [--run-first-out FILE]
 Prints one test path per line, the closest to the change first. Exit 2 means
-"run the full suite" and the reason goes to stderr. --run-first-out also writes,
+"run the full suite" and the reason goes to stderr; with --budget it is never
+returned. --run-first-out also writes,
 in every case, the tests a full run should start with: the selection for the
 part of the diff that can be narrowed.
 """
@@ -85,7 +112,7 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 _LEFTHOOK_SCRIPTS = Path(__file__).resolve().parent
@@ -137,11 +164,20 @@ def is_named_doc(path: str) -> bool:
 #: importing it, 2 the tests importing a module that does. See the module docstring.
 NEAREST_HOPS = 2
 
+
+def is_test_fixture(path: str) -> bool:
+    """A data file tests open by name: anything under `server/tests/` but Python."""
+    return path.startswith("server/tests/") and not path.endswith(".py")
+
+
 #: Longest string constant kept as a possible script name; prose is longer.
 _MAX_NAME_LENGTH = 200
 
 #: Changing one of these changes how every test runs, so nothing narrower is honest.
-_SHARED_TEST_FILES = frozenset({"conftest.py", "factories.py", "worktree_helpers.py"})
+#: `hermetic.gitconfig` is the global git config `conftest.py` gives every test.
+_SHARED_TEST_FILES = frozenset(
+    {"conftest.py", "factories.py", "worktree_helpers.py", "hermetic.gitconfig"}
+)
 
 
 def _run_git(args: list[str], repo: Path) -> str:
@@ -175,6 +211,8 @@ def full_suite_reason(paths: list[str]) -> str | None:
             return f"{path} is outside server/ (tests read repo files no import graph sees)"
         if path.startswith("server/tests/") and Path(path).name in _SHARED_TEST_FILES:
             return f"{path} changes how every test runs"
+        if is_test_fixture(path):
+            continue
         if not path.endswith(".py"):
             return f"{path} is not Python (no import edge to follow)"
     return None
@@ -199,6 +237,41 @@ def _init_file(package: str) -> str:
 
 #: package -> name it re-exports -> the modules that may define it
 Exports = dict[str, dict[str, set[str]]]
+
+
+def is_test_file(name: str) -> bool:
+    """A module pytest collects tests from, rather than one a test imports."""
+    return name.startswith("test_") and name.endswith(".py")
+
+
+def helper_module(path: Path, test_root: Path) -> str:
+    """`server/tests/sub/x.py` -> `tests.sub.x`, the name its importers use."""
+    parts = path.relative_to(test_root).with_suffix("").parts
+    return ".".join((test_root.name, *parts))
+
+
+def helper_importers(graph: ImportGraph, helpers: frozenset[str]) -> dict[Path, int]:
+    """Test files importing a changed helper: 1 directly, one more per helper between.
+
+    Helpers import helpers (`history_helpers` builds on `factories`), so the
+    changed set grows by importer until nothing new joins it.
+    """
+    selected: dict[Path, int] = {}
+    reached = set(helpers)
+    frontier = set(helpers)
+    hops = 1
+    while frontier:
+        for test, names in graph.test_scripts.items():
+            if test not in selected and names & frontier:
+                selected[test] = hops
+        frontier = {
+            helper
+            for helper, names in graph.helper_imports.items()
+            if helper not in reached and names & frontier
+        }
+        reached |= frontier
+        hops += 1
+    return selected
 
 
 def _defined_names(tree: ast.Module) -> set[str]:
@@ -238,32 +311,23 @@ def _package_exports(known: dict[str, Path], trees: dict[str, ast.Module]) -> Ex
     return exports
 
 
-def _imported_modules(tree: ast.AST, exports: Exports) -> set[str]:
-    """Package modules this file names — through imports and through strings.
+def _import_names(node: ast.AST, exports: Exports, found: set[str]) -> None:
+    """The package modules one `import` statement names, added to `found`.
 
-    The string scan is what keeps `importlib.import_module("loregarden.mcp.x")`
-    and the MCP tool registry from being invisible to the graph. A name imported
-    from a package that re-exports it names the module defining it; one nobody is
-    seen to define names the whole package.
+    A name imported from a package that re-exports it names the module defining
+    it; one nobody is seen to define names the whole package. Strings name
+    modules too (`importlib.import_module("loregarden.mcp.x")`, the MCP tool
+    registry); `_scan` reads those.
     """
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.startswith(f"{PACKAGE}."):
-                    found.add(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            if node.module and node.module.startswith(PACKAGE):
-                defined = exports.get(node.module, {})
-                for alias in node.names:
-                    # `from loregarden.services import doctor` names a module too.
-                    found.add(f"{node.module}.{alias.name}")
-                    found.update(defined.get(alias.name, {node.module}))
-                found.add(_init_file(node.module))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if node.value.startswith(f"{PACKAGE}."):
-                found.add(node.value)
-    return found
+    if type(node) is ast.Import:
+        found.update(a.name for a in node.names if a.name.startswith(f"{PACKAGE}."))
+    elif node.module and node.module.startswith(PACKAGE):
+        defined = exports.get(node.module, {})
+        for alias in node.names:
+            # `from loregarden.services import doctor` names a module too.
+            found.add(f"{node.module}.{alias.name}")
+            found.update(defined.get(alias.name, {node.module}))
+        found.add(_init_file(node.module))
 
 
 def _is_tree_path(value: str, tree: str) -> bool:
@@ -299,7 +363,9 @@ class _PathNames:
     source: bool = False
 
 
-class _PathFinder(ast.NodeVisitor):
+class _PathFinder:
+    """Collects `_PathNames` from the nodes `_scan` hands it, one at a time."""
+
     def __init__(self) -> None:
         self.client = False
         self.context_tree = False
@@ -307,27 +373,21 @@ class _PathFinder(ast.NodeVisitor):
         self.scripts: set[str] = set()
         self.source = False
 
-    def visit_Call(self, node: ast.Call) -> None:
+    def call(self, node: ast.Call) -> None:
         called = node.func.attr if type(node.func) is ast.Attribute else ""
         if called in ("glob", "rglob"):
             patterns = [arg.value for arg in node.args if type(arg) is ast.Constant]
             self.source = self.source or any(str(value).endswith(".py") for value in patterns)
-        self.generic_visit(node)
 
-    def visit_Import(self, node: ast.Import) -> None:
+    def import_(self, node: ast.Import) -> None:
         # `import select_pytest_targets` after a sys.path insert names the script.
         self.scripts.update(alias.name for alias in node.names)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+    def import_from(self, node: ast.ImportFrom) -> None:
         if node.module and not node.level:
             self.scripts.add(node.module)
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        value = node.value
-        # A literal's value is any of str/bytes/int/float/complex/None/Ellipsis:
-        # a stdlib union this repo does not own, and only a str can be a path.
-        if not isinstance(value, str):  # py-org: allow-isinstance
-            return
+    def string(self, value: str) -> None:
         self.client = self.client or _is_client_path(value)
         self.context_tree = self.context_tree or _is_tree_path(value, CONTEXT_DIR)
         if value.endswith(".md"):
@@ -335,17 +395,47 @@ class _PathFinder(ast.NodeVisitor):
         if len(value) <= _MAX_NAME_LENGTH and value.strip() and not any(c.isspace() for c in value):
             self.scripts.add(value)
 
+    def names(self) -> _PathNames:
+        return _PathNames(
+            client=self.client,
+            context_tree=self.context_tree,
+            markdown=frozenset(self.markdown),
+            scripts=frozenset(self.scripts),
+            source=self.source,
+        )
+
+
+def _scan(tree: ast.AST, exports: Exports) -> tuple[set[str], _PathNames]:
+    """One walk of `tree` for both questions the graph asks of a file.
+
+    Asking them separately walked every file twice, once through a recursive
+    `NodeVisitor`; the two walks were most of `build_graph` (7.4s of the
+    selection over this repository, measured 2026-11-29).
+    """
+    found: set[str] = set()
+    finder = _PathFinder()
+    for node in ast.walk(tree):
+        kind = type(node)
+        if kind is ast.Constant:
+            # Only a str can be a path or a module name; a literal's other values
+            # (bytes, numbers, None, Ellipsis) are skipped.
+            if type(node.value) is str:
+                if node.value.startswith(f"{PACKAGE}."):
+                    found.add(node.value)
+                finder.string(node.value)
+        elif kind is ast.Call:
+            finder.call(node)
+        elif kind is ast.Import:
+            _import_names(node, exports, found)
+            finder.import_(node)
+        elif kind is ast.ImportFrom:
+            _import_names(node, exports, found)
+            finder.import_from(node)
+    return found, finder.names()
+
 
 def _path_names(tree: ast.AST) -> _PathNames:
-    finder = _PathFinder()
-    finder.visit(tree)
-    return _PathNames(
-        client=finder.client,
-        context_tree=finder.context_tree,
-        markdown=frozenset(finder.markdown),
-        scripts=frozenset(finder.scripts),
-        source=finder.source,
-    )
+    return _scan(tree, {})[1]
 
 
 def names_context_file(constants: frozenset[str], rel: str) -> bool:
@@ -460,6 +550,8 @@ class ImportGraph:
     #: module or test file -> what could name a script (see `_PathNames.scripts`)
     module_scripts: dict[str, frozenset[str]]
     test_scripts: dict[Path, frozenset[str]]
+    #: test helper (`tests.repo_paths`) -> the modules it imports, by name
+    helper_imports: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def build_graph(package_root: Path, test_root: Path) -> ImportGraph:
@@ -476,8 +568,8 @@ def build_graph(package_root: Path, test_root: Path) -> ImportGraph:
     module_markdown: dict[str, frozenset[str]] = {}
     module_scripts: dict[str, frozenset[str]] = {}
     for name, tree in trees.items():
-        module_edges[name] = _imported_modules(tree, exports) & nodes
-        names = _path_names(tree)
+        imported, names = _scan(tree, exports)
+        module_edges[name] = imported & nodes
         module_markdown[name] = names.markdown
         module_scripts[name] = names.scripts
 
@@ -488,9 +580,8 @@ def build_graph(package_root: Path, test_root: Path) -> ImportGraph:
     context_tests: set[Path] = set()
     source_tests: set[Path] = set()
     for py in sorted(test_root.rglob("test_*.py")):
-        tree = _parse(py)
-        test_edges[py] = _imported_modules(tree, exports) & nodes
-        names = _path_names(tree)
+        imported, names = _scan(_parse(py), exports)
+        test_edges[py] = imported & nodes
         test_markdown[py] = names.markdown
         test_scripts[py] = names.scripts
         if names.client:
@@ -499,6 +590,12 @@ def build_graph(package_root: Path, test_root: Path) -> ImportGraph:
             context_tests.add(py)
         if names.source:
             source_tests.add(py)
+
+    helper_imports = {
+        helper_module(py, test_root): _path_names(_parse(py)).scripts
+        for py in sorted(test_root.rglob("*.py"))
+        if not is_test_file(py.name)
+    }
 
     return ImportGraph(
         module_edges=module_edges,
@@ -510,6 +607,7 @@ def build_graph(package_root: Path, test_root: Path) -> ImportGraph:
         test_markdown=test_markdown,
         module_scripts=module_scripts,
         test_scripts=test_scripts,
+        helper_imports=helper_imports,
     )
 
 
@@ -575,6 +673,23 @@ class ChangeSet:
     #: changed files tests reach only by name: hook and repo scripts
     #: (`NARROWABLE_SCRIPT_DIRS`) and markdown outside `agent_context/` (`is_named_doc`)
     script_files: frozenset[str] = frozenset()
+    #: changed test helpers (`tests.repo_paths`): run their importers, not them
+    test_helpers: frozenset[str] = frozenset()
+    #: changed test fixtures, repo-relative (`is_test_fixture`)
+    fixture_files: frozenset[str] = frozenset()
+
+
+def _classify_test_path(repo: Path, rel: str, tests: set[Path], helpers: set[str]) -> None:
+    """A test file runs itself; a helper runs what imports it.
+
+    pytest collects nothing from a helper and fails the run (exit 5), and what
+    a helper can break is every test importing it, deleted or not. A deleted
+    test file cannot be run; its absence is not a gap.
+    """
+    if not is_test_file(Path(rel).name):
+        helpers.add(helper_module(repo / rel, repo / "server" / "tests"))
+    elif (repo / rel).exists():
+        tests.add(repo / rel)
 
 
 def classify(repo: Path, paths: list[str]) -> ChangeSet:
@@ -584,9 +699,14 @@ def classify(repo: Path, paths: list[str]) -> ChangeSet:
     client = False
     context_files: set[str] = set()
     script_files: set[str] = set()
+    test_helpers: set[str] = set()
+    fixture_files: set[str] = set()
     for rel in paths:
         if rel.startswith(f"{CLIENT_DIR}/"):
             client = True
+        elif is_test_fixture(rel):
+            # A deleted fixture still names the tests that opened it.
+            fixture_files.add(rel)
         elif rel.startswith(NARROWABLE_CONTEXT_TREES):
             context_files.add(rel)
         elif (
@@ -599,9 +719,7 @@ def classify(repo: Path, paths: list[str]) -> ChangeSet:
         elif not rel.startswith("server/") or not rel.endswith(".py"):
             continue
         elif rel.startswith("server/tests/"):
-            # A deleted test file cannot be run; its absence is not a gap.
-            if (repo / rel).exists():
-                tests.add(repo / rel)
+            _classify_test_path(repo, rel, tests, test_helpers)
         elif name := module_name(repo / rel, package_root):
             modules.add(name)
             if rel.endswith("/__init__.py"):
@@ -612,6 +730,8 @@ def classify(repo: Path, paths: list[str]) -> ChangeSet:
         client=client,
         context_files=frozenset(context_files),
         script_files=frozenset(script_files),
+        test_helpers=frozenset(test_helpers),
+        fixture_files=frozenset(fixture_files),
     )
 
 
@@ -645,7 +765,14 @@ def select_direct(repo: Path, paths: list[str]) -> list[Path]:
 
 
 def _needs_graph(changes: ChangeSet) -> bool:
-    return bool(changes.modules or changes.client or changes.context_files or changes.script_files)
+    return bool(
+        changes.modules
+        or changes.client
+        or changes.context_files
+        or changes.script_files
+        or changes.test_helpers
+        or changes.fixture_files
+    )
 
 
 def _select(
@@ -654,6 +781,8 @@ def _select(
     """Each selected test file and its distance from the change: 0 is changed itself."""
     selected = dict.fromkeys(_other_readers(repo, changes, graph), NEAREST_HOPS)
     selected |= module_hops(graph, changes.modules, limit)
+    for test, hops in helper_importers(graph, changes.test_helpers).items():
+        selected[test] = min(hops, selected.get(test, hops))
     return selected | dict.fromkeys(changes.tests, 0)
 
 
@@ -668,7 +797,24 @@ def _other_readers(repo: Path, changes: ChangeSet, graph: ImportGraph) -> set[Pa
         selected |= {test for test, imports in graph.test_edges.items() if imports & readers}
     if changes.script_files:
         selected |= _tests_reaching_scripts(graph, scripts_reaching(repo, changes.script_files))
+    if changes.fixture_files:
+        selected |= _tests_reading_fixtures(graph, changes.fixture_files)
     return selected
+
+
+def _tests_reading_fixtures(graph: ImportGraph, fixtures: frozenset[str]) -> set[Path]:
+    """Tests naming one of these fixtures, and tests importing a helper that names one."""
+    naming = {
+        test
+        for test, names in graph.test_scripts.items()
+        if any(names_context_file(names, rel) for rel in fixtures)
+    }
+    helpers = frozenset(
+        helper
+        for helper, names in graph.helper_imports.items()
+        if any(names_context_file(names, rel) for rel in fixtures)
+    )
+    return naming | helper_importers(graph, helpers).keys()
 
 
 def _source_readers(changes: ChangeSet, graph: ImportGraph) -> dict[Path, int]:
@@ -757,6 +903,51 @@ def _write_run_first(out: Path | None, repo: Path, tests: list[Path]) -> None:
         )
 
 
+def spread(tests: list[Path], count: int) -> list[Path]:
+    """`count` files evenly across `tests` sorted, first included: every k-th.
+
+    Deterministic, so a re-push after a fix runs the same files again.
+    """
+    ordered = sorted(tests)
+    if count >= len(ordered):
+        return ordered
+    return [ordered[i * len(ordered) // count] for i in range(count)]
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {value}")
+    return number
+
+
+def _budgeted(repo: Path, selected: list[Path], budget: int, why: str | None) -> list[Path]:
+    """At most `budget` files, and on stderr what that left out and why.
+
+    `why` is the reason a run without a budget would have been the full suite.
+    """
+    if why:
+        print(f"{why}; not running the full suite on a push (CI does)", file=sys.stderr)
+    if not selected:
+        everything = sorted((repo / "server" / "tests").rglob("test_*.py"))
+        sample = spread(everything, budget)
+        print(
+            f"budget: nothing narrower to run, so an even sample of {len(sample)} "
+            f"of {len(everything)} test files; CI runs the rest",
+            file=sys.stderr,
+        )
+        return sample
+    kept = selected[:budget]
+    if len(kept) < len(selected):
+        print(
+            f"budget: running the closest {len(kept)} of {len(selected)} selected "
+            f"test files; left {len(selected) - len(kept)} for CI, the first being "
+            f"{selected[budget].relative_to(repo).as_posix()}",
+            file=sys.stderr,
+        )
+    return kept
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, type=Path)
@@ -772,38 +963,52 @@ def main() -> int:
         action="store_true",
         help=f"keep only the tests within {NEAREST_HOPS} imports of the change (a push)",
     )
+    parser.add_argument(
+        "--budget",
+        type=_positive_int,
+        default=None,
+        help="print at most N files, closest first, and never ask for the full suite (a push)",
+    )
     args = parser.parse_args()
     repo = args.repo.resolve()
-
-    paths = changed_files(repo, args.base)
-    if not paths:
-        print(f"no diff against {args.base}", file=sys.stderr)
-        _write_run_first(args.run_first_out, repo, [])
-        return EXIT_RUN_EVERYTHING
-
-    reason = full_suite_reason(paths)
-    try:
-        selected = run_first(repo, paths, NEAREST_HOPS if args.nearest else None)
-    except UnexaminableError as exc:
-        # A module whose imports are unknown may be the only path from a test
-        # to the change, so no subset is honest — not even as an order.
-        if reason:
-            print(reason, file=sys.stderr)
-        print(f"cannot map the import graph: {exc}", file=sys.stderr)
-        _write_run_first(args.run_first_out, repo, [])
-        return EXIT_RUN_EVERYTHING
-    _write_run_first(args.run_first_out, repo, selected)
-    if reason:
-        print(reason, file=sys.stderr)
-        return EXIT_RUN_EVERYTHING
-    if not selected:
-        # More often a hole in the graph than a module nothing tests.
-        print("no test file reaches the changed modules", file=sys.stderr)
+    selected, why = _selection(repo, args.base, args.nearest, args.run_first_out)
+    if args.budget is not None:
+        selected = _budgeted(repo, selected, args.budget, why)
+    elif why:
+        print(why, file=sys.stderr)
         return EXIT_RUN_EVERYTHING
 
     for path in selected:
         print(path.relative_to(repo).as_posix())
     return EXIT_SELECTED
+
+
+def _selection(
+    repo: Path, base: str, nearest: bool, run_first_out: Path | None
+) -> tuple[list[Path], str | None]:
+    """The tests to run first, closest first, and why the run should be the
+    full suite instead, if it should."""
+    paths = changed_files(repo, base)
+    if not paths:
+        _write_run_first(run_first_out, repo, [])
+        return [], f"no diff against {base}"
+
+    reason = full_suite_reason(paths)
+    try:
+        selected = run_first(repo, paths, NEAREST_HOPS if nearest else None)
+    except UnexaminableError as exc:
+        # A module whose imports are unknown may be the only path from a test
+        # to the change, so no subset is honest — not even as an order.
+        _write_run_first(run_first_out, repo, [])
+        prefix = f"{reason}\n" if reason else ""
+        return [], f"{prefix}cannot map the import graph: {exc}"
+    _write_run_first(run_first_out, repo, selected)
+    if reason:
+        return selected, reason
+    if not selected:
+        # More often a hole in the graph than a module nothing tests.
+        return [], "no test file reaches the changed modules"
+    return selected, None
 
 
 if __name__ == "__main__":

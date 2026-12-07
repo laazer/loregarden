@@ -115,6 +115,10 @@ export interface ActiveRun extends RunLabels, RunEstimates {
    */
   repair_route?: string;
   repair_attempts?: number;
+  /** The run's latest line worth reading (its own words, a tool call); empty before it writes one. */
+  activity_text?: string;
+  /** Seconds since the run wrote any log line, reasoning included; null before its first. */
+  activity_quiet_seconds?: number | null;
 }
 
 export interface QueuedRun extends RunLabels, RunEstimates {
@@ -241,7 +245,7 @@ export interface QueueStatusSnapshot {
  * alongside each snapshot — see NOTIFIABLE_EVENTS in `queue_events.py`.
  */
 export interface QueueEvent {
-  type: "queue_promoted" | "run_completed" | "error";
+  type: "queue_promoted" | "run_completed" | "provider_switched" | "error";
   timestamp?: string;
   data?: {
     runId?: string;
@@ -253,6 +257,10 @@ export interface QueueEvent {
     ticketTitle?: string;
     stageKey?: string;
     agentId?: string;
+    /** `provider_switched` only: the provider the stage moved off, onto, and why. */
+    fromAdapter?: string;
+    toAdapter?: string;
+    cause?: string;
   };
 }
 

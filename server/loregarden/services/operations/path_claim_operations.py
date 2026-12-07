@@ -6,7 +6,8 @@ move a module can say so now, and every open sibling in its landing tree sees
 the claim in its next stage prompt (`agents.sibling_claims_context`).
 
 The reply names the siblings already claiming those files, so the agent learns
-of a collision while it can still choose a smaller change.
+of a collision while it can still choose a smaller change, and the in-flight
+ones its ticket now waits for (`services.sibling_overlap_order`).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from loregarden.services.operations.ticket_reads import TicketKey
 from loregarden.services.path_claims import declare_paths, paths_overlap, sibling_overlaps
 from loregarden.services.run_resolution import attributed_agent_run_id
 from loregarden.services.sibling_claims_view import SiblingClaimsView, sibling_claims_view
+from loregarden.services.sibling_overlap_order import order_on_claim
 from pydantic import Field
 from sqlmodel import Session
 
@@ -61,7 +63,15 @@ def _claim_paths(session: Session, call: PathsClaim, caller: Caller) -> dict[str
             ]
         )
     ]
-    return {"ok": True, "ticket": ticket.external_id, "claimed": claimed, "siblings": collisions}
+    ordering = order_on_claim(session, ticket)
+    return {
+        "ok": True,
+        "ticket": ticket.external_id,
+        "claimed": claimed,
+        "siblings": collisions,
+        # In-flight siblings this ticket now waits for, since they claimed first.
+        "waits_for": [o.sibling.external_id for o in ordering.ordered],
+    }
 
 
 def _sibling_claims(session: Session, key: TicketKey, _caller: Caller) -> SiblingClaimsView:

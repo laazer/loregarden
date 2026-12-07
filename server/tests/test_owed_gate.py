@@ -364,3 +364,17 @@ def test_the_invariant_ignores_a_stage_sent_back(db_session: Session, finished: 
     _builtin_run(db_session, finished, "spec", finished_at=utcnow())
 
     assert stages_left_ungated(db_session) == []
+
+
+def test_the_invariant_ignores_a_dispatch_past_a_stage_not_done(
+    db_session: Session, finished: Ticket
+):
+    """A stage sent back to pending has no finished work for a gate to judge."""
+    instance, stages = OrchestrationService(db_session)._resolve_stages(finished)
+    set_stage_status(finished, instance, stages, FINISHED, StageStatus.PENDING)
+    db_session.add(instance)
+    db_session.commit()
+
+    _builtin_run(db_session, finished, NEXT, finished_at=utcnow())
+
+    assert stages_left_ungated(db_session) == []

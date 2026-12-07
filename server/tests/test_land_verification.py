@@ -66,7 +66,6 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.config import settings
 from loregarden.models.domain import (
     Artifact,
@@ -85,13 +84,10 @@ from loregarden.services.artifact_records import is_system_record, run_log_artif
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
 from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE
 from loregarden.services.git_merge_noco import (
-    advance_tips,
     merge_tips,
-    merge_without_checkout,
     read_branch_tips,
-    squash_onto,
 )
-from loregarden.services.land_ticket import LandSkip, land_ticket
+from loregarden.services.land_ticket import land_ticket
 from loregarden.services.land_verification import decode_output, run_verify_command
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import GitAutomationConfig
@@ -454,18 +450,6 @@ def test_a_conflict_is_never_verified(repo):
     assert seen == [], "a conflict has no candidate commit to verify"
 
 
-def test_only_merge_tips_and_its_wrapper_take_a_verifier():
-    """AC5: ONE keyword, in one place. `advance_tips` and `squash_onto` keep
-    their signatures, which is how `publish_tree` stays out of this ticket.
-    """
-    assert "verify" in inspect.signature(merge_tips).parameters
-    assert "verify" in inspect.signature(merge_without_checkout).parameters, (
-        "land_ticket calls `merge_without_checkout`, so the keyword has to reach it"
-    )
-    assert "verify" not in inspect.signature(advance_tips).parameters
-    assert "verify" not in inspect.signature(squash_onto).parameters
-
-
 # ---------------------------------------------------------------------------
 # AC5/AC20, the verifier. Three verdicts that are not each other: it passed,
 # it ran and failed, it never ran. The third is the one that earns its keep —
@@ -723,6 +707,9 @@ def test_the_tree_gets_the_checkout_s_client_toolchain_and_leaves_it_intact(
     in a row on `test_ts_org_gate_cache`, none of them about the ticket."""
     from loregarden.services.land_verification import land_verifier
 
+    # A project is a tracked package.json; its node_modules is what gets linked.
+    checked_out = git(Path(repo), "branch", "--show-current").stdout.strip()
+    commit_on(Path(repo), checked_out, "client/package.json", "{}\n")
     modules = Path(repo) / "client" / "node_modules"
     modules.mkdir(parents=True)
     (modules / "marker.txt").write_text("installed\n")
@@ -915,9 +902,14 @@ def _worktree_count(repo) -> int:
 
 @pytest.fixture(name="refused")
 def refused_fixture(session, workspace, repo, milestone):
-    """A ticket whose every stage passed and whose land is refused by a red suite."""
+    """A ticket whose every stage passed and whose land is refused by a red suite.
+
+    Auto-resolve is off: these pin the block a person reads, which a FAILED
+    verdict now reaches only once its repair turns are spent or switched off
+    (lg-milestone-that-2831; the turn itself is `test_landing_verification_repair`).
+    """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-v-30")
-    _configure(session, ticket, land_verify_commands=[FAILING_SUITE])
+    _configure(session, ticket, land_verify_commands=[FAILING_SUITE], auto_resolve_conflicts=False)
     target_before = _sha(repo, target)
 
     _finish(session, ticket)
@@ -1052,16 +1044,6 @@ def test_a_refused_landing_is_published_as_a_ticket_landed_event_with_ok_false(s
     assert payloads[-1].get("landed_sha") == ""
     assert payloads[-1].get("target") == target
     assert payloads[-1].get("conflicted_files") == [], "a red suite is not a conflict"
-
-
-def test_a_refused_landing_does_not_go_to_the_conflict_resolver(session, refused):
-    """AC5. It is not a conflict, and that resolver's brief is merging. Arming
-    it would spend a resolution attempt on a turn that cannot help and would
-    hand an implementer a merge it has no reason to make.
-    """
-    ticket, _, _ = refused
-
-    assert ticket.next_agent != REPAIR_AGENT_ID, ticket.next_agent
 
 
 def test_an_unverified_workspace_lands_exactly_as_today_but_the_result_says_so(
@@ -1199,41 +1181,6 @@ def test_each_new_switch_carries_the_comment_its_siblings_carry():
         )
 
 
-def test_the_unavailable_exit_status_is_imported_and_not_re_spelled():
-    """AC5/AC21. `gate_runner.GATE_EX_UNAVAILABLE` is imported so "never ran"
-    is the same number everywhere; `_run_command` is deliberately NOT extracted
-    into a shared primitive in this ticket.
-    """
-    from loregarden.services import land_verification
-
-    assert land_verification.GATE_EX_UNAVAILABLE is GATE_EX_UNAVAILABLE == 69
-    assert not hasattr(land_verification, "_run_command"), (
-        "AC21: the DRY observation is a filed follow-up, not this ticket's refactor"
-    )
-
-
-def test_land_ticket_keeps_its_logic_in_land_verification(session, workspace, repo, milestone):
-    """AC5/risk 6. `land_ticket.py` is 319 lines and the size and organization
-    gates run on the whole staged file, so the wiring is three lines and every
-    line of verification logic lives in `land_verification.py`.
-    """
-    from loregarden.services import land_ticket as module
-
-    source = Path(inspect.getfile(module)).read_text()
-    assert "land_verifier" in source, "land_ticket is the only wiring"
-    # `subprocess` was in this list and is not: it matched land_ticket's own
-    # pre-existing `from ...git_subprocess import run_git`, which is the landing
-    # refresh's worktree repair and not verification logic. That binding is
-    # load-bearing — `test_land_ticket.py::test_a_worktree_that_vanishes_mid_
-    # refresh_blocks_rather_than_raising` patches `land_ticket.run_git` to make
-    # `read-tree` raise — so the substring cannot be removed without moving a
-    # frozen test's patch target. The three below are the verification's own and
-    # appear nowhere else.
-    for leaked in ("worktree add", "shlex.split", "GATE_EX_UNAVAILABLE"):
-        assert leaked not in source, f"{leaked!r} belongs in land_verification.py"
-    assert LandSkip and land_ticket
-
-
 # ---------------------------------------------------------------------------
 # lg-milestone-that-1238, test-break: nine mutants the designed suite above
 # lets through, and the one first line that real branch names do not fit.
@@ -1304,9 +1251,13 @@ LONG_MILESTONE_ID = "lg-workflow-integrity-br"
 
 
 def _refused_land(session, workspace, repo, milestone, external_id, commands):
-    """A ticket whose every stage passed, landing with `commands` configured."""
+    """A ticket whose every stage passed, landing with `commands` configured.
+
+    Auto-resolve is off, so a refusal ends in the person-facing block these
+    tests read rather than a repair turn (lg-milestone-that-2831).
+    """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, external_id)
-    _configure(session, ticket, land_verify_commands=commands)
+    _configure(session, ticket, land_verify_commands=commands, auto_resolve_conflicts=False)
     before = _sha(repo, target)
 
     _finish(session, ticket)

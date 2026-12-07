@@ -9,7 +9,7 @@ whatever `.first()` returned and a ticket staged in slot 3 could start in slot
 from unittest.mock import patch
 
 import pytest
-from loregarden.models.domain import AgentRun, AgentSlot, Workspace
+from loregarden.models.domain import AgentRun, AgentSlot, Ticket, Workspace
 from loregarden.services.parallel_queue import ParallelQueueService
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_ticket
@@ -292,3 +292,46 @@ async def test_finishing_a_run_starts_whatever_waited_behind_it(session, workspa
     # The queue drains on its own, rather than waiting for a hand-promote.
     dispatch.assert_called_once_with(waiting.id)
     assert _slot_for(session, waiting.id).slot_number == 1
+
+
+@pytest.mark.parametrize("policy", [True, False], ids=["worktree", "shared-checkout"])
+def test_a_run_gets_its_own_worktree_only_when_the_policy_asks(session, workspace, policy):
+    """The worktree is the workspace's `git.worktree` policy; with it the run is
+    stored pointing at its tree, without it nothing is cut and the run uses the
+    shared checkout."""
+    from loregarden.models.domain import Worktree, WorktreeState
+    from loregarden.services.orchestration_profile import GitAutomationConfig
+    from loregarden.services.parallel_run_service import ParallelRunService
+
+    run = _run(session, workspace.id, "run_tree")
+    ticket = session.get(Ticket, "ticket-1")
+    tree = Worktree(
+        workspace_id=workspace.id,
+        agent_run_id=run.id,
+        worktree_path="/tmp/tree",
+        branch="b",
+        state=WorktreeState.ACTIVE,
+    )
+    session.add(tree)
+    session.commit()
+    service = ParallelRunService(session)
+
+    with (
+        patch.object(service.orchestration, "start_run", return_value=run),
+        patch(
+            "loregarden.services.git_automation_config.resolve_git_automation",
+            return_value=GitAutomationConfig(worktree=policy),
+        ),
+        patch("loregarden.services.worktree_service.repo_path_for_workspace", return_value="."),
+        patch("loregarden.services.target_branch.resolve_target_branch", return_value="main"),
+        patch(
+            "loregarden.services.worktree_service.WorktreeService.create_worktree",
+            return_value=tree,
+        ) as create,
+    ):
+        _, worktree = service._prepare_parallel_run(ticket)
+
+    assert create.called is policy
+    assert worktree is (tree if policy else None)
+    session.expire_all()
+    assert session.get(AgentRun, run.id).worktree_id == (tree.id if policy else None)

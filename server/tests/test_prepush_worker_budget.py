@@ -19,6 +19,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
 from tests.repo_paths import REPO_ROOT
 
 SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
@@ -57,6 +58,33 @@ def test_the_default_leaves_cores_for_everything_else():
     assert 2 <= workers <= max(2, cores // 2), (
         f"budget {workers} on {cores} cores — a pre-push run should not claim the machine"
     )
+
+
+def _workers_for(files: int, env: dict[str, str]) -> str:
+    result = subprocess.run(
+        ["bash", "-c", f'source "{WORKERS_SH}"; workers_for_files {files}'],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", **env},
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+@pytest.mark.parametrize(("files", "expected"), [(1, "0"), (2, "0"), (3, "4"), (40, "4")])
+def test_a_run_of_one_or_two_files_takes_no_workers(files: int, expected: str):
+    """Each worker imports conftest before its first test, so one or two files
+    run in-process; three or more keep the budget (here an override of 4)."""
+    assert _workers_for(files, {"LOREGARDEN_TEST_WORKERS": "4"}) == expected
+
+
+def test_only_the_narrowed_server_run_sizes_its_workers_to_its_files():
+    """The full-suite run keeps the whole budget; the narrowed one asks for its
+    file count's. Both still pass `-n "$TEST_WORKERS"`."""
+    server = (SCRIPTS / "server-tests.sh").read_text()
+    full, narrowed = server.split('progress_step "pytest, full suite"')[1].split("else\n", 1)
+    assert "workers_for_files" not in full
+    assert 'TEST_WORKERS="$(workers_for_files "${#FILES[@]}")"' in narrowed
 
 
 def test_neither_runner_asks_for_every_core():

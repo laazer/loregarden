@@ -38,6 +38,19 @@ logger = logging.getLogger(__name__)
 #: that busy, and freeing it would over-book a box that is genuinely loaded.
 OCCUPYING = (DockerLeaseStatus.HELD, DockerLeaseStatus.ORPHANED)
 
+#: How far below the normal line the priority tier sits. Normal positions are
+#: tickets from a counter starting near zero; a prioritized waiter takes a fresh
+#: ticket from the same counter and is placed this far below it. Every priority
+#: position is therefore below every normal one, and priority waiters keep the
+#: order they were prioritized in. 2**40 tickets is centuries of claims.
+PRIORITY_BAND = 1 << 40
+
+
+def priority_position(ticket: int) -> int:
+    """Where a waiter holding counter `ticket` stands once it is prioritized."""
+    return ticket - PRIORITY_BAND
+
+
 #: The pools a claim is booked against. Docker containers run on the host, so a
 #: docker claim spends both; a host claim (a test suite) spends the host alone.
 CHARGED_POOLS: dict[CapacityPool, tuple[CapacityPool, ...]] = {
@@ -90,6 +103,10 @@ class Shortfall:
     resource: CapacityResource
     needed: float
     free: float
+    #: Busy cores outside the ledger counted as held for this claim
+    #: (`load_gate_cpus`), so `free` can be below ceiling - in_use. Without it a
+    #: board reading "5 available" beside "0 free" has no explanation.
+    outside_load: float = 0.0
 
     def as_dict(self) -> dict:
         return {
@@ -97,6 +114,7 @@ class Shortfall:
             "resource": self.resource.value,
             "needed": self.needed,
             "free": self.free,
+            "outside_load": self.outside_load,
         }
 
 
@@ -116,17 +134,33 @@ def load_gate_cpus(
     One function, so the drain's booking and the board's "N free" cannot
     disagree about whether load counted.
     """
-    if name is not CapacityPool.HOST or not settings.host_load_aware:
+    if name is not CapacityPool.HOST:
         return 0.0
-    if pool.external_cpus <= 0 or pool.held_cpus <= 0:
+    patience = load_patience_seconds(
+        lease,
+        external_cpus=pool.external_cpus,
+        held_cpus=pool.held_cpus,
+        now=now or datetime.now(timezone.utc),
+    )
+    return pool.external_cpus if patience > 0 else 0.0
+
+
+def load_patience_seconds(
+    lease: DockerLease, *, external_cpus: float, held_cpus: float, now: datetime
+) -> float:
+    """How much longer outside load counts against `lease`; 0 once it does not.
+
+    Takes the figures rather than the pool so the wait estimate can ask it of a
+    pool projected forward, and no estimate disagrees with the drain about when
+    a claim stops being held back.
+    """
+    if not settings.host_load_aware or external_cpus <= 0 or held_cpus <= 0:
         return 0.0
     if lease.cpus < settings.host_load_gate_min_cpus:
         return 0.0
     requested = as_utc(lease.requested_at)
-    waited = ((now or datetime.now(timezone.utc)) - requested).total_seconds() if requested else 0
-    if waited >= settings.host_load_patience_seconds:
-        return 0.0
-    return pool.external_cpus
+    waited = (now - requested).total_seconds() if requested else 0.0
+    return max(0.0, settings.host_load_patience_seconds - waited)
 
 
 def shortfalls(
@@ -144,14 +178,26 @@ def shortfalls(
     """
     load = load_gate_cpus(name, pool, lease, now=now)
     checks = (
-        (CapacityResource.CPUS, lease.cpus, pool.held_cpus + load, pool.ceiling_cpus),
-        (CapacityResource.MEMORY_MB, lease.memory_mb, pool.held_memory_mb, pool.ceiling_memory_mb),
-        (CapacityResource.SLOTS, booked(lease).count, pool.held_count, pool.ceiling_leases),
+        (CapacityResource.CPUS, lease.cpus, pool.held_cpus, load, pool.ceiling_cpus),
+        (
+            CapacityResource.MEMORY_MB,
+            lease.memory_mb,
+            pool.held_memory_mb,
+            0.0,
+            pool.ceiling_memory_mb,
+        ),
+        (CapacityResource.SLOTS, booked(lease).count, pool.held_count, 0.0, pool.ceiling_leases),
     )
     return [
-        Shortfall(pool=name, resource=resource, needed=needed, free=max(0, ceiling - held))
-        for resource, needed, held, ceiling in checks
-        if held + needed > ceiling
+        Shortfall(
+            pool=name,
+            resource=resource,
+            needed=needed,
+            free=max(0, round(ceiling - held - outside, 2)),
+            outside_load=outside,
+        )
+        for resource, needed, held, outside, ceiling in checks
+        if held + outside + needed > ceiling
     ]
 
 
@@ -236,6 +282,13 @@ def load_pool(session: Session, pool: CapacityPool = CapacityPool.DOCKER) -> Doc
     if row is None:  # pragma: no cover — the insert above either lands or raises
         raise RuntimeError(f"could not create the docker_capacity_pool row {row_id!r}")
     return row
+
+
+def read_pool(session: Session, pool: CapacityPool = CapacityPool.DOCKER) -> DockerCapacityPool:
+    """The pool's row, for a read: an unsaved empty one where none exists yet,
+    so reading the board creates nothing (`load_pool` creates it)."""
+    row_id = POOL_ROW_IDS[pool]
+    return session.get(DockerCapacityPool, row_id) or DockerCapacityPool(id=row_id)
 
 
 def pool_ceiling(pool: DockerCapacityPool) -> Ceiling:

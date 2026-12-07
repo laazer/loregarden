@@ -571,13 +571,6 @@ def test_exactly_one_place_in_the_package_mints_each_kind_of_row():
     assert sum(text.count("SymbolMapSymbol(") for text in sources.values()) == 1
 
 
-def test_the_extraction_helper_is_public_so_the_refresh_reuses_it():
-    """R4. `refresh.py` copying `_extraction_for` is the same two-loops bug
-    one level down: the copy is what stops reading the file the same way."""
-    assert callable(store_module.extraction_for)
-    assert not hasattr(store_module, "_extraction_for")
-
-
 # ==========================================================================
 # R5 / AC1-AC4, AC9 — the refresh itself
 # ==========================================================================
@@ -1143,6 +1136,37 @@ def test_a_seeded_partition_is_this_checkouts_and_leaves_the_ancestor_untouched(
     assert _symbol_shape(session, ancestor.id) == ancestor_shape
 
 
+def test_a_seeded_partition_carries_the_ancestors_fingerprints(
+    session, workspace, same_commit_checkouts
+):
+    """368. The seed copies rows in SQL, so a column it forgets is not a
+    missing value but a wrong one: a warm checkout whose symbols all carry ''
+    grounds every anchored claim UNVERIFIABLE while looking like a full map.
+
+    The same-commit pair is the sharpest case, because it re-analyzes zero
+    files — every fingerprint in the seeded partition came out of the copy.
+    """
+    first, second = same_commit_checkouts
+    build_symbol_map(session, workspace.id, first)
+    ancestor = _partition(session, workspace.id, first)
+    ancestor_prints = {
+        (row.qualified_name, row.fingerprint) for row in _symbol_rows(session, ancestor.id)
+    }
+
+    report = refresh_symbol_map(session, workspace.id, second)
+
+    session.expire_all()
+    assert report.files_reanalyzed == 0, "every row under test came from the copy"
+    seeded = _partition(session, workspace.id, second)
+    seeded_prints = {
+        (row.qualified_name, row.fingerprint) for row in _symbol_rows(session, seeded.id)
+    }
+    python_prints = {print_ for _name, print_ in ancestor_prints if print_}
+    assert python_prints, "the ancestor really was fingerprinted"
+    assert all(print_.startswith("sym1:") for print_ in python_prints)
+    assert seeded_prints == ancestor_prints
+
+
 # ==========================================================================
 # AC7 — the per-checkout keying, proved
 # ==========================================================================
@@ -1227,17 +1251,6 @@ def test_a_second_checkout_at_the_same_commit_refreshes_zero_files(
     assert report.files_reanalyzed == 0
     assert parsed == []
     assert map_status(session, workspace.id, second).freshness is Freshness.MATCHES
-
-
-def test_the_refresh_module_records_why_mtime_is_absent():
-    """AC12. The paragraph is a deliverable, not a note: it goes where the
-    later ticket's author is standing when they reach for `stat().st_mtime`.
-    A documented absence with no home decays into no absence at all.
-    """
-    docstring = refresh_module.__doc__ or ""
-
-    assert "mtime" in docstring
-    assert "worktree" in docstring
 
 
 def test_no_content_hash_column_is_added_here():

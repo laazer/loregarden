@@ -13,6 +13,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.workflow_routing import (
     apply_stage_route,
     previous_stage_key,
@@ -25,6 +26,7 @@ from loregarden.services.workflow_state import (
     set_stage_status,
 )
 from sqlmodel import Session, select
+from tests.factories import DEFAULT_CRITERIA
 
 
 def _blobert_transitions() -> list[dict[str, str]]:
@@ -99,6 +101,10 @@ def test_complete_stage_routes_upstream_via_api(client: TestClient, db_session: 
         workflow_stage_key="ac_gate",
         workflow_stage_status=StageStatus.RUNNING,
         next_agent="ac_gatekeeper",
+        # Runnable work: a criteria-less leaf is refused by every work driver,
+        # start_orchestration included (lg-work-model-2853 AC1), and this test is
+        # about where a reject ROUTES, not about whether the start is held.
+        acceptance_criteria_json=serialize_criteria(DEFAULT_CRITERIA),
     )
     db_session.add(ticket)
     db_session.commit()

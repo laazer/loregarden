@@ -23,7 +23,10 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.block_cause import BLOCK_REASONS_NAME_A_CAUSE
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
+from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
+from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.capacity_block_resume import (
     cleared_capacity_violations,
     resume_cleared_capacity_blocks,
@@ -34,11 +37,23 @@ from loregarden.services.capacity_blocks import (
 )
 from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
+from loregarden.services.closed_ticket_cards import (
+    CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
+)
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
+from loregarden.services.codex_pin_invariant import NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL
+from loregarden.services.decision_fold_invariant import QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
+from loregarden.services.diff_artifact_repair import DIFFS_SHOW_NO_DELETED_FILE_HEADER
+from loregarden.services.done_ticket_blocks import (
+    DONE_TICKETS_CARRY_NO_BLOCK,
+    WONT_DO_TICKETS_CARRY_NO_BLOCK,
+)
 from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
+from loregarden.services.external_run_boundary import EXTERNAL_RUNS_RECORD_THEIR_START
 from loregarden.services.finding_placement_checks import (
     follow_ups_under_their_source,
     unrecorded_children_of_a_run,
@@ -53,6 +68,7 @@ from loregarden.services.land_verification_receipt_writer import (
 )
 from loregarden.services.landing_carried_work import done_tickets_that_landed_nothing
 from loregarden.services.landing_refused import landings_retried_on_refused_tips
+from loregarden.services.landing_repair_invariant import FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN
 from loregarden.services.landing_survival_checks import landings_lost_from_their_branch
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
 from loregarden.services.learning_ledger_invariants import (
@@ -60,13 +76,19 @@ from loregarden.services.learning_ledger_invariants import (
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
 )
 from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_live_run_refusal
+from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
+from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
+from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.overlap_order_invariant import NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.parallel_queue import (
     last_lane_entry,
     record_ghost_reclaim,
     release_slot,
 )
+from loregarden.services.parent_gate_dispatch import PARENTS_RUN_THEIR_OWED_GATE
+from loregarden.services.parked_stage_resume import rerun_unasked_awaits, resume_stranded_stages
 from loregarden.services.proven_evidence_ledger import PROVEN_EVIDENCE_IS_NOT_HELD_OPEN
 from loregarden.services.queue_invariants import (
     HELD_REPAIRS_READ_IN_PROGRESS,
@@ -80,20 +102,34 @@ from loregarden.services.reference_survey.invariants import (
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
 )
+from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_IN_LOREGARDEN
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
 from loregarden.services.run_ending_invariants import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNS_COMPLETE_ONCE,
 )
 from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
+from loregarden.services.run_service import settle_stranded_stages
+from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 from loregarden.services.scope_invariants import (
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
 )
+from loregarden.services.sibling_overlap_strands import (
+    tickets_stranded_by_a_refused_overlap_wait,
+)
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
+from loregarden.services.stage_liveness import stranded_running_tickets
 from loregarden.services.stale_park_invariant import STALE_PARKS_ARE_CLOSED
+from loregarden.services.start_key_invariants import (
+    PARKED_STARTS_KEEP_THEIR_KEY,
+    UNSTARTED_RUNS_HOLD_NO_START_KEY,
+)
 from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
+from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
+from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
+from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
     retire_orphaned_partitions,
@@ -113,12 +149,13 @@ from loregarden.services.tree_publish_scheduler import (
     close_held_cards,
     published_cards_held,
 )
-from loregarden.services.unasked_awaits import block_unasked_awaits, unasked_awaits
+from loregarden.services.unasked_awaits import unasked_awaits
 from loregarden.services.unavailable_gate_blocks import (
     refile_as_harness,
     work_blocks_from_unavailable_gates,
 )
 from loregarden.services.ungated_stage_invariant import NO_STAGE_RUNS_PAST_AN_UNRUN_GATE
+from loregarden.services.unjudged_gate_invariant import UNJUDGED_GATES_CLOSE
 from loregarden.services.unpublished_trees import publish_trees as _publish_unpublished_trees
 from loregarden.services.unpublished_trees import violations as _unpublished_tree_violations
 from loregarden.services.unresolved_ledger import (
@@ -127,6 +164,9 @@ from loregarden.services.unresolved_ledger import (
 from loregarden.services.unresolved_ledger import (
     repair_unaudited_open_shrink as _repair_open_shrink_findings,
 )
+from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
+from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
+from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
 from loregarden.services.worktree_invariants import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     CHECKOUTS_KEEP_THEIR_BRANCH,
@@ -331,7 +371,8 @@ def _landed_with_uncommitted_work(session: Session) -> list[Violation]:
     found: list[Violation] = []
     for ticket, worktree in rows:
         workspace = workspace_for_ticket(session, ticket)
-        if workspace is None:
+        # A nightly canary lands nothing; its settle removes the tree whole.
+        if workspace is None or canary_run_for(session, ticket) is not None:
             continue
         try:
             paths = uncommitted_at_landing(session, ticket, workspace)
@@ -620,6 +661,54 @@ EVERY_BUSY_LANE_HAS_AN_OCCUPANT = Invariant(
 )
 
 
+def _stranded_running(session: Session) -> list[Violation]:
+    """`entered_at` is the ticket's `updated_at`: a stage row has no timestamp of its own."""
+    return [
+        Violation(
+            subject_id=ticket.id,
+            ticket_id=ticket.id,
+            entered_at=ticket.updated_at,
+            detail=f"{ticket.external_id} reads running at '{ticket.workflow_stage_key}' "
+            "with no agent run, orchestration or fan-out behind it",
+        )
+        for ticket in stranded_running_tickets(session)
+    ]
+
+
+def _rerun_stranded(session: Session, violations: Sequence[Violation]) -> int:
+    """Settle each as stranded (re-checked there), then re-run it on its retry budget.
+
+    A stage past its budget, or one an outside harness or a person's stop owns,
+    stays blocked with its settlement saying why.
+    """
+    settled = [
+        ticket.id
+        for violation in violations
+        for ticket in settle_stranded_stages(session, ticket_id=violation.subject_id)
+    ]
+    if settled:
+        resume_stranded_stages(session, ticket_ids=settled)
+    return len(settled)
+
+
+RUNNING_STAGES_HAVE_A_LIVE_RUN = Invariant(
+    name="running_stages_have_a_live_run",
+    ticket="lg-tickets-reach-2975",
+    statement=(
+        "no ticket's stage reads running without a live agent run, a live orchestration "
+        "or an open fan-out behind it"
+    ),
+    detect=_stranded_running,
+    repair=_rerun_stranded,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 5),
+    prevented_by=(
+        "server/tests/test_stage_liveness.py"
+        "::test_every_writer_of_running_leaves_something_live_behind"
+    ),
+)
+
+
 def _twinned(session: Session) -> list[Violation]:
     return [
         Violation(
@@ -710,6 +799,29 @@ NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN = Invariant(
     unrepaired_action=(
         "The run it names finished the work. Requeue the ticket, then start its drive "
         "again if its subtree should run on"
+    ),
+)
+
+
+NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT = Invariant(
+    name="no_ticket_is_stranded_by_a_refused_overlap_wait",
+    ticket="lg-workflow-integrity-2861",
+    statement=(
+        "no ticket is blocked because a Wait on an overlapping sibling was refused as a loop"
+    ),
+    detect=tickets_stranded_by_a_refused_overlap_wait,
+    # Report-only: the ticket goes first, and that means restarting its drive,
+    # which spends agent turns on work the operator may have set aside.
+    repair=None,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 1),
+    prevented_by=(
+        "server/tests/test_sibling_overlap_park.py"
+        "::test_wait_on_a_sibling_already_waiting_for_the_ticket_lets_it_go_first"
+    ),
+    unrepaired_action=(
+        "The sibling it names already waits for this ticket. Requeue the ticket at its "
+        "blocked stage, then start its orchestration so it runs first"
     ),
 )
 
@@ -924,9 +1036,9 @@ def _unasked_awaits(session: Session) -> list[Violation]:
     ]
 
 
-def _block_unasked_awaits(session: Session, violations: Sequence[Violation]) -> int:
+def _rerun_unasked_awaits(session: Session, violations: Sequence[Violation]) -> int:
     wanted = {v.subject_id for v in violations}
-    return block_unasked_awaits(
+    return rerun_unasked_awaits(
         session, [item for item in unasked_awaits(session) if item.ticket.id in wanted]
     )
 
@@ -939,7 +1051,9 @@ AWAITING_STAGES_ARE_ASKED = Invariant(
         "stage asking them"
     ),
     detect=_unasked_awaits,
-    repair=_block_unasked_awaits,
+    # Re-run, so the stage's own gate files the approval; blocked only when it
+    # cannot be re-run (lg-tickets-reach-2975).
+    repair=_rerun_unasked_awaits,
     reentry=InvariantReentry.DEFECT,
     since=date(2026, 10, 27),
     prevented_by=(
@@ -1259,7 +1373,10 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
+    DIFFS_SHOW_NO_DELETED_FILE_HEADER,
+    EXTERNAL_RUNS_RECORD_THEIR_START,
     QUEUED_OVERRIDES_APPLY,
+    RUNNING_STAGES_HAVE_A_LIVE_RUN,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     HELD_REPAIRS_READ_IN_PROGRESS,
@@ -1269,11 +1386,18 @@ INVARIANTS: tuple[Invariant, ...] = (
     UNAVAILABLE_GATES_ARE_NOT_WORK,
     CAPACITY_WAITS_ARE_NOT_WORK,
     CAPACITY_BLOCKS_RESUME,
+    UNRUN_GATES_RETRY,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
+    PARENTS_RUN_THEIR_OWED_GATE,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     RUN_FILINGS_ARE_FINDINGS,
     LANDINGS_SURVIVE_THEIR_BRANCH,
+    LANDING_RESOLVERS_HAVE_A_LOOP,
+    FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
+    NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
+    NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
+    RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
     LANDING_BLOCKS_CLEAR,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
     PUBLISH_CARDS_CLOSE,
@@ -1283,12 +1407,23 @@ INVARIANTS: tuple[Invariant, ...] = (
     TICKET_BRANCHES_HOLD_HISTORY,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
+    DONE_TICKETS_CARRY_NO_BLOCK,
+    WONT_DO_TICKETS_CARRY_NO_BLOCK,
+    BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
+    BLOCK_REASONS_NAME_A_CAUSE,
+    USAGE_LIMIT_BLOCKS_ARE_PARKED,
+    CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
+    CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
+    QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     AWAITING_STAGES_ARE_ASKED,
+    ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
     HELD_TICKETS_RESUME,
+    WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
+    NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     LANDED_WORK_IS_COMMITTED,
     LANDINGS_CARRY_THE_WORK,
@@ -1306,13 +1441,21 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDED_WORK_REACHES_THE_BASE,
     RUNS_COMPLETE_ONCE,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
+    TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     IDLE_TICKETS_ARE_HELD,
     STALE_PARKS_ARE_CLOSED,
+    REQUEUES_SUPERSEDE_EARLIER_REPORTS,
+    UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
+    STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
+    QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
     ORPHANED_SYMBOL_MAP_PARTITION,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
+    UNSTARTED_RUNS_HOLD_NO_START_KEY,
+    PARKED_STARTS_KEEP_THEIR_KEY,
+    NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
 )

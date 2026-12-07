@@ -23,6 +23,8 @@ jest.mock("../../api/client", () => {
       runs: jest.fn(),
       doneTicketShip: jest.fn(),
       monitorFindings: jest.fn(),
+      createBaxterChatSession: jest.fn(),
+      sendBaxterChatMessage: jest.fn(),
     },
   };
 });
@@ -637,6 +639,54 @@ describe("HomePage", () => {
       "Review what's waiting on me",
     );
     expect(screen.queryByText("Baxter chat")).not.toBeInTheDocument();
+    expect(sessionStorage.getItem(HOME_BAXTER_PROMPT_KEY)).toBeNull();
+  });
+
+  /**
+   * AC5 / AC12. A chip fills the composer and the composer does the sending, so
+   * there is exactly one hand-off to get right — and the keyboard reaches it
+   * because each chip is a real button, which Enter and Space activate without
+   * a handler of its own.
+   */
+  it("reaches a chip's prompt with no mouse, through the one hand-off a typed prompt uses", async () => {
+    renderHome();
+
+    const chips = [...document.querySelectorAll(".home-chip")];
+    expect(chips.length).toBeGreaterThan(1);
+    for (const chip of chips) {
+      expect(chip.tagName).toBe("BUTTON");
+      expect(chip).toBeEnabled();
+    }
+
+    const chip = screen.getByText("Triage the stuck tickets");
+    (chip as HTMLElement).focus();
+    expect(document.activeElement).toBe(chip);
+    fireEvent.click(chip);
+
+    // Nothing was handed off yet: the chip is a draft, not a send.
+    expect(sessionStorage.getItem(HOME_BAXTER_PROMPT_KEY)).toBeNull();
+
+    const composer = screen.getByLabelText("Message");
+    fireEvent.keyDown(composer, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(sessionStorage.getItem(HOME_BAXTER_PROMPT_KEY)).toBe("Triage the stuck tickets");
+      expect(screen.getByText("Baxter chat")).toBeInTheDocument();
+    });
+    // The hand-off is a stash and a navigation; the session belongs to the chat
+    // page's send, so Home mints nothing (AC3).
+    expect(mockedApi.createBaxterChatSession).not.toHaveBeenCalled();
+    expect(mockedApi.sendBaxterChatMessage).not.toHaveBeenCalled();
+  });
+
+  /** AC3. Opening or reloading Home is not a conversation. */
+  it("creates no chat session just for being visited", async () => {
+    renderHome();
+
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("What should we ship today?")).toBeInTheDocument(),
+    );
+    expect(mockedApi.createBaxterChatSession).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(HOME_BAXTER_PROMPT_KEY)).toBeNull();
   });
 

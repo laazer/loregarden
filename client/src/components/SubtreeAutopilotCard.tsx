@@ -1,22 +1,21 @@
 
-import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../api/client";
 import type { AutopilotTicketRef, SubtreeAutopilot, WorkItemType } from "../api/client";
 import type { AutopilotChange } from "../api/initiativeApi";
-import { AUTOPILOT_ACTION_LABEL, AUTOPILOT_PARALLEL_CHOICES, formatWhen } from "../lib/scheduleFormat";
+import { AUTOPILOT_ACTION_LABEL, formatWhen } from "../lib/scheduleFormat";
 import { workItemTypeLabel } from "../lib/workItemHierarchy";
 import { describeError } from "../state/toastStore";
-import { AutopilotTimingButton, AutopilotTimingSummary } from "./autopilot/AutopilotTiming";
+import { AutopilotControls } from "./autopilot/AutopilotControls";
+import { ticketAutopilotKey } from "./autopilot/ticketAutopilotKey";
+import { AutopilotTimingSummary } from "./autopilot/AutopilotTiming";
 import { Button } from "./ui/Button";
-import { Select } from "./ui/Select";
 import "./SubtreeAutopilotCard.css";
 
 /** Past this many, a list says "+N more" — a milestone can hold ~90 items. */
 const LIST_LIMIT = 5;
 
-const subtreeAutopilotKey = (ticketId: string) => ["ticket-autopilot", ticketId] as const;
 
 function RefList({
   title,
@@ -87,13 +86,8 @@ export function SubtreeAutopilotCard({
 }) {
   const qc = useQueryClient();
   const kind = workItemTypeLabel(workItemType).toLowerCase();
-  // Off, a picked number waits for "Turn on", which sends it with the switch.
-  // Running, a pick saves at once. Keyed by ticket so a draft never follows
-  // the card to another one.
-  const [draft, setDraft] = useState<{ ticketId: string; parallel: number } | null>(null);
-
   const query = useQuery({
-    queryKey: subtreeAutopilotKey(ticketId),
+    queryKey: ticketAutopilotKey(ticketId),
     queryFn: () => api.ticketAutopilot(ticketId),
     // What is running and ready moves whenever an item lands.
     refetchInterval: 30_000,
@@ -104,7 +98,7 @@ export function SubtreeAutopilotCard({
   const change = useMutation({
     meta: { errorTitle: "Change the autopilot" },
     mutationFn: (body: AutopilotChange) => api.setTicketAutopilot(ticketId, body),
-    onSuccess: (next) => qc.setQueryData(subtreeAutopilotKey(ticketId), next),
+    onSuccess: (next) => qc.setQueryData(ticketAutopilotKey(ticketId), next),
   });
 
   const view = query.data;
@@ -133,14 +127,6 @@ export function SubtreeAutopilotCard({
   }
 
   const { autopilot, running_above: runningAbove } = view;
-  const drafted = draft?.ticketId === ticketId ? draft.parallel : null;
-  const parallel = autopilot.enabled ? autopilot.max_parallel : (drafted ?? autopilot.max_parallel);
-  const onTitle = !autopilot.available
-    ? "The autopilot does not run on a sandbox server"
-    : autopilot.enabled
-      ? "Already on"
-      : `Start this ${kind}'s ready items, up to ${parallel} at once`;
-
   return (
     <section className="state-card subtree-autopilot" aria-labelledby="subtree-autopilot-title" aria-busy={busy}>
       <div className="subtree-autopilot-head">
@@ -151,47 +137,17 @@ export function SubtreeAutopilotCard({
           <p className="subtree-autopilot-muted">{statusLine(view, kind)}</p>
           <AutopilotTimingSummary view={autopilot} className="subtree-autopilot-muted" />
         </div>
-        <div className="subtree-autopilot-controls">
-          <Select
-            aria-label="Most items the autopilot runs at once"
-            className="subtree-autopilot-select"
-            value={String(parallel)}
-            disabled={busy}
-            onChange={(e) => {
-              const picked = Number(e.target.value);
-              if (autopilot.enabled) change.mutate({ max_parallel: picked });
-              else setDraft({ ticketId, parallel: picked });
-            }}
-          >
-            {AUTOPILOT_PARALLEL_CHOICES.map((n) => (
-              <option key={n} value={n}>
-                {n} at once
-              </option>
-            ))}
-          </Select>
-          <Button
-            variant="primary"
-            compact
-            disabled={busy || !autopilot.available || autopilot.enabled}
-            title={onTitle}
-            onClick={() => change.mutate({ enabled: true, max_parallel: parallel })}
-          >
-            Turn on
-          </Button>
-          <Button
-            variant="secondary"
-            compact
-            disabled={busy || !autopilot.enabled}
-            title={autopilot.enabled ? "Finish what is running, then stop: queued tickets that have not started wait until it is turned back on" : "Already off"}
-            onClick={() => {
-              setDraft(null);
-              change.mutate({ enabled: false });
-            }}
-          >
-            Turn off
-          </Button>
-          <AutopilotTimingButton view={autopilot} busy={busy} onSave={(next) => change.mutateAsync(next)} />
-        </div>
+        <AutopilotControls
+          scopeId={ticketId}
+          view={autopilot}
+          busy={busy}
+          unit="items"
+          onTitle={(parallel) => `Start this ${kind}'s ready items, up to ${parallel} at once`}
+          className="subtree-autopilot-controls"
+          selectClassName="subtree-autopilot-select"
+          onChange={(body) => change.mutate(body)}
+          onTiming={(body) => change.mutateAsync(body)}
+        />
       </div>
 
       {autopilot.available ? null : (

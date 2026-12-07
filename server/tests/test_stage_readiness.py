@@ -14,16 +14,20 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from loregarden.db.versions.stage_required_inputs import m_stage_required_inputs
+from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
     AgentRun,
     DomainEvent,
     EventType,
     OrchestrationRun,
+    OrchestratorDecision,
     RunStatus,
     StageInput,
     StageStatus,
@@ -33,6 +37,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
+from loregarden.services import stage_readiness
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.orchestration import OrchestrationService
@@ -42,6 +47,7 @@ from loregarden.services.stage_readiness import (
     StageInputsMissing,
     missing_inputs,
     readiness_counts,
+    unchanged_since,
 )
 from loregarden.services.ticket_worktree import TicketCheckout
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -222,6 +228,48 @@ def test_a_stage_that_declares_nothing_is_never_checked(db_session, ticket, chec
     assert missing_inputs(db_session, ticket, _stage(db_session, ticket, "implement")) == []
 
 
+def test_a_ticket_whose_work_lands_elsewhere_needs_no_diff(db_session, ticket, checkout):
+    """An empty branch the ticket says is empty on purpose is not a missing input.
+
+    lg-carry-product-887 created another repository and was forbidden any
+    change here; its empty branch blocked verify with nothing able to clear it.
+    """
+    ticket.no_diff_reason = "The deliverable is the tinkercg repository; no loregarden change."
+    for key in ("verify", "review"):
+        assert missing_inputs(db_session, ticket, _stage(db_session, ticket, key)) == []
+    # The declaration waives the diff, not the criteria.
+    ticket.acceptance_criteria_json = "[]"
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert missing.input is StageInput.ACCEPTANCE_CRITERIA
+
+
+def test_the_missing_diff_names_the_declaration_that_waives_it(db_session, ticket, checkout):
+    [missing] = missing_inputs(db_session, ticket, _stage(db_session, ticket, "verify"))
+    assert "no_diff_reason" in missing.remedy
+
+
+def test_no_diff_reason_is_written_and_read_through_the_ticket_tools(db_session, ticket, checkout):
+    reason = "The deliverable is the tinkercg repository; no loregarden change."
+    execute_tool(
+        db_session,
+        "loregarden_update_ticket",
+        normalize_tool_arguments(
+            "loregarden_update_ticket", {"ticket_id": ticket.id, "no_diff_reason": f" {reason} "}
+        ),
+    )
+    read = json.loads(
+        execute_tool(
+            db_session,
+            "loregarden_get_ticket",
+            normalize_tool_arguments("loregarden_get_ticket", {"ticket_id": ticket.id}),
+        )
+    )
+    assert read["no_diff_reason"] == reason
+    db_session.refresh(ticket)
+    assert not before_next_stage(db_session, _orch_run(db_session, ticket), ticket)
+    assert _decisions(db_session, ticket, "stage_inputs_missing") == []
+
+
 # --- AC1: not spawned -----------------------------------------------------
 
 
@@ -385,6 +433,31 @@ def test_blocks_and_carries_are_counted_per_stage_with_the_tokens_spared(
     assert counts["review"].tokens_saved == 2100
 
 
+def test_counts_since_a_moment_leave_out_decisions_made_before_it(db_session: Session):
+    then = datetime(2026, 1, 1)
+    for created_at in (then - timedelta(seconds=1), then, then + timedelta(days=1)):
+        db_session.add(
+            DomainEvent(
+                type=EventType.ORCHESTRATOR_DECISION,
+                payload_json=json.dumps(
+                    {
+                        "decision": OrchestratorDecision.STAGE_INPUTS_MISSING.value,
+                        "stage_key": "verify",
+                        "tokens_saved": None,
+                    }
+                ),
+                created_at=created_at,
+            )
+        )
+    db_session.commit()
+
+    (everything,) = readiness_counts(db_session)
+    (recent,) = readiness_counts(db_session, since=then)
+
+    assert everything.inputs_missing == 3
+    assert recent.inputs_missing == 2
+
+
 # --- the migration --------------------------------------------------------
 
 
@@ -423,3 +496,13 @@ def test_the_migration_declares_inputs_by_role_and_leaves_edits_alone(db_session
         StageInput.DIFF,
         StageInput.ACCEPTANCE_CRITERIA,
     ]
+
+
+def test_unchanged_since_says_nothing_for_a_ticket_with_no_workspace(db_session, ticket):
+    run = SimpleNamespace(start_head_sha="a" * 40, start_dirty_paths_json="[]")
+    with (
+        patch.object(stage_readiness, "workspace_for_ticket", return_value=None),
+        patch.object(stage_readiness, "resolve_ticket_checkout") as checkout,
+    ):
+        assert unchanged_since(db_session, ticket, run) is None
+    checkout.assert_not_called()

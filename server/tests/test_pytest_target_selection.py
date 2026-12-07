@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from tests.repo_paths import REPO_ROOT
+from tests.source_ast import trees_reused_by
 
 _ROOT = REPO_ROOT
 _SELECTOR = _ROOT / ".lefthook" / "scripts" / "select_pytest_targets.py"
@@ -42,6 +43,7 @@ selector = _load()
         "server/tests/conftest.py",
         "server/tests/factories.py",
         "server/tests/worktree_helpers.py",
+        "server/tests/hermetic.gitconfig",
         "server/pyproject.toml",
         "server/loregarden/data/seed.json",
         ".gitignore",
@@ -67,8 +69,10 @@ def test_a_repo_file_read_by_name_selects_the_tests_naming_it(chain_repo: Path, 
     assert _names(selector.select(chain_repo, [name])) == {"test_hook.py", "test_gate.py"}
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_the_hook_config_selects_the_tests_that_check_it():
-    selected = _names(selector.select(_ROOT, ["lefthook.yml"]))
+    with trees_reused_by(selector):
+        selected = _names(selector.select(_ROOT, ["lefthook.yml"]))
     assert {
         "test_lefthook_hook_order.py",
         "test_lefthook_globs.py",
@@ -90,6 +94,7 @@ def test_the_hook_config_selects_the_tests_that_check_it():
         ["scripts/reload-backend.sh", "server/loregarden/services/doctor.py"],
         ["CLAUDE.md"],
         [".github/pull_request_template.md", "docs/tauri.md"],
+        ["server/tests/fixtures/run_75d1f3_tool_calls.jsonl"],
     ],
 )
 def test_mappable_change_is_narrowed(paths):
@@ -167,6 +172,81 @@ def test_deleted_test_file_is_not_selected(fake_repo: Path):
     """pytest reports a missing path as an error, and a stale name would abort the run."""
     selected = selector.select(fake_repo, ["server/tests/test_gone.py"])
     assert selected == []
+
+
+@pytest.fixture
+def helper_repo(fake_repo: Path) -> Path:
+    """Two helpers, one built on the other, each with a test importing it."""
+    tests = fake_repo / "server" / "tests"
+    (tests / "base_helpers.py").write_text("BASE = 1\n", encoding="utf-8")
+    (tests / "built_helpers.py").write_text(
+        "from tests.base_helpers import BASE\n\nBUILT = BASE\n", encoding="utf-8"
+    )
+    (tests / "test_base.py").write_text(
+        "from tests.base_helpers import BASE\n\ndef test_b():\n    assert BASE\n",
+        encoding="utf-8",
+    )
+    (tests / "test_built.py").write_text(
+        "from tests.built_helpers import BUILT\n\ndef test_c():\n    assert BUILT\n",
+        encoding="utf-8",
+    )
+    return fake_repo
+
+
+def test_a_changed_helper_runs_its_importers_not_itself(helper_repo: Path):
+    """pytest collects nothing from a helper and exits 5: listing one failed the push."""
+    selected = selector.select(helper_repo, ["server/tests/built_helpers.py"])
+    assert _names(selected) == {"test_built.py"}
+
+
+def test_a_helper_reaches_tests_through_the_helpers_importing_it(helper_repo: Path):
+    ranked = selector.run_first(helper_repo, ["server/tests/base_helpers.py"])
+    assert [p.name for p in ranked] == ["test_base.py", "test_built.py"]
+
+
+def test_a_deleted_helper_still_runs_what_imported_it(helper_repo: Path):
+    (helper_repo / "server" / "tests" / "built_helpers.py").unlink()
+    selected = selector.select(helper_repo, ["server/tests/built_helpers.py"])
+    assert _names(selected) == {"test_built.py"}
+
+
+_FIXTURE = "server/tests/fixtures/run_tool_calls.jsonl"
+
+
+def test_a_fixture_selects_the_tests_naming_it_and_the_importers_of_helpers_naming_it(
+    helper_repo: Path,
+):
+    """lg-hive-office-2784: two new fixture files sent its landing to the full suite."""
+    tests = helper_repo / "server" / "tests"
+    (tests / "test_payload.py").write_text(
+        'from pathlib import Path\n\nPAYLOAD = Path(__file__).parent / "fixtures" / '
+        '"run_tool_calls.jsonl"\n',
+        encoding="utf-8",
+    )
+    (tests / "base_helpers.py").write_text(
+        'FIXTURES = "fixtures"\nRUN = "run_tool_calls.jsonl"\n', encoding="utf-8"
+    )
+    selected = selector.select(helper_repo, [_FIXTURE])
+    assert _names(selected) == {"test_payload.py", "test_base.py", "test_built.py"}
+
+
+def test_a_deleted_fixture_still_selects_what_named_it(helper_repo: Path):
+    tests = helper_repo / "server" / "tests"
+    (tests / "test_payload.py").write_text('RUN = "run_tool_calls.jsonl"\n', encoding="utf-8")
+    assert _names(selector.select(helper_repo, [_FIXTURE])) == {"test_payload.py"}
+
+
+def test_every_file_conftest_names_under_the_tests_tree_changes_every_test():
+    """A fixture conftest reads is not a fixture: changing it changes every test."""
+    tests = _ROOT / "server" / "tests"
+    conftest = (tests / "conftest.py").read_text(encoding="utf-8")
+    named = {
+        path.name
+        for path in tests.rglob("*")
+        if path.is_file() and path.suffix != ".py" and path.name in conftest
+    }
+    assert named, "conftest names no data file: this test checks nothing"
+    assert named <= selector._SHARED_TEST_FILES
 
 
 @pytest.fixture
@@ -310,9 +390,11 @@ def test_a_packages_own_file_reaches_everything_imported_from_it(hub_repo: Path)
 
 
 @pytest.mark.parametrize(
-    ("named_base", "reach"), [("", "--nearest"), ("origin/main", "")], ids=["push", "landing"]
+    ("named_base", "reach"),
+    [("", "--nearest --budget 40"), ("origin/main", "--nearest --budget 300")],
+    ids=["push", "landing"],
 )
-def test_a_push_runs_the_nearest_and_a_named_range_runs_the_whole_reach(named_base, reach):
+def test_a_push_and_a_landing_run_the_nearest_each_on_its_own_budget(named_base, reach):
     result = subprocess.run(
         ["bash", "-euc", 'source "$0"; printf "%s" "${SELECT_REACH[@]+${SELECT_REACH[*]}}"']
         + [str(_ROOT / ".lefthook" / "scripts" / "push-base.sh")],
@@ -326,6 +408,49 @@ def test_a_push_runs_the_nearest_and_a_named_range_runs_the_whole_reach(named_ba
         text = (_ROOT / ".lefthook" / "scripts" / script).read_text(encoding="utf-8")
         calls = [line for line in text.splitlines() if "--repo " in line and "--base " in line]
         assert calls and all('${SELECT_REACH[@]+"${SELECT_REACH[@]}"}' in line for line in calls)
+
+
+def _source_push_base(**env: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "-euc", 'source "$0"; printf "%s" "${SELECT_REACH[*]}"']
+        + [str(_ROOT / ".lefthook" / "scripts" / "push-base.sh")],
+        capture_output=True,
+        text=True,
+        env=_SCRUBBED_ENV | {"LOREGARDEN_TESTS_BASE": ""} | env,
+        check=False,
+    )
+
+
+def test_a_push_takes_its_file_budget_from_the_environment():
+    result = _source_push_base(LOREGARDEN_PUSH_TEST_FILES="7")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "--nearest --budget 7"
+
+
+@pytest.mark.parametrize("budget", ["0", "-3", "forty", "4 0", "1.5"])
+def test_a_bad_push_file_budget_fails_the_push(budget):
+    result = _source_push_base(LOREGARDEN_PUSH_TEST_FILES=budget)
+    assert result.returncode != 0
+    assert "LOREGARDEN_PUSH_TEST_FILES" in result.stderr
+
+
+def test_a_landing_takes_its_file_budget_from_the_environment_and_ignores_the_pushes():
+    result = _source_push_base(
+        LOREGARDEN_TESTS_BASE="origin/main",
+        LOREGARDEN_LAND_TEST_FILES="120",
+        LOREGARDEN_PUSH_TEST_FILES="7",
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "--nearest --budget 120"
+
+
+@pytest.mark.parametrize("budget", ["0", "-3", "forty", "4 0", "1.5"])
+def test_a_bad_landing_file_budget_refuses_to_run(budget):
+    result = _source_push_base(
+        LOREGARDEN_TESTS_BASE="origin/main", LOREGARDEN_LAND_TEST_FILES=budget
+    )
+    assert result.returncode != 0
+    assert "LOREGARDEN_LAND_TEST_FILES" in result.stderr
 
 
 @pytest.fixture
@@ -709,6 +834,18 @@ def test_cli_runs_everything_when_nothing_is_reachable(git_repo: Path):
     assert "no test file reaches" in result.stderr
 
 
+def test_cli_runs_everything_for_a_fixture_no_test_names(git_repo: Path):
+    fixture = git_repo / "server" / "tests" / "fixtures" / "orphan.json"
+    fixture.parent.mkdir()
+    fixture.write_text("{}\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-qm", "add an unread fixture")
+
+    result = _run_cli(git_repo, "HEAD~1")
+    assert result.returncode == selector.EXIT_RUN_EVERYTHING
+    assert "no test file reaches" in result.stderr
+
+
 def test_cli_runs_everything_on_an_empty_diff(git_repo: Path):
     result = _run_cli(git_repo, "HEAD")
     assert result.returncode == selector.EXIT_RUN_EVERYTHING
@@ -737,6 +874,127 @@ def test_cli_runs_everything_when_a_module_cannot_be_parsed(git_repo: Path, body
     assert result.returncode == selector.EXIT_RUN_EVERYTHING, result.stdout
     assert "middle.py" in result.stderr, result.stderr
     assert result.stdout == "", result.stdout
+
+
+# --------------------------------------------------------------------------- #
+# --budget: a push never asks for the full suite
+# --------------------------------------------------------------------------- #
+
+
+def test_a_budget_keeps_the_closest_files(chain_repo: Path):
+    _git(chain_repo, "init", "-q", ".")
+    _git(chain_repo, "config", "user.email", "t@example.com")
+    _git(chain_repo, "config", "user.name", "t")
+    _git(chain_repo, "add", "-A")
+    _git(chain_repo, "commit", "-qm", "base")
+    (chain_repo / "server" / "loregarden" / "base.py").write_text("X = 1\n", encoding="utf-8")
+    _git(chain_repo, "commit", "-aqm", "change base")
+
+    result = _run_cli(chain_repo, "HEAD~1", "--budget", "3")
+
+    assert result.returncode == selector.EXIT_SELECTED, result.stderr
+    assert result.stdout.split() == [
+        "server/tests/test_base.py",
+        "server/tests/test_one.py",
+        "server/tests/test_two.py",
+    ]
+    assert "3 of 4" in result.stderr and "test_three.py" in result.stderr
+
+
+def test_a_budget_wider_than_the_selection_changes_nothing(git_repo: Path):
+    leaf = git_repo / "server" / "loregarden" / "services" / "leaf.py"
+    leaf.write_text("VALUE = 2\n", encoding="utf-8")
+    _git(git_repo, "commit", "-aqm", "change leaf")
+
+    result = _run_cli(git_repo, "HEAD~1", "--budget", "40")
+
+    assert result.returncode == selector.EXIT_SELECTED, result.stderr
+    assert result.stdout.split() == _run_cli(git_repo, "HEAD~1").stdout.split()
+    assert result.stderr == ""
+
+
+def test_an_unmappable_path_runs_what_the_rest_of_the_diff_reaches(git_repo: Path):
+    (git_repo / ".gitignore").write_text("x: 1\n", encoding="utf-8")
+    leaf = git_repo / "server" / "loregarden" / "services" / "leaf.py"
+    leaf.write_text("VALUE = 2\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-qm", "touch repo config and leaf")
+
+    result = _run_cli(git_repo, "HEAD~1", "--budget", "1")
+
+    assert result.returncode == selector.EXIT_SELECTED, result.stderr
+    assert result.stdout.split() == ["server/tests/test_dynamic.py"]
+    assert ".gitignore" in result.stderr
+
+
+def _commit_unmappable(repo: Path) -> str:
+    (repo / ".gitignore").write_text("x: 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "touch repo config")
+    return "HEAD~1"
+
+
+def _commit_orphan(repo: Path) -> str:
+    (repo / "server" / "loregarden" / "services" / "orphan.py").write_text("X = 1\n", "utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "add orphan module")
+    return "HEAD~1"
+
+
+def _commit_unparseable(repo: Path) -> str:
+    pkg = repo / "server" / "loregarden" / "services"
+    (pkg / "middle.py").write_text("from loregarden.services.leaf import VALUE\ndef (:\n", "utf-8")
+    (pkg / "leaf.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _git(repo, "commit", "-aqm", "break middle, change leaf")
+    return "HEAD~1"
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (_commit_unmappable, ".gitignore"),
+        (_commit_orphan, "no test file reaches"),
+        (lambda repo: "HEAD", "no diff against HEAD"),
+        (_commit_unparseable, "middle.py"),
+    ],
+    ids=["unmappable", "nothing-reachable", "empty-diff", "unparseable"],
+)
+def test_a_budget_samples_the_suite_where_it_would_have_run_everything(git_repo, change, why):
+    for extra in range(3):
+        (git_repo / "server" / "tests" / f"test_extra_{extra}.py").write_text(
+            "def test_e():\n    pass\n", encoding="utf-8"
+        )
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-qm", "more tests")
+    base = change(git_repo)
+
+    result = _run_cli(git_repo, base, "--budget", "2")
+
+    assert result.returncode == selector.EXIT_SELECTED, result.stderr
+    assert result.stdout.split() == [
+        "server/tests/test_dynamic.py",
+        "server/tests/test_extra_2.py",
+    ]
+    assert why in result.stderr
+    assert "sample of 2 of 6" in result.stderr
+
+
+def test_the_spread_is_even_deterministic_and_starts_at_the_first():
+    tests = [Path(f"test_{n:02d}.py") for n in range(10)]
+    picked = selector.spread(list(reversed(tests)), 3)
+    assert picked == [tests[0], tests[3], tests[6]]
+    assert selector.spread(tests, 3) == picked
+    assert selector.spread(tests, 10) == tests
+    assert selector.spread(tests, 25) == tests
+    assert selector.spread(tests, 1) == [tests[0]]
+
+
+@pytest.mark.parametrize("budget", ["0", "-1", "x"])
+def test_a_budget_must_be_a_positive_integer(git_repo: Path, budget: str):
+    result = _run_cli(git_repo, "HEAD", "--budget", budget)
+    assert result.returncode == 2
+    assert "--budget" in result.stderr and "unrecognized" not in result.stderr
+    assert result.stdout == ""
 
 
 def test_cli_narrows_a_change_to_agent_prose(prose_repo: Path):

@@ -15,9 +15,11 @@ from typing import Any
 from loregarden.models.domain import Ticket, WorkflowStageView
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.dependency_readiness import unmet_prerequisites_for_start
+from loregarden.services.intervention_guard import guard_summary
 from loregarden.services.kept_code import ticket_kept_code
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.piece_model import piece_fields_of
 from loregarden.services.stage_shape import current_stage_shape
 from loregarden.services.studio_routing import ticket_stage_agent
 from loregarden.services.ticket_dependencies import TicketDependencyService
@@ -160,6 +162,8 @@ def ticket_body(ticket: Ticket) -> dict[str, Any]:
         # What the spec ruled out, with reasons: a finding on one of these is
         # not new scope unless the reason is wrong.
         "out_of_scope": load_criteria(ticket.out_of_scope_json),
+        # Why the branch changes nothing by design; "" when it should change something.
+        "no_diff_reason": ticket.no_diff_reason,
     }
 
 
@@ -186,7 +190,10 @@ def ticket_brief(session: Session, ticket: Ticket) -> dict[str, Any]:
         # as a state change at 19:26 on lg-milestone-that-2196.
         ticket_state_for_read(session, ticket)
         | ticket_body(ticket)
+        | piece_fields_of(ticket)
         | {"documents": document_index(session, ticket)}
         # Modules nothing imports yet that say they wait for this ticket.
         | ticket_kept_code(session, ticket)
+        # Interventions a person resolved that name this ticket as their guard.
+        | guard_summary(session, ticket)
     )

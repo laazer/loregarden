@@ -1,4 +1,5 @@
 import type { ChatPart, LaterUserReply, UnknownPart } from "./primitives/types";
+import type { ChatAttachment } from "../../api/chatTypes";
 
 export interface ChatMessageView {
   id: string;
@@ -7,6 +8,8 @@ export interface ChatMessageView {
   created_at?: string;
   display_content?: string;
   parts?: Array<ChatPart | UnknownPart>;
+  /** Files the operator sent with a turn; Home Baxter user turns only. */
+  attachments?: ChatAttachment[];
 }
 
 export function chatRoleLabel(role: string, assistantLabel = "Assistant"): string {

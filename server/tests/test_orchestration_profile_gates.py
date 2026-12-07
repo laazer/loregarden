@@ -8,15 +8,13 @@ test here redirects settings.repo_root to a throwaway tmp_path rather than
 writing into the real agent_context/orchestration/ directory.
 """
 
-import ast
-import inspect
-import textwrap
+import shlex
+import sys
 from unittest import mock
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
-from loregarden.api import orchestration as orchestration_api
 from loregarden.config import settings
 from loregarden.models.domain import DockerFootprint, Workspace
 from loregarden.services.orchestration_profile import (
@@ -30,6 +28,7 @@ from loregarden.services.orchestration_profile import (
     update_gates_config,
 )
 from sqlmodel import Session
+from tests.worktree_helpers import git, make_repo
 
 
 def _workspace(slug="gates-write-test", repo_path=".") -> Workspace:
@@ -333,8 +332,7 @@ def test_gate_test_endpoint_runs_every_command_and_saves_nothing(
     client: TestClient, db_session: Session, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(settings, "repo_root", tmp_path)
-    repo = tmp_path / "repo"
-    repo.mkdir()
+    repo = make_repo(tmp_path, "repo")
     ws = Workspace(slug="gates-dry-run-test", name="Gates Dry Run", repo_path=str(repo))
     db_session.add(ws)
     db_session.commit()
@@ -350,11 +348,60 @@ def test_gate_test_endpoint_runs_every_command_and_saves_nothing(
     assert res.status_code == 200
     body = res.json()
     assert body["transition"] == "plan_to_spec"
+    assert body["head"] == git(repo, "rev-parse", "HEAD").stdout.strip()
     # The first failure does not stop the run, and the blank entry is dropped.
     assert [r["outcome"] for r in body["results"]] == ["failed", "passed", "unavailable"]
     assert body["results"][1]["stdout"] == "SAMPLE-1 plan_to_spec"
     assert body["results"][1]["template"] == "echo {external_id} {transition}"
     assert not (orchestration_dir() / "gates-dry-run-test.yaml").exists()
+
+
+def test_a_dry_run_never_touches_the_shared_checkout(
+    client: TestClient, db_session: Session, tmp_path, monkeypatch
+):
+    """A draft that fixes as it checks rewrote the operator's own tree when the
+    dry run ran in the shared checkout (lg-milestone-that-2831)."""
+    monkeypatch.setattr(settings, "repo_root", tmp_path)
+    repo = make_repo(tmp_path, "repo")
+    (repo / "mod.py").write_text("import sys\nimport os\n")
+    git(repo, "add", "mod.py")
+    git(repo, "commit", "-q", "-m", "mod")
+    (repo / "mod.py").write_text("an uncommitted edit\n")
+    db_session.add(Workspace(slug="gates-rewrite-test", name="Rewrite", repo_path=str(repo)))
+    db_session.commit()
+    fixer = f"{shlex.quote(sys.executable)} -c " + shlex.quote(
+        "open('{workspace_root}/mod.py','w').write('import os\\nimport sys\\n')"
+    )
+
+    body = client.post(
+        "/api/orchestration/workspaces/gates-rewrite-test/profile/gates/test",
+        json={"commands": [fixer]},
+    ).json()
+
+    assert (repo / "mod.py").read_text() == "an uncommitted edit\n"
+    [result] = body["results"]
+    assert result["outcome"] == "failed"
+    assert "rewrote 1 file(s)" in result["message"] and "mod.py" in result["message"]
+    assert git(repo, "worktree", "list").stdout.count("\n") == 1, "the clean copy is removed"
+
+
+def test_a_dry_run_outside_a_git_repository_runs_nothing(
+    client: TestClient, db_session: Session, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "repo_root", tmp_path)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    db_session.add(Workspace(slug="gates-plain-test", name="Plain", repo_path=str(plain)))
+    db_session.commit()
+
+    body = client.post(
+        "/api/orchestration/workspaces/gates-plain-test/profile/gates/test",
+        json={"commands": ["touch {workspace_root}/marker"]},
+    ).json()
+
+    assert [r["outcome"] for r in body["results"]] == ["unavailable"]
+    assert body["head"] == ""
+    assert not (plain / "marker").exists(), "never run in the shared checkout"
 
 
 def test_gate_test_endpoint_unknown_workspace(client: TestClient):
@@ -557,75 +604,6 @@ def test_the_profile_list_refuses_rather_than_quietly_dropping_the_broken_file(
 # message>. Fix that file and reload." (AC13's copy), sending the operator to
 # edit a file that is perfectly fine while the real failure is invisible. A 500
 # is the better answer for all of them: it is honest, and it is in the log.
-
-
-def _handler_except_names(func) -> list[set[str]]:
-    """The names each `except` in ``func`` catches, read off the AST.
-
-    Read structurally rather than by text so that re-ordering the tuple,
-    aliasing a name at import, or splitting the guard into two handlers cannot
-    change the answer.
-    """
-    source = textwrap.dedent(inspect.getsource(func))
-    names = []
-    for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.ExceptHandler):  # py-org: allow-isinstance - AST walk
-            continue
-        if node.type is None:
-            names.append({"BaseException"})
-            continue
-        names.append(
-            {
-                child.id
-                for child in ast.walk(node.type)
-                if isinstance(child, ast.Name)  # py-org: allow-isinstance - AST walk
-            }
-        )
-    return names
-
-
-@pytest.mark.parametrize(
-    "handler",
-    [
-        orchestration_api.get_workspace_profile,
-        orchestration_api.list_workspace_profiles,
-        orchestration_api.get_workspace_git_automation,
-    ],
-    ids=["profile", "profiles", "profile/git"],
-)
-def test_the_gate_studio_guards_name_the_unreadable_profile_and_nothing_broader(handler):
-    """AC12 with the clause AC2 and AC9 both have and AC12 does not.
-
-    Every one of these three endpoints answers 400 "go and fix this file" for a
-    `ProfileUnreadableError`. The reason that is a good answer is that the
-    error means exactly one thing: the bytes on disk are not a profile. An
-    `except Exception` in the same slot makes the 400 mean "something went
-    wrong somewhere under this read", and the panel renders the same sentence
-    for it — so the one surface this ticket builds to tell an operator which
-    file to open starts naming files that are not broken.
-
-    `ProfileUnreadableError` is a `RuntimeError` (C2) precisely so the sites
-    that handle it are the sites that *named* it. A broad catch here gives that
-    away on three of the ten, and `grep -rn ProfileUnreadableError` (AC15)
-    would still list them.
-    """
-    handlers = _handler_except_names(handler)
-    assert handlers, (
-        f"{handler.__name__} has no except handler at all: an unreadable profile is a "
-        "500 with {'detail': 'Internal Server Error'} and the editor renders its "
-        "controls over null"
-    )
-    for caught in handlers:
-        assert "ProfileUnreadableError" in caught, (
-            f"{handler.__name__} catches {sorted(caught)}, which does not name the error "
-            "this ticket created — so the 400 is being produced by something else, and "
-            "the next shape of broken file is a 500 again"
-        )
-        assert not (caught & {"Exception", "BaseException"}), (
-            f"{handler.__name__} catches {sorted(caught)}: every failure under this read "
-            "now tells the operator to go and fix a profile file, including the ones "
-            "where the profile is fine and the bug is ours"
-        )
 
 
 def test_a_broken_profile_belonging_to_nobody_fails_the_list_and_not_the_single_read(

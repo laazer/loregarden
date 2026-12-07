@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -50,13 +49,22 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.canary_findings import check_nightly_canary
 from loregarden.services.doctor_dev_server import (
     check_dev_server_reload,
+    check_native_git,
     check_native_python,
     check_server_follows_main,
 )
 from loregarden.services.doctor_docker import check_docker_capacity, check_docker_unaccounted
+from loregarden.services.doctor_gate_commands import (
+    GateCommandSource,
+    configured_gate_commands,
+    unresolved_gate_commands,
+)
 from loregarden.services.doctor_landings import check_landed_files_reach_base
+from loregarden.services.doctor_memory_graphs import check_memory_graphs_readable
+from loregarden.services.doctor_unrun_gates import check_unrun_gates
 from loregarden.services.git_subprocess import (
     GH_USER_ENV,
     GIT_LOCATION_ENV_VARS,
@@ -71,6 +79,7 @@ from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.stage_parking import park_stage
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.workspace_paths import resolve_agent_context_dir
+from loregarden.services.workspace_readiness import check_workspace_readiness
 from sqlmodel import Session, select
 
 #: Checks cheap and decisive enough to run before every agent dispatch. The rest
@@ -476,7 +485,13 @@ def check_git_writable(session: Session, workspace: Workspace, repo_root: Path) 
 def check_gate_commands_resolve(
     session: Session, workspace: Workspace, repo_root: Path
 ) -> DoctorFinding:
-    """Every configured transition-gate command names something that resolves.
+    """Every command the orchestration profile configures can start.
+
+    Four profile fields are read: `gates.commands`, `gates.transition_script`,
+    `git.land_verify_commands` and `gates.criterion_test_commands`. The land
+    verifier does not run until a ticket is otherwise finished, so a missing
+    script there was found only after the whole pipeline had completed; this
+    moves that discovery to a doctor call.
 
     A path with a separator in it is resolved against `repo_root` — the tree the
     agent runs in, not the shared checkout, which is how three hooks reported a
@@ -484,9 +499,12 @@ def check_gate_commands_resolve(
     that is what a shell does with one; note this is the doctor process's PATH,
     which is not always the PATH the agent's shell will have.
 
-    Only the executable is resolved, not the arguments: the rest of the command
-    line is the gate's own business, and a check that tried to validate it would
-    be guessing at shell semantics it does not own.
+    An interpreter (`sh`, `bash`, `python3`, `node`) or `uv run` is resolved past
+    to the script it is given, since `sh missing.sh` starts fine and then exits
+    127. Arguments after the script, and the arguments of any other command, are
+    the command's own business and are not read. The full rules and the known
+    gaps (interpreter flags with a separate value, `env`/`cd &&` forms) are in
+    `services.doctor_gate_commands`.
 
     DELIBERATELY NOT IN `DISPATCH_PREFLIGHT_CHECKS`, for the reason that constant
     gives for excluding REPO_HAS_COMMIT: `gate_runner` already catches OSError at
@@ -502,38 +520,28 @@ def check_gate_commands_resolve(
     the executable resolved, and this check would have passed it. Catching that
     needs the gate to run, which a read-only preflight must not do.
     """
-    gates = resolve_orchestration_profile(workspace).gates
-    configured = [command for command in gates.commands if command.strip()]
-    if gates.transition_script.strip():
-        configured.append(gates.transition_script)
+    configured = configured_gate_commands(resolve_orchestration_profile(workspace))
     if not configured:
         return _ok(DoctorCheck.GATE_COMMANDS_RESOLVE, "No gate commands configured.")
 
-    unresolved: list[str] = []
-    for command in configured:
-        parts = shlex.split(command)
-        if not parts:
-            continue
-        executable = parts[0]
-        if "/" in executable:
-            if not (repo_root / executable).exists():
-                unresolved.append(executable)
-        elif shutil.which(executable, path=os.environ.get("PATH", "")) is None:
-            unresolved.append(executable)
-
+    unresolved = unresolved_gate_commands(configured, repo_root)
     if not unresolved:
         return _ok(
             DoctorCheck.GATE_COMMANDS_RESOLVE,
             f"All {len(configured)} gate command(s) resolve from {repo_root}.",
         )
+    fields = ", ".join(source.value for source in GateCommandSource)
     return DoctorFinding(
         check=DoctorCheck.GATE_COMMANDS_RESOLVE,
         status=DoctorStatus.FAIL,
-        finding=f"Gate command(s) do not resolve from {repo_root}: {', '.join(unresolved)}.",
+        finding=(
+            f"Gate command(s) do not resolve from {repo_root}: "
+            f"{'; '.join(command.describe() for command in unresolved)}."
+        ),
         remediation=(
-            "Point them at a path that exists in the tree the agent runs in, or install "
-            "the executable. A gate that cannot start reports a missing file that is "
-            "usually present somewhere else."
+            f"Point the named profile field ({fields}) at a path that exists in the tree "
+            "the agent runs in, or install the executable. A command that cannot start "
+            "reports a missing file that is usually present somewhere else."
         ),
     )
 
@@ -736,6 +744,7 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.DEV_SERVER_RELOAD: check_dev_server_reload,
     DoctorCheck.SERVER_FOLLOWS_MAIN: check_server_follows_main,
     DoctorCheck.NATIVE_PYTHON: check_native_python,
+    DoctorCheck.NATIVE_GIT: check_native_git,
     DoctorCheck.CLI_CREDENTIALS: check_cli_credentials,
     DoctorCheck.GIT_PORTABILITY: check_git_portability,
     DoctorCheck.STAGE_REPORT_CONTRACT: check_stage_report_contract,
@@ -751,6 +760,10 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.AGENT_DETACH_TRANSPORT: check_agent_detach_transport,
     DoctorCheck.LANDED_FILES_REACH_BASE: check_landed_files_reach_base,
     DoctorCheck.KEPT_CODE_TICKETS: check_kept_code_tickets,
+    DoctorCheck.MEMORY_GRAPHS_READABLE: check_memory_graphs_readable,
+    DoctorCheck.WORKSPACE_READINESS: check_workspace_readiness,
+    DoctorCheck.UNRUN_GATES: check_unrun_gates,
+    DoctorCheck.NIGHTLY_CANARY: check_nightly_canary,
 }
 
 
@@ -836,6 +849,17 @@ def run_checks(
 
     A check that raises becomes a FAIL naming the exception, and the rest still
     run. Reporting six results and one broken check beats reporting a traceback.
+
+    What it is reported *as* depends on whether the repository is there. Every
+    check but the first reads the workspace's tree, so on a workspace whose
+    repository does not exist yet they raise — and the old wording blamed each
+    of them. Measured on `tinkercg` before its repository existed, five of six
+    failures were a check raising `FileNotFoundError` and carrying "a bug in
+    the check itself, not in the workspace" (finding F-B on
+    lg-carry-product-817), which is false and is what an operator read five
+    times. A check that raises while `repo_root` is absent names the missing
+    repository; a check that raises with the repository there is still a bug in
+    the check.
     """
     selected = checks if checks is not None else tuple(CHECKS)
     findings: list[DoctorFinding] = []
@@ -843,12 +867,26 @@ def run_checks(
         try:
             findings.append(CHECKS[check](session, workspace, repo_root))
         except Exception as exc:  # noqa: BLE001 - a broken check must not hide the others
-            findings.append(
-                DoctorFinding(
-                    check=check,
-                    status=DoctorStatus.FAIL,
-                    finding=f"Check raised {type(exc).__name__}: {exc}",
-                    remediation="This is a bug in the check itself, not in the workspace.",
-                )
-            )
+            findings.append(_raised(check, exc, workspace, repo_root))
     return findings
+
+
+def _raised(
+    check: DoctorCheck, exc: Exception, workspace: Workspace, repo_root: Path
+) -> DoctorFinding:
+    """A raising check as a finding, blaming the missing repository where that is the cause."""
+    if not repo_root.is_dir():
+        return DoctorFinding(
+            check=check,
+            status=DoctorStatus.FAIL,
+            finding=f"{check.value} could not run: workspace {workspace.slug}'s repository "
+            f"does not exist at {repo_root} ({type(exc).__name__}: {exc}).",
+            remediation="Create the repository at that path with "
+            "loregarden_bootstrap_workspace, or point the workspace at an existing checkout.",
+        )
+    return DoctorFinding(
+        check=check,
+        status=DoctorStatus.FAIL,
+        finding=f"Check raised {type(exc).__name__}: {exc}",
+        remediation="This is a bug in the check itself, not in the workspace.",
+    )

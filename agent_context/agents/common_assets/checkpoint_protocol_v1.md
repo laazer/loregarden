@@ -18,6 +18,7 @@ When you have a **question, ambiguity, risk, or design decision** (not a hard fa
      "question": "<the exact question, answerable without opening the code>",
      "options": ["<the conservative choice you will take>", "<the alternative>"],
      "default": "<the conservative choice you will take>",
+     "default_changes": {"files": ["<repo-relative paths the default writes>"], "branch": "", "repo": ""},
      "confidence": "low | medium | high",
      "reversibility": "easy | costly | irreversible",
      "affects": "<the stage whose work changes if the operator picks otherwise, at or before yours>",
@@ -29,9 +30,14 @@ When you have a **question, ambiguity, risk, or design decision** (not a hard fa
    - **false:** carry on with your default now. The operator confirms or overrides it later; an
      override sends `affects` back with their answer, and the gate waits for an answer when your
      confidence was below high.
-   - **true:** the question must stop the stage (you asked, confidence is low, the default is
-     irreversible, or the answer would change criteria, scope or tests). Stop and report the stage
-     `blocked` with `blocked_kind: "decision"`; it reruns with the answer.
+   - **true:** the question must stop the stage (you asked, the default is irreversible, it
+     writes outside this ticket's branch, the answer would change criteria, scope or tests, or
+     confidence is low and `default_changes` did not show the default stays on this branch). Stop
+     and report the stage `blocked` with `blocked_kind: "decision"`; it reruns with the answer.
+
+   `default_changes` is shown to the operator beside your default. Leave `branch` and `repo`
+   empty for this ticket's own branch and workspace; name another branch or a workspace slug when
+   the default writes there, and it will never be applied without the operator's answer.
 
 3. Ask each question once. A retried call with the same words returns the same question.
 

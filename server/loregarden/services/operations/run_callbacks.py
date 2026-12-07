@@ -35,6 +35,8 @@ from loregarden.services.prepared_action import assess_handover, prepared_action
 from loregarden.services.run_resolution import RunRef, attributed_agent_run_id, resolve_run_ref
 from loregarden.services.stage_report import findings_from
 from loregarden.services.stage_shape import current_stage_shape
+from loregarden.services.stage_verdict import StageCompletion
+from loregarden.services.stale_stage_parks import stage_status
 from loregarden.services.work_admission import (
     OrchestrationStart,
     WorkQueued,
@@ -226,7 +228,12 @@ def _start_orchestration(
         # pool bounds the agents this machine runs, and reserving one would
         # idle it and queue the operator behind capacity nobody uses.
         ticket = svc.resolve_ticket(ticket_id=start.ticket_id)
-        run = start_external_orchestration(session, ticket, harness=start.external_harness)
+        run = start_external_orchestration(
+            session,
+            ticket,
+            harness=start.external_harness,
+            idempotency_key=start.idempotency_key.strip(),
+        )
         return orchestration_run_view(run)
     reservation, run = start_orchestration_admitted(session, svc, start)
     if not reservation.admitted:
@@ -267,7 +274,7 @@ def _start_stage(session: Session, call: StageStart, caller: Caller) -> dict[str
 
 def _complete_stage(session: Session, call: StageComplete, _caller: Caller) -> dict[str, Any]:
     ref, ticket = call.target(session)
-    OrchestrationCallbackService(session).complete_stage(
+    completion = OrchestrationCallbackService(session).complete_stage(
         ref.require_orchestration("stage_complete"),
         ticket,
         stage_key=call.stage_key,
@@ -287,7 +294,35 @@ def _complete_stage(session: Session, call: StageComplete, _caller: Caller) -> d
         # What the cursor now sits on, in words: a parallel stage and a human
         # gate look identical by agent_id alone (745).
         "next_stage_shape": current_stage_shape(session, ticket),
+        **_settled_as(session, ticket, call.stage_key, completion),
     }
+
+
+def _settled_as(
+    session: Session, ticket: Ticket, stage_key: str, completion: StageCompletion
+) -> dict[str, Any]:
+    """What the call actually did, beside `ok` (which only says it ran).
+
+    A pass the derivation overruled used to read as a bare `ok: true`: on
+    blob-sprite-studio-227 an orchestrator's pass re-blocked the ticket on a
+    stale `report:blocked`, and nothing in the reply said so.
+    """
+    status = stage_status(session, ticket, stage_key)
+    names = [item.name for item in completion.verdict.unresolved]
+    reply: dict[str, Any] = {
+        "accepted": completion.accepted,
+        "verdict": completion.verdict.status.value,
+        "stage_status": status.value if status else None,
+        "blocking_issues": ticket.blocking_issues,
+        "unresolved": names,
+    }
+    if not completion.accepted:
+        reply["overruled"] = (
+            f"The claimed {completion.claimed.value} did not stand: the stage derived "
+            f"{completion.verdict.status.value} from {', '.join(names) or 'no live signal'}, "
+            f"and it is now {reply['stage_status']}."
+        )
+    return reply
 
 
 def _skip_stage(session: Session, call: StageSkip, _caller: Caller) -> dict[str, Any]:

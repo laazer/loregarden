@@ -1,0 +1,9 @@
+# Byte-exact files: recorded fixtures, compared byte for byte by the tests that
+# read them. `-text` is the one declaration every tool reads: git never
+# normalizes their line endings, and loregarden's fix-capable gates
+# (format-staged, the gate autofix commands; server/loregarden/services/
+# verbatim_files.py) leave their bytes alone. Mark a file `binary` (which
+# implies -text) where a diff of it means nothing to a reviewer.
+client/src/test/fixtures/** -text
+scripts/mutation/fixtures/** -text
+server/tests/fixtures/** -text

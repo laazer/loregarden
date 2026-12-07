@@ -1,0 +1,163 @@
+/* The provider fallback order in Settings → Agent runtime. Rows mirror the gate
+   command list: the panel is the one bordered level, rows split by rules. */
+
+.fc {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--bd2);
+}
+
+.fc .modal-section-title,
+.fc .modal-hint {
+  margin: 0;
+}
+
+.fc-error {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--rdl);
+}
+
+.fc-empty {
+  padding: 12px;
+  border: 1px dashed var(--bd2);
+  border-radius: 10px;
+}
+
+.fc-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fc-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 0.8fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--bd2);
+}
+
+.fc-row:first-child {
+  border-top: none;
+}
+
+.fc-index {
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txl);
+  text-align: right;
+}
+
+.fc-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.fc-field select {
+  width: 100%;
+  font-size: var(--fs-small);
+}
+
+/* Each select keeps a real label for screen readers and agents; the row's
+   position and column order say the same thing to the eye. */
+.fc-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.fc-badge {
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--bd2);
+}
+
+.fc-badge--ok {
+  color: var(--grl);
+}
+
+.fc-badge--warn {
+  color: var(--amb);
+  border-color: color-mix(in srgb, var(--amb) 40%, transparent);
+}
+
+.fc-tools {
+  display: flex;
+  gap: 2px;
+}
+
+.fc-icon-btn {
+  min-width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--txm);
+}
+
+.fc-icon-btn:disabled {
+  opacity: 0.4;
+}
+
+.fc-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.fc-unavailable {
+  margin-top: 8px;
+}
+
+.fc-subheading {
+  margin: 0 0 6px;
+  font-family: var(--ui);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--txm);
+}
+
+.fc-marks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fc-mark {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-small);
+}
+
+.fc-mark-name {
+  font-weight: 600;
+}
+
+.fc-mark-text {
+  flex: 1;
+  color: var(--txm);
+}
+
+@media (max-width: 640px) {
+  .fc-row {
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+  }
+}
