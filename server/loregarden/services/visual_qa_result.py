@@ -455,12 +455,19 @@ def workspace_declarations(
 ) -> tuple[list[str], list[str]]:
     """What ``workspace`` declares for a visual review of ``ticket``, and what it is missing.
 
-    Two files, both the workspace's own: `.loregarden/instances.yaml` (the
-    instance the lane drives, read from the ticket's own tree first) and
-    `.loregarden/review.yaml` (the runner it launches). Returned as (declared,
-    missing) so the lane's hold can say which of them to commit rather than
-    "no record". With no ticket, the instance is read from the primary checkout
-    only, which is what the doctor asks about a workspace.
+    The lane drives an instance, so the one thing it can be missing is a
+    launchable instance template (`.loregarden/instances.yaml`, a stored
+    template, or code for loregarden's own), read from the ticket's own tree
+    first. With no ticket it is read from the primary checkout only, which is
+    what the doctor asks about a workspace. Returned as (declared, missing) so
+    the lane's hold can say what to commit rather than "no record".
+
+    `.loregarden/review.yaml` is listed when declared and never owed. It is the
+    runner behind the Review page's launch button (`review_launcher`), started
+    for a person; no agent tool launches it, so a workspace without one is not
+    missing anything the lane uses. Owing it held loregarden's own UI tickets
+    (lg-work-model-2925 and two others, 2026-12-06) although its lane had
+    captured eleven times through its built-in templates with no review.yaml.
     """
     declared: list[str] = []
     missing: list[str] = []
@@ -470,9 +477,7 @@ def workspace_declarations(
         declared.append(f"{TEMPLATE_FILE} ({', '.join(sorted(names))})")
     else:
         missing.append(str(TEMPLATE_FILE))
-    if readable_config(workspace) is None:
-        missing.append(str(CONFIG_FILE))
-    else:
+    if readable_config(workspace) is not None:
         declared.append(str(CONFIG_FILE))
     return declared, missing
 
@@ -558,8 +563,8 @@ def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: s
     environment. No agent turn on this ticket can commit a file to the
     workspace's repository, so sending the ticket back for rework spends a
     round of the loop cap on a re-run that has to come back the same. Any other
-    non-capture (the workspace declares both files, so the lane could have
-    captured) stays the lane's hold in `missing_visual_qa_result`.
+    non-capture (the workspace declares a launchable instance, so the lane could
+    have captured) stays the lane's hold in `missing_visual_qa_result`.
     """
     if agent_id != VISUAL_QA_AGENT_ID:
         return ""
@@ -586,7 +591,7 @@ def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: s
 
 
 def _launch_refused(session: Session, ticket: Ticket) -> str:
-    """The fault when the workspace declares everything and the machine refused the launch.
+    """The fault when the workspace declares an instance and the machine refused the launch.
 
     Only a refusal the server itself recorded for this round's visual-lane
     launch counts (`instance_launch_record.visual_lane_launch_fault`). Without

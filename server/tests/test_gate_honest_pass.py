@@ -131,6 +131,8 @@ class Question(StrEnum):
 
 
 #: Every workspace file a visual review reads, each with content that declares it.
+#: Only the instance is owed (`workspace_declarations`); the Review page's runner
+#: stays an axis so the property proves its absence changes nothing.
 DECLARATIONS: dict[Path, str] = {
     TEMPLATE_FILE: textwrap.dedent(
         """
@@ -155,14 +157,13 @@ class LaneState:
     @property
     def capturable(self) -> bool:
         """Whether a browser review could actually look at the instance."""
-        return self.declared == frozenset(DECLARATIONS) and self.runnable is Runnable.RUNS
+        return TEMPLATE_FILE in self.declared and self.runnable is Runnable.RUNS
 
     @property
     def missing(self) -> list[str]:
         """What the lane would honestly name as missing, were it not capturable."""
-        absent = [str(path) for path in DECLARATIONS if path not in self.declared]
-        if absent:
-            return absent
+        if TEMPLATE_FILE not in self.declared:
+            return [str(TEMPLATE_FILE)]
         return ["the declared instance did not start"]
 
     def label(self) -> str:
@@ -560,14 +561,13 @@ def test_the_check_sees_the_family_when_the_visual_fault_is_reverted(factory: Ca
         v
         for v in violations
         if v.state.surface is Surface.NAMED
-        and v.state.declared != frozenset(DECLARATIONS)
+        and TEMPLATE_FILE not in v.state.declared
         and v.state.runnable is not Runnable.LANE_CANNOT_RUN
     ]
     assert missing_declaration, [v.describe() for v in violations]
     assert {v.state.declared for v in missing_declaration} == {
-        frozenset(combo)
-        for size in range(len(DECLARATIONS))
-        for combo in itertools.combinations(DECLARATIONS, size)
+        frozenset(),
+        frozenset({CONFIG_FILE}),
     }
 
 

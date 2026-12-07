@@ -36,6 +36,15 @@ from loregarden.services.workspace_readiness import ticket_gaps
 from sqlmodel import Session
 
 
+def workspace_hold_lead(workspace_slug: str) -> str:
+    """How a workspace readiness hold's message begins.
+
+    `workspace_hold_invariant` finds the holds still standing by it, so the
+    writer below and that detector share one spelling.
+    """
+    return f"Workspace {workspace_slug} needs "
+
+
 @dataclass(frozen=True)
 class _NextStage:
     stage: WorkflowStageDef
@@ -151,7 +160,7 @@ def _hold_for_workspace(
         ),
         stage_key=found.stage.key,
         message=(
-            f"Workspace {workspace.slug} needs {fixes} ({kinds}) before "
+            f"{workspace_hold_lead(workspace.slug)}{fixes} ({kinds}) before "
             f"{ticket.external_id}'s '{found.stage.key}' can run.\n{lines}\n"
             "Fix these, then resume the ticket."
         ),
