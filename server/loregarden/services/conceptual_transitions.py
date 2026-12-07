@@ -44,18 +44,25 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.services.acceptance_criteria import load_criteria
+from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.piece_model import (
     ValidationReferenceValue,
     parse_validation_reference,
     refuse_baseline_outside_range,
     resolve_piece_edit,
 )
+from loregarden.services.ticket_dependencies import TicketDependencyService, ancestor_ids
 from loregarden.services.ticket_ids import TicketNotFound, resolve_one
+from loregarden.services.ticket_relations import TicketRelationService
 from sqlmodel import Session, select
 
 
-def _validation_ticket(session: Session, ref: str) -> Ticket:
+def validation_ticket(session: Session, ref: str) -> Ticket:
     """The ticket a validation reference names, by UUID or by external id.
+
+    Public because the invariant that re-reads stored references
+    (`cleared_piece_evidence`) has to resolve them the same way this gate does:
+    two resolve paths would disagree about which rows exist.
 
     Both spellings, because the reference's `ticket_id` is defined as a uuid or
     an external id (operator answer 4dd6482e) and the Resolve conceptual modal
@@ -81,28 +88,94 @@ def _validation_ticket(session: Session, ref: str) -> Ticket:
         ) from missing
 
 
+def admitted_evidence_ids(session: Session, piece: Ticket) -> set[str]:
+    """The ids a ticket-kind validation reference may name for `piece`.
+
+    The gate's own admissible set, assembled from four existing public readers,
+    and deliberately not a general graph notion: it admits prerequisites,
+    ancestors and descendants and refuses DEPENDENTS (a ticket that waits on the
+    piece would otherwise certify its own blocker) and SIBLINGS (a shared parent
+    is not evidence that the sibling tried this piece's approach). A shared
+    `ticket_edges` module would invite the next caller to widen it and silently
+    widen this gate, so it lives beside the gate instead. Its only two callers
+    are the gate below and the invariant that reports a stored reference which
+    has since drifted out of the set (`cleared_piece_evidence`).
+
+    `collect_ticket_scope_ids` returns the ROOT as well as the descendants, so
+    `piece.id` is subtracted: without that, a DONE conceptual piece could name
+    itself and the self-certifying defect this check exists to close is rebuilt
+    one level in.
+
+    No workspace filter, anywhere: an edge is two ticket ids, and that they
+    belong to different workspaces is deliberate here (`unmet_prerequisites`'
+    docstring records the same absence) rather than a case to exclude.
+    """
+    admitted = set(TicketDependencyService(session).prerequisites(piece.id))
+    admitted |= ancestor_ids(session, piece.id)
+    admitted |= set(collect_ticket_scope_ids(session, piece.id))
+    admitted |= set(TicketRelationService(session).related(piece.id))
+    admitted.discard(piece.id)
+    return admitted
+
+
 def _refuse_unresolvable_reference(
     session: Session, piece: Ticket, reference: ValidationReferenceValue
 ) -> None:
     """Refuse a well-formed reference that names nothing, or names the wrong thing.
 
+    Both kinds' rules are stated here together, because the asymmetry this
+    function used to carry is exactly what a rule written inside one branch
+    produces: the artifact branch required the artifact to sit on the piece and
+    the ticket branch required only that some row exist and be DONE, so one
+    function enforced two different theories of evidence and only one of them
+    was written down.
+
     Shape alone is not evidence: `{"kind": "ticket", "ticket_id": "lg-nothing-9999"}`
-    is a legal object pointing at no row. A ticket must exist and be DONE — one
-    still in progress has not tried the approach yet — and an artifact must sit
-    on THIS piece, since an artifact filed elsewhere is somebody else's evidence
-    and accepting it makes the reference unfalsifiable.
+    is a legal object pointing at no row.
+
+    - **artifact**: the artifact must exist and sit on THIS piece, since an
+      artifact filed elsewhere is somebody else's evidence and accepting it
+      makes the reference unfalsifiable.
+    - **ticket**: the ticket must exist, be DONE — one still in progress has not
+      tried the approach yet — and stand in an admitted relation to the piece: a
+      prerequisite of it, a ticket in its subtree (an ancestor or a descendant),
+      or one explicitly related to it. That set was decided by operator question
+      90bfc959-791b-4338-8d01-3bc11a8f8ff1 (confirmed 2026-12-06), which also
+      rejected scoping the reference to the piece's own workspace — so there is
+      no workspace filter anywhere on this path.
+
+    Admission is not provenance. An admitted edge is itself agent-writable
+    (`loregarden_link_dependency`, `loregarden_link_relation`, whose
+    `created_by` is the bare string "agent"), so the relation check raises the
+    cost of a reference nobody earned from zero to one extra tool call that
+    leaves a durable edge on the ticket page. That is worth having and it is
+    less than it sounds; write-side caller provenance is what would close it,
+    and loregarden has no primitive for one (`mcp/caller.py`: the run id "is a
+    claim, not a credential").
     """
     # Matched on the union's members rather than on `kind`: each branch resolves a
     # different row, so this is the two members' own rules and not a type switch
     # over one payload.
     match reference:
         case ValidationTicketRef():
-            evidence = _validation_ticket(session, reference.ticket_id)
+            evidence = validation_ticket(session, reference.ticket_id)
             if evidence.state is not TicketState.DONE:
                 raise ValueError(
                     f"The validation reference names {evidence.external_id}, which is "
                     f"{evidence.state.value} and not done; a reference shows the approach "
                     "was already tried, so the ticket it names has to be finished"
+                )
+            # After the DONE check, not instead of it: an in-progress prerequisite
+            # is already linked, and answering it with the relation sentence would
+            # ask the operator to build an edge that is there.
+            if evidence.id not in admitted_evidence_ids(session, piece):
+                raise ValueError(
+                    f"The validation reference names {reference.ticket_id}, which is done "
+                    f"but stands in no admitted relation to "
+                    f"{piece.external_id or piece.id}: the ticket has to be a prerequisite "
+                    "of this piece, sit in its subtree (an ancestor or a descendant of it), "
+                    "or be explicitly related to it. Link it to this piece as `related` "
+                    "from Linked tickets, or name an artifact on this piece instead"
                 )
         case ValidationArtifactRef():
             artifact = session.exec(
