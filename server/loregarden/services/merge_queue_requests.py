@@ -111,13 +111,32 @@ def _can_withdraw(entry: MergeQueueEntry) -> bool:
 
 def _can_retry(session: Session, entry: MergeQueueEntry) -> bool:
     """Stopped, and not replaced by a later entry for the same work (whose retry refuses)."""
-    return entry.state in merge_queue.STOPPED_STATES and not merge_queue.is_superseded(
-        session, entry
-    )
+    return _retryable(entry, merge_queue.superseded_ids(session, [entry]))
+
+
+def _retryable(entry: MergeQueueEntry, superseded: set[str]) -> bool:
+    """`_can_retry`, given the superseded ids already read for a page of entries."""
+    return entry.state in merge_queue.STOPPED_STATES and entry.id not in superseded
 
 
 def _fields(session: Session, entry: MergeQueueEntry, head_id: str | None, ahead: int) -> dict:
-    ticket = merge_queue.entry_ticket(session, entry)
+    return _entry_fields(
+        entry,
+        merge_queue.entry_ticket(session, entry),
+        head_id,
+        ahead,
+        can_retry=_can_retry(session, entry),
+    )
+
+
+def _entry_fields(
+    entry: MergeQueueEntry,
+    ticket: Ticket | None,
+    head_id: str | None,
+    ahead: int,
+    *,
+    can_retry: bool,
+) -> dict:
     return {
         "id": entry.id,
         "ticket_id": entry.ticket_id,
@@ -142,7 +161,7 @@ def _fields(session: Session, entry: MergeQueueEntry, head_id: str | None, ahead
         "conflicted_files": entry.conflicted_files(),
         "artifact_ref": entry.artifact_ref,
         "can_withdraw": _can_withdraw(entry),
-        "can_retry": _can_retry(session, entry),
+        "can_retry": can_retry,
         "enqueued_at": entry.enqueued_at,
         "state_changed_at": entry.state_changed_at,
     }
@@ -155,15 +174,29 @@ def _head_id(session: Session, workspace_id: str) -> str | None:
 
 def queue_view(session: Session, workspace: Workspace, *, limit: int = 50) -> QueueView:
     """The live entries in order, then the most recent finished ones."""
-    head_id = _head_id(session, workspace.id)
-    entries = merge_queue.entries_for(session, workspace.id, limit=limit)
-    # entries_for lists the live entries first, in line order, so a live
-    # entry's index is its count ahead; one query instead of one per entry.
-    live_ids = {entry.id for entry in merge_queue.live_entries(session, workspace.id)}
+    # A fixed handful of queries whatever the entry count: the live entries
+    # once (for the head, the order and the count ahead), the finished ones,
+    # then every entry's ticket and every stopped entry's supersession at once.
+    live = merge_queue.live_entries(session, workspace.id)
+    head = merge_queue.head_of(live)
+    head_id = head.id if head else None
+    entries = [*live, *merge_queue.finished_entries(session, workspace.id, limit=limit)]
+    tickets = merge_queue.entry_tickets(session, entries)
+    superseded = merge_queue.superseded_ids(session, entries)
     return QueueView(
         workspace_slug=workspace.slug,
         entries=[
-            EntryView(**_fields(session, entry, head_id, index if entry.id in live_ids else 0))
+            EntryView(
+                **_entry_fields(
+                    entry,
+                    tickets.get(entry.ticket_id) if entry.ticket_id else None,
+                    head_id,
+                    # Live entries come first, in line order, so a live
+                    # entry's index is its count ahead.
+                    index if index < len(live) else 0,
+                    can_retry=_retryable(entry, superseded),
+                )
+            )
             for index, entry in enumerate(entries)
         ],
         head_id=head_id,

@@ -41,6 +41,10 @@ from loregarden.services.queue_slot_claims import claim_is_fresh
 from loregarden.services.run_concurrency import orchestration_lease_expired
 from loregarden.services.slot_pool import fit_slot_pool
 from loregarden.services.studio_routing import ticket_stage_agent
+from loregarden.services.workflow_service import (
+    prime_workflow_instances,
+    stage_resolution_memo,
+)
 from loregarden.websocket_events import (
     QUEUE_TOPIC,
     emit_error,
@@ -529,8 +533,9 @@ class ParallelQueueService:
                 select(AgentSlot).where(AgentSlot.is_available == False)
             ).all()
             ghosts: list[AgentSlot] = []
+            holds = self._repair_holds(occupied)
             for slot in occupied:
-                if self._occupant_is_live(slot):
+                if self._occupant_is_live(slot, holds.get(slot.id)):
                     continue
                 if not (slot.current_orchestration_run_id or slot.current_run_id):
                     # Busy with nothing in it. Not the ordinary residue above —
@@ -563,7 +568,7 @@ class ParallelQueueService:
 
         return freed
 
-    def _occupant_is_live(self, slot: AgentSlot) -> bool:
+    def _occupant_is_live(self, slot: AgentSlot, hold: QueuedRun | None) -> bool:
         """Whether whatever holds this slot still has work in flight.
 
         A slot naming nothing is usually dead residue, but for a moment it is a
@@ -574,8 +579,11 @@ class ParallelQueueService:
         would reclaim a slot that is about to be bound and let a second
         orchestration into it. A reservation that never binds is still collected,
         just a grace period later.
+
+        ``hold`` is the slot's repair hold, read for every slot at once by
+        `_repair_holds`.
         """
-        if self._held_for_repair(slot):
+        if hold is not None:
             # A repair hold is deliberate occupancy of a lane whose work has
             # already gone terminal, which is the exact shape this sweep exists
             # to reclaim. Without this the first reconciliation would take the
@@ -651,25 +659,44 @@ class ParallelQueueService:
         )
         return True
 
-    def _repair_hold(self, slot: AgentSlot) -> QueuedRun | None:
-        """The lane entry holding this slot through a provisional block, if any."""
-        if not (slot.current_orchestration_run_id or slot.current_run_id):
-            return None
-        conditions = []
-        if slot.current_orchestration_run_id:
-            conditions.append(QueuedRun.orchestration_run_id == slot.current_orchestration_run_id)
-        if slot.current_run_id:
-            conditions.append(QueuedRun.run_id == slot.current_run_id)
-        return self.session.exec(
+    def _repair_holds(self, slots: list[AgentSlot]) -> dict[str, QueuedRun]:
+        """Each slot's lane entry holding it through a provisional block, by slot id.
+
+        One query for every slot, not one per slot per question: the status
+        read asks it twice of each occupied lane (is it live, what does its
+        card say).
+        """
+        orchestration_ids = {s.current_orchestration_run_id for s in slots} - {None}
+        run_ids = {s.current_run_id for s in slots} - {None}
+        if not (orchestration_ids or run_ids):
+            return {}
+        holds = self.session.exec(
             select(QueuedRun)
             .where(QueuedRun.status == QueuePosition.REPAIRING)
-            .where(or_(*conditions))
-            .limit(1)
-        ).first()
-
-    def _held_for_repair(self, slot: AgentSlot) -> bool:
-        """Whether a lane entry is holding this slot through a provisional block."""
-        return self._repair_hold(slot) is not None
+            .where(
+                or_(
+                    col(QueuedRun.orchestration_run_id).in_(orchestration_ids),
+                    col(QueuedRun.run_id).in_(run_ids),
+                )
+            )
+        ).all()
+        by_slot: dict[str, QueuedRun] = {}
+        for slot in slots:
+            hold = next(
+                (
+                    entry
+                    for entry in holds
+                    if (
+                        slot.current_orchestration_run_id
+                        and entry.orchestration_run_id == slot.current_orchestration_run_id
+                    )
+                    or (slot.current_run_id and entry.run_id == slot.current_run_id)
+                ),
+                None,
+            )
+            if hold is not None:
+                by_slot[slot.id] = hold
+        return by_slot
 
     def get_active_runs(self) -> list[dict]:
         """
@@ -698,7 +725,12 @@ class ParallelQueueService:
         """
         try:
             slot_stmt = select(AgentSlot).where(AgentSlot.is_available == False)
-            active_slots = self.session.exec(slot_stmt).all()
+            active_slots = list(self.session.exec(slot_stmt).all())
+            holds = self._repair_holds(active_slots)
+            # Held for the length of the read so the `session.get` calls in the
+            # liveness check and the cards answer from the identity map, which
+            # keeps only weak references, instead of re-querying per slot.
+            occupants = self._occupant_rows(active_slots)  # noqa: F841
 
             active_runs = []
             now = datetime.now(timezone.utc)
@@ -712,10 +744,13 @@ class ParallelQueueService:
                 # finishing and the next sweep the row still says occupied, and
                 # drawing that as a running lane is the specific lie this
                 # avoids.
-                if not self._occupant_is_live(slot):
+                # The lease check under this still reads each slot's subtree on
+                # its own, a few queries a lane, bounded by MAX_LANE_COUNT.
+                # ceiling: 12 lanes — upgrade: batch orchestration_lease_expired across slots
+                if not self._occupant_is_live(slot, holds.get(slot.id)):
                     continue
 
-                card = self._occupant_card(slot)
+                card = self._occupant_card(slot, holds.get(slot.id))
                 if not card:
                     continue
 
@@ -745,7 +780,24 @@ class ParallelQueueService:
             logger.exception("Error getting active runs")
             raise
 
-    def _occupant_card(self, slot: AgentSlot) -> dict | None:
+    def _occupant_rows(self, slots: list[AgentSlot]) -> list[OrchestrationRun | AgentRun]:
+        """The orchestration and agent runs these slots hold, in two queries."""
+        orchestration_ids = list({s.current_orchestration_run_id for s in slots} - {None})
+        run_ids = list({s.current_run_id for s in slots} - {None})
+        rows: list[OrchestrationRun | AgentRun] = []
+        if orchestration_ids:
+            rows.extend(
+                self.session.exec(
+                    select(OrchestrationRun).where(col(OrchestrationRun.id).in_(orchestration_ids))
+                ).all()
+            )
+        if run_ids:
+            rows.extend(
+                self.session.exec(select(AgentRun).where(col(AgentRun.id).in_(run_ids))).all()
+            )
+        return rows
+
+    def _occupant_card(self, slot: AgentSlot, hold: QueuedRun | None) -> dict | None:
         """What to show for an occupied slot, or None if nothing holds it."""
         card: dict | None = None
         if slot.current_orchestration_run_id:
@@ -759,7 +811,6 @@ class ParallelQueueService:
         # A held lane reports the hold, not the blocked run underneath it. The
         # card's status is the *lane's* — and this lane is not finished with the
         # ticket, which is the whole difference a hold makes.
-        hold = self._repair_hold(slot)
         if hold is not None:
             card["status"] = QueuePosition.REPAIRING.value
             card["repair_route"] = hold.repair_route.value if hold.repair_route else ""
@@ -817,74 +868,88 @@ class ParallelQueueService:
                 rows = self.session.exec(select(Ticket).where(col(Ticket.id).in_(ticket_ids))).all()
                 tickets = {ticket.id: ticket for ticket in rows}
 
-            queued_runs = []
-            now = datetime.now(timezone.utc)
-
-            for qr in queued_runs_records:
-                run = runs.get(qr.run_id or "")
-                ticket = tickets.get(qr.ticket_id or "")
-                created_at = qr.created_at
-                if created_at and created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=timezone.utc)
-                wait = (now - created_at).total_seconds() if created_at else 0
-
-                # An entry that has not started has no agent of its own, so the
-                # agent is derived from the stage this entry will actually run.
-                # Derived from THAT stage, not from the ticket's cursor and not
-                # from `ticket.next_agent`: the pin is empty for most of a
-                # ticket's life, so pricing against it returned a real number
-                # for an agent of "" — an estimate computed from nothing, which
-                # reads exactly like an estimate computed from something.
-                #
-                # `stage_key` is resolved first and the agent is resolved from
-                # it, so the two fields in this dict always describe the same
-                # stage. They could disagree before, because one came from the
-                # entry and the other from the ticket.
-                stage_key = (
-                    run.stage_key
-                    if run
-                    else (qr.stage_key or (ticket.workflow_stage_key if ticket else ""))
-                )
-                if run:
-                    agent_id = run.agent_id
-                elif ticket:
-                    agent_id = ticket_stage_agent(self.session, ticket, stage_key)
-                else:
-                    agent_id = ""
-
-                queued_runs.append(
-                    {
-                        "entry_id": qr.id,
-                        "run_id": qr.run_id or "",
-                        "ticket_id": qr.ticket_id,
-                        "workspace_id": qr.workspace_id,
-                        "agent_id": agent_id,
-                        "stage_key": stage_key,
-                        "slot_number": qr.slot_number,
-                        "position": qr.position,
-                        # "orchestration" costs a whole pipeline, "stage" costs
-                        # one run — an estimate that ignores the difference is
-                        # wrong by the length of a workflow.
-                        "entry_kind": qr.entry_kind,
-                        # The lane card shows these, and they are answers from
-                        # a dialog that closed long before this entry starts.
-                        "auto_approve": qr.auto_approve,
-                        "stop_at_stage_key": qr.stop_at_stage_key,
-                        "estimated_start_at": qr.estimated_start_at.isoformat()
-                        if qr.estimated_start_at
-                        else None,
-                        "queued_at": created_at.isoformat() if created_at else None,
-                        "wait_seconds": int(wait),
-                    }
-                )
-
-            return queued_runs
+            with stage_resolution_memo():
+                # An entry with no run yet prices its agent from its ticket's
+                # stages; the read scope resolves each ticket's workflow once
+                # for the whole list instead of per entry.
+                prime_workflow_instances(self.session, list(tickets))
+                return self._queued_cards(queued_runs_records, runs, tickets)
 
         except Exception:
             # See get_active_runs: an empty list is the success value for an
             # empty queue, so a failure that returns one is invisible.
             logger.exception("Error getting queued runs")
             raise
+
+    def _queued_cards(
+        self,
+        queued_runs_records: list[QueuedRun],
+        runs: dict[str, AgentRun],
+        tickets: dict[str, Ticket],
+    ) -> list[dict]:
+        """`get_queued_runs`' cards, from the entries and the rows they name."""
+        queued_runs = []
+        now = datetime.now(timezone.utc)
+
+        for qr in queued_runs_records:
+            run = runs.get(qr.run_id or "")
+            ticket = tickets.get(qr.ticket_id or "")
+            created_at = qr.created_at
+            if created_at and created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            wait = (now - created_at).total_seconds() if created_at else 0
+
+            # An entry that has not started has no agent of its own, so the
+            # agent is derived from the stage this entry will actually run.
+            # Derived from THAT stage, not from the ticket's cursor and not
+            # from `ticket.next_agent`: the pin is empty for most of a
+            # ticket's life, so pricing against it returned a real number
+            # for an agent of "" — an estimate computed from nothing, which
+            # reads exactly like an estimate computed from something.
+            #
+            # `stage_key` is resolved first and the agent is resolved from
+            # it, so the two fields in this dict always describe the same
+            # stage. They could disagree before, because one came from the
+            # entry and the other from the ticket.
+            stage_key = (
+                run.stage_key
+                if run
+                else (qr.stage_key or (ticket.workflow_stage_key if ticket else ""))
+            )
+            if run:
+                agent_id = run.agent_id
+            elif ticket:
+                agent_id = ticket_stage_agent(self.session, ticket, stage_key)
+            else:
+                agent_id = ""
+
+            queued_runs.append(
+                {
+                    "entry_id": qr.id,
+                    "run_id": qr.run_id or "",
+                    "ticket_id": qr.ticket_id,
+                    "workspace_id": qr.workspace_id,
+                    "agent_id": agent_id,
+                    "stage_key": stage_key,
+                    "slot_number": qr.slot_number,
+                    "position": qr.position,
+                    # "orchestration" costs a whole pipeline, "stage" costs
+                    # one run — an estimate that ignores the difference is
+                    # wrong by the length of a workflow.
+                    "entry_kind": qr.entry_kind,
+                    # The lane card shows these, and they are answers from
+                    # a dialog that closed long before this entry starts.
+                    "auto_approve": qr.auto_approve,
+                    "stop_at_stage_key": qr.stop_at_stage_key,
+                    "estimated_start_at": qr.estimated_start_at.isoformat()
+                    if qr.estimated_start_at
+                    else None,
+                    "queued_at": created_at.isoformat() if created_at else None,
+                    "wait_seconds": int(wait),
+                }
+            )
+
+        return queued_runs
 
     async def promote_from_queue(self, run_id: str | None = None) -> dict | None:
         """Async wrapper kept for the API layer; the work is sync."""
