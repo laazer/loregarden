@@ -57,6 +57,7 @@ from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.hold_line import truncate_for_storage
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_children import fail_in_flight_children
+from loregarden.services.orchestration_finality import driver_outlived
 from loregarden.services.path_claims import validate_plan_files
 from loregarden.services.person_gate import refuse_skipping_a_persons_gate
 from loregarden.services.prepared_action import (
@@ -857,7 +858,12 @@ class OrchestrationCallbackService:
         ``declared`` is the kind when the caller knows it and the message would
         not say: a short pointer to the Timeline reads as no kind at all, and the
         text classifier's fallback for that is WORK (lg-machine-resource-2112).
+
+        Refused, changing nothing, when ``orch_run`` is already finished: the
+        ticket is then another orchestration's, or settled (`orchestration_finality`).
         """
+        if driver_outlived(self.session, orch_run, attempted=f"block on '{stage_key}'"):
+            return ticket
         self.touch_lease(orch_run)
         instance, stages = self.orch._resolve_stages(ticket)
         key = stage_key or ticket.workflow_stage_key

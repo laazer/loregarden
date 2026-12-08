@@ -82,6 +82,7 @@ from loregarden.services.invariant_registry import (
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
     FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
@@ -144,6 +145,7 @@ from loregarden.services.invariant_registry import (
     UNAVAILABLE_GATES_ARE_NOT_WORK,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     UNJUDGED_GATES_CLOSE,
+    UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
     UNRUN_GATES_RETRY,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
@@ -560,6 +562,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-workflow-integrity-2751). Settled CANCELLED, which leaves the stage
     # PENDING with no block, as the stop would have.
     _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
+    # A finished run's CLI card can never be answered; close it (3115).
+    _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),
     # Not at startup: the first passes after this landed compact a backlog of
     # multi-megabyte transcripts, 50 rows a pass (lg-workflow-integrity-3066).
@@ -633,6 +637,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After the orphan sweep, which settles partitions whose checkout is gone
     # first; this one retires the ones still on disk but idle (3070).
     _invariant(IDLE_SYMBOL_MAP_PARTITIONS_RETIRE, at_startup=False),
+    # After both partition sweeps, so a content their deletes should have
+    # released is checked on the same pass.
+    _invariant(UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED, at_startup=False),
     # Not at startup: a reattaching run is settled during startup, and its
     # files belong to `run_resupervise` until then (3070).
     _invariant(SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES, at_startup=False),

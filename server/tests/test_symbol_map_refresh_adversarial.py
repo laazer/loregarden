@@ -35,9 +35,7 @@ import pytest
 from loregarden.models.domain import (
     Freshness,
     ParseStatus,
-    SymbolMapFile,
     SymbolMapPartition,
-    SymbolMapSymbol,
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
@@ -49,6 +47,7 @@ from loregarden.services.symbol_map import (
     refresh_at_run_entry,
     refresh_symbol_map,
 )
+from loregarden.services.symbol_map import contents as contents_module
 from loregarden.services.symbol_map import sources as sources_module
 from loregarden.services.symbol_map import store as store_module
 from loregarden.services.symbol_map.checkout_identity import identify
@@ -63,16 +62,20 @@ from tests.symbol_map_repos import (  # noqa: F401 - fixtures resolved by name
     NEWLINE_PATH,
     QUOTED_PATH,
     SPACED_PATH,
+    FileRow,
+    SymbolRow,
     _commit,
     _git,
     _write,
     ancestor_checkouts_fixture,
     empty_tree_repo_fixture,
+    file_rows,
     hostile_paths_repo_fixture,
     other_workspace_fixture,
     refresh_repo_fixture,
     same_commit_checkouts_fixture,
     session_fixture,
+    symbol_rows,
     unborn_repo_fixture,
     workspace_fixture,
 )
@@ -98,19 +101,12 @@ def _partition(session: Session, workspace_id: str, root: Path) -> SymbolMapPart
     ).one()
 
 
-def _file_rows(session: Session, partition_id: str) -> dict[str, SymbolMapFile]:
-    rows = session.exec(
-        select(SymbolMapFile).where(SymbolMapFile.partition_id == partition_id)
-    ).all()
-    return {row.path: row for row in rows}
+def _file_rows(session: Session, partition_id: str) -> dict[str, FileRow]:
+    return file_rows(session, partition_id)
 
 
-def _symbol_rows(session: Session, partition_id: str) -> list[SymbolMapSymbol]:
-    return list(
-        session.exec(
-            select(SymbolMapSymbol).where(SymbolMapSymbol.partition_id == partition_id)
-        ).all()
-    )
+def _symbol_rows(session: Session, partition_id: str) -> list[SymbolRow]:
+    return symbol_rows(session, partition_id)
 
 
 def _symbol_shape(session: Session, partition_id: str) -> set[tuple[str, str, int, str]]:
@@ -148,18 +144,16 @@ def _assert_matches_a_full_build(
 
 
 def _assert_no_orphans(session: Session, partition_id: str) -> None:
-    """No symbol row outlives the file row it belongs to.
+    """No stored symbol outlives every file row that named it.
 
     A per-file delete-and-reinsert has exactly one way to leave rubbish
-    behind: deleting the file row and missing its symbols. Those symbols then
-    answer `definitions_for` from a file that no longer exists, at line
-    numbers nothing will ever correct, and no count notices.
+    behind: deleting the file row and missing what it pointed at. Since the
+    content store a symbol can only be reached through a file row, so the
+    rubbish is a content nothing names, and this database holds one partition
+    per workspace under test, so any such content is this refresh's.
     """
-    file_ids = {row.id for row in _file_rows(session, partition_id).values()}
-    orphans = [
-        row.name for row in _symbol_rows(session, partition_id) if row.file_id not in file_ids
-    ]
-    assert orphans == [], f"symbol rows outlived their file row: {sorted(orphans)}"
+    assert partition_id in {row.id for row in session.exec(select(SymbolMapPartition)).all()}
+    assert contents_module.unreferenced_contents(session) == []
 
 
 # ==========================================================================
@@ -448,8 +442,9 @@ def _fail_in(window: str):
             store_module, "extraction_for", side_effect=RuntimeError("injected in analysis")
         )
     if window == "write":
+        # Minting a symbol row, after the write has released the old file rows.
         return mock.patch.object(
-            store_module, "SymbolMapSymbol", side_effect=RuntimeError("injected in the write")
+            contents_module, "SymbolMapSymbol", side_effect=RuntimeError("injected in the write")
         )
     return mock.patch.object(
         sources_module, "changed_paths", side_effect=OSError("injected in the delta")
@@ -1096,14 +1091,13 @@ def test_the_losing_writer_resolves_its_file_ids_inside_its_own_transaction(
     that resolves its ids. Both waits are bounded, so a wrong ordering fails
     the test rather than hanging the suite.
 
-    Shipped, the loser's first statement is the DELETE carrying its id
-    subquery: SQLite blocks it on the winner's write lock and it resolves the
-    ids the winner committed. Resolved beforehand in Python, it deletes the
-    file rows by path while holding ids that no longer exist, which strands
-    the winner's symbol rows under a foreign key that is enforced on this
-    engine.
+    Shipped, the loser's first statement is the DELETE matching its rows by
+    predicate: SQLite blocks it on the winner's write lock and it deletes the
+    rows the winner committed. Resolved beforehand in Python, it would delete
+    ids that no longer exist and then collide with the winner's rows on
+    `uq_symbol_map_checkout_file_path` when it inserts its own.
 
-    Mutant M12: resolve `doomed` with `session.exec(...).all()` before the
+    Mutant M12: resolve the file ids with `session.exec(...).all()` before the
     DELETE in `store._drop_paths`.
     """
     build_symbol_map(session, workspace.id, refresh_repo)
@@ -1124,11 +1118,11 @@ def test_the_losing_writer_resolves_its_file_ids_inside_its_own_transaction(
     failures: list[BaseException] = []
 
     def order_the_two_writers(conn, cursor, statement, parameters, context, executemany):
-        if "symbol_map_files" not in statement:
+        if "symbol_map_checkout_files" not in statement:
             return
         name = threading.current_thread().name
         if name == "writer-a" and statement.lstrip().lower().startswith(
-            "insert into symbol_map_files"
+            "insert into symbol_map_checkout_files"
         ):
             holding.set()
             resolved.wait(timeout=_JOIN_TIMEOUT_SECONDS)
