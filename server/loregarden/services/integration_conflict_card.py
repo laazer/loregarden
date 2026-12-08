@@ -65,9 +65,12 @@ def _message(branch: str, base: str, files: tuple[str, ...], automatic: str) -> 
         f"{listed}\n\n"
         f"Until this is resolved, every stage run in this tree refuses to start, and chat "
         f"turns run on `{branch}` as it is, without `{base}`'s newer commits.\n\n"
-        f"Resolve it by merging `{base}` into `{branch}` in a throwaway worktree, fixing the "
-        f"files above, and committing. This card closes itself once the branch takes "
-        f"`{base}` cleanly."
+        f"First try `loregarden_repair_integration_branch` on any ticket in the tree: it "
+        f"moves `{branch}` to `{base}` when `{base}` already holds its work (a squash "
+        f"publish), merges when the merge is clean, and otherwise hands the conflict to the "
+        f"merge agent. If it reports `conflicted`, merge `{base}` into `{branch}` in a "
+        f"throwaway worktree, fix the files above, and commit. This card closes itself once "
+        f"the branch takes `{base}` cleanly."
     )
 
 

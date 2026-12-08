@@ -18,6 +18,7 @@ from loregarden.services.operations.fix_coverage_operations import FIX_COVERAGE_
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
 from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
 from loregarden.services.operations.initiatives import INITIATIVES
+from loregarden.services.operations.integration_branch_repairs import INTEGRATION_BRANCH_REPAIRS
 from loregarden.services.operations.intervention_operations import INTERVENTION_OPERATIONS
 from loregarden.services.operations.memory_discredit import MEMORY_DISCREDIT
 from loregarden.services.operations.memory_operations import MEMORY_OPERATIONS
@@ -84,6 +85,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *WORKSPACE_OPERATIONS,
         *TICKET_WRITES,
         *PULL_REQUEST_MERGES,
+        *INTEGRATION_BRANCH_REPAIRS,
         *OPERATOR_QUESTIONS,
         *OPERATOR_RELAY,
         *ASSERTED_CLAIMS,
