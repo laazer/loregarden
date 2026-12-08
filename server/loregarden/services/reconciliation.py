@@ -83,6 +83,7 @@ from loregarden.services.invariant_registry import (
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
+    FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
@@ -512,6 +513,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A finished ticket's tree holding committed work its base does not.
     # Report-only; landing it or discarding it is a person's call.
     _invariant(FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK),
+    # A finished ticket's local branch whose work is on base, after its tree
+    # went: releasing a tree keeps the branch (lg-ticket-branches-3075).
+    # After the tree invariants, so a tree released this pass frees its branch.
+    _invariant(FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH),
     # A recorded unresolved name that left OPEN without CLEAR/WAIVER is an
     # unaudited delete. Restore the previous OPEN; do not invent an audit row.
     _invariant(UNRESOLVED_OPEN_SHRINK_IS_AUDITED),
