@@ -188,11 +188,14 @@ it.
   stays live is a real answer and must be said out loud ("nothing is interactive
   while loading"); silence is not an answer.
 - **`error_state`**: `draft_survives`, `retry_offered`, `dismissible` — each one
-  a claim the implementer is held to. Each is claimed by default; where the
-  design argues against one (an error that must not be dismissed because
-  dismissing it reads as "all clear"), set it false AND name it in
-  `accepted_limits` by its own word, with the reason. A bare false is refused.
-  Never record true to pass the check: the implementer builds what you claim.
+  a claim the implementer is held to. ANSWER each one, true or false: a decided
+  false is an answer, not a gap, and where the design argues against a property
+  (an error that must not be dismissed because dismissing it reads as "all
+  clear") set it false and name it in `accepted_limits` by its own word, with
+  the reason, so the visual lane reports the missing control as accepted rather
+  than as a finding. What is refused is an UNANSWERED property: leave one out
+  and the stage sends it back. Never record true to pass the check: the
+  implementer builds what you claim.
   Then `recovery_destination`, the exact
   destination the control opens where the cause has a known recovery. "Somewhere
   useful" names nothing and is refused.
