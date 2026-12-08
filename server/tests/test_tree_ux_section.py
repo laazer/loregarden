@@ -252,6 +252,48 @@ def test_a_surface_change_no_landing_accounts_for_is_the_roots(
     assert "`ms`" in card.impact and "Root.tsx" in card.impact
 
 
+def _relanded_at(session, ticket, sha: str) -> None:
+    ticket.landed_sha = sha
+    session.add(ticket)
+    session.commit()
+
+
+def test_a_landing_whose_commit_is_gone_does_not_stop_the_publish(
+    session, workspace, repo, tree, github
+):
+    """lg-reference-sources-358: its integration branch was re-cut from main, and
+    1401's recorded landing `b14eead62de0` was collected; every publish failed
+    with "bad object" while the work on the new branch waited."""
+    ms, c1, _ = tree
+    _relanded_at(session, c1, "b14eead62de0a939d695695b87c78acba8c22e50")
+
+    outcome = publish_tree(session, ms, workspace)
+
+    assert outcome.ok, outcome.detail
+    # Nothing in the branch is c1's any more, so the surface is the root's.
+    assert "#### ms: Ticket ms" in github.body and "#### c1" not in github.body
+
+
+def test_a_landing_outside_the_branch_claims_none_of_its_files(
+    session, workspace, repo, tree, github
+):
+    """A landing from before a re-cut can still exist (another ref holds it) and
+    touch the same file; it did not bring that file into this branch."""
+    ms, c1, _ = tree
+    _record(session, c1, **ANSWERS)
+    git(repo, "branch", "old-incarnation", "main")
+    side = commit_on(repo, "old-incarnation", SURFACE, "export const page = 0;\n")
+    tree_sha = git(repo, "rev-parse", f"{side}^{{tree}}").stdout.strip()
+    merge = git(
+        repo, "commit-tree", tree_sha, "-p", "main", "-p", side, "-m", "old landing"
+    ).stdout.strip()
+    _relanded_at(session, c1, merge)
+
+    assert publish_tree(session, ms, workspace).ok
+
+    assert "#### ms: Ticket ms" in github.body and "#### c1" not in github.body
+
+
 # --- recording the answers ------------------------------------------------------
 
 
