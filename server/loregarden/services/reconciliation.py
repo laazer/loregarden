@@ -89,6 +89,7 @@ from loregarden.services.invariant_registry import (
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     HELD_REPAIRS_READ_IN_PROGRESS,
     HELD_TICKETS_RESUME,
+    IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
     IDLE_TICKETS_ARE_HELD,
     INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     LAND_VERIFICATION_RAN,
@@ -128,6 +129,7 @@ from loregarden.services.invariant_registry import (
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
     RUNS_COMPLETE_ONCE,
     SETTLED_HOLDS_READ_BLOCKED,
+    SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STALE_STAGE_CARDS_ARE_CLOSED,
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
@@ -621,6 +623,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # found. Not at startup: it is a filesystem walk that repairs nothing a
     # minute later would not.
     _invariant(ORPHANED_SYMBOL_MAP_PARTITION, at_startup=False),
+    # After the orphan sweep, which settles partitions whose checkout is gone
+    # first; this one retires the ones still on disk but idle (3070).
+    _invariant(IDLE_SYMBOL_MAP_PARTITIONS_RETIRE, at_startup=False),
+    # Not at startup: a reattaching run is settled during startup, and its
+    # files belong to `run_resupervise` until then (3070).
+    _invariant(SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES, at_startup=False),
     # After everything that settles a run or finishes a ticket this pass, so a run
     # that concluded a step ago is graded now. Not at startup: the first passes
     # grade a backlog, and boot should not wait on it (lg-improved-memory-2772).

@@ -149,9 +149,16 @@ def retire_orphaned_partitions(session: Session, violations: Sequence[Violation]
                 exc_info=True,
             )
             continue
-        session.execute(delete(SymbolMapSymbol).where(SymbolMapSymbol.partition_id == row.id))
-        session.execute(delete(SymbolMapFile).where(SymbolMapFile.partition_id == row.id))
-        session.delete(row)
-        session.commit()
+        delete_partition(session, row)
         retired += 1
     return retired
+
+
+def delete_partition(session: Session, row: SymbolMapPartition) -> None:
+    """Delete one partition in its own transaction: symbol rows first, then
+    file rows, then the partition row LAST, so an interrupted delete never
+    leaves rows pointing at a partition that is gone."""
+    session.execute(delete(SymbolMapSymbol).where(SymbolMapSymbol.partition_id == row.id))
+    session.execute(delete(SymbolMapFile).where(SymbolMapFile.partition_id == row.id))
+    session.delete(row)
+    session.commit()
