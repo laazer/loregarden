@@ -8,6 +8,7 @@ import type { ChatSession } from "../lib/chatSession";
 import { isRunStatusBusy } from "../lib/chatSession";
 import { DEFAULT_RUNTIME } from "../lib/runtimeSettings";
 import { useUiStore } from "../state/uiStore";
+import { unpublishedCommitsRefusal, type ChatDeleteOutcome } from "../lib/chatDeleteRefusal";
 
 export interface BaxterChatSessionBinding extends ChatSession {
   /** The open thread's server id, or "" before the first message creates one. */
@@ -36,7 +37,12 @@ export interface BaxterChatSessionBinding extends ChatSession {
    */
   forkFromMessage: (messageId: string) => Promise<unknown>;
   renameSession: (id: string, title: string) => Promise<unknown>;
-  deleteSession: (id: string) => Promise<unknown>;
+  /**
+   * Delete a thread. Resolves `{ deleted: false, unpublished }` instead of
+   * deleting when its branch holds commits nothing else does, so the caller can
+   * ask; pass `confirmUnpublished` with the operator's yes.
+   */
+  deleteSession: (id: string, options?: { confirmUnpublished?: boolean }) => Promise<ChatDeleteOutcome>;
   /** Stop the in-flight turn and unlock the composer. */
   stop: () => Promise<unknown>;
   isStopping: boolean;
@@ -251,8 +257,20 @@ export function useBaxterChatSessionAt(
 
   const deleteSession = useMutation({
     meta: { errorTitle: "Delete session" },
-    mutationFn: (id: string) => api.deleteBaxterChatSession(scope, id),
-    onSuccess: (_result, id) => {
+    mutationFn: async ({ id, confirmUnpublished = false }: { id: string; confirmUnpublished?: boolean }) => {
+      try {
+        await api.deleteBaxterChatSession(scope, id, confirmUnpublished);
+        return { deleted: true } as const;
+      } catch (error) {
+        // The one refusal that is a question for the operator, not a failure:
+        // answered rather than thrown, so it never reaches the error toast.
+        const unpublished = unpublishedCommitsRefusal(error);
+        if (unpublished) return { deleted: false, unpublished } as const;
+        throw error;
+      }
+    },
+    onSuccess: (result, { id }) => {
+      if (!result.deleted) return;
       if (id === sessionId) setSessionId("");
       invalidateArchive();
     },
@@ -377,7 +395,8 @@ export function useBaxterChatSessionAt(
     openSession: setSessionId,
     startNewChat: () => setSessionId(""),
     renameSession: (id: string, title: string) => renameSession.mutateAsync({ id, title }),
-    deleteSession: (id: string) => deleteSession.mutateAsync(id),
+    deleteSession: (id: string, options?: { confirmUnpublished?: boolean }) =>
+      deleteSession.mutateAsync({ id, confirmUnpublished: options?.confirmUnpublished }),
     runtime: snapshot.data?.runtime ?? DEFAULT_RUNTIME,
     setRuntime: async (runtime) => {
       await saveRuntime.mutateAsync(runtime);

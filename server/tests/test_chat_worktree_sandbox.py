@@ -31,6 +31,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.agent_turn_runner import AgentTurnRequest, _resolve_turn_root
 from loregarden.services.baxter_chat_service import (
+    ChatSessionHasUnpublishedCommits,
     ChatSessionHasUnpublishedWork,
     delete_chat_session,
 )
@@ -457,6 +458,31 @@ def test_deleting_a_thread_removes_its_published_worktree(session, workspace, ch
 
     assert not root.is_dir()
     assert session.get(BaxterChatSession, chat_session.id) is None
+
+
+def test_deleting_a_thread_with_unlanded_commits_asks_first(session, workspace, chat_session):
+    """The branch survives the delete, but nothing names it afterwards, so the
+    operator is asked, with the branch and the count, before anything goes."""
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "repro.py").write_text("x = 1\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "the agent's own commit")
+
+    with pytest.raises(ChatSessionHasUnpublishedCommits) as refused:
+        delete_chat_session(session, chat_session)
+
+    assert refused.value.unpublished.branch == chat_session_branch(chat_session)
+    assert refused.value.unpublished.commits == 1
+    assert root.is_dir()
+    assert session.get(BaxterChatSession, chat_session.id) is not None
+
+    delete_chat_session(session, chat_session, confirm_unpublished=True)
+
+    assert not root.is_dir()
+    assert session.get(BaxterChatSession, chat_session.id) is None
+    # The branch itself is kept: `git` raises if it is gone.
+    git(workspace.repo_path, "rev-parse", "--verify", chat_session_branch(chat_session))
 
 
 def test_deleting_a_thread_with_uncommitted_work_refuses_and_says_where(
@@ -1461,8 +1487,10 @@ def test_an_unresolvable_workspace_refuses_the_delete_in_todays_words(
     git(root, "commit", "-q", "-m", "committed by the turn")
     monkeypatch.setattr(worktree_lifecycle, "_service_for", lambda *_args: None)
 
+    # The commit is unlanded, so the operator has already answered the
+    # unpublished-commits question; this test is about the hold after it.
     with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
-        delete_chat_session(session, chat_session)
+        delete_chat_session(session, chat_session, confirm_unpublished=True)
 
     detail = str(caught.value)
     assert "unpublished work" in detail

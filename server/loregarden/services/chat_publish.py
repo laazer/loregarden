@@ -169,7 +169,7 @@ def _commits(count: int) -> str:
     return "1 commit" if count == 1 else f"{count} commits"
 
 
-def _unpublished_commits(repo_root: Path, base: str) -> int:
+def unpublished_commits(repo_root: Path, base: str) -> int:
     """Commits at HEAD that neither ``base`` nor any remote-tracking ref reaches.
 
     An unreadable count is logged and read as 0: the uncommitted-changes check
@@ -247,7 +247,7 @@ def _inspect(session: Session, run_id: str, workspace: Workspace) -> _TurnChecko
         branch=branch,
         dirty=_is_dirty(repo_root) is not False,
         unpublished_commits=(
-            _unpublished_commits(repo_root, base_branch(workspace)) if branch else 0
+            unpublished_commits(repo_root, base_branch(workspace)) if branch else 0
         ),
     )
 
