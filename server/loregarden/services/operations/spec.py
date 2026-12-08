@@ -150,6 +150,9 @@ class OperationId(StrEnum):
     TICKET_UPDATE = "ticket_update"
     TICKET_WORKFLOW_SET = "ticket_workflow_set"
     TICKET_PULL_REQUEST_MERGE = "ticket_pull_request_merge"
+    #: Bringing a tree's integration branch up to its base on request
+    #: (`integration_branch_repairs.py`): what a conflict card needs.
+    INTEGRATION_BRANCH_REPAIR = "integration_branch_repair"
     #: A workflow agent's question, carried on past with a default
     #: (`operator_questions.py`), and the list a ticket shows of them.
     OPERATOR_QUESTION_ASK = "operator_question_ask"
