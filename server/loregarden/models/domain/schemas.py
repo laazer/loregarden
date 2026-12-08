@@ -27,6 +27,7 @@ from loregarden.models.domain.enums_exit_actions import (
     ApprovalResolutionAction,
     ExitActionResolutionMode,
 )
+from loregarden.models.domain.review_surface_enums import VisualReviewSurface
 from loregarden.models.domain.stage_input_enums import StageInput
 from loregarden.models.domain.start_hold import StartHold, ValidationReference
 from loregarden.models.domain.work_item_types import WorkItemType
@@ -152,6 +153,12 @@ class WorkflowStageDef(ExitActionsStage):
     # no advance to refresh it, so it can still hold the PREVIOUS stage's agent —
     # which is how a stale hint once ran `learning` under `ac_gatekeeper`.
     agent_is_default: bool = False
+    #: What this stage's `visual_qa` lane reviews. `WEB_PAGE` (the default)
+    #: drives an instance of the ticket's workspace; `RENDERED_ASSET` reviews the
+    #: images the change produces, where no instance or viewport applies. The
+    #: template declares it so the lane cannot choose its own exemption from the
+    #: browser; `services.visual_qa_result` holds a record that disagrees.
+    review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
 class WorkflowStageView(SQLModel):
@@ -1157,6 +1164,9 @@ class StudioWorkflowStage(ExitActionsStage):
     docker_footprint: DockerFootprint = DockerFootprint.NONE
     docker_cpus: float = 0.0
     docker_memory_mb: int = 0
+    #: See `WorkflowStageDef.review_surface`. Dropping it on publish would send
+    #: a rendered-asset review back to demanding a browser instance.
+    review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
 class StudioWorkflowCreate(SQLModel):
