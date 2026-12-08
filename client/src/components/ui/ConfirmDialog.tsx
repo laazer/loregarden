@@ -1,10 +1,17 @@
 /**
- * The confirm step every memory action goes through.
+ * The confirm step a consequential action goes through.
  *
- * Each of them — discredit, restore, merge, supersede, withdraw — changes what
- * every future agent run is briefed with. So each asks first, and the ones that
- * rewrite a learning ask why: the reason is stored with the change in the
- * node's version history, where the next person to wonder can read it.
+ * Memory's curation actions — discredit, restore, merge, supersede, withdraw —
+ * change what every future agent run is briefed with, and the ones that rewrite
+ * a learning ask why: the reason is stored with the change in the node's
+ * version history, where the next person to wonder can read it. The two
+ * permanent deletes (a reference source, a catalog repo) ask no reason at all;
+ * a required textarea in front of an irreversible action is friction that
+ * teaches nothing.
+ *
+ * It lives in `components/ui` because both of those callers are outside
+ * `components/memory`, and a `components/studio/` → `components/memory/` import
+ * is the wrong edge.
  *
  * Same contract as lore-eden's `ConfirmDialog`: focus trapped and returned,
  * Escape and the backdrop dismiss only while nothing is in flight, and a
@@ -14,11 +21,11 @@
 import { useState, type ReactNode } from "react";
 
 import { IconCloseButton } from "../IconCloseButton";
-import { Button } from "../ui/Button";
-import { Textarea } from "../ui/Textarea";
-import { ModalShell } from "../ui/ModalShell";
+import { Button } from "./Button";
+import { Textarea } from "./Textarea";
+import { ModalShell } from "./ModalShell";
 
-export function ReasonConfirmDialog({
+export function ConfirmDialog({
   open,
   eyebrow = "Learning",
   title,
@@ -29,6 +36,8 @@ export function ReasonConfirmDialog({
   danger = false,
   isSaving,
   confirmBlocked = false,
+  errorText,
+  pendingLabel = "Saving…",
   onClose,
   onConfirm,
   children,
@@ -45,6 +54,17 @@ export function ReasonConfirmDialog({
   isSaving: boolean;
   /** Holds the confirm button disabled for a reason of the caller's (an empty field). */
   confirmBlocked?: boolean;
+  /**
+   * Why the last attempt failed, shown inline under the description.
+   *
+   * Inline rather than a toast-and-close: closing the dialog discards the only
+   * place the reason was shown, and the operator has nowhere to retry from.
+   * An empty or absent string renders nothing — a `role="alert"` with no text
+   * is a live region announcing nothing.
+   */
+  errorText?: string | null;
+  /** What the in-flight confirm reads. "Saving" is the wrong verb for a delete. */
+  pendingLabel?: string;
   onClose: () => void;
   /** The trimmed reason, or "" when none is asked for. */
   onConfirm: (reason: string) => void;
@@ -54,18 +74,18 @@ export function ReasonConfirmDialog({
   const [reason, setReason] = useState("");
   if (!open) {
     // Closed but mounted: the shell plays its exit with the last content it drew.
-    return <ModalShell open={false} onDismiss={undefined} labelledBy="reason-confirm-title">{null}</ModalShell>;
+    return <ModalShell open={false} onDismiss={undefined} labelledBy="confirm-dialog-title">{null}</ModalShell>;
   }
 
   const trimmed = reason.trim();
   const blocked = isSaving || confirmBlocked || (reasonLabel !== undefined && !trimmed);
 
   return (
-    <ModalShell open onDismiss={isSaving ? undefined : onClose} labelledBy="reason-confirm-title">
+    <ModalShell open onDismiss={isSaving ? undefined : onClose} labelledBy="confirm-dialog-title">
       <div className="modal-header">
         <div>
           <div className="state-label">{eyebrow}</div>
-          <h2 id="reason-confirm-title" className="modal-title">
+          <h2 id="confirm-dialog-title" className="modal-title">
             {title}
           </h2>
           {subtitle ? <p className="modal-subtitle">{subtitle}</p> : null}
@@ -80,6 +100,11 @@ export function ReasonConfirmDialog({
       >
         <div className="modal-body">
           <div className="memory-muted">{description}</div>
+          {errorText ? (
+            <p className="rl-warn" role="alert">
+              {errorText}
+            </p>
+          ) : null}
           {children}
           {reasonLabel !== undefined ? (
             <label className="memory-field">
@@ -104,7 +129,7 @@ export function ReasonConfirmDialog({
             className={danger ? "btn-primary memory-danger" : "btn-primary"}
             disabled={blocked}
           >
-            {isSaving ? "Saving…" : confirmLabel}
+            {isSaving ? pendingLabel : confirmLabel}
           </Button>
         </div>
       </form>

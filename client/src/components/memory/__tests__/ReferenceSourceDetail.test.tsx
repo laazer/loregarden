@@ -562,14 +562,18 @@ describe("AC-S9 — the rendered output the fix must not change", () => {
 
 /**
  * Measured on 2026-11-06 over `reference-library-deep-source.json` (71 tickets,
- * 22 learnings, 24 passes): the panel offers 48 tab stops and the Passes "show
+ * 22 learnings, 24 passes): the panel offers 49 tab stops and the Passes "show
  * all" toggle is the last of them. So an unasked-for focus move to the heading
- * costs the operator up to 48 Tab presses to get back to where they were, and
- * exactly 48 if they were reaching for that toggle. Re-measure when the panel's
+ * costs the operator up to 49 Tab presses to get back to where they were, and
+ * exactly 49 if they were reaching for that toggle. Re-measure when the panel's
  * controls change; these are a measurement, not a policy.
+ *
+ * Re-measured 2026-11-10: 48 → 49, the head's new `<name> actions` overflow
+ * menu trigger (`ReferenceSourceDelete`), which sits after "← Back to sources"
+ * and so moved every later stop's index by one.
  */
-const TAB_STOPS = 48;
-const PASSES_TOGGLE_INDEX = 47;
+const TAB_STOPS = 49;
+const PASSES_TOGGLE_INDEX = 48;
 
 describe("AC-S11 — the Tab distance the defect throws the operator back from", () => {
   it("measures the tabbables in the panel at the largest real shape", async () => {

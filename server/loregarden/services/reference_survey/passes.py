@@ -301,6 +301,38 @@ def record_reads(session: Session, pass_id: str, reads: list[ReadIn]) -> list[Su
     return stored
 
 
+def dispatched_passes(session: Session, source_ids: list[str]) -> dict[str, SurveyPass]:
+    """Source id → the DISPATCHED pass of it, for the sources that have one.
+
+    "Being read now" is one decision, made here. The library's state column and
+    `delete.delete_source`'s refusal both read it, so a delete cannot be allowed
+    on a source the table shows as Reading.
+
+    A source can hold more than one DISPATCHED pass, and which one is reported
+    must not depend on the row order SQLite happens to hand back: an operator
+    told to wait for pass 7 and then told about pass 4 cannot act on either.
+    Ordered by ordinal, so a repeated read names the same pass.
+    """
+    if not source_ids:
+        return {}
+    chosen: dict[str, SurveyPass] = {}
+    for survey_pass in session.exec(
+        select(SurveyPass)
+        .where(
+            col(SurveyPass.source_id).in_(source_ids),
+            SurveyPass.status == SurveyPassStatus.DISPATCHED,
+        )
+        .order_by(col(SurveyPass.ordinal))
+    ).all():
+        chosen.setdefault(survey_pass.source_id, survey_pass)
+    return chosen
+
+
+def dispatched_pass(session: Session, source_id: str) -> SurveyPass | None:
+    """The source's DISPATCHED pass, or None. The predicate for "reading"."""
+    return dispatched_passes(session, [source_id]).get(source_id)
+
+
 def pass_counts(session: Session, pass_id: str) -> tuple[int, int]:
     """(files read, files under the paths the pass recorded)."""
     rows = session.exec(
