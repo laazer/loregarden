@@ -15,6 +15,7 @@ import logging
 import re
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -1036,3 +1037,32 @@ def test_a_prevention_pointer_resolves_in_the_branch_that_wrote_it(tmp_path: Pat
 
     with patch.object(sys.modules[__name__], "REPO_ROOT", another_checkout):
         test_every_defect_invariant_points_at_a_prevention_test_that_exists(invariant)
+
+
+def test_a_prevention_pointer_that_names_nothing_in_its_own_tree_still_fails():
+    """Resolving from `OWN_CHECKOUT_ROOT` must not cost the check its teeth.
+
+    The weakness this exposes: the test above only asserts the pointer check
+    PASSES for a pointer that is good, so neutering either assertion
+    (`assert file.is_file() or True`) leaves it green — and leaves all 76
+    parametrized cases and the decoy-checkout guard in
+    `test_branch_owned_test_paths` green with it. The pointer check would then be
+    a test that cannot fail, which is worse than not having it: a renamed or
+    deleted prevention test is the one thing it exists to report.
+
+    `MERGE_USAGE_PREVENTED_BY` says in as many words that a renamed test is
+    caught here. This is what holds that claim up.
+
+    Both ways a pointer goes stale are pinned, one per assertion: the file is
+    gone, and the file is there but no longer holds that test.
+    """
+    invariant = _merge_usage_invariant()
+    module, _, _ = invariant.prevented_by.partition("::")
+
+    absent = replace(invariant, prevented_by="server/tests/test_no_such_module.py::test_absent")
+    with pytest.raises(AssertionError, match="does not exist"):
+        test_every_defect_invariant_points_at_a_prevention_test_that_exists(absent)
+
+    renamed = replace(invariant, prevented_by=f"{module}::test_renamed_out_from_under_it")
+    with pytest.raises(AssertionError, match="has no test_renamed_out_from_under_it"):
+        test_every_defect_invariant_points_at_a_prevention_test_that_exists(renamed)
