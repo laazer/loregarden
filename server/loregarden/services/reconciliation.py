@@ -144,6 +144,7 @@ from loregarden.services.invariant_registry import (
     UNAVAILABLE_GATES_ARE_NOT_WORK,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     UNJUDGED_GATES_CLOSE,
+    UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
     UNRUN_GATES_RETRY,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
@@ -633,6 +634,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After the orphan sweep, which settles partitions whose checkout is gone
     # first; this one retires the ones still on disk but idle (3070).
     _invariant(IDLE_SYMBOL_MAP_PARTITIONS_RETIRE, at_startup=False),
+    # After both partition sweeps, so a content their deletes should have
+    # released is checked on the same pass.
+    _invariant(UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED, at_startup=False),
     # Not at startup: a reattaching run is settled during startup, and its
     # files belong to `run_resupervise` until then (3070).
     _invariant(SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES, at_startup=False),

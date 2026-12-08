@@ -142,6 +142,7 @@ from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_I
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
 from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
+from loregarden.services.symbol_map.contents import UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED
 from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTITIONS_RETIRE
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
@@ -1460,4 +1461,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
+    UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
 )

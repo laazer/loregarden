@@ -1,6 +1,6 @@
 """Where the symbol map is stored (lg-code-knowledge-281).
 
-Three relational tables, one row per symbol. Not a JSON blob per repository
+Four relational tables, one row per symbol. Not a JSON blob per repository
 the way the reference implementation writes it: lookup by name is the hot
 path and `suggest_names` scans the name set, and a blob forces loading the
 entire map to answer either.
@@ -14,6 +14,17 @@ reads as absent rather than current.
 The rows are narrow on purpose — name, kind, file, line, parent, and 368's
 scheme-prefixed `fingerprint`. No source text, no `end_line` (368 hashes an
 unparsed node, which needs no extent), no edges (385).
+
+**Symbols are stored once per CONTENT, not once per checkout.** Every ticket
+worktree is seeded with its ancestor's map, so the same file at the same
+commit was stored once per worktree: on 2026-12-08 the live database held
+2,205,279 symbol rows of which 112,542 were distinct, 1.5 GB of a 5.2 GB file.
+A checkout's file row now names a `SymbolMapContent` by key, and the symbols
+hang off the content. The key is a hash of the extraction itself
+(`services.symbol_map.content_key`), not of the source bytes, so two rows
+share a content exactly when they would have stored the same symbols — an
+extractor change mints new keys rather than reusing rows it no longer agrees
+with.
 """
 
 from __future__ import annotations
@@ -64,19 +75,18 @@ class SymbolMapPartition(SQLModel, table=True):
     refresh_started_at: datetime | None = Field(default=None)
 
 
-class SymbolMapFile(SQLModel, table=True):
-    """One row per tracked path per partition, supported or not."""
+class SymbolMapContent(SQLModel, table=True):
+    """One extraction result, shared by every checkout file that produced it.
 
-    __tablename__ = "symbol_map_files"
-    __table_args__ = (
-        # Outline-by-path, and the one-generation-per-(partition, path) rule.
-        Index("uq_symbol_map_file_path", "partition_id", "path", unique=True),
-    )
+    Immutable once written: a file whose extraction changes points at a
+    different key, and a content no file row names is deleted in the same
+    transaction that dropped its last reference (`store`).
+    """
 
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    partition_id: str = Field(foreign_key="symbol_map_partitions.id")
-    #: Repo-relative, exactly as `git ls-files -z` emits it.
-    path: str
+    __tablename__ = "symbol_map_contents"
+
+    #: 64 hex characters of sha256 over the canonical extraction.
+    id: str = Field(primary_key=True)
     # Through `str_enum_column` so the stored text is the member's VALUE,
     # the way every other enum column in this schema stores it: these are
     # read by 282, 283 and 304, so they are a wire format.
@@ -85,6 +95,26 @@ class SymbolMapFile(SQLModel, table=True):
     parse_status: ParseStatus = Field(sa_column=str_enum_column(ParseStatus))
     #: The exception's message when `parse_status` is PARSE_FAILED, else "".
     parse_error: str = ""
+
+
+class SymbolMapFile(SQLModel, table=True):
+    """One row per tracked path per partition, supported or not."""
+
+    __tablename__ = "symbol_map_checkout_files"
+    __table_args__ = (
+        # Outline-by-path, and the one-generation-per-(partition, path) rule.
+        Index("uq_symbol_map_checkout_file_path", "partition_id", "path", unique=True),
+        # A name lookup's second hop (which of this partition's files hold the
+        # content a matching symbol belongs to), and the reference check that
+        # decides whether a content is still in use.
+        Index("ix_symbol_map_checkout_file_content", "content_id", "partition_id"),
+    )
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    partition_id: str = Field(foreign_key="symbol_map_partitions.id")
+    #: Repo-relative, exactly as `git ls-files -z` emits it.
+    path: str
+    content_id: str = Field(foreign_key="symbol_map_contents.id")
     #: The partition's `head_sha` when this row was written. A column, never a
     #: key component: 284's per-file refresh updates this row in place, so no
     #: current-generation selection rule exists anywhere.
@@ -93,27 +123,25 @@ class SymbolMapFile(SQLModel, table=True):
 
 
 class SymbolMapSymbol(SQLModel, table=True):
-    """One definition site."""
+    """One definition site within one content."""
 
-    __tablename__ = "symbol_map_symbols"
+    __tablename__ = "symbol_map_content_symbols"
     __table_args__ = (
-        # Lookup by name across the checkout, and `suggest_names`' name-only
-        # scan. `partition_id` leads so one checkout's names are one range.
-        Index("ix_symbol_map_symbol_name", "partition_id", "name"),
+        # Each leads with the searched column and ends with the content, so a
+        # lookup seeks the name and joins to this partition's files by
+        # `ix_symbol_map_checkout_file_content` without touching the table.
+        Index("ix_symbol_map_content_symbol_name", "name", "content_id"),
         # 282/283 exact-key lookup by the qualified spelling.
-        Index("ix_symbol_map_symbol_qname", "partition_id", "qualified_name"),
-        # Outline-by-path's second hop, once the file row is known.
-        Index("ix_symbol_map_symbol_file", "file_id"),
-        # 368's MOVED lookup: the partition-wide search by content, for a
-        # qualified name that missed because its file moved.
-        Index("ix_symbol_map_symbol_fingerprint", "partition_id", "fingerprint"),
+        Index("ix_symbol_map_content_symbol_qname", "qualified_name", "content_id"),
+        # 368's MOVED lookup: the search by content, for a qualified name that
+        # missed because its file moved.
+        Index("ix_symbol_map_content_symbol_fingerprint", "fingerprint", "content_id"),
+        # Outline-by-path's second hop, and the partition-wide name scans.
+        Index("ix_symbol_map_content_symbol_content", "content_id"),
     )
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    file_id: str = Field(foreign_key="symbol_map_files.id")
-    #: Denormalised from the file row so a name lookup is one index seek
-    #: rather than a join through `symbol_map_files`.
-    partition_id: str = Field(foreign_key="symbol_map_partitions.id")
+    content_id: str = Field(foreign_key="symbol_map_contents.id")
     name: str
     #: `pkg.module.Class.method` for Python, `path/to/file.ts#name` for the
     #: regex tier. `#` occurs in neither a TS identifier nor a path.
@@ -131,4 +159,4 @@ class SymbolMapSymbol(SQLModel, table=True):
     fingerprint: str = ""
 
 
-__all__ = ["SymbolMapFile", "SymbolMapPartition", "SymbolMapSymbol"]
+__all__ = ["SymbolMapContent", "SymbolMapFile", "SymbolMapPartition", "SymbolMapSymbol"]

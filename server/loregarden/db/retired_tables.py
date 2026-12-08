@@ -17,7 +17,8 @@ from sqlalchemy.exc import OperationalError
 
 logger = logging.getLogger(__name__)
 
-RETIRED_TABLES = ("conflict_reports", "cycles")
+#: In drop order: `symbol_map_symbols.file_id` references `symbol_map_files`.
+RETIRED_TABLES = ("conflict_reports", "cycles", "symbol_map_symbols", "symbol_map_files")
 
 
 def drop_retired_tables(engine: Engine) -> list[str]:
