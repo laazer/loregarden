@@ -105,7 +105,7 @@ def resolve_execution_root(
     ``resolve_target`` is for the single-agent dispatch path, which resolves the
     same target a second line later to refresh the tree onto it. Resolving is a
     *write* against refs every worktree of the repository shares
-    (`ensure_integration_branch`, `_refresh_from_tips`, and behind them a
+    (`ensure_integration_branch`, `refresh_from_tips`, and behind them a
     blocking merge turn with an inbox card), so a caller that has already
     answered the question hands the answer over rather than paying for it twice
     (lg-milestone-that-918). It is not a second way of *deciding* the answer:
