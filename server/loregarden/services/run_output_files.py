@@ -54,6 +54,11 @@ _CHUNK_BYTES = 65536
 _SESSION_PREFIX = "lg-"
 
 
+#: Appended to a run's code for the one turn `report_resume` re-spawns to fetch
+#: a missing stage report, so its files sit beside the run's own.
+RESUME_STEM_SUFFIX = "-resume"
+
+
 def run_file_stem(run_code: str, run_id: str) -> str:
     """The collision-free name every per-run file and session is built from."""
     return f"{run_code}-{run_id[:8]}"

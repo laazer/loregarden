@@ -17,7 +17,7 @@ from loregarden.services.invariant_registry import (
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
 )
 from loregarden.services.invariants import run_invariant
-from loregarden.services.run_output_files import run_file_stem
+from loregarden.services.run_output_files import RESUME_STEM_SUFFIX, run_file_stem
 from loregarden.services.run_output_sweep import (
     ENV_GRACE,
     ORPHAN_GRACE,
@@ -129,6 +129,38 @@ def test_a_stem_no_run_names_goes_only_after_the_orphan_grace(session, log_dir):
 
     assert not [p for p in old if p.exists()]
     assert all(p.exists() for p in recent)
+
+
+def test_a_run_code_of_any_shape_is_swept_by_its_row(session, log_dir):
+    """`run_code` is whatever a caller chose; `run_precedence` left 216 stems on live."""
+    workspace = make_workspace(session)
+    old = SETTLED_GRACE + timedelta(minutes=5)
+    settled = _run(session, workspace, "run_precedence", RunStatus.SUCCEEDED, finished_ago=old)
+    live = _run(session, workspace, "run_live-one", RunStatus.RUNNING, finished_ago=old)
+    gone = _files(log_dir, run_file_stem(settled.run_code, settled.id))
+    (old_env,) = _files(log_dir, run_file_stem(live.run_code, live.id), ("env",), age=ENV_GRACE * 2)
+    kept = _files(log_dir, run_file_stem(live.run_code, live.id), age=timedelta(days=30))
+    orphan = _files(log_dir, "run_precedence-7ea05e9d", ("env", *EXTS), age=ORPHAN_GRACE * 2)
+
+    run_invariant(session, SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES)
+
+    assert not [p for p in (*gone, old_env, *orphan) if p.exists()]
+    assert all(p.exists() for p in kept)
+
+
+def test_a_resume_turns_files_follow_the_run_it_resumed(session, log_dir):
+    workspace = make_workspace(session)
+    old = SETTLED_GRACE + timedelta(minutes=5)
+    settled = _run(session, workspace, "run_abc123", RunStatus.SUCCEEDED, finished_ago=old)
+    live = _run(session, workspace, "run_def456", RunStatus.RUNNING, finished_ago=old)
+    # Fresh files: only the owning run's row can decide them, not the orphan grace.
+    gone = _files(log_dir, run_file_stem(f"{settled.run_code}{RESUME_STEM_SUFFIX}", settled.id))
+    kept = _files(log_dir, run_file_stem(f"{live.run_code}{RESUME_STEM_SUFFIX}", live.id))
+
+    run_invariant(session, SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES)
+
+    assert not [p for p in gone if p.exists()]
+    assert all(p.exists() for p in kept)
 
 
 def test_a_pass_removes_at_most_one_batch(session, log_dir, monkeypatch):
