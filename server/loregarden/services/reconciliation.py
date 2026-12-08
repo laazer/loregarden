@@ -126,7 +126,7 @@ from loregarden.services.invariant_registry import (
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
     RUNS_COMPLETE_ONCE,
     SETTLED_HOLDS_READ_BLOCKED,
-    STALE_PARKS_ARE_CLOSED,
+    STALE_STAGE_CARDS_ARE_CLOSED,
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
@@ -558,10 +558,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-workflow-integrity-2797).
     _invariant(UNSTARTED_RUNS_HOLD_NO_START_KEY),
     _invariant(PARKED_STARTS_KEEP_THEIR_KEY),
-    # A park card whose stage left AWAITING without it being answered (a
-    # requeue, a hand move): every answer on it would move a stage it no longer
-    # describes (lg-workflow-integrity-2759). Closed as superseded.
-    _invariant(STALE_PARKS_ARE_CLOSED),
+    # A stage card whose stage left the status it stands on without it being
+    # answered (a requeue, a pass, a hand move): a park off AWAITING
+    # (lg-workflow-integrity-2759), a rework pause off BLOCKED, a handover whose
+    # stage already ran. Every answer on one would move a stage it no longer
+    # describes. Closed as superseded.
+    _invariant(STALE_STAGE_CARDS_ARE_CLOSED),
     # An ordering edge a no-diff ticket got from prose its plan wrote
     # ("server/loregarden/ — UNTOUCHED"), holding it behind siblings it shares
     # no file with (lg-intervention-guards-3014). Removed.

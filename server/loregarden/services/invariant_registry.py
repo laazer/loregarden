@@ -129,7 +129,7 @@ from loregarden.services.sibling_overlap_strands import (
 )
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
 from loregarden.services.stage_liveness import stranded_running_tickets
-from loregarden.services.stale_park_invariant import STALE_PARKS_ARE_CLOSED
+from loregarden.services.stale_stage_card_invariant import STALE_STAGE_CARDS_ARE_CLOSED
 from loregarden.services.start_key_invariants import (
     PARKED_STARTS_KEEP_THEIR_KEY,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
@@ -1472,7 +1472,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     IDLE_TICKETS_ARE_HELD,
-    STALE_PARKS_ARE_CLOSED,
+    STALE_STAGE_CARDS_ARE_CLOSED,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,

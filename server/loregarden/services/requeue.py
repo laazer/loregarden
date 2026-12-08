@@ -28,6 +28,7 @@ from loregarden.models.domain import (
     UpdateTicketRequest,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.stale_stage_cards import close_stale_stage_cards
 from loregarden.services.ticket_stage_control import StageControl
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map
@@ -177,7 +178,8 @@ def requeue_stage(
     if not stage_key:
         raise ValueError("This ticket is not on a workflow stage — nothing to requeue.")
 
-    for later in _blocked_after(session, ticket, stage_key):
+    unblocked = _blocked_after(session, ticket, stage_key)
+    for later in unblocked:
         orch.update_ticket_manual(
             ticket, UpdateTicketRequest(stage_key=later, stage_status=StageStatus.PENDING)
         )
@@ -233,3 +235,8 @@ def requeue_stage(
         evidence={"actor": actor},
     )
     session.commit()
+    # The block is cleared, so a pause on this stage asks a question the
+    # requeue just answered (lg-code-knowledge-1354's verify pause outlived its
+    # requeue by hours). A stage after it that was unblocked loses its pause too.
+    for key in (stage_key, *unblocked):
+        close_stale_stage_cards(session, ticket, key, why=f"Closed when '{key}' was requeued")
