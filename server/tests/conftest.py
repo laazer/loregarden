@@ -238,6 +238,30 @@ def scrub_ambient_git_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+#: `run_log_dir` as `loregarden.config` resolved it at import, before
+#: `isolate_run_log_dir` replaces it in every test.
+_RESOLVED_RUN_LOG_DIR = settings.run_log_dir
+
+
+@pytest.fixture
+def resolved_run_log_dir():
+    """The real `run_log_dir`, for a test of how the setting resolves."""
+    return _RESOLVED_RUN_LOG_DIR
+
+
+@pytest.fixture(autouse=True)
+def isolate_run_log_dir(tmp_path, monkeypatch):
+    """Keep every detached run's files in this test's own directory.
+
+    Only a few test files isolated it themselves, so the rest wrote fake-agent
+    transcripts into the operator's real `data/run-logs`: 35,376 of them by
+    2026-12-07 (lg-workflow-integrity-3070). A test that wants its own path
+    still patches it over this one; one that checks the real value asks for
+    `resolved_run_log_dir`.
+    """
+    monkeypatch.setattr(settings, "run_log_dir", tmp_path / "run-logs")
+
+
 @pytest.fixture(autouse=True)
 def force_local_cli_adapter(monkeypatch):
     """Keep tests deterministic — do not invoke external CLIs during pytest."""

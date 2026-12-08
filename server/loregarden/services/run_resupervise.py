@@ -473,20 +473,15 @@ def _delete_output_files(paths: RunOutputPaths) -> None:
     sourcing it and `exec`, so it is normally gone within milliseconds of the
     spawn, and the case this covers is a pane that died before it got that far.
     It holds the host's API tokens, so it is the one of these files that must
-    not be left to a retention policy that does not exist.
+    not be left waiting for a sweep.
 
     Safe only in that order: deleting them while the rows were still unwritten
     would destroy the only copy.
 
-    This is the only place the TRANSCRIPT files are deleted, so a run that
-    settled on the live path leaves `.out`, `.err`, `.rc` and `.prompt` behind,
-    and so does a run whose row was never settled. Nothing sweeps them:
-    `worktree_lifecycle.reconcile_worktrees` works off `Worktree` rows and
-    cannot relate an output stem to one, and nothing else reads `run_log_dir`.
-    A retention policy matches no acceptance criterion on this ticket and is
-    filed rather than improvised here — stated plainly rather than asserted
-    away, because a docstring claiming a sweep that does not exist is how the
-    gap stays invisible.
+    A run settled on the live path never comes through here: its files are
+    removed by the `settled_runs_leave_no_output_files` invariant
+    (`run_output_sweep`) once its row has settled. Before that sweep existed
+    they were kept forever, 6.2 GB of them by 2026-12-07 (lg-workflow-integrity-3070).
     """
     for path in (paths.out, paths.err, paths.rc, paths.prompt, paths.env):
         try:

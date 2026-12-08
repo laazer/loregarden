@@ -57,11 +57,11 @@ def run_log_dir_fixture(tmp_path, monkeypatch) -> Path:
 # --- S1: the stem, the paths, the session name, the attach command ----------
 
 
-def test_the_run_log_dir_setting_resolves_against_the_repo_root():
+def test_the_run_log_dir_setting_resolves_against_the_repo_root(resolved_run_log_dir):
     """AC21. Beside the other data dirs, not relative to whatever cwd a run had."""
-    assert Path(settings.run_log_dir).is_absolute()
-    assert Path(settings.run_log_dir).name == "run-logs"
-    assert Path(settings.run_log_dir).parent == Path(settings.repo_root) / "data"
+    assert Path(resolved_run_log_dir).is_absolute()
+    assert Path(resolved_run_log_dir).name == "run-logs"
+    assert Path(resolved_run_log_dir).parent == Path(settings.repo_root) / "data"
 
 
 def test_the_file_stem_carries_a_run_id_suffix():
