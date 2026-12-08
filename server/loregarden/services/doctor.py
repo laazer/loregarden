@@ -165,7 +165,12 @@ def check_git_env_leak(session: Session, workspace: Workspace, repo_root: Path) 
         finding=f"{', '.join(leaked)} set in the environment; they override cwd for git.",
         remediation=(
             f"unset {' '.join(leaked)} — or run through .lefthook/scripts/"
-            "hook-noninteractive.sh, which unsets them for hooks."
+            "hook-noninteractive.sh, which unsets them for hooks. If this is the "
+            "dev server's own environment (started from a terminal that exported "
+            "them, e.g. a Claude Code shell propagating `git -c` through "
+            "GIT_CONFIG_PARAMETERS), every dispatch in every workspace parks on "
+            "this check, and ./scripts/reload-backend.sh does not clear it: stop "
+            "the supervisor and restart `task server` from a clean shell."
         ),
     )
 
