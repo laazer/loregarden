@@ -19,9 +19,16 @@ from loregarden.models.domain.survey_enums import (
 from loregarden.models.domain.survey_tables import SurveyPass, SurveyPassTicket, SurveySource
 from loregarden.services.memory_store import AgentMemoryService, MemoryGraphStore
 from loregarden.services.reference_survey import library
-from loregarden.services.reference_survey.library import library_detail, library_list
+from loregarden.services.reference_survey.library import library_detail, library_list, library_row
 from sqlmodel import Session
-from tests.survey_support import build_world, running_pass, second_workspace, serve, write_tree
+from tests.survey_support import (
+    build_world,
+    populated_source,
+    running_pass,
+    second_workspace,
+    serve,
+    write_tree,
+)
 
 
 @pytest.fixture(name="ctx")
@@ -199,3 +206,67 @@ def test_the_api_answers_404_for_what_does_not_exist(client: TestClient):
     assert client.get("/api/reference-library/missing").status_code == 404
     ok = client.get("/api/reference-library", params={"workspace_slug": "loregarden"})
     assert ok.status_code == 200 and ok.json()["sources"] == []
+
+
+def test_the_row_carries_total_findings_unknowns_and_coverage_entries(ctx, tmp_path):
+    """Criterion 7: the delete modal's counts come from the row already on
+    screen, so it never opens a memory database and never shows a spinner.
+
+    `unknowns` is a total and sits *beside* `open_unknowns`, which is OPEN-only:
+    the list column still wants open-only, while a modal that renders it as
+    "unknowns destroyed" would undercount. The fixture has two unknowns, one
+    resolved, so a test that confused the two fails here.
+    """
+    session, world, _ = ctx
+    built = populated_source(
+        session, world, write_tree(tmp_path / "counted", {"a.py": "a", "d/b.md": "b"})
+    )
+
+    row = library_row(session, built.source)
+
+    assert (row.findings, row.unknowns, row.coverage_entries) == (
+        built.counts["findings"],
+        built.counts["unknowns"],
+        built.counts["coverage_entries"],
+    )
+    assert row.open_unknowns == built.counts["open_unknowns"]
+    assert row.unknowns > row.open_unknowns, "the totals and the open-only count must differ here"
+    assert (row.passes, row.tickets, row.unresolved_refs) == (
+        built.counts["passes"],
+        built.counts["tickets"],
+        built.counts["unresolved_refs"],
+    )
+
+
+def test_a_source_with_nothing_recorded_counts_zero_rather_than_guessing(ctx):
+    """The common case, measured 2026-11-02: 113 of 154 sources have zero
+    findings and 5 have never been read."""
+    session, world, _ = ctx
+    source = _source(session, world, "never-read", SurveySourceStatus.ACTIVE)
+
+    row = library_row(session, source)
+
+    assert (row.passes, row.findings, row.unknowns, row.coverage_entries) == (0, 0, 0, 0)
+    assert (row.tickets, row.unresolved_refs, row.open_unknowns) == (0, 0, 0)
+
+
+def test_the_detail_panel_and_the_row_menu_read_one_answer(ctx, tmp_path):
+    """`LibraryDetail.source` *is* a `LibraryRow`, so both delete surfaces share
+    one code path and the modal fetches nothing."""
+    session, world, _ = ctx
+    built = populated_source(session, world, write_tree(tmp_path / "shared", {"a.py": "a"}))
+    with mock.patch.object(
+        AgentMemoryService,
+        "require_graph",
+        side_effect=ValueError("Memory graph SQLite is not configured."),
+    ):
+        detail = library_detail(session, built.source.id)
+    assert detail.source == library_row(session, built.source)
+    # Non-vacuous: the detail's own source row carries the modal's counts, so
+    # the detail panel's Delete reads the same numbers the row menu's does and
+    # neither surface fetches anything extra to open the confirm.
+    assert (detail.source.findings, detail.source.unknowns, detail.source.coverage_entries) == (
+        built.counts["findings"],
+        built.counts["unknowns"],
+        built.counts["coverage_entries"],
+    )

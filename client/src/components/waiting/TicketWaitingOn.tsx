@@ -6,7 +6,7 @@ import type { TicketDetail } from "../../api/client";
 import type { TicketDependencyRef, WaitingOnRef } from "../../api/types";
 import { peekTicket } from "../../state/ticketPeekStore";
 import { notifyIfQueued } from "../../lib/notifyIfQueued";
-import { ReasonConfirmDialog } from "../memory/ReasonConfirmDialog";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Button } from "../ui/Button";
 import { WaitingOnLinks } from "./WaitingOnLinks";
 
@@ -134,7 +134,7 @@ export function TicketWaitingOn({ ticket }: { ticket: TicketDetail }) {
         </div>
       ) : null}
 
-      <ReasonConfirmDialog
+      <ConfirmDialog
         open={confirming}
         eyebrow="Prerequisites"
         title={`Start ${ticket.external_id} anyway?`}

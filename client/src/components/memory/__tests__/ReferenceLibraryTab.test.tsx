@@ -1,113 +1,31 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 
 import { ApiError } from "../../../api/http";
-import { api } from "../../../api/client";
-import type { LibraryDetail, LibraryList, LibraryRow, QueueSchedule, TopicView } from "../../../api/referenceLibraryApi";
+import type { LibraryRow, QueueSchedule } from "../../../api/referenceLibraryApi";
 import { memoryAddReferencePath } from "../../../lib/appNavigation";
 import { findUsabilityProblems } from "../../../lib/usabilityCheck";
-import { MemoryPage } from "../../../pages/MemoryPage";
 import { useToastStore } from "../../../state/toastStore";
 import { useUiStore } from "../../../state/uiStore";
-import deepSource from "../../../test/fixtures/prod-shape/reference-library-deep-source.json";
-import libraryFixture from "../../../test/fixtures/prod-shape/reference-library-loregarden.json";
-import { TopbarPageSlot, TopbarPageSlotProvider } from "../../TopbarPageSlot";
 import { ReferenceTargetsPicker } from "../ReferenceTargetsPicker";
+import {
+  DEEP,
+  INITIATIVE,
+  LIBRARY,
+  NOTHING_MORE,
+  TOPICS,
+  installLibraryMocks,
+  listOf,
+  mockApi,
+  renderAt,
+  row,
+} from "./referenceLibraryTestSupport";
 
 jest.mock("../../../api/client");
 
-const mockApi = api as jest.Mocked<typeof api>;
-// Recorded from the API over the prod-shape scenario (server/tests/test_prod_shape_fixtures.py),
-// calibrated from the legacy import of the live record: 113 sources, the deepest with
-// 24 passes, 71 linked tickets, 41 unmatched references and 22 learnings.
-const LIBRARY = libraryFixture as unknown as LibraryList;
-const DEEP = deepSource as unknown as LibraryDetail;
-
-const INITIATIVE = {
-  id: "init-uuid-1",
-  external_id: "init-survey-1",
-  title: "Make surveys pay off",
-  description: "",
-  state: "in_progress",
-  priority: 2,
-  milestones: [],
-  progress: { resolved: 0, total: 0 },
-  workspaces: ["loregarden"],
-  autopilot: false,
-  agents_running: 0,
-  active_tickets: [],
-} as Awaited<ReturnType<typeof api.initiatives>>[number];
-
-function Path() {
-  const location = useLocation();
-  return (
-    <>
-      <span data-testid="path">{location.pathname}</span>
-      <span data-testid="search">{location.search}</span>
-    </>
-  );
-}
-
-function renderAt(path: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[path]}>
-        <TopbarPageSlotProvider>
-          <TopbarPageSlot />
-          <MemoryPage />
-          <Path />
-        </TopbarPageSlotProvider>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-}
-
-const TOPICS: TopicView[] = [
-  {
-    id: "memory_layer", label: "Improved memory layer", search: "agent memory layers",
-    question: "How do they capture, store, retrieve, rank and retire what agents learn?",
-    why: "It works on agent memory, which ours could do better.",
-  },
-  {
-    id: "ui_ux", label: "UI/UX improvements and inspiration", search: "dense data UIs",
-    question: "What layouts would make our operator surfaces clearer?", why: "Its interface handles dense data well.",
-  },
-  {
-    id: "similar_tools", label: "Similar tools", search: "same purpose",
-    question: "What do tools with the same purpose do differently?", why: "It solves the same problem we do.",
-  },
-];  // prettier-ignore
-
-const NOTHING_MORE = { question: "", workspace_slugs: [], initiative_ids: [] };
-
-function row(overrides: Partial<LibraryRow>): LibraryRow {
-  return { ...LIBRARY.sources[0], ...overrides };
-}
-
-function listOf(rows: LibraryRow[]): LibraryList {
-  const counts = { candidate: 0, awaiting_approval: 0, queued: 0, reading: 0, surveyed: 0, refused: 0 };
-  rows.forEach((r) => (counts[r.state] += 1));
-  return { workspace_slug: "loregarden", counts, sources: rows, schedule: LIBRARY.schedule, discoveries: [] };
-}
-
 beforeEach(() => {
-  jest.clearAllMocks();
-  useToastStore.setState({ toasts: [] });
-  useUiStore.setState({ inboxOpen: false });
-  mockApi.workspaces.mockResolvedValue(
-    [
-      { id: "w1", slug: "loregarden", name: "loregarden", archived_at: null },
-      { id: "w2", slug: "blobert", name: "blobert", archived_at: null },
-      { id: "w3", slug: "old-one", name: "old-one", archived_at: "2026-09-01T00:00:00" },
-    ] as Awaited<ReturnType<typeof api.workspaces>>,
-  );
-  mockApi.referenceLibrary.mockResolvedValue(LIBRARY);
-  mockApi.referenceSource.mockResolvedValue(DEEP);
-  mockApi.initiatives.mockResolvedValue([INITIATIVE]);
-  mockApi.referenceAreas.mockResolvedValue([]);
-  mockApi.referenceTopics.mockResolvedValue(TOPICS);
+  installLibraryMocks();
 });
 
 describe("the reference library at production volume", () => {
@@ -950,3 +868,4 @@ describe("quick-add topics and finding sources", () => {
     await waitFor(() => expect(mockApi.dropSource).toHaveBeenCalledWith("f1", ""));
   });
 });
+

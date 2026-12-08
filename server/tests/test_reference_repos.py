@@ -356,6 +356,39 @@ def test_attaching_a_repo_from_another_workspace_is_rejected(
     assert response.status_code == 400
 
 
+def test_deleting_a_catalog_repo_leaves_its_ticket_studio_sessions_readable(
+    client: TestClient, tmp_path, cache_dir
+):
+    """Criterion 11's server half. This asserts *existing* behaviour —
+    `reference_repo_service.get_many` already skips ids it cannot find — so if
+    it is not green on the first run that is a real defect and a separate
+    finding, not a thing to design around.
+    """
+    repo = _add_repo(client, tmp_path, cache_dir)
+    created = client.post(
+        "/api/ticket-studio/sessions",
+        json={
+            "workspace_slug": "loregarden",
+            "title": "Adopt a learning loop",
+            "brief": "What is worth taking from it",
+        },
+    )
+    assert created.status_code == 200, created.text
+    session_id = created.json()["id"]
+    attached = client.patch(
+        f"/api/ticket-studio/sessions/{session_id}/reference-repos",
+        json={"reference_repo_ids": [repo["id"]]},
+    )
+    assert attached.status_code == 200, attached.text
+    assert [r["id"] for r in attached.json()["reference_repos"]] == [repo["id"]]
+
+    assert client.delete(f"/api/reference-repos/{repo['id']}").status_code == 200
+
+    read_back = client.get(f"/api/ticket-studio/sessions/{session_id}")
+    assert read_back.status_code == 200, read_back.text
+    assert read_back.json()["reference_repos"] == []
+
+
 def _findings_block(*findings: dict) -> list[str]:
     row = TicketStudioSession(workspace_id="ws", survey_json=json.dumps(list(findings)))
     return _selected_findings_block(row)
