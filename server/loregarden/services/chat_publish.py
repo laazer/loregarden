@@ -169,12 +169,11 @@ def _commits(count: int) -> str:
     return "1 commit" if count == 1 else f"{count} commits"
 
 
-def _unpublished_commits(repo_root: Path, base: str) -> int:
+def unpublished_commits(repo_root: Path, base: str) -> int | None:
     """Commits at HEAD that neither ``base`` nor any remote-tracking ref reaches.
 
-    An unreadable count is logged and read as 0: the uncommitted-changes check
-    still reports a tree git cannot read, and "N commits not pushed" said on a
-    guess would send the operator looking for work that may not exist.
+    None when git could not count (logged): each caller decides what an
+    unknown count means for it, and a display must not render it as zero.
     """
     counted = run_git(
         ["rev-list", "--count", "HEAD", "--not", base, "--remotes"],
@@ -190,7 +189,7 @@ def _unpublished_commits(repo_root: Path, base: str) -> int:
             base,
             (counted.stderr or "").strip(),
         )
-        return 0
+        return None
     return int(counted.stdout.strip() or 0)
 
 
@@ -247,7 +246,10 @@ def _inspect(session: Session, run_id: str, workspace: Workspace) -> _TurnChecko
         branch=branch,
         dirty=_is_dirty(repo_root) is not False,
         unpublished_commits=(
-            _unpublished_commits(repo_root, base_branch(workspace)) if branch else 0
+            # Unknown reads as 0 here: the uncommitted check still reports a
+            # tree git cannot read, and "N commits not pushed" said on a guess
+            # would send the operator looking for work that may not exist.
+            (unpublished_commits(repo_root, base_branch(workspace)) or 0) if branch else 0
         ),
     )
 
