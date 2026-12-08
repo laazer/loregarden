@@ -122,6 +122,23 @@ def _pause_approval(db_session: Session, ticket: Ticket) -> Approval | None:
     ).first()
 
 
+def _file_pause(db_session: Session, ticket: Ticket) -> Approval:
+    """A pause on `script_review` as both real writers file one: on a stage they
+    have just BLOCKED (`run_completion`, `pause_for_rework_decision`).
+    A pause on a stage that is not blocked is stale (`stale_stage_cards`), and
+    answering it is refused."""
+    from loregarden.services.rework_pause import file_rework_pause
+    from loregarden.services.workflow_state import set_stage_status
+
+    instance, stages = ApprovalService(db_session).orchestration._resolve_stages(ticket)
+    set_stage_status(ticket, instance, stages, "script_review", StageStatus.BLOCKED)
+    db_session.add_all([ticket, instance])
+    db_session.commit()
+    return file_rework_pause(
+        db_session, ticket, stage_key="script_review", target_stage="implement", message="Paused."
+    )
+
+
 def _fill_ledger_to_cap(db_session: Session, ticket: Ticket) -> None:
     for index in range(MAX_REWORK_REROUTES):
         record_rework_feedback(
@@ -311,12 +328,9 @@ def test_the_driver_files_one_card_for_a_pause_not_two(
 def test_the_pause_card_offers_somewhere_to_route(db_session: Session, review_ticket):
     """A reject with nowhere to send the work is the dead end this replaces."""
     from loregarden.services.approval_views import approval_to_view
-    from loregarden.services.rework_pause import file_rework_pause
 
     ticket, _, _ = review_ticket
-    pause = file_rework_pause(
-        db_session, ticket, stage_key="script_review", target_stage="implement", message="Paused."
-    )
+    pause = _file_pause(db_session, ticket)
 
     view = approval_to_view(db_session, pause)
 
@@ -327,7 +341,6 @@ def test_the_pause_card_offers_somewhere_to_route(db_session: Session, review_ti
 def test_approving_accepts_the_stage_and_clears_the_block(db_session: Session, review_ticket):
     """The move that had to be made by hand on the real ticket: every reviewer
     passed at the reviewed commit, so accept the stage and carry on."""
-    from loregarden.services.rework_pause import file_rework_pause
 
     ticket, _, _ = review_ticket
     _fill_ledger_to_cap(db_session, ticket)
@@ -335,9 +348,7 @@ def test_approving_accepts_the_stage_and_clears_the_block(db_session: Session, r
     ticket.state = TicketState.BLOCKED
     db_session.add(ticket)
     db_session.commit()
-    pause = file_rework_pause(
-        db_session, ticket, stage_key="script_review", target_stage="implement", message="Paused."
-    )
+    pause = _file_pause(db_session, ticket)
 
     # `_resume_orchestration` short-circuits because the fixture's run is still
     # active, so this covers the state change and NOT the dispatch that follows
@@ -369,7 +380,6 @@ def test_approving_clears_the_block_before_state_is_re_derived(db_session: Sessi
     It looks fine when the next stage is PENDING — which is why this pins the
     case where it is not, by leaving the stage after `script_review` AWAITING.
     """
-    from loregarden.services.rework_pause import file_rework_pause
     from loregarden.services.workflow_state import set_stage_status
 
     ticket, _, _ = review_ticket
@@ -381,9 +391,7 @@ def test_approving_clears_the_block_before_state_is_re_derived(db_session: Sessi
     db_session.add_all([ticket, instance])
     db_session.commit()
 
-    pause = file_rework_pause(
-        db_session, ticket, stage_key="script_review", target_stage="implement", message="Paused."
-    )
+    pause = _file_pause(db_session, ticket)
     svc.resolve(pause.id, approved=True)
     db_session.refresh(ticket)
 
@@ -396,15 +404,12 @@ def test_approving_clears_the_block_before_state_is_re_derived(db_session: Sessi
 def test_resolving_gives_the_loop_its_budget_back(db_session: Session, review_ticket):
     """Otherwise a resolved pause buys one round before asking the identical
     question again, and the operator is consulted every round forever."""
-    from loregarden.services.rework_pause import file_rework_pause
 
     ticket, _, _ = review_ticket
     _fill_ledger_to_cap(db_session, ticket)
     assert rework_reroute_count(db_session, ticket, "implement") == MAX_REWORK_REROUTES
 
-    pause = file_rework_pause(
-        db_session, ticket, stage_key="script_review", target_stage="implement", message="Paused."
-    )
+    pause = _file_pause(db_session, ticket)
     ApprovalService(db_session).resolve(pause.id, approved=False, response_text="go again")
     db_session.refresh(ticket)
 
@@ -420,13 +425,10 @@ def test_the_reset_keeps_the_feedback_the_next_round_needs(db_session: Session, 
     """A reset that cleared the budget by deleting the rows would clear it by
     throwing away the findings the rework is supposed to act on."""
     from loregarden.services.rework_feedback import render_rework_feedback
-    from loregarden.services.rework_pause import file_rework_pause
 
     ticket, _, _ = review_ticket
     _fill_ledger_to_cap(db_session, ticket)
-    pause = file_rework_pause(
-        db_session, ticket, stage_key="script_review", target_stage="implement", message="Paused."
-    )
+    pause = _file_pause(db_session, ticket)
 
     ApprovalService(db_session).resolve(pause.id, approved=False)
 
@@ -438,13 +440,10 @@ def test_an_unattended_run_cannot_sign_off_its_own_pause(db_session: Session, re
     must leave it pending; the deleted auto_resolve path must stay gone.
     """
     from loregarden.models.domain import WorkflowStageDef
-    from loregarden.services.rework_pause import file_rework_pause
     from loregarden.services.subtree_auto_run import resolve_gate_if_permitted
 
     ticket, orch_run, _ = review_ticket
-    pause = file_rework_pause(
-        db_session, ticket, stage_key="script_review", target_stage="implement", message="Paused."
-    )
+    pause = _file_pause(db_session, ticket)
     stage = WorkflowStageDef(key="script_review", name="Review", agent_id="")
 
     assert (

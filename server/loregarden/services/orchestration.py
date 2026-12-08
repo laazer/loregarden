@@ -86,9 +86,9 @@ from loregarden.services.stage_retry_budget import (
     evaluate_standalone_stage_dispatch,
 )
 from loregarden.services.stage_transient_retry import clear_transient_retries
-from loregarden.services.stale_stage_parks import (
-    close_stale_parks,
-    refuse_answering_a_stale_park,
+from loregarden.services.stale_stage_cards import (
+    close_stale_stage_cards,
+    refuse_answering_a_stale_stage_card,
 )
 from loregarden.services.studio_routing import (
     find_terminal_stage,
@@ -1041,7 +1041,7 @@ class OrchestrationService:
         ) is not run:
             return kept  # another dispatch of this lane committed first
         self.session.refresh(run)
-        close_stale_parks(
+        close_stale_stage_cards(
             self.session, ticket, target_key, why="Closed when the stage was dispatched again"
         )
 
@@ -1203,7 +1203,7 @@ class ApprovalService(ExitActionApprovalMixin):
         if approval.status != ApprovalStatus.PENDING:
             raise ValueError("Approval already resolved")
         refuse_rerunning_a_closed_ticket(self.session, approval)
-        refuse_answering_a_stale_park(self.session, approval)
+        refuse_answering_a_stale_stage_card(self.session, approval)
         # Approve and reject both close it; neither may lose unpublished work,
         # nor hide a conflict that still stops the tree.
         refuse_closing_unpublished(self.session, approval)

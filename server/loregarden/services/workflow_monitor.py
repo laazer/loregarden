@@ -50,7 +50,11 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowTemplate,
 )
-from loregarden.models.domain.workflow_monitor import MonitorFinding, MonitorFindingView
+from loregarden.models.domain.workflow_monitor import (
+    AUTOFIX_REFUSED_TITLE,
+    MonitorFinding,
+    MonitorFindingView,
+)
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.interruption_messages import CONTROL_PLANE_DEATH_MESSAGES
 from loregarden.services.monitor_escalation import escalate_recurring_findings
@@ -816,12 +820,6 @@ def list_findings(session: Session, *, ticket_id: str | None = None) -> list[Mon
 
 def _parse_iso(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
-
-
-#: Title of the approval raised when a fix cannot be applied. Upserted on, so a
-#: sweep that keeps failing produces one row a person can act on rather than a
-#: stream that buries the 395 real decisions already in that queue.
-AUTOFIX_REFUSED_TITLE = "Workflow monitor could not repair"
 
 
 def resolve_monitor_mode(
