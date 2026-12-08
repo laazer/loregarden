@@ -87,6 +87,7 @@ from loregarden.services.invariant_registry import (
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
+    HANDOFFS_DEFER_NO_REQUIRED_ITEM,
     HELD_REPAIRS_READ_IN_PROGRESS,
     HELD_TICKETS_RESUME,
     IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
@@ -566,6 +567,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A ticket the workspace readiness check holds for a gap it no longer finds:
     # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
     _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
+    _invariant(HANDOFFS_DEFER_NO_REQUIRED_ITEM),
     # A start's idempotency key on a claim that never ran, or missing from the run
     # a lane started for it: a retry would replay nothing, or start a second run
     # (lg-workflow-integrity-2797).
