@@ -5,12 +5,9 @@ cd "$ROOT/server"
 export LOREGARDEN_REPO_ROOT="$ROOT"
 
 # Optional local overrides (gitignored). Example: LOREGARDEN_ALLOW_PERMISSION_BYPASS=1
-if [[ -f "$ROOT/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "$ROOT/.env"
-  set +a
-fi
+# shellcheck source=lib/local-env.sh
+source "$ROOT/scripts/lib/local-env.sh"
+load_local_env "$ROOT"
 
 # CLI adapters — Loregarden routes permission prompts to the approval inbox by default.
 #   LOREGARDEN_CLI_ADAPTER=local|claude|cursor|lmstudio
