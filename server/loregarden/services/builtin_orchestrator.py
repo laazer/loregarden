@@ -48,6 +48,7 @@ from loregarden.services.gate_recovery import GateDecision, GateRecovery
 from loregarden.services.hold_line import render_hold_line
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.orchestration_finality import driver_outlived
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.oversized_ticket_split import split_oversized_ticket
 from loregarden.services.owed_gate import owed_gate, unrunnable_owed_gate
@@ -917,22 +918,22 @@ class BuiltinOrchestrator:
         sub-agent failed), False to keep processing this pass normally.
         """
         covered = group_keys_for_dispatch(self.orch, ticket, target_key)
-        agent_run = self.orch.start_run(
+        completed = execute_stage_run(
+            self,
             ticket,
-            stage_key=target_key,
-            orchestration_run_id=orch_run.id,
+            orch_run,
+            target_key,
+            covered=covered,
             auto_approve=auto_approve,
-            timeout_override_seconds=timeout_seconds,
-            group_stage_keys=covered,
+            timeout_seconds=timeout_seconds,
         )
-        try:
-            with supervised(agent_run.id, run_capacity(self.session, agent_run)):
-                completed = self.executor.execute(agent_run, ticket)
-        except RunStoppedBeforeStart:
-            completed = settle_stopped_before_start(self.session, agent_run)
-        self.session.refresh(ticket)
         # A group run's step moved with the agent: settle the one it ended on.
         ended_on = completed.stage_key
+        # Finished by someone else while the stage ran (the reaper, a cancel):
+        # the ticket is no longer this driver's to move (lg-intervention-guards-3116).
+        if driver_outlived(self.session, orch_run, attempted=f"result of '{ended_on}'"):
+            return True
+        self.session.refresh(ticket)
 
         if completed.status == RunStatus.CANCELLED:
             # A stop is not a failure: completion left the stage PENDING with no
@@ -1323,3 +1324,29 @@ def _run_and_collect_parallel_results(
                     )
 
     return results
+
+
+def execute_stage_run(
+    driver: BuiltinOrchestrator,
+    ticket: Ticket,
+    orch_run: OrchestrationRun,
+    target_key: str,
+    *,
+    covered: list[str],
+    auto_approve: bool,
+    timeout_seconds: int | None,
+) -> AgentRun:
+    """Start ``target_key``'s run under ``orch_run`` and return it settled."""
+    agent_run = driver.orch.start_run(
+        ticket,
+        stage_key=target_key,
+        orchestration_run_id=orch_run.id,
+        auto_approve=auto_approve,
+        timeout_override_seconds=timeout_seconds,
+        group_stage_keys=covered,
+    )
+    try:
+        with supervised(agent_run.id, run_capacity(driver.session, agent_run)):
+            return driver.executor.execute(agent_run, ticket)
+    except RunStoppedBeforeStart:
+        return settle_stopped_before_start(driver.session, agent_run)
