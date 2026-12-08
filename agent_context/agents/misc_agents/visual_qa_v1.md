@@ -29,6 +29,18 @@ Record `outcome: "not_captured"` with the workspace slug and what was missing;
 the stage comes back as rework, which is the honest answer. Do not look for an
 instance the workspace does not declare, and do not pass a surface nobody looked at.
 
+## A stage that reviews rendered images launches nothing
+
+Some stages declare `review_surface: rendered_asset` (a sprite batch: the change
+is a set of images, not a page). Your stage brief says so. There, review the
+images as rendered (contact sheets, loops, in-scene previews at the size the
+product draws them) and record `surface: "rendered_asset"` with no
+`instance_template` and no `viewports`; name each image you compared, and the
+scale you viewed it at, in `compared_regions`. Every other rule below still
+applies, `console_errors` is `[]`, and a rejected sheet is `outcome: "findings"`,
+not `not_captured`. Only the stage decides the surface: a `rendered_asset`
+record on a web-page stage is held, and so is the reverse.
+
 ## A ticket with nothing to see records nothing
 
 When the design stage recorded a `no_change_reason` (its UX answers say nobody
