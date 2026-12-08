@@ -6,7 +6,7 @@ transaction. The other order turns a transient read failure into a map that
 is gone, which is worse than a map that is one commit stale.
 
 `apply_extractions` is the package's ONLY place that mints a `SymbolMapFile`
-or a `SymbolMapSymbol`, and a full build is the special case of it where the
+(and, through `contents.write_contents`, a `SymbolMapSymbol`), and a full build is the special case of it where the
 changed set is every tracked path and the deleted set is empty. Two loops is
 the shape where a later extractor change reaches the build and misses the
 incremental refresh — and nothing fails, because both still produce rows.
@@ -35,7 +35,6 @@ from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Generic, TypeVar
-from uuid import uuid4
 
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.symbol_map_enums import (
@@ -45,17 +44,19 @@ from loregarden.models.domain.symbol_map_enums import (
     SymbolKind,
 )
 from loregarden.models.domain.symbol_map_tables import (
+    SymbolMapContent,
     SymbolMapFile,
     SymbolMapPartition,
     SymbolMapSymbol,
 )
+from loregarden.services.symbol_map import contents
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.extract import extract
 from loregarden.services.symbol_map.freshness import MapStatus, partition_for, status_for
 from loregarden.services.symbol_map.sources import head_sha, tracked_files
 from loregarden.services.symbol_map.values import FileExtraction, detect, tier_for
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import delete
+from sqlalchemy import ColumnElement
 from sqlmodel import Session, col, select
 
 T = TypeVar("T")
@@ -79,8 +80,9 @@ _DEFAULT_LIMIT = 5
 #: suggestion: the window is provably lossless, not merely a good guess. No
 #: symbol row is ever selected and the partition is never materialised.
 _SUGGEST_SQL = (
-    "SELECT DISTINCT name FROM symbol_map_symbols "
-    "WHERE partition_id = ? AND length(name) BETWEEN ? AND ?"
+    "SELECT DISTINCT s.name FROM symbol_map_checkout_files f "
+    "JOIN symbol_map_content_symbols s ON s.content_id = f.content_id "
+    "WHERE f.partition_id = ? AND length(s.name) BETWEEN ? AND ?"
 )
 
 
@@ -239,36 +241,25 @@ def build_symbol_map(session: Session, workspace_id: str, repo_root: Path) -> Bu
     )
 
 
-def _drop_paths(session: Session, partition_id: str, paths: set[str]) -> None:
-    """Remove the file row and every symbol row for each of *paths*.
+def _drop_paths(session: Session, partition_id: str, paths: set[str]) -> set[str]:
+    """Remove the file row for each of *paths*; return the contents they named.
 
-    Symbols first, so no symbol row can outlive the file row it belongs to —
-    the one way a per-file delete-and-reinsert leaves rubbish that answers
-    `definitions_for` from a file that no longer exists, at line numbers
-    nothing will ever correct.
+    The rows are matched by a predicate inside the write transaction rather
+    than by ids read into Python first. A SELECT run before the transaction
+    reads whatever a peer refresh had committed a moment earlier, deletes ids
+    that peer has already replaced, and then collides on
+    `uq_symbol_map_checkout_file_path` when it inserts its own.
     """
-    if not paths:
-        return
+    released: set[str] = set()
     ordered = sorted(paths)
     for start in range(0, len(ordered), _PATH_CHUNK):
         chunk = ordered[start : start + _PATH_CHUNK]
-        # The file ids are resolved by a SUBQUERY rather than read into Python
-        # first. Both of these are DML, so SQLite opens the write transaction
-        # on the first one and resolves the ids inside it; a SELECT run before
-        # the transaction reads whatever a peer refresh had committed a moment
-        # earlier, deletes ids that peer has already replaced, and then
-        # collides on `uq_symbol_map_file_path` when it inserts its own.
-        doomed = select(SymbolMapFile.id).where(
+        released |= contents.release_files(
+            session,
             SymbolMapFile.partition_id == partition_id,
             col(SymbolMapFile.path).in_(chunk),
         )
-        session.execute(delete(SymbolMapSymbol).where(col(SymbolMapSymbol.file_id).in_(doomed)))
-        session.execute(
-            delete(SymbolMapFile).where(
-                SymbolMapFile.partition_id == partition_id,
-                col(SymbolMapFile.path).in_(chunk),
-            )
-        )
+    return released
 
 
 def apply_extractions(
@@ -296,10 +287,11 @@ def apply_extractions(
     wearing the right return value.
     """
     if replace_everything:
-        session.execute(delete(SymbolMapSymbol).where(SymbolMapSymbol.partition_id == partition.id))
-        session.execute(delete(SymbolMapFile).where(SymbolMapFile.partition_id == partition.id))
+        released = contents.release_files(session, SymbolMapFile.partition_id == partition.id)
     else:
-        _drop_paths(session, partition.id, {path for path, _ in extractions} | set(deleted))
+        released = _drop_paths(
+            session, partition.id, {path for path, _ in extractions} | set(deleted)
+        )
 
     partition.head_sha = sha
     partition.built_at = stamped_at
@@ -312,54 +304,62 @@ def apply_extractions(
     # inserted first; without this the foreign key fails on a first build.
     session.flush()
 
-    file_rows: list[SymbolMapFile] = []
-    symbol_rows: list[SymbolMapSymbol] = []
-    for path, extraction in extractions:
-        # The id is minted here rather than flushed out of the database: one
-        # flush per file is 3,476 round trips on this repository alone.
-        file_id = str(uuid4())
-        file_rows.append(
-            SymbolMapFile(
-                id=file_id,
-                partition_id=partition.id,
-                path=path,
-                language=extraction.language,
-                extractor_tier=extraction.extractor_tier,
-                parse_status=extraction.parse_status,
-                parse_error=extraction.parse_error,
-                indexed_sha=sha,
-                index_built_at=stamped_at,
-            )
+    keys = contents.write_contents(session, (extraction for _, extraction in extractions))
+    session.add_all(
+        SymbolMapFile(
+            partition_id=partition.id,
+            path=path,
+            content_id=keys[id(extraction)],
+            indexed_sha=sha,
+            index_built_at=stamped_at,
         )
-        symbol_rows.extend(
-            SymbolMapSymbol(
-                file_id=file_id,
-                partition_id=partition.id,
-                name=symbol.name,
-                qualified_name=symbol.qualified_name,
-                kind=symbol.kind,
-                line=symbol.line,
-                parent=symbol.parent,
-                fingerprint=symbol.fingerprint,
-            )
-            for symbol in extraction.symbols
-        )
-
-    session.add_all(file_rows)
-    session.add_all(symbol_rows)
+        for path, extraction in extractions
+    )
+    # Last, so a content this pass released and named again is kept.
+    session.flush()
+    contents.drop_unreferenced(session, released)
     session.commit()
 
 
-def _location(row: SymbolMapSymbol, path: str, tier: ExtractorTier) -> SymbolLocation:
-    return SymbolLocation(
-        name=row.name,
-        qualified_name=row.qualified_name,
-        kind=row.kind,
-        path=path,
-        line=row.line,
-        parent=row.parent,
-        extractor_tier=tier,
-        fingerprint=row.fingerprint,
+def locations_where(
+    session: Session, partition_id: str, *conditions: ColumnElement[bool]
+) -> list[SymbolLocation]:
+    """Every symbol of one partition matching *conditions*, located.
+
+    One query: the symbol, the path of each of this partition's files that
+    names its content, and the content's tier. A content shared by two paths
+    of one checkout is two locations, as it would be if each path had its own
+    rows.
+    """
+    rows = session.exec(
+        select(SymbolMapSymbol, SymbolMapFile.path, SymbolMapContent.extractor_tier)
+        .join(SymbolMapFile, col(SymbolMapFile.content_id) == SymbolMapSymbol.content_id)
+        .join(SymbolMapContent, col(SymbolMapContent.id) == SymbolMapSymbol.content_id)
+        .where(SymbolMapFile.partition_id == partition_id, *conditions)
+    ).all()
+    return [
+        SymbolLocation(
+            name=symbol.name,
+            qualified_name=symbol.qualified_name,
+            kind=symbol.kind,
+            path=path,
+            line=symbol.line,
+            parent=symbol.parent,
+            extractor_tier=tier,
+            fingerprint=symbol.fingerprint,
+        )
+        for symbol, path, tier in rows
+    ]
+
+
+def qualified_names(session: Session, partition_id: str) -> set[str]:
+    """Every qualified name one partition holds."""
+    return set(
+        session.exec(
+            select(SymbolMapSymbol.qualified_name)
+            .join(SymbolMapFile, col(SymbolMapFile.content_id) == SymbolMapSymbol.content_id)
+            .where(SymbolMapFile.partition_id == partition_id)
+        ).all()
     )
 
 
@@ -374,28 +374,11 @@ def definitions_for(
     partition = partition_for(session, workspace_id, repo_root)
     if partition is None:
         return MapRead(rows=[], status=status_for(session, repo_root, None))
-    rows = session.exec(
-        select(SymbolMapSymbol).where(
-            SymbolMapSymbol.partition_id == partition.id,
-            SymbolMapSymbol.name == name,
-        )
-    ).all()
-    files = _file_rows_by_id(session, {row.file_id for row in rows})
     locations = sorted(
-        (
-            _location(row, files[row.file_id].path, files[row.file_id].extractor_tier)
-            for row in rows
-        ),
+        locations_where(session, partition.id, SymbolMapSymbol.name == name),
         key=lambda location: (location.path, location.line),
     )
     return MapRead(rows=locations, status=status_for(session, repo_root, partition))
-
-
-def _file_rows_by_id(session: Session, file_ids: set[str]) -> dict[str, SymbolMapFile]:
-    if not file_ids:
-        return {}
-    rows = session.exec(select(SymbolMapFile).where(col(SymbolMapFile.id).in_(file_ids))).all()
-    return {row.id: row for row in rows}
 
 
 def outline_for(
@@ -406,17 +389,8 @@ def outline_for(
     if partition is None:
         return MapRead(rows=[], status=status_for(session, repo_root, None))
     status = status_for(session, repo_root, partition)
-    file_row = session.exec(
-        select(SymbolMapFile).where(
-            SymbolMapFile.partition_id == partition.id,
-            SymbolMapFile.path == path,
-        )
-    ).one_or_none()
-    if file_row is None:
-        return MapRead(rows=[], status=status)
-    rows = session.exec(select(SymbolMapSymbol).where(SymbolMapSymbol.file_id == file_row.id)).all()
     locations = sorted(
-        (_location(row, file_row.path, file_row.extractor_tier) for row in rows),
+        locations_where(session, partition.id, SymbolMapFile.path == path),
         key=lambda location: location.line,
     )
     return MapRead(rows=locations, status=status)

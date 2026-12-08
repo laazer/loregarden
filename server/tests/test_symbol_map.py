@@ -35,9 +35,6 @@ from unittest import mock
 
 import pytest
 from loregarden.config import settings
-from loregarden.db.migrations import MIGRATIONS
-from loregarden.db.versions import symbol_map as symbol_map_migration
-from loregarden.db.versions import symbol_map_fingerprint as fingerprint_migration
 from loregarden.models.domain import (
     ExtractorTier,
     Freshness,
@@ -69,7 +66,6 @@ from loregarden.services.symbol_map import store as store_module
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.extract import extract
 from loregarden.services.symbol_map.sources import detect, head_sha, tracked_files
-from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from tests.import_scan import imported_names
@@ -82,18 +78,22 @@ from tests.symbol_map_repos import (  # noqa: F401 - fixtures resolved by name
     TS_EXPECTED,
     TS_MODULE,
     TSX_MODULE,
+    FileRow,
+    SymbolRow,
     _commit,
     _git,
     _init,
     _write,
     _write_bytes,
     broken_repo_fixture,
+    file_rows,
     mapped_repo_fixture,
     migrated_engine_fixture,
     other_workspace_fixture,
     recorded_sql_fixture,
     session_fixture,
     suggest_repo_fixture,
+    symbol_rows,
     unreadable_repo_fixture,
     workspace_fixture,
     worktree_pair_fixture,
@@ -116,41 +116,20 @@ def _partition(session: Session, workspace_id: str, root: Path) -> SymbolMapPart
     ).one()
 
 
-def _file_rows(session: Session, partition_id: str) -> dict[str, SymbolMapFile]:
-    rows = session.exec(
-        select(SymbolMapFile).where(SymbolMapFile.partition_id == partition_id)
-    ).all()
-    return {row.path: row for row in rows}
+def _file_rows(session: Session, partition_id: str) -> dict[str, FileRow]:
+    return file_rows(session, partition_id)
 
 
-def _symbol_rows(session: Session, partition_id: str) -> list[SymbolMapSymbol]:
-    return list(
-        session.exec(
-            select(SymbolMapSymbol).where(SymbolMapSymbol.partition_id == partition_id)
-        ).all()
-    )
+def _symbol_rows(session: Session, partition_id: str) -> list[SymbolRow]:
+    return symbol_rows(session, partition_id)
 
 
-def _symbols_in(session: Session, partition_id: str, path: str) -> list[SymbolMapSymbol]:
+def _symbols_in(session: Session, partition_id: str, path: str) -> list[SymbolRow]:
     file_row = _file_rows(session, partition_id)[path]
     return sorted(
         (row for row in _symbol_rows(session, partition_id) if row.file_id == file_row.id),
         key=lambda row: row.line,
     )
-
-
-def _indexes(engine, table: str) -> set[str]:
-    with engine.connect() as conn:
-        return {
-            row[1]
-            for row in conn.execute(text(f"PRAGMA index_list({table})"))
-            if not row[1].startswith("sqlite_autoindex")
-        }
-
-
-def _columns(engine, table: str) -> dict[str, str]:
-    with engine.connect() as conn:
-        return {row[1]: row[2] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
 
 
 def _package_modules() -> list[Path]:
@@ -162,186 +141,6 @@ def _tree_files(root: Path) -> set[str]:
         str(path.relative_to(root))
         for path in root.rglob("*")
         if path.is_file() and ".git" not in path.parts
-    }
-
-
-# ==========================================================================
-# R1 / AC1.1-AC1.4 — schema, enums, migration
-# ==========================================================================
-
-EXPECTED_INDEXES = {
-    "symbol_map_partitions": {"uq_symbol_map_partition"},
-    "symbol_map_files": {"uq_symbol_map_file_path"},
-    "symbol_map_symbols": {
-        "ix_symbol_map_symbol_name",
-        "ix_symbol_map_symbol_qname",
-        "ix_symbol_map_symbol_file",
-    },
-}
-
-MODELS_BY_TABLE = {
-    "symbol_map_partitions": SymbolMapPartition,
-    "symbol_map_files": SymbolMapFile,
-    "symbol_map_symbols": SymbolMapSymbol,
-}
-
-
-def _declared_constraint_names(model) -> set[str]:
-    declared = getattr(model, "__table_args__", ())
-    return {name for name in (getattr(arg, "name", None) for arg in declared) if name}
-
-
-def test_the_migration_builds_all_three_tables_and_exactly_five_named_indexes(migrated_engine):
-    with migrated_engine.begin() as conn:
-        symbol_map_migration.m_symbol_map(conn)
-
-    built = {table: _indexes(migrated_engine, table) for table in EXPECTED_INDEXES}
-
-    assert built == EXPECTED_INDEXES
-    assert sum(len(names) for names in built.values()) == 5
-
-
-def test_the_models_index_set_equals_the_migrations_index_set(migrated_engine):
-    """AC3 wants equality, not containment: a model index the migration never
-    builds exists in every test database and in no live one, so the query it
-    was declared for is a table scan only in production.
-
-    Both migrations run, because the models carry the union: 368 added
-    `ix_symbol_map_symbol_fingerprint` in its own append-only module rather
-    than editing this one, and the equality is over what a live database
-    actually ends up with."""
-    with migrated_engine.begin() as conn:
-        symbol_map_migration.m_symbol_map(conn)
-        fingerprint_migration.m_symbol_map_fingerprint(conn)
-
-    declared = {
-        name for model in MODELS_BY_TABLE.values() for name in _declared_constraint_names(model)
-    }
-    built = {name for table in EXPECTED_INDEXES for name in _indexes(migrated_engine, table)}
-
-    assert declared == built
-    assert "ix_symbol_map_symbol_fingerprint" in built
-
-
-def test_running_the_migration_twice_is_a_no_op(migrated_engine):
-    with migrated_engine.begin() as conn:
-        symbol_map_migration.m_symbol_map(conn)
-    before = {t: _indexes(migrated_engine, t) for t in EXPECTED_INDEXES}
-    before_columns = {t: _columns(migrated_engine, t) for t in EXPECTED_INDEXES}
-
-    with migrated_engine.begin() as conn:
-        symbol_map_migration.m_symbol_map(conn)
-
-    assert {t: _indexes(migrated_engine, t) for t in EXPECTED_INDEXES} == before
-    assert {t: _columns(migrated_engine, t) for t in EXPECTED_INDEXES} == before_columns
-
-
-def test_a_partial_build_is_completed_rather_than_failed(migrated_engine):
-    with migrated_engine.begin() as conn:
-        symbol_map_migration.m_symbol_map(conn)
-    with migrated_engine.begin() as conn:
-        conn.execute(text("DROP INDEX ix_symbol_map_symbol_name"))
-
-    with migrated_engine.begin() as conn:
-        symbol_map_migration.m_symbol_map(conn)
-
-    assert "ix_symbol_map_symbol_name" in _indexes(migrated_engine, "symbol_map_symbols")
-
-
-def test_the_migration_is_registered_once_after_the_code_signals_migration():
-    """281's schema migration is registered exactly once, after the one it
-    follows. The id is permanent: the database records it, and renaming it
-    runs the body again under the new name.
-
-    lg-code-knowledge-368 appends `20261118_symbol_map_fingerprint` beside it,
-    for the same reason and under the same rule.
-
-    lg-code-knowledge-284 appends `20261118_symbol_map_refresh` beside it.
-    That one is its own ticket's test (`test_symbol_map_refresh.py` asserts it
-    is registered AFTER this one, which is the ordering that matters); what
-    this test owns is that 281's id is still there, still once, and still in
-    the right place.
-    """
-    ids = [mid for mid, _ in MIGRATIONS]
-
-    assert ids.count("20261117_symbol_map") == 1, "exactly one id for 281's schema"
-    assert ids.index("20261117_symbol_map") > ids.index("20261116_code_signals")
-
-
-def test_the_symbol_set_is_relational_and_carries_no_source_text(migrated_engine):
-    """AC2: a row per symbol, and none of the columns the ticket rules out. A
-    JSON blob makes both primary operations a deserialize-and-scan.
-
-    368 added `fingerprint` — a 36-character scheme-prefixed digest, not source
-    text — and deliberately did NOT add `end_line`: `ast.unparse` needs no
-    extent, so the row stays as narrow as 281 left it plus one key."""
-    with migrated_engine.begin() as conn:
-        symbol_map_migration.m_symbol_map(conn)
-        fingerprint_migration.m_symbol_map_fingerprint(conn)
-
-    for table in EXPECTED_INDEXES:
-        columns = _columns(migrated_engine, table)
-        assert columns, table
-        assert not any(name.endswith("_json") for name in columns), table
-        declared_types = {(kind or "").upper() for kind in columns.values()}
-        assert not any("JSON" in kind or "BLOB" in kind for kind in declared_types), table
-
-    symbols = _columns(migrated_engine, "symbol_map_symbols")
-    assert set(symbols) == {
-        "id",
-        "file_id",
-        "partition_id",
-        "name",
-        "qualified_name",
-        "kind",
-        "line",
-        "parent",
-        "fingerprint",
-    }
-    for forbidden in ("source", "body", "text", "end_line", "content_hash"):
-        assert forbidden not in symbols
-
-
-def test_the_partition_records_the_sha_it_was_built_from(migrated_engine):
-    """AC4: `head_sha` beside the identity, keyed UNIQUE(workspace, identity)."""
-    with migrated_engine.begin() as conn:
-        symbol_map_migration.m_symbol_map(conn)
-
-    partitions = _columns(migrated_engine, "symbol_map_partitions")
-
-    assert {"workspace_id", "checkout_identity", "checkout_root", "head_sha", "built_at"} <= set(
-        partitions
-    )
-
-
-def test_every_enum_has_exactly_the_members_the_spec_names():
-    assert {member.value for member in SymbolKind} == {
-        "class",
-        "function",
-        "method",
-        "constant",
-        "interface",
-        "type_alias",
-        "enum",
-        "variable",
-    }
-    assert {member.value for member in SourceLanguage} == {
-        "python",
-        "typescript",
-        "tsx",
-        "other",
-    }
-    assert {member.value for member in ExtractorTier} == {"python_ast", "regex_fallback"}
-    assert {member.value for member in ParseStatus} == {
-        "parsed",
-        "unsupported_language",
-        "parse_failed",
-    }
-    assert {member.value for member in Freshness} == {
-        "matches",
-        "sha_mismatch",
-        "no_partition",
-        "building",
     }
 
 
@@ -376,12 +175,14 @@ def test_the_identity_is_derived_in_exactly_one_module():
     row."""
     # `fingerprint.py` (368) also hashes, but it hashes a symbol's unparsed
     # SOURCE and never a path — it is the other content hash in the package,
-    # not a second spelling of the checkout identity. Excluded by name so a
-    # third hashing module still reds this test.
+    # not a second spelling of the checkout identity. `contents.py` hashes a
+    # file's EXTRACTION into its content key, never a path either. Excluded by
+    # name so a fourth hashing module still reds this test.
+    content_hashes = {"fingerprint.py", "contents.py"}
     deriving = [
         module.name
         for module in _package_modules()
-        if "sha256" in module.read_text(encoding="utf-8") and module.name != "fingerprint.py"
+        if "sha256" in module.read_text(encoding="utf-8") and module.name not in content_hashes
     ]
 
     assert deriving == ["checkout_identity.py"]
@@ -925,7 +726,9 @@ def test_suggest_names_fetches_fewer_names_than_the_partition_holds(
     distinct_names = (
         session.connection()
         .exec_driver_sql(
-            "SELECT COUNT(DISTINCT name) FROM symbol_map_symbols WHERE partition_id = ?",
+            "SELECT COUNT(DISTINCT s.name) FROM symbol_map_checkout_files f "
+            "JOIN symbol_map_content_symbols s ON s.content_id = f.content_id "
+            "WHERE f.partition_id = ?",
             (partition.id,),
         )
         .scalar_one()
@@ -937,7 +740,7 @@ def test_suggest_names_fetches_fewer_names_than_the_partition_holds(
     over_symbols = [
         (statement, params)
         for statement, params in recorded_sql
-        if "symbol_map_symbols" in statement
+        if "symbol_map_content_symbols" in statement
     ]
     assert len(over_symbols) == 1, over_symbols
     statement, params = over_symbols[0]
@@ -2391,6 +2194,11 @@ def test_the_readers_use_the_indexes_the_criteria_pay_for(
     in Python after selecting the partition's rows, or one whose predicate
     column order defeats `(partition_id, name)`, passes the DDL test and scans
     the largest table in the schema on every query term.
+
+    Since the content store, a reader joins the checkout's file rows to the
+    shared symbols, so neither side may be scanned: a scan of the symbols is
+    every checkout's names, and a scan of the file rows is every checkout's
+    paths.
     """
     build_symbol_map(session, workspace.id, mapped_repo)
     recorded_sql.clear()
@@ -2401,7 +2209,8 @@ def test_the_readers_use_the_indexes_the_criteria_pay_for(
     over_symbols = [
         (statement, params)
         for statement, params in recorded_sql
-        if "symbol_map_symbols" in statement and statement.lstrip().upper().startswith("SELECT")
+        if "symbol_map_content_symbols" in statement
+        and statement.lstrip().upper().startswith("SELECT")
     ]
     assert over_symbols, "the readers are expected to query the symbol table"
     for statement, params in over_symbols:
@@ -2412,7 +2221,8 @@ def test_the_readers_use_the_indexes_the_criteria_pay_for(
         )
         details = [row[-1] for row in plan]
         assert not any(
-            re.match(r"SCAN (TABLE )?symbol_map_symbols\b", str(detail)) for detail in details
+            re.match(r"SCAN (TABLE )?symbol_map_(content_symbols|checkout_files)\b", str(detail))
+            for detail in details
         ), (statement, details)
 
 

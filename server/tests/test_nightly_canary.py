@@ -226,22 +226,78 @@ def test_every_active_workspace_gets_one_and_archived_or_unpointed_ones_none(
     ("now", "night"),
     [
         (datetime(2026, 12, 5, 7, 0, tzinfo=timezone.utc), NIGHT),
-        (datetime(2026, 12, 5, 10, 59, tzinfo=timezone.utc), NIGHT),
-        (datetime(2026, 12, 5, 11, 0, tzinfo=timezone.utc), None),
-        (datetime(2026, 12, 5, 6, 59, tzinfo=timezone.utc), None),
-        (datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc), None),
+        (datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc), NIGHT),
+        (datetime(2026, 12, 6, 6, 59, tzinfo=timezone.utc), NIGHT),
+        (datetime(2026, 12, 5, 6, 59, tzinfo=timezone.utc), "2026-12-04"),
+        (datetime(2026, 12, 6, 7, 0), "2026-12-06"),
     ],
 )
-def test_a_night_opens_at_its_hour_for_its_window(now, night, monkeypatch):
+def test_a_night_stays_due_from_its_hour_until_the_next_one_starts(now, night, monkeypatch):
     monkeypatch.setattr(settings, "nightly_canary_utc_hour", 7)
-    monkeypatch.setattr(settings, "nightly_canary_window_hours", 4)
-    assert nightly_canary.open_night(now) == night
+    assert nightly_canary.due_night(now) == night
 
 
-def test_a_window_spanning_midnight_names_the_night_it_opened(monkeypatch):
+def test_a_night_starting_late_in_the_day_names_the_date_it_started(monkeypatch):
     monkeypatch.setattr(settings, "nightly_canary_utc_hour", 23)
-    monkeypatch.setattr(settings, "nightly_canary_window_hours", 4)
-    assert nightly_canary.open_night(datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc)) == NIGHT
+    assert nightly_canary.due_night(datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc)) == NIGHT
+
+
+def test_a_server_back_after_the_hour_starts_that_nights_canary_late(
+    db_session: Session, workspace: Workspace, profile, canary_on, monkeypatch
+):
+    """The machine slept through 07:00 and woke at 15:00: the night still runs."""
+    monkeypatch.setattr(settings, "nightly_canary_utc_hour", 7)
+    dispatch = _Dispatch()
+    late = datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc)
+    with patch.object(nightly_canary, "active_workspaces", return_value=[workspace]):
+        (run,) = nightly_canary.start_due_canaries(db_session, late, dispatch=dispatch)
+    assert run.night == NIGHT and run.status is CanaryStatus.RUNNING
+    assert len(dispatch.queued) == 1
+
+
+def test_nights_the_server_slept_through_are_recorded_and_reported_as_missed(
+    db_session: Session, workspace: Workspace, profile
+):
+    first = _start(db_session, workspace)
+    nightly_canary.fail(db_session, first, CanaryFailurePoint.DISPATCH, "queue is paused")
+    assert _doctor(db_session, workspace).status is DoctorStatus.FAIL
+
+    later = nightly_canary.start_canary(db_session, workspace, "2026-12-08", dispatch=_Dispatch())
+    assert later is not None and later.status is CanaryStatus.RUNNING
+
+    rows = {
+        run.night: run
+        for run in db_session.exec(
+            select(WorkspaceCanaryRun).where(WorkspaceCanaryRun.workspace_id == workspace.id)
+        ).all()
+    }
+    assert sorted(rows) == [NIGHT, "2026-12-06", "2026-12-07", "2026-12-08"]
+    for night in ("2026-12-06", "2026-12-07"):
+        assert rows[night].status is CanaryStatus.MISSED
+        assert rows[night].canary_ticket_id == "" and rows[night].runs == 0
+
+    finding = _doctor(db_session, workspace)
+    assert finding.status is DoctorStatus.WARN, "the last finished night is the missed one"
+    assert "2026-12-07" in finding.finding and "never started" in finding.finding
+
+    again = nightly_canary.start_canary(db_session, workspace, "2026-12-08", dispatch=_Dispatch())
+    assert again is None
+    count = len(
+        db_session.exec(
+            select(WorkspaceCanaryRun).where(WorkspaceCanaryRun.workspace_id == workspace.id)
+        ).all()
+    )
+    assert count == 4, "a later pass writes no second record of the same missed nights"
+
+
+def test_a_workspace_with_no_canary_yet_owes_no_missed_nights(
+    db_session: Session, workspace: Workspace, profile
+):
+    _start(db_session, workspace)
+    rows = db_session.exec(
+        select(WorkspaceCanaryRun).where(WorkspaceCanaryRun.workspace_id == workspace.id)
+    ).all()
+    assert [run.night for run in rows] == [NIGHT]
 
 
 @pytest.mark.parametrize("switch", ["global", "sandbox"])
