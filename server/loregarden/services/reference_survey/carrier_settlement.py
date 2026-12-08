@@ -40,7 +40,7 @@ from loregarden.core.workflow_terminal import find_terminal_stage
 from loregarden.models.domain import AgentRun, OrchestrationRun, Ticket, TicketState
 from loregarden.models.domain.survey_enums import SurveyPassStatus
 from loregarden.models.domain.survey_tables import SurveyPass
-from loregarden.services.git_commit_push_service import paths_merged_in_since
+from loregarden.services.git_tree_paths import paths_merged_in_since
 from loregarden.services.orchestration import LIVE_ORCHESTRATION_STATUSES, OrchestrationService
 from loregarden.services.queue_repair import unblock_for_rerun
 from loregarden.services.run_lease import IN_FLIGHT

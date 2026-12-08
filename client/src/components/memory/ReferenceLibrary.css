@@ -318,7 +318,16 @@
   border-left: 1px solid var(--bd);
 }
 
+/* The head's own overflow menu sits at its right edge, level with the heading,
+   so the destructive control is not adjacent to "← Back to sources". */
+.rl-detail-head .overflow-menu {
+  position: absolute;
+  top: 12px;
+  right: 18px;
+}
+
 .rl-detail-head {
+  position: relative;
   position: sticky;
   top: 0;
   z-index: 1;
@@ -497,11 +506,6 @@
 .rl-muted {
   color: var(--txm);
   margin: 0;
-}
-
-.rl-warn {
-  margin: 0;
-  color: var(--amb);
 }
 
 .rl-details summary {
@@ -1031,4 +1035,12 @@
 .rl-rereview-note {
   margin: 0;
   font-size: var(--fs-small);
+}
+
+/* The trailing Actions column: as narrow as its menu, and never the thing a
+   mis-click lands on at 154 rows. */
+.rl-col-actions {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
 }

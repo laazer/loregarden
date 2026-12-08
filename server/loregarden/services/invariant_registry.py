@@ -13,7 +13,6 @@ import logging
 from collections.abc import Sequence
 from datetime import date, datetime, timezone
 
-from loregarden.db.workspace_repo_guard import throwaway_repo
 from loregarden.models.domain import (
     AgentSlot,
     InvariantReentry,
@@ -62,6 +61,7 @@ from loregarden.services.finding_placement_checks import (
 )
 from loregarden.services.gate_parked_sweep import block_parked, parked_by_gate
 from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services.handoff_deferral_invariant import HANDOFFS_DEFER_NO_REQUIRED_ITEM
 from loregarden.services.idle_run_invariant import IDLE_TICKETS_ARE_HELD
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.land_verification_coverage import covered_landings
@@ -81,6 +81,10 @@ from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_liv
 from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
 from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
+from loregarden.services.merge_turn_usage_record import (
+    INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
+)
+from loregarden.services.orchestration_stage_invariant import ORCHESTRATIONS_NAME_THEIR_STAGE
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
 from loregarden.services.overlap_order_invariant import NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
@@ -116,6 +120,7 @@ from loregarden.services.run_ending_invariants import (
     RUNS_COMPLETE_ONCE,
 )
 from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
+from loregarden.services.run_output_sweep import SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES
 from loregarden.services.run_service import settle_stranded_stages
 from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 from loregarden.services.scope_invariants import (
@@ -128,7 +133,7 @@ from loregarden.services.sibling_overlap_strands import (
 )
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
 from loregarden.services.stage_liveness import stranded_running_tickets
-from loregarden.services.stale_park_invariant import STALE_PARKS_ARE_CLOSED
+from loregarden.services.stale_stage_card_invariant import STALE_STAGE_CARDS_ARE_CLOSED
 from loregarden.services.start_key_invariants import (
     PARKED_STARTS_KEEP_THEIR_KEY,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
@@ -137,11 +142,11 @@ from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_I
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
 from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
+from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTITIONS_RETIRE
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
     retire_orphaned_partitions,
 )
-from loregarden.services.temp_workspaces import archive_workspaces, temp_workspaces
 from loregarden.services.terminal_stage_sweep import (
     finish_cleared_landings,
     tickets_whose_landing_cleared,
@@ -175,6 +180,7 @@ from loregarden.services.unresolved_ledger import (
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
 from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
+from loregarden.services.workspace_repo_invariant import LIVE_WORKSPACES_HAVE_REAL_REPOS
 from loregarden.services.workspace_slug_invariant import (
     WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
 )
@@ -182,6 +188,9 @@ from loregarden.services.worktree_invariants import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
+    FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
+    FINISHED_TICKETS_RELEASE_LANDED_TREES,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from sqlmodel import Session, col, select
@@ -837,44 +846,6 @@ NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT = Invariant(
 )
 
 
-def _temp_workspaces(session: Session) -> list[Violation]:
-    return [
-        Violation(
-            subject_id=workspace.id,
-            ticket_id=None,
-            entered_at=workspace.created_at,
-            detail=f"workspace {workspace.slug} is on {workspace.repo_path!r}: "
-            f"{throwaway_repo(workspace.repo_path)}",
-        )
-        for workspace in temp_workspaces(session)
-    ]
-
-
-def _archive_temp_workspaces(session: Session, violations: Sequence[Violation]) -> int:
-    wanted = {v.subject_id for v in violations}
-    return archive_workspaces(session, [ws for ws in temp_workspaces(session) if ws.id in wanted])
-
-
-LIVE_WORKSPACES_HAVE_REAL_REPOS = Invariant(
-    name="live_workspaces_have_real_repositories",
-    ticket="lg-milestone-that-1319",
-    statement=(
-        "no unarchived workspace in the live database is on a throwaway repo "
-        "(a temp or cache directory, or no path)"
-    ),
-    detect=_temp_workspaces,
-    repair=_archive_temp_workspaces,
-    reentry=InvariantReentry.DEFECT,
-    # The guard refused temp directories from 2026-10-20, and empty and cache
-    # paths only from this date; `ws`, `other-tenant` and `fc1384` predate it.
-    since=date(2026, 12, 7),
-    prevented_by=(
-        "server/tests/test_workspace_repo_guard.py"
-        "::test_every_writer_of_a_temp_repo_to_the_live_database_is_refused"
-    ),
-)
-
-
 def _open_workflows(session: Session) -> list[Violation]:
     return [
         Violation(
@@ -1439,6 +1410,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
     HELD_TICKETS_RESUME,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+    HANDOFFS_DEFER_NO_REQUIRED_ITEM,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
@@ -1452,6 +1424,9 @@ INVARIANTS: tuple[Invariant, ...] = (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    FINISHED_TICKETS_RELEASE_LANDED_TREES,
+    FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
+    FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
@@ -1463,10 +1438,11 @@ INVARIANTS: tuple[Invariant, ...] = (
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
+    ORCHESTRATIONS_NAME_THEIR_STAGE,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     IDLE_TICKETS_ARE_HELD,
-    STALE_PARKS_ARE_CLOSED,
+    STALE_STAGE_CARDS_ARE_CLOSED,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
@@ -1479,6 +1455,9 @@ INVARIANTS: tuple[Invariant, ...] = (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     PARKED_STARTS_KEEP_THEIR_KEY,
+    INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
+    IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
+    SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
 )

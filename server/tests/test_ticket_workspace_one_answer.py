@@ -135,8 +135,13 @@ MIN_FILES_SCANNED = 500
 #: `session.get(Workspace, approval.workspace_id)` on an `Approval` receiver
 #: (not nullable), now one `IN` read for the page in `_preload`. The other 39
 #: sites are unchanged (two moved lines only), so this is package shrinkage, not reach.
+#: 40 on `claude/waiting-tree-check` (2026-12-08): one site added,
+#: `services/waiting_tree_check.run_check`'s `session.get(Workspace,
+#: tree.workspace_id)` on a `WaitingTree` receiver (a frozen dataclass, field not
+#: optional), the check reopening its tree by id on its own thread. The other 39
+#: are unchanged, so this is package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 39
+NON_NULLABLE_RECEIVER_LOOKUPS = 40
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and
@@ -1787,7 +1792,7 @@ def test_the_non_nullable_receiver_denominator_is_unchanged(package_scan):
     assert len(out_of_scope) == NON_NULLABLE_RECEIVER_LOOKUPS, (
         f"{len(out_of_scope)} lookups resolved to a receiver whose `workspace_id` is not "
         f"nullable, not the {NON_NULLABLE_RECEIVER_LOOKUPS} measured on "
-        "claude/n-plus-one-endpoints-4256ee (0 nullable-keyed). Widening the ban does not move "
+        "claude/waiting-tree-check (0 nullable-keyed). Widening the ban does not move "
         "this number, so a change here is one of two things, and they need different "
         "answers: the package gained or lost a lookup on a non-nullable receiver (re-pin, "
         "naming the site and its receiver class), or the walk's reach moved and it is now "

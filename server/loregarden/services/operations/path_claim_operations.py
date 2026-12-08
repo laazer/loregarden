@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from loregarden.models.domain import AgentRun
+from loregarden.models.domain.path_claim_enums import ClaimOutcome
 from loregarden.services.operations.run_callbacks import RunCall
 from loregarden.services.operations.spec import Caller, Effect, Operation, OperationId, Transport
 from loregarden.services.operations.ticket_reads import TicketKey
@@ -51,12 +52,13 @@ def _claim_paths(session: Session, call: PathsClaim, caller: Caller) -> dict[str
         reason=call.reason,
         run_id=attributed_agent_run_id(session, ref, transport_run_id=caller.run_id),
     )
+    read = sibling_overlaps(session, ticket)
     collisions = [
         {
             "ticket": overlap.sibling.external_id,
             "paths": shared,
         }
-        for overlap in sibling_overlaps(session, ticket)
+        for overlap in read.overlaps
         if (
             shared := [
                 c.path for c in overlap.shared if any(paths_overlap(c.path, p) for p in call.paths)
@@ -64,6 +66,12 @@ def _claim_paths(session: Session, call: PathsClaim, caller: Caller) -> dict[str
         )
     ]
     ordering = order_on_claim(session, ticket)
+    # The outcome is the whole point of the reply: `"siblings": []` used to be
+    # the answer both when no sibling claimed these files and when the check
+    # could not run, byte for byte, and an agent cannot act on the second
+    # without being told. A cause that did not fire is absent, never 0.
+    unavailable = ClaimOutcome.UNAVAILABLE in (read.outcome, ordering.outcome)
+    outcome = ClaimOutcome.UNAVAILABLE if unavailable else read.outcome
     return {
         "ok": True,
         "ticket": ticket.external_id,
@@ -71,6 +79,10 @@ def _claim_paths(session: Session, call: PathsClaim, caller: Caller) -> dict[str
         "siblings": collisions,
         # In-flight siblings this ticket now waits for, since they claimed first.
         "waits_for": [o.sibling.external_id for o in ordering.ordered],
+        "outcome": outcome.value,
+        "drops": {
+            reason.value: count for reason, count in {**read.drops, **ordering.drops}.items()
+        },
     }
 
 
