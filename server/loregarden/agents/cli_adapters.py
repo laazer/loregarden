@@ -50,6 +50,7 @@ from loregarden.services.git_subprocess import (
     GitDirsUnresolved,
     configured_gh_token,
     linked_worktree_git_dirs,
+    without_git_bindings,
 )
 
 logger = logging.getLogger(__name__)
@@ -145,10 +146,13 @@ ISOLATED_CLAUDE_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 def invocation_env(invocation: CliInvocation) -> dict[str, str]:
     """Full environment for spawning ``invocation``.
 
-    The supervising process's environment, minus ``STATE_BINDING_ENV_VARS`` and
-    ``RUN_IDENTITY_ENV_VARS``, plus the invocation's own overlay. Taken at call
-    time rather than import so a variable the supervising process sets after
-    import still reaches the agent.
+    The supervising process's environment, minus ``STATE_BINDING_ENV_VARS``,
+    ``RUN_IDENTITY_ENV_VARS`` and git's repo bindings (``without_git_bindings``:
+    a ``GIT_DIR`` or ``GIT_CONFIG_PARAMETERS`` the server inherited from the shell
+    that started it would otherwise steer every agent's own ``git`` and ``gh``
+    calls), plus the invocation's own overlay, which is applied last and so may
+    set any of them deliberately. Taken at call time rather than import so a
+    variable the supervising process sets after import still reaches the agent.
 
     ``GH_TOKEN`` is set to the ``LOREGARDEN_GH_USER`` account's token when that
     is configured, so an agent's own ``gh`` calls act as the same account the
@@ -157,7 +161,7 @@ def invocation_env(invocation: CliInvocation) -> dict[str, str]:
     reports the cause, and an agent ``gh`` call that needed it fails visibly.
     """
     stripped = {*STATE_BINDING_ENV_VARS, *RUN_IDENTITY_ENV_VARS}
-    env = {k: v for k, v in os.environ.items() if k not in stripped}
+    env = {k: v for k, v in without_git_bindings(os.environ).items() if k not in stripped}
     try:
         gh_token = configured_gh_token()
     except GhAccountUnavailable as exc:

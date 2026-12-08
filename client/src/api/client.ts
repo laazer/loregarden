@@ -709,10 +709,12 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ title }),
     }),
-  deleteBaxterChatSession: (scope: string, sessionId: string) =>
-    request<{ deleted: string }>(`${baxterChatSessionsPath(scope)}/${sessionId}`, {
-      method: "DELETE",
-    }),
+  /** `confirmUnpublished` answers the 409 a thread whose branch holds unlanded commits returns. */
+  deleteBaxterChatSession: (scope: string, sessionId: string, confirmUnpublished = false) =>
+    request<{ deleted: string }>(
+      `${baxterChatSessionsPath(scope)}/${sessionId}${confirmUnpublished ? "?confirm_unpublished=true" : ""}`,
+      { method: "DELETE" },
+    ),
   /** Switch a thread between general and research; its next turn gets that mode's tools. */
   setBaxterChatMode: (scope: string, sessionId: string, mode: BaxterChatThreadMode) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}/mode`, {

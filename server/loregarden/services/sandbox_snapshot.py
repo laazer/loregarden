@@ -402,11 +402,16 @@ def _reclaim_stale(lock: Path, held: _LockFile) -> bool:
 
     `os.rename` is the claim: of several runs that read the same stale record
     only one rename finds the file, and the loser is told so by
-    `FileNotFoundError`. The identity comparison is what keys that rename to
-    the record that was read — without it a lock that became live after the
-    read is moved aside and stolen (the ABA hole). Every path, including an
-    error between the rename and its cleanup, either removes the unique sibling
-    or puts the file back at `snapshot.lock`.
+    `FileNotFoundError`. The comparison is what keys that rename to the
+    record that was read — without it a lock that became live after the read
+    is moved aside and stolen (the ABA hole). It compares the record as well as
+    `(st_dev, st_ino)`, because an inode number names a file only while it
+    exists: the winner unlinks the stale lock and publishes its own a moment
+    later in the same directory, and ext4 hands that new file the freed inode.
+    On identity alone a racer still holding the stale read then deleted the
+    winner's live lock and won too (CI, 1 of 24 two-run rounds). Every path,
+    including an error between the rename and its cleanup, either removes the
+    unique sibling or puts the file back at `snapshot.lock`.
     """
     aside = lock.with_name(f"{LOCK_FILE_NAME}.stale.{os.getpid()}.{uuid4().hex}")
     try:
@@ -418,8 +423,7 @@ def _reclaim_stale(lock: Path, held: _LockFile) -> bool:
         return False
     reclaimed = False
     try:
-        moved = os.stat(aside)
-        reclaimed = (moved.st_dev, moved.st_ino) == (held.dev, held.ino)
+        reclaimed = _lock_file(aside).file == held
     finally:
         if reclaimed:
             os.unlink(aside)
