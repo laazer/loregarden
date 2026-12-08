@@ -175,11 +175,30 @@ def validate_plan_files(content: dict) -> list[str]:
     return files
 
 
-def _repo_relative(path: str) -> str:
+#: A URL scheme (`https://`, `file://`) or a Windows drive letter (`C:\\`). Both
+#: name somewhere outside the repository while carrying neither a leading `/`
+#: nor a `..` segment, so neither is caught by the two checks below.
+_NOT_IN_THE_REPO = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+def is_repo_relative(path: str) -> bool:
+    """Whether `path` names a file inside the repository, by SHAPE alone.
+
+    Nothing here touches the disk: the design stage names the file it is about
+    before the implementer writes it (`ux_answers`), and a claim is declared
+    for a path a later run creates. So a path not yet on disk is repo-relative,
+    and only a path that cannot be inside the repository at all is refused.
+    """
     cleaned = path.strip().removeprefix("./")
     if not cleaned or cleaned.startswith(("/", "~")) or ".." in cleaned.split("/"):
+        return False
+    return not _NOT_IN_THE_REPO.match(cleaned)
+
+
+def _repo_relative(path: str) -> str:
+    if not is_repo_relative(path):
         raise ValueError(f"claim_paths takes repo-relative paths, got {path!r}")
-    return cleaned
+    return path.strip().removeprefix("./")
 
 
 def _merge_claims(

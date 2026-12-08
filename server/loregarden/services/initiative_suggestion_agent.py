@@ -38,7 +38,7 @@ from loregarden.services.initiative_suggestions import (
     theme_suggestions,
 )
 from loregarden.services.ticket_studio_service import extract_json_block
-from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.workspace_paths import workspace_repo_exists
 from pydantic import BaseModel, ValidationError
 from sqlmodel import Session, col, select
 
@@ -135,7 +135,7 @@ def _runnable_workspace(session: Session, slugs: list[str]) -> Workspace:
     """The CLI needs a directory to run in; any checked-out candidate workspace will do."""
     workspaces = session.exec(select(Workspace).where(col(Workspace.slug).in_(slugs))).all()
     for workspace in sorted(workspaces, key=lambda w: slugs.index(w.slug)):
-        if resolve_workspace_root(workspace).is_dir():
+        if workspace_repo_exists(workspace):
             return workspace
     raise ValueError(
         "None of the workspaces with open work is checked out on this machine "

@@ -12,6 +12,11 @@ from datetime import date
 from loregarden.models.domain import InvariantReentry
 from loregarden.services.checkouts_without_their_branch import checkouts_without_their_branch
 from loregarden.services.cleaned_worktree_rows import cleaned_rows_with_their_checkout
+from loregarden.services.finished_ticket_trees import (
+    finished_trees_holding_unlanded_work,
+    finished_trees_the_sweep_would_remove,
+    release_finished_trees,
+)
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.orphaned_worktree_rows import (
     rows_without_their_checkout,
@@ -188,5 +193,38 @@ CHECKOUTS_KEEP_THEIR_BRANCH = Invariant(
         "Open the checkout the finding names. If its HEAD holds commits you want, recreate the "
         "branch there (`git branch <name> HEAD`); otherwise remove the checkout. Nothing else "
         "references those commits, so the next `git gc` may take them."
+    ),
+)
+
+FINISHED_TICKETS_RELEASE_LANDED_TREES = Invariant(
+    name="finished_tickets_release_landed_trees",
+    ticket="lg-worktrees-branches-3058",
+    statement="no finished ticket keeps a worktree whose work is already on its base",
+    detect=finished_trees_the_sweep_would_remove,
+    repair=release_finished_trees,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 12, 7),
+    expected_because=(
+        "a ticket is closed by a writer that does not release its tree (by hand, by the "
+        "merge queue's Ticket: line, by a rollup), and its tree waits for the next pass"
+    ),
+)
+
+FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK = Invariant(
+    name="finished_tickets_hold_no_unlanded_work",
+    ticket="lg-worktrees-branches-3058",
+    statement="no finished ticket's worktree holds committed work its base does not",
+    detect=finished_trees_holding_unlanded_work,
+    repair=None,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 12, 7),
+    expected_because=(
+        "a ticket is closed by hand, or as won't-do, while its branch holds work that "
+        "never reached its base"
+    ),
+    unrepaired_action=(
+        "If the work is wanted, land the branch the finding names; once its base holds the "
+        "work, the next pass releases the tree. If it is not, remove the worktree and delete "
+        "the branch from Branch Triage."
     ),
 )

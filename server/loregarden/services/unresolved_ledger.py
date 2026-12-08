@@ -158,7 +158,7 @@ def visible_unresolved(
             by_name[item.name] = UnresolvedItem(
                 name=item.name,
                 producer_agent_id=item.producer_agent_id,
-                producer_stage_key=item.producer_stage_key,
+                producer_stage_key=_producing_stage(item),
                 detail=fresh.detail if fresh else "",
                 is_claim=fresh.is_claim if fresh else False,
             )
@@ -256,9 +256,21 @@ def settle_unresolved(
     waivers: Sequence[WaiverItem] = (),
     *,
     current_stage_key: str,
+    stage_keys_in_order: Sequence[str],
     run_id: str = "",
 ) -> tuple[UnresolvedItem, ...]:
-    """Persist new names; producer-waive; producer-clear live-gone; return visible."""
+    """Persist new names; producer-waive; producer-clear live-gone; return the
+    visible names that can hold this stage.
+
+    ``stage_keys_in_order`` is the ticket's resolved stage keys in workflow
+    order, and only scopes the *hold* — nothing is dropped from the ledger and
+    nothing leaves the agent's prompt (``visible_unresolved``). It is required,
+    with no default: a pin is a claim about every path that runs the pinned
+    thing, and a caller that passed nothing did not get a weaker hold scope, it
+    got none, silently. Every caller can name the order — a parallel review
+    member resolves it from the ticket's own workflow the same way the stage
+    lane already resolves its ``stage_def``.
+    """
     persist_unresolved(session, ticket, live, actor, run_id=run_id)
     live_names = {item.name for item in live}
     for waiver in waivers:
@@ -266,9 +278,34 @@ def settle_unresolved(
     for item in _current_open_items(session, ticket):
         if item.name not in live_names:
             clear(session, ticket, item.name, actor, live=live)
-    return visible_unresolved(
+    visible = visible_unresolved(
         session, ticket, live, current_stage_key=current_stage_key, actor=actor
     )
+    order = tuple(stage_keys_in_order)
+    return tuple(item for item in visible if _can_hold(item, current_stage_key, order))
+
+
+def _can_hold(item: UnresolvedItem, current_stage_key: str, order: tuple[str, ...]) -> bool:
+    """Whether ``item`` may hold ``current_stage_key``'s claimed pass.
+
+    A durable name is cleared only by the stage that raised it (``_may_clear``),
+    and rework only ever routes upstream — ``workflow_routing`` discards a
+    forward target outright. So a name raised at a *later* stage is unreachable
+    from here: holding this stage's pass on it converts the pass to needs_rework
+    and reroutes to this same stage, every round, until the loop cap blocks the
+    ticket with a name no agent was ever able to clear. It stays open, stays in
+    the prompt, and holds the pass of its own stage when the cursor reaches it
+    again — which it must, to finish.
+
+    An owner this stage can reach (itself, or an earlier stage a reject can be
+    routed to) still holds, so nothing advances past a name someone can act on.
+    """
+    owner = item.producer_stage_key
+    if not owner or owner == current_stage_key:
+        return True
+    if owner not in order or current_stage_key not in order:
+        return True
+    return order.index(owner) < order.index(current_stage_key)
 
 
 def open_items(session: Session, ticket: Ticket) -> tuple[UnresolvedOpenItem, ...]:
@@ -349,6 +386,18 @@ def repair_unaudited_open_shrink(session: Session, ticket_ids: Sequence[str]) ->
     return repaired
 
 
+def _producing_stage(item: UnresolvedOpenItem) -> str:
+    """The stage that raised ``item``, or "" when the row records none.
+
+    ``producer_stage_key`` is the signal's own field. Rows written before a
+    signal populated it carry the stage on ``stage_key``, set from the actor
+    that first persisted the name, so reading both makes a stored row's owner
+    readable rather than leaving the stage-keyed rules below true only of names
+    raised later.
+    """
+    return item.producer_stage_key or item.stage_key
+
+
 def _is_durable(name: str) -> bool:
     return is_handoff_name(name) or is_evidence_name(name)
 
@@ -421,15 +470,19 @@ def is_handoff_name(name: str) -> bool:
 def _may_clear(item: UnresolvedOpenItem, actor: LedgerActor) -> bool:
     """Whether ``actor`` may clear ``item`` once live no longer emits it.
 
-    A missing-evidence name belongs to the stage whose ``required_evidence``
-    raised it, not to the agent that happened to run it: the live check is
-    the same query whoever runs the stage. Binding it to the agent left it
-    open forever once a different agent took the stage over (a repair turn
-    raised it, the implementer attached the proof), so every pass was turned
-    into needs_rework until the loop cap blocked the ticket.
+    A durable name — a missing-evidence name or an incomplete handoff item —
+    belongs to the stage whose check raised it, not to the agent that happened
+    to run it: the live check is the same query whoever runs the stage. Binding
+    it to the agent left it open forever once a different agent took the stage
+    over (a repair turn raised it, the implementer attached the proof), so every
+    pass was turned into needs_rework until the loop cap blocked the ticket.
+    That fix reached ``evidence:`` names only; a ``handoff:`` name, whose
+    producer is the document's ``from_agent``, kept the agent rule and kept the
+    same trap, which is what this now closes.
     """
-    if is_evidence_name(item.name) and item.producer_stage_key:
-        return actor.stage_key == item.producer_stage_key
+    owner = _producing_stage(item)
+    if _is_durable(item.name) and owner:
+        return actor.stage_key == owner
     return _producer_matches(item, actor)
 
 

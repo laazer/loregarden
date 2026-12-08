@@ -2,7 +2,7 @@
 
 import pytest
 from loregarden.models.domain import WorkItemType
-from loregarden.models.domain.schemas import HierarchyWorkItem
+from loregarden.models.domain.ticket_studio_schemas import HierarchyWorkItem
 from loregarden.services.proposal_validator import ProposalValidationError, ProposalValidator
 from pydantic import ValidationError
 

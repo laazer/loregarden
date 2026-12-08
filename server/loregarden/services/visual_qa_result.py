@@ -60,11 +60,12 @@ import logging
 from enum import StrEnum
 
 from loregarden.agents.registry import VISUAL_QA_AGENT_ID
+from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket, Workspace
 from loregarden.services.instance_launch_record import visual_lane_launch_fault
 from loregarden.services.local_instances import get_template_source
 from loregarden.services.review_config import CONFIG_FILE, readable_config
-from loregarden.services.review_kit import is_capture_id
+from loregarden.services.review_kit import capture_exists, is_capture_id
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.workspace_instance_templates import (
@@ -119,7 +120,15 @@ class HoldStatus(StrEnum):
 
 
 class _Record(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    #: `use_attribute_docstrings`: the field prose below is what the recording
+    #: tool's generated schema advertises to the lane, so a field's existence
+    #: and its meaning are written in one place. It goes HERE, on the model that
+    #: declares the fields, because the config on a subclass (the tool's `Call`,
+    #: `services/operations/visual_qa_operations.py`) does not reach a parent's
+    #: fields. A `#:` comment is invisible to pydantic; a docstring is not.
+    model_config = ConfigDict(
+        extra="forbid", str_strip_whitespace=True, use_attribute_docstrings=True
+    )
 
 
 class Viewport(_Record):
@@ -278,37 +287,54 @@ class NotCaptured(_Record):
 class VisualQaResult(_Record):
     """One `visual_qa` lane's verdict, in the shape its pass is judged against."""
 
-    #: The ticket's workspace. `instance_template` must be qualified with it.
     workspace_slug: str
-    #: `<workspace>/<name>`, as `workspace_instance_templates` names them. Empty
-    #: only for a non-capture, where there was no instance to drive.
+    """The TICKET'S workspace slug. `instance_template` must be qualified with it."""
     instance_template: str
+    """The instance template driven, as <workspace>/<name>, as
+    `workspace_instance_templates` names them. Empty for a non-capture, where
+    there was no instance to drive."""
     outcome: VisualQaOutcome
-    #: Empty defaults everywhere below, and they are not a way out: the
-    #: validators refuse an empty one wherever the verdict needs it — two
-    #: viewports in the two width bands, a severity line, a baseline, both
-    #: captures measured, a compared region, a capture_id. Absent and empty mean
-    #: the same thing for these, and the honesty is in the refusal rather than
-    #: in forcing the lane to spell out a null.
+    """pass, findings or not_captured."""
+    # Empty defaults everywhere below, and they are not a way out: the
+    # validators refuse an empty one wherever the verdict needs it — two
+    # viewports in the two width bands, a severity line, a baseline, both
+    # captures measured, a compared region, a capture_id. Absent and empty mean
+    # the same thing for these, and the honesty is in the refusal rather than
+    # in forcing the lane to spell out a null.
     viewports: list[Viewport] = Field(default_factory=list)
+    """The viewports compared, one >= 1280 CSS px and one <= 430."""
     reference: Capture | None = None
+    """The reference side of the comparison, measured in DEVICE pixels."""
     implementation: Capture | None = None
+    """The implementation side of the comparison, measured in DEVICE pixels."""
     fidelity: FidelityClaim = FidelityClaim.NOT_CLAIMED
+    """full_page, bounded_regions or not_claimed."""
     compared_regions: list[str] = Field(default_factory=list)
+    """What was compared, named."""
     severities: list[SeverityReport] = Field(default_factory=list)
+    """A count or an explicit none at each severity."""
     accepted_differences: list[AcceptedDifference] = Field(default_factory=list)
-    #: The one field with NO default, and the exception proves the rule above: no
-    #: validator can tell "the console was clean" from "nobody read the console",
-    #: so a `[]` default would collapse the two. Absent is refused;
-    #: empty-and-present is the clean answer.
+    """The differences this lane accepts, each with the reason it is accepted."""
+    # The one field with NO default, and the exception proves the rule above: no
+    # validator can tell "the console was clean" from "nobody read the console",
+    # so a `[]` default would collapse the two. Absent is refused;
+    # empty-and-present is the clean answer.
     console_errors: list[str]
+    """Browser console errors seen. Send [] when there were none; omitting the
+    field is refused, because absent and empty are different claims."""
     baseline: Baseline | None = None
-    #: The literal copy the design stage decided, which this lane compared against.
+    """Pre-existing failures kept apart from the ones this change introduced."""
     decided_copy_compared: list[str] = Field(default_factory=list)
+    """The literal copy the design stage decided, which this lane compared against."""
     accepted_limits: list[LimitReport] = Field(default_factory=list)
+    """Each boundary the design accepted, and whether the lane reached it."""
     holds: list[Hold] = Field(default_factory=list)
+    """What is held for a person to establish, with who, what act and why."""
     evidence_capture_ids: list[str] = Field(default_factory=list)
+    """capture_ids a review kit stored for this ticket. Never a path."""
     not_captured: NotCaptured | None = None
+    """Instead of a verdict: the workspace that could not be captured and what
+    it is missing."""
 
     @property
     def captured(self) -> bool:
@@ -551,7 +577,91 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
             workspace,
             ticket,
         )
-    return ""
+    unopenable = _missing_evidence(ticket, result)
+    if unopenable:
+        return unopenable
+    return _amendment_owed(session, ticket)
+
+
+def _missing_evidence(ticket: Ticket, result: VisualQaResult) -> str:
+    """Why the record's captures cannot be opened, or "".
+
+    The record's own validators check that every capture id is SHAPED like an
+    id this store wrote; nothing checked that it ever wrote one, so the single
+    rule that ties this lane's verdict to pixels somebody else can open was
+    discharged by a well-formed invented string.
+
+    Read-time, and not a validator: `latest_visual_qa_result` raises on a record
+    that no longer validates, so an existence check there would turn an honest
+    past record into an unreadable verdict the day its captures were pruned. A
+    hold is where "nobody can open this evidence" belongs, and it names every
+    id it could not open — the measured ceiling is 15 on one live record, about
+    540 characters, so hiding any of them would only cost a rework round each.
+
+    Ordered before `_amendment_owed` for the reason that function's own
+    docstring gives: do not send the lane to amend a record whose more basic
+    fault went unsaid for a round.
+    """
+    cited = list(result.evidence_capture_ids)
+    for side in (result.reference, result.implementation):
+        # Both sides are optional — absent on a `not_claimed` record — so an
+        # absent one is skipped rather than dereferenced inside a verdict.
+        if side is not None:
+            cited.append(side.capture_id)
+    missing = [
+        capture_id
+        for capture_id in dict.fromkeys(cited)
+        if not capture_exists(ticket.id, capture_id)
+    ]
+    if not missing:
+        return ""
+    return (
+        f"{ticket.external_id}'s visual QA result names capture ids no file answers under the "
+        f"review capture store ({', '.join(missing)}), so its evidence is a well-formed string "
+        "rather than pixels anybody else can open. Store each screenshot with "
+        f"`{McpTool.ATTACH_EVIDENCE.value}`, in a review-kit `screenshots` block, which copies "
+        f"the bytes in and hands back the capture_id it stored; call `{RECORD_TOOL}` again with "
+        "those ids, then report pass again."
+    )
+
+
+def _amendment_owed(session: Session, ticket: Ticket) -> str:
+    """Why the surface record still owes its as-built block, or "".
+
+    Last of the holds, deliberately: a record that breaks an older rule must be
+    told about THAT, or the lane is sent to amend a record whose template does
+    not even resolve and the real fault goes unsaid for a round.
+
+    Owed only where there is a design output that names a surface. A ticket with
+    none owes nothing: `amend_with_built_surface` raises when there is no record
+    to amend and the `ui-design` stage can be skipped, so firing here would ask
+    the lane for something no tool could give it — the shape of the outage this
+    check already carries one correction for. A ticket whose output carries
+    `no_change_reason` owes nothing either, which is the same agreement
+    `_no_user_facing_surface` already keeps with `missing_ux_answers`.
+    """
+    try:
+        answers = latest_ux_answers(session, ticket)
+    except ValueError as exc:
+        # Not a pass, and not this hold either: the record cannot be read, so
+        # whether an amendment is owed is unknown. Named, so the lane is told
+        # the real cause rather than asked to amend an unreadable row.
+        return (
+            f"{exc}, and this lane amends that record with what it measured: re-record the "
+            "design answers, then report pass again."
+        )
+    if answers is None or answers.no_change_reason or answers.built_surface is not None:
+        return ""
+    return (
+        f"{ticket.external_id}'s surface record carries no `built_surface`, so the design "
+        "output says what would be built and nothing says what was. This lane cannot pass "
+        f"without it: call `{RECORD_TOOL}` again with a `built_surface` block — the file you "
+        "rendered from, the values you measured (name and value, the unit in the value), your "
+        "one-word disposition (ship, ship_with_fixes or do_not_ship) with requested_fixes "
+        "whenever it is not `ship`, and on an operate surface whether it is built from the "
+        "platform's standard components. It is amended onto the design record, at one address "
+        "with the promise it reports on."
+    )
 
 
 def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: str) -> str:

@@ -32,8 +32,22 @@ from loregarden.models.domain import (
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_receipt import Receipt, Unresolved, resolve_receipt
 from sqlmodel import Session, select
-from tests.worktree_helpers import git, grant_receipt, make_repo, make_run
+from tests.worktree_helpers import (
+    git,
+    grant_receipt,
+    judged_on_the_record_alone,
+    make_repo,
+    make_run,
+)
 from tests.worktree_helpers import make_ticket_on_id_branch as _ticket
+
+
+@pytest.fixture(autouse=True)
+def _record_alone():
+    """Every forgery here perturbs the landing RECORD of a branch that really
+    landed on `main`, so the content proof is turned off module-wide."""
+    with judged_on_the_record_alone():
+        yield
 
 
 @pytest.fixture(name="session")

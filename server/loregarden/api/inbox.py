@@ -15,7 +15,7 @@ from loregarden.models.domain import (
 from loregarden.services.approval_views import (
     ApprovalHistoryItem,
     approval_history,
-    approval_to_view,
+    approval_views,
 )
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.intervention_guard import guard_resolved_approval
@@ -29,7 +29,7 @@ from loregarden.services.prepared_action import (
 )
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from pydantic import ValidationError
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
 
@@ -39,17 +39,13 @@ def list_approvals(
     ticket_id: str | None = None,
     session: Session = Depends(get_session),
 ) -> list[dict]:
-    from loregarden.models.domain import Approval, ApprovalStatus
-    from loregarden.services.hierarchy_service import collect_ticket_scope_ids
-    from sqlmodel import col, select
-
     query = select(Approval).where(Approval.status == ApprovalStatus.PENDING)
     if ticket_id:
         scope_ids = collect_ticket_scope_ids(session, ticket_id)
         query = query.where(col(Approval.ticket_id).in_(scope_ids))
     query = query.order_by(Approval.created_at.asc())
     approvals = session.exec(query).all()
-    return [approval_to_view(session, item) for item in approvals]
+    return approval_views(session, approvals)
 
 
 @router.get("/approvals/history")

@@ -6,35 +6,25 @@ Three jobs, one module, because they are one ledger:
    learning a briefing actually injected, keyed by the real `agent_runs.id` and
    the graph `node_id`. Called only from `record_briefing`, the single seam that
    already records every assembly.
-2. **Settle.** `settle_runs` grades concluded runs onto the four-rung ladder
-   from signals the control plane recorded itself — never from anything the
-   run's agent reported. There is no self-report path, by construction: nothing
-   here reads a stage report, a verdict, or an agent's text. The reconcile pass
-   calls it (`learning_ledger_invariants`); a run concludes without telling
-   anyone, so there is no write to hang this on.
+2. **Copy.** `settle_runs` reads the disposition `services/observed_outcome`
+   already persisted on the run and copies its rung onto that run's ungraded
+   learnings. It derives nothing of its own: two derivations of one fact drift,
+   and the drift surfaces as an agent the stats call rerouted whose learnings
+   were credited with a clean pass. The reconcile pass calls it
+   (`learning_ledger_invariants`); a run concludes without telling anyone, so
+   there is no write to hang this on.
 3. **Read.** `confidence_for` folds settled rows into a Beta posterior via
    `learning_confidence.score`.
 
-The ladder, and where each rung is read from. The window is the run's own
-stage: from the run's start until the next run of the same stage on the same
-ticket starts (a re-run is what closes it), or open while there is none.
+The ladder itself — the four rungs, the window they are read in, and what each
+one is read from — moved to `services/observed_outcome` when it stopped being
+this module's private answer and became the run's own (lg-verdict-outcome-137).
+There is still no self-report path, by construction: nothing in either module
+reads a stage report, a verdict, or an agent's text.
 
-- ``blocked`` — an `ORCHESTRATOR_DECISION` event, `classified_block`, for this
-  stage. Every path that leaves a ticket blocked goes through `settle_block` →
-  `record_block`, which emits it.
-- ``rerouted`` — a rework-feedback artifact targeting this stage (a reviewer
-  sent the work back) or a transition-gate-failure artifact for it (the gate
-  sent it back to its agent). Both are the durable ledgers the reroute caps
-  count, so this counts exactly what the caps count. A failed run whose stage
-  re-ran with neither is a retry, and is also graded ``rerouted``.
-- ``passed_after_autofix`` — a `GATE_EVALUATED` event for this stage, passed,
-  with fix tier ``mechanical``.
-- ``clean_pass`` — the run succeeded and none of the above appeared.
-
-The worst rung found wins. A run is settled when it is terminal and either a
-block has been recorded (nothing is worse), its window has closed, or the
-ticket is finished. A cancelled run settles with no rung: it says nothing about
-the learning, and grading it would be a measurement nobody took.
+A run graded Undetermined settles its learnings with no rung: the ledger stops
+finding them, and they contribute nothing to any posterior, because grading
+them would be a measurement nobody took.
 """
 
 from __future__ import annotations
@@ -46,18 +36,8 @@ from datetime import datetime
 
 from loregarden.models.domain import (
     AgentRun,
-    Artifact,
-    ArtifactKind,
-    DomainEvent,
-    EventType,
-    GateFixTier,
-    GateOutcome,
     LearningApplication,
-    LearningOutcomeRung,
-    OrchestratorDecision,
-    RunStatus,
-    Ticket,
-    TicketState,
+    OutcomeRung,
     utcnow,
 )
 from loregarden.services.learning_confidence import (
@@ -66,44 +46,32 @@ from loregarden.services.learning_confidence import (
     Observation,
     score,
 )
-from loregarden.services.rework_feedback import (
-    REWORK_FEEDBACK_KIND,
-    rework_feedback_artifact_title,
+from loregarden.services.observed_outcome import (
+    SETTLE_BATCH,
+    Graded,
+    Pending,
+    collect_signals,
+    concluded_candidates,
+    derive_outcome,
 )
-from loregarden.services.stage_retry_budget import gate_failure_artifact_title
-from pydantic import BaseModel, ValidationError
-from sqlalchemy import exists, or_
-from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
-_TERMINAL_RUNS = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
-_FINISHED_TICKETS = (TicketState.DONE, TicketState.WONT_DO)
-#: Runs graded per reconcile pass. It bounds runs *graded*, never runs looked at:
-#: the bound this replaced took the oldest 200 unsettled rows, and once all 200
-#: belonged to runs that could not be graded yet, nothing was ever graded again
-#: (2026-10-03 to 2026-11-23, 8,853 gradable rows waiting behind them).
-SETTLE_BATCH = 200
-_RUNG_ORDER = list(LearningOutcomeRung)
-
-
-class _SignalPayload(BaseModel):
-    """The fields of a gate or decision event payload this module reads."""
-
-    stage_key: str = ""
-    outcome: str = ""
-    fix_tier: str = ""
-    decision: str = ""
-
 
 @dataclass(frozen=True, slots=True)
 class Settlement:
+    """Whether this run's learnings can be graded yet, and onto what.
+
+    The flattened form of the run-level disposition, for the one caller that
+    only needs the question "is there anything to copy": Undetermined collapses
+    to `settled=True, rung=None`, because a learning surfaced into a run nobody
+    could measure is settled and worth nothing either way. Anything that needs
+    the two apart reads `observed_outcome.Disposition` instead.
+    """
+
     settled: bool
-    rung: LearningOutcomeRung | None = None
-
-
-_PENDING = Settlement(settled=False)
+    rung: OutcomeRung | None = None
 
 
 def record_applications(
@@ -141,139 +109,31 @@ def record_applications(
     return added
 
 
-def _payloads(events: Iterable[DomainEvent]) -> list[_SignalPayload]:
-    parsed: list[_SignalPayload] = []
-    for event in events:
-        try:
-            parsed.append(_SignalPayload.model_validate_json(event.payload_json or "{}"))
-        except ValidationError:
-            # A malformed payload is not evidence of anything; say so and skip it.
-            logger.warning("learning outcomes: unreadable payload on event %s", event.id)
-    return parsed
-
-
-def _stage_window_end(session: Session, run: AgentRun) -> datetime | None:
-    """When the next run of this stage on this ticket started, if one has."""
-    return session.exec(
-        select(AgentRun.started_at)
-        .where(AgentRun.ticket_id == run.ticket_id)
-        .where(AgentRun.stage_key == run.stage_key)
-        .where(AgentRun.id != run.id)
-        .where(col(AgentRun.started_at).is_not(None))
-        .where(col(AgentRun.started_at) > run.started_at)
-        .order_by(col(AgentRun.started_at))
-    ).first()
-
-
-def _in_window(column, start: datetime, end: datetime | None):
-    clauses = [column >= start]
-    if end is not None:
-        clauses.append(column < end)
-    return clauses
-
-
-def _signals(
-    session: Session, run: AgentRun, start: datetime, end: datetime | None
-) -> set[LearningOutcomeRung]:
-    """Every rung the recorded signals in this run's window point at."""
-    found: set[LearningOutcomeRung] = set()
-    events = session.exec(
-        select(DomainEvent)
-        .where(DomainEvent.ticket_id == run.ticket_id)
-        .where(
-            col(DomainEvent.type).in_([EventType.GATE_EVALUATED, EventType.ORCHESTRATOR_DECISION])
-        )
-        .where(*_in_window(DomainEvent.created_at, start, end))
-    ).all()
-    for payload in _payloads(events):
-        if payload.stage_key != run.stage_key:
-            continue
-        if payload.decision == OrchestratorDecision.CLASSIFIED_BLOCK:
-            found.add(LearningOutcomeRung.BLOCKED)
-        elif payload.outcome == GateOutcome.PASSED and payload.fix_tier == GateFixTier.MECHANICAL:
-            found.add(LearningOutcomeRung.PASSED_AFTER_AUTOFIX)
-    reroute_ledgers = session.exec(
-        select(Artifact.id)
-        .where(Artifact.ticket_id == run.ticket_id)
-        .where(
-            (
-                (Artifact.kind == REWORK_FEEDBACK_KIND)
-                & (Artifact.title == rework_feedback_artifact_title(run.stage_key))
-            )
-            | (
-                (Artifact.kind == ArtifactKind.ERROR)
-                & (Artifact.title == gate_failure_artifact_title(run.stage_key))
-            )
-        )
-        .where(*_in_window(Artifact.created_at, start, end))
-    ).first()
-    if reroute_ledgers is not None:
-        found.add(LearningOutcomeRung.REROUTED)
-    return found
-
-
 def derive_settlement(session: Session, run: AgentRun) -> Settlement:
-    """Grade one run onto the ladder, or report it is not concluded yet."""
-    if run.status not in _TERMINAL_RUNS:
-        return _PENDING
-    if run.status is RunStatus.CANCELLED or run.started_at is None or run.ticket_id is None:
-        return Settlement(settled=True)
-    end = _stage_window_end(session, run)
-    found = _signals(session, run, run.started_at, end)
-    if LearningOutcomeRung.BLOCKED in found:
-        return Settlement(settled=True, rung=LearningOutcomeRung.BLOCKED)
-    ticket = session.get(Ticket, run.ticket_id)
-    finished = ticket is not None and ticket.state in _FINISHED_TICKETS
-    if end is None and not finished:
-        return _PENDING
-    if run.status is RunStatus.FAILED and end is not None:
-        found.add(LearningOutcomeRung.REROUTED)
-    if not found:
-        if run.status is RunStatus.SUCCEEDED:
-            return Settlement(settled=True, rung=LearningOutcomeRung.CLEAN_PASS)
-        return Settlement(settled=True)
-    return Settlement(settled=True, rung=max(found, key=_RUNG_ORDER.index))
+    """Whether `run`'s learnings can be graded, from the one derivation there is.
+
+    An adapter over `observed_outcome`, not a second grader: the ladder, the
+    window and the signal reads all live there, and this flattens its
+    disposition to what the candidate pass asks.
+    """
+    disposition = derive_outcome(collect_signals(session, run))
+    if type(disposition) is Pending:
+        return Settlement(settled=False)
+    rung = disposition.rung if type(disposition) is Graded else None
+    return Settlement(settled=True, rung=rung)
 
 
 def _candidate_run_ids(session: Session) -> Sequence[str]:
     """Runs with ungraded learnings whose window could have closed, oldest first.
 
-    A superset of what `derive_settlement` settles, in SQL, so a run whose
-    window is still open costs no per-run queries. `derive_settlement` decides.
+    The superset and its ordering are `observed_outcome.concluded_candidates`;
+    what is this module's own is the narrowing — rows in its own ledger that
+    are still ungraded.
     """
-    later = aliased(AgentRun)
-    reran = exists().where(
-        later.ticket_id == AgentRun.ticket_id,
-        later.stage_key == AgentRun.stage_key,
-        later.id != AgentRun.id,
-        later.started_at > AgentRun.started_at,
-    )
-    blocked = exists().where(
-        col(DomainEvent.ticket_id) == AgentRun.ticket_id,
-        col(DomainEvent.type) == EventType.ORCHESTRATOR_DECISION,
-        col(DomainEvent.created_at) >= AgentRun.started_at,
-        col(DomainEvent.payload_json).contains(OrchestratorDecision.CLASSIFIED_BLOCK.value),
-    )
     ungraded = (
         select(LearningApplication.run_id).where(col(LearningApplication.settled_at).is_(None))
     ).distinct()
-    return session.exec(
-        select(AgentRun.id)
-        .join(Ticket, col(Ticket.id) == AgentRun.ticket_id, isouter=True)
-        .where(col(AgentRun.id).in_(ungraded))
-        .where(col(AgentRun.status).in_(_TERMINAL_RUNS))
-        .where(
-            or_(
-                AgentRun.status == RunStatus.CANCELLED,
-                col(AgentRun.started_at).is_(None),
-                col(AgentRun.ticket_id).is_(None),
-                col(Ticket.state).in_(_FINISHED_TICKETS),
-                reran,
-                blocked,
-            )
-        )
-        .order_by(col(AgentRun.created_at), col(AgentRun.id))
-    ).all()
+    return concluded_candidates(session, where=col(AgentRun.id).in_(ungraded))
 
 
 def gradable_runs(
@@ -298,26 +158,25 @@ def gradable_runs(
 
 
 def settle_runs(session: Session, run_ids: Iterable[str]) -> int:
-    """Grade every ungraded learning of these runs. Returns how many runs it settled.
+    """Copy each run's persisted rung onto its ungraded learnings.
 
-    Each run is graded afresh, so one that reopened since it was listed is left
-    alone. The caller owns the transaction.
+    Returns how many runs it settled. A run the pass has not graded yet
+    (`observed_outcome_at` NULL) is left alone and counted in neither direction:
+    Pending is not a rung, and defaulting it to a clean pass would be a
+    measurement nobody took, on the top rung. The caller owns the transaction.
     """
     settled = 0
     now = utcnow()
     for run_id in run_ids:
         run = session.get(AgentRun, run_id)
-        if run is None:
-            continue
-        settlement = derive_settlement(session, run)
-        if not settlement.settled:
+        if run is None or run.observed_outcome_at is None:
             continue
         for application in session.exec(
             select(LearningApplication)
             .where(LearningApplication.run_id == run_id)
             .where(col(LearningApplication.settled_at).is_(None))
         ).all():
-            application.outcome = settlement.rung
+            application.outcome = run.observed_outcome
             application.settled_at = now
             session.add(application)
         settled += 1
@@ -350,9 +209,9 @@ def confidence_for(session: Session, node_ids: Sequence[str]) -> dict[str, Learn
     }
 
 
-def ladder_counts(session: Session, node_id: str) -> dict[LearningOutcomeRung, int]:
+def ladder_counts(session: Session, node_id: str) -> dict[OutcomeRung, int]:
     """How many settled runs landed on each rung, for one learning."""
-    counts = dict.fromkeys(LearningOutcomeRung, 0)
+    counts = dict.fromkeys(OutcomeRung, 0)
     rungs = session.exec(
         select(LearningApplication.outcome)
         .where(LearningApplication.node_id == node_id)

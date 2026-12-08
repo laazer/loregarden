@@ -61,7 +61,13 @@ from loregarden.services.worktree_lifecycle import (
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
 from tests.source_ast import parse_source
-from tests.worktree_helpers import git, grant_receipt, make_repo, make_run
+from tests.worktree_helpers import (
+    git,
+    grant_receipt,
+    judged_on_the_record_alone,
+    make_repo,
+    make_run,
+)
 from tests.worktree_helpers import make_ticket_on_id_branch as _ticket
 
 SERVER = Path(__file__).resolve().parents[1] / "loregarden"
@@ -196,7 +202,11 @@ def test_a_second_refusal_replaces_the_first_reason_rather_than_keeping_it(sessi
     ticket.landed_branch = ""
     session.add(ticket)
     session.commit()
-    second_outcome = retire_worktree(session, _service(session, workspace), _row(session, ticket))
+    # The branch really merged, so only the cleared record should refuse it.
+    with judged_on_the_record_alone():
+        second_outcome = retire_worktree(
+            session, _service(session, workspace), _row(session, ticket)
+        )
 
     assert second_outcome.refusal is KeepReason.NO_RECEIPT
     second = _row(session, ticket).unresolved_reason

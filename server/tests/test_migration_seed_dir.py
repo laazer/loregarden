@@ -54,3 +54,34 @@ def test_a_role_refresh_ignores_an_agent_context_without_the_change(isolated_db,
         for slug, (_, marker) in ROLES.items():
             agent = session.exec(select(StudioAgent).where(StudioAgent.slug == slug)).one()
             assert marker in agent.role_body, slug
+
+
+def test_a_migrations_own_tests_read_the_seed_the_migration_reads(tmp_path):
+    """A seed assertion must name `seed_context_dir`, the checkout the code ships
+    from, not `agent_context_dir`, which `LOREGARDEN_REPO_ROOT` redirects.
+
+    Two defects in one, and the second outlives the first. A test helper reading
+    `agent_context_dir` FAILS wherever repo_root is pointed elsewhere — which is
+    where the gate reruns it, so a correct change is rejected. And even where it
+    passes it is asserting about a DIFFERENT FILE than the migration will copy,
+    so it cannot catch a seed that ships without the text its marker needs.
+
+    The pattern, not the one site: every module whose migration refreshes a role
+    from a seed is checked, so a fix cannot land on one and leave the rest.
+    """
+    from loregarden.db.versions import surface_record_roles
+
+    modules = {
+        "test_surface_record_roles_migration": surface_record_roles.REFRESHES,
+    }
+    with mock.patch.object(settings, "agent_context_dir", tmp_path / "elsewhere"):
+        for module_name, refreshes in modules.items():
+            module = __import__(f"tests.{module_name}", fromlist=["_seed"])
+            for _slug, role_file, marker in refreshes:
+                body = module._seed(role_file)
+                assert marker in body, (
+                    f"{module_name}._seed({role_file!r}) must read "
+                    f"settings.seed_context_dir, the checkout this code ships from. "
+                    f"Reading agent_context_dir makes the assertion depend on where "
+                    f"LOREGARDEN_REPO_ROOT points, and the gate points it elsewhere."
+                )

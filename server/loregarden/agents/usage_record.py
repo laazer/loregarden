@@ -10,6 +10,7 @@ from __future__ import annotations
 from loregarden.agents.cli_adapters import CliAdapter, CliInvocation
 from loregarden.agents.run_usage import parse_run_usage, usage_status_for
 from loregarden.models.domain import AgentRun
+from loregarden.services import claude_rate_limit_events
 from sqlmodel import Session
 
 
@@ -28,13 +29,16 @@ def record_usage(
     all land here, and every one of them is *unmeasured* — writing a zero
     would put them in a cost average as free work.
     """
-    usage = parse_run_usage(stdout, adapter=CliAdapter(invocation.adapter))
+    adapter = CliAdapter(invocation.adapter)
+    usage = parse_run_usage(stdout, adapter=adapter)
+    if adapter == CliAdapter.CLAUDE:
+        claude_rate_limit_events.record_from_stdout(stdout)
     run.input_tokens = usage.input_tokens
     run.output_tokens = usage.output_tokens
     run.cache_read_tokens = usage.cache_read_tokens
     run.cache_write_tokens = usage.cache_write_tokens
     run.model = usage.model or invocation.model or None
     run.effort = usage.effort or invocation.effort or None
-    run.usage_status = usage_status_for(usage, adapter=CliAdapter(invocation.adapter))
+    run.usage_status = usage_status_for(usage, adapter=adapter)
     session.add(run)
     session.commit()

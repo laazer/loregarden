@@ -38,6 +38,9 @@ from sqlalchemy import Connection, event, text
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, SQLModel, create_engine
 
+#: What a checkpointed WAL (or a DELETE-mode journal) is truncated back to.
+JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
+
 
 def _sqlite_url(url: str) -> str:
     db_path = resolve_sqlite_path(url, settings.repo_root)
@@ -131,6 +134,11 @@ def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
         cursor.execute("PRAGMA synchronous=FULL")
     else:
         cursor.execute("PRAGMA journal_mode=WAL")
+    # A checkpoint rewinds the WAL but never shrinks the file: without a limit
+    # it stays the size of its largest burst forever (759 MB on 2026-12-07,
+    # against a 10.5 GB database). With one, SQLite truncates it back to this
+    # after each checkpoint that resets it. Also bounds a DELETE-mode journal.
+    cursor.execute(f"PRAGMA journal_size_limit={JOURNAL_SIZE_LIMIT_BYTES}")
     cursor.execute("PRAGMA busy_timeout=30000")
     cursor.close()
 

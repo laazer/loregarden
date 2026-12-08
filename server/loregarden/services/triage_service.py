@@ -31,7 +31,7 @@ from loregarden.services.agent_turn_runner import (
     adapter_capabilities,
     resolve_chat_intent,
 )
-from loregarden.services.approval_views import approval_to_view
+from loregarden.services.approval_views import approval_views
 from loregarden.services.chat_mode import ChatModeView, resolve_chat_mode, stage_run_in_flight
 from loregarden.services.chat_primitives import cli_card_corrector, load_parts_json, settle_reply
 from loregarden.services.chat_thinking import ChatTurnThinkingSink
@@ -136,10 +136,8 @@ def list_ticket_approvals(session: Session, ticket_id: str) -> tuple[list[dict],
         .order_by(Approval.resolved_at.desc(), Approval.created_at.desc())
         .limit(24)
     ).all()
-    return (
-        [approval_to_view(session, item) for item in pending],
-        [approval_to_view(session, item) for item in recent],
-    )
+    views = approval_views(session, [*pending, *recent])
+    return views[: len(pending)], views[len(pending) :]
 
 
 def triage_run_status(session: Session, ticket_id: str) -> tuple[str, str | None]:

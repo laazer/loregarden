@@ -357,3 +357,25 @@ exclude = [
     "tests/",
     "^.*/migrations(_.*)?\\.py$",
 ]
+
+# `arg-type` is off repo-wide above (51 measured errors when that list was
+# written), and `assert_never` reports an unhandled enum member AS `arg-type`.
+# Without this block the `match` statements over `WorkspaceRootReason` in these
+# modules type-check clean when an arm is missing, and closing the vocabulary at
+# the consumer has words but no effect. Scoped to the enum's own module plus
+# every module that branches on it; re-enabling `arg-type` repo-wide is its own
+# renovation (lg-carry-product-2117, AC-9).
+#
+# This is not redundant with the runtime totality test in
+# `tests/test_mcp_check_organization.py`: `.lefthook/scripts/mypy-changed.sh` is
+# staged-files-only with `follow_imports = silent`, so a member added alone
+# re-checks none of the consumers below.
+[[tool.mypy.overrides]]
+module = [
+    "loregarden.models.domain.enums",
+    "loregarden.services.workspace_paths",
+    "loregarden.services.organization_gate_service",
+    "loregarden.services.workspace_readiness",
+    "loregarden.services.workspace_bootstrap",
+]
+enable_error_code = ["arg-type"]

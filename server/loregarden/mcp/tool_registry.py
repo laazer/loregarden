@@ -37,7 +37,6 @@ from loregarden.mcp.external_harness_tools import (
     finish_external_stage_tool,
 )
 from loregarden.mcp.feature_loop_tools import HANDLERS as FEATURE_LOOP_HANDLERS
-from loregarden.mcp.fix_coverage_tools import HANDLERS as FIX_COVERAGE_HANDLERS
 from loregarden.mcp.initiative_plan_tools import HANDLERS as INITIATIVE_PLAN_HANDLERS
 from loregarden.mcp.local_instance_tools import HANDLERS as LOCAL_INSTANCE_HANDLERS
 from loregarden.mcp.reference_tool import fetch_reference_tool
@@ -45,8 +44,6 @@ from loregarden.mcp.research_tools import HANDLERS as RESEARCH_HANDLERS
 from loregarden.mcp.survey_tools import HANDLERS as SURVEY_HANDLERS
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.ui_action_tools import HANDLERS as UI_ACTION_HANDLERS
-from loregarden.mcp.ux_answers_tools import HANDLERS as UX_ANSWERS_HANDLERS
-from loregarden.mcp.visual_qa_tools import HANDLERS as VISUAL_QA_HANDLERS
 from loregarden.services.prior_work import search_prior_work
 from loregarden.services.retrieval_basis import envelope_partial
 
@@ -100,9 +97,6 @@ EXTENDED_TOOLS: dict[str, ToolHandler] = {
     **CHAT_WAIT_HANDLERS,
     **UI_ACTION_HANDLERS,
     **DOCUMENT_HANDLERS,
-    **UX_ANSWERS_HANDLERS,
-    **VISUAL_QA_HANDLERS,
-    **FIX_COVERAGE_HANDLERS,
     **SURVEY_HANDLERS,
     **RESEARCH_HANDLERS,
 }

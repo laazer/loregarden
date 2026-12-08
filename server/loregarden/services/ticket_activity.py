@@ -77,10 +77,20 @@ def _ids_with(session: Session, statement) -> set[str]:
     return {row for row in session.exec(statement).all() if row}
 
 
+def _among(statement, ticket_id_column, ids: set[str] | None):
+    """``statement`` narrowed to ``ids``; every ticket when ``ids`` is None.
+
+    None is for a caller asking about most of the database (the status summary's
+    every open ticket): the execution rows that signal activity are few, so
+    reading them all is cheaper than binding thousands of ids into each query.
+    """
+    return statement if ids is None else statement.where(col(ticket_id_column).in_(ids))
+
+
 def _ids_tied_to_live_orchestration(
     session: Session,
     model: type[AgentRun] | type[QueuedRun],
-    ids: set[str],
+    ids: set[str] | None,
     statuses: tuple,
 ) -> set[str]:
     """Ticket ids with a row in ``statuses`` that is still backed by live work.
@@ -92,18 +102,24 @@ def _ids_tied_to_live_orchestration(
     """
     standalone = _ids_with(
         session,
-        select(model.ticket_id)
-        .where(col(model.ticket_id).in_(ids))
-        .where(col(model.status).in_(statuses))
-        .where(col(model.orchestration_run_id).is_(None)),
+        _among(
+            select(model.ticket_id)
+            .where(col(model.status).in_(statuses))
+            .where(col(model.orchestration_run_id).is_(None)),
+            model.ticket_id,
+            ids,
+        ),
     )
     under_live = _ids_with(
         session,
-        select(model.ticket_id)
-        .join(OrchestrationRun, model.orchestration_run_id == OrchestrationRun.id)
-        .where(col(model.ticket_id).in_(ids))
-        .where(col(model.status).in_(statuses))
-        .where(col(OrchestrationRun.status).in_(_LIVE_ORCHESTRATION_STATUSES)),
+        _among(
+            select(model.ticket_id)
+            .join(OrchestrationRun, model.orchestration_run_id == OrchestrationRun.id)
+            .where(col(model.status).in_(statuses))
+            .where(col(OrchestrationRun.status).in_(_LIVE_ORCHESTRATION_STATUSES)),
+            model.ticket_id,
+            ids,
+        ),
     )
     return standalone | under_live
 
@@ -120,13 +136,21 @@ def classify_ticket_activity(
     ids = {tid for tid in ticket_ids if tid}
     if not ids:
         return {}
+    return _classify(ids, _activity_signals(session, ids))
 
+
+def _activity_signals(session: Session, ids: set[str] | None) -> dict[TicketActivity, set[str]]:
+    """Ticket ids (among ``ids``, or any when None) with each kind of activity."""
     running = _ids_tied_to_live_orchestration(session, AgentRun, ids, _RUNNING_RUN_STATUSES)
     running |= _ids_with(
         session,
-        select(OrchestrationRun.ticket_id)
-        .where(col(OrchestrationRun.ticket_id).in_(ids))
-        .where(OrchestrationRun.status == OrchestrationRunStatus.RUNNING),
+        _among(
+            select(OrchestrationRun.ticket_id).where(
+                OrchestrationRun.status == OrchestrationRunStatus.RUNNING
+            ),
+            OrchestrationRun.ticket_id,
+            ids,
+        ),
     )
     running |= _ids_tied_to_live_orchestration(session, QueuedRun, ids, _RUNNING_QUEUE_STATUSES)
 
@@ -139,22 +163,33 @@ def classify_ticket_activity(
     # re-dispatch is pending. QUEUED, not RUNNING — nothing is executing yet.
     queued |= _ids_with(
         session,
-        select(QueuedRun.ticket_id)
-        .where(col(QueuedRun.ticket_id).in_(ids))
-        .where(QueuedRun.status == QueuePosition.REPAIRING),
+        _among(
+            select(QueuedRun.ticket_id).where(QueuedRun.status == QueuePosition.REPAIRING),
+            QueuedRun.ticket_id,
+            ids,
+        ),
     )
     queued |= _ids_with(
         session,
-        select(OrchestrationRun.ticket_id)
-        .where(col(OrchestrationRun.ticket_id).in_(ids))
-        .where(OrchestrationRun.status == OrchestrationRunStatus.QUEUED),
+        _among(
+            select(OrchestrationRun.ticket_id).where(
+                OrchestrationRun.status == OrchestrationRunStatus.QUEUED
+            ),
+            OrchestrationRun.ticket_id,
+            ids,
+        ),
     )
-
-    by_activity = {
+    return {
         TicketActivity.RUNNING: running,
         TicketActivity.AWAITING: awaiting,
         TicketActivity.QUEUED: queued,
     }
+
+
+def _classify(
+    ids: Iterable[str], by_activity: dict[TicketActivity, set[str]]
+) -> dict[str, TicketActivity]:
+    """Each id's highest-precedence activity, ``IDLE`` when it has none."""
     result: dict[str, TicketActivity] = {}
     for ticket_id in ids:
         result[ticket_id] = next(
@@ -189,7 +224,11 @@ def summarize_ticket_status(
 
     states = Counter(state for _id, state in rows)
     open_tickets = [(ticket_id, state) for ticket_id, state in rows if state in OPEN_STATES]
-    activity = classify_ticket_activity(session, [ticket_id for ticket_id, _ in open_tickets])
+    # Every open ticket is most of the table; read the few live execution rows
+    # whole rather than bind every open id into each of nine queries.
+    activity = _classify(
+        (ticket_id for ticket_id, _ in open_tickets), _activity_signals(session, None)
+    )
     counts = Counter(activity.values())
 
     return TicketStatusSummary(

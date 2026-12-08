@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import pytest
 from loregarden.agents.registry import UI_DESIGN_AGENT_ID
-from loregarden.mcp.ux_answers_tools import HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     OrchestrationRun,
@@ -124,7 +124,9 @@ def _stages(session: Session, ticket: Ticket) -> dict[str, StageStatus]:
 
 
 def _record(session: Session, ticket: Ticket, **answers) -> None:
-    HANDLERS["loregarden_record_ux_answers"](session, {"ticket_id": ticket.external_id, **answers})
+    execute_tool(
+        session, "loregarden_record_ux_answers", {"ticket_id": ticket.external_id, **answers}
+    )
 
 
 def test_a_design_pass_with_no_answers_goes_back_to_the_design_stage(db_session, ticket):
@@ -140,14 +142,24 @@ def test_a_design_pass_with_no_answers_goes_back_to_the_design_stage(db_session,
 def test_recorded_answers_let_the_design_stage_pass(db_session, ticket):
     """The three answers plus what the design stage decides: a UI ticket's output
     is held until it carries each state's copy and live controls and the error
-    state's four properties (lg-carry-product-885, AC10). `no_change_reason` is
-    the other way to pass, and has its own test below."""
+    state's four properties (lg-carry-product-885, AC10), the files it governs,
+    the surface's mode and the bound of its own authority
+    (lg-carry-product-2709, R1/R4/R5/R6). `no_change_reason` is the other way to
+    pass, and has its own test below."""
     _record(
         db_session,
         ticket,
         question="Which monitor findings need me now, and on which ticket?",
         action="Open the ticket a finding group names",
         real_data="138 findings grouped into 11 tickets on the sandbox snapshot",
+        primary_target="client/src/pages/Monitor.tsx",
+        mode="operate",
+        signature_move=["the finding group's severity gutter"],
+        standard_components=["Button", "Select"],
+        global_system_effect="scoped_adaptation",
+        global_system_note=(
+            "Approved by the product owner against revision 3; reaches the Monitor tab only."
+        ),
         state_copy=[
             {
                 "state": state,

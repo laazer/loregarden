@@ -20,9 +20,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from typing import assert_never
 
 from loregarden.config import settings
-from loregarden.models.domain import PrimaryCheckoutUse, Workspace
+from loregarden.models.domain import PrimaryCheckoutUse, Workspace, WorkspaceRootReason
 from loregarden.services import workspace_integration as integration
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError, require_clean_checkout
 from loregarden.services.workspace_integration import (
@@ -31,7 +32,10 @@ from loregarden.services.workspace_integration import (
     InstallerStatus,
     InstallState,
 )
-from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.workspace_paths import (
+    resolve_workspace_root,
+    resolve_workspace_root_with_reason,
+)
 from sqlmodel import Session, select
 
 CHECK_TIMEOUT_SECONDS = 300
@@ -88,11 +92,57 @@ class CheckerResult:
     message: str = ""
 
 
+def remedy_for_reason(reason: WorkspaceRootReason, workspace: Workspace, root: Path) -> str:
+    """What an operator or agent does about the rung this workspace landed on.
+
+    Total over the vocabulary, with no shared sentence and no generic arm: a
+    recovery hint that reads the same for two different states tells the reader
+    nothing the machine token had not already said, and one that says "retry"
+    sends an agent back at a path that cannot work.
+
+    Every member names the act that recovers — the setting to change, the tool
+    to run, or the checkout to point at. The two fallbacks differ in what they
+    may print: the empty-`repo_path` sentence must NOT carry `root`, because
+    `root` there is loregarden's own checkout and printing it is how the
+    message tells the operator their workspace is fine.
+    """
+    match reason:
+        case WorkspaceRootReason.ORDINARY:
+            return (
+                f"No change needed: {workspace.slug}'s repo_path records a path and the "
+                f"resolved checkout {root} is a directory."
+            )
+        case WorkspaceRootReason.EMPTY_REPO_PATH:
+            return (
+                f"Workspace {workspace.slug} records an empty repo_path, so this gate ran "
+                "against loregarden's own checkout rather than that project. Set repo_path "
+                "in workspace settings to the project's checkout, then run "
+                "loregarden_bootstrap_workspace."
+            )
+        case WorkspaceRootReason.ROOT_NOT_A_DIRECTORY:
+            return (
+                f"Workspace {workspace.slug}'s repo_path resolves to {root}, which is not a "
+                "directory, so the gate scripts had no tree to read. Point repo_path at the "
+                "project's checkout, or run loregarden_bootstrap_workspace to create the "
+                "repository there."
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 @dataclass(frozen=True)
 class OrganizationReport:
     action: OrganizationAction
     workspace_slug: str
     workspace_root: str
+    #: Which rung of the root resolution produced `workspace_root`, and what to
+    #: do about it. Additive beside `workspace_root` and always present, so an
+    #: agent can branch on `reason` without first handling a missing key.
+    #: Neither moves `ok`, which keeps meaning "every checker passed" —
+    #: whether a worktree-versus-primary-checkout mismatch should make this
+    #: gate report not-ok is sibling lg-carry-product-823's question.
+    reason: WorkspaceRootReason
+    reason_remedy: str
     ok: bool
     results: list[CheckerResult] = field(default_factory=list)
 
@@ -101,6 +151,8 @@ class OrganizationReport:
             "action": self.action.value,
             "workspace_slug": self.workspace_slug,
             "workspace_root": self.workspace_root,
+            "reason": self.reason.value,
+            "reason_remedy": self.reason_remedy,
             "ok": self.ok,
             "finding_count": sum(len(r.findings) for r in self.results),
             "results": [
@@ -304,10 +356,13 @@ def run_organization_gate(
         results = check_workspace(workspace, scope)
     else:
         results = [hooks_result(workspace, install=action is OrganizationAction.INSTALL_HOOKS)]
+    root, reason = resolve_workspace_root_with_reason(workspace)
     return OrganizationReport(
         action=action,
         workspace_slug=workspace.slug,
-        workspace_root=str(resolve_workspace_root(workspace)),
+        workspace_root=str(root),
+        reason=reason,
+        reason_remedy=remedy_for_reason(reason, workspace, root),
         ok=all(result.ok for result in results),
         results=results,
     )

@@ -19,6 +19,7 @@ from loregarden.models.domain import (
     MAX_SPRINT_DAYS,
     MIN_SPRINT_DAYS,
     AutopilotUpdate,
+    InitiativeCyclesView,
     InitiativeMilestoneView,
     InitiativePlanUpdate,
     InitiativePlanView,
@@ -205,6 +206,49 @@ def get_plan_endpoint(
 ) -> InitiativePlanView:
     return run_rest_operation(
         session, OperationId.INITIATIVE_PLAN, {"initiative_id": initiative_id}
+    )
+
+
+class AppetiteBody(
+    OperationBody, operation=OperationId.INITIATIVE_APPETITE_SET, supplied={"initiative_id"}
+):
+    """The appetite in cycles the blueprint will be shaped to, and why that number."""
+
+
+@router.get("/{initiative_id}/cycles", response_model=InitiativeCyclesView)
+def get_cycles_endpoint(
+    initiative_id: str, session: Session = Depends(get_session)
+) -> InitiativeCyclesView:
+    """What this initiative has spent, in cycles. A read, and it writes nothing.
+
+    404s for a milestone or an unknown id, as `GET /plan` beside it already
+    does: "nothing is there" and "nothing has been spent" must not collapse
+    into one answer.
+    """
+    return run_rest_operation(
+        session, OperationId.INITIATIVE_CYCLES, {"initiative_id": initiative_id}
+    )
+
+
+@router.post("/{initiative_id}/appetite", response_model=InitiativePlanView)
+def set_appetite_endpoint(
+    initiative_id: str, body: AppetiteBody, session: Session = Depends(get_session)
+) -> InitiativePlanView:
+    """Append an appetite version; answers with the plan, so the dialog needs no refetch."""
+    return run_rest_operation(
+        session,
+        OperationId.INITIATIVE_APPETITE_SET,
+        {**body.model_dump(), "initiative_id": initiative_id},
+    )
+
+
+@router.post("/{initiative_id}/baseline", response_model=InitiativePlanView)
+def accept_blueprint_endpoint(
+    initiative_id: str, session: Session = Depends(get_session)
+) -> InitiativePlanView:
+    """Accept the blueprint as the baseline: freeze the appetite, snapshot the scope."""
+    return run_rest_operation(
+        session, OperationId.INITIATIVE_BASELINE_ACCEPT, {"initiative_id": initiative_id}
     )
 
 

@@ -22,7 +22,7 @@ from loregarden.config import settings
 from loregarden.db import session as db_session
 from loregarden.db.session import create_app_engine, get_session
 from pydantic import BaseModel
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
@@ -111,3 +111,33 @@ def test_more_connections_than_the_old_ceiling_can_be_held_at_once(tmp_path):
     finally:
         for session in held:
             session.close()
+
+
+#: The live server's burst peak, read from its retained database descriptors on 2026-12-07.
+OBSERVED_BURST = 40
+
+
+def test_a_repeated_burst_reuses_its_connections_rather_than_opening_new_ones(tmp_path):
+    """Every connection past the idle size is closed on return and opened again
+    next time, running the per-connection pragmas each time. A burst the size of
+    the live server's must be held idle, so the second one opens nothing."""
+    engine = create_app_engine(f"sqlite:///{tmp_path / 'pool.db'}")
+    opened: list[object] = []
+    event.listen(engine, "connect", lambda conn, _record: opened.append(conn))
+
+    def burst() -> None:
+        sessions = [Session(engine) for _ in range(OBSERVED_BURST)]
+        try:
+            for session in sessions:
+                session.connection()
+        finally:
+            for session in sessions:
+                session.close()
+
+    try:
+        burst()
+        assert len(opened) == OBSERVED_BURST
+        burst()
+        assert len(opened) == OBSERVED_BURST, "the second burst opened connections again"
+    finally:
+        engine.dispose()

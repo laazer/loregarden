@@ -67,6 +67,33 @@ to NEEDS_REWORK without it, for this lane only. What it will refuse, and why:
   pass, because calling it accepted would be a claim about something you never
   looked at. A hold is `outstanding` and cannot be anything else.
 
+## Amend the design record — do not report beside it
+
+What was promised and what was built belong at ONE address. The design stage's record is that
+address, so your measurements go **onto it** rather than into a report of your own: send a
+`built_surface` block with `loregarden_record_visual_qa_result` and it is amended onto that
+record through the one writer that may touch it (`ux_answers.amend_with_built_surface`). Every
+design field in the record stays exactly as the design stage wrote it — this tool takes none of
+them, and sending one is refused. A captured verdict on a ticket whose design output names a
+surface does not pass without the block.
+
+What the block says, measured off the render and never off the intent:
+
+- **`recorded_from`** — the repo-relative file you rendered.
+- **`measured_values`** — name and value pairs, the unit inside the value
+  (`content max width` / `90rem`, `body type` / `15px/1.55`). At least one. There is no fixed
+  list of which values to measure: measure what this surface's decisions were about.
+- **`disposition`** — one word: `ship`, `ship_with_fixes` or `do_not_ship`. Anything but `ship`
+  names its `requested_fixes`; a verdict with no fix asked for is one nobody can act on.
+- **`standard_components_only`**, owed on an `operate` surface, with `non_standard_found`
+  naming what you found whenever it is false.
+
+**The buildability test.** Apply it to every `operate` surface: a comp an engineer could not
+build from the platform's standard components is a picture of the tool, not the tool. A
+hand-rolled control where a standard component exists is a finding, named, even when it looks
+right in a screenshot — and the design output's one signature move is the only place the
+surface is allowed to be its own.
+
 ## How to capture
 
 From `client/`, with the dev server running:

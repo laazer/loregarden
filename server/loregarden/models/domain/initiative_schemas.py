@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
+from loregarden.models.domain.appetite_enums import AppetiteSource
 from loregarden.models.domain.autopilot_timing import AutopilotSchedule, AutopilotStop
 from loregarden.models.domain.enums import TicketState
 from loregarden.models.domain.plan_enums import (
@@ -21,6 +22,7 @@ from loregarden.models.domain.plan_enums import (
     ScheduleStatus,
 )
 from loregarden.models.domain.work_item_types import WorkItemType
+from loregarden.models.domain.work_kinds import WorkKind
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -134,6 +136,121 @@ class ScheduleProposalView(BaseModel):
     created_at: datetime
 
 
+class BaselinePiece(BaseModel):
+    """One piece as the baseline froze it (`lg-cycles-one-2852` AC2).
+
+    A snapshot, not a reference: growth is measured against what was accepted,
+    so a later edit to the ticket's estimate must not move the baseline it was
+    compared against. `lg-construction-view-2899` adds fields here.
+    """
+
+    ticket_id: str
+    kind: WorkKind
+    estimate_low_cycles: int | None
+    estimate_high_cycles: int | None
+    #: An unknown region with a risk record and no runnable work yet. It
+    #: legitimately carries no estimate, and is still an unestimated piece.
+    is_conceptual: bool = False
+
+
+class AppetiteView(BaseModel):
+    """The appetite in force, and the original it is still measured against.
+
+    Rows are append-only, so `cycles` is version max(n) and `original_cycles`
+    is version 1. The circuit breaker in `lg-scope-control-2855` measures
+    against the original, never against a rebaselined number.
+    """
+
+    cycles: int
+    version: int
+    original_cycles: int
+    original_version: int
+    source: AppetiteSource
+    note: str = ""
+    #: When a baseline first froze this appetite; ``None`` while none exists.
+    #: What the band's "Frozen when the blueprint was accepted on <day>"
+    #: sentence reads — non-null before acceptance would show that sentence
+    #: while the appetite is still editable.
+    frozen_at: datetime | None = None
+
+
+class BaselinePreview(BaseModel):
+    """The baseline comparison over the **current** coverage, written nowhere.
+
+    What the accept-blueprint dialog states before anything is written (AC10).
+    The client is forbidden from computing a comparison of its own, and
+    `baseline` is null until acceptance, so this is where that sentence reads
+    its numbers from.
+    """
+
+    piece_count: int
+    #: Both bounds are ``None`` whenever ANY piece carries no estimate — not
+    #: "the sum of the ones that have figures". `run_token_usage`'s rule
+    #: applied to estimates: it makes a 0-0 range beside unestimated pieces
+    #: *unrepresentable* rather than merely forbidden in the component, which
+    #: matters because 0 of 3510 live tickets carry an estimate.
+    estimate_low_total: int | None
+    estimate_high_total: int | None
+    unestimated_pieces: int
+    #: Exactly ``unestimated_pieces == 0``. Anything looser would give the
+    #: client a second answer to "can this be compared".
+    comparable: bool
+    #: Only when comparable, and only on the **low** bound: a range of 4-40
+    #: against an appetite of 10 might still come in at 4.
+    exceeds_appetite: bool
+
+
+class BaselineView(BaselinePreview):
+    """An accepted baseline: the snapshot, and what has been added since it."""
+
+    version: int
+    accepted_at: datetime
+    #: Pieces the current coverage holds that the snapshot does not name.
+    #: Counted that way, not as a difference of totals, so a baselined piece
+    #: that is later removed cannot report "-1 pieces added".
+    pieces_added_since: int = 0
+
+
+class AppetiteState(BaseModel):
+    """One read answering the Appetite band's whole question.
+
+    Every surface — the plan page, the REST reads, the MCP plan tool — renders
+    these fields, so no two of them can disagree about "is this inside the
+    appetite".
+    """
+
+    #: ``None``, never an appetite of 0, when none is set. All seven live
+    #: initiatives are in that state, and "no appetite set" is a different
+    #: sentence from "0 cycles".
+    appetite: AppetiteView | None
+    #: Cycles spent over the initiative's current coverage. A float, never
+    #: ``None``: an initiative covering nothing has really spent nothing.
+    cycles_spent: float
+    baseline: BaselineView | None
+    baseline_preview: BaselinePreview | None
+
+
+class InitiativeCyclesView(BaseModel):
+    """`GET /api/initiatives/{id}/cycles` — spend, and how complete it is."""
+
+    initiative_id: str
+    cycles_spent: float
+    piece_count: int
+    #: Covered pieces with no cycle figure, reported beside the sum rather
+    #: than folded into it as zero.
+    unknown_pieces: int
+
+
+class AppetiteSet(BaseModel):
+    """`POST /api/initiatives/{id}/appetite`. The dialog sends cycles and a why."""
+
+    cycles: int
+    note: str = ""
+    #: Defaults to the operator's edit, which a frozen appetite refuses. The
+    #: replan review (`lg-scope-control-2855`) is the one source that passes.
+    source: AppetiteSource = AppetiteSource.OPERATOR_EDIT
+
+
 class InitiativePlanView(BaseModel):
     id: str
     external_id: str
@@ -163,6 +280,14 @@ class InitiativePlanView(BaseModel):
     cyclic: list[str]
     lanes: list[str]
     autopilot: AutopilotView
+    #: The Appetite band's four rows, on the query the page already runs
+    #: (AC8.1) rather than on a second fetch. `appetite` and `baseline` are
+    #: null until each is set; `cycles_spent` is always a number.
+    appetite: AppetiteView | None = None
+    cycles_spent: float = 0.0
+    baseline: BaselineView | None = None
+    #: What the accept-blueprint dialog states before it writes (AC10).
+    baseline_preview: BaselinePreview | None = None
     generated_at: datetime
 
 
@@ -275,6 +400,13 @@ class SubtreeAutopilotView(BaseModel):
 
 
 __all__ = [
+    "AppetiteSet",
+    "AppetiteState",
+    "AppetiteView",
+    "BaselinePiece",
+    "BaselinePreview",
+    "BaselineView",
+    "InitiativeCyclesView",
     "InitiativeMilestoneView",
     "InitiativeProgress",
     "InitiativeView",

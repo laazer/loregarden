@@ -38,6 +38,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import assert_never
 
 from loregarden.agents.registry import VISUAL_QA_AGENT_ID
 from loregarden.models.domain import (
@@ -48,6 +49,7 @@ from loregarden.models.domain import (
     Ticket,
     WorkflowStageDef,
     Workspace,
+    WorkspaceRootReason,
 )
 from loregarden.services.doctor_gate_commands import (
     configured_gate_commands,
@@ -58,7 +60,7 @@ from loregarden.services.orchestration_profile import resolve_orchestration_prof
 from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.visual_qa_result import latest_visual_qa_result, workspace_declarations
 from loregarden.services.workflow_service import resolve_workspace_stages
-from loregarden.services.workspace_paths import empty_repo_path_reason
+from loregarden.services.workspace_paths import resolve_workspace_root_with_reason
 from sqlmodel import Session
 
 #: Stage statuses after which a stage needs nothing more from the workspace.
@@ -96,24 +98,40 @@ class ReadinessGap:
 
 
 def _repo_gap(workspace: Workspace, root: Path) -> ReadinessGap | None:
-    # An empty `repo_path` is refused by name, before `root` is believed:
-    # `resolve_repo_path` maps the empty string onto loregarden's own checkout,
-    # which is a git repository, so reading `root` here would report the
-    # workspace ready on somebody else's repository (`empty_repo_path_reason`).
-    empty = empty_repo_path_reason(workspace)
-    if empty is not None:
-        return ReadinessGap(
-            ReadinessCheck.REPO,
-            empty,
-            "Set repo_path in workspace settings to this project's checkout, then "
-            "bootstrap it with loregarden_bootstrap_workspace.",
-        )
-    if not root.is_dir():
-        return ReadinessGap(
-            ReadinessCheck.REPO,
-            f"Workspace {workspace.slug}'s repo path does not exist: {root}.",
-            "Set the repo path in workspace settings to the repository's checkout.",
-        )
+    """What is wrong with this workspace's repository, or None when nothing is.
+
+    Exhaustive over `WorkspaceRootReason`, and the three rungs keep three
+    distinct sets of words: an operator told "the root is unusable" cannot tell
+    an unrecorded path from a path that is simply not there, and the two have
+    different recoveries. The empty-string gap must never print the path it
+    resolved to — that path is loregarden's own checkout, and printing it is how
+    the finding tells the operator their workspace is fine.
+    """
+    _, reason = resolve_workspace_root_with_reason(workspace)
+    match reason:
+        case WorkspaceRootReason.EMPTY_REPO_PATH:
+            return ReadinessGap(
+                ReadinessCheck.REPO,
+                f"Workspace {workspace.slug} records an empty repo_path, so it has no "
+                "repository: the empty string is not a path, and resolving it would reach "
+                "loregarden's own checkout.",
+                "Set repo_path in workspace settings to this project's checkout, then "
+                "bootstrap it with loregarden_bootstrap_workspace.",
+            )
+        case WorkspaceRootReason.ROOT_NOT_A_DIRECTORY:
+            return ReadinessGap(
+                ReadinessCheck.REPO,
+                f"Workspace {workspace.slug}'s repo path does not exist: {root}.",
+                "Set the repo path in workspace settings to the repository's checkout.",
+            )
+        case WorkspaceRootReason.ORDINARY:
+            return _not_a_repository_gap(workspace, root)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _not_a_repository_gap(workspace: Workspace, root: Path) -> ReadinessGap | None:
+    """The one gap that needs the tree read rather than the path resolved."""
     proc = run_git(["rev-parse", "--git-dir"], cwd=root, capture_output=True, text=True)
     if proc.returncode != 0:
         return ReadinessGap(

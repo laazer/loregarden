@@ -8,11 +8,13 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
+from loregarden.models.domain import Ticket
 from loregarden.services.operations.asserted_claims import ASSERTED_CLAIMS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
 from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
+from loregarden.services.operations.fix_coverage_operations import FIX_COVERAGE_OPERATIONS
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
 from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
 from loregarden.services.operations.initiatives import INITIATIVES
@@ -44,9 +46,12 @@ from loregarden.services.operations.ticket_lists import TICKET_LISTS
 from loregarden.services.operations.ticket_reads import TICKET_READS
 from loregarden.services.operations.ticket_requeue import TICKET_REQUEUE
 from loregarden.services.operations.ticket_writes import TICKET_WRITES
+from loregarden.services.operations.ux_answers_operations import UX_ANSWERS_OPERATIONS
 from loregarden.services.operations.version_operations import VERSION_OPERATIONS
+from loregarden.services.operations.visual_qa_operations import VISUAL_QA_OPERATIONS
 from loregarden.services.operations.workspace_operations import WORKSPACE_OPERATIONS
-from pydantic import BaseModel
+from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import event
 from sqlmodel import Session
 
@@ -85,6 +90,9 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *PATH_CLAIM_OPERATIONS,
         *HANDOFF_OPERATIONS,
         *STAGE_ASKS,
+        *VISUAL_QA_OPERATIONS,
+        *UX_ANSWERS_OPERATIONS,
+        *FIX_COVERAGE_OPERATIONS,
     )
 }
 
@@ -122,10 +130,52 @@ def run_operation(
     """Validate `arguments` against the operation's model, run it, and word the
     result for the caller's transport (`Operation.replies`)."""
     with operation_call(session, operation_id, caller) as operation:
-        args: BaseModel = operation.args.model_validate(arguments)
+        args: BaseModel = _validated(session, operation, arguments)
         result = operation.handler(session, args, caller)
         reply = operation.replies.get(caller.transport)
         return result if reply is None else reply(session, result)
+
+
+def _validated(session: Session, operation: Operation, arguments: Mapping[str, Any]) -> BaseModel:
+    """`arguments` as the operation's args model, refused as the operation words it.
+
+    An operation that declares no `ticket_named_refusal` — the default, and ~20
+    operations' answer — takes the first branch: the raw `ValidationError`, and
+    no ticket resolved, so nothing is added to its failure path.
+    """
+    named = operation.ticket_named_refusal
+    if named is None:
+        return operation.args.model_validate(arguments)
+    try:
+        return operation.args.model_validate(arguments)
+    except ValidationError as exc:
+        ticket = _ticket_named(session, named.ticket_arg, arguments)
+        if ticket is None:
+            # The lookup is best-effort WORDING. A caller whose real mistake was
+            # a bad payload must not be told only that its ticket id is unknown.
+            raise
+        reasons = "; ".join(str(error["msg"]) for error in exc.errors())
+        raise ValueError(
+            f"{named.subject} for {ticket.external_id} not recorded: {reasons}"
+        ) from exc
+
+
+def _ticket_named(session: Session, ticket_arg: str, arguments: Mapping[str, Any]) -> Ticket | None:
+    """The ticket `arguments` names, or None when it names none that resolves.
+
+    Read from the raw arguments, because the model that would have coerced them
+    is the thing that just refused them.
+    """
+    identifier = str(arguments.get(ticket_arg) or "").strip()
+    if not identifier:
+        return None
+    try:
+        return OrchestrationCallbackService(session).resolve_ticket(ticket_id=identifier)
+    except ValueError:
+        # Not swallowed: the caller gets the original ValidationError, which is
+        # the refusal it can act on. `TicketNotFound` and
+        # `AmbiguousTicketReference` are both ValueErrors.
+        return None
 
 
 @contextmanager

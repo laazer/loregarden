@@ -82,6 +82,8 @@ from loregarden.services.invariant_registry import (
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
+    FINISHED_TICKETS_RELEASE_LANDED_TREES,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     HELD_REPAIRS_READ_IN_PROGRESS,
@@ -127,6 +129,7 @@ from loregarden.services.invariant_registry import (
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    STORED_TRANSCRIPTS_ARE_BOUNDED,
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
@@ -142,6 +145,7 @@ from loregarden.services.invariant_registry import (
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+    WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
@@ -404,6 +408,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A probe once wrote three workspaces on temp-directory repos into the live
     # database (lg-milestone-that-1319); every sweep over workspaces met them.
     _invariant(LIVE_WORKSPACES_HAVE_REAL_REPOS),
+    # Report-only: a slug is a directory name, and only a person can move the
+    # memory graph directory a bad one points at.
+    _invariant(WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS),
     # Closing a ticket never touched its stages, so 361 of 466 closed tickets
     # still showed pending or blocked ones (lg-workflow-integrity-1328). The
     # flush guard closes them now; this repairs the backlog and reports a writer
@@ -495,6 +502,14 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # ref to its commits after the removal failed (lg-external-harness-1166).
     # Report-only; the commits may still be wanted.
     _invariant(CHECKOUTS_KEEP_THEIR_BRANCH),
+    # A finished ticket's tree whose work is on base, kept until the next boot
+    # because the startup sweep is the only pass that retires one
+    # (lg-worktrees-branches-3058). Not at startup: `reconcile_worktrees` already
+    # decides every such tree there, on the same premises.
+    _invariant(FINISHED_TICKETS_RELEASE_LANDED_TREES, at_startup=False),
+    # A finished ticket's tree holding committed work its base does not.
+    # Report-only; landing it or discarding it is a person's call.
+    _invariant(FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK),
     # A recorded unresolved name that left OPEN without CLEAR/WAIVER is an
     # unaudited delete. Restore the previous OPEN; do not invent an audit row.
     _invariant(UNRESOLVED_OPEN_SHRINK_IS_AUDITED),
@@ -528,6 +543,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # PENDING with no block, as the stop would have.
     _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
     _invariant(IDLE_TICKETS_ARE_HELD),
+    # Not at startup: the first passes after this landed compact a backlog of
+    # multi-megabyte transcripts, 50 rows a pass (lg-workflow-integrity-3066).
+    _invariant(STORED_TRANSCRIPTS_ARE_BOUNDED, at_startup=False),
     # A ticket the workspace readiness check holds for a gap it no longer finds:
     # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
     _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
