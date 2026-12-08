@@ -488,9 +488,16 @@ SCOPE_CONTROL_ENTERERS: dict[str, str] = {
 
 _ENTERS_RE = re.compile(r"\bscope_control_refinement\s*\(")
 
-#: A call that opens the admission with NO parent named. The whole value of the
-#: narrowing is lost at such a call site, so no enterer may contain one.
-_BARE_ADMISSION_RE = re.compile(r"\bscope_control_refinement\s*\(\s*\)")
+#: A call that opens the admission with NO parent named, in every shape an
+#: enterer would really write one: empty parens, an explicit `None`, the keyword
+#: form, and any of those broken across lines. The whole value of the narrowing
+#: is lost at such a call site, so no enterer may contain one. `\s` spans
+#: newlines, which is why the helper below runs this over whole source rather
+#: than line by line — `scope_control_refinement(\n)` is reachable by no
+#: per-line scan at any regex.
+_BARE_ADMISSION_RE = re.compile(
+    r"\bscope_control_refinement\s*\(\s*(?:None|parent_id\s*=\s*None)?\s*,?\s*\)"
+)
 
 
 def _bare_admission_lines(source: str) -> list[int]:
@@ -502,9 +509,7 @@ def _bare_admission_lines(source: str) -> list[int]:
     can be widened in its own test and left unwidened for the census.
     """
     return [
-        line_no
-        for line_no, line in enumerate(source.splitlines(), start=1)
-        if _BARE_ADMISSION_RE.search(line)
+        source.count("\n", 0, match.start()) + 1 for match in _BARE_ADMISSION_RE.finditer(source)
     ]
 
 
@@ -546,9 +551,11 @@ def test_no_enterer_opens_an_admission_naming_no_parent(enterer: str):
 
     assert not bare, (
         f"{enterer} opens scope_control_refinement() with no parent at "
-        f"line(s) {bare}. Pass the started brick the write names — the "
-        "criterion split has `parent_id`, the oversized split has `ticket.id` "
-        "— or the guard is relaxed for every parent in that flush."
+        f"line(s) {bare}. Scope control is in force inside that context all the "
+        "same: a parentless admission admits no parent, so this module's own "
+        "write onto the started brick is the one that gets refused. Name the "
+        "brick the write touches — the criterion split has `parent_id`, the "
+        "oversized split has `ticket.id`."
     )
 
 
@@ -764,10 +771,13 @@ def test_the_admission_is_keyed_on_the_parent_and_not_on_the_caller_s_own_childr
 _RETIRED_FLAG_NAME = "_IN_SCOPE" + "_CONTROL"
 
 #: Claims that were true of that boolean and are false of the ContextVar. Split
-#: for the same reason.
+#: for the same reason — this module's own source is swept below, so an entry
+#: written whole would flag the line that forbids it.
+# ceiling: 3 enumerated wordings — this catches the three the boolean era actually produced and nothing detects a fourth, so it stops holding at the first wording nobody listed -- upgrade: grade every sentence that cites the admission against what the four admission tests assert, the way test_both_guard_docstrings_name_the_tests_that_verify_the_admission already grades citations
 _RETIRED_CLAIMS = (
     "turns the guard off " + "for the whole flush",
     "turns the started-brick " + "guard off for the whole flush",
+    "the guard is relaxed for every par" + "ent in that flush",
 )
 
 #: The tests the two docstrings in the guard module must name, because they are
@@ -937,13 +947,6 @@ _BARE_ADMISSION_COSTS = (
 )
 
 
-# Strict: the moment the implementer lands this, pytest reports XPASS,
-# the suite goes red, and the marker below must come off in that same
-# commit. See CLAUDE.md, "A finding is a claim until it is runnable".
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-work-model-2945 AC8 - open at 5f2304aeb: the clause at :540 still says the guard is relaxed",
-)
 def test_the_bare_admission_refusal_message_says_what_a_bare_admission_costs():
     """AC8: the message in `test_no_enterer_opens_an_admission_naming_no_parent`
     must state that a parentless `scope_control_refinement()` admits no parent,
@@ -984,13 +987,6 @@ def test_the_bare_admission_refusal_message_says_what_a_bare_admission_costs():
 _REMOVED_RELAXATION_CLAUSE = "the guard is relaxed for every par" + "ent in that flush"
 
 
-# Strict: the moment the implementer lands this, pytest reports XPASS,
-# the suite goes red, and the marker below must come off in that same
-# commit. See CLAUDE.md, "A finding is a claim until it is runnable".
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-work-model-2945 AC8 - open at 5f2304aeb: the removed clause is not in the boolean-era sweep",
-)
 def test_the_removed_relaxation_clause_cannot_return_in_these_words():
     """AC8, second half: the boolean-era sweep must cover the negation of the
     clause AC8 removes, so it cannot come back in these words.
@@ -1076,13 +1072,6 @@ def _guard_sentences_citing_the_enterer_test() -> list[str]:
     ]
 
 
-# Strict: the moment the implementer lands this, pytest reports XPASS,
-# the suite goes red, and the marker below must come off in that same
-# commit. See CLAUDE.md, "A finding is a claim until it is runnable".
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-work-model-2945 AC9 - open at 5f2304aeb: the matcher is narrower than the sentence advertising it",
-)
 def test_the_bare_admission_matcher_and_the_guard_docstring_agree():
     """AC9: the matcher and the sentence advertising it must claim the same
     shape — either the matcher catches every parentless call, or the docstring
@@ -1173,13 +1162,6 @@ def _comment_block_above(lines: list[str], lineno: int) -> list[str]:
     return list(reversed(block))
 
 
-# Strict: the moment the implementer lands this, pytest reports XPASS,
-# the suite goes red, and the marker below must come off in that same
-# commit. See CLAUDE.md, "A finding is a claim until it is runnable".
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-work-model-2945 AC10 - open at 5f2304aeb: _RETIRED_CLAIMS is a two-phrase list with no ceiling marker",
-)
 def test_the_retired_claim_list_states_its_own_ceiling():
     """AC10: `_RETIRED_CLAIMS` either stops being an enumeration of exact
     phrases, or carries a ceiling marker, so no reader mistakes
