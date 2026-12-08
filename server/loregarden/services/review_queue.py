@@ -21,7 +21,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.acceptance_criteria import load_checked, load_criteria
-from loregarden.services.approval_views import approval_to_view
+from loregarden.services.approval_views import approval_views
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.criterion_review import ReviewCriterion, review_criteria
 from loregarden.services.gate_checklist import resolve_review_files, review_scenes
@@ -110,9 +110,10 @@ def build_review_queue(session: Session, *, workspace_slug: str = "") -> ReviewQ
     rows = session.exec(query).all()
 
     kits = review_kits_for(session, [ticket.id for _, ticket, _ in rows])
+    views = approval_views(session, [approval for approval, _, _ in rows])
     builds: dict[tuple[str, str], ReviewBuild] = {}
     configs: dict[str, ReviewConfig | None] = {}
-    for approval, ticket, workspace in rows:
+    for (_, ticket, workspace), view in zip(rows, views, strict=True):
         ref, combined = _build_ref(ticket)
         build = builds.setdefault(
             (workspace.slug, ref),
@@ -123,7 +124,7 @@ def build_review_queue(session: Session, *, workspace_slug: str = "") -> ReviewQ
         files = resolve_review_files(session, ticket)
         build.items.append(
             ReviewItem(
-                approval=approval_to_view(session, approval),
+                approval=view,
                 ticket=_review_ticket(session, ticket),
                 # Empty outside workspaces whose playable unit is a scene file.
                 scenes=review_scenes(files),

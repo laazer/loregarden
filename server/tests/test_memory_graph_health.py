@@ -7,8 +7,8 @@ from datetime import timedelta
 import pytest
 from loregarden.models.domain import (
     LearningApplication,
-    LearningOutcomeRung,
     MemoryRelationType,
+    OutcomeRung,
     RunStatus,
     utcnow,
 )
@@ -61,7 +61,7 @@ def test_every_figure_is_measured_from_the_graph_and_the_ledger(db_session, memo
     memory.set_discredited(
         node_id=withdrawn, workspace_slug=WS, discredited=True, reason="r", writer="t"
     )
-    _surface(db_session, a, outcome=LearningOutcomeRung.CLEAN_PASS, code="R1")
+    _surface(db_session, a, outcome=OutcomeRung.CLEAN_PASS, code="R1")
     _surface(db_session, b, code="R2")
 
     reading = health.measure(db_session, memory, WS)
