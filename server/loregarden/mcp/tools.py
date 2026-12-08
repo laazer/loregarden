@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from sqlmodel import Session
@@ -222,12 +223,65 @@ def _normalize_start_orchestration(args: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+#: Its own function rather than another branch in the chain below, which is
+#: at the complexity cap: `_NORMALIZERS` is the seam that exists for this.
+def _normalize_create_ticket(args: dict[str, Any]) -> dict[str, Any]:
+    # Deliberately loose here: title/workspace_slug are passed through
+    # (stripped, not rejected) so TicketService.create_ticket owns every
+    # validation message — duplicating "Title is required" here with
+    # different casing would silently diverge from the service's own text.
+    payload = {
+        "workspace_slug": _coerce_optional_string(args.get("workspace_slug")),
+        "title": _coerce_optional_string(args.get("title")),
+        "work_item_type": _coerce_optional_string(args.get("work_item_type")) or "task",
+        "description": _reject_truncated_call(
+            _coerce_optional_string(args.get("description")), field="description"
+        ),
+        "acceptance_criteria": _coerce_string_list(
+            args.get("acceptance_criteria") or [], field="acceptance_criteria"
+        ),
+        "priority": _coerce_optional_int(args.get("priority"), field="priority"),
+        "external_id": _coerce_optional_string(args.get("external_id")),
+        "parent": _coerce_optional_string(args.get("parent")),
+        "depends_on": _coerce_string_list(args.get("depends_on") or [], field="depends_on"),
+    }
+    if payload["priority"] is None:
+        payload["priority"] = 3
+    if args.get("appetite_cycles") is not None:
+        # An initiative carries its appetite from the moment it is
+        # established, so the one agent-reachable appetite write rides on
+        # the call that establishes it (`lg-cycles-one-2852` D7). Dropped
+        # here, the agent would get a 201 and no appetite.
+        payload["appetite_cycles"] = _coerce_optional_int(
+            args.get("appetite_cycles"), field="appetite_cycles"
+        )
+    payload.update(
+        normalize_work_model_args(
+            args,
+            coerce_int=_coerce_optional_int,
+            coerce_bool=_coerce_optional_bool,
+            creating=True,
+        )
+    )
+    return payload
+
+
+#: Dispatched by table instead of by a branch. `TABLE_NORMALIZERS` holds the
+#: ones `tool_args` can own; create_ticket's lives here because it needs the
+#: work-model coercion, which imports from `tool_args` and so cannot be
+#: imported back into it.
+_NORMALIZERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    **_TABLE_NORMALIZERS,
+    McpTool.CREATE_TICKET.value: _normalize_create_ticket,
+}
+
+
 def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
     """Coerce Claude MCP bridge quirks (aliases, stringified JSON, camelCase)."""
     args = _coerce_mapping(arguments)
     _apply_aliases(name, args)
 
-    table = _TABLE_NORMALIZERS.get(name)
+    table = _NORMALIZERS.get(name)
     if table is not None:
         return table(args)
 
@@ -312,38 +366,6 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
             coerce_int=_coerce_optional_int,
             coerce_bool=_coerce_optional_bool,
         )
-
-    if name == "loregarden_create_ticket":
-        # Deliberately loose here: title/workspace_slug are passed through
-        # (stripped, not rejected) so TicketService.create_ticket owns every
-        # validation message — duplicating "Title is required" here with
-        # different casing would silently diverge from the service's own text.
-        payload = {
-            "workspace_slug": _coerce_optional_string(args.get("workspace_slug")),
-            "title": _coerce_optional_string(args.get("title")),
-            "work_item_type": _coerce_optional_string(args.get("work_item_type")) or "task",
-            "description": _reject_truncated_call(
-                _coerce_optional_string(args.get("description")), field="description"
-            ),
-            "acceptance_criteria": _coerce_string_list(
-                args.get("acceptance_criteria") or [], field="acceptance_criteria"
-            ),
-            "priority": _coerce_optional_int(args.get("priority"), field="priority"),
-            "external_id": _coerce_optional_string(args.get("external_id")),
-            "parent": _coerce_optional_string(args.get("parent")),
-            "depends_on": _coerce_string_list(args.get("depends_on") or [], field="depends_on"),
-        }
-        if payload["priority"] is None:
-            payload["priority"] = 3
-        payload.update(
-            normalize_work_model_args(
-                args,
-                coerce_int=_coerce_optional_int,
-                coerce_bool=_coerce_optional_bool,
-                creating=True,
-            )
-        )
-        return payload
 
     if name == "loregarden_write_handoff":
         checklist = args.get("checklist")

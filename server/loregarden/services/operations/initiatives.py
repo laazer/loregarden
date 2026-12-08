@@ -22,13 +22,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from loregarden.models.domain import (
+    AppetiteSet,
     AutopilotUpdate,
+    InitiativeCyclesView,
     InitiativePlanView,
     InitiativeView,
     StartWorkOutcome,
     SubtreeAutopilotView,
     Ticket,
 )
+from loregarden.services.cycle_accounting import initiative_cycles
+from loregarden.services.initiative_appetite import accept_blueprint, set_appetite
 from loregarden.services.initiative_autopilot import (
     mark_needs_person,
     run_autopilot,
@@ -77,6 +81,15 @@ class InitiativeRef(BaseModel):
 
     initiative_id: str
     """Initiative id, or its external id (e.g. init-tinkercg-build-1)."""
+
+
+class AppetiteChange(AppetiteSet):
+    """An appetite for ``initiative_id``: a UUID or an external id."""
+
+    model_config = _STRICT
+
+    initiative_id: str
+    """The initiative whose appetite this sets: its uuid or external id."""
 
 
 class AutopilotSwitch(AutopilotUpdate):
@@ -160,6 +173,51 @@ def _remove_member(session: Session, args: MemberChange, _caller: Caller) -> str
 
 def _plan(session: Session, args: InitiativeRef, _caller: Caller) -> InitiativePlanView:
     initiative = _initiative(session, args.initiative_id)
+    return plan_view(session, initiative.id)
+
+
+def _cycles(session: Session, args: InitiativeRef, _caller: Caller) -> InitiativeCyclesView:
+    initiative = _initiative(session, args.initiative_id)
+    spent = initiative_cycles(session, initiative.id)
+    return InitiativeCyclesView(
+        initiative_id=initiative.id,
+        cycles_spent=spent.cycles,
+        piece_count=spent.piece_count,
+        unknown_pieces=spent.unknown_pieces,
+    )
+
+
+def _set_appetite(session: Session, args: AppetiteChange, caller: Caller) -> InitiativePlanView:
+    """Append an appetite version and answer with the plan the band re-renders.
+
+    The write replies with the whole plan so the dialog needs no second fetch.
+    Both of AC2's refusals — below one cycle, and a post-baseline write that is
+    not replan-sourced — are `ValueError`s, which REST answers as 400 with the
+    reason in the detail: that string is what `describeError` shows inline
+    under the field, and a refusal with no words is a dialog that cannot
+    explain a decision the server has already made.
+    """
+    initiative = _initiative(session, args.initiative_id)
+    set_appetite(
+        session,
+        initiative.id,
+        cycles=args.cycles,
+        source=args.source,
+        note=args.note,
+        created_by=_by(caller, "agent"),
+    )
+    return plan_view(session, initiative.id)
+
+
+def _accept_blueprint(session: Session, args: InitiativeRef, _caller: Caller) -> InitiativePlanView:
+    """Freeze the appetite and snapshot the scope the blueprint was accepted at.
+
+    An uncomparable baseline and one over the appetite are both accepted — the
+    appetite constrains the blueprint by being visible, not by being enforced —
+    so the only refusals here are "no appetite" and "no pieces".
+    """
+    initiative = _initiative(session, args.initiative_id)
+    accept_blueprint(session, initiative.id)
     return plan_view(session, initiative.id)
 
 
@@ -325,6 +383,48 @@ INITIATIVES = (
             ),
         },
         replies={Transport.REST: _switched_plan},
+    ),
+    Operation(
+        id=OperationId.INITIATIVE_CYCLES,
+        effect=Effect.READ,
+        args=InitiativeRef,
+        handler=_cycles,
+        unavailable_on={
+            Transport.MCP: (
+                "an agent reads cycles_spent, the appetite and the baseline on "
+                "get_initiative_plan, and a piece's own cycles on get_ticket"
+            ),
+            Transport.CLI: (
+                "the CLI runs MCP's tools, which carry these figures on the plan and ticket reads"
+            ),
+        },
+    ),
+    Operation(
+        id=OperationId.INITIATIVE_APPETITE_SET,
+        effect=Effect.WRITE,
+        args=AppetiteChange,
+        handler=_set_appetite,
+        unavailable_on={
+            Transport.MCP: (
+                "the appetite is an operator's number: an agent establishing an "
+                "initiative passes appetite_cycles on create_ticket, and the replan "
+                "review that may move a frozen one is lg-scope-control-2855's"
+            ),
+            Transport.CLI: "the CLI runs MCP's tools, which do not offer this write",
+        },
+    ),
+    Operation(
+        id=OperationId.INITIATIVE_BASELINE_ACCEPT,
+        effect=Effect.WRITE,
+        args=InitiativeRef,
+        handler=_accept_blueprint,
+        unavailable_on={
+            Transport.MCP: (
+                "accepting a blueprint is a person's act: it freezes the appetite "
+                "every later comparison is made against"
+            ),
+            Transport.CLI: "the CLI runs MCP's tools, which do not offer this write",
+        },
     ),
     Operation(
         id=OperationId.INITIATIVE_WORK_START,
