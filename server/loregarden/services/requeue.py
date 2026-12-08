@@ -59,6 +59,30 @@ def requeued_since(session: Session, ticket: Ticket, stage_key: str, since: date
     return record is not None and record.created_at > since
 
 
+def superseded_by_requeue(session: Session, ticket: Ticket, run: AgentRun) -> bool:
+    """Whether `run`'s own stage was requeued after it started: its verdict is spent.
+
+    The requeue already put the stage back to PENDING for the run it wants, so
+    settling the old run's verdict on top of it undoes a person's decision. On
+    blob-sprite-studio-194 (2026-12-08) the operator answered a blocking question
+    ten seconds after the agent asked it, the answer requeued `brief`, and the
+    asking run's own `blocked` report landed eleven seconds later and re-blocked
+    the ticket on the answered question, with nothing left to unblock it. Said
+    out loud because the report it drops is the run's claim: it is still
+    persisted as the run's stage-report artifact.
+    """
+    if not requeued_since(session, ticket, run.stage_key, run.created_at):
+        return False
+    logger.warning(
+        "%s: run %s on '%s' finished after a requeue of its stage; its verdict is not "
+        "settled and the stage stays PENDING for the run the requeue asked for",
+        ticket.external_id,
+        run.run_code,
+        run.stage_key,
+    )
+    return True
+
+
 def _stage_order(session: Session, ticket: Ticket) -> list[tuple[str, StageStatus]]:
     """The ticket's stages in workflow order with their statuses; [] with no workflow."""
     instance = workflow_instance_for(session, ticket.id)
