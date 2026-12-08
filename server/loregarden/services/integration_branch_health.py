@@ -175,8 +175,9 @@ def refuse_closing_conflicted(session: Session, approval: Approval) -> None:
             f"`{branch}` still cannot take `{base}` (conflicts in "
             f"{', '.join(outcome.conflicted_files) or 'files git did not name'}), so closing "
             "this card would leave every stage run in the tree refusing to start with nothing "
-            f"saying why. Merge `{base}` into `{branch}` and the card closes by itself; to "
-            f"abandon the tree, delete `{branch}` first."
+            f"saying why. Run `loregarden_repair_integration_branch` on a ticket in the tree, "
+            f"or merge `{base}` into `{branch}`, and the card closes by itself; to abandon "
+            f"the tree, delete `{branch}` first."
         )
     if not outcome.ok:
         raise ValueError(

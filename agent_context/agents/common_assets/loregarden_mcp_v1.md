@@ -134,6 +134,7 @@ refused). Pages are cached once for every later run. It never raises: read `erro
 | List initiatives (cross-workspace parents of milestones; `init-*` ids) | `loregarden_list_tickets` with `work_item_type=initiative`, no `workspace_slug` |
 | Create an initiative / attach a milestone to one | `loregarden_create_ticket` with `work_item_type=initiative`, no `workspace_slug`; then `loregarden_update_ticket` on the milestone with `parent=<init-id>` (`""` detaches) |
 | Unrecoverable failure | `loregarden_block_ticket` |
+| A "Merge conflict: integration/… cannot take main" card, or stages refusing because the tree's branch cannot take its base | `loregarden_repair_integration_branch` with any ticket in the tree. It resets the branch if main already holds its work (a squash publish shows up as dozens of conflicts), merges if the merge is clean, or starts the merge agent. Only `conflicted` needs a person |
 | A stage's exit actions need a person | `loregarden_request_approval` (refused when nothing is outstanding; a sign-off is an `operator_judgment` exit action on the stage) |
 | A person must authorize an action (force-push, publish a ref, open/close a PR) | End blocked with `blocked_kind: decision` and the exact command as an option; the pick returns as the `Decision — <stage>` artifact and is the authorization. Not `loregarden_request_approval` |
 | Attach log/diff/test output | `loregarden_attach_artifact` |
