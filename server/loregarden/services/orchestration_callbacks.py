@@ -90,7 +90,7 @@ from loregarden.services.stage_verdict import (
     handoff_expected_for,
     routing_outcome,
 )
-from loregarden.services.stale_stage_parks import close_stale_parks
+from loregarden.services.stale_stage_cards import close_stale_stage_cards
 from loregarden.services.start_keys import name_run, release_unstarted
 from loregarden.services.studio_routing import (
     is_prunable_stage,
@@ -521,7 +521,7 @@ class OrchestrationCallbackService:
         self.session.add(instance)
         self.session.add(orch_run)
         self.session.commit()
-        close_stale_parks(
+        close_stale_stage_cards(
             self.session, ticket, stage_key, why="Closed when the stage was dispatched again"
         )
 
@@ -799,7 +799,9 @@ class OrchestrationCallbackService:
         self.session.add(instance)
         self.session.add(orch_run)
         self.session.commit()
-        close_stale_parks(self.session, ticket, stage_key, why="Closed when the stage was skipped")
+        close_stale_stage_cards(
+            self.session, ticket, stage_key, why="Closed when the stage was skipped"
+        )
 
         event_bus.publish(
             self.session,

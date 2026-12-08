@@ -81,6 +81,7 @@ from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_liv
 from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
 from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
+from loregarden.services.orchestration_stage_invariant import ORCHESTRATIONS_NAME_THEIR_STAGE
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
 from loregarden.services.overlap_order_invariant import NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
@@ -128,7 +129,7 @@ from loregarden.services.sibling_overlap_strands import (
 )
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
 from loregarden.services.stage_liveness import stranded_running_tickets
-from loregarden.services.stale_park_invariant import STALE_PARKS_ARE_CLOSED
+from loregarden.services.stale_stage_card_invariant import STALE_STAGE_CARDS_ARE_CLOSED
 from loregarden.services.start_key_invariants import (
     PARKED_STARTS_KEEP_THEIR_KEY,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
@@ -1467,10 +1468,11 @@ INVARIANTS: tuple[Invariant, ...] = (
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
+    ORCHESTRATIONS_NAME_THEIR_STAGE,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
     IDLE_TICKETS_ARE_HELD,
-    STALE_PARKS_ARE_CLOSED,
+    STALE_STAGE_CARDS_ARE_CLOSED,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
