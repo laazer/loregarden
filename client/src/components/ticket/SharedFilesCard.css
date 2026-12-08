@@ -92,6 +92,14 @@
   color: var(--tx);
 }
 
+/* A typed unavailable 200: the answer is unknown, which is neither a failed
+   request nor a zero. Toned apart from both so the three read differently. */
+.sfc-unavailable {
+  color: var(--tx);
+  border-left: 2px solid var(--amb);
+  padding-left: 8px;
+}
+
 .sfc-retry {
   margin: 0;
 }

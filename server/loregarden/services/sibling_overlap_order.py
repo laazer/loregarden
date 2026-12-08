@@ -34,7 +34,9 @@ ids, and the hold honors it across workspaces (`ticket_dependencies`).
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from loregarden.models.domain import (
     Approval,
@@ -44,9 +46,18 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
-from loregarden.models.domain.path_claim_enums import PathClaimSource, StageParkReason
+from loregarden.models.domain.path_claim_enums import (
+    ClaimDropReason,
+    ClaimOutcome,
+    PathClaimSource,
+    StageParkReason,
+)
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.path_claims import SiblingOverlap, sibling_overlaps, ticket_claims
+from loregarden.services.path_claims import (
+    OverlapRead,
+    SiblingOverlap,
+    sibling_overlaps,
+)
 from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
 from loregarden.services.ticket_dependencies import (
     DependencyCycleError,
@@ -73,33 +84,63 @@ class RefusedOrder:
 
 @dataclass(frozen=True)
 class OverlapOrdering:
-    """What `order_after_overlapping_siblings` did."""
+    """What `order_after_overlapping_siblings` did, and whether it could tell.
+
+    `outcome` is the verdict on the READ, not on the ordering: EMPTY means the
+    siblings were read and there was nothing to order, UNAVAILABLE means nobody
+    knows whether there was. `pre_dispatch_checks` never calls `sibling_overlaps`
+    itself — it reads this — so the outcome has to travel here or the dispatch
+    cannot tell a clear lane from an unread one.
+    """
 
     #: Siblings the ticket now waits for.
     ordered: tuple[SiblingOverlap, ...]
     #: Siblings left unordered, for the dispatch check to park on.
     refused: tuple[RefusedOrder, ...]
+    #: The verdict the claims read carried.
+    outcome: ClaimOutcome
+    #: Per-cause counts from that read; empty unless something went unread.
+    drops: Mapping[ClaimDropReason, int]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "drops", MappingProxyType(dict(self.drops)))
 
 
-def unordered_overlaps(session: Session, ticket: Ticket) -> list[SiblingOverlap]:
-    """The in-flight siblings ``ticket`` overlaps and is not yet ordered with, or [].
+def unordered_overlaps(session: Session, ticket: Ticket) -> OverlapRead:
+    """The in-flight siblings ``ticket`` overlaps and is not yet ordered with.
 
-    Empty unless ``ticket`` is about to start writing (it claims files and has
-    changed none), and never a sibling that is still in the backlog (it is
-    ordered when it claims, since this ticket is then in flight), already
-    ordered with this one either way, or already answered "run anyway".
+    Nothing to order — ``ticket`` has already started writing, every overlap is
+    already ordered, or one was already answered "run anyway" — is **EMPTY**,
+    by policy: those are answers, and a dispatch that parked on them would park
+    every stage after a ticket's first run. UNAVAILABLE is kept for the one
+    thing it means: the siblings could not be read, so nothing can say whether
+    there was anything to order.
     """
-    claims = ticket_claims(session, ticket)
-    if not claims or PathClaimSource.OBSERVED in claims.values():
-        return []
+    read = sibling_overlaps(session, ticket)
+    if read.outcome is ClaimOutcome.UNAVAILABLE:
+        return read
+    if PathClaimSource.OBSERVED in read.ours.claims.values():
+        # Ordering buys a clear lane before the first write; past it, waiting
+        # for the sibling costs the conflict it was meant to avoid.
+        return read.nothing_to_order()
     answered = _run_anyway_siblings(session, ticket)
-    return [
+    offered = tuple(
         overlap
-        for overlap in sibling_overlaps(session, ticket)
+        for overlap in read.overlaps
         if overlap.sibling.state is not TicketState.BACKLOG
         and overlap.sibling.id not in answered
         and not already_ordered(session, ticket.id, overlap.sibling.id)
-    ]
+    )
+    if not offered:
+        return read.nothing_to_order()
+    return OverlapRead(
+        overlaps=offered,
+        outcome=ClaimOutcome.FOUND,
+        drops=read.drops,
+        ours=read.ours,
+        siblings_considered=read.siblings_considered,
+        siblings_contributing_no_claims=read.siblings_contributing_no_claims,
+    )
 
 
 def order_after_overlapping_siblings(
@@ -111,11 +152,18 @@ def order_after_overlapping_siblings(
     history-rail decision naming every sibling ordered. A sibling whose edge is
     refused for any reason but a loop is returned in ``refused`` rather than
     raised, so the others are still ordered.
+
+    Carries the read's verdict through untouched: an UNAVAILABLE read orders
+    nothing and says so, rather than reporting the empty ordering a clear lane
+    would have produced.
     """
+    read = unordered_overlaps(session, ticket)
+    if read.outcome is ClaimOutcome.UNAVAILABLE:
+        return OverlapOrdering(ordered=(), refused=(), outcome=read.outcome, drops=read.drops)
     dependencies = TicketDependencyService(session)
     ordered: list[SiblingOverlap] = []
     refused: list[RefusedOrder] = []
-    for overlap in unordered_overlaps(session, ticket):
+    for overlap in read.overlaps:
         try:
             dependencies.add_dependency(ticket.id, overlap.sibling.id, created_by=ORDER_CREATED_BY)
         except DependencyCycleError as exc:
@@ -131,7 +179,12 @@ def order_after_overlapping_siblings(
         ordered.append(overlap)
     if ordered:
         _record_ordering(session, ticket, ordered, stage_key=stage_key)
-    return OverlapOrdering(ordered=tuple(ordered), refused=tuple(refused))
+    return OverlapOrdering(
+        ordered=tuple(ordered),
+        refused=tuple(refused),
+        outcome=read.outcome,
+        drops=read.drops,
+    )
 
 
 def order_on_claim(session: Session, ticket: Ticket) -> OverlapOrdering:
@@ -145,10 +198,15 @@ def order_on_claim(session: Session, ticket: Ticket) -> OverlapOrdering:
         return order_after_overlapping_siblings(
             session, ticket, stage_key=ticket.workflow_stage_key or ""
         )
-    except Exception:  # noqa: BLE001 - silent-ok: logged with traceback; pre_dispatch_checks orders again (or parks) before the next stage starts
+    except Exception:  # noqa: BLE001 - silent-ok: logged with traceback, and reported as UNAVAILABLE so the caller's reply says the check did not run; the claim itself is committed and pre_dispatch_checks now PARKS rather than dispatching, so nothing proceeds on this empty ordering
         session.rollback()
         logger.exception("ordering %s after overlapping siblings failed", ticket.external_id)
-        return OverlapOrdering(ordered=(), refused=())
+        return OverlapOrdering(
+            ordered=(),
+            refused=(),
+            outcome=ClaimOutcome.UNAVAILABLE,
+            drops={ClaimDropReason.SIBLING_ENUMERATION_FAILED: 1},
+        )
 
 
 def already_ordered(session: Session, a: str, b: str) -> bool:

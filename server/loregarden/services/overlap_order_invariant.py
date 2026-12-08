@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from datetime import date
 
 from loregarden.models.domain import InvariantReentry, Ticket, TicketDependency, TicketState
+from loregarden.models.domain.path_claim_enums import ClaimOutcome
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.path_claims import sibling_overlaps
 from loregarden.services.sibling_overlap_order import ORDER_CREATED_BY
@@ -32,10 +33,26 @@ _CLOSED = (TicketState.DONE, TicketState.WONT_DO)
 
 
 def _unfounded(session: Session, edge: TicketDependency) -> bool:
+    """Whether no current overlap supports ``edge``, said only when that is known.
+
+    Removing the edge un-orders two siblings about to write the same file, so
+    it needs a trustworthy zero and not merely an empty one: on an UNAVAILABLE
+    read nothing here knows whether the overlap still stands, and the edge
+    stays. The repair is for an edge that is provably unfounded, which is what
+    makes it safe to run on a timer.
+    """
     ticket = session.get(Ticket, edge.ticket_id)
     if ticket is None or not ticket.no_diff_reason or ticket.state in _CLOSED:
         return False
-    return all(o.sibling.id != edge.depends_on_ticket_id for o in sibling_overlaps(session, ticket))
+    read = sibling_overlaps(session, ticket)
+    if read.outcome is ClaimOutcome.UNAVAILABLE:
+        logger.warning(
+            "%s: the sibling claims read is unavailable, so its ordering edge on %s stands",
+            ticket.external_id,
+            edge.depends_on_ticket_id,
+        )
+        return False
+    return all(o.sibling.id != edge.depends_on_ticket_id for o in read.overlaps)
 
 
 def unfounded_overlap_orders(session: Session) -> list[Violation]:
