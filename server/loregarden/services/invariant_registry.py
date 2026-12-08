@@ -74,6 +74,7 @@ from loregarden.services.landing_refused import landings_retried_on_refused_tips
 from loregarden.services.landing_repair_invariant import FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN
 from loregarden.services.landing_survival_checks import landings_lost_from_their_branch
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
+from loregarden.services.launch_length_invariant import NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH
 from loregarden.services.learning_ledger_invariants import (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
@@ -1363,6 +1364,7 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
+    NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,

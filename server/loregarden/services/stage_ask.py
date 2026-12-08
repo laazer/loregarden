@@ -226,7 +226,7 @@ def _run_turn(session: Session, run: AgentRun, invocation: CliInvocation) -> str
             invocation.argv,
             cwd=invocation.cwd,
             env=invocation_env(invocation),
-            stdin=subprocess.DEVNULL,
+            input=invocation.stdin_prompt or "",
             capture_output=True,
             text=True,
             timeout=ASK_TIMEOUT_SECONDS,

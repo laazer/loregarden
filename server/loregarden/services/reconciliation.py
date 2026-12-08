@@ -109,6 +109,7 @@ from loregarden.services.invariant_registry import (
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
+    NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
@@ -551,6 +552,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # refused before its agent started that still reads as work, then the block
     # settled from such a run (lg-workflow-integrity-3044).
     _invariant(PRE_SPAWN_FAILURES_ARE_NOT_WORK),
+    _invariant(NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH),
     _invariant(BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND),
     # A builtin orchestration that still names a stage its runs have moved
     # past (lg-workflow-integrity-3072).
