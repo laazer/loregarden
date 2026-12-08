@@ -154,11 +154,21 @@ class StateCopy(_Section):
 
 
 class ErrorState(_Section):
-    """The error state's four assertable properties."""
+    """The error state's four assertable properties.
 
-    draft_survives: bool = False
-    retry_offered: bool = False
-    dismissible: bool = False
+    The three booleans are `None` until the design DECIDES one, because a
+    decided `False` and an unanswered property are different answers and a
+    plain `bool` could not tell them apart: lg-code-knowledge-1342 decided its
+    "could not check" card must not be dismissible, and its `False` read as
+    silence. `None` is owed; `True` and `False` are both answers the
+    implementer is held to. The record is dumped with `exclude_none`, so an
+    undecided property is ABSENT from the stored row rather than stored as
+    null.
+    """
+
+    draft_survives: bool | None = None
+    retry_offered: bool | None = None
+    dismissible: bool | None = None
     #: Where the control goes when the cause has a known recovery.
     recovery_destination: str = ""
 
@@ -577,6 +587,10 @@ def _declines(limits: list[AcceptedLimit], property_name: str) -> bool:
     A property is named by its own word in the limit's boundary ("the error state
     is NOT dismissible"). A limit with no reason does not count: it is owed
     already, by `_argument_undecided`.
+
+    This is the second way to answer one, and it stands beside the first: a
+    design that decides `False` has answered, and a design that leaves the
+    property undecided may still discharge it by arguing the boundary here.
     """
     word = re.compile(rf"\b{re.escape(property_name)}\b", re.IGNORECASE)
     return any(limit.reason and word.search(limit.boundary) for limit in limits)
@@ -585,27 +599,32 @@ def _declines(limits: list[AcceptedLimit], property_name: str) -> bool:
 def _error_state_undecided(
     error_state: ErrorState | None, limits: list[AcceptedLimit]
 ) -> list[str]:
-    """What the error state owes. Each property is claimed by default; a design
-    that argues against one says so in `accepted_limits`, with its reason, which
-    the visual lane then reports as accepted rather than as a finding. A bare
-    `False` is refused: lg-code-knowledge-1342 decided its "could not check"
-    card must not be dismissible, since dismissing it reads as "no collision",
-    and had no way to say so."""
+    """What the error state owes: the properties nobody answered, and no others.
+
+    A property is owed while it is `None`. A decided `False` is an answer, and
+    one the implementer is held to as firmly as a `True`:
+    lg-code-knowledge-1342 decided its "could not check" card must not be
+    dismissible, since dismissing it reads as "no collision", and its `False`
+    was refused as silence — a checker that cannot hear "no" asks every design
+    that means it to either lie or argue its way out. A design may still
+    discharge an undecided property by naming it in `accepted_limits` with its
+    reason, which the visual lane reports as accepted rather than as a finding.
+    """
     if error_state is None:
         return [
             "the error state's four properties (error_state: draft_survives, retry_offered, "
             "dismissible, and the destination a known recovery opens)"
         ]
-    claimed = (
+    decided = (
         ("draft_survives", error_state.draft_survives),
         ("retry_offered", error_state.retry_offered),
         ("dismissible", error_state.dismissible),
     )
     owed = [
-        f"error_state.{name}: claim it, or name it in accepted_limits with the reason "
-        "this design does not"
-        for name, is_claimed in claimed
-        if not is_claimed and not _declines(limits, name)
+        f"error_state.{name}: answer it true or false, or name it in accepted_limits with "
+        "the reason this design does not decide it"
+        for name, answer in decided
+        if answer is None and not _declines(limits, name)
     ]
     if not _names_a_destination(error_state.recovery_destination):
         owed.append(

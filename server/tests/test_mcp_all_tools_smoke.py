@@ -267,6 +267,7 @@ def _args_for(
         "loregarden_set_ticket_workflow": {"ticket_id": ticket_id, "stage_key": stage_key},
         "loregarden_requeue_ticket": {"ticket_id": ticket_id, "reason": "smoke"},
         "loregarden_land_ticket": {"ticket_id": ticket_id},
+        "loregarden_repair_integration_branch": {"ticket_id": ticket_id},
         "loregarden_record_ux_answers": {
             "ticket_id": ticket_id,
             "no_change_reason": "smoke: the ticket changes nothing a person can see",
@@ -674,6 +675,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_requeue_ticket",
         "loregarden_pin_stage_agent",
         "loregarden_land_ticket",
+        "loregarden_repair_integration_branch",
         "loregarden_supersede_ticket",
         "loregarden_fetch_reference",
         "loregarden_search_reference",
