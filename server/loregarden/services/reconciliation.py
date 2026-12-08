@@ -55,6 +55,7 @@ from loregarden.services.integration_branch_health import check_integration_bran
 from loregarden.services.intervention_review import run_weekly_reviews
 from loregarden.services.invariant_registry import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
+    ANSWERS_OUTRANK_THE_ASKING_RUN,
     AWAITING_STAGES_ARE_ASKED,
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
     BLOCK_REASONS_NAME_A_CAUSE,
@@ -108,6 +109,7 @@ from loregarden.services.invariant_registry import (
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
+    NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
@@ -550,6 +552,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # refused before its agent started that still reads as work, then the block
     # settled from such a run (lg-workflow-integrity-3044).
     _invariant(PRE_SPAWN_FAILURES_ARE_NOT_WORK),
+    _invariant(NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH),
     _invariant(BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND),
     # A builtin orchestration that still names a stage its runs have moved
     # past (lg-workflow-integrity-3072).
@@ -591,6 +594,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # orchestrator's pass read the old run's `report:blocked` (blob-sprite-studio-227).
     # Report-only: running the stage again is the operator's call.
     _invariant(REQUEUES_SUPERSEDE_EARLIER_REPORTS),
+    # A ticket re-blocked by the report of the run that asked a question the
+    # operator answered while it still ran (blob-sprite-studio-194). Repaired as
+    # the answer would have been: the stage is requeued and its drive resumed.
+    _invariant(ANSWERS_OUTRANK_THE_ASKING_RUN),
     # A stage sign-off waiting on a person whose ticket's review kit says nothing
     # is theirs to judge: opened outside a run, or the kit came later
     # (lg-gate-studio-2810). Approved, with the kit's proof on the history.
