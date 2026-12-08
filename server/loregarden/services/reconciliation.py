@@ -55,6 +55,7 @@ from loregarden.services.integration_branch_health import check_integration_bran
 from loregarden.services.intervention_review import run_weekly_reviews
 from loregarden.services.invariant_registry import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
+    ANSWERS_OUTRANK_THE_ASKING_RUN,
     AWAITING_STAGES_ARE_ASKED,
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
     BLOCK_REASONS_NAME_A_CAUSE,
@@ -591,6 +592,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # orchestrator's pass read the old run's `report:blocked` (blob-sprite-studio-227).
     # Report-only: running the stage again is the operator's call.
     _invariant(REQUEUES_SUPERSEDE_EARLIER_REPORTS),
+    # A ticket re-blocked by the report of the run that asked a question the
+    # operator answered while it still ran (blob-sprite-studio-194). Repaired as
+    # the answer would have been: the stage is requeued and its drive resumed.
+    _invariant(ANSWERS_OUTRANK_THE_ASKING_RUN),
     # A stage sign-off waiting on a person whose ticket's review kit says nothing
     # is theirs to judge: opened outside a run, or the kit came later
     # (lg-gate-studio-2810). Approved, with the kit's proof on the history.

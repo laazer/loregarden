@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.answered_question_blocks import ANSWERS_OUTRANK_THE_ASKING_RUN
 from loregarden.services.block_cause import BLOCK_REASONS_NAME_A_CAUSE
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
@@ -1447,6 +1448,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
+    ANSWERS_OUTRANK_THE_ASKING_RUN,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
