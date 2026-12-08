@@ -7,7 +7,7 @@
 
 import type { ReactNode } from "react";
 
-import type { IndexColumn, SortDirection } from "../../lib/indexSort";
+import type { IndexColumn, SortableIndexColumn, SortDirection } from "../../lib/indexSort";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
@@ -30,28 +30,34 @@ export function SortableHead<K extends string>({
 }: {
   columns: IndexColumn<K>[];
   sort: { key: K; dir: SortDirection };
-  onSort: (column: IndexColumn<K>) => void;
+  onSort: (column: SortableIndexColumn<K>) => void;
   /** Names an unsorted last column (a row's ⋯ menu) for screen readers only. */
   trailing?: string;
 }) {
   return (
     <thead>
       <tr>
-        {columns.map((column) => (
-          <th
-            key={column.key}
-            scope="col"
-            className={column.numeric ? "num" : undefined}
-            aria-sort={sort.key === column.key ? sort.dir : "none"}
-          >
-            <Button variant="plain" className="studio-index-sort" onClick={() => onSort(column)}>
+        {columns.map((column) =>
+          column.sortable === false ? (
+            <th key={column.key} scope="col" className={column.numeric ? "num" : undefined}>
               {column.label}
-              <span aria-hidden className="studio-index-sort-mark">
-                {sort.key === column.key ? (sort.dir === "ascending" ? "↑" : "↓") : ""}
-              </span>
-            </Button>
-          </th>
-        ))}
+            </th>
+          ) : (
+            <th
+              key={column.key}
+              scope="col"
+              className={column.numeric ? "num" : undefined}
+              aria-sort={sort.key === column.key ? sort.dir : "none"}
+            >
+              <Button variant="plain" className="studio-index-sort" onClick={() => onSort(column)}>
+                {column.label}
+                <span aria-hidden className="studio-index-sort-mark">
+                  {sort.key === column.key ? (sort.dir === "ascending" ? "↑" : "↓") : ""}
+                </span>
+              </Button>
+            </th>
+          ),
+        )}
         {trailing ? (
           <th scope="col">
             <span className="studio-index-sr-only">{trailing}</span>

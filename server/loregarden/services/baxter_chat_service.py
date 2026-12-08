@@ -58,7 +58,7 @@ from loregarden.services.agent_turn_runner import (
     resolve_chat_intent,
     run_agent_turn,
 )
-from loregarden.services.approval_views import approval_to_view
+from loregarden.services.approval_views import approval_views
 from loregarden.services.baxter_chat_branch import chat_branch_view
 from loregarden.services.baxter_chat_focus import (
     copy_focus,
@@ -596,7 +596,7 @@ def list_home_chat_pending_approvals(
     )
     query = query.where(Approval.run_id == active.id)
     rows = list(session.exec(query).all())
-    return [approval_to_view(session, item) for item in rows]
+    return approval_views(session, rows)
 
 
 def baxter_chat_run_status(

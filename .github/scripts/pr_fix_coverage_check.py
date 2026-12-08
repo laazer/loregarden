@@ -50,6 +50,28 @@ import re
 import sys
 from pathlib import Path
 
+# The accepted shape of a Prevention reference is repo vocabulary owned by neither
+# this check nor the record tool, so both read it from one sibling module
+# (lg-carry-product-1384). Loaded by file path in four places and copied into a
+# synthetic repository by one test, so the sibling is resolved from this file and
+# never from `--root`. `sys.path` is restored after the import: a permanent entry
+# would make every other module in this directory importable by bare name for the
+# rest of the process.
+_HERE = str(Path(__file__).resolve().parent)
+_HERE_WAS_ON_PATH = _HERE in sys.path
+if not _HERE_WAS_ON_PATH:
+    sys.path.insert(0, _HERE)
+try:
+    from fix_coverage_refs import (  # noqa: E402
+        JEST_TEST_REF,
+        JEST_UNQUOTED_REF,
+        PREVENTION_SHAPE,
+        PY_TEST_REF,
+    )
+finally:
+    if not _HERE_WAS_ON_PATH:
+        sys.path.remove(_HERE)
+
 FIELDS = ("Existing", "Re-entry", "Prevention", "Learning")
 WAIVER = "not a state bug"
 NO_DETECTOR = "no detector:"
@@ -66,10 +88,6 @@ _FIELD = re.compile(
     r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*:?\*\*\s*:?\s*(?P<value>.*)$", re.MULTILINE
 )
 _BACKTICKED = re.compile(r"`([a-z][a-z0-9_]*)`")
-_TEST_REF = re.compile(r"(?P<path>[\w./-]+\.py)::(?P<name>test_\w+)")
-_JEST_FILE = r"[\w./-]+\.(?:test|spec)\.tsx?"
-_JEST_REF = re.compile(rf'(?P<path>{_JEST_FILE})::"(?P<name>(?:[^"\\\n]|\\.)+)"')
-_JEST_UNQUOTED = re.compile(rf'(?P<path>{_JEST_FILE})::(?!")')
 #: `it("name"`, `test.concurrent('name'`, `xit(\`name\``: the call and its first argument.
 _JEST_CALL = re.compile(
     r"(?<![\w.$])(?P<fn>[xf]?it|[xf]?test)(?P<mods>(?:\.\w+)*)\s*\(\s*"
@@ -229,19 +247,16 @@ def _reentry_problem(value: str, invariants: set[str]) -> str | None:
 
 
 def _prevention_problems(value: str, root: Path) -> list[str]:
-    python = list(_TEST_REF.finditer(value))
-    jest = list(_JEST_REF.finditer(value))
+    python = list(PY_TEST_REF.finditer(value))
+    jest = list(JEST_TEST_REF.finditer(value))
     if not python and not jest:
-        unquoted = _JEST_UNQUOTED.search(value)
+        unquoted = JEST_UNQUOTED_REF.search(value)
         if unquoted:
             return [
                 f"'Prevention' names a test in {unquoted['path']} without quoting it: give it as "
                 f'`{unquoted["path"]}::"the exact name passed to it()/test()"`.'
             ]
-        return [
-            "'Prevention' names no test: give it as `path/to/test_file.py::test_name`, or "
-            '`path/to/__tests__/file.test.ts::"the exact jest test name"`.'
-        ]
+        return [f"'Prevention' names no test: give it {PREVENTION_SHAPE}."]
     missing = [
         f"{m['path']}::{m['name']}" for m in python if not _test_exists(root, m["path"], m["name"])
     ]

@@ -38,6 +38,7 @@ from loregarden.services.cli_settings import (
     get_ticket_orchestration_runtime,
 )
 from loregarden.services.compatibility_posture import resolve_compatibility_posture
+from loregarden.services.cycle_payload import cycles_view
 from loregarden.services.dependency_hold import (
     still_holding,
     unmet_prerequisites,
@@ -506,6 +507,9 @@ def ticket_detail(session: Session, ticket: Ticket) -> TicketDetail:
         acceptance_criteria=criteria,
         checked_acceptance_criteria=load_checked(ticket.checked_criteria_json, criteria),
         out_of_scope=load_criteria(ticket.out_of_scope_json),
+        # The same builder the two MCP projections use, so the page and an
+        # agent cannot be told different numbers (`cycle_payload`).
+        cycles=cycles_view(session, ticket),
         no_diff_reason=ticket.no_diff_reason,
         **piece_fields_of(ticket),
         baseline_estimate_cycles=ticket.baseline_estimate_cycles,

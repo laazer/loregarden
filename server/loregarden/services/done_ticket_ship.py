@@ -451,6 +451,19 @@ def _probe_row(session: Session, workspace_id: str) -> ShipProbe | None:
     ).first()
 
 
+def _probe_rows(session: Session, workspace_ids: list[str]) -> dict[str, ShipProbe]:
+    """`_probe_row` for every workspace, by workspace id, in one query."""
+    if not workspace_ids:
+        return {}
+    # `ship_probes.workspace_id` is unique: one row per workspace.
+    return {
+        row.workspace_id: row
+        for row in session.exec(
+            select(ShipProbe).where(col(ShipProbe.workspace_id).in_(workspace_ids))
+        ).all()
+    }
+
+
 def record_probe(session: Session, workspace: Workspace, probe: WorkspaceProbe) -> ShipProbe:
     """Replace ``workspace``'s current probe row with this pass's answer.
 
@@ -502,7 +515,10 @@ def load_probe(session: Session, workspace_id: str) -> ShipProbeView:
     """One workspace's current probe. Reads the row; never calls `gh`."""
     workspace = session.get(Workspace, workspace_id)
     slug = workspace.slug if workspace is not None else ""
-    row = _probe_row(session, workspace_id)
+    return _probe_view(workspace_id, slug, _probe_row(session, workspace_id))
+
+
+def _probe_view(workspace_id: str, slug: str, row: ShipProbe | None) -> ShipProbeView:
     if row is None:
         return ShipProbeView(
             workspace_id=workspace_id,
@@ -525,7 +541,8 @@ def load_probe(session: Session, workspace_id: str) -> ShipProbeView:
 def load_probes(session: Session, *, workspace: str = "") -> list[ShipProbeView]:
     """Every active workspace's current probe, or just one named by slug."""
     workspaces = [ws for ws in active_workspaces(session) if not workspace or ws.slug == workspace]
-    return [load_probe(session, ws.id) for ws in workspaces]
+    rows = _probe_rows(session, [ws.id for ws in workspaces])
+    return [_probe_view(ws.id, ws.slug, rows.get(ws.id)) for ws in workspaces]
 
 
 def violations_for_invariant(session: Session) -> list[Violation]:
@@ -535,8 +552,10 @@ def violations_for_invariant(session: Session) -> list[Violation]:
     is reported *and* nothing is retracted from an answer GitHub did not give.
     """
     found: list[Violation] = []
-    for workspace in active_workspaces(session):
-        row = _probe_row(session, workspace.id)
+    workspaces = active_workspaces(session)
+    rows = _probe_rows(session, [ws.id for ws in workspaces])
+    for workspace in workspaces:
+        row = rows.get(workspace.id)
         if row is None or row.listing_state is not PrListingState.COMPLETE:
             continue
         found.extend(
