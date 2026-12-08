@@ -18,6 +18,7 @@ from loregarden.services import (
 
 class _FakeResponse:
     status_code = 500
+    headers = httpx.Headers()
 
     def json(self) -> dict:
         return {}
@@ -571,6 +572,9 @@ def test_usage_rate_limit_backoff_skips_live_fetch(tmp_path, monkeypatch):
         raise AssertionError("should not call Claude usage API during backoff")
 
     monkeypatch.setattr(usage_service, "_claude_oauth", lambda: {"accessToken": "token"})
+    # The header probe is another endpoint the OAuth backoff does not cover; it
+    # is stubbed off so this stays about the OAuth route's own backoff.
+    monkeypatch.setattr(usage_service, "_claude_usage_from_headers", lambda client, result: None)
     # `fake_get` patches httpx wholesale, so it trips on *any* provider's live
     # call. The other providers are stubbed out for that reason — this test is
     # about Claude's own backoff, not about whether cursor or codex fetch.

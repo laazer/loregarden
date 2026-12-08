@@ -14,7 +14,9 @@ from typing import Any
 
 from loregarden.models.domain import Ticket, WorkflowStageView
 from loregarden.services.acceptance_criteria import load_criteria
+from loregarden.services.cycle_payload import cycles_payload
 from loregarden.services.dependency_readiness import unmet_prerequisites_for_start
+from loregarden.services.evidence_reuse import ticket_evidence_reuse
 from loregarden.services.intervention_guard import guard_summary
 from loregarden.services.kept_code import ticket_kept_code
 from loregarden.services.orchestration import OrchestrationService
@@ -191,9 +193,15 @@ def ticket_brief(session: Session, ticket: Ticket) -> dict[str, Any]:
         ticket_state_for_read(session, ticket)
         | ticket_body(ticket)
         | piece_fields_of(ticket)
+        # What this piece has cost in trips through its workflow, and its
+        # subtree's. One builder for this and the page's detail, because these
+        # are separate projections that have drifted before.
+        | {"cycles": cycles_payload(session, ticket)}
         | {"documents": document_index(session, ticket)}
         # Modules nothing imports yet that say they wait for this ticket.
         | ticket_kept_code(session, ticket)
         # Interventions a person resolved that name this ticket as their guard.
         | guard_summary(session, ticket)
+        # Each evidence kind: may a later stage rely on it here, and why or why not.
+        | ticket_evidence_reuse(session, ticket)
     )

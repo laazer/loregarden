@@ -35,13 +35,15 @@ from loregarden.models.domain.enums import (
     str_enum_column,
     utcnow,
 )
+from loregarden.models.domain.outcome_enums import OutcomeRung, UndeterminedReason
 from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.models.domain.provider_fallback_enums import ProviderUnavailableCause
+from loregarden.models.domain.transcript_column import CompactTranscript
 from loregarden.models.domain.work_item_types import WorkItemType
 from loregarden.models.domain.work_kinds import WorkKind
 from sqlalchemy import CheckConstraint, Column, Index, UniqueConstraint
 from sqlalchemy.orm import deferred
-from sqlmodel import AutoString, Field, SQLModel
+from sqlmodel import Field, SQLModel
 
 logger = logging.getLogger(__name__)
 
@@ -211,10 +213,11 @@ class Ticket(SQLModel, table=True):
     #: What the spec ruled out of this ticket's scope, each entry with its reason;
     #: same shape as the criteria. Reviewers check findings against it (scope_round).
     out_of_scope_json: str = "[]"
-    #: Why this ticket's own branch changes nothing by design (its deliverable
-    #: lands in another repository, say). Non-empty, the stages that declare the
-    #: diff as an input run without one (`stage_readiness`); empty, an empty
-    #: branch at such a stage blocks it.
+    #: Why this ticket's own branch changes nothing by design: its deliverable is
+    #: control-plane state in this repository (an artifact revision, a ticket
+    #: edit, a workflow-template change), or it lands in another repository.
+    #: Non-empty, the stages that declare the diff as an input run without one
+    #: (`stage_readiness`); empty, an empty branch at such a stage blocks it.
     no_diff_reason: str = ""
     #: Free-form labels, a JSON array of strings (see services.ticket_tags for the
     #: one place they are normalized). Not a table: tags carry no attributes of
@@ -377,7 +380,8 @@ class OrchestrationRun(SQLModel, table=True):
 #: detached run raises `DetachedInstanceError`, and `model_dump()` on a run whose
 #: stdout was never loaded leaves the key out.
 #: `stderr` is left eager: its writers cap it at 4,000 characters.
-_AGENT_RUN_STDOUT = Column("stdout", AutoString, nullable=False, default="")
+#: Compacted on write (`CompactTranscript`): by 2026-12-07 it had reached 6.8 GB.
+_AGENT_RUN_STDOUT = Column("stdout", CompactTranscript, nullable=False, default="")
 
 
 class AgentRun(SQLModel, table=True):
@@ -525,6 +529,30 @@ class AgentRun(SQLModel, table=True):
         default=None,
         sa_column=str_enum_column(BlockKind, nullable=True),
     )
+    #: The four-rung grade the control plane *observed* for this run, or NULL.
+    #: Written only by `services/observed_outcome.settle_observed_outcomes`,
+    #: from recorded events, artifacts and ticket states — never from anything
+    #: the run's agent reported about itself (lg-verdict-outcome-137, S4).
+    observed_outcome: OutcomeRung | None = Field(
+        default=None,
+        sa_column=str_enum_column(OutcomeRung, nullable=True),
+    )
+    #: Why a graded run carries no rung. Exactly one of this and the column
+    #: above is set on a graded run; both NULL with a stamp is a state the
+    #: disposition type forbids.
+    observed_undetermined: UndeterminedReason | None = Field(
+        default=None,
+        sa_column=str_enum_column(UndeterminedReason, nullable=True),
+    )
+    #: When the settle pass graded this run. NULL across all three columns means
+    #: *nobody has graded it yet*, which is what candidate selection reads — a
+    #: NULL rung alone cannot say that, because an Undetermined run has one too.
+    #:
+    #: Deliberately unindexed, with the other two: this table carries deferred
+    #: `stdout` inline and is scanned by every reaper, so an index is paid on
+    #: every write for a read nobody has measured yet (0127 measured 277MB of
+    #: I/O per pass before `status` was indexed against a number). Measure first.
+    observed_outcome_at: datetime | None = None
     #: Set on a run dispatched on a fallback-chain provider: the provider its
     #: stage moved off, the one it moved to, and why (`services.provider_fallback`).
     #: "" / None on a run that did not switch.
@@ -842,6 +870,12 @@ class BtwExchange(SQLModel, table=True):
 
 class Artifact(SQLModel, table=True):
     __tablename__ = "artifacts"
+    __table_args__ = (
+        # Readers ask for one kind on a set of tickets. With only the two
+        # single-column indexes SQLite searched by `kind`, reading every
+        # evidence row in the database to answer for a handful of tickets.
+        Index("ix_artifacts_ticket_id_kind", "ticket_id", "kind"),
+    )
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     ticket_id: str = Field(foreign_key="tickets.id", index=True)

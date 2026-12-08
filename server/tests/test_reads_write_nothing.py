@@ -392,6 +392,11 @@ def _github_lists(head_branch: str) -> Iterator[None]:
         yield
 
 
+@pytest.mark.slow(
+    reason="calls all ~190 GET routes over the prod-shape scenario, whose 7,334 calibrated agent "
+    "runs (live volume, AGENT_RUN_CALIBRATION) are the point: the monitor and run routes "
+    "read them all, about 6-7 s on CI against 4 s before the calibration"
+)
 def test_every_get_route_reaches_its_data_and_writes_nothing(world, reader, isolated_db) -> None:
     wrote: list[str] = []
     unreached: list[str] = []

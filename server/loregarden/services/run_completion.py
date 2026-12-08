@@ -48,7 +48,6 @@ from loregarden.services.autopilot_sign_off import (
     record_sign_off,
     signer_for_gate,
 )
-from loregarden.services.block_classification import classify_block_message
 from loregarden.services.block_repair import conflict_refusal, record_repair_outcome
 from loregarden.services.block_settlement import BlockSettlement, settle_block
 from loregarden.services.cli_settings import (
@@ -104,7 +103,8 @@ from loregarden.services.rework_feedback import (
     rework_reroute_count,
 )
 from loregarden.services.rework_pause import file_rework_pause
-from loregarden.services.rework_routing import handoff_target, owner_of_finding
+from loregarden.services.rework_routing import handoff_target, owner_of_finding, same_stage_agent
+from loregarden.services.run_failure import classify_run_failure
 from loregarden.services.run_log_stream import finalize_run_log_artifact
 from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.spec_snapshot import record_spec_drift
@@ -205,10 +205,13 @@ def _reroute_or_block_for_rework(
     )
     # A reject that names no agent goes to the implementer owning the files it
     # cites, rather than back through keyword routing (`rework_routing`).
+    # A rework back into its own stage stays with the agent that did the work.
     next_agent = report.reroute_to_agent or (
         owner_of_finding(by_key.get(target_stage), full_context)
         if target_stage != run.stage_key
-        else ""
+        else same_stage_agent(
+            by_key.get(run.stage_key), agent_id=run.agent_id, target_stage=target_stage
+        )
     )
     exhausted = record_reroute_exhausts_budget(
         orch.session,
@@ -356,7 +359,17 @@ def _classify_raw_failure(
     stages: list[WorkflowStageDef],
     failure: str,
 ) -> None:
-    """A failed run wrote no report, so the message decides the kind (749).
+    """A failed run wrote no report, so its own failure decides the kind (749).
+
+    The run already carries that kind: `set_run_status` classified it from the
+    same text, with the run-only signatures (a checkout that failed before the
+    agent started, a workspace or CLI that was not there) that a block message
+    does not read. Reading the text again with `classify_block_message` alone
+    turned those harness and conflict failures into WORK blocks, each spending a
+    repair turn that could not start either (lg-workflow-integrity-3044: 92
+    blocks on ~20 tickets in 30 days). So the run's kind is handed to
+    `settle_block` as the declared kind, and the text is only a fallback for a
+    row that somehow has none.
 
     Only a `work` failure gets its repair turn here: a harness message on this
     path is a control-plane death (interruption, orphan, lease) that the
@@ -364,10 +377,7 @@ def _classify_raw_failure(
     dead orchestration would hide it from them (750). It is still classified,
     and still records why it got no turn (802).
     """
-    # `settle_block` decides the kind, but `repairable` has to be answered
-    # before it is called, so the message is read once here for that. Same
-    # function, same argument, so the two cannot disagree.
-    probable = classify_block_message(failure)
+    kind = run.failure_kind or classify_run_failure(failure)
     _settle_block(
         orch,
         ticket,
@@ -375,10 +385,9 @@ def _classify_raw_failure(
         instance,
         stages,
         message=failure,
-        repairable=probable is BlockKind.WORK,
-        no_repair_reason=(
-            conflict_refusal(run.stage_key) if probable is BlockKind.CONFLICT else ""
-        ),
+        declared=kind,
+        repairable=kind is BlockKind.WORK,
+        no_repair_reason=conflict_refusal(run.stage_key) if kind is BlockKind.CONFLICT else "",
     )
 
 
@@ -899,6 +908,7 @@ def _pass_held(
         LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
         waivers=tuple(report.waivers),
         current_stage_key=run.stage_key,
+        stage_keys_in_order=[stage.key for stage in stages],
         run_id=run.id,
     )
     verdict = verdict.after_settle(remaining)
@@ -1349,6 +1359,7 @@ def _settled_pessimistic_report(
             LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
             waivers=tuple(report.waivers),
             current_stage_key=run.stage_key,
+            stage_keys_in_order=[stage.key for stage in stages],
             run_id=run.id,
         )
     if report.status == StageReportStatus.BLOCKED:
@@ -1391,6 +1402,7 @@ def _stamp_derived_report(
         LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
         waivers=tuple(report.waivers),
         current_stage_key=run.stage_key,
+        stage_keys_in_order=[stage.key for stage in stages],
         run_id=run.id,
     )
     verdict = verdict.after_settle(remaining)

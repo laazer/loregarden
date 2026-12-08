@@ -24,6 +24,18 @@ export interface LibraryRow {
   last_read_at: string | null;
   tickets: number;
   unresolved_refs: number;
+  /** Findings recorded against it, in total. */
+  findings: number;
+  /**
+   * Unknowns raised against it, in total — every status, unlike `open_unknowns`.
+   *
+   * Both are carried: the list column wants the open ones, and the delete
+   * warning wants what the delete destroys. Rendering `open_unknowns` as
+   * "unknowns destroyed" silently undercounts.
+   */
+  unknowns: number;
+  /** Coverage entries recorded against it, in total. */
+  coverage_entries: number;
   open_unknowns: number;
   approval_id: string | null;
   priority: number;
@@ -48,6 +60,14 @@ export interface LibraryRow {
   discovered_by: string | null;
   /** Project areas it serves, as `<workspace>/<slug>` labels. */
   areas: string[];
+}
+
+/** What a completed delete destroyed, for the toast that names it. */
+export interface DeleteSourceResult {
+  passes: number;
+  findings: number;
+  unknowns: number;
+  coverage_entries: number;
 }
 
 export type SurveyTopic =
@@ -383,6 +403,15 @@ export const referenceLibraryApi = {
     request<LibraryRow>(`/api/reference-library/${encodeURIComponent(sourceId)}/check-upstream`, {
       method: "POST",
       body: "{}",
+    }),
+  /** Remove the source and everything the survey recorded against it.
+   *
+   * The tickets its passes wrote, their learnings and the discovery run that
+   * found it are all kept; see `services/reference_survey/delete.py`.
+   */
+  deleteLibrarySource: (sourceId: string) =>
+    request<DeleteSourceResult>(`/api/reference-library/${encodeURIComponent(sourceId)}`, {
+      method: "DELETE",
     }),
   unlinkSourceInitiative: (sourceId: string, initiativeId: string) =>
     request<UnlinkResult>(

@@ -18,13 +18,18 @@ from typing import Any
 from loregarden.agents.registry import SPEC_AGENT_ID
 from loregarden.models.domain import (
     BlockKind,
+    EvidenceStatus,
     ReadEvidenceStatus,
     StageReportStatus,
     StageType,
     Ticket,
     WorkflowStageDef,
 )
-from loregarden.services.evidence import has_evidence, resolve_head_sha
+from loregarden.services.evidence import (
+    has_evidence,
+    non_passing_checks_now,
+    resolve_head_sha,
+)
 from loregarden.services.fix_coverage import missing_fix_coverage
 from loregarden.services.gate_prep import missing_review_kit
 from loregarden.services.handoff_store import latest_handoff_doc
@@ -298,14 +303,55 @@ def collect_signals(
     signals.extend(
         _claimed_signals(report, tool_outcome, agent_id=agent_id, stage_key=stage_def.key)
     )
-    signals.extend(_handoff_signals(session, ticket))
+    signals.extend(_handoff_signals(session, ticket, stage_key=stage_def.key))
     signals.extend(_evidence_signals(session, ticket, stage_def, agent_id=agent_id))
     if _claimed_pass_only(report, tool_outcome):
         signals.extend(
             _folded_pass_held_signals(session, ticket, agent_id, stage_key=stage_def.key)
         )
+        signals.extend(_recorded_check_signals(session, ticket, agent_id, stage_def.key))
         if is_gate_stage(stage_def):
             signals.extend(_operator_question_signals(session, ticket, agent_id, stage_def.key))
+    return signals
+
+
+def _recorded_check_signals(
+    session: Session, ticket: Ticket, agent_id: str, stage_key: str
+) -> list[VerdictSignal]:
+    """A pass is refused over a check recorded as not passing on the exact current tree.
+
+    Exact tree: a clean checkout at the commit the check was stamped with. A run
+    that changed files is judged on its new tree, by the next gate, never by a
+    check recorded against the old one. A failed check sends the work back; one
+    that could not run blocks for the environment, which no agent turn repairs.
+    """
+    signals: list[VerdictSignal] = []
+    for record in non_passing_checks_now(session, ticket):
+        status = record.meta.status
+        where = record.artifact.commit_sha[:12]
+        reason = record.meta.reason or "no reason was recorded"
+        unavailable = status is EvidenceStatus.UNAVAILABLE
+        signals.append(
+            VerdictSignal(
+                source="recorded_check",
+                item_key=f"check:{record.artifact.evidence_kind} {status.value}",
+                outcome=(
+                    StageReportStatus.BLOCKED if unavailable else StageReportStatus.NEEDS_REWORK
+                ),
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
+                detail=(
+                    f"{record.artifact.evidence_kind} is recorded as {status.value} at {where}, "
+                    f"the exact tree this pass is about ({reason}). A pass cannot stand over it: "
+                    + (
+                        "the check could not run, so a person has to restore it."
+                        if unavailable
+                        else "fix what it reports; the next gate re-checks the changed tree."
+                    )
+                ),
+                block_kind=BlockKind.HARNESS if unavailable else None,
+            )
+        )
     return signals
 
 
@@ -364,7 +410,7 @@ def report_with_verdict(
         StageReportStatus.PASS,
         StageReportStatus.BLOCKED,
     ):
-        reroute_to = current_stage
+        reroute_to = _held_pass_target(verdict.unresolved, current_stage) or current_stage
     return replace(
         report,
         status=verdict.status.value,
@@ -372,6 +418,25 @@ def report_with_verdict(
         reroute_context=context,
         blocked_kind=report.blocked_kind or verdict.block_kind,
     )
+
+
+def _held_pass_target(unresolved: Sequence[UnresolvedItem], current_stage: str) -> str:
+    """The stage a pass held by names belongs to, or "" when it is this one.
+
+    A durable name is cleared only by the stage that raised it
+    (``unresolved_ledger._may_clear``), so sending the work back to the stage
+    that just ran — which cannot clear it — converts every pass into
+    needs_rework and reroutes to that same stage, until the loop cap blocks the
+    ticket. When the remaining names agree on one other stage, that stage is
+    the target. A forward one is discarded by
+    ``workflow_routing._validate_route_target`` and falls back as before, which
+    is why this never routes the cursor onward.
+    """
+    owners = {item.producer_stage_key for item in unresolved}
+    if len(owners) != 1:
+        return ""
+    owner = owners.pop()
+    return "" if owner in ("", current_stage) else owner
 
 
 def unresolved_section_lines(verdict: StageVerdict) -> list[str]:
@@ -454,7 +519,16 @@ def _claimed_pass_only(report: StageReport | None, tool_outcome: StageReportStat
     return True
 
 
-def _handoff_signals(session: Session, ticket: Ticket) -> list[VerdictSignal]:
+def _handoff_signals(session: Session, ticket: Ticket, *, stage_key: str) -> list[VerdictSignal]:
+    """Signals from the newest stored handoff, owned by the stage being judged.
+
+    ``producer_stage_key`` is the stage whose transition read the handoff, not
+    the stage ``from_agent`` happened to run: the live check is the same
+    document query whoever runs this stage, exactly as a missing-evidence name
+    is the same query. Leaving it empty bound the name to ``from_agent`` alone,
+    so once a different agent took the stage over no run could ever clear it
+    (`unresolved_ledger._may_clear`).
+    """
     payload = latest_handoff_doc(session, ticket.id)
     if payload is None:
         return []
@@ -479,7 +553,7 @@ def _handoff_signals(session: Session, ticket: Ticket) -> list[VerdictSignal]:
                 item_key=f"handoff:{item.item_key} incomplete",
                 outcome=StageReportStatus.NEEDS_REWORK,
                 producer_agent_id=envelope.from_agent,
-                producer_stage_key="",
+                producer_stage_key=stage_key,
             )
         )
     catalog_keys = _required_catalog_keys(session, ticket, envelope.from_agent, envelope.to_agent)
@@ -494,7 +568,7 @@ def _handoff_signals(session: Session, ticket: Ticket) -> list[VerdictSignal]:
                 item_key=f"handoff:{key} missing",
                 outcome=StageReportStatus.NEEDS_REWORK,
                 producer_agent_id=envelope.from_agent,
-                producer_stage_key="",
+                producer_stage_key=stage_key,
             )
         )
     return signals

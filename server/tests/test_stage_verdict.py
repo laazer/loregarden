@@ -7,6 +7,8 @@ Do not call standing_of.proves.
 
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import logging
 import textwrap
@@ -19,7 +21,9 @@ from loregarden.agents.registry import SPEC_AGENT_ID, UI_DESIGN_AGENT_ID
 from loregarden.agents.stage_context import build_orchestration_context
 from loregarden.models.domain import (
     AgentRun,
+    BlockKind,
     ClassifyRoute,
+    GateOutcome,
     GitBoundary,
     ParallelAgentSpec,
     StageReportStatus,
@@ -46,10 +50,12 @@ from loregarden.services.stage_verdict import (
     claim_from_tool_outcome,
     collect_signals,
     derive_verdict,
+    report_with_verdict,
     routing_outcome,
 )
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session
+from tests.gate_evidence_helpers import commit, record_gate
 
 # --------------------------------------------------------------------------- #
 # Helpers
@@ -435,14 +441,17 @@ def test_producer_fields_do_not_change_ranking():
     assert derive_verdict([fail_sig, pass_sig]).status is StageReportStatus.FAIL
 
 
-def test_handoff_signals_stamp_from_agent_and_empty_stage_key(db_session, tmp_path):
-    """136 R1. Handoff producer is envelope.from_agent; stage_key empty-ok."""
+def test_handoff_signals_stamp_from_agent_and_the_judged_stage(db_session, tmp_path):
+    """136 R1, amended by lg-cycles-one-2852: the producer agent is still
+    envelope.from_agent, but the stage is the one being judged rather than
+    empty. An empty stage key left the name clearable by `from_agent` alone, so
+    nothing could clear it once that agent stopped running the stage."""
     ticket, stage, _ = _ticket(db_session, tmp_path)
     _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="spec")
     signals = _collect(db_session, ticket, stage, agent_id="test_designer")
     handoff = next(s for s in signals if s.item_key == "handoff:test_suite_complete incomplete")
     assert handoff.producer_agent_id == "spec"
-    assert handoff.producer_stage_key == ""
+    assert handoff.producer_stage_key == stage.key
 
 
 def test_claimed_and_folded_signals_stamp_finishing_run(db_session, tmp_path):
@@ -1239,3 +1248,208 @@ def test_a_pair_catalog_is_read_from_the_file(tmp_path):
     path = tmp_path / "catalog.py"
     path.write_text("PAIR_CATALOGS = {'a': ['b']}\n")
     assert _load_pair_catalogs(path) == {"a": ["b"]}
+
+
+# --------------------------------------------------------------------------- #
+# A handoff name is owned by the stage that read the document (lg-cycles-one-2852)
+# --------------------------------------------------------------------------- #
+
+
+def test_incomplete_handoff_signal_carries_the_judged_stage_as_its_producer_stage(
+    db_session, tmp_path
+):
+    """Inverting this back to "" rebinds the name to `from_agent` alone, which is
+    the trap `unresolved_ledger._may_clear` closes: no later run can clear it."""
+    ticket, stage, _ = _ticket(db_session, tmp_path)
+    _handoff(db_session, ticket, [_item(status="incomplete")], from_agent="backend_implementer")
+    signals = collect_signals(
+        db_session,
+        ticket,
+        report=_pass_report(),
+        tool_outcome=None,
+        stage_def=stage,
+        handoff_expected=True,
+        agent_id="spec",
+    )
+    handoff = [signal for signal in signals if signal.source == "handoff"]
+    assert handoff, "an incomplete required item must raise a handoff signal"
+    assert {signal.producer_stage_key for signal in handoff} == {stage.key}
+    assert {signal.producer_agent_id for signal in handoff} == {"backend_implementer"}
+
+
+def test_missing_catalog_key_signal_carries_the_judged_stage_as_its_producer_stage(
+    db_session, tmp_path
+):
+    """The second emit site. A fix applied to only one leaves half the names
+    stuck, and the two sites are 15 lines apart."""
+    repo = tmp_path / "catalog-repo"
+    repo.mkdir()
+    _write_pair_catalog(repo)
+    ticket, stage, _ = _ticket(db_session, tmp_path, repo_path=str(repo))
+    _handoff(db_session, ticket, [_item(status="complete", certainty="inferred")])
+    signals = [
+        signal
+        for signal in collect_signals(
+            db_session,
+            ticket,
+            report=_pass_report(),
+            tool_outcome=None,
+            stage_def=stage,
+            handoff_expected=True,
+            agent_id="spec",
+        )
+        if signal.item_key == "handoff:test_all_runnable missing"
+    ]
+    assert len(signals) == 1
+    assert signals[0].producer_stage_key == stage.key
+
+
+# --------------------------------------------------------------------------- #
+# A held pass goes back to the stage that can clear the name
+# --------------------------------------------------------------------------- #
+
+
+def test_held_pass_reroutes_to_the_stage_that_owns_the_remaining_name():
+    """Rerouting to the stage that just ran, which cannot clear the name, is the
+    loop the reroute budget then spends. The owner is the only reachable target."""
+    verdict = StageVerdict(
+        status=StageReportStatus.NEEDS_REWORK,
+        unresolved=(
+            UnresolvedItem(
+                name="handoff:tests_passing incomplete",
+                producer_agent_id="backend_implementer",
+                producer_stage_key="plan",
+            ),
+        ),
+    )
+    stamped = report_with_verdict(_pass_report(), verdict, current_stage="spec")
+    assert stamped.reroute_to_stage == "plan"
+
+
+def test_held_pass_with_names_from_two_stages_reroutes_to_the_current_stage():
+    """No single owner, so no single target: the fallback must stay in place."""
+    verdict = StageVerdict(
+        status=StageReportStatus.NEEDS_REWORK,
+        unresolved=(
+            UnresolvedItem(name="handoff:a incomplete", producer_stage_key="plan"),
+            UnresolvedItem(name="handoff:b incomplete", producer_stage_key="implement"),
+        ),
+    )
+    stamped = report_with_verdict(_pass_report(), verdict, current_stage="spec")
+    assert stamped.reroute_to_stage == "spec"
+
+
+def test_held_pass_on_a_name_this_stage_owns_still_reroutes_to_this_stage():
+    verdict = StageVerdict(
+        status=StageReportStatus.NEEDS_REWORK,
+        unresolved=(UnresolvedItem(name="evidence:tests missing", producer_stage_key="spec"),),
+    )
+    stamped = report_with_verdict(_pass_report(), verdict, current_stage="spec")
+    assert stamped.reroute_to_stage == "spec"
+
+
+def test_held_pass_on_a_name_with_no_owner_reroutes_to_the_current_stage():
+    verdict = StageVerdict(
+        status=StageReportStatus.NEEDS_REWORK,
+        unresolved=(UnresolvedItem(name="handoff:a incomplete"),),
+    )
+    stamped = report_with_verdict(_pass_report(), verdict, current_stage="spec")
+    assert stamped.reroute_to_stage == "spec"
+
+
+def test_a_blocked_verdict_still_names_no_reroute_target():
+    """The owner rule must not give a blocked verdict somewhere to go."""
+    verdict = StageVerdict(
+        status=StageReportStatus.BLOCKED,
+        unresolved=(UnresolvedItem(name="handoff:a incomplete", producer_stage_key="plan"),),
+    )
+    stamped = report_with_verdict(_pass_report(), verdict, current_stage="spec")
+    assert stamped.reroute_to_stage is None
+
+
+# --------------------------------------------------------------------------- #
+# Signature and source pins carried from lg-verdict-outcome-135/136
+# --------------------------------------------------------------------------- #
+
+
+def test_derive_verdict_is_session_free():
+    """R1 / AC12. derive_verdict has no Session, Ticket, or git in its signature."""
+    params = inspect.signature(derive_verdict).parameters
+    assert "session" not in params
+    assert "ticket" not in params
+    hints = str(inspect.signature(derive_verdict))
+    assert "Session" not in hints
+    assert "Ticket" not in hints
+
+
+def test_collect_signals_requires_agent_id():
+    """Spec checkpoint: agent_id is a required kwarg; not looked up from AgentRun."""
+    params = inspect.signature(collect_signals).parameters
+    assert "agent_id" in params
+    assert params["agent_id"].default is inspect.Parameter.empty
+    assert "stages" not in params
+
+
+def test_collect_signals_does_not_use_standing_of_proves():
+    """R3.6. AC3 is status, not standing_of.proves — factory-killer if copied."""
+    source = Path(__file__).resolve().parents[1] / "loregarden" / "services" / "stage_verdict.py"
+    text = source.read_text(encoding="utf-8")
+    assert "standing_of" not in text
+    assert ".proves" not in text
+
+
+def test_unresolved_context_lines_reads_visible_unresolved():
+    """136 R3 / R11. Prompt assembler reads the ledger, never live derive alone."""
+    path = Path(__file__).resolve().parents[1] / "loregarden" / "agents" / "stage_context.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_unresolved_context_lines"
+    )
+    called = {
+        sub.func.attr if isinstance(sub.func, ast.Attribute) else getattr(sub.func, "id", "")
+        for sub in ast.walk(fn)
+        if isinstance(sub, ast.Call)
+    }
+    assert "visible_unresolved" in called
+
+
+# --------------------------------------------------------------------------- #
+# A check recorded against this exact tree (lg-evidence)
+# Recorded-check signals carried from main (AC10)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status", "block_kind"),
+    [
+        (GateOutcome.FAILED, StageReportStatus.NEEDS_REWORK, None),
+        (GateOutcome.UNAVAILABLE, StageReportStatus.BLOCKED, BlockKind.HARNESS),
+    ],
+)
+def test_a_check_recorded_as_not_passing_on_this_tree_refuses_a_pass(
+    db_session, git_repo, outcome, status, block_kind
+):
+    """AC10: a claimed pass cannot stand over a check recorded against its exact tree."""
+    ticket, stage, _ = _ticket(db_session, git_repo, repo_path=str(git_repo))
+    record_gate(db_session, ticket, outcome, message="E501 line too long", command="ruff")
+    signals = [s for s in _collect(db_session, ticket, stage) if s.source == "recorded_check"]
+    assert [(s.outcome, s.block_kind) for s in signals] == [(status, block_kind)]
+    assert "E501 line too long" in signals[0].detail
+    assert derive_verdict(_collect(db_session, ticket, stage)).status is status
+
+
+def test_a_check_recorded_on_an_earlier_commit_does_not_refuse_a_pass(db_session, git_repo):
+    """AC10: the stage changed the tree; the next gate judges it, not the old record."""
+    ticket, stage, _ = _ticket(db_session, git_repo, repo_path=str(git_repo))
+    record_gate(db_session, ticket, GateOutcome.FAILED, message="E501", command="ruff")
+    commit(git_repo)
+    assert _verdict(db_session, ticket, stage).status is StageReportStatus.PASS
+
+
+def test_a_check_recorded_on_a_dirty_tree_does_not_refuse_a_pass(db_session, git_repo):
+    ticket, stage, _ = _ticket(db_session, git_repo, repo_path=str(git_repo))
+    record_gate(db_session, ticket, GateOutcome.FAILED, message="E501", command="ruff")
+    (git_repo / "fix.txt").write_text("fixed", encoding="utf-8")
+    assert _verdict(db_session, ticket, stage).status is StageReportStatus.PASS

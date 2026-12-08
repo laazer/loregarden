@@ -2,33 +2,47 @@
  * Agent Studio's index: every agent with how its runs have gone, ranked so the
  * one whose prompt most needs reading is on top.
  *
- * Two thresholds, both about not crying wolf. An agent with fewer than
- * `MIN_RUNS_FOR_RATE` finished runs has a rate but not a reliable one (a single
- * failed run is 100%), so it is shown muted and ranks below every agent with
- * enough runs. And a rate is marked as a problem only from `FAILURE_RATE_ALERT`,
- * so the colour lands on the few agents that need it rather than on all of them.
+ * The server observes four outcome rungs on each finished run and sends a Beta
+ * posterior over the three that are not a clean pass: a rate, and a 95% credible
+ * interval around it. This module joins that by slug, ranks on the interval's
+ * LOWER bound, and does no damping of its own — the interval's width is the
+ * damping, and it is 85 percentage points wide for an agent with one run. Two
+ * dampings in series drift, and the drift surfaces as an agent the server calls
+ * unproven that the table ranks first.
+ *
+ * So there is one threshold left, `FAILURE_RATE_ALERT`, and it is about not
+ * crying wolf: a rate is marked as a problem only once its credible lower bound
+ * reaches it, so the colour lands on the few agents that need it.
  */
 
-import type { AgentRunStats, StudioAgent } from "../api/types";
+import type { AgentRunStats, ObservedOutcomeRung, StudioAgent } from "../api/types";
 import type { SortDirection } from "./indexSort";
 
-export const MIN_RUNS_FOR_RATE = 10;
 export const FAILURE_RATE_ALERT = 0.15;
 
 export interface AgentIndexRow {
   agent: StudioAgent;
   runs: number;
-  failed: number;
-  /** Failed over finished runs; null when it has never finished one. */
+  /** Of `runs`, those carrying an observed rung: the posterior's denominator. */
+  graded: number;
+  /** Of `runs`, those with no rung yet. Never in the denominator. */
+  ungraded: number;
+  /** Graded runs on a rung other than a clean pass. */
+  notClean: number;
+  /** Observed not-clean rate over graded runs; null when nothing is graded. */
   rate: number | null;
-  /** True when `rate` rests on enough runs to rank and alert on. */
-  rateReliable: boolean;
+  /** The posterior's 2.5th percentile; null when nothing is graded. */
+  lowerBound: number | null;
+  /** The posterior's 97.5th percentile; null when nothing is graded. */
+  upperBound: number | null;
+  /** The most frequent non-clean rung and its count; null with no such run. */
+  dominantRung: { rung: ObservedOutcomeRung; count: number } | null;
   lastRunAt: string | null;
   /** Where it fails most, and how often; null with no failure. */
   worstStage: { stage: string; failed: number } | null;
 }
 
-export type AgentSortKey = "name" | "runs" | "failed" | "rate" | "worst" | "lastRun";
+export type AgentSortKey = "name" | "runs" | "notClean" | "rate" | "worst" | "lastRun";
 
 export function agentIndexRows(
   agents: readonly StudioAgent[],
@@ -37,14 +51,19 @@ export function agentIndexRows(
   const byId = new Map(stats.map((row) => [row.agent_id, row]));
   return agents.map((agent) => {
     const row = byId.get(agent.slug);
-    const runs = row?.runs ?? 0;
-    const failed = row?.failed ?? 0;
     return {
       agent,
-      runs,
-      failed,
-      rate: runs > 0 ? failed / runs : null,
-      rateReliable: runs >= MIN_RUNS_FOR_RATE,
+      runs: row?.runs ?? 0,
+      graded: row?.graded ?? 0,
+      ungraded: row?.ungraded ?? 0,
+      notClean: row?.not_clean ?? 0,
+      rate: row?.observed_rate ?? null,
+      lowerBound: row?.lower_bound ?? null,
+      upperBound: row?.upper_bound ?? null,
+      dominantRung:
+        row?.dominant_rung != null && row.dominant_rung_count > 0
+          ? { rung: row.dominant_rung, count: row.dominant_rung_count }
+          : null,
       lastRunAt: row?.last_run_at ?? null,
       worstStage:
         row?.worst_stage != null && row.worst_stage_failed > 0
@@ -60,30 +79,42 @@ export function ratePercent(rate: number): number {
 }
 
 /**
- * Compared on the printed percent, not the raw ratio: 44 of 301 is 14.6% and
- * prints as "15%", and a "15%" left unflagged under a 15% rule reads as a bug.
+ * Compared on the printed percent, not the raw ratio: a bound of 14.9% prints
+ * as "15%", and a "15%" left unflagged under a 15% rule reads as a bug.
+ *
+ * Read off the credible lower bound and never the rate: an agent whose single
+ * run was clean has a posterior mean of 25% and a lower bound of ~0%, and
+ * flagging it is the crying-wolf this threshold exists to avoid.
  */
 export function isFailureAlert(row: AgentIndexRow): boolean {
   return (
-    row.rateReliable && row.rate !== null && ratePercent(row.rate) >= ratePercent(FAILURE_RATE_ALERT)
+    row.lowerBound !== null && ratePercent(row.lowerBound) >= ratePercent(FAILURE_RATE_ALERT)
   );
 }
 
-/** The rate as ranked: unreliable and missing rates sort below every reliable one. */
-function rankedRate(row: AgentIndexRow): number {
-  if (row.rate === null) return -2;
-  return row.rateReliable ? row.rate : -1 + row.rate / 2;
+/**
+ * Whether a row has no place in the rate ranking at all. An agent with nothing
+ * graded is not better or worse than a measured one, so it goes to the end of
+ * the table whichever way the column is sorted rather than being interleaved.
+ */
+function unranked(row: AgentIndexRow): number {
+  return row.lowerBound === null ? 1 : 0;
 }
 
 const COMPARE: Record<AgentSortKey, (a: AgentIndexRow, b: AgentIndexRow) => number> = {
   name: (a, b) => a.agent.name.localeCompare(b.agent.name),
   runs: (a, b) => a.runs - b.runs,
-  failed: (a, b) => a.failed - b.failed,
-  rate: (a, b) => rankedRate(a) - rankedRate(b),
+  notClean: (a, b) => a.notClean - b.notClean,
+  // The credible lower bound, never the mean and never the interval's width: a
+  // wide interval is less evidence, not a worse agent.
+  rate: (a, b) => (a.lowerBound ?? 0) - (b.lowerBound ?? 0),
   // By how often it failed there, so the worst single hotspot ranks first.
   worst: (a, b) => (a.worstStage?.failed ?? 0) - (b.worstStage?.failed ?? 0),
   lastRun: (a, b) => (a.lastRunAt ?? "").localeCompare(b.lastRunAt ?? ""),
 };
+
+/** Keys whose un-ranked rows sit at the end in both directions. */
+const RANKED_LAST: Partial<Record<AgentSortKey, true>> = { rate: true };
 
 /** Sorted by `key`; ties go to the agent with more runs, then by name. */
 export function sortAgentRows(
@@ -92,8 +123,10 @@ export function sortAgentRows(
   direction: SortDirection,
 ): AgentIndexRow[] {
   const sign = direction === "ascending" ? 1 : -1;
+  const last = RANKED_LAST[key] ? unranked : () => 0;
   return [...rows].sort(
     (a, b) =>
+      last(a) - last(b) ||
       sign * COMPARE[key](a, b) ||
       b.runs - a.runs ||
       a.agent.name.localeCompare(b.agent.name),

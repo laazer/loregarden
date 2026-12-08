@@ -184,6 +184,7 @@ reference_library.py::topics
 reference_library.py::discover
 reference_library.py::keep
 reference_library.py::drop
+reference_library.py::delete_library_source
 reference_library.py::source_detail
 reference_repos.py::list_reference_repos
 reference_repos.py::add_reference_repo

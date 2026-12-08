@@ -24,6 +24,7 @@ from loregarden.models.domain.work_kinds import kind_for_type
 from loregarden.services.conceptual_transitions import clear_conceptual, mark_conceptual
 from loregarden.services.operations.ticket_writes import TicketCreateArgs, TicketUpdateArgs
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.ticket_relations import TicketRelationService
 from loregarden.services.ticket_service import TicketService
 from pydantic import ValidationError
 from sqlmodel import Session, select
@@ -344,6 +345,12 @@ def test_conceptual_update_judged_on_resulting_state(db_session: Session):
     evidence.state = TicketState.DONE
     db_session.add(evidence)
     db_session.commit()
+    # lg-work-model-2925 AC2: a shared parent makes this a SIBLING, which the
+    # admitted set does not accept — the spike sitting beside the piece is no
+    # evidence that it tried the piece's approach. Migrated to the explicit
+    # `related` edge rather than waived: this test is about the manual-edit
+    # rules downstream of a clear, and it needs a clear that is legal.
+    TicketRelationService(db_session).add_relation(ticket.id, evidence.id, created_by="tester")
     clear_conceptual(
         db_session,
         ticket,

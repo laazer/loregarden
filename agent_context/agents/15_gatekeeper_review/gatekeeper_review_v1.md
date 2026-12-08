@@ -100,14 +100,19 @@ A `blocked` report **must carry `blocked_kind`** — `harness` | `work` | `decis
 
 ---
 
-## Verifying the work
-Run the project's own checks rather than improvising a command:
+## Already checked at the stage boundary
+Do not re-run what the workflow already ran on this change. Before the ticket reached you:
 
-- Server: `task hooks:server` — ruff, ruff format, and `pytest -q -n auto`, mirroring CI.
-- Client: `task hooks:client` — oxlint, tsc, and jest.
+- **Every command in the workspace's orchestration profile** (`gates.commands` in
+  `agent_context/orchestration/<workspace_slug>.yaml` in the loregarden checkout) ran at every
+  stage boundary, and the ticket only advances past one when they pass. In loregarden they are
+  ruff, ruff format and oxlint; the organization, silent-failure, UX, theme, type-scale, motion
+  and reachability gates; mypy on the changed Python; and the client's `tsc` type check.
+- **Each acceptance criterion's tests** were rerun at HEAD by the check before the gate.
 
-Do **not** run the server suite serially (`pytest tests/`). It takes ~640s that way against
-~110s under `-n auto`, which does not fit this agent's run budget: two gate runs have already
-been killed mid-suite by the run timeout, losing the review along with them. Budget the whole
-run, not just the command — if a check cannot finish inside the time available, say so in the
-review rather than starting it and being killed partway.
+So do not run `task hooks:server`, `task hooks:client`, a command the profile already runs, or
+the full suite.
+They repeat a verdict the workflow already has, and the suite does not fit this agent's run
+budget: two gate runs were killed mid-suite and lost the review with it. To check a behavior
+yourself, run the narrow test that reaches it, as `agent_context/agents/common_assets/test_selection_v1.md`
+describes, and say in the review what you ran.

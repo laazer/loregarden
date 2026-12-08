@@ -18,6 +18,7 @@ from loregarden.db.session import get_session, init_db
 from loregarden.main import BootMode, app
 from loregarden.models.domain import Workspace
 from loregarden.services import (
+    claude_rate_limit_events,
     claude_session_usage,
     codex_discovery,
     discovery_cache,
@@ -57,7 +58,8 @@ from tests.worktree_helpers import seed_stage_report_contract
 
 # Every git a test runs, in-process or in a subprocess, sees CI's config, not the
 # developer's: no global identity, default branch or excludes. `run_git` keeps
-# these two variables (it scrubs only repo bindings and GIT_CONFIG_KEY_/VALUE_).
+# these two variables (it scrubs repo bindings, GIT_CONFIG_KEY_/VALUE_ and
+# GIT_CONFIG_PARAMETERS, none of which these are).
 os.environ["GIT_CONFIG_GLOBAL"] = str(Path(__file__).with_name("hermetic.gitconfig"))
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 
@@ -104,6 +106,7 @@ _ENGINE_BINDINGS = (
     "loregarden.services.drain.engine",
     "loregarden.services.integration_branch_health.engine",
     "loregarden.services.tree_publish_scheduler.engine",
+    "loregarden.services.waiting_tree_check.engine",
     "loregarden.services.process_identity.engine",
     "loregarden.services.run_cancellation.engine",
     "loregarden.services.run_lease.engine",
@@ -235,6 +238,30 @@ def scrub_ambient_git_env(monkeypatch):
     """
     for name in GIT_LOCATION_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+
+
+#: `run_log_dir` as `loregarden.config` resolved it at import, before
+#: `isolate_run_log_dir` replaces it in every test.
+_RESOLVED_RUN_LOG_DIR = settings.run_log_dir
+
+
+@pytest.fixture
+def resolved_run_log_dir():
+    """The real `run_log_dir`, for a test of how the setting resolves."""
+    return _RESOLVED_RUN_LOG_DIR
+
+
+@pytest.fixture(autouse=True)
+def isolate_run_log_dir(tmp_path, monkeypatch):
+    """Keep every detached run's files in this test's own directory.
+
+    Only a few test files isolated it themselves, so the rest wrote fake-agent
+    transcripts into the operator's real `data/run-logs`: 35,376 of them by
+    2026-12-07 (lg-workflow-integrity-3070). A test that wants its own path
+    still patches it over this one; one that checks the real value asks for
+    `resolved_run_log_dir`.
+    """
+    monkeypatch.setattr(settings, "run_log_dir", tmp_path / "run-logs")
 
 
 @pytest.fixture(autouse=True)
@@ -399,6 +426,13 @@ def no_live_usage_providers(monkeypatch, tmp_path, isolated_db):
     )
     monkeypatch.setattr(
         claude_session_usage, "session_key_file_path", lambda: tmp_path / "empty-data" / "key"
+    )
+    # Every run that records usage writes its rate_limit_event readings here,
+    # and the usage fallback reads them back; neither may touch the live file.
+    monkeypatch.setattr(
+        claude_rate_limit_events,
+        "observed_path",
+        lambda: tmp_path / "empty-data" / claude_rate_limit_events.OBSERVED_FILENAME,
     )
     monkeypatch.setattr(usage_service, "_read_cursor_access_token", lambda: None)
     transcript_token_index.reset_index()

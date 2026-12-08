@@ -1444,7 +1444,7 @@
 }
 
 .lg-primitive-ticket-title-sep {
-  color: var(--bd2);
+  color: var(--txm);
 }
 
 .lg-primitive-ticket-v6-meta,
@@ -1498,7 +1498,7 @@
 }
 
 .lg-primitive-ticket-sep {
-  color: var(--bd2);
+  color: var(--txm);
 }
 
 .lg-primitive-ticket-slug {

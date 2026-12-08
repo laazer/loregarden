@@ -11,7 +11,7 @@ from loregarden.agents.cli_adapters import (
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
-from loregarden.agents.evidence_context import build_evidence_ledger
+from loregarden.agents.evidence_context import ticket_evidence_ledger
 from loregarden.agents.executors.dirty_checkout import park_on_dirty_checkout
 from loregarden.agents.executors.dispatch_warnings import (
     warn_before_run,
@@ -48,6 +48,7 @@ from loregarden.agents.prompt_blocks import (
     AGENT_ROLE_HEADING,
     ROLE_BODY_CAP,
     PromptTruncation,
+    no_diff_body,
     raw_block,
     titled_block,
 )
@@ -75,7 +76,7 @@ from loregarden.services.cli_settings import get_ticket_orchestration_runtime
 from loregarden.services.code_map import code_map_reference
 from loregarden.services.compatibility_posture import resolve_compatibility_posture
 from loregarden.services.dispatch_key import executed_once
-from loregarden.services.evidence import FULL_SUITE_EVIDENCE_KIND
+from loregarden.services.evidence import FULL_SUITE_EVIDENCE_KIND, FULL_SUITE_SKILL
 from loregarden.services.exit_action_dispatch import assign_dispatch_exit_actions
 from loregarden.services.finding_bar import is_judging
 from loregarden.services.git_boundary import read_boundary, stamp_run_boundary
@@ -102,7 +103,14 @@ from loregarden.services.run_errors import (
     RunTimeout,
     agent_timeout_message,
 )
-from loregarden.services.run_failure import CHECKOUT_FAILED_PREFIX
+from loregarden.services.run_failure import (
+    CHECKOUT_FAILED_PREFIX,
+    RUN_SETUP_FAILED_PREFIX,
+    SPAWN_FAILED_PREFIX,
+    UNKNOWN_AGENT_PREFIX,
+    UNKNOWN_WORKSPACE_PREFIX,
+    WORKSPACE_MISSING_PREFIX,
+)
 from loregarden.services.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.spec_snapshot import stamp_run_spec
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
@@ -132,10 +140,6 @@ logger = logging.getLogger(__name__)
 # keeps streaming, it may run until an absolute ceiling of this multiple of that
 # budget, so a long-but-progressing test run is no longer killed mid-progress
 # while a chatty runaway is still bounded.
-# The skill whose stage runs the full regression suite; it is told to record its
-# green result as commit-scoped evidence. Consumers reuse that via the general
-# evidence ledger (build_evidence_ledger), so only the producer is keyed on skill.
-_FULL_SUITE_SKILL = "run_tests"
 
 
 def _stage_phrase(run: AgentRun) -> str:
@@ -243,7 +247,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=f"Unknown agent: {run.agent_id}",
+                stderr=f"{UNKNOWN_AGENT_PREFIX}{run.agent_id}",
                 advance_workflow=advance_workflow,
             )
 
@@ -252,7 +256,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=f"Unknown workspace for ticket: {ticket.id}",
+                stderr=f"{UNKNOWN_WORKSPACE_PREFIX}{ticket.id}",
                 advance_workflow=advance_workflow,
             )
 
@@ -262,7 +266,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=f"Workspace repo path does not exist: {workspace_root}",
+                stderr=f"{WORKSPACE_MISSING_PREFIX}{workspace_root}",
                 advance_workflow=advance_workflow,
             )
 
@@ -320,7 +324,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=str(exc),
+                stderr=f"{RUN_SETUP_FAILED_PREFIX}{exc}",
                 advance_workflow=advance_workflow,
             )
         with tempfile.TemporaryDirectory(prefix="loregarden-run-") as tmp:
@@ -359,7 +363,7 @@ class CliAgentExecutor:
                 return self.orchestration.complete_run(
                     run,
                     status=RunStatus.FAILED,
-                    stderr=str(exc),
+                    stderr=f"{RUN_SETUP_FAILED_PREFIX}{exc}",
                     advance_workflow=advance_workflow,
                 )
 
@@ -472,7 +476,7 @@ class CliAgentExecutor:
                 return self.orchestration.complete_run(
                     run,
                     status=RunStatus.FAILED,
-                    stderr=f"Failed to spawn agent CLI: {exc}",
+                    stderr=f"{SPAWN_FAILED_PREFIX}{exc}",
                     advance_workflow=advance_workflow,
                 )
 
@@ -712,7 +716,7 @@ class CliAgentExecutor:
         most-travelled path in the app (lg-milestone-that-918).
 
         It is lazy on purpose, not hoisted. `resolve_target_branch` is a *write*
-        (`ensure_integration_branch`, `_refresh_from_tips`, and behind them a
+        (`ensure_integration_branch`, `refresh_from_tips`, and behind them a
         blocking merge turn that files an inbox card), and three dispatch paths
         need the answer zero times — among them the dirty-park path, where the
         run never starts. Nothing resolves until a consumer asks.
@@ -887,7 +891,7 @@ class CliAgentExecutor:
         The *consumer* side — a later stage reusing this instead of re-running —
         lives in the general evidence ledger (`build_evidence_ledger`), not here.
         """
-        if skill_name != _FULL_SUITE_SKILL:
+        if skill_name != FULL_SUITE_SKILL:
             return ""
         return (
             "When the full suite passes, record it as reusable proof so a later stage "
@@ -1055,7 +1059,7 @@ class CliAgentExecutor:
         is_verify = stage_def is not None and stage_def.stage_type == VERIFY_STAGE_TYPE
         is_synthesis = skill_name == SYNTHESIS_SKILL
         full_suite_note = self._full_suite_producer_note(skill_name)
-        evidence_ledger = build_evidence_ledger(self.session, ticket, tree, is_verify=is_verify)
+        evidence_ledger = ticket_evidence_ledger(self.session, ticket, tree, is_verify=is_verify)
 
         # Ordered prompt blocks. Add a section by inserting a block here rather
         # than threading another conditional through the assembly; each block
@@ -1084,9 +1088,9 @@ class CliAgentExecutor:
                 "## Out of scope",
                 "\n".join(f"- {item}" for item in load_criteria(ticket.out_of_scope_json)),
             ),
-            # The branch is empty on purpose: the work, and its evidence, are
-            # elsewhere, so a stage reading the diff reads this instead.
-            titled_block("## No diff by design", ticket.no_diff_reason),
+            # The branch is empty on purpose (control-plane state, or another
+            # repository), so this is what a stage reading the diff reads.
+            titled_block("## No diff by design", no_diff_body(ticket.no_diff_reason)),
             # High in the prompt: these govern whether the agent runs or re-runs
             # work, so they must land before the role text that tells it to.
             titled_block("## Full test suite", full_suite_note),

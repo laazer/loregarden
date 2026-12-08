@@ -86,10 +86,23 @@ def refusal_message(ticket: Ticket, stage_key: str, missing: list[MissingInput])
 
 
 def block_line(stage_key: str, missing: list[MissingInput]) -> str:
-    """The short form for `ticket.blocking_issues`, which holds 200 characters inline.
+    """The short form for `ticket.blocking_issues`, whose first line is what an
+    operator reads on the board (`TicketAttention`, clamped at 140 characters).
 
     The full message, with each remedy, is the decision's reason on the history rail.
+
+    When the diff is the only thing missing, the line says what is wrong rather
+    than only naming the input: the DECISION card's picks are the action and the
+    ticket page already offers Open timeline, so the generic trailing sentence
+    is spent characters the 140 has no room for. When another input is also
+    missing, the generic line stands — the operator's first move is then to
+    write the criteria, not to argue about the diff.
     """
+    if [entry.input for entry in missing] == [StageInput.DIFF]:
+        return (
+            f"'{stage_key}' was not started: missing diff — no change on the branch, "
+            "and no reason declared, so this reads as work not produced."
+        )
     names = ", ".join(entry.input.value for entry in missing)
     return f"'{stage_key}' was not started: missing {names}. The history says what to do."
 
@@ -104,9 +117,11 @@ def _diff_missing(session: Session, ticket: Ticket, stage_key: str) -> MissingIn
 
     None also when that cannot be told: no worktree with a parent, a parent git
     cannot name, or git failing. Those warn and let the stage run. And None when
-    the ticket says why its branch changes nothing (`no_diff_reason`): its work
-    lands elsewhere, and an empty branch is then the answer `work_landed`
-    already holds as landed, not an input gone missing.
+    the ticket says why its branch changes nothing (`no_diff_reason`): its
+    deliverable is not the tree — control-plane state in this repository (an
+    artifact revision, a ticket edit, a workflow-template change) or another
+    repository — and an empty branch is then the answer `work_landed` already
+    holds as landed, not an input gone missing.
     """
     if ticket.no_diff_reason:
         return None
@@ -147,10 +162,17 @@ def _diff_missing(session: Session, ticket: Ticket, stage_key: str) -> MissingIn
         return None
     return MissingInput(
         StageInput.DIFF,
-        f"the branch has no change against {checkout.parent_branch} (merge-base {base[:9]})",
-        "Re-run the stage that writes the code, or close the ticket if nothing needed changing. "
-        "If its work lands in another repository by design, say so with loregarden_update_ticket "
-        "no_diff_reason=<why> and requeue the ticket.",
+        # Which of the two cases this is: work not produced yet, or a ticket
+        # whose deliverable was never going to be the tree. The clause after
+        # "so" is the half an operator cannot infer from the branch alone.
+        f"the branch has no change against {checkout.parent_branch} (merge-base {base[:9]}), "
+        "and the ticket declares no reason for that, so this reads as work not yet produced "
+        "rather than a ticket whose deliverable is not the tree",
+        "Re-run the stage that writes the code, or close the ticket if nothing needed "
+        "changing. If this ticket's deliverable is not the tree — control-plane state "
+        "(an artifact revision, a ticket edit, a workflow-template change) or another "
+        "repository — say so with loregarden_update_ticket no_diff_reason=<why> and "
+        "requeue the ticket.",
     )
 
 
