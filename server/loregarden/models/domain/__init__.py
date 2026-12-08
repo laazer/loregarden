@@ -5,6 +5,7 @@ Everything is re-exported here so ``from loregarden.models.domain import X``
 continues to work unchanged.
 """
 
+from loregarden.models.domain.appetite_enums import *  # noqa: F401,F403
 from loregarden.models.domain.asserted_not_proven_enums import *  # noqa: F401,F403
 from loregarden.models.domain.autopilot_timing import *  # noqa: F401,F403
 from loregarden.models.domain.block_kinds import *  # noqa: F401,F403
@@ -18,6 +19,7 @@ from loregarden.models.domain.checkout_enums import *  # noqa: F401,F403
 from loregarden.models.domain.code_signal_enums import *  # noqa: F401,F403
 from loregarden.models.domain.code_signal_tables import *  # noqa: F401,F403
 from loregarden.models.domain.criterion_tables import *  # noqa: F401,F403
+from loregarden.models.domain.cycle_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.discovery_tables import *  # noqa: F401,F403
 from loregarden.models.domain.disk_tables import *  # noqa: F401,F403
 from loregarden.models.domain.docker_tables import *  # noqa: F401,F403
@@ -25,6 +27,7 @@ from loregarden.models.domain.doctor_enums import *  # noqa: F401,F403
 from loregarden.models.domain.enums import *  # noqa: F401,F403
 from loregarden.models.domain.enums_capacity import *  # noqa: F401,F403
 from loregarden.models.domain.enums_exit_actions import *  # noqa: F401,F403
+from loregarden.models.domain.estimate_sizes import *  # noqa: F401,F403
 from loregarden.models.domain.evidence_enums import *  # noqa: F401,F403
 from loregarden.models.domain.gate_eval_kinds import *  # noqa: F401,F403
 from loregarden.models.domain.git_tables import *  # noqa: F401,F403
@@ -71,6 +74,7 @@ from loregarden.models.domain.symbol_map_enums import *  # noqa: F401,F403
 from loregarden.models.domain.symbol_map_tables import *  # noqa: F401,F403
 from loregarden.models.domain.tables import *  # noqa: F401,F403
 from loregarden.models.domain.ticket_import_schemas import *  # noqa: F401,F403
+from loregarden.models.domain.ticket_studio_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.toolchain_enums import *  # noqa: F401,F403
 from loregarden.models.domain.view_save_enums import *  # noqa: F401,F403
 from loregarden.models.domain.work_item_types import *  # noqa: F401,F403
