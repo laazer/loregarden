@@ -154,6 +154,30 @@ LIVE_ORCHESTRATION_STATUSES: tuple[OrchestrationRunStatus, ...] = (
 )
 
 
+def _reject_if_ticket_busy(ticket: Ticket, target_key: str) -> None:
+    """Refuse to start when something is already in flight on this ticket.
+
+    Re-entering the stage that is already RUNNING is the one exception —
+    that is a parallel member or a re-dispatch of the same stage.
+
+    A triage turn is deliberately not "something in flight" here. Baxter is
+    the operator's conversation about a ticket, not a stage: it runs no
+    stage and completes none, so nothing it does can advance or settle the
+    work a stage run is starting. Blocking on it refused the operator's own
+    ticket precisely when they were talking about it — including
+    `loregarden_begin_external_stage`, which spawns no process at all and is
+    only asking the control plane to record a checkout for a harness already
+    running in someone's terminal. See `find_active_stage_run`, which draws
+    the same line for the requeue path and for the same reason.
+    """
+    if ticket.workflow_stage_status in (StageStatus.RUNNING, StageStatus.AWAITING):
+        if not (
+            ticket.workflow_stage_status == StageStatus.RUNNING
+            and target_key == ticket.workflow_stage_key
+        ):
+            raise ValueError("Current stage must complete before advancing")
+
+
 class OrchestrationService:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -807,29 +831,6 @@ class OrchestrationService:
         )
         return created is not None
 
-    def _reject_if_ticket_busy(self, ticket: Ticket, target_key: str) -> None:
-        """Refuse to start when something is already in flight on this ticket.
-
-        Re-entering the stage that is already RUNNING is the one exception —
-        that is a parallel member or a re-dispatch of the same stage.
-
-        A triage turn is deliberately not "something in flight" here. Baxter is
-        the operator's conversation about a ticket, not a stage: it runs no
-        stage and completes none, so nothing it does can advance or settle the
-        work a stage run is starting. Blocking on it refused the operator's own
-        ticket precisely when they were talking about it — including
-        `loregarden_begin_external_stage`, which spawns no process at all and is
-        only asking the control plane to record a checkout for a harness already
-        running in someone's terminal. See `find_active_stage_run`, which draws
-        the same line for the requeue path and for the same reason.
-        """
-        if ticket.workflow_stage_status in (StageStatus.RUNNING, StageStatus.AWAITING):
-            if not (
-                ticket.workflow_stage_status == StageStatus.RUNNING
-                and target_key == ticket.workflow_stage_key
-            ):
-                raise ValueError("Current stage must complete before advancing")
-
     def _resolve_run_target(self, ticket: Ticket, stage_key: str | None) -> _RunTarget:
         """Resolve the stage a run would start on, refusing if it may not start.
 
@@ -847,7 +848,7 @@ class OrchestrationService:
             if not target_key:
                 raise ValueError("Workflow has no stages")
 
-        self._reject_if_ticket_busy(ticket, target_key)
+        _reject_if_ticket_busy(ticket, target_key)
 
         stage_def = next((s for s in stages if s.key == target_key), None)
         if not stage_def:
@@ -998,6 +999,13 @@ class OrchestrationService:
             set_stage_status(ticket, instance, target.stages, target_key, StageStatus.RUNNING)
         self.session.add(ticket)
         self.session.add(instance)
+        if parent is not None:
+            # The orchestration names the stage it is running, in the same commit
+            # as the run. Nothing on the builtin path wrote it, so a run read as
+            # sitting on the stage it began on for its whole life
+            # (lg-workflow-integrity-3072).
+            parent.current_stage_key = target_key
+            self.session.add(parent)
         # Not committed here: the stage reads RUNNING in the same commit that
         # writes its run (`commit_keyed_run` below). Committed apart, anything
         # raising in between left a stage running with no run behind it

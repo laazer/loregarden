@@ -783,12 +783,13 @@ class BuiltinOrchestrator:
         loop (workflow just finished, or the gate auto-resolved), else the
         `orch_run` to return now.
         """
+        # Every agentless stage, not only the terminal one: landing runs the
+        # tree's verify suite, which takes minutes, and a human gate can wait
+        # days. Left on the last agent stage, the run read as idle there.
+        orch_run.current_stage_key = target_key
+        self.session.add(orch_run)
+        self.session.commit()
         if is_terminal_stage(stage_def):
-            # Landing runs the tree's verify suite, which takes minutes. Left on
-            # the last agent stage, the run read as idle there the whole time.
-            orch_run.current_stage_key = target_key
-            self.session.add(orch_run)
-            self.session.commit()
             self.orch.finalize_workflow(ticket)
             self.session.refresh(ticket)
             return None
