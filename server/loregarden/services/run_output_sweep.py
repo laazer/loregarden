@@ -21,9 +21,12 @@ What is removed, per file:
   finished more than `SETTLED_GRACE` ago;
 - every file of a stem no row names, older than `ORPHAN_GRACE`.
 
-A run that is queued, running or awaiting permission is never touched, and
-neither is a file whose name is not a run file (`session-prompts/`, anything
-else an operator put there).
+A run file is `<run_code>-<id8>.<ext>`, and `run_code` is any string a caller
+chose (`run_precedence` in a test), not only `run_<hex>`; a stem ending in
+`RESUME_STEM_SUFFIX` belongs to the run it resumed. A run that is queued,
+running or awaiting permission is never touched, and neither is a file whose
+name is not a run file (`session-prompts/`, anything else an operator put
+there).
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ from loregarden.config import settings
 from loregarden.models.domain import AgentRun, InvariantReentry, RunStatus
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.run_output_files import run_file_stem
+from loregarden.services.run_output_files import RESUME_STEM_SUFFIX, run_file_stem
 from sqlalchemy import select
 from sqlmodel import Session, col
 
@@ -59,9 +62,7 @@ ENV_GRACE = timedelta(hours=1)
 REPAIR_BATCH = 5_000
 
 _SETTLED = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
-_RUN_FILE = re.compile(
-    r"^(?P<code>run_[0-9a-f]+)-(?P<id8>[0-9a-f]{8})\.(?P<ext>out|err|rc|prompt|env)$"
-)
+_RUN_FILE = re.compile(r"^(?P<code>run_.+?)-(?P<id8>[0-9a-f]{8})\.(?P<ext>out|err|rc|prompt|env)$")
 _LOOKUP_CHUNK = 500
 
 
@@ -74,23 +75,25 @@ class _RunFile:
     modified: datetime
 
 
+def _owner(path: Path, modified: datetime) -> _RunFile | None:
+    """The run file at `path`, keyed by the run that owns it, or None."""
+    match = _RUN_FILE.match(path.name)
+    if match is None:
+        return None
+    code = match["code"].removesuffix(RESUME_STEM_SUFFIX)
+    return _RunFile(path, f"{code}-{match['id8']}", code, match["ext"], modified)
+
+
 def _run_files(root: Path) -> list[_RunFile]:
     found: list[_RunFile] = []
     with os.scandir(root) as entries:
         for entry in entries:
-            match = _RUN_FILE.match(entry.name)
-            if match is None or not entry.is_file(follow_symlinks=False):
+            if _RUN_FILE.match(entry.name) is None or not entry.is_file(follow_symlinks=False):
                 continue
             modified = datetime.fromtimestamp(entry.stat(follow_symlinks=False).st_mtime, tz=UTC)
-            found.append(
-                _RunFile(
-                    path=Path(entry.path),
-                    stem=f"{match['code']}-{match['id8']}",
-                    run_code=match["code"],
-                    ext=match["ext"],
-                    modified=modified,
-                )
-            )
+            file = _owner(Path(entry.path), modified)
+            if file is not None:
+                found.append(file)
     return found
 
 
@@ -167,20 +170,22 @@ def remove_stale_run_output_files(session: Session, violations: Sequence[Violati
     batch = violations[:REPAIR_BATCH]
     root = Path(settings.run_log_dir)
     paths = [Path(v.subject_id) for v in batch]
-    matched = [(p, _RUN_FILE.match(p.name)) for p in paths if p.parent == root]
-    states = _runs_by_stem(session, (m["code"] for _, m in matched if m is not None))
-    now = utcnow()
-    removed = 0
-    for path, match in matched:
-        if match is None:
+    files: list[_RunFile] = []
+    for path in paths:
+        if path.parent != root or _RUN_FILE.match(path.name) is None:
             continue
         try:
             modified = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
         except FileNotFoundError:  # silent-ok: already gone is the state this repair wants
             continue
-        file = _RunFile(
-            path, f"{match['code']}-{match['id8']}", match["code"], match["ext"], modified
-        )
+        file = _owner(path, modified)
+        if file is not None:
+            files.append(file)
+    states = _runs_by_stem(session, (f.run_code for f in files))
+    now = utcnow()
+    removed = 0
+    for file in files:
+        path = file.path
         # Re-judged, not trusted from detection: a row may have appeared since.
         if _removable(file, states.get(file.stem), now) is None:
             continue
