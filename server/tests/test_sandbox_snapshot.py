@@ -1890,7 +1890,7 @@ def test_a_symlinked_into_pointing_at_the_live_directory_still_refuses(tmp_path,
 
     resolved = str(live.resolve())
     assert str(raised.value) == DATABASE_REFUSAL.format(source=resolved, target=resolved)
-    assert "link" not in str(raised.value), "the message names the typed path, not the real one"
+    assert str(link) not in str(raised.value), "the message names the typed path, not the real one"
     assert _read(live) == "IRREPLACEABLE"
 
 
@@ -1915,7 +1915,7 @@ def test_a_symlinked_into_pointing_at_the_live_memory_root_still_refuses(tmp_pat
     assert str(raised.value) == MEMORY_REFUSAL.format(
         source_root=resolved_root, memory_root=resolved_root
     )
-    assert "link" not in str(raised.value)
+    assert str(link) not in str(raised.value)
     assert _read(base) == "BASE-GRAPH"
     assert _read(root / "loregarden" / "memory.db") == "loregarden"
 
