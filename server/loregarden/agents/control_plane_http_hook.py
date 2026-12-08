@@ -13,7 +13,7 @@ command text, so it stops an agent that follows the denial message's old advice
 rather than one set on routing around it; `mcp.tool_ids` says the same of the
 tool policy it backs up.
 
-Wired in by ``agent_hook_settings.stage_run_hook_settings``; run as
+Wired in by ``cli_hook_settings.stage_run_hook_settings``; run as
 ``python -m loregarden.agents.control_plane_http_hook <api-base-url>``.
 """
 
