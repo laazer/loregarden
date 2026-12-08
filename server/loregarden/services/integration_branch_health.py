@@ -73,7 +73,7 @@ class BranchHealth:
     conflicted_files: tuple[str, ...]
 
 
-def _tips(repo_root: Path, base: str) -> dict[str, str]:
+def integration_tips(repo_root: Path, base: str) -> dict[str, str]:
     result = run_git(
         [
             "for-each-ref",
@@ -98,7 +98,7 @@ def _tips(repo_root: Path, base: str) -> dict[str, str]:
     return tips
 
 
-def _roots(session: Session, workspace: Workspace, slugs: list[str]) -> dict[str, Ticket]:
+def tree_roots(session: Session, workspace: Workspace, slugs: list[str]) -> dict[str, Ticket]:
     """Each slug's root ticket. `integration_branch_for` uses the external id,
     or the first 8 characters of the id when there is none."""
     found: dict[str, Ticket] = {}
@@ -164,7 +164,7 @@ def refuse_closing_conflicted(session: Session, approval: Approval) -> None:
     if not (repo_root / ".git").exists():
         return
     base = base_branch(workspace)
-    tips = _tips(repo_root, base)
+    tips = integration_tips(repo_root, base)
     base_sha = tips.pop(base, "")
     branch = next((name for name in tips if conflict_card_title(name, base) == approval.title), "")
     if not branch or not base_sha:
@@ -191,12 +191,12 @@ def check_workspace(session: Session, workspace: Workspace) -> list[BranchHealth
     if not (repo_root / ".git").exists():
         return []
     base = base_branch(workspace)
-    tips = _tips(repo_root, base)
+    tips = integration_tips(repo_root, base)
     base_sha = tips.pop(base, "")
     if not base_sha or not tips:
         return []
     slugs = [name.removeprefix(INTEGRATION_PREFIX) for name in tips]
-    roots = _roots(session, workspace, slugs)
+    roots = tree_roots(session, workspace, slugs)
 
     report: list[BranchHealth] = []
     for branch, branch_sha in sorted(tips.items()):
