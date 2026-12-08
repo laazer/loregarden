@@ -172,7 +172,9 @@ def latest_finished(session: Session, workspace_id: str) -> WorkspaceCanaryRun |
             WorkspaceCanaryRun.workspace_id == workspace_id,
             WorkspaceCanaryRun.status != CanaryStatus.RUNNING,
         )
-        .order_by(col(WorkspaceCanaryRun.started_at).desc())
+        # By night, not start time: a missed night is stamped with its night's
+        # start, and a late canary starts hours after its night does.
+        .order_by(col(WorkspaceCanaryRun.night).desc())
     ).first()
 
 
@@ -180,6 +182,7 @@ def check_nightly_canary(session: Session, workspace: Workspace, _repo_root) -> 
     """The doctor's half: the last finished canary, named by where it stopped and what it cost.
 
     FAIL when it failed (the same stage and cause the card carries), WARN when
+    its night was missed (no canary started, so the last pass is not current) or
     it passed but its tickets could not be purged, PASS otherwise.
     """
     profile = resolve_orchestration_profile(workspace)
@@ -193,6 +196,16 @@ def check_nightly_canary(session: Session, workspace: Workspace, _repo_root) -> 
         return DoctorFinding(
             check=DoctorCheck.NIGHTLY_CANARY,
             finding=f"No nightly canary has finished for {workspace.slug} yet.",
+        )
+    if run.status is CanaryStatus.MISSED:
+        return DoctorFinding(
+            check=DoctorCheck.NIGHTLY_CANARY,
+            status=DoctorStatus.WARN,
+            finding=f"The {run.night} canary for {workspace.slug} never started. {run.cause}",
+            remediation=(
+                "Keep the server running, and the machine awake, for part of each day: a night "
+                "the server is back for starts late. This clears when the next canary finishes."
+            ),
         )
     if run.status is CanaryStatus.FAILED:
         return DoctorFinding(
