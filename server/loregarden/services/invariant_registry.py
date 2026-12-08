@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.answered_question_blocks import ANSWERS_OUTRANK_THE_ASKING_RUN
 from loregarden.services.block_cause import BLOCK_REASONS_NAME_A_CAUSE
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
@@ -73,6 +74,7 @@ from loregarden.services.landing_refused import landings_retried_on_refused_tips
 from loregarden.services.landing_repair_invariant import FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN
 from loregarden.services.landing_survival_checks import landings_lost_from_their_branch
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
+from loregarden.services.launch_length_invariant import NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH
 from loregarden.services.learning_ledger_invariants import (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
@@ -1362,6 +1364,7 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
+    NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
@@ -1447,6 +1450,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
+    ANSWERS_OUTRANK_THE_ASKING_RUN,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,

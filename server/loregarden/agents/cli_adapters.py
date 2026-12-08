@@ -418,8 +418,8 @@ def _claude_terminal_handoff_invocation(
         # to type something instead of starting on the stage immediately. This must come
         # before --model/--mcp-config below: claude's arg parser mis-resolves --mcp-config's
         # value to whichever bare positional comes *last* in argv, so a positional dropped in
-        # after --mcp-config gets mistaken for its value (matches _claude_print_invocation's
-        # ordering, which places its prompt positional before the flag block for this reason).
+        # after --mcp-config gets mistaken for its value. A constant this short is safe in
+        # argv; a stage run's prompts travel on stdin instead (`_claude_print_invocation`).
         os.environ.get("LOREGARDEN_CLAUDE_USER_PROMPT", DEFAULT_CLAUDE_USER_PROMPT),
     ]
     _append_model_flag(argv, claude_model)
@@ -578,6 +578,19 @@ def _claude_print_invocation(
     claude_effort: str = "",
     run_id: str = "",
 ) -> CliInvocation:
+    """A detached `claude -p` stage run.
+
+    **The user prompt travels on stdin, never in argv**, for the reason
+    `_cursor_print_invocation` gives: a stage run is spawned in a tmux pane, and
+    tmux refuses a `new-session` command past ~16-20k characters. The fresh
+    turn's prompt is a short constant, but `claude_resume_invocation` puts a
+    rework round's accumulated feedback in the same place, and five rounds of
+    it took blob-sprite-studio-224's visual-review resume to a 25 924-character
+    command that died at spawn (`tmux said: command too long`). `claude -p`
+    reads its prompt from stdin when no positional is given; `agent_spawn`
+    writes `stdin_prompt` to the run's prompt file and the wrapper redirects
+    from it. The system prompt already travels as a file.
+    """
     output_format = os.environ.get("LOREGARDEN_CLAUDE_OUTPUT_FORMAT", settings.claude_output_format)
     argv = [
         _bin("claude", "LOREGARDEN_CLAUDE_BIN"),
@@ -590,7 +603,6 @@ def _claude_print_invocation(
         str(workspace_root),
         "--append-system-prompt-file",
         str(prompt_file),
-        os.environ.get("LOREGARDEN_CLAUDE_USER_PROMPT", DEFAULT_CLAUDE_USER_PROMPT),
     ]
     if output_format == "stream-json":
         # `-p --output-format stream-json` requires verbose mode, and partial
@@ -604,6 +616,7 @@ def _claude_print_invocation(
     )
     return CliInvocation(
         argv=argv,
+        stdin_prompt=os.environ.get("LOREGARDEN_CLAUDE_USER_PROMPT", DEFAULT_CLAUDE_USER_PROMPT),
         env=dict(ISOLATED_CLAUDE_ENV),
         use_prompt_file=True,
         adapter="claude",
@@ -721,19 +734,19 @@ def claude_resume_invocation(
     turn without it would lose the stage contract. ``system_prompt_file``, when
     given, replaces that file: it is the prompt the session started under
     (`session_prompt`), and passing it back unchanged keeps the session's cached
-    history valid. Print mode replaces the fixed user prompt with ``prompt``;
-    interactive mode leaves argv's prompt alone, since the permission bridge
-    sends ``prompt`` as the session's next message.
+    history valid. Print mode replaces the fixed user prompt with ``prompt`` on
+    stdin, never in argv: ``prompt`` is every earlier round's rework feedback,
+    which grows past tmux's command limit (see `_claude_print_invocation`).
+    Interactive mode leaves argv alone, since the permission bridge sends
+    ``prompt`` as the session's next message.
     """
     argv = list(invocation.argv)
     if system_prompt_file is not None:
         argv[argv.index("--append-system-prompt-file") + 1] = str(system_prompt_file)
     if not invocation.interactive:
-        user_prompt = argv.index("--append-system-prompt-file") + 2
-        argv[user_prompt] = prompt
         after_print = argv.index("-p") + 1
         argv[after_print:after_print] = ["--resume", session_id]
-        return replace(invocation, argv=argv, resume_session_id=session_id)
+        return replace(invocation, argv=argv, stdin_prompt=prompt, resume_session_id=session_id)
     return replace(invocation, argv=[*argv, "--resume", session_id], resume_session_id=session_id)
 
 
@@ -800,7 +813,9 @@ def claude_stage_ask_invocation(
     ``STAGE_ASK_CLI_TOOLS`` and nothing else: every other CLI tool is removed
     (``--disallowedTools``), no MCP server is loaded (``--strict-mcp-config``
     with no config), and ``dontAsk`` refuses anything not on the allowlist. The
-    prompt goes before the variadic tool flags, which would swallow it after.
+    prompt travels on stdin (``stdin_prompt``), like every other orchestrated
+    claude prompt, so no variadic tool flag can swallow it and no length can
+    push the command past a launcher's limit.
     """
     argv = [
         _bin("claude", "LOREGARDEN_CLAUDE_BIN"),
@@ -816,7 +831,6 @@ def claude_stage_ask_invocation(
         argv.extend(["--append-system-prompt-file", str(system_prompt_file)])
     argv.extend(
         [
-            prompt,
             "--permission-mode",
             "dontAsk",
             "--strict-mcp-config",
@@ -835,6 +849,7 @@ def claude_stage_ask_invocation(
     )
     return CliInvocation(
         argv=argv,
+        stdin_prompt=prompt,
         adapter=CliAdapter.CLAUDE.value,
         cwd=str(cwd),
         resume_session_id=session_id,
