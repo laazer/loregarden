@@ -59,7 +59,11 @@ from loregarden.services.agent_turn_runner import (
     run_agent_turn,
 )
 from loregarden.services.approval_views import approval_views
-from loregarden.services.baxter_chat_branch import chat_branch_view
+from loregarden.services.baxter_chat_branch import (
+    UnpublishedThreadCommits,
+    chat_branch_view,
+    unpublished_thread_commits,
+)
 from loregarden.services.baxter_chat_focus import (
     copy_focus,
     delete_focus,
@@ -460,7 +464,22 @@ class ChatSessionHasUnpublishedWork(ValueError):
     """Deleting this thread would strand the work sitting in its worktree."""
 
 
-def delete_chat_session(session: Session, chat_session: BaxterChatSession) -> None:
+class ChatSessionHasUnpublishedCommits(ValueError):
+    """The thread's branch holds commits nothing else does; the operator decides."""
+
+    def __init__(self, unpublished: UnpublishedThreadCommits) -> None:
+        self.unpublished = unpublished
+        noun = "commit" if unpublished.commits == 1 else "commits"
+        super().__init__(
+            f"{unpublished.branch} has {unpublished.commits} {noun} that neither the base "
+            "nor any remote holds. Deleting the chat keeps the branch, but nothing will "
+            "point at it again."
+        )
+
+
+def delete_chat_session(
+    session: Session, chat_session: BaxterChatSession, *, confirm_unpublished: bool = False
+) -> None:
     """Delete a thread, once its worktree has been released.
 
     A thread that has acted owns a checkout and a branch, and `worktrees`
@@ -484,6 +503,12 @@ def delete_chat_session(session: Session, chat_session: BaxterChatSession) -> No
     only thing that knows where it went. All four keep the row, which is the
     only thing that owns the directory.
     """
+    # Asked before the release, which is the step that forgets the branch.
+    # `confirm_unpublished` is the operator's answer to this exact question.
+    if not confirm_unpublished:
+        unpublished = unpublished_thread_commits(session, chat_session)
+        if unpublished is not None:
+            raise ChatSessionHasUnpublishedCommits(unpublished)
     held = release_chat_worktree(session, chat_session)
     if held is not None and held.cause is CleanupRefusal.OUTSIDE_BASE:
         # The path is LAST: the toast clamps at four lines with no ellipsis and
