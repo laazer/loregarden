@@ -14,6 +14,10 @@ class CanaryStatus(StrEnum):
     PASSED = "passed"
     #: It stopped short; `CanaryFailurePoint` says where.
     FAILED = "failed"
+    #: No canary started for the night: the server was not running at any
+    #: point between its start and the next night's (or the canary was off for
+    #: the workspace then). Recorded when the next canary starts.
+    MISSED = "missed"
 
 
 class CanaryFailurePoint(StrEnum):

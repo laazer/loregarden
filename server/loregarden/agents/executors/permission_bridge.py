@@ -14,6 +14,10 @@ from sqlmodel import Session
 if TYPE_CHECKING:
     from loregarden.services.run_stream_sink import RunStreamSink
 from loregarden.agents.cli_adapters import CliInvocation, invocation_env
+from loregarden.agents.executors.approval_resolution import (
+    ApprovalResolution,
+    poll_approval_resolution,
+)
 from loregarden.agents.executors.approval_scope import (  # noqa: F401
     BRANCH_TRIAGE_STAGE_KEY,
     HOME_CHAT_STAGE_KEY,
@@ -68,7 +72,6 @@ from loregarden.services.agent_scope import (
     owning_scoped_agent,
     relative_to_root,
 )
-from loregarden.services.approval_ignore import denial_message
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.permission_allowlist import is_permission_allowed
 from loregarden.services.rate_limit import rate_limit_denial
@@ -152,13 +155,6 @@ def extract_permission_request(payload: dict[str, Any]) -> dict[str, Any] | None
     return None
 
 
-@dataclass
-class ApprovalResolution:
-    approved: bool
-    updated_input: dict[str, Any] | None = None
-    message: str = ""
-
-
 def _close_stdin(proc: Any) -> None:
     stdin = getattr(proc, "stdin", None)
     if not stdin:
@@ -216,28 +212,6 @@ def wait_for_approval_resolution(
             return resolution
         time.sleep(poll_seconds)
     raise TimeoutError(f"Timed out waiting for approval {approval_id}")
-
-
-def poll_approval_resolution(approval_id: str) -> ApprovalResolution | None:
-    """Return approval outcome when resolved; None while still pending."""
-    with Session(engine) as session:
-        approval = session.get(Approval, approval_id)
-        if not approval:
-            raise ValueError(f"Approval not found: {approval_id}")
-        if approval.status == ApprovalStatus.APPROVED:
-            stored = json.loads(approval.response_json or "{}")
-            updated_input = stored.get("updated_input")
-            if updated_input is None and approval.kind == ApprovalKind.CLI_PERMISSION:
-                updated_input = parse_stored_tool_input(approval.tool_input_json)
-            return ApprovalResolution(
-                approved=True,
-                updated_input=updated_input if isinstance(updated_input, dict) else None,
-            )
-        if approval.status in (ApprovalStatus.REJECTED, ApprovalStatus.IGNORED):
-            # Ignored is a denial too: left as "pending", the agent would poll
-            # out its timeout for an answer nobody can give any more.
-            return ApprovalResolution(approved=False, message=denial_message(approval))
-    return None
 
 
 @dataclass
@@ -379,6 +353,35 @@ def _continue_while_awaiting(
         streamer.touch()
         state.last_persist = _now()
     return _LoopStep("continue")
+
+
+def _file_waiting_card(session: Session, approval: Approval, run_id: str) -> Approval:
+    """Commit ``approval`` and mark its run as waiting on it."""
+    session.add(approval)
+    session.commit()
+    session.refresh(approval)
+    run = session.get(AgentRun, run_id)
+    if run:
+        run.status = RunStatus.AWAITING_PERMISSION
+        session.add(run)
+        session.commit()
+    return approval
+
+
+def _stop_for_an_ended_run(
+    proc: Any, state: _LoopState, resolution: ApprovalResolution
+) -> _LoopStep:
+    """Another writer ended the run and closed its card: its verdict and stage stand."""
+    proc.kill()
+    return _LoopStep(
+        "return",
+        BridgeResult(
+            status=RunStatus.FAILED,
+            stdout="\n".join(state.stdout_lines),
+            stderr=resolution.message,
+            session_id=state.session_id,
+        ),
+    )
 
 
 def _fail_after_rejection(
@@ -565,7 +568,9 @@ class PermissionBridgeRunner:
             state.hard_deadline = start + timeout_seconds * TIMEOUT_HARD_CAP_MULTIPLIER
 
             while True:
-                if _now() >= state.idle_deadline or _now() >= state.hard_deadline:
+                # Paused while a person is asked: the approval's own deadline ends it.
+                idle = state.pending_approval is None and _now() >= state.idle_deadline
+                if idle or _now() >= state.hard_deadline:
                     break
                 if proc.poll() is not None:
                     _ingest_exited_output(stdout_reader, state, streamer=streamer)
@@ -735,6 +740,9 @@ class PermissionBridgeRunner:
             )
 
         state.pending_approval = None
+        state.idle_deadline = _now() + timeout_seconds
+        if resolution.run_ended:
+            return _stop_for_an_ended_run(proc, state, resolution)
         allow_input = resolution.updated_input
         if (allow_input is None or allow_input == {}) and resolution.approved:
             allow_input = state.pending_tool_input
@@ -1262,7 +1270,7 @@ class PermissionBridgeRunner:
                 cli_session_id=state.session_id,
             )
 
-        remaining_for_approval = min(state.idle_deadline, state.hard_deadline) - _now()
+        remaining_for_approval = state.hard_deadline - _now()
         if remaining_for_approval <= 0:
             proc.kill()
             return _LoopStep(
@@ -1396,16 +1404,7 @@ class PermissionBridgeRunner:
             status=ApprovalStatus.PENDING,
         )
         self._touch_ticket(scope)
-        self.session.add(approval)
-        self.session.commit()
-        self.session.refresh(approval)
-
-        run = self.session.get(AgentRun, run_id)
-        if run:
-            run.status = RunStatus.AWAITING_PERMISSION
-            self.session.add(run)
-            self.session.commit()
-        return approval
+        return _file_waiting_card(self.session, approval, run_id)
 
     def _create_permission_approval(
         self,
@@ -1445,16 +1444,7 @@ class PermissionBridgeRunner:
             status=ApprovalStatus.PENDING,
         )
         self._touch_ticket(scope)
-        self.session.add(approval)
-        self.session.commit()
-        self.session.refresh(approval)
-
-        run = self.session.get(AgentRun, run_id)
-        if run:
-            run.status = RunStatus.AWAITING_PERMISSION
-            self.session.add(run)
-            self.session.commit()
-        return approval
+        return _file_waiting_card(self.session, approval, run_id)
 
     def _touch_ticket(self, scope: ApprovalScope) -> None:
         """Bump the ticket so watchers see the new approval. No-op without one."""

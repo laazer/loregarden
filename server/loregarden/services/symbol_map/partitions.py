@@ -25,14 +25,10 @@ import logging
 from collections.abc import Sequence
 from datetime import UTC
 
-from loregarden.models.domain.symbol_map_tables import (
-    SymbolMapFile,
-    SymbolMapPartition,
-    SymbolMapSymbol,
-)
+from loregarden.models.domain.symbol_map_tables import SymbolMapFile, SymbolMapPartition
 from loregarden.services.directory_release import DirectoryState, directory_state
 from loregarden.services.invariants import Violation
-from sqlalchemy import delete
+from loregarden.services.symbol_map import contents
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -155,10 +151,10 @@ def retire_orphaned_partitions(session: Session, violations: Sequence[Violation]
 
 
 def delete_partition(session: Session, row: SymbolMapPartition) -> None:
-    """Delete one partition in its own transaction: symbol rows first, then
-    file rows, then the partition row LAST, so an interrupted delete never
-    leaves rows pointing at a partition that is gone."""
-    session.execute(delete(SymbolMapSymbol).where(SymbolMapSymbol.partition_id == row.id))
-    session.execute(delete(SymbolMapFile).where(SymbolMapFile.partition_id == row.id))
+    """Delete one partition in its own transaction: file rows first, then the
+    contents only it named, then the partition row LAST, so an interrupted
+    delete never leaves rows pointing at a partition that is gone."""
+    released = contents.release_files(session, SymbolMapFile.partition_id == row.id)
+    contents.drop_unreferenced(session, released)
     session.delete(row)
     session.commit()

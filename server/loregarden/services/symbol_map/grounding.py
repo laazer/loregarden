@@ -49,16 +49,17 @@ from loregarden.models.domain.symbol_map_enums import (
     Freshness,
     GroundingVerdict,
 )
-from loregarden.models.domain.symbol_map_tables import (
-    SymbolMapFile,
-    SymbolMapPartition,
-    SymbolMapSymbol,
-)
+from loregarden.models.domain.symbol_map_tables import SymbolMapPartition, SymbolMapSymbol
 from loregarden.services.symbol_map.fingerprint import FINGERPRINT_SCHEME
 from loregarden.services.symbol_map.freshness import partition_for, status_for
 from loregarden.services.symbol_map.sources import UnbornHeadError, head_sha
-from loregarden.services.symbol_map.store import MapRead
-from sqlmodel import Session, col, select
+from loregarden.services.symbol_map.store import (
+    MapRead,
+    SymbolLocation,
+    locations_where,
+    qualified_names,
+)
+from sqlmodel import Session, col
 
 #: The one sentence every refusal ends with. An agent whose anchor cannot be
 #: resolved still has a learning worth recording, and must be told how.
@@ -233,27 +234,18 @@ class _Index:
     by_fingerprint: dict[str, list[_Site]]
 
 
-def _sites(session: Session, rows: Sequence[SymbolMapSymbol]) -> _Index:
+def _sites(rows: Sequence[SymbolLocation]) -> _Index:
     """`(path, line)`-ordered sites for *rows*, indexed by name and by content.
 
-    One file query for the whole batch: the briefing asks about up to five
-    claims on the path that assembles every non-verify prompt in the system,
-    and a query per anchor is how a read-time annotation becomes a per-prompt
-    cost nobody budgeted.
+    The rows arrive located (one query for the whole batch): the briefing asks
+    about up to five claims on the path that assembles every non-verify
+    prompt in the system, and a query per anchor is how a read-time annotation
+    becomes a per-prompt cost nobody budgeted.
     """
-    file_ids = {row.file_id for row in rows}
-    paths: dict[str, str] = {}
-    if file_ids:
-        paths = {
-            file_row.id: file_row.path
-            for file_row in session.exec(
-                select(SymbolMapFile).where(col(SymbolMapFile.id).in_(file_ids))
-            ).all()
-        }
     by_name: dict[str, list[_Site]] = {}
     by_fingerprint: dict[str, list[_Site]] = {}
     for row in rows:
-        site = _Site(path=paths.get(row.file_id, ""), line=row.line, fingerprint=row.fingerprint)
+        site = _Site(path=row.path, line=row.line, fingerprint=row.fingerprint)
         by_name.setdefault(row.qualified_name, []).append(site)
         if row.fingerprint:
             by_fingerprint.setdefault(row.fingerprint, []).append(site)
@@ -356,22 +348,12 @@ def verdicts_for(
 
     names = {anchor.qualified_name for anchor in anchors}
     fingerprints = {anchor.fingerprint for anchor in anchors if anchor.fingerprint}
-    rows = list(
-        session.exec(
-            select(SymbolMapSymbol).where(
-                SymbolMapSymbol.partition_id == partition.id,
-                col(SymbolMapSymbol.qualified_name).in_(names),
-            )
-        ).all()
-    )
+    rows = locations_where(session, partition.id, col(SymbolMapSymbol.qualified_name).in_(names))
     if fingerprints:
-        rows += session.exec(
-            select(SymbolMapSymbol).where(
-                SymbolMapSymbol.partition_id == partition.id,
-                col(SymbolMapSymbol.fingerprint).in_(fingerprints),
-            )
-        ).all()
-    index = _sites(session, rows)
+        rows += locations_where(
+            session, partition.id, col(SymbolMapSymbol.fingerprint).in_(fingerprints)
+        )
+    index = _sites(rows)
     return MapRead(
         rows={anchor_key(anchor): _check(anchor, index) for anchor in anchors},
         status=status,
@@ -431,15 +413,7 @@ def claim_verdicts(
 
 def _candidates(session: Session, partition_id: str, name: str) -> list[str]:
     """The nearest qualified names the map actually holds, at most three."""
-    known = sorted(
-        set(
-            session.exec(
-                select(SymbolMapSymbol.qualified_name).where(
-                    SymbolMapSymbol.partition_id == partition_id
-                )
-            ).all()
-        )
-    )
+    known = sorted(qualified_names(session, partition_id))
     return difflib.get_close_matches(name, known, _MAX_CANDIDATES, 0.6)
 
 
@@ -466,23 +440,14 @@ def resolve_anchors(
         )
 
     wanted = list(names)
-    rows = session.exec(
-        select(SymbolMapSymbol).where(
-            SymbolMapSymbol.partition_id == partition.id,
-            col(SymbolMapSymbol.qualified_name).in_(set(wanted)),
-        )
-    ).all()
-    files = {
-        file_row.id: file_row
-        for file_row in session.exec(
-            select(SymbolMapFile).where(col(SymbolMapFile.id).in_({row.file_id for row in rows}))
-        ).all()
-    }
-    by_name: dict[str, list[SymbolMapSymbol]] = {}
+    rows = locations_where(
+        session, partition.id, col(SymbolMapSymbol.qualified_name).in_(set(wanted))
+    )
+    by_name: dict[str, list[SymbolLocation]] = {}
     for row in rows:
         by_name.setdefault(row.qualified_name, []).append(row)
     for found in by_name.values():
-        found.sort(key=lambda row: (files[row.file_id].path, row.line))
+        found.sort(key=lambda row: (row.path, row.line))
 
     sha = head_sha(repo_root)
     anchors: list[SymbolAnchor] = []
@@ -504,7 +469,7 @@ def resolve_anchors(
         if not row.fingerprint:
             raise UnfingerprintableSymbolError(
                 f"the symbol {name!r} is in the map, but its extractor tier "
-                f"({files[row.file_id].extractor_tier.value}) produces no fingerprint, so "
+                f"({row.extractor_tier.value}) produces no fingerprint, so "
                 "there is nothing to ground the claim against; lg-code-knowledge-386 "
                 f"(tree-sitter) is the ticket that closes it. Until it lands, "
                 f"{UNGROUNDED_FALLBACK}"
@@ -513,9 +478,9 @@ def resolve_anchors(
             SymbolAnchor(
                 qualified_name=name,
                 fingerprint=row.fingerprint,
-                path=files[row.file_id].path,
+                path=row.path,
                 checkout_identity=partition.checkout_identity,
-                extractor_tier=files[row.file_id].extractor_tier,
+                extractor_tier=row.extractor_tier,
             )
         )
     return anchors
