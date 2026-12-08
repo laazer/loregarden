@@ -23,11 +23,9 @@ import pytest
 from loregarden.db import migrations as M
 from loregarden.db.migration_registry import SiblingOrder
 from loregarden.db.migrations_runner import apply_pending
-from loregarden.services.memory_store import AgentMemoryService
-from loregarden.testing.prod_shape import build_prod_shape
 from sqlalchemy import Connection, bindparam, create_engine, text
-from sqlmodel import Session
 from tests.db_templates import copy_database
+from tests.prod_shape_templates import ProdShapeTemplate
 
 Migrations = Sequence[tuple[str, Callable[[Connection], None]]]
 Row = tuple[tuple[str, object], ...]
@@ -107,11 +105,18 @@ def order_dependent_tables(
     reversed_: Migrations,
     forget: Sequence[str] = (),
 ) -> list[str]:
-    """Tables that end up different when the forks run the other way round."""
+    """Tables that end up different when the forks run the other way round.
+
+    ``base`` is copied once, before any run, and all three start from that copy:
+    a write to ``base`` between two runs would otherwise show up as the order's
+    doing whenever it lands after the twin run and before the reversed one.
+    """
     work.mkdir(parents=True, exist_ok=True)
-    first = _migrated(base, work / "by_id.db", by_id, forget)
-    again = _migrated(base, work / "by_id_again.db", by_id, forget)
-    other = _migrated(base, work / "reversed.db", reversed_, forget)
+    frozen = work / "frozen_base.db"
+    copy_database(base, frozen)
+    first = _migrated(frozen, work / "by_id.db", by_id, forget)
+    again = _migrated(frozen, work / "by_id_again.db", by_id, forget)
+    other = _migrated(frozen, work / "reversed.db", reversed_, forget)
     unstable = _unstable(first, again)
     first, other = _without(first, unstable), _without(other, unstable)
     return sorted(
@@ -123,13 +128,16 @@ def order_dependent_tables(
 
 
 @pytest.fixture(name="production_shaped")
-def production_shaped_fixture(client, isolated_db) -> Path:
+def production_shaped_fixture(prod_shape_template: ProdShapeTemplate) -> Path:
     """The seeded database (templates, agents, workflows) with production's
-    proportions of tickets on top: what data migrations actually rewrite."""
-    with Session(isolated_db) as session:
-        build_prod_shape(session, graph_path=AgentMemoryService.from_settings().graph_path)
-    isolated_db.dispose()
-    return Path(isolated_db.url.database)
+    proportions of tickets on top: what data migrations actually rewrite.
+
+    The scenario's template file, with no app booted over it. This used `client`,
+    whose app runs the background loops: the merge queue's fast tick fired 15s
+    in and rewrote two prod-shape queue entries in this very file, so a run that
+    straddled it reported every fork as leaving `merge_queue_entries` different.
+    """
+    return prod_shape_template.database
 
 
 def test_migration_forks_commute(production_shaped: Path, tmp_path: Path):
@@ -184,6 +192,28 @@ def test_siblings_that_commute_pass(base: Path, tmp_path: Path):
     bump_x = ("20261021_bump_x", _sql("UPDATE t SET x = x + 1"))
 
     assert order_dependent_tables(base, tmp_path, [add_column, bump_x], [bump_x, add_column]) == []
+
+
+def test_a_write_to_the_base_between_runs_is_not_an_order_dependence(base: Path, tmp_path: Path):
+    """Something else writing the base file (a live app's background tick) after
+    the twin run and before the reversed one must not read as non-commuting."""
+    calls = 0
+
+    def bump_x(conn: Connection) -> None:
+        nonlocal calls
+        calls += 1
+        conn.execute(text("UPDATE t SET x = x + 1"))
+        if calls == 2:  # the twin run: the reversed one copies the base next
+            writer = create_engine(f"sqlite:///{base}")
+            with writer.begin() as other:
+                other.execute(text("UPDATE t SET x = 100"))
+            writer.dispose()
+
+    add_column = ("20261021_add_y", _sql("ALTER TABLE t ADD COLUMN y INTEGER"))
+    bump = ("20261021_bump_x", bump_x)
+
+    assert order_dependent_tables(base, tmp_path, [add_column, bump], [bump, add_column]) == []
+    assert calls == 3
 
 
 def test_a_timestamp_alone_is_not_an_order_dependence(base: Path, tmp_path: Path):
