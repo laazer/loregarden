@@ -52,15 +52,24 @@ import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.executors import run_evidence
 from loregarden.agents.registry import REPAIR_AGENT_ID, get_agent
-from loregarden.agents.usage_absent import ensure_terminal_usage_status
-from loregarden.agents.usage_record import record_usage
-from loregarden.models.domain import AgentRun, BlockKind, RunStatus, Ticket, Workspace, utcnow
+from loregarden.agents.usage_absent import ensure_terminal_usage_status, mark_usage_absent
+from loregarden.models.domain import (
+    AgentRun,
+    BlockKind,
+    RunStatus,
+    RunUsageStatus,
+    Ticket,
+    Workspace,
+    utcnow,
+)
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.cli_agent_runner import (
     CliAgentProfile,
+    CliInvocation,
     CliTurnTimeout,
+    UsageSink,
     resolve_agent_timeout,
     run_cli_agent_turn,
     stub_response,
@@ -196,6 +205,45 @@ def merge_base_by_agent(
             ", ".join(files),
             run.run_code,
         )
+
+        priced: list[bool] = []
+
+        def price(invocation: CliInvocation, stdout: str) -> None:
+            """What the turn ran on and what it cost, onto its own run row.
+
+            Built here because this is the one place `session` and `run` are both
+            in scope, and `_run_agent` deliberately takes neither. The CLI's own
+            usage event wins; the invocation's pins are the fallback and are all
+            a killed turn has; anything neither knows stays NULL rather than
+            becoming a zero in a cost average (lg-milestone-that-1428).
+
+            Appending here is what lets `_finish_run` tell a turn that ran and
+            could not be priced from a run that never spent a turn at all; the
+            second is not a missing measurement and must not read as one. It is
+            appended *before* the recorder on purpose: a turn that ran and
+            recorded nothing leaves `(model NULL, usage_status UNKNOWN)`, which
+            is exactly the row `merge_runs_that_recorded_no_usage` is there to
+            report, and `NO_TURN` would be a lie about a turn that happened.
+
+            The rollback is the whole reason this is a `try`. `_price` swallows a
+            raising sink so the recorder cannot become the turn's outcome, but a
+            failure *inside* `session.commit()` deactivates this Session's
+            transaction, so the swallow would leave the next write — `_finish_run`
+            — raising `PendingRollbackError` and reporting bookkeeping as the
+            merge turn's answer. Rolling back here hands `_price` a Session that
+            still works; it logs, and the turn's own outcome stands. It belongs
+            in this closure rather than in `record_usage`, which has no idea
+            whose Session it was given (lg-milestone-that-2593).
+            """
+            priced.append(True)
+            try:
+                run_evidence.record_usage(session, run, stdout=stdout, invocation=invocation)
+            except Exception:
+                # Not a swallow: `_price` logs it. This only restores the Session
+                # the failed commit left unusable, so `_finish_run` can settle the row.
+                session.rollback()
+                raise
+
         try:
             # Renewed like every supervised run: a merge turn outlives the 10-minute
             # lease, and an unrenewed one was reaped mid-turn as abandoned (954,
@@ -206,6 +254,7 @@ def merge_base_by_agent(
                     workspace,
                     root,
                     run,
+                    usage_sink=price,
                     repo_root=repo_root,
                     branch=branch,
                     base=base,
@@ -227,9 +276,15 @@ def merge_base_by_agent(
         except Exception as exc:
             # Loregarden's own failure, not the agent's: settle the run so it
             # neither stays RUNNING nor spends an attempt, then let it surface.
-            _finish_run(session, run, _unable(f"the merge turn crashed: {exc}"), "")
+            _finish_run(
+                session,
+                run,
+                _unable(f"the merge turn crashed: {exc}"),
+                "",
+                priced=bool(priced),
+            )
             raise
-        _finish_run(session, run, resolution, reply)
+        _finish_run(session, run, resolution, reply, priced=bool(priced))
         if resolution.kind is BlockKind.HARNESS:
             retry_at = harness_retry_at(session, root, branch_sha=branch_sha)
             when = f"after {retry_at:%Y-%m-%d %H:%M} UTC" if retry_at else "on the next sweep"
@@ -273,12 +328,44 @@ def _start_run(
     return run
 
 
-def _finish_run(session: Session, run: AgentRun, resolution: MergeResolution, reply: str) -> None:
+def _finish_run(
+    session: Session,
+    run: AgentRun,
+    resolution: MergeResolution,
+    reply: str,
+    *,
+    priced: bool,
+) -> None:
+    """Settle the row, and say so when no CLI turn was ever run on it.
+
+    Two of this lane's exits never build an invocation, so the usage sink cannot
+    fire on either: a conflict-free `git merge --no-ff --no-commit` in the
+    worktree is committed here with no agent turn, and a stubbed profile answers
+    before `_run_agent` reaches the CLI. Both used to leave the row at
+    `(model NULL, usage_status '')`, which is the exact shape
+    `merge_runs_that_recorded_no_usage` calls a defect — a report-only
+    invariant, so every such row became a permanent finding about a turn that
+    never ran. `NO_TURN` is the honest record: nothing was going to price it
+    (lg-milestone-that-1428).
+
+    `priced` is only ever False where no invocation existed; a turn that ran and
+    could not be read records `UNAVAILABLE` through `record_usage`, and that is a
+    measurement this must not overwrite.
+
+    `ensure_terminal_usage_status` then closes what is still UNKNOWN, because a
+    merge settle skips `complete_run` and its NOT_RUN backstop
+    (lg-cycles-one-2849). It only rewrites UNKNOWN, so the `NO_TURN` stamped
+    just above stands.
+    """
+    if not priced:
+        # Through the one writer of an absent status, never by assignment:
+        # `test_run_usage_recording` enumerates every module that touches
+        # `usage_status` and this lane is not one of its allowed writers.
+        mark_usage_absent(session, run, why=RunUsageStatus.NO_TURN)
     if not resolution.ok and resolution.kind is None:
         # Every failure path below names its kind; one that does not is
         # counted, so a missed path costs a retry rather than buying endless ones.
         logger.warning("Merge turn %s failed without a kind; counting it", run.run_code)
-    # Merge settles skip complete_run; close UNKNOWN for never-spawned turns.
     ensure_terminal_usage_status(session, run)
     set_run_status(
         run,
@@ -308,6 +395,7 @@ def _merge_in_worktree(
     root: Ticket,
     run: AgentRun,
     *,
+    usage_sink: UsageSink,
     repo_root: Path,
     branch: str,
     base: str,
@@ -335,6 +423,7 @@ def _merge_in_worktree(
                 workspace,
                 root,
                 run,
+                usage_sink=usage_sink,
                 tree=tree,
                 branch=branch,
                 base=base,
@@ -385,6 +474,7 @@ def _attempt(
     root: Ticket,
     run: AgentRun,
     *,
+    usage_sink: UsageSink,
     tree: Path,
     branch: str,
     base: str,
@@ -403,6 +493,7 @@ def _attempt(
                 workspace,
                 root,
                 run,
+                usage_sink=usage_sink,
                 tree=tree,
                 branch=branch,
                 base=base,
@@ -539,6 +630,7 @@ def _run_agent(
     root: Ticket,
     run: AgentRun,
     *,
+    usage_sink: UsageSink,
     tree: Path,
     branch: str,
     base: str,
@@ -554,18 +646,6 @@ def _run_agent(
     if not agent:
         raise ValueError(f"Unknown integration merge agent: {REPAIR_AGENT_ID}")
     budget = resolve_agent_timeout(agent, INTEGRATION_MERGE_CLI_PROFILE.timeout_env)
-
-    def usage_sink(invocation: CliInvocation, stdout: str) -> None:
-        try:
-            record_usage(session, run, stdout=stdout, invocation=invocation)
-        except Exception:  # noqa: BLE001 — recorder must not become the turn's outcome
-            session.rollback()
-            logger.warning(
-                "Failed to record usage for merge turn %s; turn continues without figures",
-                run.id,
-                exc_info=True,
-            )
-
     return run_cli_agent_turn(
         INTEGRATION_MERGE_CLI_PROFILE,
         workspace=workspace,
@@ -585,6 +665,9 @@ def _run_agent(
         # Streamed into the run's log as it arrives: a turn killed by its timeout
         # still shows what it did (both turns on lg-milestone-that-1216 left nothing).
         thinking_sink=bootstrap_run_log(run),
+        # Fires at every exit, which is the point: the runs worth pricing are the
+        # ones that timed out or were refused, and those are exactly the rows the
+        # two lg-milestone-that-1216 turns left blank.
         usage_sink=usage_sink,
     )
 

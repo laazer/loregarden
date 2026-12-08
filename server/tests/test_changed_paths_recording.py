@@ -16,10 +16,7 @@ from pathlib import Path
 
 import pytest
 from loregarden.agents.executors.run_evidence import record_changed_paths
-from loregarden.services.git_commit_push_service import (
-    paths_committed_since,
-    working_tree_paths,
-)
+from loregarden.services.git_tree_paths import paths_committed_since, working_tree_paths
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:

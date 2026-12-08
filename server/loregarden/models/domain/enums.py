@@ -718,7 +718,12 @@ class RunUsageStatus(str, Enum):
     reads back as "nobody recorded a reason" rather than as a measurement.
     NOT_RUN and INTERRUPTED close the same gap for settles that never had a
     figure to parse: the CLI was never spawned, or it was live and the run was
-    reaped before a recorder ran (lg-cycles-one-2849).
+    reaped before a recorder ran (lg-cycles-one-2849). NO_TURN is the third of
+    that family and not a synonym for NOT_RUN: NOT_RUN is a settle that was
+    going to spend a turn and did not, which is a thing to look at, while
+    NO_TURN is a lane whose own work never needed one (lg-milestone-that-1428).
+    The `complete_run` backstop only rewrites UNKNOWN, so a lane that stamped
+    NO_TURN keeps it.
     """
 
     UNKNOWN = ""
@@ -728,6 +733,14 @@ class RunUsageStatus(str, Enum):
     UNAVAILABLE = "unavailable"
     #: This adapter has no usage surface, so nothing was expected.
     UNSUPPORTED = "unsupported"
+    #: No CLI turn was ever run on this row, so there was nothing to price.
+    #: A lane can settle a run without spending a turn — the integration merge
+    #: lane commits a conflict-free `git merge` itself, and a stubbed profile
+    #: answers from the environment — and both leave a row whose figures are not
+    #: missing but inapplicable. Without this value they read as UNKNOWN, which
+    #: is "nobody recorded a reason", and a detector built to catch an un-wired
+    #: usage recorder cannot tell the two apart (lg-milestone-that-1428).
+    NO_TURN = "no_turn"
     #: The run settled without a CLI turn ever being spawned.
     NOT_RUN = "not_run"
     #: A CLI turn was live and the run was reaped before usage was recorded.

@@ -61,7 +61,7 @@ class _FinishedTree:
     reason: KeepReason | None
 
 
-def _driven(session: Session, ticket: Ticket) -> bool:
+def ticket_is_driven(session: Session, ticket: Ticket) -> bool:
     """Whether anything is still working on the ticket, whatever its state says.
 
     A ticket's state is derived and has been wrong before. That is why the
@@ -106,7 +106,7 @@ def _finished_trees(session: Session) -> list[_FinishedTree]:
         if not worktree.worktree_path or not Path(worktree.worktree_path).is_dir():
             continue
         # A nightly canary lands nothing; its settle removes the tree whole.
-        if canary_run_for(session, ticket) is not None or _driven(session, ticket):
+        if canary_run_for(session, ticket) is not None or ticket_is_driven(session, ticket):
             continue
         found.append(_FinishedTree(ticket, worktree, finished_tree_keep_reason(session, worktree)))
     return found

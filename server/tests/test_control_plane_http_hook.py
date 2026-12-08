@@ -12,8 +12,8 @@ import shlex
 import subprocess
 
 import pytest
-from loregarden.agents.agent_hook_settings import stage_run_hook_settings
 from loregarden.agents.cli_adapters import build_interactive_invocation
+from loregarden.agents.cli_hook_settings import stage_run_hook_settings
 from loregarden.agents.control_plane_http_hook import (
     HookInput,
     control_plane_pattern,

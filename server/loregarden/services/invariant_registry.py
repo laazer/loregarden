@@ -81,6 +81,9 @@ from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_liv
 from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
 from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
+from loregarden.services.merge_turn_usage_record import (
+    INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
+)
 from loregarden.services.orchestration_stage_invariant import ORCHESTRATIONS_NAME_THEIR_STAGE
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
 from loregarden.services.overlap_order_invariant import NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP
@@ -184,6 +187,7 @@ from loregarden.services.worktree_invariants import (
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
+    FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
@@ -1457,6 +1461,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
     FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
+    FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
@@ -1485,6 +1490,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     PARKED_STARTS_KEEP_THEIR_KEY,
+    INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
 )

@@ -177,7 +177,14 @@ AGENTS: dict[str, dict] = {
         "name": "Baxter",
         "role_file": "agents/misc_agents/baxter_v1.md",
         "timeout": 1800,
-        "claude_model": "haiku",
+        # No model pin, deliberately. Every lane this agent has is a one-shot
+        # chat lane, and lg-milestone-that-1428 made an agent pin apply to those
+        # — so the `haiku` that sat here would have dropped Baxter's home chat,
+        # branch triage and the chat corrector onto a model
+        # `cli_settings.WEAK_MCP_CLAUDE_MODELS` names as too weak to drive the
+        # `loregarden_*` tools those lanes exist to call. Cleared on existing
+        # databases by `20261112_triage_agent_model_for_chat_lanes`; cleared
+        # here too because `main` migrates before it seeds.
     },
     "ticket_scoper": {
         "name": "Ticket Scoper",
@@ -208,6 +215,12 @@ def get_agent(agent_id: str) -> dict | None:
     if not cfg:
         return None
     cfg = cfg.copy()
+    # The registry spells a model pin `claude_model`; `default_model` is the key
+    # every reader uses, and `seed_builtin_agents` maps one to the other. This
+    # fallback did not, so an un-seeded database handed back a dict whose pin
+    # nothing could see — the same two-names-for-one-pin shape
+    # lg-milestone-that-1428 is about, one level down.
+    cfg.setdefault("default_model", str(cfg.get("claude_model", "")))
     if "role_body" not in cfg:
         body, _ = load_role_body(str(cfg.get("role_file", "")))
         cfg["role_body"] = body
