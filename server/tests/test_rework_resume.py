@@ -308,11 +308,9 @@ def test_a_claude_print_resume_keeps_the_stage_prompt_and_swaps_the_user_prompt(
 
     assert resumed.argv[1:4] == ["-p", "--resume", SESSION]
     assert str(prompt_file) in resumed.argv
-    assert "the finding" in resumed.argv
-    assert cli_adapters.DEFAULT_CLAUDE_USER_PROMPT not in resumed.argv
-    assert sorted(set(resumed.argv) - set(fresh.argv)) == sorted(
-        {"--resume", SESSION, "the finding"}
-    )
+    assert resumed.stdin_prompt == "the finding"
+    assert fresh.stdin_prompt == cli_adapters.DEFAULT_CLAUDE_USER_PROMPT
+    assert sorted(set(resumed.argv) - set(fresh.argv)) == sorted({"--resume", SESSION})
     assert resumed.resume_session_id == SESSION
 
 
@@ -525,9 +523,8 @@ def test_a_claude_resume_given_the_kept_prompt_swaps_only_that_file(tmp_path):
 
     assert _system_prompt_file(resumed) == kept
     assert str(_system_prompt_file(fresh)) not in resumed.argv
-    assert sorted(set(resumed.argv) - set(fresh.argv)) == sorted(
-        {"--resume", SESSION, "the finding", str(kept)}
-    )
+    assert sorted(set(resumed.argv) - set(fresh.argv)) == sorted({"--resume", SESSION, str(kept)})
+    assert resumed.stdin_prompt == "the finding"
 
 
 def test_a_claude_plan_carries_the_earlier_runs_kept_prompt(db_session, ticket, repo_root):
@@ -739,7 +736,7 @@ def test_an_unreadable_kept_prompt_reads_as_none_and_warns(db_session, ticket, r
 
 def test_the_executor_resumes_a_claude_round_under_the_kept_prompt(db_session, ticket, repo_root):
     """End to end: the resumed claude turn's system prompt is the earlier session's,
-    byte for byte, and the finding rides in the turn's message."""
+    byte for byte, and the finding rides in the turn's message on stdin."""
     prior = _run(
         db_session, ticket, repo_root=repo_root, code="run_1", stdout=_stream(), minutes_ago=10
     )
@@ -766,5 +763,6 @@ def test_the_executor_resumes_a_claude_round_under_the_kept_prompt(db_session, t
     invocation = spawned.call_args.kwargs["invocation"]
     assert invocation.argv[invocation.argv.index("--resume") + 1] == SESSION
     assert _system_prompt_file(invocation).read_text(encoding="utf-8") == OLD_PROMPT
-    assert any(FINDING in arg for arg in invocation.argv)
+    assert FINDING in (invocation.stdin_prompt or "")
+    assert not any(FINDING in arg for arg in invocation.argv)
     assert completed.resumed_from_run_id == prior.id
