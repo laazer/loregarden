@@ -18,7 +18,9 @@ three are the same class and a type switch would answer the same for all of
 them:
 
 * **ticket-owned**: the landing is on record, names this tree's target branch,
-  contains the tree's live tip, and the target still contains the landing.
+  contains the tree's live tip, and the target still contains the landing; or,
+  with no landing on record, everything the branch changed is already in its
+  target or the workspace's base branch (`_branch_holding_the_work`).
 * **chat-owned**: everything the branch changed is already in base.
 * **neither** (a fan-out attempt, a parallel-queue run): the tree's tip is
   already contained by whoever chose the work — the promoted attempt when the
@@ -48,6 +50,7 @@ from loregarden.models.domain import (
 from loregarden.services.artifact_service import git_base_ref
 from loregarden.services.branch_landed import branch_work_has_landed
 from loregarden.services.branch_names import resolve_ticket_branch
+from loregarden.services.git_automation_config import base_branch
 from loregarden.services.git_merge_noco import is_ancestor, rev
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -172,6 +175,13 @@ def _ticket_receipt(
             branch=target,
             detail=f"{ticket.external_id} landed {ticket.landed_sha[:12]} on {target}",
         )
+    held = _branch_holding_the_work(repo_root, tip, (target, base_branch(workspace)))
+    if held:
+        return Receipt(
+            sha=rev(repo_root, f"refs/heads/{held}"),
+            branch=held,
+            detail=f"everything {worktree.branch or 'this tree'} changed is already in {held}",
+        )
     if _landing_the_target_still_holds(repo_root, ticket, target) and not is_ancestor(
         repo_root, tip, ticket.landed_sha
     ):
@@ -190,6 +200,29 @@ def _ticket_receipt(
         reason=KeepReason.NO_RECEIPT,
         detail=f"nothing on record says {ticket.external_id}'s work reached {target}",
     )
+
+
+def _branch_holding_the_work(repo_root: Path, tip: str, branches: tuple[str, ...]) -> str:
+    """The first of `branches` whose tree already holds every file `tip` changed, or "".
+
+    The receipt git can give when the database records none. Most ways of
+    finishing a ticket write no `landed_sha`: closing it by hand, the merge
+    queue closing the ticket a PR's `Ticket:` line names, a rollup. Measured on
+    the live database 2026-12-07, 504 of 1,111 done tickets had none, and their
+    trees were kept as NO_RECEIPT until someone deleted them by hand. Of the
+    103 such branches deleted that day, 102 were already in `main` by content.
+
+    Content, not ancestry: a squash merge leaves the branch's commits out of
+    the base's history, and that is how most PRs land here. It is the predicate
+    the chat arm already uses, and it cannot be forged from the database: it
+    reads only the two trees. A git call that fails answers "not held", which
+    refuses, so no failure becomes a release.
+    """
+    for branch in dict.fromkeys(branches):
+        ref = f"refs/heads/{branch}"
+        if rev(repo_root, ref) and branch_work_has_landed(repo_root, ref, tip):
+            return branch
+    return ""
 
 
 def _landing_the_target_still_holds(repo_root: Path, ticket: Ticket, target: str) -> bool:
