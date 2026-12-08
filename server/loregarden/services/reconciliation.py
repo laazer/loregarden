@@ -83,12 +83,14 @@ from loregarden.services.invariant_registry import (
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
+    FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     HELD_REPAIRS_READ_IN_PROGRESS,
     HELD_TICKETS_RESUME,
     IDLE_TICKETS_ARE_HELD,
+    INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     LAND_VERIFICATION_RAN,
     LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN,
     LANDED_WORK_IS_COMMITTED,
@@ -511,6 +513,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A finished ticket's tree holding committed work its base does not.
     # Report-only; landing it or discarding it is a person's call.
     _invariant(FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK),
+    # A finished ticket's local branch whose work is on base, after its tree
+    # went: releasing a tree keeps the branch (lg-ticket-branches-3075).
+    # After the tree invariants, so a tree released this pass frees its branch.
+    _invariant(FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH),
     # A recorded unresolved name that left OPEN without CLEAR/WAIVER is an
     # unaudited delete. Restore the previous OPEN; do not invent an audit row.
     _invariant(UNRESOLVED_OPEN_SHRINK_IS_AUDITED),
@@ -585,6 +591,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # walked around one (lg-milestone-that-2250). Report-only — only a person
     # decides what a too-large ticket splits into.
     _invariant(TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS),
+    # An integration merge run that recorded neither the model it ran on nor why
+    # it could not be priced: nothing tried (lg-milestone-that-1428). Report-only
+    # — a finished run's figures are gone, and only a code fix stops the next one.
+    _invariant(INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE),
     # The nightly canary starts here, after the settle at the head of the pass;
     # see that step. Not at startup: the timer's first tick is a minute away.
     SweepStep("start_nightly_canaries", start_due_canaries, at_startup=False),

@@ -12,6 +12,10 @@ from datetime import date
 from loregarden.models.domain import InvariantReentry
 from loregarden.services.checkouts_without_their_branch import checkouts_without_their_branch
 from loregarden.services.cleaned_worktree_rows import cleaned_rows_with_their_checkout
+from loregarden.services.finished_ticket_branches import (
+    delete_landed_finished_branches,
+    finished_branches_already_landed,
+)
 from loregarden.services.finished_ticket_trees import (
     finished_trees_holding_unlanded_work,
     finished_trees_the_sweep_would_remove,
@@ -226,5 +230,19 @@ FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK = Invariant(
         "If the work is wanted, land the branch the finding names; once its base holds the "
         "work, the next pass releases the tree. If it is not, remove the worktree and delete "
         "the branch from Branch Triage."
+    ),
+)
+
+FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH = Invariant(
+    name="finished_tickets_leave_no_landed_branch",
+    ticket="lg-ticket-branches-3075",
+    statement="no finished ticket keeps a local branch whose work is already on its base",
+    detect=finished_branches_already_landed,
+    repair=delete_landed_finished_branches,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 12, 7),
+    expected_because=(
+        "releasing a finished ticket's worktree keeps its branch on purpose, so a PR opened "
+        "later still has the commits; the branch waits for the next pass once its work lands"
     ),
 )
