@@ -368,6 +368,63 @@ def test_an_unreadable_status_is_reported_rather_than_read_as_clean(
     assert outcome.as_note() != ""
 
 
+def _agent_commits_in_thread_tree(session, workspace, chat_session) -> tuple[AgentRun, Path]:
+    """A turn whose agent committed its own work, leaving the tree clean."""
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "repro.py").write_text("x = 1\n")
+    git(root, "add", "repro.py")
+    git(root, "commit", "-qm", "the agent's own commit")
+    return run, root
+
+
+def test_work_the_agent_committed_itself_is_reported_not_swallowed(
+    session, workspace, chat_session, monkeypatch
+):
+    """A clean tree is not "nothing happened": the commit is stranded on a local
+    branch until something pushes it, so the note names it."""
+    run, _root = _agent_commits_in_thread_tree(session, workspace, chat_session)
+    monkeypatch.setattr(
+        "loregarden.services.chat_publish.resolve_git_automation",
+        lambda _workspace: _publish_config(commit=False),
+    )
+
+    outcome = publish_chat_turn(session, run.id, chat_session, workspace)
+
+    assert outcome.dirty is False
+    assert outcome.unpublished_commits == 1
+    note = outcome.as_note()
+    assert chat_session_branch(chat_session) in note
+    assert "1 commit" in note
+    assert "not pushed" in note
+
+
+def test_work_the_agent_committed_itself_is_pushed_when_the_policy_pushes(
+    session, workspace, chat_session, repo, tmp_path, monkeypatch
+):
+    remote = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", "-q", str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    run, root = _agent_commits_in_thread_tree(session, workspace, chat_session)
+    monkeypatch.setattr(
+        "loregarden.services.chat_publish.resolve_git_automation",
+        lambda _workspace: _publish_config(commit=True, push=True),
+    )
+
+    outcome = publish_chat_turn(session, run.id, chat_session, workspace)
+
+    assert outcome.automation is not None and outcome.automation.ok, outcome.automation
+    branch = chat_session_branch(chat_session)
+    head = git(root, "rev-parse", "HEAD").stdout.strip()
+    assert git(remote, "rev-parse", branch).stdout.strip() == head
+    assert "Published" in outcome.as_note()
+
+    # Once pushed, the next turn that changes nothing has nothing to say.
+    later = _run(session, workspace, code="r2")
+    resolve_chat_execution_root(session, later, chat_session, workspace)
+    assert publish_chat_turn(session, later.id, chat_session, workspace).as_note() == ""
+
+
 def test_a_turn_with_no_run_has_nothing_to_publish(session, workspace, chat_session):
     assert publish_chat_turn(session, "", chat_session, workspace) is None
 
