@@ -460,7 +460,7 @@ def judged_on_the_record_alone() -> AbstractContextManager[object]:
     the content proof would accept on its own. Without this they would pass
     for a reason they are not about.
     """
-    return patch("loregarden.services.worktree_receipt._branch_holding_the_work", return_value="")
+    return patch("loregarden.services.worktree_receipt.branch_holding_the_work", return_value="")
 
 
 def grant_receipt(session, ticket, repo: Path, *, branch: str = "", target: str = "main") -> str:
