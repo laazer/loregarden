@@ -255,6 +255,12 @@ class BootMode(Enum):
     from, so migrating, seeding, crash recovery and build discovery are skipped.
     That was about 1.5s and five or more git launches per `client` test. Tests
     whose subject is boot use the ``booted_client`` fixture, which runs ``FULL``.
+
+    The background loops are skipped too. Each sleeps before its first tick, so
+    none could do anything a test asked for. They only wrote to the test's
+    database after a delay: the merge queue's fast tick rewrote queue rows 15s
+    into any `client` test that ran that long, and the push worker polled every
+    0.5s.
     """
 
     FULL = "full"
@@ -294,7 +300,7 @@ async def lifespan(app: FastAPI):
     reload_hold.reset()
     if boot_mode is BootMode.FULL:
         _prepare_database_and_recover()
-    background_loops = _start_background_loops()
+    background_loops = _start_background_loops() if boot_mode is BootMode.FULL else []
     # After boot, so nothing finds this server before it can answer.
     advertised = register_main()
     endpoint_check = _start_sandbox_endpoint_check() if settings.sandbox else None
