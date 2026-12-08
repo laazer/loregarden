@@ -237,9 +237,10 @@ def agent_search(
         else None
     )
 
-    vault_corpus = vault_examined = 0
+    vault_corpus = vault_examined = vault_evicted = 0
     if service.obsidian:
         vault_corpus = service.obsidian.count_notes(workspace_slug=workspace_slug)
+        vault_evicted = service.obsidian.count_evicted_notes(workspace_slug=workspace_slug)
         scan = vault_notes_for_terms(
             service.obsidian, selection.kept, workspace_slug=workspace_slug
         )
@@ -292,6 +293,7 @@ def agent_search(
             graph_hits=graph_hits,
             obsidian_hits=obsidian_hits,
             reductions=reductions,
+            not_downloaded=vault_evicted,
         ),
     }
 

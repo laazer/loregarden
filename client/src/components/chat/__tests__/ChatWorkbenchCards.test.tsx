@@ -840,6 +840,9 @@ describe("ChangesCard", () => {
           branch: "chat/dark-mode",
           parent_branch: "main",
           worktree_path: "/w",
+          workspace_slug: "loregarden",
+          commits_ahead: 0,
+          unpushed_commits: 0,
         }}
         runs={[
           {

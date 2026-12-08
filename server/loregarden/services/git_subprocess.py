@@ -75,13 +75,24 @@ def scrubbed_git_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     Exposed separately because tools that shell out to git themselves — `gh`, for
     one — inherit the same bindings and need the same treatment.
     """
-    base = dict(os.environ if env is None else env)
-    for name in GIT_LOCATION_ENV_VARS:
-        base.pop(name, None)
-    for name in [n for n in base if n.startswith(GIT_CONFIG_ENV_PREFIXES)]:
-        base.pop(name, None)
+    base = without_git_bindings(os.environ if env is None else env)
     base[SERVER_GIT_ENV] = "1"
     return base
+
+
+def is_git_binding(name: str) -> bool:
+    """Whether `name` rebinds git's repository or injects config into it."""
+    return name in GIT_LOCATION_ENV_VARS or name.startswith(GIT_CONFIG_ENV_PREFIXES)
+
+
+def without_git_bindings(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of `env` minus every git repo binding and env-borne config.
+
+    The one list for anything that hands an environment to a process that runs
+    git itself: the server's own calls (`scrubbed_git_env`) and the agents it
+    spawns (`agents.cli_adapters.invocation_env`).
+    """
+    return {k: v for k, v in env.items() if not is_git_binding(k)}
 
 
 #: `git worktree` subcommands that write the repository's `worktrees/` admin area.
