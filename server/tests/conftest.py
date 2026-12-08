@@ -58,7 +58,8 @@ from tests.worktree_helpers import seed_stage_report_contract
 
 # Every git a test runs, in-process or in a subprocess, sees CI's config, not the
 # developer's: no global identity, default branch or excludes. `run_git` keeps
-# these two variables (it scrubs only repo bindings and GIT_CONFIG_KEY_/VALUE_).
+# these two variables (it scrubs repo bindings, GIT_CONFIG_KEY_/VALUE_ and
+# GIT_CONFIG_PARAMETERS, none of which these are).
 os.environ["GIT_CONFIG_GLOBAL"] = str(Path(__file__).with_name("hermetic.gitconfig"))
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 
