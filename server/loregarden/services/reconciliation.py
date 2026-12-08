@@ -82,6 +82,7 @@ from loregarden.services.invariant_registry import (
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
     FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
@@ -561,6 +562,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-workflow-integrity-2751). Settled CANCELLED, which leaves the stage
     # PENDING with no block, as the stop would have.
     _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
+    # A finished run's CLI card can never be answered; close it (3115).
+    _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),
     # Not at startup: the first passes after this landed compact a backlog of
     # multi-megabyte transcripts, 50 rows a pass (lg-workflow-integrity-3066).

@@ -180,6 +180,7 @@ from loregarden.services.unresolved_ledger import (
 )
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
+from loregarden.services.waiting_approval_invariant import FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL
 from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
 from loregarden.services.workspace_repo_invariant import LIVE_WORKSPACES_HAVE_REAL_REPOS
 from loregarden.services.workspace_slug_invariant import (
@@ -1442,6 +1443,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     ORCHESTRATIONS_NAME_THEIR_STAGE,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
