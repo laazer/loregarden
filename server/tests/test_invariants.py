@@ -132,7 +132,7 @@ def test_every_defect_invariant_points_at_a_prevention_test_that_exists(invarian
     # runs with `LOREGARDEN_REPO_ROOT` naming the PRIMARY checkout while cwd is
     # the ticket's worktree, and resolving through the override reported this
     # branch's own prevention test as missing (lg-milestone-that-1428).
-    file = REPO_ROOT / path
+    file = OWN_CHECKOUT_ROOT / path
     assert file.is_file(), f"{invariant.name}: {path} does not exist"
     assert name in _test_functions(file), f"{invariant.name}: {path} has no {name}"
 
