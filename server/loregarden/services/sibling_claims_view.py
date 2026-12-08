@@ -9,8 +9,12 @@ ordered, so the page can offer to order the ones that are not.
 from __future__ import annotations
 
 from loregarden.models.domain import Ticket, TicketState
-from loregarden.models.domain.path_claim_enums import PathClaimSource
-from loregarden.services.path_claims import sibling_overlaps, ticket_claims
+from loregarden.models.domain.path_claim_enums import (
+    ClaimDropReason,
+    ClaimOutcome,
+    PathClaimSource,
+)
+from loregarden.services.path_claims import sibling_overlaps
 from loregarden.services.sibling_overlap_order import already_ordered
 from pydantic import BaseModel
 from sqlmodel import Session
@@ -33,9 +37,20 @@ class SiblingClaim(BaseModel):
 
 
 class SiblingClaimsView(BaseModel):
-    #: How many files this ticket claims; 0 means there is nothing to compare yet.
+    #: How many files this ticket claims. **Not** the state signal: a 0 here
+    #: can arrive under `outcome` UNAVAILABLE, where nothing was comparable.
     claimed_paths: int
     siblings: list[SiblingClaim]
+    #: Whether the comparison answered. A typed unavailable is a 200 carrying
+    #: this, never a 500: the request succeeded and its answer is unknown.
+    outcome: ClaimOutcome
+    #: Per-cause counts. A cause that did not fire is absent, never 0.
+    drops: dict[ClaimDropReason, int]
+    #: Open siblings compared against; `null` when they could not be listed,
+    #: `0` when there are none. No client may coerce the first into the second.
+    siblings_considered: int | None
+    #: Of those, how many claimed no file at all; `null` for the same reason.
+    siblings_contributing_no_claims: int | None
 
 
 #: Strongest claim first, so a file a sibling has already changed leads.
@@ -47,9 +62,14 @@ _SOURCE_ORDER = {
 
 
 def sibling_claims_view(session: Session, ticket: Ticket) -> SiblingClaimsView:
-    claimed = ticket_claims(session, ticket)
-    if not claimed:
-        return SiblingClaimsView(claimed_paths=0, siblings=[])
+    """Which open siblings collide with ``ticket``, or that nothing could say.
+
+    An untyped failure (the database is locked, the ticket does not resolve)
+    still raises and still reaches the card's error branch. A read that
+    answered "unknown" is a 200 carrying `outcome` UNAVAILABLE, because an
+    operator has learned to dismiss the error styling.
+    """
+    read = sibling_overlaps(session, ticket)
     siblings = [
         SiblingClaim(
             ticket_id=overlap.sibling.id,
@@ -62,8 +82,15 @@ def sibling_claims_view(session: Session, ticket: Ticket) -> SiblingClaimsView:
                 for claim in sorted(overlap.shared, key=lambda c: (_SOURCE_ORDER[c.source], c.path))
             ],
         )
-        for overlap in sibling_overlaps(session, ticket)
+        for overlap in read.overlaps
     ]
     # Unordered siblings lead: they are the ones that can still collide.
     siblings.sort(key=lambda s: (s.ordered, s.external_id))
-    return SiblingClaimsView(claimed_paths=len(claimed), siblings=siblings)
+    return SiblingClaimsView(
+        claimed_paths=len(read.ours.claims),
+        siblings=siblings,
+        outcome=read.outcome,
+        drops=dict(read.drops),
+        siblings_considered=read.siblings_considered,
+        siblings_contributing_no_claims=read.siblings_contributing_no_claims,
+    )

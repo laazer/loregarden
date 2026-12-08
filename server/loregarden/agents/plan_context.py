@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 
 from loregarden.models.domain import AgentRun, Artifact, ArtifactKind, Ticket
 from sqlmodel import Session, select
@@ -37,17 +38,34 @@ _MAX_LANES = 5
 SYNTHESIS_SKILL = "plan-synthesis"
 
 
-def latest_plan(session: Session, ticket: Ticket) -> dict | None:
-    """The most recent plan artifact for this ticket, or None.
+@dataclass(frozen=True)
+class PlanRead:
+    """The newest usable plan, beside how many plan artifacts were there to read.
+
+    `latest_plan` answers `None` both for a ticket that has no plan yet and for
+    one whose every plan artifact holds something that is not a plan object.
+    Those are different facts — nothing predicted anything, against a
+    prediction that could not be read — and `path_claims` has to tell them
+    apart to record a drop for the second and no drop for the first.
+    """
+
+    content: dict | None
+    #: Plan artifacts on the ticket, readable or not.
+    artifacts: int
+
+    @property
+    def unreadable(self) -> bool:
+        """A plan artifact was there, and none of them held a usable plan."""
+        return self.content is None and self.artifacts > 0
+
+
+def newest_plan(session: Session, ticket: Ticket) -> PlanRead:
+    """The most recent usable plan artifact for this ticket, and what was there.
 
     Newest wins: a reroute back through planning supersedes the plan that was
     rejected, and showing both would leave a later stage to guess which holds.
     """
-    rows = session.exec(
-        select(Artifact)
-        .where(Artifact.ticket_id == ticket.id, Artifact.kind == ARTIFACT_KIND)
-        .order_by(Artifact.created_at.desc())
-    ).all()
+    rows = _plan_artifacts(session, ticket)
     for row in rows:
         try:
             content = json.loads(row.content_json or "{}")
@@ -59,8 +77,17 @@ def latest_plan(session: Session, ticket: Ticket) -> dict | None:
             )
             continue
         if isinstance(content, dict) and content:
-            return content
-    return None
+            return PlanRead(content=content, artifacts=len(rows))
+    return PlanRead(content=None, artifacts=len(rows))
+
+
+def latest_plan(session: Session, ticket: Ticket) -> dict | None:
+    """The most recent plan artifact for this ticket, or None.
+
+    `newest_plan` for a caller that has to tell *no plan yet* from *no readable
+    plan*; this one is for the callers that only render what there is.
+    """
+    return newest_plan(session, ticket).content
 
 
 def _plan_artifacts(session: Session, ticket: Ticket) -> list[Artifact]:

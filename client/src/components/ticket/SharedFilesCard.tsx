@@ -4,7 +4,12 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { TicketDetail } from "../../api/client";
-import type { PathClaimSource, SiblingClaim } from "../../api/ticketEdgeApi";
+import type {
+  ClaimDropReason,
+  PathClaimSource,
+  SiblingClaim,
+  SiblingClaimsView,
+} from "../../api/ticketEdgeApi";
 import { ticketPath } from "../../lib/appNavigation";
 import { ticketStateChip } from "../../lib/ticketStates";
 import { describeError } from "../../state/toastStore";
@@ -23,6 +28,29 @@ const SOURCE_TEXT: Record<PathClaimSource, string> = {
 
 /** Paths shown per sibling before "Show all": the largest live overlap shares 11. */
 const PATHS_SHOWN = 4;
+
+/**
+ * Why the check could not answer, said from the operator's side. One sentence
+ * per cause, because the result carries which one fired: a single "could not
+ * check" tells a person nothing they could not have guessed.
+ */
+const CAUSE_TEXT: Record<ClaimDropReason, string> = {
+  plan_names_no_files: "this ticket's plan names no file it will touch",
+  plan_shape_unknown: "this ticket's plan lists its files in a shape the server does not know",
+  plan_is_count_summary: "this ticket's plan counts its files rather than naming them",
+  plan_entry_names_no_path: "every entry in this ticket's plan is prose rather than a path",
+  plan_content_unreadable: "this ticket's newest plan could not be read",
+  run_paths_unreadable: "a run's recorded changed files could not be read",
+  sibling_enumeration_failed: "this ticket's landing tree could not be resolved",
+};
+
+/** The causes a 200 carried, in the order the vocabulary lists them. */
+function describeCauses(drops: SiblingClaimsView["drops"]): string {
+  const named = (Object.keys(CAUSE_TEXT) as ClaimDropReason[])
+    .filter((reason) => (drops[reason] ?? 0) > 0)
+    .map((reason) => CAUSE_TEXT[reason]);
+  return named.length > 0 ? named.join("; ") : "the reason was not recorded";
+}
 
 export const siblingClaimsKey = (ticketId: string) => ["sibling-claims", ticketId] as const;
 
@@ -62,6 +90,31 @@ export function SharedFilesCard({ ticket }: { ticket: TicketDetail }) {
           {describeError(claims.error, "Could not check which siblings share this ticket's files")}.{" "}
           <Button variant="plain" className="tlk-more sfc-retry" onClick={() => void claims.refetch()}>
             Try again
+          </Button>
+        </div>
+      ) : claims.data.outcome === "unavailable" ? (
+        /* A typed unavailable is a successful 200 whose answer is unknown, so it
+           is role="status" and not the error branch's role="alert" — and it is
+           ahead of `claimed_paths === 0`, which it would otherwise fall through
+           to and be read as "no collision". */
+        <div className="tlk-empty sfc-unavailable" role="status">
+          Could not check which siblings share this ticket&apos;s files:{" "}
+          {describeCauses(claims.data.drops)}.{" "}
+          {claims.data.drops.sibling_enumeration_failed && ticket.parent_ticket_id ? (
+            <>
+              <Link className="sfc-name" to={ticketPath(ticket.parent_ticket_id)}>
+                Open the ticket it lands under
+              </Link>
+              .{" "}
+            </>
+          ) : null}
+          <Button
+            variant="plain"
+            className="tlk-more sfc-retry"
+            disabled={claims.isFetching}
+            onClick={() => void claims.refetch()}
+          >
+            {claims.isFetching ? "Checking…" : "Try again"}
           </Button>
         </div>
       ) : claims.data.claimed_paths === 0 ? (
