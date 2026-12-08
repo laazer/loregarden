@@ -13,7 +13,6 @@ import logging
 from collections.abc import Sequence
 from datetime import date, datetime, timezone
 
-from loregarden.db.workspace_repo_guard import throwaway_repo
 from loregarden.models.domain import (
     AgentSlot,
     InvariantReentry,
@@ -62,6 +61,7 @@ from loregarden.services.finding_placement_checks import (
 )
 from loregarden.services.gate_parked_sweep import block_parked, parked_by_gate
 from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services.handoff_deferral_invariant import HANDOFFS_DEFER_NO_REQUIRED_ITEM
 from loregarden.services.idle_run_invariant import IDLE_TICKETS_ARE_HELD
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.land_verification_coverage import covered_landings
@@ -120,6 +120,7 @@ from loregarden.services.run_ending_invariants import (
     RUNS_COMPLETE_ONCE,
 )
 from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
+from loregarden.services.run_output_sweep import SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES
 from loregarden.services.run_service import settle_stranded_stages
 from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 from loregarden.services.scope_invariants import (
@@ -141,11 +142,11 @@ from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_I
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
 from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
+from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTITIONS_RETIRE
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
     retire_orphaned_partitions,
 )
-from loregarden.services.temp_workspaces import archive_workspaces, temp_workspaces
 from loregarden.services.terminal_stage_sweep import (
     finish_cleared_landings,
     tickets_whose_landing_cleared,
@@ -179,6 +180,7 @@ from loregarden.services.unresolved_ledger import (
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
 from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
+from loregarden.services.workspace_repo_invariant import LIVE_WORKSPACES_HAVE_REAL_REPOS
 from loregarden.services.workspace_slug_invariant import (
     WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
 )
@@ -844,44 +846,6 @@ NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT = Invariant(
 )
 
 
-def _temp_workspaces(session: Session) -> list[Violation]:
-    return [
-        Violation(
-            subject_id=workspace.id,
-            ticket_id=None,
-            entered_at=workspace.created_at,
-            detail=f"workspace {workspace.slug} is on {workspace.repo_path!r}: "
-            f"{throwaway_repo(workspace.repo_path)}",
-        )
-        for workspace in temp_workspaces(session)
-    ]
-
-
-def _archive_temp_workspaces(session: Session, violations: Sequence[Violation]) -> int:
-    wanted = {v.subject_id for v in violations}
-    return archive_workspaces(session, [ws for ws in temp_workspaces(session) if ws.id in wanted])
-
-
-LIVE_WORKSPACES_HAVE_REAL_REPOS = Invariant(
-    name="live_workspaces_have_real_repositories",
-    ticket="lg-milestone-that-1319",
-    statement=(
-        "no unarchived workspace in the live database is on a throwaway repo "
-        "(a temp or cache directory, or no path)"
-    ),
-    detect=_temp_workspaces,
-    repair=_archive_temp_workspaces,
-    reentry=InvariantReentry.DEFECT,
-    # The guard refused temp directories from 2026-10-20, and empty and cache
-    # paths only from this date; `ws`, `other-tenant` and `fc1384` predate it.
-    since=date(2026, 12, 7),
-    prevented_by=(
-        "server/tests/test_workspace_repo_guard.py"
-        "::test_every_writer_of_a_temp_repo_to_the_live_database_is_refused"
-    ),
-)
-
-
 def _open_workflows(session: Session) -> list[Violation]:
     return [
         Violation(
@@ -1446,6 +1410,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
     HELD_TICKETS_RESUME,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+    HANDOFFS_DEFER_NO_REQUIRED_ITEM,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
@@ -1492,5 +1457,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     PARKED_STARTS_KEEP_THEIR_KEY,
     INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
+    IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
+    SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
 )

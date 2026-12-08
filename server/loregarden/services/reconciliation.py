@@ -87,8 +87,10 @@ from loregarden.services.invariant_registry import (
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
+    HANDOFFS_DEFER_NO_REQUIRED_ITEM,
     HELD_REPAIRS_READ_IN_PROGRESS,
     HELD_TICKETS_RESUME,
+    IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
     IDLE_TICKETS_ARE_HELD,
     INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     LAND_VERIFICATION_RAN,
@@ -128,6 +130,7 @@ from loregarden.services.invariant_registry import (
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
     RUNS_COMPLETE_ONCE,
     SETTLED_HOLDS_READ_BLOCKED,
+    SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STALE_STAGE_CARDS_ARE_CLOSED,
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
@@ -168,6 +171,7 @@ from loregarden.services.run_service import (
 )
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.ticket_rollup import reconcile_all_parents
+from loregarden.services.waiting_tree_check import check_waiting_trees
 from loregarden.services.workflow_monitor import sweep as monitor_sweep
 from sqlmodel import Session
 
@@ -366,6 +370,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # the base move, so without it a conflict surfaced only when a stage or a
     # chat turn next tripped on it.
     SweepStep("check_integration_branches", check_integration_branches),
+    # A published tree re-tested on the base as it is now, one at a time, so a
+    # clean merge whose tests fail is found on the tree, not in the merge queue
+    # (lg-intervention-guards-3083). Red goes to the same merge turn as above.
+    SweepStep("check_waiting_trees", check_waiting_trees),
     # A publish card closed only when a later publish succeeded, so one whose PR
     # a person merged by hand stayed open in a tree with nothing left to land.
     _invariant(PUBLISH_CARDS_CLOSE),
@@ -559,6 +567,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A ticket the workspace readiness check holds for a gap it no longer finds:
     # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
     _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
+    _invariant(HANDOFFS_DEFER_NO_REQUIRED_ITEM),
     # A start's idempotency key on a claim that never ran, or missing from the run
     # a lane started for it: a retry would replay nothing, or start a second run
     # (lg-workflow-integrity-2797).
@@ -621,6 +630,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # found. Not at startup: it is a filesystem walk that repairs nothing a
     # minute later would not.
     _invariant(ORPHANED_SYMBOL_MAP_PARTITION, at_startup=False),
+    # After the orphan sweep, which settles partitions whose checkout is gone
+    # first; this one retires the ones still on disk but idle (3070).
+    _invariant(IDLE_SYMBOL_MAP_PARTITIONS_RETIRE, at_startup=False),
+    # Not at startup: a reattaching run is settled during startup, and its
+    # files belong to `run_resupervise` until then (3070).
+    _invariant(SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES, at_startup=False),
     # After everything that settles a run or finishes a ticket this pass, so a run
     # that concluded a step ago is graded now. Not at startup: the first passes
     # grade a backlog, and boot should not wait on it (lg-improved-memory-2772).
