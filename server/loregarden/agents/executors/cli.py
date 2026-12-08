@@ -716,7 +716,7 @@ class CliAgentExecutor:
         most-travelled path in the app (lg-milestone-that-918).
 
         It is lazy on purpose, not hoisted. `resolve_target_branch` is a *write*
-        (`ensure_integration_branch`, `_refresh_from_tips`, and behind them a
+        (`ensure_integration_branch`, `refresh_from_tips`, and behind them a
         blocking merge turn that files an inbox card), and three dispatch paths
         need the answer zero times — among them the dirty-park path, where the
         run never starts. Nothing resolves until a consumer asks.
