@@ -37,6 +37,7 @@ _AGENT_RUN_USAGE_WRITERS: dict[str, str] = {
     "services/triage_run_service.py": "usage_sink/record_usage",
     "testing/factories.py": "test-only factories",
     "testing/prod_shape_activity.py": "test-only prod-shape scenario; usage_status left at its default",
+    "testing/prod_shape_cycles.py": "prod-shape seed sets usage_status in the constructor",
 }
 
 #: Modules allowed to assign `.usage_status =` directly. mark_usage_absent lives

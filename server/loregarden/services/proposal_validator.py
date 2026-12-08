@@ -8,7 +8,7 @@ import re
 import unicodedata
 
 from loregarden.models.domain import WorkItemType
-from loregarden.models.domain.schemas import HierarchyWorkItem
+from loregarden.models.domain.ticket_studio_schemas import HierarchyWorkItem
 
 
 class ProposalValidationError(Exception):
