@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 
 ICLOUD_DRIVE_CONTAINER = Path.home() / "Library/Mobile Documents/com~apple~CloudDocs"
 MOBILE_DOCUMENTS_CONTAINER = Path.home() / "Library/Mobile Documents"
 OBSIDIAN_ICLOUD_CONTAINER = MOBILE_DOCUMENTS_CONTAINER / "iCloud~md~obsidian"
+#: `SF_DATALESS` from macOS <sys/stat.h>; the `stat` module only exports it from 3.13.
+SF_DATALESS = 0x40000000
 
 
 def unescape_shell_path(raw: str) -> str:
@@ -70,6 +73,19 @@ def is_under_icloud(path: Path, icloud_root: Path | None = None) -> bool:
         # silent-ok: relative_to raises ValueError to mean "not under root", which
         # is this predicate's answer, not a failure
         return False
+
+
+def is_evicted(path: Path) -> bool:
+    """Whether the file's contents are not on this machine: iCloud evicted them.
+
+    The metadata stays local, so this answers without fetching anything. A
+    read does not: opening an evicted file asks iCloud for it and blocks until
+    it arrives, which a scan over a vault iCloud has optimised away turns into
+    a request that never returns. Only macOS marks files this way.
+    """
+    if sys.platform != "darwin":
+        return False
+    return bool(path.stat().st_flags & SF_DATALESS)
 
 
 def resolve_sqlite_path(database_url: str, repo_root: Path) -> Path:

@@ -1420,3 +1420,31 @@ def test_a_thread_holding_uncommitted_work_is_the_same_409_with_the_other_reason
     # And the path is last on the wire too, not only in the service's own
     # string — this is the assertion that would catch a hop appending to it.
     assert detail.endswith(str(root)), detail
+
+
+def test_unlanded_commits_are_a_structured_409_until_the_operator_confirms(
+    client: TestClient, db_session: Session
+):
+    """The client opens a dialog from `branch`/`commits`, and resends with
+    `confirm_unpublished=true` if the operator goes ahead."""
+    from tests.worktree_helpers import git
+
+    session_id, root = _acting_thread_tree(client, db_session, commit=False)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "committed by the agent, never landed")
+    url = f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}"
+
+    res = client.delete(url)
+
+    assert res.status_code == 409
+    detail = res.json()["detail"]
+    assert detail["error"] == "unpublished_commits"
+    assert detail["branch"].startswith("chat/")
+    assert detail["commits"] == 1
+    assert client.get(url).status_code == 200
+
+    confirmed = client.delete(f"{url}?confirm_unpublished=true")
+
+    assert confirmed.status_code == 200
+    assert client.get(url).status_code == 404
+    assert not root.is_dir()
