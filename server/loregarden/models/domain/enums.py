@@ -481,6 +481,13 @@ class ArtifactKind(StrEnum):
     LAND_VERIFICATION = "land_verification"
 
 
+class WaitingTreeArtifactKind(StrEnum):
+    """The `artifacts.kind` the waiting-tree check owns (`services.waiting_tree_check`):
+    one row per verdict on a published tree's tip merged with the current base."""
+
+    CHECK = "waiting_tree_check"
+
+
 class StageBudgetArtifactKind(StrEnum):
     """The `artifacts.kind` values the stage retry breaker owns.
 
