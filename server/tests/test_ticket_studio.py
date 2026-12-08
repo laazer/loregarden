@@ -4,7 +4,10 @@ import pytest
 from fastapi.testclient import TestClient
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.models.domain import TicketStudioSession, TicketStudioSessionStatus
-from loregarden.models.domain.schemas import TicketStudioSessionCreate, TicketStudioSessionUpdate
+from loregarden.models.domain.ticket_studio_schemas import (
+    TicketStudioSessionCreate,
+    TicketStudioSessionUpdate,
+)
 from loregarden.services.ticket_studio_service import (
     TicketStudioService,
     clarifying_questions_resolved,

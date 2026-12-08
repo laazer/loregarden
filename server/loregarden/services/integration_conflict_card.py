@@ -76,7 +76,8 @@ def _command(branch: str, base: str) -> str:
     return f"git worktree add {worktree} {branch} && git -C {worktree} merge {base}"
 
 
-def _pending(session: Session, root: Ticket, title: str) -> list[Approval]:
+def pending_cards(session: Session, root: Ticket, title: str) -> list[Approval]:
+    """The pending human-action cards on ``root`` titled ``title``."""
     return list(
         session.exec(
             select(Approval).where(
@@ -105,7 +106,7 @@ def report_integration_conflict(
     """
     title = conflict_card_title(branch, base)
     message = _message(branch, base, files, automatic)
-    existing = _pending(session, root, title)
+    existing = pending_cards(session, root, title)
     if existing:
         card = existing[0]
         # The periodic sweep reports without `automatic`; it must not erase the
@@ -155,7 +156,7 @@ def report_integration_conflict(
 
 def clear_integration_conflict(session: Session, root: Ticket, *, branch: str, base: str) -> int:
     """Close the pending card for ``branch``, if any. Returns how many closed."""
-    cards = _pending(session, root, conflict_card_title(branch, base))
+    cards = pending_cards(session, root, conflict_card_title(branch, base))
     for card in cards:
         card.status = ApprovalStatus.APPROVED
         card.resolved_by = RESOLVED_BY_SWEEP

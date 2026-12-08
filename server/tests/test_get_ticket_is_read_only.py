@@ -127,6 +127,10 @@ def test_rest_and_mcp_return_one_payload(client, db_session):
         "evidence_reuse",
         # The work model rides on the brief beside the body, not on the state payload.
         *PIECE_FIELD_NAMES,
+        # So does what the piece has cost in trips through its workflow
+        # (lg-cycles-one-2852): the state payload answers "where am I now",
+        # and a subtree aggregate is not part of that answer.
+        "cycles",
     }
 
 

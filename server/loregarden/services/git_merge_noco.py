@@ -475,20 +475,18 @@ def superseding_commit(
     paths = [line for line in changed.stdout.splitlines() if line]
     if not paths:
         return ""
-    candidates = _git(
-        repo_root,
-        "rev-list",
-        f"--max-count={SUPERSEDE_SCAN_LIMIT}",
-        base_sha,
-        f"^{branch_sha}",
-        "--",
-        *paths,
-    )
+    # Listed whole, then capped from the oldest end. `--max-count` keeps the
+    # newest N (and `--reverse` applies after it), so on a base that had moved
+    # N commits past a squash on these paths, the squash, which is the oldest
+    # candidate, was never tried (lg-external-harness-463, 204 behind a cap of 200).
+    candidates = _git(repo_root, "rev-list", base_sha, f"^{branch_sha}", "--", *paths)
     if candidates.returncode != 0:
         raise RuntimeError(
             f"git rev-list failed: {(candidates.stderr or candidates.stdout).strip()}"
         )
-    for candidate in reversed(candidates.stdout.split()):
+    oldest_first = candidates.stdout.split()[::-1]
+    # ceiling: 200 base commits on the branch's paths between the fork and the commit that holds it — upgrade: bisect the candidates by merge-tree instead of walking them
+    for candidate in oldest_first[:SUPERSEDE_SCAN_LIMIT]:
         tree, conflicts, _ = _merge_tree(repo_root, candidate, branch_sha)
         if tree and not conflicts and tree == _tree_of(repo_root, candidate):
             return candidate
@@ -598,6 +596,41 @@ def merge_without_checkout(
     )
 
 
+def merge_candidate(
+    repo_root: Path, target_sha: str, source_sha: str, *, subject: str
+) -> MergeOutcome:
+    """Write the commit merging ``source_sha`` into ``target_sha``, moving no ref.
+
+    ``sha`` is the candidate, an unreferenced object a verifier can cut a
+    worktree at; git collects it once nothing points at it. ``already_contained``
+    (``sha`` = the source) when the target holds the source; ``conflicted_files``
+    when git cannot merge them.
+    """
+    # A commit is its own ancestor; equal tips need no `merge-base` to say so.
+    if source_sha == target_sha or is_ancestor(repo_root, source_sha, target_sha):
+        return MergeOutcome(ok=True, sha=source_sha, already_contained=True)
+
+    tree, conflicts, words = _merge_tree(repo_root, target_sha, source_sha)
+    if conflicts:
+        return MergeOutcome(ok=False, detail=words, conflicted_files=conflicts)
+    if not tree:
+        return MergeOutcome(ok=False, detail=words)
+
+    # One reading of `commit.gpgsign` decides the flag git gets and the answer
+    # the caller is given; re-reading the commit back to check would be a second
+    # git call on every landing, and would answer `N` on any checkout without
+    # `gpg.ssh.allowedSignersFile`.
+    signing = signs_commits(repo_root)
+    sign = ["-S"] if signing else []
+    committed = _git(
+        repo_root, "commit-tree", tree, *sign, "-p", target_sha, "-p", source_sha, "-m", subject
+    )
+    if committed.returncode != 0:
+        detail = (committed.stderr or committed.stdout or "git commit-tree failed").strip()
+        return MergeOutcome(ok=False, detail=detail)
+    return MergeOutcome(ok=True, sha=committed.stdout.strip(), signed=signing)
+
+
 def merge_tips(
     repo_root: Path,
     tips: BranchTips,
@@ -636,29 +669,10 @@ def merge_tips(
         return MergeOutcome(ok=False, detail=tips.error or f"branch {source!r} does not exist")
     if not target_sha:
         return MergeOutcome(ok=False, detail=tips.error or f"branch {target!r} does not exist")
-    # A commit is its own ancestor; equal tips need no `merge-base` to say so.
-    if source_sha == target_sha or is_ancestor(repo_root, source_sha, target_sha):
-        return MergeOutcome(ok=True, sha=source_sha, already_contained=True)
-
-    tree, conflicts, words = _merge_tree(repo_root, target, source)
-    if conflicts:
-        return MergeOutcome(ok=False, detail=words, conflicted_files=conflicts)
-    if not tree:
-        return MergeOutcome(ok=False, detail=words)
-
-    # One reading of `commit.gpgsign` decides the flag git gets and the answer
-    # the caller is given; re-reading the commit back to check would be a second
-    # git call on every landing, and would answer `N` on any checkout without
-    # `gpg.ssh.allowedSignersFile`.
-    signing = signs_commits(repo_root)
-    sign = ["-S"] if signing else []
-    committed = _git(
-        repo_root, "commit-tree", tree, *sign, "-p", target_sha, "-p", source_sha, "-m", subject
-    )
-    if committed.returncode != 0:
-        detail = (committed.stderr or committed.stdout or "git commit-tree failed").strip()
-        return MergeOutcome(ok=False, detail=detail)
-    merge_sha = committed.stdout.strip()
+    candidate = merge_candidate(repo_root, target_sha, source_sha, subject=subject)
+    if not candidate.ok or candidate.already_contained:
+        return candidate
+    merge_sha, signing = candidate.sha, candidate.signed
 
     if verify is not None:
         verdict = verify(merge_sha)

@@ -768,3 +768,66 @@ def test_a_committed_lefthook_yml_with_no_block_is_installed_into_not_replaced(
 
     assert _states(report)[BLOCKS_STEP] == DONE, report
     assert "mine" in (root / "lefthook.yml").read_text(encoding="utf-8")
+
+
+# ---- lg-carry-product-2117 AC-11: bootstrap still creates a root that does not
+# ---- exist yet, now that the refusal is a match over the reason -------------------
+
+
+def test_a_root_that_does_not_exist_yet_is_created_rather_than_refused(
+    client: TestClient, db_session: Session, tmp_path: Path
+) -> None:
+    """AC-11. The pre-ladder refusal becomes a `match` over `WorkspaceRootReason`,
+    and its `ROOT_NOT_A_DIRECTORY` arm must FALL THROUGH to the ladder: `_repo`
+    is the rung whose whole job is calling `initialize_repository` to create the
+    repository at that path.
+
+    Weakness this kills: the obvious reading of "an exhaustive match that refuses
+    the two fallbacks". Refusing a non-existent root makes bootstrapping any new
+    workspace impossible, which is the normal case — `tinkercg`'s own row existed
+    before its repository did. Only EMPTY_REPO_PATH refuses.
+    """
+    root = tmp_path / "not-created-yet" / "tinker"
+    assert not root.exists()
+    _register(db_session, "tinker-absent", root)
+
+    report = _bootstrap(db_session, "tinker-absent")
+
+    assert report["ok"] is True, report
+    assert _states(report)[REPO_STEP] == DONE, report
+    assert _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() == "main"
+
+
+def test_the_refusal_still_fires_for_the_empty_string_only(
+    client: TestClient, db_session: Session, stand_in_checkout: Path, tmp_path: Path
+) -> None:
+    """The pair of the test above, asserted side by side so the precedence
+    between the two fallbacks cannot be read as an accident: one is refused
+    before any rung runs, the other reaches the ladder.
+
+    Told apart by `repo_root`, which `_refused` leaves empty because it never
+    resolved one — not by `ok`, which a missing installer can also pull down
+    under the stand-in checkout.
+    """
+    head = _git(stand_in_checkout, "rev-parse", "HEAD")
+    db_session.add(
+        Workspace(
+            slug="empty-row",
+            name="Empty",
+            repo_path="",
+            workflow_template_id=_workspace(db_session, "loregarden").workflow_template_id,
+        )
+    )
+    db_session.commit()
+    absent = tmp_path / "absent-root"
+    _register(db_session, "absent-root", absent)
+
+    refusal = _refusal(lambda: _bootstrap(db_session, "empty-row"))
+    reached = _bootstrap(db_session, "absent-root")
+
+    assert "empty-row" in refusal, refusal
+    assert "repo_path" in refusal, refusal
+    assert reached["repo_root"] == str(absent), reached
+    assert "repo_path" not in json.dumps(reached), reached
+    assert _git(stand_in_checkout, "rev-parse", "HEAD") == head
+    assert _git(stand_in_checkout, "status", "--porcelain") == ""

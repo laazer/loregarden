@@ -12,17 +12,17 @@ import json
 from unittest import mock
 
 import pytest
-from loregarden.mcp.fix_coverage_tools import HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import WorkItemType, Workspace
 from loregarden.services import git_automation
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.tree_fix_section import tree_fix_section
 from sqlmodel import Session
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.test_tree_ux_section import FakeGitHub
 from tests.worktree_helpers import git, make_repo, make_tree_ticket
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _spec = importlib.util.spec_from_file_location(
     "pr_fix_coverage_check", _ROOT / ".github" / "scripts" / "pr_fix_coverage_check.py"
 )
@@ -64,8 +64,8 @@ def _landed(session, workspace, external_id, *, parent, kind):
 
 
 def _record(session, ticket, **answers) -> None:
-    HANDLERS["loregarden_record_fix_coverage"](
-        session, {"ticket_id": ticket.external_id, **answers}
+    execute_tool(
+        session, "loregarden_record_fix_coverage", {"ticket_id": ticket.external_id, **answers}
     )
 
 
