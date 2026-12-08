@@ -20,7 +20,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -1440,6 +1439,45 @@ def test_the_reclaim_cannot_move_a_lock_that_became_live_after_the_read(tmp_path
     assert _lock_names(into) == [sandbox_snapshot.LOCK_FILE_NAME], "AC6: the aside was renamed back"
 
 
+def test_a_live_lock_on_the_stale_locks_reused_inode_is_not_reclaimed(tmp_path, capsys):
+    """The same ABA hole, reached through inode reuse rather than a new inode.
+
+    An inode number names a file only while it exists. The winner unlinks the
+    stale lock and publishes its own in the same directory a moment later, and
+    ext4 hands the new file the freed inode, so `(st_dev, st_ino)` alone
+    matched the racer's stale read: it deleted the winner's live lock and won
+    too. `test_two_real_runs_racing_one_stale_lock_leave_the_winner_holding_it`
+    caught that in CI, 1 of 24 rounds, as two winners. Rewriting the file in
+    place gives the live holder the stale inode on every filesystem, so this
+    reaches the hole deterministically.
+
+    Mutant this kills: the reclaim comparing `(st_dev, st_ino)` and not the
+    record. It deletes the live lock, prints a reclaim line, and returns a lock.
+    """
+    into = tmp_path / "sb"
+    into.mkdir()
+    lock = into / sandbox_snapshot.LOCK_FILE_NAME
+    lock.write_text(json.dumps({"pid": _dead_pid(), "started_at": STALE_STARTED_AT}))
+    live = os.getppid()
+    replacement = json.dumps({"pid": live, "started_at": "2026-12-05T09:08:07"})
+    stale_inode = lock.stat().st_ino
+
+    def a_live_holder_on_the_same_inode(path: Path) -> None:
+        path.write_text(replacement)  # in place: the inode is the stale lock's
+        assert path.stat().st_ino == stale_inode
+
+    with _in_the_read_decide_gap(a_live_holder_on_the_same_inode):
+        with pytest.raises(SandboxSnapshotError) as refused:
+            sandbox_snapshot._claim_lock(into)
+
+    assert f"pid {live}" in str(refused.value), (
+        f"it must refuse on the live holder: {refused.value}"
+    )
+    assert lock.read_text() == replacement, "the live holder's lock is still at snapshot.lock"
+    assert RECLAIM_MARKER not in capsys.readouterr().err
+    assert _lock_names(into) == [sandbox_snapshot.LOCK_FILE_NAME], "the aside was renamed back"
+
+
 def test_an_identity_mismatch_every_round_raises_and_still_leaves_no_aside_file(tmp_path, capsys):
     """AC6 over the path that RAISES rather than returns.
 
@@ -1475,7 +1513,10 @@ def test_an_identity_mismatch_every_round_raises_and_still_leaves_no_aside_file(
 
     def reader(path: Path):
         held = real_reader(path)
-        replace_every_round(path)
+        # Another run takes `snapshot.lock`; the reclaim's own read of the
+        # aside file it just moved is not a round.
+        if path == lock:
+            replace_every_round(path)
         return held
 
     # a pass-through spy, not a mock: the aside path exists for microseconds and
@@ -1861,12 +1902,20 @@ def test_a_captures_failure_is_not_a_bare_storage_error(tmp_path, capsys):
     assert any(cmd in message for cmd in _sanctioned(into))
 
 
-def _claim_in_a_real_process(into_str: str, barrier, outcome) -> None:
+def _claim_in_a_real_process(into_str: str, barrier, outcome, release) -> None:
     """One real `sandbox snapshot` run's claim, started in step with the other.
 
     A child process, not a patched reader: the window this opens is between two
     syscalls of the WINNER's own claim, so no interleaving driven from inside a
     single process can reach it.
+
+    The winner holds until the parent has both answers (`release`), as a real
+    run holds for its four-minute copy. It used to hold for 50 ms and exit, and
+    then only its zombie kept its pid "alive" for the loser's liveness check:
+    once anything reaped it (measured with SIGCHLD ignored: 10 of 10 rounds) a
+    loser scheduled more than 50 ms late found a genuinely stale lock, reclaimed
+    it correctly, and the round read as two winners. CI saw that in 2 and 4 of
+    24 rounds (lg-carry-product-3109).
     """
     from loregarden.services import sandbox_snapshot as service
 
@@ -1880,7 +1929,7 @@ def _claim_in_a_real_process(into_str: str, barrier, outcome) -> None:
         outcome.put(("error", os.getpid(), repr(exc)))
         return
     outcome.put(("won", os.getpid(), ""))
-    time.sleep(0.05)  # the four-minute copy, in miniature: the holder is still writing
+    release.wait(timeout=30)  # the four-minute copy: the holder is still writing
 
 
 def _race_one_stale_lock(into: Path) -> tuple[list[tuple[str, int, str]], Path]:
@@ -1890,14 +1939,17 @@ def _race_one_stale_lock(into: Path) -> tuple[list[tuple[str, int, str]], Path]:
     lock = into / sandbox_snapshot.LOCK_FILE_NAME
     lock.write_text(json.dumps({"pid": _dead_pid(), "started_at": STALE_STARTED_AT}))
     ctx = multiprocessing.get_context("fork")
-    barrier, outcome = ctx.Barrier(2), ctx.Queue()
+    barrier, outcome, release = ctx.Barrier(2), ctx.Queue(), ctx.Event()
     racers = [
-        ctx.Process(target=_claim_in_a_real_process, args=(str(into), barrier, outcome))
+        ctx.Process(target=_claim_in_a_real_process, args=(str(into), barrier, outcome, release))
         for _ in range(2)
     ]
     for racer in racers:
         racer.start()
-    results = [outcome.get(timeout=30) for _ in racers]
+    try:
+        results = [outcome.get(timeout=30) for _ in racers]
+    finally:
+        release.set()
     for racer in racers:
         racer.join(timeout=30)
     return results, lock

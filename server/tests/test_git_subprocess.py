@@ -387,3 +387,73 @@ def test_an_agent_still_spawns_when_the_account_cannot_be_resolved(monkeypatch):
     missing = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="no")
     with mock.patch("loregarden.services.git_subprocess.subprocess.run", return_value=missing):
         assert "GH_TOKEN" not in invocation_env(invocation)
+
+
+def _plain_repo(path: Path, user_name: str) -> Path:
+    path.mkdir(parents=True)
+    for args in (
+        ["init", "-q", "-b", "main", "."],
+        ["config", "user.email", "t@example.invalid"],
+        ["config", "user.name", user_name],
+    ):
+        subprocess.run(["git", *args], cwd=path, env=scrubbed_git_env(), check=True)
+    return path
+
+
+#: What reached the dev server on 2026-12-08 from the Claude Code terminal that
+#: started it, plus a GIT_DIR naming another repository and one GIT_CONFIG_*
+#: pair, the other env-config spelling.
+_LEAK_USER = "leaked-via-env"
+
+
+@pytest.fixture(name="leaked_agent")
+def leaked_agent_fixture(tmp_path):
+    """The env `invocation_env` hands an agent while the server's own carries a leak,
+    and the repository that agent was given."""
+    repo = _plain_repo(tmp_path / "workspace", "t")
+    decoy = _plain_repo(tmp_path / "decoy", "decoy")
+    leak = {
+        "GIT_CONFIG_PARAMETERS": f"'user.name={_LEAK_USER}'",
+        "GIT_DIR": str(decoy / ".git"),
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "user.email",
+        "GIT_CONFIG_VALUE_0": "leaked@example.invalid",
+    }
+    with (
+        mock.patch.dict(os.environ, leak),
+        mock.patch("loregarden.agents.cli_adapters.configured_gh_token", return_value=None),
+    ):
+        env = invocation_env(CliInvocation(argv=["true"], cwd=str(repo)))
+    return env, repo
+
+
+def test_a_spawned_agent_inherits_no_git_binding(leaked_agent):
+    env, _ = leaked_agent
+    leaked = {"GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0"}
+    assert sorted(leaked & env.keys()) == []
+
+
+def test_a_spawned_agents_git_ignores_the_servers_leaked_git_env(leaked_agent):
+    """Asserted by running git under the agent's env, not by comparing a list."""
+    env, repo = leaked_agent
+
+    def ask(*args: str) -> str:
+        done = subprocess.run(
+            ["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True
+        )
+        return done.stdout.strip()
+
+    assert ask("config", "--get", "user.name") == "t"
+    assert ask("config", "--get", "user.email") == "t@example.invalid"
+    assert Path(ask("rev-parse", "--absolute-git-dir")).resolve() == (repo / ".git").resolve()
+
+
+def test_an_invocations_own_git_overlay_still_wins(tmp_path):
+    """The scrub is of what is inherited; a caller that passes GIT_DIR keeps it."""
+    mine = str(tmp_path / "mine.git")
+    invocation = CliInvocation(argv=["true"], env={"GIT_DIR": mine})
+    with (
+        mock.patch.dict(os.environ, {"GIT_DIR": str(tmp_path / "inherited.git")}),
+        mock.patch("loregarden.agents.cli_adapters.configured_gh_token", return_value=None),
+    ):
+        assert invocation_env(invocation)["GIT_DIR"] == mine
