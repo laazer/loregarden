@@ -32,7 +32,7 @@ from loregarden.services.reference_survey.areas import AreaView, list_areas
 from loregarden.services.reference_survey.schemas import MAX_BULK_URLS
 from loregarden.services.ticket_studio_service import extract_json_block
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
-from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.workspace_paths import workspace_repo_exists
 from pydantic import BaseModel, Field, ValidationError
 from sqlmodel import Session, col, select
 
@@ -210,7 +210,7 @@ def _runnable_workspace(session: Session) -> Workspace:
         .where(col(Workspace.archived_at).is_(None))
         .order_by(col(Workspace.created_at))
     ).all():
-        if resolve_workspace_root(workspace).is_dir():
+        if workspace_repo_exists(workspace):
             return workspace
     raise AreaMapperRunError("No workspace is checked out on this machine for the agent to run in.")
 

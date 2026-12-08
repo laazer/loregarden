@@ -36,7 +36,7 @@ from loregarden.services.run_resolution import RunRef, attributed_agent_run_id, 
 from loregarden.services.stage_report import findings_from
 from loregarden.services.stage_shape import current_stage_shape
 from loregarden.services.stage_verdict import StageCompletion
-from loregarden.services.stale_stage_parks import stage_status
+from loregarden.services.stale_stage_cards import stage_status
 from loregarden.services.work_admission import (
     OrchestrationStart,
     WorkQueued,

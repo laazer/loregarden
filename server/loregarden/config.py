@@ -43,7 +43,15 @@ class Settings(BaseSettings):
     #: out past twenty thousand requests in flight. SQLite keeps a closed
     #: connection's database descriptor for reuse while any other is open, so the
     #: count after a burst stays at that burst's peak and does not grow.
-    db_pool_size: int = 20
+    #:
+    #: The idle size is the burst it absorbs without opening a connection. Every
+    #: connection past it is opened for the burst and closed on return, and
+    #: opening one runs the per-connection pragmas (`_configure_sqlite_connection`,
+    #: 5.3% of the server's active time in a 120s profile, 2026-12-07). The live
+    #: server then held 40 database descriptors, so its bursts reached 40
+    #: connections against an idle pool of 20; 48 holds that peak with headroom.
+    #: The limit stays at -1, so this changes what is kept, never what may wait.
+    db_pool_size: int = 48
     db_max_overflow: int = -1
     #: Seconds between reconciliation passes. Short enough that a wedged lane or
     #: a stranded stage clears itself well inside the time it takes an operator

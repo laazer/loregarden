@@ -395,6 +395,20 @@ def capture_path(ticket_id: str, capture_id: str) -> Path | None:
     return path if path.is_file() else None
 
 
+def capture_exists(ticket_id: str, capture_id: str) -> bool:
+    """Whether the bytes behind ``capture_id`` are in ``ticket_id``'s store.
+
+    Shape is not existence: `is_capture_id` says a string is spellable by this
+    store, and only this says the store ever wrote it. Delegated to
+    `capture_path` deliberately — that is the one function that knows the store
+    is PER-TICKET, and a second `captures_root() / ...` expression here would
+    drift from it the day the layout changes. It also inherits `capture_path`'s
+    id regexes, so a traversal attempt is refused by shape before any path is
+    built, which matters because callers pass ids straight from a record.
+    """
+    return capture_path(ticket_id, capture_id) is not None
+
+
 def capture_mime(capture_id: str) -> str:
     suffix = Path(capture_id).suffix
     return {

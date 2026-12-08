@@ -52,15 +52,24 @@ import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.executors import run_evidence
 from loregarden.agents.registry import REPAIR_AGENT_ID, get_agent
-from loregarden.agents.usage_absent import ensure_terminal_usage_status
-from loregarden.agents.usage_record import record_usage
-from loregarden.models.domain import AgentRun, BlockKind, RunStatus, Ticket, Workspace, utcnow
+from loregarden.agents.usage_absent import ensure_terminal_usage_status, mark_usage_absent
+from loregarden.models.domain import (
+    AgentRun,
+    BlockKind,
+    RunStatus,
+    RunUsageStatus,
+    Ticket,
+    Workspace,
+    utcnow,
+)
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.cli_agent_runner import (
     CliAgentProfile,
+    CliInvocation,
     CliTurnTimeout,
+    UsageSink,
     resolve_agent_timeout,
     run_cli_agent_turn,
     stub_response,
@@ -166,11 +175,17 @@ def merge_base_by_agent(
     base: str,
     files: tuple[str, ...],
     about: str = "",
+    failing: str = "",
 ) -> MergeResolution:
     """Have the repair agent merge ``base`` into ``branch``. Blocks while it runs.
 
     ``about`` tells the agent what ``branch`` is and what each side holds; the
     default describes ``root``'s integration branch.
+
+    ``failing`` is the output of tests that fail on a merge git makes cleanly
+    (`waiting_tree_check`). With it the agent runs even when there is no
+    conflict, and a turn that leaves the clean merge unchanged is refused: the
+    branch would take the base and still fail.
 
     ``ok`` means the caller's refresh can be retried: the branch was merged
     here, or by a concurrent caller while this one waited for the lock.
@@ -196,6 +211,45 @@ def merge_base_by_agent(
             ", ".join(files),
             run.run_code,
         )
+
+        priced: list[bool] = []
+
+        def price(invocation: CliInvocation, stdout: str) -> None:
+            """What the turn ran on and what it cost, onto its own run row.
+
+            Built here because this is the one place `session` and `run` are both
+            in scope, and `_run_agent` deliberately takes neither. The CLI's own
+            usage event wins; the invocation's pins are the fallback and are all
+            a killed turn has; anything neither knows stays NULL rather than
+            becoming a zero in a cost average (lg-milestone-that-1428).
+
+            Appending here is what lets `_finish_run` tell a turn that ran and
+            could not be priced from a run that never spent a turn at all; the
+            second is not a missing measurement and must not read as one. It is
+            appended *before* the recorder on purpose: a turn that ran and
+            recorded nothing leaves `(model NULL, usage_status UNKNOWN)`, which
+            is exactly the row `merge_runs_that_recorded_no_usage` is there to
+            report, and `NO_TURN` would be a lie about a turn that happened.
+
+            The rollback is the whole reason this is a `try`. `_price` swallows a
+            raising sink so the recorder cannot become the turn's outcome, but a
+            failure *inside* `session.commit()` deactivates this Session's
+            transaction, so the swallow would leave the next write — `_finish_run`
+            — raising `PendingRollbackError` and reporting bookkeeping as the
+            merge turn's answer. Rolling back here hands `_price` a Session that
+            still works; it logs, and the turn's own outcome stands. It belongs
+            in this closure rather than in `record_usage`, which has no idea
+            whose Session it was given (lg-milestone-that-2593).
+            """
+            priced.append(True)
+            try:
+                run_evidence.record_usage(session, run, stdout=stdout, invocation=invocation)
+            except Exception:
+                # Not a swallow: `_price` logs it. This only restores the Session
+                # the failed commit left unusable, so `_finish_run` can settle the row.
+                session.rollback()
+                raise
+
         try:
             # Renewed like every supervised run: a merge turn outlives the 10-minute
             # lease, and an unrenewed one was reaped mid-turn as abandoned (954,
@@ -206,6 +260,7 @@ def merge_base_by_agent(
                     workspace,
                     root,
                     run,
+                    usage_sink=price,
                     repo_root=repo_root,
                     branch=branch,
                     base=base,
@@ -215,6 +270,7 @@ def merge_base_by_agent(
                     # and what it said, so it is not the same turn again.
                     refused=_previous_turn(refused[-1]) if refused else "",
                     about=about,
+                    failing=failing,
                     move=mover(
                         session,
                         workspace,
@@ -227,9 +283,15 @@ def merge_base_by_agent(
         except Exception as exc:
             # Loregarden's own failure, not the agent's: settle the run so it
             # neither stays RUNNING nor spends an attempt, then let it surface.
-            _finish_run(session, run, _unable(f"the merge turn crashed: {exc}"), "")
+            _finish_run(
+                session,
+                run,
+                _unable(f"the merge turn crashed: {exc}"),
+                "",
+                priced=bool(priced),
+            )
             raise
-        _finish_run(session, run, resolution, reply)
+        _finish_run(session, run, resolution, reply, priced=bool(priced))
         if resolution.kind is BlockKind.HARNESS:
             retry_at = harness_retry_at(session, root, branch_sha=branch_sha)
             when = f"after {retry_at:%Y-%m-%d %H:%M} UTC" if retry_at else "on the next sweep"
@@ -273,12 +335,44 @@ def _start_run(
     return run
 
 
-def _finish_run(session: Session, run: AgentRun, resolution: MergeResolution, reply: str) -> None:
+def _finish_run(
+    session: Session,
+    run: AgentRun,
+    resolution: MergeResolution,
+    reply: str,
+    *,
+    priced: bool,
+) -> None:
+    """Settle the row, and say so when no CLI turn was ever run on it.
+
+    Two of this lane's exits never build an invocation, so the usage sink cannot
+    fire on either: a conflict-free `git merge --no-ff --no-commit` in the
+    worktree is committed here with no agent turn, and a stubbed profile answers
+    before `_run_agent` reaches the CLI. Both used to leave the row at
+    `(model NULL, usage_status '')`, which is the exact shape
+    `merge_runs_that_recorded_no_usage` calls a defect — a report-only
+    invariant, so every such row became a permanent finding about a turn that
+    never ran. `NO_TURN` is the honest record: nothing was going to price it
+    (lg-milestone-that-1428).
+
+    `priced` is only ever False where no invocation existed; a turn that ran and
+    could not be read records `UNAVAILABLE` through `record_usage`, and that is a
+    measurement this must not overwrite.
+
+    `ensure_terminal_usage_status` then closes what is still UNKNOWN, because a
+    merge settle skips `complete_run` and its NOT_RUN backstop
+    (lg-cycles-one-2849). It only rewrites UNKNOWN, so the `NO_TURN` stamped
+    just above stands.
+    """
+    if not priced:
+        # Through the one writer of an absent status, never by assignment:
+        # `test_run_usage_recording` enumerates every module that touches
+        # `usage_status` and this lane is not one of its allowed writers.
+        mark_usage_absent(session, run, why=RunUsageStatus.NO_TURN)
     if not resolution.ok and resolution.kind is None:
         # Every failure path below names its kind; one that does not is
         # counted, so a missed path costs a retry rather than buying endless ones.
         logger.warning("Merge turn %s failed without a kind; counting it", run.run_code)
-    # Merge settles skip complete_run; close UNKNOWN for never-spawned turns.
     ensure_terminal_usage_status(session, run)
     set_run_status(
         run,
@@ -308,6 +402,7 @@ def _merge_in_worktree(
     root: Ticket,
     run: AgentRun,
     *,
+    usage_sink: UsageSink,
     repo_root: Path,
     branch: str,
     base: str,
@@ -315,6 +410,7 @@ def _merge_in_worktree(
     files: tuple[str, ...],
     refused: str,
     about: str,
+    failing: str,
     move: MoveRef,
 ) -> tuple[MergeResolution, str]:
     branch_sha, base_sha = tips
@@ -328,13 +424,16 @@ def _merge_in_worktree(
         # `--no-commit` either way: the commit is written below, never by a hook-run `git commit`.
         merged = _git(tree, "merge", "--no-ff", "--no-commit", base_sha)
         turn = AgentTurn(reply="git merged cleanly in a checkout; no agent turn was needed.")
-        if merged.returncode != 0:
+        clean_tree = _clean_merge_tree(tree) if merged.returncode == 0 and failing else ""
+        if merged.returncode != 0 or failing:
             # Exit 1 with conflicts is the expected start; the agent finishes it.
+            # A clean merge with failing tests is the other: the agent fixes them.
             turn = _attempt(
                 session,
                 workspace,
                 root,
                 run,
+                usage_sink=usage_sink,
                 tree=tree,
                 branch=branch,
                 base=base,
@@ -342,8 +441,11 @@ def _merge_in_worktree(
                 files=files,
                 refused=refused,
                 about=about,
+                failing=failing,
             )
         verdict = _settle(repo_root, tree, branch=branch, base=base, tips=tips, files=files)
+        if verdict.ok and clean_tree:
+            verdict = _changed_the_clean_merge(tree, clean_tree)
         if not verdict.ok:
             if turn.error:
                 # An agent that never got to try leaves the conflicts as git left
@@ -385,6 +487,7 @@ def _attempt(
     root: Ticket,
     run: AgentRun,
     *,
+    usage_sink: UsageSink,
     tree: Path,
     branch: str,
     base: str,
@@ -392,6 +495,7 @@ def _attempt(
     files: tuple[str, ...],
     refused: str,
     about: str,
+    failing: str,
 ) -> AgentTurn:
     """Run the agent. Its failure is not final on its own: a turn that staged the
     resolution and then timed out still did the work, and the tree, not the
@@ -403,6 +507,7 @@ def _attempt(
                 workspace,
                 root,
                 run,
+                usage_sink=usage_sink,
                 tree=tree,
                 branch=branch,
                 base=base,
@@ -410,6 +515,7 @@ def _attempt(
                 files=files,
                 refused=refused,
                 about=about,
+                failing=failing,
             )
         )
     except CliTurnTimeout as exc:
@@ -456,6 +562,27 @@ def _settle(
     if not verdict.ok:
         return verdict
     return _grade(tree, base=base, base_sha=base_sha, branch_sha=branch_sha)
+
+
+def _clean_merge_tree(tree: Path) -> str:
+    """The tree git's own clean merge staged, before the agent touches it."""
+    written = _git(tree, "write-tree")
+    if written.returncode != 0 or not written.stdout.strip():
+        raise RuntimeError(f"cannot read the clean merge: {_words(written, 'git write-tree')}")
+    return written.stdout.strip()
+
+
+def _changed_the_clean_merge(tree: Path, clean_tree: str) -> MergeResolution:
+    """Refuse a turn handed failing tests that committed git's merge unchanged."""
+    committed = _git(tree, "rev-parse", "--verify", "HEAD^{tree}")
+    if committed.returncode != 0:
+        return _unable(f"cannot read the merge commit: {_words(committed, 'git rev-parse')}")
+    if committed.stdout.strip() == clean_tree:
+        return _refused(
+            "the turn changed nothing over git's clean merge, so the tests it was handed "
+            "still fail on it"
+        )
+    return MergeResolution(True)
 
 
 def _keeps_branch_work(tree: Path, *, branch: str) -> MergeResolution:
@@ -539,6 +666,7 @@ def _run_agent(
     root: Ticket,
     run: AgentRun,
     *,
+    usage_sink: UsageSink,
     tree: Path,
     branch: str,
     base: str,
@@ -546,6 +674,7 @@ def _run_agent(
     files: tuple[str, ...],
     refused: str,
     about: str,
+    failing: str,
 ) -> str:
     stub = stub_response(INTEGRATION_MERGE_CLI_PROFILE)
     if stub is not None:
@@ -554,18 +683,6 @@ def _run_agent(
     if not agent:
         raise ValueError(f"Unknown integration merge agent: {REPAIR_AGENT_ID}")
     budget = resolve_agent_timeout(agent, INTEGRATION_MERGE_CLI_PROFILE.timeout_env)
-
-    def usage_sink(invocation: CliInvocation, stdout: str) -> None:
-        try:
-            record_usage(session, run, stdout=stdout, invocation=invocation)
-        except Exception:  # noqa: BLE001 — recorder must not become the turn's outcome
-            session.rollback()
-            logger.warning(
-                "Failed to record usage for merge turn %s; turn continues without figures",
-                run.id,
-                exc_info=True,
-            )
-
     return run_cli_agent_turn(
         INTEGRATION_MERGE_CLI_PROFILE,
         workspace=workspace,
@@ -577,6 +694,7 @@ def _run_agent(
             files=files,
             refused=refused,
             about=about,
+            failing=failing,
             budget_seconds=budget,
         ),
         run_id=run.id,
@@ -585,6 +703,9 @@ def _run_agent(
         # Streamed into the run's log as it arrives: a turn killed by its timeout
         # still shows what it did (both turns on lg-milestone-that-1216 left nothing).
         thinking_sink=bootstrap_run_log(run),
+        # Fires at every exit, which is the point: the runs worth pricing are the
+        # ones that timed out or were refused, and those are exactly the rows the
+        # two lg-milestone-that-1216 turns left blank.
         usage_sink=usage_sink,
     )
 
@@ -598,6 +719,7 @@ def merge_brief(
     files: tuple[str, ...],
     refused: str = "",
     about: str = "",
+    failing: str = "",
     budget_seconds: int | None = None,
 ) -> str:
     branch_sha, base_sha = tips
@@ -625,6 +747,16 @@ def merge_brief(
         if budget_seconds
         else ""
     )
+    if failing.strip():
+        return _failing_brief(
+            branch=branch,
+            base=base,
+            tips=tips,
+            about=about,
+            failing=failing,
+            previous=previous,
+            budget=budget,
+        )
     return (
         f"# Merge `{base}` into `{branch}`\n\n"
         f"{about}\n\n"
@@ -764,3 +896,54 @@ def _remove_worktree(repo_root: Path, tree: Path) -> None:
             tree,
             _words(removed, "git worktree remove"),
         )
+
+
+def _failing_brief(
+    *,
+    branch: str,
+    base: str,
+    tips: tuple[str, str],
+    about: str,
+    failing: str,
+    previous: str,
+    budget: str,
+) -> str:
+    """The brief for a merge git made cleanly whose tests fail (`waiting_tree_check`)."""
+    branch_sha, base_sha = tips
+    return (
+        f"# Fix `{branch}` so it passes on `{base}`\n\n"
+        f"{about}\n\n"
+        f"This working tree is detached at `{branch}` ({branch_sha[:12]}) and mid-merge with "
+        f"`{base}` ({base_sha[:12]}). git merged without conflicts, but the workspace's land "
+        f"verification fails on the result. The branch passed on the `{base}` it last took, so "
+        f"the failure comes from `{base}`'s newer commits meeting this branch's work: a renamed "
+        "import, a changed fixture, a test that now contradicts a change on the other side.\n\n"
+        "## What failed\n"
+        f"```\n{_tail(failing, 6000)}\n```\n\n"
+        f"{budget}"
+        f"{previous}"
+        "## Do\n"
+        "1. Read the first failure, not the loudest. For the file it names, read what each side "
+        "meant: `git log --oneline HEAD...MERGE_HEAD -- <file>`.\n"
+        "2. Fix it so both intents survive. Do not revert either side's change to make a test "
+        "pass.\n"
+        "3. `git add` each fix as soon as you make it, before running anything.\n"
+        "4. Run the failing tests named above, once, and fix what is still red. Leave no "
+        "unstaged change and no untracked file.\n\n"
+        "Do not commit. Loregarden writes the merge commit from what you staged, runs the "
+        f"workspace gates on what it adds over `{base}`, and moves `{branch}` only if they pass "
+        "and you changed something: git's merge alone is what fails.\n\n"
+        "## Do not\n"
+        "- commit, push, switch branches, rebase, reset, or abort the merge;\n"
+        f"- delete a file that only `{branch}` added;\n"
+        "- skip, xfail or delete a failing test instead of fixing what it found;\n"
+        "- run the whole suite, or build another checkout to compare against.\n\n"
+        "If the fix needs a decision only a person can make, stage nothing and say why in your "
+        "reply: the branch is not moved, and a person is asked instead."
+    )
+
+
+def _tail(text: str, room: int) -> str:
+    """The end of ``text``, where a test run puts its failures and summary."""
+    text = text.strip()
+    return text if len(text) <= room else "…\n" + text[-room:]

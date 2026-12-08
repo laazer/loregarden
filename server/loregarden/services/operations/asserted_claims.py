@@ -2,7 +2,8 @@
 
 `loregarden_record_asserted_not_proven` and `loregarden_open_claims` were
 written as table-dispatched MCP tools with hand-written schemas, the shape
-`mcp/fix_coverage_tools.py` still has. The operations seam landed after them,
+the three record tools had until lg-carry-product-2941 moved them. The
+operations seam landed after them,
 and a tool declared outside it carries a second copy of its own arguments —
 the drift `tests/test_operations.py` exists to refuse. Both now declare their
 arguments once, as the models below, and MCP and the CLI reach them through

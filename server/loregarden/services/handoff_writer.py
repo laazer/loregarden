@@ -36,6 +36,7 @@ from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.git_boundary import read_boundary
 from loregarden.services.handoff_certainty import standing_of, unresolvable_evidence
 from loregarden.services.handoff_committed_work import uncommitted_ticket_work
+from loregarden.services.handoff_feed import HandoffItemStatus
 from loregarden.services.handoff_pairs import template_runs_pair
 from loregarden.services.handoff_store import (
     HANDOFF_SCRATCH_SUBDIR,
@@ -72,6 +73,43 @@ class HandoffWriteError(ValueError):
     """Raised for caller-fixable input problems (bad checklist, missing repo)."""
 
 
+def required_deferral_refusal(index: int, item_key: str) -> str:
+    """Why a required item cannot be `deferred`, and what the author can write instead.
+
+    The verdict holds the stage that wrote a handoff on every required item that
+    is not `complete` (`stage_verdict._handoff_signals`). A deferral names work
+    that belongs to a later stage, so the author can never clear it: the stage
+    is sent back to itself, defers again, and the loop detector pauses the
+    ticket (lg-cycles-one-2891, lg-work-model-2945). Refusing it here costs the
+    author one corrected call in the same turn instead.
+    """
+    return (
+        f"checklist[{index}] ({item_key!r}) is required and 'deferred': a required item holds "
+        f"the stage that writes it until it is complete, and a deferral can never become "
+        f"complete here. Write 'complete' with evidence if this stage did it, "
+        f"'required': false with the reason it belongs to a later stage if it does, or "
+        f"'blocked' if nobody can do it yet"
+    )
+
+
+def _status_and_required(
+    entry: dict[str, Any], *, index: int, item_key: str
+) -> tuple[HandoffItemStatus, bool]:
+    """The item's status and coerced `required` flag, refusing a pair the verdict cannot settle."""
+    written = str(entry.get("status", "")).strip()
+    if written not in VALID_STATUSES:
+        raise HandoffWriteError(
+            f"checklist[{index}].status must be one of {sorted(VALID_STATUSES)}, got {written!r}"
+        )
+    status = HandoffItemStatus(written)
+    # `str(True)` is "True", so booleans, 1/0 and the string spellings all read
+    # through one path.
+    required = str(entry.get("required", True)).strip().lower() in {"1", "true", "yes", "on"}
+    if required and status is HandoffItemStatus.DEFERRED:
+        raise HandoffWriteError(required_deferral_refusal(index, item_key))
+    return status, required
+
+
 def _normalize_checklist(raw: Any) -> list[dict[str, Any]]:
     if isinstance(raw, str):
         try:
@@ -87,7 +125,6 @@ def _normalize_checklist(raw: Any) -> list[dict[str, Any]]:
             raise HandoffWriteError(f"checklist[{i}] must be an object")
         item_key = str(entry.get("item_key", "")).strip()
         label = str(entry.get("item", "")).strip()
-        status = str(entry.get("status", "")).strip()
         if not item_key:
             raise HandoffWriteError(f"checklist[{i}].item_key is required")
         if not label:
@@ -95,31 +132,15 @@ def _normalize_checklist(raw: Any) -> list[dict[str, Any]]:
                 f"checklist[{i}].item (label) is required and must match the catalog text for "
                 f"{item_key!r}"
             )
-        if status not in VALID_STATUSES:
-            raise HandoffWriteError(
-                f"checklist[{i}].status must be one of {sorted(VALID_STATUSES)}, got {status!r}"
-            )
-
         evidence_raw = entry.get("evidence", "")
         evidence = evidence_raw if isinstance(evidence_raw, str) else str(evidence_raw)
-        required = entry.get("required", True)
-        required = (
-            bool(required)
-            if not isinstance(required, str)
-            else required.strip().lower()
-            in {
-                "1",
-                "true",
-                "yes",
-                "on",
-            }
-        )
+        status, required = _status_and_required(entry, index=i, item_key=item_key)
 
         item: dict[str, Any] = {
             "item_key": item_key,
             "item": label,
             "required": required,
-            "status": status,
+            "status": status.value,
             "evidence": evidence,
             "certainty": _certainty(entry, index=i),
             "evidence_artifact_id": str(entry.get("evidence_artifact_id", "")).strip(),
