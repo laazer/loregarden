@@ -82,6 +82,35 @@ def test_scrubbed_git_env_drops_every_location_var():
     assert scrubbed_git_env(polluted) == {SERVER_GIT_ENV: "1"}
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        # Named literally, not derived from GIT_LOCATION_ENV_VARS: the test above
+        # passes whichever names the tuple happens to hold, so it cannot notice
+        # one being dropped from it.
+        "GIT_DIR",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+    ],
+)
+def test_scrubbed_git_env_drops_both_spellings_of_environment_config(name):
+    """Config injected through the environment has two spellings, and git itself
+    writes the second one.
+
+    `GIT_CONFIG_PARAMETERS` is how git propagates `-c` to its own subprocesses,
+    so it reaches us from any ancestor that used `-c` — a wrapper setting
+    `safe.bareRepository=explicit` in it makes every test that builds a bare
+    origin fail at setup. Enumerating one spelling and not the other leaves the
+    chokepoint open, and `core.hooksPath` arriving that way would be a route
+    past `agents/hook_bypass_guard.py`.
+    """
+    assert name in GIT_LOCATION_ENV_VARS, (
+        f"{name} must stay in the scrub: the autouse `scrub_ambient_git_env` "
+        "fixture and every server git call are derived from this tuple"
+    )
+    assert name not in scrubbed_git_env({name: "core.hooksPath=/tmp/evil", "PATH": "/usr/bin"})
+
+
 def test_scrubbed_git_env_defaults_to_ambient_environment(monkeypatch):
     monkeypatch.setenv("GIT_DIR", "/elsewhere/.git")
     assert "GIT_DIR" not in scrubbed_git_env()
