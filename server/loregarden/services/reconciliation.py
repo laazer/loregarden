@@ -106,6 +106,7 @@ from loregarden.services.invariant_registry import (
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
+    ORCHESTRATIONS_NAME_THEIR_STAGE,
     ORPHANED_SYMBOL_MAP_PARTITION,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
     PARENTS_RUN_THEIR_OWED_GATE,
@@ -534,6 +535,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # settled from such a run (lg-workflow-integrity-3044).
     _invariant(PRE_SPAWN_FAILURES_ARE_NOT_WORK),
     _invariant(BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND),
+    # A builtin orchestration that still names a stage its runs have moved
+    # past (lg-workflow-integrity-3072).
+    _invariant(ORCHESTRATIONS_NAME_THEIR_STAGE),
     # After the failure-kind guard: a terminal run whose usage_status is still
     # UNKNOWN means a writer skipped record_usage / mark_usage_absent
     # (lg-cycles-one-2849). Report-only; historical UNKNOWN rows are left.
