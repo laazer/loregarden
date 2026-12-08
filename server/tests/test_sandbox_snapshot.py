@@ -20,7 +20,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -1861,12 +1860,20 @@ def test_a_captures_failure_is_not_a_bare_storage_error(tmp_path, capsys):
     assert any(cmd in message for cmd in _sanctioned(into))
 
 
-def _claim_in_a_real_process(into_str: str, barrier, outcome) -> None:
+def _claim_in_a_real_process(into_str: str, barrier, outcome, release) -> None:
     """One real `sandbox snapshot` run's claim, started in step with the other.
 
     A child process, not a patched reader: the window this opens is between two
     syscalls of the WINNER's own claim, so no interleaving driven from inside a
     single process can reach it.
+
+    The winner holds until the parent has both answers (`release`), as a real
+    run holds for its four-minute copy. It used to hold for 50 ms and exit, and
+    then only its zombie kept its pid "alive" for the loser's liveness check:
+    once anything reaped it (measured with SIGCHLD ignored: 10 of 10 rounds) a
+    loser scheduled more than 50 ms late found a genuinely stale lock, reclaimed
+    it correctly, and the round read as two winners. CI saw that in 2 and 4 of
+    24 rounds (lg-carry-product-3109).
     """
     from loregarden.services import sandbox_snapshot as service
 
@@ -1880,7 +1887,7 @@ def _claim_in_a_real_process(into_str: str, barrier, outcome) -> None:
         outcome.put(("error", os.getpid(), repr(exc)))
         return
     outcome.put(("won", os.getpid(), ""))
-    time.sleep(0.05)  # the four-minute copy, in miniature: the holder is still writing
+    release.wait(timeout=30)  # the four-minute copy: the holder is still writing
 
 
 def _race_one_stale_lock(into: Path) -> tuple[list[tuple[str, int, str]], Path]:
@@ -1890,14 +1897,17 @@ def _race_one_stale_lock(into: Path) -> tuple[list[tuple[str, int, str]], Path]:
     lock = into / sandbox_snapshot.LOCK_FILE_NAME
     lock.write_text(json.dumps({"pid": _dead_pid(), "started_at": STALE_STARTED_AT}))
     ctx = multiprocessing.get_context("fork")
-    barrier, outcome = ctx.Barrier(2), ctx.Queue()
+    barrier, outcome, release = ctx.Barrier(2), ctx.Queue(), ctx.Event()
     racers = [
-        ctx.Process(target=_claim_in_a_real_process, args=(str(into), barrier, outcome))
+        ctx.Process(target=_claim_in_a_real_process, args=(str(into), barrier, outcome, release))
         for _ in range(2)
     ]
     for racer in racers:
         racer.start()
-    results = [outcome.get(timeout=30) for _ in racers]
+    try:
+        results = [outcome.get(timeout=30) for _ in racers]
+    finally:
+        release.set()
     for racer in racers:
         racer.join(timeout=30)
     return results, lock
