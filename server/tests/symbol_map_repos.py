@@ -9,13 +9,24 @@ failure.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pytest
-from loregarden.models.domain import SymbolKind, Workspace
+from loregarden.models.domain import (
+    ExtractorTier,
+    ParseStatus,
+    SourceLanguage,
+    SymbolKind,
+    SymbolMapContent,
+    SymbolMapFile,
+    SymbolMapSymbol,
+    Workspace,
+)
 from loregarden.services.git_subprocess import run_git
 from sqlalchemy import event, text
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 from tests.repo_templates import from_template
 
 # --------------------------------------------------------------------------
@@ -296,16 +307,100 @@ def other_workspace_fixture(session: Session) -> Workspace:
     return ws
 
 
+#: Every symbol map table the models declare, children first.
+SYMBOL_MAP_TABLES = (
+    "symbol_map_content_symbols",
+    "symbol_map_checkout_files",
+    "symbol_map_contents",
+    "symbol_map_partitions",
+)
+
+
 @pytest.fixture(name="migrated_engine")
 def migrated_engine_fixture(tmp_path: Path):
-    """A database with every table except the three this ticket adds."""
+    """A database with every table except the symbol map's, as before 281."""
     engine = create_engine(f"sqlite:///{tmp_path / 'migrate.db'}")
     SQLModel.metadata.create_all(engine)
     with engine.begin() as conn:
-        conn.execute(text("DROP TABLE IF EXISTS symbol_map_symbols"))
-        conn.execute(text("DROP TABLE IF EXISTS symbol_map_files"))
-        conn.execute(text("DROP TABLE IF EXISTS symbol_map_partitions"))
+        for table in SYMBOL_MAP_TABLES:
+            conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
     return engine
+
+
+# --------------------------------------------------------------------------
+# One checkout's rows as they read: a file row with its content's fields, and
+# each symbol under the file row that names its content.
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FileRow:
+    id: str
+    path: str
+    content_id: str
+    language: SourceLanguage
+    extractor_tier: ExtractorTier
+    parse_status: ParseStatus
+    parse_error: str
+    indexed_sha: str
+    index_built_at: datetime
+
+
+@dataclass(frozen=True)
+class SymbolRow:
+    id: str
+    file_id: str
+    content_id: str
+    name: str
+    qualified_name: str
+    kind: SymbolKind
+    line: int
+    parent: str
+    fingerprint: str
+
+
+def file_rows(session: Session, partition_id: str) -> dict[str, FileRow]:
+    rows = session.exec(
+        select(SymbolMapFile, SymbolMapContent)
+        .join(SymbolMapContent, SymbolMapContent.id == SymbolMapFile.content_id)
+        .where(SymbolMapFile.partition_id == partition_id)
+    ).all()
+    return {
+        file.path: FileRow(
+            id=file.id,
+            path=file.path,
+            content_id=file.content_id,
+            language=content.language,
+            extractor_tier=content.extractor_tier,
+            parse_status=content.parse_status,
+            parse_error=content.parse_error,
+            indexed_sha=file.indexed_sha,
+            index_built_at=file.index_built_at,
+        )
+        for file, content in rows
+    }
+
+
+def symbol_rows(session: Session, partition_id: str) -> list[SymbolRow]:
+    rows = session.exec(
+        select(SymbolMapSymbol, SymbolMapFile.id)
+        .join(SymbolMapFile, SymbolMapFile.content_id == SymbolMapSymbol.content_id)
+        .where(SymbolMapFile.partition_id == partition_id)
+    ).all()
+    return [
+        SymbolRow(
+            id=symbol.id,
+            file_id=file_id,
+            content_id=symbol.content_id,
+            name=symbol.name,
+            qualified_name=symbol.qualified_name,
+            kind=symbol.kind,
+            line=symbol.line,
+            parent=symbol.parent,
+            fingerprint=symbol.fingerprint,
+        )
+        for symbol, file_id in rows
+    ]
 
 
 @pytest.fixture(name="recorded_sql")
