@@ -111,6 +111,7 @@ _ENGINE_BINDINGS = (
     "loregarden.services.run_cancellation.engine",
     "loregarden.services.run_lease.engine",
     "loregarden.agents.executors.permission_bridge.engine",
+    "loregarden.agents.executors.approval_resolution.engine",
     "loregarden.services.triage_run_service.engine",
     "loregarden.services.branch_triage_run_service.engine",
     "loregarden.services.baxter_chat_run_service.engine",
