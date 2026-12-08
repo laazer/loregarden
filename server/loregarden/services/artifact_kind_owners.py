@@ -40,7 +40,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from loregarden.models.domain.enums import ArtifactKind, UnresolvedArtifactKind
+from loregarden.models.domain.enums import (
+    ArtifactKind,
+    UnresolvedArtifactKind,
+    WaitingTreeArtifactKind,
+)
 
 #: Writer-owned kind → the service or tool that owns producing it.
 #:
@@ -70,6 +74,10 @@ WRITER_OWNED_KINDS: Mapping[str, str] = MappingProxyType(
         UnresolvedArtifactKind.OPEN.value: "loregarden.services.unresolved_ledger",
         UnresolvedArtifactKind.WAIVER.value: "loregarden.services.unresolved_ledger",
         UnresolvedArtifactKind.CLEAR.value: "loregarden.services.unresolved_ledger",
+        # Read as "this tip passed on the base", which spaces the next check.
+        WaitingTreeArtifactKind.CHECK.value: (
+            "loregarden.services.waiting_tree_check.record_check"
+        ),
     }
 )
 
@@ -102,6 +110,9 @@ _INSTEAD: Mapping[str, str] = MappingProxyType(
         ),
         UnresolvedArtifactKind.CLEAR.value: (
             "no tool — a clear is recorded when the producing stage resolves the name"
+        ),
+        WaitingTreeArtifactKind.CHECK.value: (
+            "no tool — a waiting tree's check is recorded by the reconcile step that ran it"
         ),
     }
 )

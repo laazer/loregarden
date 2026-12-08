@@ -170,6 +170,7 @@ from loregarden.services.run_service import (
 )
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.ticket_rollup import reconcile_all_parents
+from loregarden.services.waiting_tree_check import check_waiting_trees
 from loregarden.services.workflow_monitor import sweep as monitor_sweep
 from sqlmodel import Session
 
@@ -368,6 +369,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # the base move, so without it a conflict surfaced only when a stage or a
     # chat turn next tripped on it.
     SweepStep("check_integration_branches", check_integration_branches),
+    # A published tree re-tested on the base as it is now, one at a time, so a
+    # clean merge whose tests fail is found on the tree, not in the merge queue
+    # (lg-intervention-guards-3083). Red goes to the same merge turn as above.
+    SweepStep("check_waiting_trees", check_waiting_trees),
     # A publish card closed only when a later publish succeeded, so one whose PR
     # a person merged by hand stayed open in a tree with nothing left to land.
     _invariant(PUBLISH_CARDS_CLOSE),
