@@ -672,7 +672,7 @@ describe("BaxterChatPage", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
 
     await waitFor(() =>
-      expect(mockedApi.deleteBaxterChatSession).toHaveBeenCalledWith("loregarden", "s1"),
+      expect(mockedApi.deleteBaxterChatSession).toHaveBeenCalledWith("loregarden", "s1", false),
     );
     await waitFor(() => expect(useUiStore.getState().baxterChatSessionId).toBe(""));
   });
