@@ -164,7 +164,7 @@ class _Preloaded:
     review kit one by one, so an inbox of N cards cost several queries per card.
     The rows are held here for the length of the page on purpose: SQLAlchemy's
     identity map holds weak references, and the helpers this module calls
-    (`ignore_effect`, `is_stale_park`, `resolve_ticket_stages`) look rows up
+    (`ignore_effect`, `is_stale_stage_card`, `resolve_ticket_stages`) look rows up
     with `session.get`, which answers from the map only while a row is alive.
     """
 
