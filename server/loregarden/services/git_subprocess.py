@@ -30,9 +30,18 @@ from pydantic import BaseModel, ValidationError
 logger = logging.getLogger(__name__)
 
 # Variables that rebind git to a different repository, index, object store, or
-# pathspec root. GIT_DIR/GIT_WORK_TREE are the ones that caused the worktree
-# breakage; the rest travel with them out of a hook and would point an otherwise
-# scrubbed child back at the wrong repo state.
+# pathspec root, or inject configuration into it. GIT_DIR/GIT_WORK_TREE are the
+# ones that caused the worktree breakage; the rest travel with them out of a hook
+# and would point an otherwise scrubbed child back at the wrong repo state.
+#
+# The hazard is config arriving through the environment, and it has TWO spellings:
+# `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*` pairs, and
+# `GIT_CONFIG_PARAMETERS` — the one git itself sets to propagate `-c` to its own
+# subprocesses, which is why it reaches us from any ancestor that used `-c`.
+# Enumerating one spelling leaves the chokepoint open: `safe.bareRepository
+# =explicit` arriving this way already made every test that builds a bare origin
+# fail at setup, and `core.hooksPath` arriving the same way would be a hook-bypass
+# route past `agents/hook_bypass_guard.py`.
 GIT_LOCATION_ENV_VARS = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -43,6 +52,7 @@ GIT_LOCATION_ENV_VARS = (
     "GIT_PREFIX",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
 )
 
 #: Ad-hoc config git reads from `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs,
