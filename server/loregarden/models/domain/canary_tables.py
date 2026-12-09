@@ -40,7 +40,8 @@ class WorkspaceCanaryRun(SQLModel, table=True):
     )
     #: The workflow stage it stopped at, when `failed_at` is STAGE or TIMEOUT.
     failed_stage: str = ""
-    #: Why, in the words of whatever stopped it (the block, the gap, the refusal).
+    #: Why, in the words of whatever stopped it (the block, the gap, the refusal);
+    #: on a pass, the person's gate it stopped at, when it stopped short of done.
     cause: str = ""
     #: The parentless milestone the canary hangs off.
     canary_root_ticket_id: str = Field(default="", index=True)
