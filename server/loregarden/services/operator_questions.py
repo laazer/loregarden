@@ -64,6 +64,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkflowStageDef,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.block_classification import (
     chosen_option,
     raise_decision,
@@ -88,7 +89,6 @@ from loregarden.services.rework_feedback import (
 )
 from loregarden.services.run_concurrency import find_active_stage_run
 from loregarden.services.ticket_stage_control import StageControl
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from loregarden.services.workflow_service import resolve_ticket_stages
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func
@@ -900,7 +900,7 @@ def apply_queued_overrides(session: Session, orch: StageControl, ticket: Ticket)
     pending = queued_overrides(session, ticket.id)
     if not pending or find_active_stage_run(session, ticket.id) is not None:
         return False
-    if ticket.state in RESOLVED_STATES:
+    if ticket.state in CLOSED_TICKET_STATES:
         logger.warning(
             "%s closed as %s with %d queued operator override(s) unapplied: %s",
             ticket.external_id,

@@ -55,6 +55,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.cli_settings import (
     get_ticket_orchestration_runtime,
     resolve_effective_adapter,
@@ -64,11 +65,7 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.parallel_stage import member_runs_and_results, reconcile_parallel_stage
 from loregarden.services.process_identity import liveness
 from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_lease import (
-    RENEWAL_INTERVAL_SECONDS,
-    SUPERVISED,
-    renew_agent_run_lease,
-)
+from loregarden.services.run_lease import RENEWAL_INTERVAL_SECONDS, renew_agent_run_lease
 from loregarden.services.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.run_output_files import (
     RunOutputPaths,
@@ -150,7 +147,7 @@ def _adopted(run_id: str) -> _Adopted | None:
         if run is None:
             logger.warning("Cannot resupervise run %s: no such row", run_id)
             return None
-        if run.status not in SUPERVISED:
+        if run.status not in IN_PROGRESS_RUN_STATUSES:
             logger.info(
                 "Run %s is already %s; nothing to resupervise", run.run_code, run.status.value
             )
@@ -275,7 +272,7 @@ def _claim_settlement(session: Session, run_id: str) -> bool:
         .where(
             col(AgentRun.id) == run_id,
             col(AgentRun.finished_at).is_(None),
-            col(AgentRun.status).in_(list(SUPERVISED)),
+            col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)),
         )
         .values(finished_at=datetime.now(timezone.utc))
     )

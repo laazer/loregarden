@@ -11,12 +11,12 @@ from collections.abc import Sequence
 from datetime import date
 
 from loregarden.models.domain import InvariantReentry, Ticket
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.operator_questions import apply_queued_overrides, queued_overrides
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_resume import resume_orchestration
 from loregarden.services.run_concurrency import find_active_stage_run
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from sqlmodel import Session
 
 
@@ -66,7 +66,7 @@ def apply_stranded_overrides(session: Session, violations: Sequence[Violation]) 
     orch = OrchestrationService(session)
     for ticket, approval_ids in _stranded(session):
         hits = wanted.intersection(approval_ids)
-        if not hits or ticket.state in RESOLVED_STATES:
+        if not hits or ticket.state in CLOSED_TICKET_STATES:
             continue
         if apply_queued_overrides(session, orch, ticket):
             applied += len(hits)

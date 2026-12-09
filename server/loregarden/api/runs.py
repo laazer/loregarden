@@ -9,9 +9,9 @@ from loregarden.models.domain import (
     RunLogArtifact,
     RunLogView,
     RunMessageCreate,
-    RunStatus,
     Ticket,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.artifact_service import load_run_log
 from loregarden.services.cli_settings import adapter_for_command
 from loregarden.services.run_cancellation import cancel_refusal, request_cancel
@@ -43,8 +43,6 @@ from loregarden.services.token_usage_trend import (
 from loregarden.services.tool_call_line import CALL_LINE_ADAPTERS
 from pydantic import ValidationError
 from sqlmodel import Session, col, select
-
-_IN_FLIGHT_STATUSES = (RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
@@ -348,7 +346,7 @@ def handoff_checkin(
         raise HTTPException(404, "Run not found")
     if not run.command.startswith(TERMINAL_HANDOFF_COMMAND_PREFIX):
         raise HTTPException(409, "Run is not a terminal handoff")
-    if run.status not in _IN_FLIGHT_STATUSES:
+    if run.status not in IN_PROGRESS_RUN_STATUSES:
         raise HTTPException(
             409,
             "This handoff is no longer active — generate a fresh handoff command and use that.",
@@ -373,7 +371,7 @@ def handoff_exited(run_id: str, session: Session = Depends(get_session)) -> dict
         raise HTTPException(404, "Run not found")
     if (
         run.command.startswith(TERMINAL_HANDOFF_COMMAND_PREFIX)
-        and run.status in _IN_FLIGHT_STATUSES
+        and run.status in IN_PROGRESS_RUN_STATUSES
     ):
         settle_dead_handoff_run(session, run, message=HANDOFF_EXITED_MESSAGE)
         session.refresh(run)

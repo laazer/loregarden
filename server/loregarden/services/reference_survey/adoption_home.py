@@ -13,7 +13,8 @@ one source offered in one place.
 
 from __future__ import annotations
 
-from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
+from loregarden.models.domain import Ticket, WorkItemType, Workspace
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.survey_tables import SurveySource
 from loregarden.services.ticket_service import TicketService
 from loregarden.services.ticket_tags import load_tags, serialize_tags
@@ -31,15 +32,13 @@ FINDINGS_HOME_DESCRIPTION = (
     "worth adopting, with its prior art. Triage them: promote, merge or close."
 )
 
-_OPEN = (TicketState.DONE, TicketState.WONT_DO)
-
 
 def _tagged(session: Session, workspace_id: str, tag: str) -> list[Ticket]:
     rows = session.exec(
         select(Ticket).where(
             Ticket.workspace_id == workspace_id,
             col(Ticket.tags_json).contains(tag),
-            col(Ticket.state).not_in(_OPEN),
+            col(Ticket.state).not_in(CLOSED_TICKET_STATES),
         )
     ).all()
     return [row for row in rows if tag in load_tags(row.tags_json)]

@@ -35,7 +35,8 @@ import time
 from dataclasses import dataclass
 
 from loregarden.db.session import engine
-from loregarden.models.domain import AgentRun, RunStatus
+from loregarden.models.domain import AgentRun
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.run_lease import run_is_locally_supervised
 from sqlmodel import Session, col, select
 
@@ -49,9 +50,6 @@ _draining = threading.Event()
 #: What a refused queue entry records, so an operator reading the board sees why
 #: it did not start rather than an entry that looks stuck.
 DRAIN_REFUSED_REASON = "Refused: the server is shutting down. This entry stays queued."
-
-#: Statuses that still owe the process something before it can exit.
-IN_FLIGHT = (RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
 
 
 @dataclass(frozen=True)
@@ -111,7 +109,10 @@ def in_flight_runs(session: Session) -> list[AgentRun]:
     `settle_expired_agent_runs` settles through the lease once that pid goes
     away. Nothing counted here is left with no path to settlement.
     """
-    running = session.exec(select(AgentRun).where(col(AgentRun.status).in_(list(IN_FLIGHT)))).all()
+    running = session.exec(
+        # Statuses that still owe the process something before it can exit.
+        select(AgentRun).where(col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)))
+    ).all()
     return [run for run in running if run_is_locally_supervised(run)]
 
 

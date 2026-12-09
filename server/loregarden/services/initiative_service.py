@@ -20,6 +20,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.work_item_types import VALID_HIERARCHY
 from loregarden.services.initiative_activity import InitiativeActivity, initiative_activity
 from loregarden.services.initiative_coverage import (
@@ -27,7 +28,6 @@ from loregarden.services.initiative_coverage import (
     initiative_roots,
     tracked_ticket_ids,
 )
-from loregarden.services.ticket_rollup import RESOLVED_STATES
 from sqlmodel import Session, col, select
 
 
@@ -108,7 +108,7 @@ def _initiative_view(
         priority=initiative.priority,
         milestones=views,
         progress=InitiativeProgress(
-            resolved=sum(1 for m in roots.roots if m.state in RESOLVED_STATES),
+            resolved=sum(1 for m in roots.roots if m.state in CLOSED_TICKET_STATES),
             total=len(roots.roots),
         ),
         workspaces=sorted({v.workspace_slug for v in views if v.workspace_slug}),

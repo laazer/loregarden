@@ -37,7 +37,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from loregarden.config import settings
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     REGENERABLE_KINDS,
     DiskCleanupMethod,
@@ -46,6 +45,7 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.checkout_guard import checkout_removal_refusal, find_precious, named
 from loregarden.services.disk_usage.roots import ScanPlan, WorktreeRef, list_worktrees
 from loregarden.services.disk_usage.scanner import kind_for_name
@@ -236,10 +236,7 @@ def _owning_row_refusal(ctx: SafetyContext, path: Path) -> str | None:
         return None
     if row.chat_session_id:
         return "A Home chat thread owns this worktree. Delete the thread to release it."
-    if (
-        row.ticket_id
-        and ctx.ticket_states.get(row.ticket_id) in StateMachine.TERMINAL_TICKET_STATES
-    ):
+    if row.ticket_id and ctx.ticket_states.get(row.ticket_id) in CLOSED_TICKET_STATES:
         return None
     return "An unfinished ticket's run owns this worktree."
 

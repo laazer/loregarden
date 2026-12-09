@@ -29,7 +29,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from loregarden.models.domain import Ticket, TicketDependency, TicketState
+from loregarden.models.domain import Ticket, TicketDependency
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.deferral_state import is_deferred
 from loregarden.services.discovered_work import owned_children
 from loregarden.services.ticket_discovery import looks_like_ticket_uuid
@@ -268,7 +269,7 @@ class TicketDependencyService:
     #: A prerequisite stops blocking when it reaches one of these. ``WONT_DO``
     #: counts: work that will never be done cannot be waited for, and treating it
     #: as unmet is how a dependency graph deadlocks on a decision already taken.
-    SATISFIED_STATES = (TicketState.DONE, TicketState.WONT_DO)
+    SATISFIED_STATES = CLOSED_TICKET_STATES
 
     def unmet_prerequisites(self, ticket_id: str) -> list[Ticket]:
         """Prerequisite tickets that have not reached a satisfied state.

@@ -26,7 +26,7 @@ from collections.abc import Sequence
 
 from loregarden.models.domain import AgentRun, DomainEvent, EventType, RunStatus
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.run_lease import IN_FLIGHT
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from pydantic import BaseModel
 from sqlmodel import Session, col, func, select, update
 
@@ -53,7 +53,7 @@ def claim_completion(session: Session, run_id: str, status: RunStatus) -> bool:
         result = session.exec(
             update(AgentRun)
             .where(col(AgentRun.id) == run_id)
-            .where(col(AgentRun.status).in_(IN_FLIGHT))
+            .where(col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES))
             .values(status=status)
             .execution_options(synchronize_session=False)
         )

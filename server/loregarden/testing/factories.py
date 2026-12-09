@@ -39,10 +39,10 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 
 # Where a workspace points when the test never said. Absolute and deliberately
 # nonexistent, because `resolve_workspace_root` resolves a *relative* path
@@ -132,7 +132,7 @@ def make_ticket(
         ticket.id = ticket_id
     if state is not None:
         ticket.state = state
-        if state in RESOLVED_STATES:
+        if state in CLOSED_TICKET_STATES:
             ticket.resolved_at = resolved_at or utcnow()
     session.add(ticket)
     session.commit()

@@ -24,7 +24,6 @@ import logging
 from datetime import datetime, timezone
 
 from loregarden.agents.mcp_context import resolve_mcp_url
-from loregarden.core.state_machine import StateMachine
 from loregarden.core.workflow_terminal import find_terminal_stage
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import (
@@ -46,6 +45,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.block_repair import repair_pinned
 from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.criterion_settle_check import refuse_pass_with_unsettled
@@ -162,7 +162,7 @@ def _workflow_finished(session: Session, ticket: Ticket) -> bool:
     _, stages = resolve_ticket_stages(session, ticket)
     terminal = find_terminal_stage(stages)
     if terminal is None:
-        return ticket.state in StateMachine.TERMINAL_TICKET_STATES
+        return ticket.state in CLOSED_TICKET_STATES
     status = OrchestrationService(session).stage_status(ticket, terminal.key)
     return status in (StageStatus.DONE, StageStatus.WONT_DO)
 

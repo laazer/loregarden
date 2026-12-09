@@ -29,7 +29,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     BaxterChatSession,
     ProcessState,
@@ -38,6 +37,7 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.directory_release import (
     DirectoryReleaseFailed,
     DirectoryState,
@@ -906,7 +906,7 @@ def release_ticket_worktree(session: Session, ticket: Ticket) -> bool:
     and failed, which answers False here rather than claiming a checkout that
     is still on disk is gone.
     """
-    if ticket.state not in StateMachine.TERMINAL_TICKET_STATES:
+    if ticket.state not in CLOSED_TICKET_STATES:
         return False
 
     service = _service_for(session, ticket.workspace_id)
@@ -1052,7 +1052,7 @@ def reconcile_worktrees(session: Session) -> int:
             continue
 
         ticket = session.get(Ticket, worktree.ticket_id) if worktree.ticket_id else None
-        if not ticket or ticket.state not in StateMachine.TERMINAL_TICKET_STATES:
+        if not ticket or ticket.state not in CLOSED_TICKET_STATES:
             continue
         reason = _premise_or_uncertainty(session, worktree, observed)
         if reason is not None:

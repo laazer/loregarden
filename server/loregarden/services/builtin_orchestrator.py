@@ -24,6 +24,7 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowStageDef,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import orchestration_capacity, reload_hold
 from loregarden.services.agent_group_dispatch import (
     GroupSettlement,
@@ -738,7 +739,7 @@ class BuiltinOrchestrator:
     def _should_stop_orchestration(ticket: Ticket, orch_run: OrchestrationRun) -> bool:
         if orchestration_cancel_requested(orch_run.id):
             return True
-        if ticket.state in (TicketState.DONE, TicketState.WONT_DO):
+        if ticket.state in CLOSED_TICKET_STATES:
             return True
         return ticket.state == TicketState.BLOCKED and not blocked_by_interruption(ticket)
 

@@ -8,12 +8,11 @@ from the ones that only carried it once.
 
 from datetime import datetime
 
-from loregarden.models.domain import Ticket, TicketState, WorkflowInstance, WorkflowTemplate
+from loregarden.models.domain import Ticket, WorkflowInstance, WorkflowTemplate
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from pydantic import BaseModel
 from sqlalchemy import case, func
 from sqlmodel import Session, col, select
-
-CLOSED = (TicketState.DONE, TicketState.WONT_DO)
 
 
 class WorkflowUsageStats(BaseModel):
@@ -28,7 +27,7 @@ class WorkflowUsageStats(BaseModel):
 
 def workflow_usage_stats(session: Session) -> list[WorkflowUsageStats]:
     """Every template, including the ones no ticket has used."""
-    is_open = (col(Ticket.id).is_not(None)) & col(Ticket.state).not_in(CLOSED)
+    is_open = (col(Ticket.id).is_not(None)) & col(Ticket.state).not_in(CLOSED_TICKET_STATES)
     stmt = (
         select(
             WorkflowTemplate.slug,

@@ -27,8 +27,8 @@ from loregarden.models.domain import (
     TicketState,
     UpdateTicketRequest,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES
 from loregarden.services.stale_stage_cards import close_stale_stage_cards
 from loregarden.services.ticket_stage_control import StageControl
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -107,7 +107,7 @@ def refuse_superseded_claim(session: Session, ticket: Ticket, stage_key: str) ->
         .where(AgentRun.ticket_id == ticket.id, AgentRun.stage_key == stage_key)
         .order_by(col(AgentRun.created_at).desc())
     ).first()
-    if run is None or run.status not in IN_FLIGHT_STATUSES:
+    if run is None or run.status not in IN_PROGRESS_RUN_STATUSES:
         return
     if not requeued_since(session, ticket, stage_key, run.created_at):
         return

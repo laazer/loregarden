@@ -52,6 +52,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.intervention_metric import (
     block_kind_cause,
     card_prefix,
@@ -70,7 +71,6 @@ MILESTONE_LEGACY_ID = "intervention-guards"
 #: `created_by` on what this module files, so a guard bug says where it came from.
 GUARD_CREATED_BY = "intervention_guard"
 
-_CLOSED_STATES = frozenset({TicketState.DONE, TicketState.WONT_DO})
 #: How much of a reason a signature keeps; enough to tell causes apart.
 _SIGNATURE_TEXT_CHARS = 120
 #: How many of a guard's latest interventions its brief lists.
@@ -275,7 +275,7 @@ def _open_guard(session: Session, resolved: _Resolved) -> Ticket | None:
             InterventionGuardLink.workspace_id == resolved.workspace_id,
             InterventionGuardLink.cause == resolved.cause,
             InterventionGuardLink.signature == resolved.signature,
-            col(Ticket.state).not_in(_CLOSED_STATES),
+            col(Ticket.state).not_in(CLOSED_TICKET_STATES),
         )
         .order_by(col(InterventionGuardLink.created_at).desc())
     ).first()

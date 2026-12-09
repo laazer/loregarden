@@ -33,20 +33,16 @@ from datetime import datetime, timezone
 
 from loregarden.models.domain import (
     AgentRun,
-    RunStatus,
     StageStatus,
     Ticket,
-    TicketState,
     WorkflowInstance,
     WorkflowStageDef,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES, IN_PROGRESS_RUN_STATUSES
 from loregarden.services.run_duration_stats import DurationStats, cached_duration_stats
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select
-
-#: A ticket in one of these is not going to cost anything more.
-TERMINAL_STATES = frozenset({TicketState.DONE, TicketState.WONT_DO})
 
 #: Stage statuses meaning "this one is behind us".
 RESOLVED_STAGES = frozenset({StageStatus.DONE, StageStatus.WONT_DO})
@@ -54,8 +50,6 @@ RESOLVED_STAGES = frozenset({StageStatus.DONE, StageStatus.WONT_DO})
 #: Stage statuses meaning "started, not finished" — costed by what is left of
 #: the run on it rather than by a full attempt.
 IN_FLIGHT_STAGES = frozenset({StageStatus.RUNNING, StageStatus.AWAITING})
-
-_LIVE_RUN_STATUSES = (RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
 
 
 @dataclass(frozen=True)
@@ -196,7 +190,7 @@ class TicketTreeEstimator:
         for run in self.session.exec(
             select(AgentRun).where(
                 col(AgentRun.ticket_id).in_(missing),
-                col(AgentRun.status).in_(_LIVE_RUN_STATUSES),
+                col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
             )
         ).all():
             if run.ticket_id:
@@ -216,8 +210,8 @@ class TicketTreeEstimator:
 
         work: float | None = own
         path: float | None = own
-        ticket_count = 0 if ticket.state in TERMINAL_STATES else 1
-        unknown = 1 if own is None and ticket.state not in TERMINAL_STATES else 0
+        ticket_count = 0 if ticket.state in CLOSED_TICKET_STATES else 1
+        unknown = 1 if own is None and ticket.state not in CLOSED_TICKET_STATES else 0
 
         deepest_child = 0.0
         for child in self._children.get(ticket.id, []):
@@ -247,7 +241,7 @@ class TicketTreeEstimator:
 
     def _own_remaining(self, ticket: Ticket) -> tuple[float | None, int]:
         """Seconds left in this ticket's own pipeline, and how many stages."""
-        if ticket.state in TERMINAL_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             return 0.0, 0
         if not self.stats.has_history():
             return None, 0

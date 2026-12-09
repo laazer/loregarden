@@ -15,10 +15,11 @@ neither timestamp moves: a repair is not a decision about the ticket.
 
 from __future__ import annotations
 
-from loregarden.db.closed_workflow_guard import CLOSED_STATES, close_stage_rows
+from loregarden.db.closed_workflow_guard import close_stage_rows
 from loregarden.db.migration_utils import table_exists
 from loregarden.db.versions import migration
 from loregarden.models.domain import TicketState
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from sqlalchemy import Connection, bindparam, text
 
 
@@ -32,7 +33,7 @@ def m_closed_tickets_close_workflows(conn: Connection) -> None:
             "FROM tickets t JOIN workflow_instances w ON w.ticket_id = t.id "
             "WHERE t.state IN :states"
         ).bindparams(bindparam("states", expanding=True)),
-        {"states": [state.value for state in CLOSED_STATES]},
+        {"states": [state.value for state in CLOSED_TICKET_STATES]},
     ).all()
     for ticket_id, state, cursor_key, instance_id, stages_json in rows:
         change = close_stage_rows(stages_json, TicketState(state))

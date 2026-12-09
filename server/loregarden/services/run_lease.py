@@ -42,7 +42,8 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 
 from loregarden.db.session import engine
-from loregarden.models.domain import AgentRun, ProcessState, RunStatus
+from loregarden.models.domain import AgentRun, ProcessState
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
 from loregarden.services.capacity_errors import CapacityWaitStopped
 from loregarden.services.process_identity import liveness
 from sqlmodel import Session
@@ -59,17 +60,6 @@ AGENT_RUN_LEASE = timedelta(minutes=10)
 #: live run, and each renewal is a SQLite write lock per running agent (it was
 #: every 30s, twenty per window).
 RENEWAL_INTERVAL_SECONDS = 120.0
-
-#: A run in one of these has not finished, so its liveness is still a question.
-IN_FLIGHT = (RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
-
-#: The statuses this predicate may judge. QUEUED is deliberately absent: a queued
-#: run has no supervisor yet — `executor.execute` has not been entered, so
-#: nothing is renewing — and it can legitimately wait far longer than the lease
-#: for a slot. Judging it would reap exactly the runs that are waiting their
-#: turn, which is the fail-closed rule applied to a kind that has no renewer
-#: *yet* rather than none at all.
-SUPERVISED = (RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
 
 
 def pid_alive(pid: int) -> bool:
@@ -128,7 +118,7 @@ def agent_run_lease_expired(
     Anything else reads as alive: a finished run is not this function's
     business, and a kind with no renewer fails closed.
     """
-    if run.status not in SUPERVISED:
+    if run.status not in IN_PROGRESS_RUN_STATUSES:
         return False
 
     if run.handoff_pid is not None:
@@ -195,7 +185,7 @@ def renew_agent_run_lease(run_id: str) -> None:
     try:
         with Session(engine) as session:
             run = session.get(AgentRun, run_id)
-            if run is None or run.status not in IN_FLIGHT:
+            if run is None or run.status not in UNFINISHED_RUN_STATUSES:
                 return
             run.last_seen_at = datetime.now(timezone.utc)
             session.add(run)
@@ -257,11 +247,11 @@ def ensure_still_in_flight(run_id: str) -> None:
         run = session.get(AgentRun, run_id)
         status = run.status if run is not None else None
         stop_asked = run is not None and run.cancel_requested_at is not None
-    if status in IN_FLIGHT and stop_asked:
+    if status in UNFINISHED_RUN_STATUSES and stop_asked:
         raise RunStoppedBeforeStart(
             f"Run {run_id} was stopped while it waited for capacity; no agent was started."
         )
-    if status in IN_FLIGHT:
+    if status in UNFINISHED_RUN_STATUSES:
         return
     raise RunSettledBeforeStart(
         f"Run {run_id} was {status.value if status else 'deleted'} while it waited for "

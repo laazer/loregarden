@@ -37,6 +37,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.artifact_records import (
     RUN_CONTEXT_ARTIFACT_TITLE,
     run_log_artifact_title,
@@ -622,7 +623,7 @@ def _add_landings(session: Session, tickets: list) -> int:
 
 
 def _add_findings(session: Session, tickets: list, rng: random.Random) -> int:
-    finished = [t for t in tickets if t[3] in (TicketState.DONE, TicketState.WONT_DO)]
+    finished = [t for t in tickets if t[3] in CLOSED_TICKET_STATES]
     live = [t for t in tickets if t[3] in (TicketState.IN_PROGRESS, TicketState.BLOCKED)]
     # Several findings per ticket, one per (condition, stage) — the upsert key.
     targets = [finished[i % 34] for i in range(CALIBRATION.findings_on_finished)] + [

@@ -9,11 +9,11 @@ from __future__ import annotations
 import logging
 
 from loregarden.models.domain import AgentRun, OrchestrationRun, ProcessState, RunStatus
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.process_identity import liveness
 from loregarden.services.run_interruption import ORPHAN_OF_TERMINAL_ORCH_MESSAGE
-from loregarden.services.run_lease import SUPERVISED
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ def fail_in_flight_children(
     children = session.exec(
         select(AgentRun)
         .where(AgentRun.orchestration_run_id == orch_run.id)
-        .where(col(AgentRun.status).in_(list(SUPERVISED)))
+        .where(col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)))
     ).all()
     for child in children:
         state = liveness(child.agent_pid, child.agent_pid_identity)

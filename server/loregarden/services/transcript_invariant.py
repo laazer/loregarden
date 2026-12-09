@@ -15,7 +15,8 @@ from collections.abc import Sequence
 from datetime import date
 
 from loregarden.core.transcript_compaction import MAX_TRANSCRIPT_BYTES, compact_transcript
-from loregarden.models.domain import AgentRun, InvariantReentry, RunStatus
+from loregarden.models.domain import AgentRun, InvariantReentry
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
 from sqlalchemy import func, select
 from sqlmodel import Session, col
@@ -24,9 +25,6 @@ from sqlmodel import Session, col
 #: and writes back under 1 MB, so a pass stays a few seconds and adds little to
 #: the WAL; the 2,309-row backlog of 2026-12-07 clears in ~47 passes (~24 min).
 REPAIR_BATCH = 50
-
-#: A run still writing its transcript is left alone: its writer owns the row.
-_SETTLED = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
 
 
 def oversized_transcripts(session: Session) -> list[Violation]:
@@ -40,7 +38,7 @@ def oversized_transcripts(session: Session) -> list[Violation]:
             col(AgentRun.finished_at),
             size,
         )
-        .where(col(AgentRun.status).in_(_SETTLED))
+        .where(col(AgentRun.status).in_(TERMINAL_RUN_STATUSES))
         .where(size > MAX_TRANSCRIPT_BYTES)
         .order_by(col(AgentRun.finished_at))
     ).all()
@@ -60,7 +58,7 @@ def compact_oversized_transcripts(session: Session, violations: Sequence[Violati
     repaired = 0
     for violation in violations[:REPAIR_BATCH]:
         run = session.get(AgentRun, violation.subject_id)
-        if run is None or run.status not in _SETTLED:
+        if run is None or run.status not in TERMINAL_RUN_STATUSES:
             continue
         # Compacted here as well as at the bind: assigning the stored value
         # back unchanged would be no change to the ORM, and no UPDATE.

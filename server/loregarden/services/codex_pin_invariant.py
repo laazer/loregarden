@@ -19,11 +19,11 @@ from datetime import date
 
 from loregarden.models.domain import InvariantReentry, Ticket
 from loregarden.models.domain.enums import DiscoveryStatus
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.cli_settings import parse_runtime_settings
 from loregarden.services.codex_discovery import list_codex_models
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ def _saved_pins(session: Session) -> Iterator[tuple[str, str | None, str, str]]:
     for workspace in active_workspaces(session):
         if workspace.codex_model:
             yield workspace.id, None, f"workspace '{workspace.slug}'", workspace.codex_model
-    open_tickets = select(Ticket).where(col(Ticket.state).not_in(RESOLVED_STATES))
+    open_tickets = select(Ticket).where(col(Ticket.state).not_in(CLOSED_TICKET_STATES))
     for ticket in session.exec(open_tickets).all():
         overrides = (
             ("orchestration", ticket.orchestration_runtime_json),

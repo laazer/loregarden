@@ -2,7 +2,7 @@ import json
 from dataclasses import dataclass
 from typing import cast
 
-from loregarden.models.domain import StageStatus, TicketState, WorkflowStageDef
+from loregarden.models.domain import StageStatus, WorkflowStageDef
 
 
 @dataclass(frozen=True)
@@ -25,8 +25,6 @@ class StateMachine:
     nothing. What replaced it splits a chosen move from a state recomputed out
     of stages or children, which is the distinction the table could not express.
     """
-
-    TERMINAL_TICKET_STATES = frozenset({TicketState.DONE, TicketState.WONT_DO})
 
     @staticmethod
     def parse_stages(stages_json: str) -> list[WorkflowStageDef]:

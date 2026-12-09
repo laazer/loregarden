@@ -31,7 +31,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
 )
-from loregarden.services.ticket_state_service import RESOLVED_STATES
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 
 
 class TreeShape(BaseModel):
@@ -120,7 +120,7 @@ def add_tree_shape(
 
 
 def _open(ticket: Ticket) -> bool:
-    return ticket.state not in RESOLVED_STATES
+    return ticket.state not in CLOSED_TICKET_STATES
 
 
 def _nest(rows: list, rng: random.Random) -> None:

@@ -16,13 +16,11 @@ from loregarden.models.domain import (
     BaxterChatMessage,
     OrchestrationRun,
     OrchestrationRunStatus,
-    RunStatus,
     Ticket,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
 from loregarden.services import hierarchy_service
 from sqlmodel import Session, col, select
-
-IN_FLIGHT_STATUSES = [RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]
 
 #: An orchestration that owns its ticket: claimed (QUEUED) or driving (RUNNING).
 ACTIVE_ORCHESTRATION_STATUSES = (OrchestrationRunStatus.QUEUED, OrchestrationRunStatus.RUNNING)
@@ -54,7 +52,7 @@ def find_active_workspace_chat_run(
             col(AgentRun.ticket_id).is_(None),
             AgentRun.workspace_id == workspace_id,
             AgentRun.stage_key == stage_key,
-            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+            col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
         )
     ).first()
 
@@ -66,7 +64,7 @@ def find_active_chat_thread_run(session: Session, chat_session_id: str) -> Agent
         .join(BaxterChatMessage, col(BaxterChatMessage.run_id) == AgentRun.id)
         .where(
             BaxterChatMessage.session_id == chat_session_id,
-            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+            col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
         )
     ).first()
 
@@ -82,7 +80,7 @@ def find_unclaimed_chat_run(
             col(AgentRun.ticket_id).is_(None),
             AgentRun.workspace_id == workspace_id,
             AgentRun.stage_key == stage_key,
-            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+            col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
             col(AgentRun.id).not_in(claimed),
         )
     ).first()
@@ -108,7 +106,7 @@ def find_blocking_chat_run(
             AgentRun.workspace_id == workspace_id,
             AgentRun.stage_key == stage_key,
             col(AgentRun.worktree_id).is_(None),
-            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+            col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
         )
     ).first()
 
@@ -127,7 +125,7 @@ def find_active_run(
     """
     query = select(AgentRun).where(
         AgentRun.ticket_id == ticket_id,
-        col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+        col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
     )
     if only_agent_id is not None:
         query = query.where(AgentRun.agent_id == only_agent_id)
@@ -160,7 +158,7 @@ def find_active_stage_run(session: Session, ticket_id: str) -> AgentRun | None:
         select(AgentRun).where(
             AgentRun.ticket_id == ticket_id,
             AgentRun.stage_key != TRIAGE_STAGE_KEY,
-            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+            col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
         )
     ).first()
 
@@ -178,7 +176,7 @@ def find_stage_run_beside_chat(session: Session, ticket_id: str) -> AgentRun | N
         select(AgentRun).where(
             AgentRun.ticket_id == ticket_id,
             AgentRun.stage_key != TRIAGE_STAGE_KEY,
-            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+            col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
             AgentRun.checked_out_by_run_id == "",
         )
     ).first()
@@ -318,7 +316,7 @@ def orchestration_lease_expired(
     live_agent_run = session.exec(
         select(AgentRun.id)
         .where(col(AgentRun.orchestration_run_id).in_(orchestration_ids))
-        .where(col(AgentRun.status).in_(IN_FLIGHT_STATUSES + [RunStatus.QUEUED]))
+        .where(col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES))
     ).first()
     if live_agent_run:
         return False
