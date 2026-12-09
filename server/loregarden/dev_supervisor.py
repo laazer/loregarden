@@ -18,9 +18,15 @@ This supervisor replaces the reloader:
   A build that does not import is **refused**: the serving worker keeps serving
   the previous build, and the refusal is recorded with its traceback.
 - Otherwise it restarts the worker and waits for ``/health``. A worker that
-  never answers is recorded as **failed**, and so is one that dies on its own,
+  has not answered by the ready deadline is recorded as **failed**, and so is
+  one that dies on its own,
   which is restarted with backoff until it has failed ``MAX_CRASH_RESTARTS``
-  times in a row; then it waits for the next touch.
+  times in a row; then it waits for the next touch. A worker that missed the
+  deadline but is still alive is left running and probed on every tick; when
+  it answers, the status becomes **ok** and says how late it was. Startup under
+  load once took 182s against the 180s deadline, and the "failed, nothing may be
+  serving" it left behind was read by every run's doctor for the hours the
+  worker then served.
 - Everything the worker prints goes to the terminal and to ``server.log`` in
   the state directory, and each outcome is written to ``status.json`` there.
   `scripts/reload-backend.sh` waits on that file, and the doctor's
@@ -63,6 +69,8 @@ TAIL_LINES = 60
 MAX_CRASH_RESTARTS = 4
 CRASH_BACKOFF_SECONDS = (1, 5, 15, 60)
 POLL_SECONDS = 0.5
+#: The longest one `/health` probe waits for its answer.
+PROBE_TIMEOUT_SECONDS = 2.0
 #: Bind addresses that are not themselves reachable; `/health` is probed on loopback.
 WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", ""})
 
@@ -130,6 +138,13 @@ def _mtime_ns(path: Path) -> int:
         return 0
 
 
+@dataclass(frozen=True)
+class _LateWorker:
+    trigger: int
+    reason: str
+    started: float
+
+
 class Supervisor:
     def __init__(self, args: argparse.Namespace) -> None:
         self.app: str = args.app
@@ -150,6 +165,9 @@ class Supervisor:
         self.sock = self._bind(args.host, args.port)
         self.worker: subprocess.Popen[str] | None = None
         self.stopping = False
+        #: A worker past its ready deadline but still alive: what it was brought up
+        #: for, and when, so the tick that finally hears it can say how late it was.
+        self.late: _LateWorker | None = None
 
     # -- output -------------------------------------------------------------
 
@@ -232,40 +250,77 @@ class Supervisor:
             worker.kill()
             worker.wait()
 
+    def _healthy(self, timeout: float = PROBE_TIMEOUT_SECONDS) -> bool:
+        url = f"http://{self.probe_host}:{self.port}/health"
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310 - fixed loopback URL
+                return response.status == 200
+        except (
+            urllib.error.URLError,
+            OSError,
+        ):  # silent-ok: not up yet; the caller's deadline or its next tick asks again
+            return False
+
     def wait_ready(self) -> bool:
         """True once `/health` answers 200; False if the worker exits or time runs out."""
         deadline = time.monotonic() + self.ready_timeout
-        url = f"http://{self.probe_host}:{self.port}/health"
         while time.monotonic() < deadline:
             if self.worker is None or self.worker.poll() is not None:
                 return False
-            try:
-                with urllib.request.urlopen(url, timeout=2) as response:  # noqa: S310 - fixed loopback URL
-                    if response.status == 200:
-                        return True
-            except (
-                urllib.error.URLError,
-                OSError,
-            ):  # silent-ok: not up yet; the deadline bounds the wait
-                pass
+            # The socket is bound before the worker starts, so a probe connects at
+            # once and waits for the answer: capped, or the deadline is the
+            # deadline plus however long the last probe waited.
+            remaining = deadline - time.monotonic()
+            if self._healthy(timeout=max(min(PROBE_TIMEOUT_SECONDS, remaining), 0.05)):
+                return True
             time.sleep(POLL_SECONDS)
         return False
 
     def _bring_up(self, trigger: int, reason: str) -> bool:
+        started = time.monotonic()
+        self.late = None
         self.start_worker()
         if self.wait_ready():
             self.record(ReloadState.OK, trigger, f"serving ({reason})", tail=[])
             self.say(f"worker {self.worker.pid if self.worker else '?'} is serving ({reason})")
             return True
         self._fail(trigger, f"the worker did not answer /health ({reason})")
+        if self.worker is not None and self.worker.poll() is None:
+            self.late = _LateWorker(trigger=trigger, reason=reason, started=started)
+            self.say(
+                f"worker {self.worker.pid} is still starting; recording it as serving once it answers"
+            )
         return False
+
+    def check_late(self) -> bool:
+        """One tick's look at a worker that missed its deadline: True, and recorded
+        ok, the tick it answers."""
+        late = self.late
+        if late is None or self.worker is None or self.worker.poll() is not None:
+            return False
+        if not self._healthy():
+            return False
+        self.late = None
+        took = time.monotonic() - late.started
+        detail = (
+            f"serving ({late.reason}), {took:.0f}s after it started, past the "
+            f"{self.ready_timeout:g}s ready deadline"
+        )
+        self.record(ReloadState.OK, late.trigger, detail, tail=[])
+        self.say(f"worker {self.worker.pid} is {detail}")
+        return True
 
     def _fail(self, trigger: int, detail: str) -> None:
         exit_code = self.worker.poll() if self.worker else None
         if exit_code is not None:
             detail = f"{detail}; it exited with {exit_code}"
         self.record(ReloadState.FAILED, trigger, detail, tail=list(self.tail))
-        self.say(f"FAILED: {detail}. Nothing may be serving. Log: {self.log_path}")
+        serving = (
+            "It is still starting and may yet serve"
+            if exit_code is None and self.worker
+            else "Nothing may be serving"
+        )
+        self.say(f"FAILED: {detail}. {serving}. Log: {self.log_path}")
 
     # -- reload -------------------------------------------------------------
 
@@ -318,7 +373,10 @@ class Supervisor:
                 self.reload(trigger)
                 crashes = 0
                 continue
+            if self.check_late():
+                crashes = 0
             if self.worker is not None and self.worker.poll() is not None:
+                self.late = None
                 self._fail(trigger, "the worker died")
                 self.worker = None
                 if crashes < MAX_CRASH_RESTARTS:
