@@ -28,9 +28,9 @@ import pytest
 from loregarden.cli.main import main as cli_main
 from loregarden.config import settings
 from loregarden.models.domain import MemoryGraphStatus, SnapshotPhase
-from loregarden.services import sandbox_snapshot
+from loregarden.services import path_resolve, review_kit, sandbox_snapshot
 from loregarden.services.path_resolve import sqlite_url_for_path
-from loregarden.services.review_kit import capture_path, captures_root, snapshot_captures
+from loregarden.services.review_kit import capture_path, snapshot_captures
 from loregarden.services.sandbox_snapshot import (
     CAPTURES_DIR_NAME,
     CLEANUP_LINE_PREFIX,
@@ -1344,6 +1344,19 @@ MEMORY_REFUSAL = (
 
 MODULE_SOURCE = Path(sandbox_snapshot.__file__).read_text()
 MODULE_TREE = ast.parse(MODULE_SOURCE)
+REVIEW_KIT_SOURCE = Path(review_kit.__file__).read_text()
+REVIEW_KIT_TREE = ast.parse(REVIEW_KIT_SOURCE)
+PATH_RESOLVE_SOURCE = Path(path_resolve.__file__).read_text()
+PATH_RESOLVE_TREE = ast.parse(PATH_RESOLVE_SOURCE)
+#: Criterion 12: the comparison lives in ONE module both consumers import, and
+#: the count that proves "one implementation" has to span all three — after the
+#: move, a count over `sandbox_snapshot` alone reads 0 on correct code and
+#: cannot see a second copy written into `review_kit`.
+GUARDED_MODULES = {
+    "sandbox_snapshot": (MODULE_TREE, MODULE_SOURCE),
+    "review_kit": (REVIEW_KIT_TREE, REVIEW_KIT_SOURCE),
+    "path_resolve": (PATH_RESOLVE_TREE, PATH_RESOLVE_SOURCE),
+}
 #: Module-level functions that were already shared between two or more of the
 #: three guarded sites before this ticket. Named so the "one comparison helper"
 #: test excludes them deliberately rather than by accident.
@@ -1362,9 +1375,10 @@ def _collide_env(*, database: Path, memory: Path | None, captures: Path | None =
     every path is absolute.
 
     The captures source is pointed at an empty throwaway directory outside
-    `into`, so `snapshot_captures`' own two-way overlap check (the one guard
-    this ticket does NOT add) passes and the database/memory guards are what
-    the test is actually exercising.
+    `into`, so the captures phase's own guard passes and the database/memory
+    guards are what the test is actually exercising. (That guard is this
+    ticket's third site as of the scope round; the tests that drive IT pass
+    `captures=` explicitly.)
     """
     with tempfile.TemporaryDirectory(prefix="lg-captures-") as empty:
         with (
@@ -1622,14 +1636,55 @@ def _module_functions() -> dict[str, ast.FunctionDef]:
     }
 
 
+def _call_name(call: ast.Call) -> str:
+    """The called name, whether it is called bare or through its module.
+
+    Both spellings have to count, because criterion 12 moves the comparison to
+    a module both consumers import and does not say which import style they
+    use: `_collides(...)` after `from … import _collides`, and
+    `path_resolve._collides(...)` after `from … import path_resolve`, are the
+    same single implementation. A reachability pin that only saw the first
+    would fail on a correct implementation that chose the second.
+    """
+    func = call.func
+    if isinstance(func, ast.Name):  # py-org: allow-isinstance - stdlib ast nodes
+        return func.id
+    if isinstance(func, ast.Attribute):  # py-org: allow-isinstance - stdlib ast nodes
+        return func.attr
+    return ""
+
+
 def _called_names(node: ast.AST) -> set[str]:
-    called: set[str] = set()
-    for child in ast.walk(node):
-        if isinstance(child, ast.Call):  # py-org: allow-isinstance - stdlib ast nodes
-            func = child.func
-            if isinstance(func, ast.Name):  # py-org: allow-isinstance - stdlib ast nodes
-                called.add(func.id)
-    return called
+    return {
+        _call_name(child)
+        for child in ast.walk(node)
+        if isinstance(child, ast.Call)  # py-org: allow-isinstance - stdlib ast nodes
+    } - {""}
+
+
+def _functions(tree: ast.AST, source: str) -> dict[str, tuple[ast.FunctionDef, str]]:
+    """Every module-level function in `tree`, with its own source segment."""
+    return {
+        node.name: (node, ast.get_source_segment(source, node))
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)  # py-org: allow-isinstance - stdlib ast nodes
+    }
+
+
+def _comparison_helpers() -> dict[str, str]:
+    """`{qualified name: module}` for every function that resolves AND compares."""
+    return {
+        f"{module}.{name}": module
+        for module, (tree, source) in GUARDED_MODULES.items()
+        for name, (_node, body) in _functions(tree, source).items()
+        if _compares_resolved_paths(body)
+    }
+
+
+def _the_one_comparison() -> str:
+    helpers = _comparison_helpers()
+    assert len(helpers) == 1, f"expected exactly one comparison helper, found {sorted(helpers)}"
+    return next(iter(helpers)).split(".")[1]
 
 
 def _reachable(entry: str, functions: dict[str, ast.FunctionDef]) -> set[str]:
@@ -1645,39 +1700,77 @@ def _reachable(entry: str, functions: dict[str, ast.FunctionDef]) -> set[str]:
     while queue:
         name = queue.pop()
         for called in _called_names(functions[name]):
-            if called in functions and called not in seen:
-                seen.add(called)
+            if called in seen:
+                continue
+            seen.add(called)
+            # Recurse only into this module's own functions; an IMPORTED name is
+            # still recorded as reached. Criterion 12 moves the comparison out of
+            # this module, so a walker that dropped non-local names would report
+            # every site as no longer reaching it — on correct code.
+            if called in functions:
                 queue.append(called)
     return seen
 
 
-def test_one_comparison_helper_serves_the_precheck_and_both_clear_sites():
-    """Criterion 2 / R5: two independently written comparisons drift.
+def test_one_comparison_helper_serves_every_site_that_can_destroy_its_own_source():
+    """Criteria 2, 12 / R5, R9: ONE identity comparison in the repo, not two.
 
     The inherited learning is exactly this shape — one rule enforced in two
-    places, written twice, where the second copy gets the message wrong. So the
-    module holds exactly ONE function that resolves and compares paths, and all
-    three guarded sites reach it.
+    places, written twice, where the second copy gets the message wrong. The
+    scope round adds a FOURTH reaching site in a SECOND module, so the pin
+    changes in two ways and the old version of this test fails on correct code:
 
-    `.resolve()` appears nowhere in this module today, which is what makes the
-    count a usable pin rather than a coincidence.
+    1. The count spans `sandbox_snapshot`, `review_kit` and `path_resolve`
+       rather than `sandbox_snapshot` alone. Counted in one module only, the
+       move reads 0 here and cannot see a second copy written into `review_kit`
+       — which is precisely R9's second failure mode.
+    2. `review_kit.snapshot_captures` must reach the same helper.
+
+    The helper's HOME is asserted, not just its uniqueness: it has to live in a
+    module both consumers can import, because the alternative that satisfies
+    "one function" locally is `review_kit` importing from `sandbox_snapshot`,
+    and `sandbox_snapshot` already imports `snapshot_captures` from
+    `review_kit` — that direction is an import cycle, not a shared helper.
+
+    No shim and no dual path (posture is `internal`): neither consumer may keep
+    a definition of its own beside the import.
+
+    `.resolve()`-with-`==` appears in no function of any of the three modules
+    today except the helper itself, which is what makes the count a usable pin
+    rather than a coincidence.
     """
-    functions = _module_functions()
-    comparing = sorted(
-        name
-        for name, node in functions.items()
-        if _compares_resolved_paths(ast.get_source_segment(MODULE_SOURCE, node))
+    helpers = _comparison_helpers()
+    assert len(helpers) == 1, (
+        f"exactly one path-comparison helper across {sorted(GUARDED_MODULES)}, found "
+        f"{sorted(helpers)} — a second copy of the rule is a second place to get the "
+        "message wrong, and R9 names that as the likely way this change goes wrong"
     )
-    assert len(comparing) == 1, (
-        f"exactly one path-comparison helper, found {comparing} — a second copy of the "
-        "rule is a second place to get the message wrong"
+    qualified, home = next(iter(helpers.items()))
+    helper = qualified.split(".")[1]
+    assert home == "path_resolve", (
+        f"the comparison lives in {home}; it must live in a module BOTH "
+        f"`sandbox_snapshot` and `review_kit` can import ({qualified})"
     )
-    helper = comparing[0]
     assert helper not in PRE_EXISTING_SHARED_HELPERS
+
+    for module in ("sandbox_snapshot", "review_kit"):
+        tree, source = GUARDED_MODULES[module]
+        assert helper not in _functions(tree, source), (
+            f"{module} still defines {helper} beside the shared one: a shim, not a move"
+        )
+        assert helper in source, f"{module} does not reach the shared comparison at all"
+
+    sandbox_functions = _module_functions()
     for site in ("take_snapshot", "_copy_database", "_backup"):
-        assert helper in _reachable(site, functions) | {site}, (
+        assert helper in _reachable(site, sandbox_functions) | {site}, (
             f"{site} does not reach {helper}: that site's comparison is a second copy"
         )
+
+    kit = _functions(REVIEW_KIT_TREE, REVIEW_KIT_SOURCE)
+    assert helper in _called_names(kit["snapshot_captures"][0]), (
+        f"review_kit.snapshot_captures does not reach {helper}: the captures site either "
+        "has no identity check or has a second copy of one"
+    )
 
 
 def test_the_live_database_path_comes_from_config_and_not_a_second_inline_resolve():
@@ -1742,9 +1835,17 @@ def test_the_destructive_site_census_is_exactly_three_and_each_is_accounted_for(
 
     Three sites destroy something in this module: `_copy_database`'s `_clear`,
     `_backup`'s `_clear` (reached from both `_copy_base_graph` and
-    `_copy_graph`), and `_copy_captures`' replace-and-`rmtree`. The first two
-    get this ticket's guard; the third is already refused by
-    `review_kit.snapshot_captures`' own two-way overlap check and is unchanged.
+    `_copy_graph`), and `_copy_captures`' replace-and-`rmtree`. ALL THREE are
+    this ticket's, as of the scope round.
+
+    The old version of this docstring said the third "is already refused by
+    `review_kit.snapshot_captures`' own two-way overlap check and is
+    unchanged". Two runs falsified that: the check is lexical
+    `is_relative_to`, so a case-variant target passes it, and the row asserted
+    a safety one shift key defeats. Row 3 is now PROVEN — by the ordering pin
+    below (the shared identity comparison runs before any `rmtree`) and by the
+    behavioural tests in the captures section, one of which needs no unusual
+    filesystem at all.
 
     `_discard_partial`'s `_clear` is NOT a fourth site: `state.path` is set only
     by `_writing`, which is entered AFTER the guarded `_clear` at the first two,
@@ -1791,28 +1892,35 @@ def test_the_destructive_site_census_is_exactly_three_and_each_is_accounted_for(
     assert "_backup" in _called_names(functions["_copy_graph"])
     assert "_backup" in _called_names(functions["_copy_base_graph"])
 
-
-@pytest.mark.parametrize("nest", ["target_under_source", "source_under_target"], ids=str)
-def test_the_captures_guard_this_ticket_does_not_write_still_refuses_both_ways(tmp_path, nest):
-    """Criterion 3's third census row: `snapshot_captures` is read, not edited.
-
-    It is the reason `--into <repo>/data` is normally refused today, and the
-    reason the database hole stayed hidden: point
-    `LOREGARDEN_REVIEW_CAPTURES_DIR` anywhere that is not a parent or child of
-    `into/review-captures` and this check passes while the database guard does
-    not exist. Pinned here so an implementer who "unifies" the three guards
-    cannot quietly weaken this one.
-    """
-    live = tmp_path / "live" / CAPTURES_DIR_NAME
-    live.mkdir(parents=True)
-    target = live / "nested" if nest == "target_under_source" else live.parent
-
-    with patch.object(settings, "review_captures_dir", live):
-        assert captures_root().resolve() == live.resolve()
-        with pytest.raises(ValueError, match="overlaps the live captures"):
-            snapshot_captures(target)
-
-    assert live.is_dir()
+    # Row 3. The comparison has to run BEFORE the `rmtree` it exists to
+    # prevent: a check placed after it refuses a directory that is already
+    # gone, which is the difference between a guard and an epitaph. And the
+    # two-way containment check STAYS — `--into <repo>/data` must keep
+    # refusing, and exact equality alone would accept it (R9).
+    helper = _the_one_comparison()
+    node, body = _functions(REVIEW_KIT_TREE, REVIEW_KIT_SOURCE)["snapshot_captures"]
+    compares = [
+        child.lineno
+        for child in ast.walk(node)
+        if isinstance(child, ast.Call)  # py-org: allow-isinstance - stdlib ast nodes
+        and _call_name(child) == helper
+    ]
+    removals = [
+        child.lineno
+        for child in ast.walk(node)
+        if isinstance(child, ast.Call)  # py-org: allow-isinstance - stdlib ast nodes
+        and _call_name(child) == "rmtree"
+    ]
+    assert compares, f"snapshot_captures never calls {helper}"
+    assert removals, "snapshot_captures no longer replaces its target; the census row is stale"
+    assert min(compares) < min(removals), (
+        f"{helper} is called at line {min(compares)}, after the rmtree at {min(removals)}: "
+        "the live captures root is already deleted by the time the guard answers"
+    )
+    assert "is_relative_to" in body, (
+        "the two-way containment check was dropped for exact equality: `--into <repo>/data` "
+        "would stop refusing, which is the protection that hid the database hole (R9)"
+    )
 
 
 def test_a_non_colliding_into_is_unchanged_in_every_line_outcome_and_field(tmp_path, capsys):
