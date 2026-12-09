@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/parallel/queue", tags=["queue"])
 
 
 @router.post("/{run_id}/reorder")
-async def reorder_queued_run(
+def reorder_queued_run(
     run_id: str = Path(...),
     new_position: int = Query(...),
     session: Session = Depends(get_session),
@@ -78,7 +78,7 @@ async def reorder_queued_run(
             }
 
         # Reorder the queue
-        await _reorder_queue_internal(
+        _reorder_queue_internal(
             session,
             run_id,
             old_position,
@@ -118,7 +118,7 @@ async def reorder_queued_run(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-async def _reorder_queue_internal(
+def _reorder_queue_internal(
     session: Session,
     run_id: str,
     old_position: int,
@@ -217,7 +217,7 @@ def get_queue_info(
 
 
 @router.post("/{run_id}/promote")
-async def promote_run(
+def promote_run(
     run_id: str = Path(...),
     session: Session = Depends(get_session),
 ):
@@ -252,7 +252,7 @@ async def promote_run(
         # service promotes the head of the queue, which would start the wrong
         # run and still report failure back to the caller.
         queue_service = ParallelQueueService(session)
-        promoted = await queue_service.promote_from_queue(run_id=run_id)
+        promoted = queue_service.promote_from_queue(run_id=run_id)
 
         if not promoted:
             return {

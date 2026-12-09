@@ -1,7 +1,7 @@
 """Tests for queue management API endpoints."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -61,7 +61,7 @@ class TestQueueReordering:
         db_session.commit()
 
         # Move run-3 (pos 3) to position 1
-        await _reorder_queue_internal(db_session, "run-3", 3, 1)
+        _reorder_queue_internal(db_session, "run-3", 3, 1)
 
         # Verify positions: run-3 should be at 1, run-1 at 2, run-2 at 3
         updated_run3 = db_session.exec(select(QueuedRun).where(QueuedRun.run_id == "run-3")).first()
@@ -107,7 +107,7 @@ class TestQueueReordering:
         db_session.commit()
 
         # Move run-1 (pos 1) to position 3
-        await _reorder_queue_internal(db_session, "run-1", 1, 3)
+        _reorder_queue_internal(db_session, "run-1", 1, 3)
 
         # Verify positions: run-2 at 1, run-3 at 2, run-1 at 3
         updated_run1 = db_session.exec(select(QueuedRun).where(QueuedRun.run_id == "run-1")).first()
@@ -141,7 +141,7 @@ class TestQueueReordering:
         with pytest.raises(HTTPException) as exc_info:
             from loregarden.api.queue_management import reorder_queued_run
 
-            await reorder_queued_run("run-1", 5, db_session)
+            reorder_queued_run("run-1", 5, db_session)
 
         assert exc_info.value.status_code == 400
         assert "Invalid position" in exc_info.value.detail
@@ -168,7 +168,7 @@ class TestQueueReordering:
         with pytest.raises(HTTPException) as exc_info:
             from loregarden.api.queue_management import reorder_queued_run
 
-            await reorder_queued_run("run-1", 0, db_session)
+            reorder_queued_run("run-1", 0, db_session)
 
         assert exc_info.value.status_code == 400
 
@@ -179,7 +179,7 @@ class TestQueueReordering:
         with pytest.raises(HTTPException) as exc_info:
             from loregarden.api.queue_management import reorder_queued_run
 
-            await reorder_queued_run("non-existent", 1, db_session)
+            reorder_queued_run("non-existent", 1, db_session)
 
         assert exc_info.value.status_code == 404
 
@@ -206,7 +206,7 @@ class TestQueueReordering:
         with pytest.raises(HTTPException) as exc_info:
             from loregarden.api.queue_management import reorder_queued_run
 
-            await reorder_queued_run("run-1", 1, db_session)
+            reorder_queued_run("run-1", 1, db_session)
 
         assert exc_info.value.status_code == 400
         assert "not queued" in exc_info.value.detail
@@ -230,7 +230,7 @@ class TestQueueReordering:
         db_session.add(run1)
         db_session.commit()
 
-        result = await reorder_queued_run("run-1", 1, db_session)
+        result = reorder_queued_run("run-1", 1, db_session)
 
         assert result["status"] == "no_change"
         assert result["position"] == 1
@@ -263,7 +263,7 @@ class TestQueueReordering:
         db_session.commit()
 
         with patch("loregarden.api.queue_management.emit_execution_update") as mock_emit:
-            result = await reorder_queued_run("run-2", 1, db_session)
+            result = reorder_queued_run("run-2", 1, db_session)
 
             assert result["status"] == "reordered"
             # The event carries nothing — one shared queue, one topic.
@@ -308,7 +308,7 @@ class TestQueueReordering:
         db_session.commit()
 
         # Move the third run to the front.
-        await _reorder_queue_internal(db_session, "run-c-ws1", 3, 1)
+        _reorder_queue_internal(db_session, "run-c-ws1", 3, 1)
 
         ordered = db_session.exec(
             select(QueuedRun)
@@ -493,11 +493,11 @@ class TestQueuePromotion:
         with patch("loregarden.api.queue_management.ParallelQueueService") as mock_service:
             mock_instance = MagicMock()
             mock_service.return_value = mock_instance
-            mock_instance.promote_from_queue = AsyncMock(
+            mock_instance.promote_from_queue = MagicMock(
                 return_value={"run_id": "run-1", "slot_number": 1}
             )
 
-            result = await promote_run("run-1", db_session)
+            result = promote_run("run-1", db_session)
 
             assert result["status"] == "promoted"
             assert "slot_number" in result["message"] or "promoted_run" in result
@@ -524,9 +524,9 @@ class TestQueuePromotion:
         with patch("loregarden.api.queue_management.ParallelQueueService") as mock_service:
             mock_instance = MagicMock()
             mock_service.return_value = mock_instance
-            mock_instance.promote_from_queue = AsyncMock(return_value=None)
+            mock_instance.promote_from_queue = MagicMock(return_value=None)
 
-            result = await promote_run("run-1", db_session)
+            result = promote_run("run-1", db_session)
 
             assert result["status"] == "no_slots"
 
@@ -537,7 +537,7 @@ class TestQueuePromotion:
         with pytest.raises(HTTPException) as exc_info:
             from loregarden.api.queue_management import promote_run
 
-            await promote_run("non-existent", db_session)
+            promote_run("non-existent", db_session)
 
         assert exc_info.value.status_code == 404
 
@@ -562,7 +562,7 @@ class TestQueuePromotion:
         db_session.commit()
 
         with pytest.raises(HTTPException) as exc_info:
-            await promote_run("run-1", db_session)
+            promote_run("run-1", db_session)
 
         assert exc_info.value.status_code == 400
         assert "not queued" in exc_info.value.detail
@@ -623,7 +623,7 @@ class TestQueuePromotion:
         # does, since `queued_runs.ticket_id` has to name a row. Left unpatched
         # this checks a branch out in whatever repo the workspace points at.
         with patch("loregarden.services.run_service.schedule_agent_run"):
-            result = await promote_run("run-target", db_session)
+            result = promote_run("run-target", db_session)
 
         assert result["status"] == "promoted"
         assert result["promoted_run"]["run_id"] == "run-target"
@@ -684,7 +684,7 @@ class TestQueuePromotion:
         db_session.add_all([slot, queued])
         db_session.commit()
 
-        result = await promote_run("run-waiting", db_session)
+        result = promote_run("run-waiting", db_session)
 
         assert result["status"] == "no_slots"
 
@@ -737,7 +737,7 @@ class TestQueueErrorHandling:
             patch.object(event_hub, "_loop", loop),
             patch.object(event_hub, "_topics", {"workspace:ws-16": {asyncio.Queue()}}),
         ):
-            result = await reorder_queued_run("run-2", 1, db_session)
+            result = reorder_queued_run("run-2", 1, db_session)
 
             assert result["status"] == "reordered"
             assert result["new_position"] == 1
@@ -769,7 +769,7 @@ class TestQueueConcurrency:
 
         # Simulate concurrent reorders (use internal function to avoid API layer concerns)
         async def reorder_task(run_id, old_pos, new_pos):
-            await _reorder_queue_internal(db_session, run_id, old_pos, new_pos)
+            _reorder_queue_internal(db_session, run_id, old_pos, new_pos)
 
         # Execute two reorders in sequence (asyncio doesn't actually run concurrently in test context)
         await reorder_task("run-1", 1, 2)
@@ -813,8 +813,8 @@ class TestQueueConcurrency:
             )
         db_session.commit()
 
-        await _reorder_queue_internal(db_session, "run-2-ws-19", 2, 1)
-        await _reorder_queue_internal(db_session, "run-2-ws-20", 4, 1)
+        _reorder_queue_internal(db_session, "run-2-ws-19", 2, 1)
+        _reorder_queue_internal(db_session, "run-2-ws-20", 4, 1)
 
         ordered = db_session.exec(
             select(QueuedRun)
@@ -867,7 +867,7 @@ class TestQueueIntegration:
         db_session.commit()
 
         # Reorder: move run-3 to position 1
-        await _reorder_queue_internal(db_session, "run-3", 2, 1)
+        _reorder_queue_internal(db_session, "run-3", 2, 1)
 
         # Verify reorder worked
         updated_run3 = db_session.exec(select(QueuedRun).where(QueuedRun.run_id == "run-3")).first()
@@ -922,7 +922,7 @@ class TestQueueIntegration:
         db_session.add_all([run1, run2])
         db_session.commit()
 
-        result = await reorder_queued_run("run-2", 1, db_session)
+        result = reorder_queued_run("run-2", 1, db_session)
 
         assert result["status"] == "reordered"
 
@@ -983,7 +983,7 @@ class TestOnRunCompleteFailureWiring:
         service = ParallelQueueService(db_session)
         p1, p2, p3, p4 = self._patched_emits()
         with p1, p2, p3, p4:
-            await service.on_run_complete("run-fail-1")
+            service.on_run_complete("run-fail-1")
 
         db_session.refresh(queued)
         assert queued.status == QueuePosition.FAILED
@@ -1025,7 +1025,7 @@ class TestOnRunCompleteFailureWiring:
         service = ParallelQueueService(db_session)
         p1, p2, p3, p4 = self._patched_emits()
         with p1, p2, p3, p4:
-            await service.on_run_complete("run-fail-2")
+            service.on_run_complete("run-fail-2")
 
         failed = get_failed_entries("ws-fail-2", db_session)
         assert len(failed) == 1
@@ -1068,7 +1068,7 @@ class TestOnRunCompleteFailureWiring:
         service = ParallelQueueService(db_session)
         p1, p2, p3, p4 = self._patched_emits()
         with p1, p2, p3, p4:
-            await service.on_run_complete("run-ok-1")
+            service.on_run_complete("run-ok-1")
 
         db_session.refresh(queued)
         assert queued.status == QueuePosition.PROMOTED
