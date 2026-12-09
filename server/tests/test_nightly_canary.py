@@ -71,6 +71,7 @@ from loregarden.services.orchestration_profile import OrchestrationProfile, load
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.reconciliation import PERIODIC_STEPS
 from loregarden.services.worktree_service import WorktreeService
+from loregarden.testing.factories import operator_judgment_gate_payload
 from sqlmodel import Session, select
 
 SERVER = Path(__file__).resolve().parents[1]
@@ -606,6 +607,57 @@ def test_a_canary_still_running_past_its_timeout_fails_naming_the_stage(
     db_session.refresh(run)
     assert run.failed_at is CanaryFailurePoint.TIMEOUT and run.failed_stage == "implement"
     assert "8 hours" in run.cause
+
+
+def _park_at_gate(session: Session, ticket: Ticket, stage: str, action_key: str) -> Approval:
+    """Park ``ticket`` at ``stage``'s gate with one operator-judgment action named ``action_key``."""
+    payload = operator_judgment_gate_payload("Implement").replace(
+        '"legacy-stage-sign-off"', json.dumps(action_key)
+    )
+    ticket.state = TicketState.IN_PROGRESS
+    ticket.workflow_stage_key = stage
+    ticket.workflow_stage_status = StageStatus.AWAITING
+    gate = Approval(
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        title="Resolve Implement exit actions",
+        level="medium",
+        stage_key=stage,
+        impact="",
+        status=ApprovalStatus.PENDING,
+        kind=ApprovalKind.WORKFLOW_GATE,
+        tool_input_json=payload,
+    )
+    session.add_all([ticket, gate])
+    session.commit()
+    return gate
+
+
+def test_a_canary_at_a_gate_only_a_person_answers_passes_and_names_the_gate(
+    db_session: Session, workspace: Workspace, canary: Ticket
+):
+    """A real ticket stops there by design; waiting for nobody would fail it at the timeout."""
+    canary_id = canary.id
+    _park_at_gate(db_session, canary, "implement", "ship-it-question")
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.PASSED and run.failed_at is CanaryFailurePoint.NONE
+    assert "`implement`" in run.cause, "the stages after the gate went unexercised; say which"
+    assert db_session.get(Ticket, canary_id) is None, "purged with its gate, like any pass"
+    assert not _cards(db_session, workspace)
+
+
+def test_a_canary_at_a_gate_automation_signs_keeps_waiting(
+    db_session: Session, workspace: Workspace, canary: Ticket
+):
+    """An agent stage's bare sign-off is the gate policy's to sign, not a person's."""
+    _park_at_gate(db_session, canary, "implement", "legacy-stage-sign-off")
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.RUNNING
+    assert db_session.get(Ticket, canary.id) is not None
 
 
 def comparable(value: datetime) -> datetime:

@@ -23,7 +23,11 @@ The run mode now only decides how the sign-off is recorded.
 
 `legacy-stage-sign-off` is what a pre-exit-actions `gate_required: true` became
 (`migrations_exit_actions`): an operator-judgment "approve this stage" with no
-particular question behind it.
+particular question behind it. `operator-sign-off` is the same action under the
+name the product-TDD template gave it (`versions/product_tdd_template`), so it
+is read the same way: keying on one spelling parked every loremaker ticket's
+Quality Gate for a person even when its criteria check had answered, and failed
+that workspace's nightly canary at the timeout.
 """
 
 from __future__ import annotations
@@ -61,6 +65,10 @@ from sqlmodel import Session, col, select
 
 #: The action key `migrations_exit_actions.legacy_sign_off_action` writes.
 LEGACY_SIGN_OFF_KEY = "legacy-stage-sign-off"
+#: The same "approve this stage" action, as the product-TDD template names it.
+TEMPLATE_SIGN_OFF_KEY = "operator-sign-off"
+#: Every key that asks only "may this stage proceed".
+STAGE_SIGN_OFF_KEYS = frozenset({LEGACY_SIGN_OFF_KEY, TEMPLATE_SIGN_OFF_KEY})
 
 #: `Approval.resolved_by` for a gate the autopilot signed.
 RESOLVED_BY_AUTOPILOT = "autopilot"
@@ -73,12 +81,12 @@ RESOLVED_BY_AUTOMATION = "automation"
 RESOLVED_BY_GATE_POLICY = "gate_policy"
 
 
-def _gate_is_legacy_sign_off_only(approval: Approval) -> bool:
+def _gate_is_stage_sign_off_only(approval: Approval) -> bool:
     # The judgment-only check first: it reports an unreadable gate rather than raising.
     if not gate_is_operator_judgment_only(approval):
         return False
     actions = read_gate_resolution(approval).human_required_actions
-    return all(action.action_key == LEGACY_SIGN_OFF_KEY for action in actions)
+    return all(action.action_key in STAGE_SIGN_OFF_KEYS for action in actions)
 
 
 def automation_may_sign(session: Session, ticket: Ticket, approval: Approval) -> bool:
@@ -87,7 +95,7 @@ def automation_may_sign(session: Session, ticket: Ticket, approval: Approval) ->
     A criterion settled as a person's judgment is answered at this gate; a
     signature in their place would record an answer nobody gave.
     """
-    return _gate_is_legacy_sign_off_only(approval) and not is_a_persons_gate(
+    return _gate_is_stage_sign_off_only(approval) and not is_a_persons_gate(
         session, ticket, approval.stage_key
     )
 

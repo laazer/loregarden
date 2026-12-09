@@ -38,7 +38,11 @@ uses, so it runs exactly what a real ticket runs:
 runs first; a gap there is the canary's failure, found at zero tokens.
 
 **Settling.** A canary that reaches done passed: its cost is recorded, the
-workspace's failure card closes, and its tickets are purged. One that blocks,
+workspace's failure card closes, and its tickets are purged. So did one parked
+at a gate that only a person may answer (`waits_on_a_persons_judgment`): a
+real ticket stops there by design, not by defect, and waiting for nobody would
+only fail it at the timeout. The stage is recorded on the row, since the
+stages after it went unexercised. One that blocks,
 parks for a person or closes short of done failed at that stage, and one still
 running at `nightly_canary_timeout_hours` failed by timeout. A failure is
 recorded on the row and reported as a doctor finding and an inbox card
@@ -58,6 +62,9 @@ from datetime import date, datetime, time, timedelta
 from loregarden.config import settings
 from loregarden.models.domain import (
     AgentRun,
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
     CanaryFailurePoint,
     CanaryStatus,
     StageStatus,
@@ -69,8 +76,10 @@ from loregarden.models.domain import (
     comparable_utc,
     utcnow,
 )
+from loregarden.services.autopilot_sign_off import signer_for_gate
 from loregarden.services.canary_findings import close_failure_card, file_failure_card
 from loregarden.services.canary_purge import canary_tickets, purge_canary
+from loregarden.services.exit_action_ledger import gate_is_operator_judgment_only
 from loregarden.services.orchestration_profile import (
     ProfileUnreadableError,
     resolve_orchestration_profile,
@@ -377,9 +386,10 @@ def fail(
         file_failure_card(session, run, workspace)
 
 
-def _pass(session: Session, run: WorkspaceCanaryRun, now: datetime) -> None:
+def _pass(session: Session, run: WorkspaceCanaryRun, now: datetime, *, note: str = "") -> None:
     _record_cost(session, run, now)
     run.status = CanaryStatus.PASSED
+    run.cause = note
     session.add(run)
     session.commit()
     workspace = session.get(Workspace, run.workspace_id)
@@ -410,6 +420,31 @@ def purge(session: Session, run: WorkspaceCanaryRun, now: datetime) -> bool:
     return not detail
 
 
+def waits_on_a_persons_judgment(session: Session, ticket: Ticket) -> bool:
+    """Whether ``ticket`` is parked at a gate only a person may answer.
+
+    The gate asks operator judgment and nothing else, and `signer_for_gate`,
+    the one rule for who signs, leaves it to a person. A gate automation will
+    sign is not this: the canary waits for the signature. A grant or a recheck
+    is not either: it asks for something a passing canary should never need.
+    """
+    if ticket.workflow_stage_status is not StageStatus.AWAITING:
+        return False
+    gate = session.exec(
+        select(Approval).where(
+            Approval.ticket_id == ticket.id,
+            Approval.kind == ApprovalKind.WORKFLOW_GATE,
+            Approval.status == ApprovalStatus.PENDING,
+            Approval.stage_key == ticket.workflow_stage_key,
+        )
+    ).first()
+    return (
+        gate is not None
+        and gate_is_operator_judgment_only(gate)
+        and signer_for_gate(session, ticket, None, gate) is None
+    )
+
+
 def _settle_running(session: Session, run: WorkspaceCanaryRun, now: datetime) -> None:
     ticket = session.get(Ticket, run.canary_ticket_id) if run.canary_ticket_id else None
     if ticket is None:
@@ -425,6 +460,15 @@ def _settle_running(session: Session, run: WorkspaceCanaryRun, now: datetime) ->
         _pass(session, run, now)
         return
     stage = ticket.workflow_stage_key
+    if waits_on_a_persons_judgment(session, ticket):
+        _pass(
+            session,
+            run,
+            now,
+            note=f"Reached `{stage}`, whose gate waits on a person's judgment; "
+            "the stages after it were not exercised.",
+        )
+        return
     if ticket.state in _STOPPED or ticket.workflow_stage_status is StageStatus.BLOCKED:
         fail(
             session,
