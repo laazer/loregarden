@@ -536,6 +536,43 @@
   color: var(--txm);
 }
 
+/* A row's initiatives, under its name: each a tag that opens the initiative and
+   its own unlink, which confirms in place. */
+.rl-row-initiatives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 3px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rl-row-initiative {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+}
+
+.rl-initiative-tag {
+  padding: 0 6px;
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--tx);
+  background: color-mix(in srgb, var(--ac) 14%, transparent);
+  text-decoration: none;
+}
+
+.rl-initiative-tag:hover,
+.rl-initiative-tag:focus-visible {
+  text-decoration: underline;
+}
+
+.rl-row-initiative .rl-unlink {
+  margin-left: 0;
+}
+
 .rl-confirm {
   display: flex;
   flex-wrap: wrap;

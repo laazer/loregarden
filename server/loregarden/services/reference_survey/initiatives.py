@@ -34,6 +34,7 @@ from loregarden.services.reference_survey.errors import SurveyError, SurveyNotFo
 from loregarden.services.ticket_ids import AmbiguousTicketReference, TicketNotFound, resolve_one
 from loregarden.services.ticket_state_service import RESOLVED_STATES
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -259,26 +260,40 @@ def unlink_initiative(session: Session, source_id: str, initiative_ref: str) -> 
 
 
 def linked_initiatives(session: Session, source_id: str) -> list[LinkedInitiative]:
+    return linked_initiatives_by_source(session, [source_id]).get(source_id, [])
+
+
+def linked_initiatives_by_source(
+    session: Session, source_ids: list[str]
+) -> dict[str, list[LinkedInitiative]]:
+    """The initiatives following each source, oldest link first, in two queries
+    however many sources the library lists."""
+    if not source_ids:
+        return {}
     links = session.exec(
         select(SurveySourceInitiative, Ticket)
         .join(Ticket, col(Ticket.id) == SurveySourceInitiative.initiative_id)
-        .where(SurveySourceInitiative.source_id == source_id)
+        .where(col(SurveySourceInitiative.source_id).in_(source_ids))
         .order_by(col(SurveySourceInitiative.linked_at))
     ).all()
-    views = []
+    counts = session.exec(
+        select(
+            SurveyInitiativeMember.source_id,
+            SurveyInitiativeMember.initiative_id,
+            func.count(),
+        )
+        .where(col(SurveyInitiativeMember.source_id).in_(source_ids))
+        .group_by(col(SurveyInitiativeMember.source_id), col(SurveyInitiativeMember.initiative_id))
+    ).all()
+    held = {(source_id, initiative_id): n for source_id, initiative_id, n in counts}
+    views: dict[str, list[LinkedInitiative]] = {}
     for link, initiative in links:
-        held = session.exec(
-            select(SurveyInitiativeMember.ticket_id).where(
-                SurveyInitiativeMember.source_id == source_id,
-                SurveyInitiativeMember.initiative_id == link.initiative_id,
-            )
-        ).all()
-        views.append(
+        views.setdefault(link.source_id, []).append(
             LinkedInitiative(
                 id=initiative.id,
                 external_id=initiative.external_id,
                 title=initiative.title,
-                members_added=len(held),
+                members_added=held.get((link.source_id, link.initiative_id), 0),
             )
         )
     return views

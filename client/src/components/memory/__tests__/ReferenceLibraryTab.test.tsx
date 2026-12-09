@@ -204,7 +204,7 @@ describe("initiatives following a source", () => {
     expect(open).toHaveAttribute("aria-haspopup", "dialog");
     fireEvent.click(open);
     const dialog = await screen.findByRole("dialog", { name: `Link to ${DEEP.source.name}` });
-    const submit = within(dialog).getByRole("button", { name: "Link" });
+    const submit = within(dialog).getByRole("button", { name: "Save" });
     expect(submit).toBeDisabled();
     fireEvent.click(await within(dialog).findByRole("checkbox", { name: "blobert" }));
     fireEvent.click(await within(dialog).findByRole("checkbox", { name: /init-survey-1/ }));
@@ -247,6 +247,32 @@ describe("initiatives following a source", () => {
     );
   });
 
+  it("unlinks an initiative from its row in the list, after the same confirm", async () => {
+    const followed = row({
+      id: "f1",
+      name: "followed-repo",
+      state: "surveyed",
+      initiatives: [{ id: INITIATIVE.id, external_id: "init-survey-1", title: INITIATIVE.title, members_added: 3 }],
+    });
+    mockApi.referenceLibrary.mockResolvedValue(listOf([followed]));
+    mockApi.unlinkSourceInitiative.mockResolvedValue({ initiative: "init-survey-1", removed: ["lg-a-1"], kept: [] });
+    renderAt("/memory/library?view=all");
+    const chips = await screen.findByRole("list", { name: "Initiatives following followed-repo" });
+    expect(within(chips).getByRole("link", { name: "init-survey-1" })).toHaveAttribute(
+      "href",
+      `/initiatives/${INITIATIVE.id}`,
+    );
+    fireEvent.click(within(chips).getByRole("button", { name: "Unlink init-survey-1" }));
+    const confirm = within(chips).getByRole("group", { name: "Unlink init-survey-1?" });
+    expect(confirm).toHaveTextContent("The 3 tickets this link added leave init-survey-1");
+    expect(mockApi.unlinkSourceInitiative).not.toHaveBeenCalled();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Unlink" }));
+    await waitFor(() => expect(mockApi.unlinkSourceInitiative).toHaveBeenCalledWith("f1", INITIATIVE.id));
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map((t) => t.title)).toContain("Unlinked init-survey-1: 1 ticket left it."),
+    );
+  });
+
   it("keeps the modal open and names a failed link", async () => {
     mockApi.linkSourceTargets.mockRejectedValue(new ApiError(404, "No initiative 'init-x'"));
     renderAt(`/memory/library/${DEEP.source.id}`);
@@ -255,8 +281,37 @@ describe("initiatives following a source", () => {
     const dialog = await screen.findByRole("dialog", { name: `Link to ${DEEP.source.name}` });
     fireEvent.click(await within(dialog).findByRole("checkbox", { name: /init-survey-1/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Link 1" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Nothing was linked: .*No initiative 'init-x'/);
-    expect(useToastStore.getState().toasts.map((t) => t.title)).toContain("Nothing was linked");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Not every change was saved: .*No initiative 'init-x'/);
+    expect(useToastStore.getState().toasts.map((t) => t.title)).toContain("Not every change was saved");
+  });
+
+  it("unticks a workspace the source serves to stop it reading for that workspace", async () => {
+    const both = { ...DEEP, source: { ...DEEP.source, workspaces: ["loregarden", "blobert"] } };
+    mockApi.referenceSource.mockResolvedValue(both);
+    mockApi.unserveSourceWorkspace.mockResolvedValue({
+      source_id: DEEP.source.id, detached: ["blobert"], home: "loregarden", refused_passes: [],
+    });  // prettier-ignore
+    renderAt(`/memory/library/${DEEP.source.id}`);
+    const section = await screen.findByRole("region", { name: /Initiatives following it/ });
+    fireEvent.click(within(section).getByRole("button", { name: "Link workspaces and initiatives…" }));
+    const dialog = await screen.findByRole("dialog", { name: `Link to ${DEEP.source.name}` });
+    const blobert = await within(dialog).findByRole("checkbox", { name: /blobert/ });
+    const home = within(dialog).getByRole("checkbox", { name: /loregarden/ });
+    expect(blobert).toBeChecked();
+    expect(blobert).toBeEnabled();
+    // Unticking every workspace would leave it reading for none: nothing to save.
+    fireEvent.click(home);
+    fireEvent.click(blobert);
+    expect(within(dialog).getByRole("button", { name: "Unlink 2" })).toBeDisabled();
+    fireEvent.click(home);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Unlink 1" }));
+    await waitFor(() => expect(mockApi.unserveSourceWorkspace).toHaveBeenCalledWith(DEEP.source.id, "blobert"));
+    expect(mockApi.unserveSourceWorkspace).toHaveBeenCalledTimes(1);
+    expect(mockApi.linkSourceTargets).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(useToastStore.getState().toasts.map((t) => t.message)).toContain(
+      `${DEEP.source.name} no longer reads for blobert; what it gave them stays.`,
+    );
   });
 
   it("points to the Initiatives page when there are none", async () => {
