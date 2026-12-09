@@ -14,6 +14,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
     AgentRun,
     Approval,
@@ -40,6 +41,7 @@ from loregarden.services.answered_question_blocks import (
 )
 from loregarden.services.operator_questions import AskRequest, ask_operator
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
+from loregarden.services.requeue import SupersededRunClaim
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, select
 
@@ -291,3 +293,65 @@ def test_a_block_with_an_open_question_is_not_a_violation(db_session, ticket, as
     )
 
     assert blocked_on_a_question_answered_mid_run(db_session) == []
+
+
+def _tool(session: Session, name: str, arguments: dict) -> str:
+    return execute_tool(session, name, normalize_tool_arguments(name, arguments))
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("loregarden_block_ticket", {"message": "Awaiting the operator's confirmation."}),
+        ("loregarden_complete_stage", {"outcome": "reject", "findings": []}),
+        ("loregarden_complete_stage", {"outcome": "pass", "findings": []}),
+    ],
+    ids=["block_ticket", "complete_stage-reject", "complete_stage-pass"],
+)
+def test_the_asking_runs_tool_claim_after_the_answer_is_refused(
+    db_session, ticket, asking_run, tool, arguments
+):
+    """The tool-path twin: the run, still in flight, claims after the answer requeued it."""
+    _ask_blocking(db_session, ticket, asking_run)
+    _answer(db_session, _open_items(db_session, ticket)[0])
+
+    with pytest.raises(SupersededRunClaim, match="requeued after run"):
+        _tool(
+            db_session,
+            tool,
+            {"run_id": asking_run.orchestration_run_id, "stage_key": BRIEF, **arguments},
+        )
+
+    db_session.refresh(ticket)
+    assert ticket.state is not TicketState.BLOCKED
+    assert _brief_status(db_session, ticket) is StageStatus.PENDING
+
+
+def test_a_tool_block_from_a_run_started_after_the_answer_stands(db_session, ticket, asking_run):
+    _ask_blocking(db_session, ticket, asking_run)
+    _answer(db_session, _open_items(db_session, ticket)[0])
+    asking_run.status = RunStatus.SUCCEEDED
+    later = AgentRun(
+        run_code=f"r_{uuid4().hex[:8]}",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id="planner",
+        stage_key=BRIEF,
+        status=RunStatus.RUNNING,
+        orchestration_run_id=asking_run.orchestration_run_id,
+    )
+    db_session.add_all([asking_run, later])
+    db_session.commit()
+
+    _tool(
+        db_session,
+        "loregarden_block_ticket",
+        {
+            "run_id": asking_run.orchestration_run_id,
+            "stage_key": BRIEF,
+            "message": "A new question needs the operator.",
+        },
+    )
+
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
