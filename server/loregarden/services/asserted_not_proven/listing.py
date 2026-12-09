@@ -49,6 +49,7 @@ from loregarden.services.asserted_not_proven.record import (
 )
 from loregarden.services.asserted_not_proven.schemas import AssertedNotProvenClaim
 from loregarden.services.git_subprocess import run_git
+from loregarden.services.named_tests import named_test_exists
 from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from sqlmodel import Session, col, select
 
@@ -142,15 +143,27 @@ class Member:
 
 
 def owed_test_resolves(repo_root: Path | None, owed_artifact: str) -> bool:
-    """True when the owed `path.py::test_name` exists in this checkout.
+    """True when the owed test — pytest or jest — exists in this checkout.
 
-    Both halves: the file exists AND defines that test. A file-exists check
-    alone closes members that are still owed, which is the one direction this
-    must not be wrong in.
+    Both halves either way: the file exists AND holds that test. A file-exists
+    check alone closes members that are still owed, which is the one direction
+    this must not be wrong in.
+
+    The two spellings are read differently, deliberately (lg-carry-product-3010
+    R7). `schemas.py` accepts a jest pointer, whose name is a STRING with spaces
+    in it, so `def {name}(` can never appear and a python-only resolver would
+    make every jest claim permanently unclosable. `named_tests.named_test_exists`
+    already parses both shapes and asks "is this name anywhere in the file",
+    which is right for jest — the name is a string literal jest matches on — and
+    too weak for python, where a comment or a parametrize list mentioning
+    `test_y` would close a member nobody wrote a test for. So the python branch
+    keeps asking for a definition, and only the jest branch delegates.
     """
     if repo_root is None or "::" not in owed_artifact:
         return False
     relpath, name = owed_artifact.split("::", 1)
+    if name.strip().startswith('"'):
+        return named_test_exists(repo_root, owed_artifact)
     target = repo_root / relpath
     if not target.is_file():
         return False
