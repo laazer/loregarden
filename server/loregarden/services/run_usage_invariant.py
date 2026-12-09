@@ -9,15 +9,14 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
-from loregarden.models.domain import AgentRun, InvariantReentry, RunStatus, RunUsageStatus
+from loregarden.models.domain import AgentRun, InvariantReentry, RunUsageStatus
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
 from sqlmodel import Session, col, or_, select
 
 #: Day after the guard lands. The live server keeps writing UNKNOWN until it
 #: restarts on the merged build (same convention as failed_runs_have_a_failure_kind).
 _SINCE = date(2026, 12, 2)
-
-_TERMINAL = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
 
 
 def terminal_runs_without_a_usage_status(session: Session) -> list[Violation]:
@@ -35,7 +34,7 @@ def terminal_runs_without_a_usage_status(session: Session) -> list[Violation]:
             AgentRun.created_at,
             AgentRun.run_code,
         )
-        .where(col(AgentRun.status).in_(_TERMINAL))
+        .where(col(AgentRun.status).in_(TERMINAL_RUN_STATUSES))
         .where(
             or_(
                 AgentRun.usage_status == RunUsageStatus.UNKNOWN,

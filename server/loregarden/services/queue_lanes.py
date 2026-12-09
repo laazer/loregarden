@@ -41,9 +41,13 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
+from loregarden.models.domain.status_groups import (
+    CLOSED_TICKET_STATES,
+    SETTLED_TICKET_STATES,
+    UNFINISHED_RUN_STATUSES,
+)
 from loregarden.services.parallel_queue import (
     LIVE_ORCHESTRATION_STATUSES,
-    LIVE_RUN_STATUSES,
     WAITING_STATUSES,
     ParallelQueueService,
     claim_lane_slot,
@@ -697,7 +701,7 @@ class QueueLaneService:
             select(QueuedRun, Ticket.state)
             .join(Ticket, col(Ticket.id) == col(QueuedRun.ticket_id))
             .where(col(QueuedRun.status).in_(WAITING_STATUSES))
-            .where(col(Ticket.state).in_((TicketState.DONE, TicketState.WONT_DO)))
+            .where(col(Ticket.state).in_(CLOSED_TICKET_STATES))
         ).all()
         if not stale:
             return []
@@ -733,7 +737,7 @@ class QueueLaneService:
             return not orch or orch.status not in LIVE_ORCHESTRATION_STATUSES
         if entry.run_id:
             run = self.session.get(AgentRun, entry.run_id)
-            return not run or run.status not in LIVE_RUN_STATUSES
+            return not run or run.status not in UNFINISHED_RUN_STATUSES
         # Names nothing — `_requeue_stranded_entries` owns that shape.
         return False
 
@@ -858,7 +862,7 @@ class QueueLaneService:
         if ticket is None:
             self._settle_repair(entry, "the ticket went away while its block was being repaired")
             return True
-        if ticket.state in (TicketState.DONE, TicketState.WONT_DO, TicketState.PARKED):
+        if ticket.state in SETTLED_TICKET_STATES:
             self._settle_repair(
                 entry, f"the ticket is {ticket.state.value}; nothing left to repair"
             )

@@ -36,10 +36,10 @@ from loregarden.models.domain import (
     Workspace,
     WorkspaceCanaryRun,
 )
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.branch_triage_service import delete_branch
 from loregarden.services.git_subprocess import run_git
-from loregarden.services.stage_liveness import LIVE_RUN_STATUSES
 from loregarden.services.target_branch import integration_branch_for
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_lifecycle import canary_keep_reason, retire_worktree
@@ -88,7 +88,7 @@ def _live_runs(session: Session, ticket_ids: list[str]) -> int:
         session.exec(
             select(AgentRun.id).where(
                 col(AgentRun.ticket_id).in_(ticket_ids),
-                col(AgentRun.status).in_(LIVE_RUN_STATUSES),
+                col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES),
             )
         ).all()
     )

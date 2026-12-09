@@ -9,7 +9,6 @@ the child ordering for sequential subtree runs.
 
 from __future__ import annotations
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
@@ -21,6 +20,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.autopilot_sign_off import (
     RESOLVED_BY_AUTOMATION,
     record_sign_off,
@@ -56,7 +56,7 @@ def finalize_aggregator_ticket(
     carries work that landed nowhere or whose own criteria are unanswered: forcing
     its stages shut would close it past both, so the rollup holds it blocked and
     says why (`ticket_rollup.own_reason_to_stay_open`)."""
-    if ticket.state in StateMachine.TERMINAL_TICKET_STATES or ticket.workflow_stage_status in (
+    if ticket.state in CLOSED_TICKET_STATES or ticket.workflow_stage_status in (
         StageStatus.RUNNING,
         StageStatus.AWAITING,
     ):
@@ -202,7 +202,7 @@ def ticket_workflow_complete(orch: OrchestrationService, ticket: Ticket) -> bool
     re-enter execute() which does nothing, still see "incomplete", and pause the
     whole subtree there, never advancing to the remaining siblings.
     """
-    if ticket.state in (TicketState.DONE, TicketState.WONT_DO):
+    if ticket.state in CLOSED_TICKET_STATES:
         return True
     instance, stages = orch._resolve_stages(ticket)
     if not instance or not stages:

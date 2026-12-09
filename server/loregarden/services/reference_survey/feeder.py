@@ -33,9 +33,9 @@ from loregarden.models.domain import (
     VALID_HIERARCHY,
     OrchestrationRun,
     Ticket,
-    TicketState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.survey_enums import (
     LicenceBasis,
     LicenceUse,
@@ -147,7 +147,7 @@ def carrier_parent(session: Session, workspace_id: str) -> Ticket | None:
     candidates = session.exec(
         select(Ticket).where(
             col(Ticket.tags_json).contains(CARRIER_PARENT_TAG),
-            col(Ticket.state).not_in((TicketState.DONE, TicketState.WONT_DO)),
+            col(Ticket.state).not_in(CLOSED_TICKET_STATES),
         )
     ).all()
     tagged = [t for t in candidates if CARRIER_PARENT_TAG in load_tags(t.tags_json)]
@@ -164,7 +164,7 @@ def _settle_abandoned(session: Session) -> int:
         .join(Ticket, col(Ticket.id) == SurveyPass.carrier_ticket_id)
         .where(
             SurveyPass.status == SurveyPassStatus.DISPATCHED,
-            col(Ticket.state).in_((TicketState.DONE, TicketState.WONT_DO)),
+            col(Ticket.state).in_(CLOSED_TICKET_STATES),
         )
     ).all()
     for survey_pass, carrier in running:

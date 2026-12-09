@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 
 from loregarden.models.domain import InitiativeMember, Ticket
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.survey_tables import (
     SurveyInitiativeMember,
     SurveyPass,
@@ -32,7 +33,6 @@ from loregarden.services.initiative_membership import (
 from loregarden.services.initiative_service import load_initiative
 from loregarden.services.reference_survey.errors import SurveyError, SurveyNotFound
 from loregarden.services.ticket_ids import AmbiguousTicketReference, TicketNotFound, resolve_one
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, col, select
@@ -143,7 +143,7 @@ def _join(
     # joined first would block its parent ("contains … remove it first") and the
     # initiative would track the child alone instead of the whole piece of work.
     for ticket in sorted(tickets, key=lambda t: (_depth(session, t), t.external_id)):
-        if ticket.state in RESOLVED_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             settled += 1
             continue
         if session.get(SurveyInitiativeMember, (source.id, initiative.id, ticket.id)) is not None:

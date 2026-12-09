@@ -36,8 +36,9 @@ from lore_eden.instances.models import IdleSweep
 from loregarden.config import settings
 from loregarden.db import session as db_session
 from loregarden.models.domain import AgentRun, OrchestrationRun
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.local_instances import get_instance_manager
-from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES, LIVE_RUN_STATUSES
+from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ def _owner_live(session: Session, owner: str) -> bool:
     run = session.get(AgentRun, owner)
     if run is None:
         return False
-    if run.status in LIVE_RUN_STATUSES:
+    if run.status in UNFINISHED_RUN_STATUSES:
         return True
     if not run.orchestration_run_id:
         return False

@@ -51,6 +51,7 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
+from loregarden.models.domain.status_groups import SETTLED_TICKET_STATES
 from loregarden.services.run_interruption import blocked_by_interruption
 from loregarden.services.stage_retry_budget import (
     blocked_on_stage_retry_budget,
@@ -85,7 +86,7 @@ ESCALATED_HOLD_REASON = (
 
 def _settled_by_a_person(session: Session, ticket: Ticket) -> bool:
     """Whether a person has decided this ticket's course, so no repair may override it."""
-    if ticket.state in (TicketState.DONE, TicketState.WONT_DO, TicketState.PARKED):
+    if ticket.state in SETTLED_TICKET_STATES:
         return True
     # An operator who set the state by hand has decided; repairing past that
     # would overwrite the decision with a retry.

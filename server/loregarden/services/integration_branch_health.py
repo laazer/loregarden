@@ -32,9 +32,9 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.db.session import engine
 from loregarden.models.domain import Approval, ApprovalKind, Ticket, Workspace
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
 from loregarden.services.git_automation_config import base_branch
@@ -204,7 +204,7 @@ def check_workspace(session: Session, workspace: Workspace) -> list[BranchHealth
         root = roots.get(branch.removeprefix(INTEGRATION_PREFIX))
         # A branch with no root ticket here is not a tree this control plane
         # runs, and a finished tree's branch is never cut from again.
-        if root is None or root.state in StateMachine.TERMINAL_TICKET_STATES:
+        if root is None or root.state in CLOSED_TICKET_STATES:
             continue
         outcome = _preview(repo_root, branch_sha, base_sha)
         if outcome.conflicted:

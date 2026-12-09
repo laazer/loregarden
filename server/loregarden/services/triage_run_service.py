@@ -28,6 +28,7 @@ from loregarden.models.domain import (
     TriageMessage,
     Workspace,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
 from loregarden.services.agent_turn_runner import (
     AgentTurnRequest,
     TurnIntent,
@@ -397,7 +398,7 @@ def execute_triage_turn_background(run_id: str) -> None:
         try:
             with Session(engine) as session:
                 run = session.get(AgentRun, run_id)
-                if run and run.status in {RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION}:
+                if run and run.status in IN_PROGRESS_RUN_STATUSES:
                     set_run_status(run, RunStatus.FAILED, failure_text=str(exc))
                     run.stderr = str(exc)[:4000]
                     run.finished_at = datetime.now(timezone.utc)
@@ -436,9 +437,7 @@ def fail_interrupted_triage_turns(
     orphaned = session.exec(
         select(AgentRun).where(
             AgentRun.agent_id == TRIAGE_AGENT_ID,
-            col(AgentRun.status).in_(
-                [RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]
-            ),
+            col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES),
         )
     ).all()
     settled: list[AgentRun] = []

@@ -46,6 +46,7 @@ import logging
 from loregarden.core.event_bus import event_bus
 from loregarden.core.terminal_text import strip_ansi
 from loregarden.models.domain import BlockKind, EventType, Ticket, TicketState, WorkItemType
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.criteria_answered import criteria_left_unanswered
 from loregarden.services.deferral_state import is_deferred
 from loregarden.services.discovered_work import has_owned_children, owned_children
@@ -55,7 +56,7 @@ from loregarden.services.initiative_coverage import (
     member_initiative_ids,
 )
 from loregarden.services.parent_own_work import owes_own_stages, unlanded_own_work
-from loregarden.services.ticket_state_service import RESOLVED_STATES, derive
+from loregarden.services.ticket_state_service import derive
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,7 @@ def derive_parent_state(child_states: list[TicketState]) -> TicketState | None:
         return None
     if any(state == TicketState.BLOCKED for state in child_states):
         return TicketState.BLOCKED
-    if all(state in RESOLVED_STATES for state in child_states):
+    if all(state in CLOSED_TICKET_STATES for state in child_states):
         return TicketState.DONE
     if any(state != TicketState.BACKLOG for state in child_states):
         return TicketState.IN_PROGRESS

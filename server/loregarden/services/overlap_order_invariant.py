@@ -19,8 +19,9 @@ import logging
 from collections.abc import Sequence
 from datetime import date
 
-from loregarden.models.domain import InvariantReentry, Ticket, TicketDependency, TicketState
+from loregarden.models.domain import InvariantReentry, Ticket, TicketDependency
 from loregarden.models.domain.path_claim_enums import ClaimOutcome
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.path_claims import sibling_overlaps
 from loregarden.services.sibling_overlap_order import ORDER_CREATED_BY
@@ -28,8 +29,6 @@ from loregarden.services.ticket_dependencies import TicketDependencyService
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
-
-_CLOSED = (TicketState.DONE, TicketState.WONT_DO)
 
 
 def _unfounded(session: Session, edge: TicketDependency) -> bool:
@@ -42,7 +41,7 @@ def _unfounded(session: Session, edge: TicketDependency) -> bool:
     makes it safe to run on a timer.
     """
     ticket = session.get(Ticket, edge.ticket_id)
-    if ticket is None or not ticket.no_diff_reason or ticket.state in _CLOSED:
+    if ticket is None or not ticket.no_diff_reason or ticket.state in CLOSED_TICKET_STATES:
         return False
     read = sibling_overlaps(session, ticket)
     if read.outcome is ClaimOutcome.UNAVAILABLE:

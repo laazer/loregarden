@@ -31,9 +31,9 @@ from loregarden.models.domain import (
     OrchestrationRunStatus,
     StageStatus,
     Ticket,
-    TicketState,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES, SETTLED_TICKET_STATES
 from loregarden.services.deferral_state import is_deferred
 from loregarden.services.discovered_work import owned_children
 from loregarden.services.invariants import Invariant, Violation
@@ -53,7 +53,6 @@ from loregarden.services.parent_gate_budget import (
 from loregarden.services.parent_own_work import owed_own_stages
 from loregarden.services.run_concurrency import find_active_orchestration_run
 from loregarden.services.ticket_rollup import blocked_by_its_own_run
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -78,7 +77,7 @@ class OwedGate:
 def _resolved_children(session: Session, parent: Ticket) -> list[Ticket] | None:
     """Its owned children when every one is resolved; None when any is open or it has none."""
     children = list(session.exec(owned_children(parent.id)).all())
-    if not children or any(child.state not in RESOLVED_STATES for child in children):
+    if not children or any(child.state not in CLOSED_TICKET_STATES for child in children):
         return None
     return children
 
@@ -123,7 +122,7 @@ def parents_owed_their_gate(session: Session) -> list[OwedGate]:
     candidates = session.exec(
         select(Ticket).where(
             col(Ticket.id).in_(parent_ids),
-            col(Ticket.state).not_in([TicketState.DONE, TicketState.WONT_DO, TicketState.PARKED]),
+            col(Ticket.state).not_in(SETTLED_TICKET_STATES),
             Ticket.work_item_type != WorkItemType.INITIATIVE,
         )
     ).all()

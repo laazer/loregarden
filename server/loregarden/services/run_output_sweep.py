@@ -42,6 +42,7 @@ from pathlib import Path
 from loregarden.config import settings
 from loregarden.models.domain import AgentRun, InvariantReentry, RunStatus
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.run_output_files import RESUME_STEM_SUFFIX, run_file_stem
 from sqlalchemy import select
@@ -61,7 +62,6 @@ ENV_GRACE = timedelta(hours=1)
 #: does not hold the reconcile loop for minutes.
 REPAIR_BATCH = 5_000
 
-_SETTLED = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
 _RUN_FILE = re.compile(r"^(?P<code>run_.+?)-(?P<id8>[0-9a-f]{8})\.(?P<ext>out|err|rc|prompt|env)$")
 _LOOKUP_CHUNK = 500
 
@@ -131,7 +131,7 @@ def _removable(file: _RunFile, state: _RunState | None, now: datetime) -> str | 
         if now - file.modified > ORPHAN_GRACE:
             return "no agent run names this file and it is over a week old"
         return None
-    if state.status not in _SETTLED or state.finished_at is None:
+    if state.status not in TERMINAL_RUN_STATUSES or state.finished_at is None:
         return None
     if now - state.finished_at > SETTLED_GRACE:
         return f"its run settled {state.status.value} at {state.finished_at:%Y-%m-%d %H:%M} UTC"

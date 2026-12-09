@@ -21,6 +21,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.chat_wait_enums import ChatWaitStatus, ChatWaitUnknownPolicy
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.baxter_chat_run_service import start_baxter_chat_continuation
 from loregarden.services.branch_triage_run_service import start_branch_triage_continuation
 from loregarden.services.chat_wait import (
@@ -32,7 +33,6 @@ from loregarden.services.chat_wait import (
     timeout_copy,
 )
 from loregarden.services.process_identity import liveness
-from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES
 from loregarden.services.run_output_files import read_output_text, recorded_exit_status
 from loregarden.services.triage_run_service import start_triage_continuation
 from sqlmodel import Session, select
@@ -53,7 +53,7 @@ def _past_deadline(wait: ChatWait, now: datetime) -> bool:
 
 def _origin_in_flight(session: Session, wait: ChatWait) -> bool:
     origin = session.get(AgentRun, wait.origin_run_id)
-    return origin is not None and origin.status in IN_FLIGHT_STATUSES
+    return origin is not None and origin.status in IN_PROGRESS_RUN_STATUSES
 
 
 def _log_tail(log_path: str) -> str:

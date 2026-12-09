@@ -30,8 +30,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import Ticket, Workspace, Worktree
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.branch_triage_service import delete_branch
 from loregarden.services.canary_guard import canary_run_for
@@ -109,7 +109,7 @@ def _rows_by_branch(session: Session, workspace: Workspace) -> dict[str, list[Wo
 def _finished_and_idle(session: Session, ticket: Ticket) -> bool:
     """Closed, not a canary's, and with nothing queued or running on it."""
     return (
-        ticket.state in StateMachine.TERMINAL_TICKET_STATES
+        ticket.state in CLOSED_TICKET_STATES
         and canary_run_for(session, ticket) is None
         and not ticket_is_driven(session, ticket)
     )

@@ -10,6 +10,7 @@ post-dispatch writers.
 from __future__ import annotations
 
 from loregarden.models.domain import AgentRun, RunStatus, RunUsageStatus
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from sqlmodel import Session
 
 #: Statuses that say why a settle had no figures. ``mark_usage_absent`` accepts
@@ -87,9 +88,6 @@ def ensure_terminal_usage_status(
     mark_usage_absent(session, run, why=RunUsageStatus.NOT_RUN)
 
 
-_TERMINAL_RUN_STATUSES = frozenset({RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED})
-
-
 def backstop_unknown_as_not_run(session: Session, run: AgentRun, *, status: RunStatus) -> None:
     """``complete_run`` backstop: terminal + still UNKNOWN → NOT_RUN.
 
@@ -97,7 +95,7 @@ def backstop_unknown_as_not_run(session: Session, run: AgentRun, *, status: RunS
     (sibling overlap, checkout, capacity) land here still UNKNOWN.
     Interrupt reapers mark INTERRUPTED themselves when CLI-evidence is present.
     """
-    if status not in _TERMINAL_RUN_STATUSES:
+    if status not in TERMINAL_RUN_STATUSES:
         return
     if run.usage_status is not RunUsageStatus.UNKNOWN:
         return

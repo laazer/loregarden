@@ -41,6 +41,7 @@ from loregarden.models.domain import (
     WorkItemType,
     comparable_utc,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.hierarchy_service import (
     descendants_by_root,
     reparent_ticket,
@@ -55,7 +56,7 @@ from loregarden.services.initiative_forecast import measure_paces
 from loregarden.services.initiative_plan_service import update_plan
 from loregarden.services.initiative_service import workspace_slugs
 from loregarden.services.sql_like import like_contains
-from loregarden.services.ticket_rollup import RESOLVED_STATES, reconcile_lineage
+from loregarden.services.ticket_rollup import reconcile_lineage
 from loregarden.services.ticket_service import TicketService
 from sqlmodel import Session, col, select
 
@@ -119,7 +120,7 @@ def clock() -> datetime:
 
 
 def _is_open(ticket: Ticket) -> bool:
-    return ticket.state not in RESOLVED_STATES
+    return ticket.state not in CLOSED_TICKET_STATES
 
 
 def _item(
@@ -207,7 +208,7 @@ def build_pool(session: Session, *, days: int, now: datetime | None = None) -> S
         session.exec(
             select(Ticket.parent_ticket_id).where(
                 col(Ticket.parent_ticket_id).in_(list(by_id)),
-                col(Ticket.state).in_(list(RESOLVED_STATES)),
+                col(Ticket.state).in_(list(CLOSED_TICKET_STATES)),
             )
         ).all()
     )
@@ -479,7 +480,7 @@ def addable_work(session: Session, initiative_id: str, search: str) -> list[Sugg
         select(Ticket)
         .where(
             col(Ticket.work_item_type).in_([WorkItemType.FEATURE, WorkItemType.BUG]),
-            col(Ticket.state).not_in(list(RESOLVED_STATES)),
+            col(Ticket.state).not_in(list(CLOSED_TICKET_STATES)),
             col(Ticket.is_integration_review).is_(False),
             col(Ticket.id).not_in(covered),
             col(Ticket.title).ilike(needle.pattern, escape=needle.escape)

@@ -39,11 +39,11 @@ from loregarden.models.domain import (
     InterventionReviewRun,
     ReviewOutcome,
     Ticket,
-    TicketState,
     WorkItemType,
     Workspace,
     utcnow,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.intervention_guard import ensure_guard_milestone, text_shape
 from loregarden.services.intervention_metric import (
     Intervention,
@@ -70,7 +70,6 @@ MIN_TICKETS = 2
 
 #: Causes with nothing a change could guard against.
 _NOT_CANDIDATES = frozenset({InterventionCause.UNRECORDED_BLOCK})
-_CLOSED_STATES = frozenset({TicketState.DONE, TicketState.WONT_DO})
 _COVERING_OUTCOMES = (ReviewOutcome.FILED, ReviewOutcome.UPDATED)
 
 #: `created_by` on what this module files: the ticket's creation history names it.
@@ -191,7 +190,7 @@ def covering_ticket(
             InterventionReviewRun.workspace_id == workspace.id,
             InterventionReviewRun.cause == cause,
             col(InterventionReviewRun.outcome).in_(_COVERING_OUTCOMES),
-            col(Ticket.state).not_in(_CLOSED_STATES),
+            col(Ticket.state).not_in(CLOSED_TICKET_STATES),
         )
         .order_by(col(InterventionReviewRun.created_at).desc())
     ).first()
@@ -203,7 +202,7 @@ def covering_ticket(
         .where(
             InterventionGuardLink.workspace_id == workspace.id,
             InterventionGuardLink.cause == cause,
-            col(Ticket.state).not_in(_CLOSED_STATES),
+            col(Ticket.state).not_in(CLOSED_TICKET_STATES),
         )
         .group_by(col(Ticket.id))
         .order_by(func.count().desc(), func.max(InterventionGuardLink.created_at).desc())

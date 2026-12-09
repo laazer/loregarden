@@ -26,6 +26,7 @@ from loregarden.models.domain import (
     WorkflowTransitionView,
     comparable_utc,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES, IN_PROGRESS_RUN_STATUSES
 from loregarden.services import artifact_service
 from loregarden.services.acceptance_criteria import load_checked, load_criteria
 from loregarden.services.artifact_service import diff_for_read, tests_for_read
@@ -63,7 +64,6 @@ from loregarden.services.ticket_dependencies import (
 from loregarden.services.ticket_pull_request import ships_with_branch
 from loregarden.services.ticket_relations import TicketRelationService
 from loregarden.services.ticket_split_view import ticket_split
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from loregarden.services.ticket_tags import load_tags
 from loregarden.services.workflow_routing import normalize_transitions
 from loregarden.services.workflow_service import (
@@ -233,7 +233,7 @@ def _apply_log_artifacts(
             )
             return True
 
-    active_log_statuses = {RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION}
+    active_log_statuses = IN_PROGRESS_RUN_STATUSES
     # One read for every run these artifacts name. This used to sit inside the
     # sort comparator below, so choosing among N log artifacts fetched N whole
     # runs — transcripts included — to read N statuses.
@@ -469,7 +469,7 @@ def _prerequisite_refs(
     "done, not landed" reads here as it holds there.
     """
     refs = _dependency_refs(session, ticket_ids)
-    if not refs or ticket.state in RESOLVED_STATES:
+    if not refs or ticket.state in CLOSED_TICKET_STATES:
         return refs
     unmet_entries = unmet_prerequisites(session, ticket)
     unmet = {entry.ticket.id: entry for entry in unmet_entries}

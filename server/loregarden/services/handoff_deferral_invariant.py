@@ -18,9 +18,9 @@ import logging
 from datetime import date
 
 from loregarden.models.domain import Artifact, ArtifactKind, InvariantReentry, Ticket
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.handoff_feed import HandoffItemStatus
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from sqlmodel import Session, col, func, select
 
 logger = logging.getLogger(__name__)
@@ -60,7 +60,7 @@ def tickets_held_on_a_required_deferral(session: Session) -> list[Violation]:
         )
         .join(Ticket, col(Ticket.id) == col(Artifact.ticket_id))
         .where(Artifact.kind == ArtifactKind.HANDOFF)
-        .where(col(Ticket.state).not_in(RESOLVED_STATES))
+        .where(col(Ticket.state).not_in(CLOSED_TICKET_STATES))
     ).all()
     found: list[Violation] = []
     for artifact, ticket in rows:

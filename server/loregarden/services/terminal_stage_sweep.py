@@ -45,11 +45,11 @@ from loregarden.models.domain import (
     AgentRun,
     OrchestrationRun,
     OrchestratorDecision,
-    RunStatus,
     StageStatus,
     Ticket,
     TicketState,
 )
+from loregarden.models.domain.status_groups import SETTLED_TICKET_STATES, UNFINISHED_RUN_STATUSES
 from loregarden.services.block_repair import repair_pinned
 from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.land_ticket import landing_would_succeed
@@ -66,21 +66,6 @@ from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
-
-#: A ticket in one of these has been decided; finishing it would overwrite the
-#: decision. PARKED joins the terminal two for the reason `queue_repair` gives:
-#: someone set it aside on purpose.
-_SETTLED_STATES: tuple[TicketState, ...] = (
-    TicketState.DONE,
-    TicketState.WONT_DO,
-    TicketState.PARKED,
-)
-
-_LIVE_RUN_STATUSES: tuple[RunStatus, ...] = (
-    RunStatus.QUEUED,
-    RunStatus.RUNNING,
-    RunStatus.AWAITING_PERMISSION,
-)
 
 
 def _parked_on_terminal_stage(session: Session, ticket: Ticket) -> bool:
@@ -115,14 +100,17 @@ def finish_parked_terminal_tickets(
     asking about a specific one.
     """
     live_run_tickets = select(AgentRun.ticket_id).where(
-        col(AgentRun.status).in_(_LIVE_RUN_STATUSES)
+        col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES)
     )
     live_orch_tickets = select(OrchestrationRun.ticket_id).where(
         col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES)
     )
     query = select(Ticket).where(
         Ticket.workflow_stage_status == StageStatus.PENDING,
-        col(Ticket.state).not_in(_SETTLED_STATES),
+        # A ticket in one of these has been decided; finishing it would overwrite the
+        # decision. PARKED joins the terminal two for the reason `queue_repair` gives:
+        # someone set it aside on purpose.
+        col(Ticket.state).not_in(SETTLED_TICKET_STATES),
         # An operator who set the state by hand has decided, and `state_locked`
         # is how that is recorded; finishing past it would overwrite them.
         col(Ticket.state_locked).is_(False),
@@ -208,7 +196,7 @@ def tickets_whose_landing_cleared(
     """Tickets blocked by their landing, with nothing live behind them, whose
     landing git now says would succeed. Read-only."""
     live_run_tickets = select(AgentRun.ticket_id).where(
-        col(AgentRun.status).in_(_LIVE_RUN_STATUSES)
+        col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES)
     )
     live_orch_tickets = select(OrchestrationRun.ticket_id).where(
         col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES)

@@ -16,7 +16,6 @@ from loregarden.models.domain import (
     OrchestrationRun,
     OrchestrationRunStatus,
     RouteWorkflowRequest,
-    RunStatus,
     StartOrchestrationRequest,
     StartRunRequest,
     Ticket,
@@ -31,6 +30,7 @@ from loregarden.models.domain import (
     TicketTreeNode,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services import artifact_service
 from loregarden.services.blocked_on import (
     blocked_on_with_retry,
@@ -772,9 +772,7 @@ def stop_ticket(ticket_id: str, session: Session = Depends(get_session)) -> Tick
     in_flight = session.exec(
         select(AgentRun).where(
             AgentRun.ticket_id == ticket_id,
-            AgentRun.status.in_(
-                [RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]
-            ),
+            AgentRun.status.in_(UNFINISHED_RUN_STATUSES),
         )
     ).all()
     for run in in_flight:

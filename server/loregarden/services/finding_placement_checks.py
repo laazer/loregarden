@@ -17,8 +17,8 @@ work, or is dropped is a scope decision.
 from __future__ import annotations
 
 from loregarden.agents.registry import REPAIR_AGENT_ID
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import AgentRun, FindingDecision, Ticket, TicketDiscovery
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Violation
 from loregarden.services.ticket_studio_service import TICKET_STUDIO_AGENT_ID
 from sqlalchemy import and_, func
@@ -29,7 +29,7 @@ from sqlmodel import Session, col, select
 #: decomposition and the repair agent's filings under a milestone.
 DECOMPOSING_AGENTS = (TICKET_STUDIO_AGENT_ID, REPAIR_AGENT_ID)
 
-_OPEN = col(Ticket.state).not_in(StateMachine.TERMINAL_TICKET_STATES)
+_OPEN = col(Ticket.state).not_in(CLOSED_TICKET_STATES)
 
 
 def follow_ups_under_their_source(session: Session) -> list[Violation]:
@@ -46,7 +46,7 @@ def follow_ups_under_their_source(session: Session) -> list[Violation]:
             TicketDiscovery.decision == FindingDecision.FOLLOW_UP,
             col(Ticket.parent_ticket_id) == source.id,
             _OPEN,
-            col(source.state).not_in(StateMachine.TERMINAL_TICKET_STATES),
+            col(source.state).not_in(CLOSED_TICKET_STATES),
         )
     ).all()
     return [

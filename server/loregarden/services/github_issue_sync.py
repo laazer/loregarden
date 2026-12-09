@@ -47,6 +47,7 @@ from loregarden.models.domain import (
     WorkspaceSyncResult,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.github_issue_client import (
     GithubIssue,
     GithubIssueError,
@@ -185,10 +186,7 @@ def _pull(session: Session, ticket: Ticket, remote: IssueSnapshot, fields: set[S
         target_state = _STATE_FOR_CLOSURE[remote.closure]
         # Reopening lands in the backlog, but a ticket that is open already
         # (it cannot be here unless the base was closed) keeps its state.
-        if remote.closure is IssueClosure.OPEN and ticket.state not in (
-            TicketState.DONE,
-            TicketState.WONT_DO,
-        ):
+        if remote.closure is IssueClosure.OPEN and ticket.state not in CLOSED_TICKET_STATES:
             target_state = None
         # wont_do -> done is not a move the state machine allows directly; a
         # finished-or-abandoned ticket reopens through the backlog.

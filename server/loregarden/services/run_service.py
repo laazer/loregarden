@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     StageStatus,
     Ticket,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 
 # Imported for its side effect: installs the splitter a spec's operation-criteria
 # decision calls (`operation_criteria`). Every entry point imports this module.
@@ -63,7 +64,6 @@ from loregarden.services.run_interruption import (
 )
 from loregarden.services.run_lease import (
     AGENT_RUN_LEASE,
-    SUPERVISED,
     RunStoppedBeforeStart,
     agent_run_lease_expired,
     pid_alive,
@@ -154,7 +154,7 @@ def fail_stale_handoff_runs(session: Session, *, ticket_id: str | None = None) -
     longer alive (the terminal died). Anything else is treated as live.
     """
     query = select(AgentRun).where(
-        col(AgentRun.status).in_([RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]),
+        col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
         col(AgentRun.command).startswith(TERMINAL_HANDOFF_COMMAND_PREFIX),
     )
     if ticket_id:
@@ -223,7 +223,7 @@ def fail_interrupted_runs(
     # lg-workflow-integrity-602; `test_the_reaper_selects_a_superset_of_what_resume_can_adopt`
     # fails if this drifts.
     query = select(AgentRun).where(
-        col(AgentRun.status).in_([RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]),
+        col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
         AgentRun.agent_id != TRIAGE_AGENT_ID,
     )
     if ticket_id:
@@ -519,7 +519,7 @@ def settle_expired_agent_runs(
     no defined renewer, and this spares anything it cannot resolve a ticket for.
     """
     candidates = session.exec(
-        select(AgentRun).where(col(AgentRun.status).in_(list(SUPERVISED)))
+        select(AgentRun).where(col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)))
     ).all()
 
     settled: list[AgentRun] = []
@@ -569,7 +569,7 @@ def settle_orphaned_agent_runs(
     """
     candidates = session.exec(
         select(AgentRun)
-        .where(col(AgentRun.status).in_(list(SUPERVISED)))
+        .where(col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)))
         .where(col(AgentRun.orchestration_run_id).is_not(None))
     ).all()
 
@@ -670,7 +670,7 @@ def execute_agent_run_background(run_id: str) -> None:
         try:
             with Session(engine) as session:
                 run = session.get(AgentRun, run_id)
-                if run and run.status in {RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION}:
+                if run and run.status in IN_PROGRESS_RUN_STATUSES:
                     OrchestrationService(session).complete_run(
                         run,
                         status=RunStatus.FAILED,
