@@ -145,6 +145,7 @@ from loregarden.services.start_key_invariants import (
 from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
+from loregarden.services.superseded_decision_cards import SPENT_REPORTS_RAISE_NO_OPEN_DECISION
 from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
 from loregarden.services.symbol_map.contents import UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED
 from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTITIONS_RETIRE
@@ -1456,6 +1457,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     # After the stale-card close, so a gate whose stage moved on is closed, not signed.
     PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
+    SPENT_REPORTS_RAISE_NO_OPEN_DECISION,
     ANSWERS_OUTRANK_THE_ASKING_RUN,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,

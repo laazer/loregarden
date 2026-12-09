@@ -137,6 +137,7 @@ from loregarden.services.invariant_registry import (
     SETTLED_HOLDS_READ_BLOCKED,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
+    SPENT_REPORTS_RAISE_NO_OPEN_DECISION,
     STALE_STAGE_CARDS_ARE_CLOSED,
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
@@ -607,6 +608,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # orchestrator's pass read the old run's `report:blocked` (blob-sprite-studio-227).
     # Report-only: running the stage again is the operator's call.
     _invariant(REQUEUES_SUPERSEDE_EARLIER_REPORTS),
+    # A decision card raised by the report of a run a requeue had already
+    # replaced (lg-workflow-integrity-3217): it restates an answered question.
+    # Before the next step, which skips a ticket with any open decision.
+    _invariant(SPENT_REPORTS_RAISE_NO_OPEN_DECISION),
     # A ticket re-blocked by the report of the run that asked a question the
     # operator answered while it still ran (blob-sprite-studio-194). Repaired as
     # the answer would have been: the stage is requeued and its drive resumed.
