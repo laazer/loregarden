@@ -28,10 +28,20 @@ RELOAD_SCRIPT = REPO / "scripts" / "reload-backend.sh"
 TIMEOUT = 60.0
 
 _APP = """
+import asyncio
 print("fakeapp {version} imported", flush=True)
 {breakage}
 
 async def app(scope, receive, send):
+    if scope["type"] == "lifespan":
+        while True:
+            message = await receive()
+            if message["type"] == "lifespan.startup":
+                await asyncio.sleep({startup_seconds})
+                await send({{"type": "lifespan.startup.complete"}})
+            elif message["type"] == "lifespan.shutdown":
+                await send({{"type": "lifespan.shutdown.complete"}})
+                return
     if scope["type"] != "http":
         return
     body = b"{version}"
@@ -54,10 +64,11 @@ class Server:
     state_dir: Path
     process: subprocess.Popen
 
-    def write_app(self, version: str, *, broken: bool = False) -> None:
+    def write_app(self, version: str, *, broken: bool = False, startup_seconds: float = 0) -> None:
         breakage = 'raise RuntimeError("fakeapp cannot import")' if broken else ""
         (self.root / "fakeapp.py").write_text(
-            _APP.format(version=version, breakage=breakage), encoding="utf-8"
+            _APP.format(version=version, breakage=breakage, startup_seconds=startup_seconds),
+            encoding="utf-8",
         )
 
     def get(self) -> str:
@@ -97,8 +108,7 @@ class Server:
         return env
 
 
-@pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
+def _serve(tmp_path: Path, *, ready_timeout: float) -> Iterator[Server]:
     sentinel = tmp_path / ".self-improve-restart"
     sentinel.touch()
     made = Server(tmp_path, _free_port(), sentinel, tmp_path / "state", process=None)  # type: ignore[arg-type]
@@ -110,7 +120,7 @@ def server(tmp_path: Path) -> Iterator[Server]:
             "--port", str(made.port),
             "--sentinel", str(sentinel),
             "--state-dir", str(made.state_dir),
-            "--ready-timeout", "30",
+            "--ready-timeout", str(ready_timeout),
             "--graceful-seconds", "1",
         ],
         cwd=tmp_path,
@@ -128,6 +138,17 @@ def server(tmp_path: Path) -> Iterator[Server]:
         except subprocess.TimeoutExpired:
             made.process.kill()
             made.process.wait()
+
+
+@pytest.fixture
+def server(tmp_path: Path) -> Iterator[Server]:
+    yield from _serve(tmp_path, ready_timeout=30)
+
+
+@pytest.fixture
+def impatient_server(tmp_path: Path) -> Iterator[Server]:
+    """A ready deadline shorter than the slow build below takes to start up."""
+    yield from _serve(tmp_path, ready_timeout=0.5)
 
 
 def test_a_build_that_does_not_import_is_refused_and_the_old_one_keeps_serving(server: Server):
@@ -204,3 +225,19 @@ def test_reload_script_exits_zero_once_the_new_build_serves(server: Server):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert server.get() == "v2"
+
+
+def test_a_worker_that_starts_after_the_deadline_is_recorded_serving_once_it_answers(
+    impatient_server: Server,
+):
+    """Startup under load took 182s against a 180s deadline; the worker then served
+    for hours under a status saying nothing might be serving."""
+    impatient_server.write_app("v2", startup_seconds=1.5)
+    trigger = impatient_server.touch()
+    failed = impatient_server.settled(after=trigger, state=ReloadState.FAILED)
+    assert "did not answer /health" in failed.detail
+    assert failed.worker_pid is not None  # left running, not killed
+    served = impatient_server.settled(after=trigger, state=ReloadState.OK)
+    assert served.trigger == trigger
+    assert "past the 0.5s ready deadline" in served.detail
+    assert impatient_server.get() == "v2"
