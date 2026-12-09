@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.usage_absent import mark_interrupted_usage_if_cli_evidence
+from loregarden.core.background import InlineSwitch, start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -689,16 +689,9 @@ def schedule_agent_run(run_id: str) -> None:
     if is_draining():
         logger.info("Refusing to start run %s: %s", run_id, DRAIN_REFUSED_REASON)
         return
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_agent_run_background(run_id)
-        return
-    thread = threading.Thread(
-        target=execute_agent_run_background,
-        args=(run_id,),
-        name=f"loregarden-run-{run_id[:8]}",
-        daemon=True,
+    start_in_background(
+        execute_agent_run_background, (run_id,), name=f"loregarden-run-{run_id[:8]}"
     )
-    thread.start()
 
 
 def execute_orchestration_background(
@@ -750,21 +743,10 @@ def schedule_orchestration(
     if is_draining():
         logger.info("Refusing to orchestrate ticket %s: %s", ticket_id, DRAIN_REFUSED_REASON)
         return
-    if os.environ.get("LOREGARDEN_SYNC_ORCHESTRATION") == "1":
-        execute_orchestration_background(
-            ticket_id,
-            max_stages=max_stages,
-            driver=driver,
-            stop_at_stage_key=stop_at_stage_key,
-            auto_approve=auto_approve,
-            approve_design_plans=approve_design_plans,
-            auto_repair=auto_repair,
-            timeout_seconds=timeout_seconds,
-        )
-        return
-    thread = threading.Thread(
-        target=execute_orchestration_background,
-        args=(ticket_id,),
+    start_in_background(
+        execute_orchestration_background,
+        (ticket_id,),
+        name=f"loregarden-orch-{ticket_id[:8]}",
         kwargs={
             "max_stages": max_stages,
             "driver": driver,
@@ -774,10 +756,8 @@ def schedule_orchestration(
             "auto_repair": auto_repair,
             "timeout_seconds": timeout_seconds,
         },
-        name=f"loregarden-orch-{ticket_id[:8]}",
-        daemon=True,
+        inline_when=InlineSwitch.ORCHESTRATION,
     )
-    thread.start()
 
 
 class RunService:

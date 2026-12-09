@@ -27,11 +27,11 @@ pass with nothing moved runs one `for-each-ref` per workspace and no merges.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from loregarden.core.background import start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import Approval, ApprovalKind, Ticket, Workspace
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
@@ -269,16 +269,10 @@ def schedule_merge_turn(turn: MergeTurn) -> None:
         if turn.key in _IN_FLIGHT:
             return
         _IN_FLIGHT.add(turn.key)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        run_merge_turn(turn)
-        return
     try:
-        threading.Thread(
-            target=run_merge_turn,
-            args=(turn,),
-            name=f"loregarden-integration-merge-{turn.branch}",
-            daemon=True,
-        ).start()
+        start_in_background(
+            run_merge_turn, (turn,), name=f"loregarden-integration-merge-{turn.branch}"
+        )
     except RuntimeError:
         _finished(turn)
         raise

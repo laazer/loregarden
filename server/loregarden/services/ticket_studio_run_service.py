@@ -15,9 +15,8 @@ summary, its open questions, and its draft. That half runs here too, through
 from __future__ import annotations
 
 import logging
-import os
-import threading
 
+from loregarden.core.background import start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import TicketStudioMessage, TicketStudioSession, Workspace
 from loregarden.models.domain.enums import utcnow
@@ -203,16 +202,11 @@ def _chain_scope_turn(session: Session, row: TicketStudioSession) -> None:
 
 def schedule_studio_turn(assistant_id: str) -> None:
     """Queue turn execution without blocking the API request thread."""
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_studio_turn_background(assistant_id)
-        return
-    thread = threading.Thread(
-        target=execute_studio_turn_background,
-        args=(assistant_id,),
+    start_in_background(
+        execute_studio_turn_background,
+        (assistant_id,),
         name=f"loregarden-studio-turn-{assistant_id[:8]}",
-        daemon=True,
     )
-    thread.start()
 
 
 def fail_interrupted_studio_turns(
