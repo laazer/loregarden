@@ -30,9 +30,18 @@ from pydantic import BaseModel, ValidationError
 logger = logging.getLogger(__name__)
 
 # Variables that rebind git to a different repository, index, object store, or
-# pathspec root. GIT_DIR/GIT_WORK_TREE are the ones that caused the worktree
-# breakage; the rest travel with them out of a hook and would point an otherwise
-# scrubbed child back at the wrong repo state.
+# pathspec root, or inject configuration into it. GIT_DIR/GIT_WORK_TREE are the
+# ones that caused the worktree breakage; the rest travel with them out of a hook
+# and would point an otherwise scrubbed child back at the wrong repo state.
+#
+# The hazard is config arriving through the environment, and it has TWO spellings:
+# `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*` pairs, and
+# `GIT_CONFIG_PARAMETERS` — the one git itself sets to propagate `-c` to its own
+# subprocesses, which is why it reaches us from any ancestor that used `-c`.
+# Enumerating one spelling leaves the chokepoint open: `safe.bareRepository
+# =explicit` arriving this way already made every test that builds a bare origin
+# fail at setup, and `core.hooksPath` arriving the same way would be a hook-bypass
+# route past `agents/hook_bypass_guard.py`.
 GIT_LOCATION_ENV_VARS = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -43,6 +52,7 @@ GIT_LOCATION_ENV_VARS = (
     "GIT_PREFIX",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
 )
 
 #: Ad-hoc config git reads from `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs,
@@ -65,13 +75,24 @@ def scrubbed_git_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     Exposed separately because tools that shell out to git themselves — `gh`, for
     one — inherit the same bindings and need the same treatment.
     """
-    base = dict(os.environ if env is None else env)
-    for name in GIT_LOCATION_ENV_VARS:
-        base.pop(name, None)
-    for name in [n for n in base if n.startswith(GIT_CONFIG_ENV_PREFIXES)]:
-        base.pop(name, None)
+    base = without_git_bindings(os.environ if env is None else env)
     base[SERVER_GIT_ENV] = "1"
     return base
+
+
+def is_git_binding(name: str) -> bool:
+    """Whether `name` rebinds git's repository or injects config into it."""
+    return name in GIT_LOCATION_ENV_VARS or name.startswith(GIT_CONFIG_ENV_PREFIXES)
+
+
+def without_git_bindings(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of `env` minus every git repo binding and env-borne config.
+
+    The one list for anything that hands an environment to a process that runs
+    git itself: the server's own calls (`scrubbed_git_env`) and the agents it
+    spawns (`agents.cli_adapters.invocation_env`).
+    """
+    return {k: v for k, v in env.items() if not is_git_binding(k)}
 
 
 #: `git worktree` subcommands that write the repository's `worktrees/` admin area.

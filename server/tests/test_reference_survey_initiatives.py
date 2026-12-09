@@ -11,8 +11,13 @@ from loregarden.models.domain.survey_enums import (
     SurveyFindingClaim,
     SurveyTicketAction,
 )
-from loregarden.models.domain.survey_tables import SurveyPassTicket
+from loregarden.models.domain.survey_tables import (
+    SurveyInitiativeMember,
+    SurveyPassTicket,
+    SurveySourceInitiative,
+)
 from loregarden.services.initiative_membership import add_member
+from loregarden.services.reference_survey.delete import delete_source
 from loregarden.services.reference_survey.errors import SurveyError
 from loregarden.services.reference_survey.initiatives import (
     LINK_ACTOR,
@@ -25,7 +30,7 @@ from loregarden.services.reference_survey.schemas import EvidenceIn, FindingIn, 
 from loregarden.services.reference_survey.ticket_writer import write_findings_to_ticket
 from sqlmodel import Session, select
 from tests.factories import make_ticket
-from tests.survey_support import build_world, running_pass, write_tree
+from tests.survey_support import build_world, populated_source, running_pass, write_tree
 
 
 @pytest.fixture(name="ctx")
@@ -197,3 +202,65 @@ def test_the_api_links_and_unlinks(client: TestClient, isolated_db, tmp_path):
         f"/api/reference-library/{source_id}/initiatives", json={"initiative_id": "nope"}
     )
     assert missing.status_code == 404
+
+
+def test_deleting_a_source_removes_a_membership_only_its_link_held(ctx, tmp_path):
+    """Criterion 3's first half: `delete_source`'s phase 10 goes through
+    `unlink_initiative`, so a membership nothing else holds leaves the
+    initiative with the source."""
+    session, world, _source, _pass, _initiative, _ = ctx
+    built = populated_source(session, world, write_tree(tmp_path / "del-one", {"a.py": "a"}),
+                             url="https://github.com/acme/del-one", name="del-one")  # fmt: skip
+    landed = built.tickets[0]
+    assert session.get(InitiativeMember, (built.initiative.id, landed.id)) is not None
+
+    delete_source(session, built.source.id)
+
+    session.expire_all()
+    assert session.get(InitiativeMember, (built.initiative.id, landed.id)) is None
+    assert (
+        session.exec(
+            select(SurveyInitiativeMember).where(
+                SurveyInitiativeMember.source_id == built.source.id
+            )
+        ).all()
+        == []
+    )
+
+
+def test_deleting_a_source_keeps_a_membership_another_source_or_a_person_added(ctx, tmp_path):
+    """Criterion 3's second half, and the reason the delete must not bulk-delete
+    `survey_initiative_members`: another linked source holds the same ticket,
+    and a person holds a second one."""
+    session, world, _source, _pass, _initiative, _ = ctx
+    built = populated_source(session, world, write_tree(tmp_path / "del-two", {"a.py": "a"}),
+                             url="https://github.com/acme/del-two", name="del-two")  # fmt: skip
+    other = populated_source(session, world, write_tree(tmp_path / "keeper", {"b.py": "b"}),
+                             url="https://github.com/acme/keeper", name="keeper",
+                             link_initiative=False)  # fmt: skip
+    landed = built.tickets[0]
+    session.add(
+        SurveyPassTicket(
+            pass_id=other.passes[0].id, ticket_id=landed.id, action=SurveyTicketAction.APPENDED
+        )
+    )
+    session.commit()
+    link_initiative(session, other.source.id, built.initiative.id, actor="operator")
+
+    by_person = make_ticket(
+        session, workspace_id=world.workspace_id, external_id="lg-person-held-1",
+        title="Tracked by hand", work_item_type=WorkItemType.CAPABILITY,
+        parent_ticket_id=world.feature_id, state=TicketState.BACKLOG,
+    )  # fmt: skip
+    add_member(session, built.initiative.id, by_person.id, actor="person")
+
+    delete_source(session, built.source.id)
+
+    session.expire_all()
+    held = session.get(InitiativeMember, (built.initiative.id, landed.id))
+    assert held is not None and held.added_by == LINK_ACTOR, (
+        "the second source still holds it, so the delete must leave it"
+    )
+    person = session.get(InitiativeMember, (built.initiative.id, by_person.id))
+    assert person is not None and person.added_by == "person"
+    assert session.get(SurveySourceInitiative, (other.source.id, built.initiative.id)) is not None

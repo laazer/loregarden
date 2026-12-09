@@ -62,11 +62,12 @@ class Settings(BaseSettings):
     #: reconciliation pass. Off here turns it off everywhere; a workspace's
     #: profile (`canary.enabled`) turns it off for that workspace alone.
     nightly_canary_enabled: bool = True
-    #: The UTC hour a night's canaries may start from (7 is 02:00 US Eastern),
-    #: and how many hours after it they still may. A server down for the whole
-    #: window skips that night rather than starting one mid-day.
+    #: The UTC hour a night's canaries start (7 is 02:00 US Eastern). A night
+    #: stays due until the next one starts, so a server that was down (or a
+    #: machine asleep) at the hour starts that night's canary late when it is
+    #: back; a night that passes with the server down throughout is recorded
+    #: as missed (`CanaryStatus.MISSED`).
     nightly_canary_utc_hour: int = Field(default=7, ge=0, le=23)
-    nightly_canary_window_hours: int = Field(default=4, ge=1, le=24)
     #: A canary still unfinished this long after it started is failed, naming
     #: the stage it was on.
     nightly_canary_timeout_hours: float = Field(default=8.0, gt=0)

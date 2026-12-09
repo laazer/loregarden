@@ -32,6 +32,7 @@ from loregarden.services.operations.advertised import items_like, one_of
 from loregarden.services.operations.spec import Caller, Effect, Operation, OperationId
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.prepared_action import assess_handover, prepared_action_from
+from loregarden.services.requeue import refuse_superseded_claim
 from loregarden.services.run_resolution import RunRef, attributed_agent_run_id, resolve_run_ref
 from loregarden.services.stage_report import findings_from
 from loregarden.services.stage_shape import current_stage_shape
@@ -115,7 +116,14 @@ class StageFinding(BaseModel):
     ticket: str = ""
     """The ticket, for assigned_ticket."""
     test: str = ""
-    """A test you wrote that fails now because of it, as path::test_name."""
+    # A PLAIN string literal, on one line, deliberately: `use_attribute_docstrings=True`
+    # makes Pydantic read this field's description out of the source, and it takes an
+    # `ast.Constant` only — an f-string, a concatenation (implicit included) or a reference
+    # to `named_tests.TEST_ID_SHAPE` empties the description instead of rendering it, which
+    # is worse than the python-only sentence lg-carry-product-3010 replaced. Held equal to
+    # `tool_args.FINDING_SCHEMA['test']` by `test_provenance.py
+    # ::test_the_finding_test_field_teaches_one_shape_everywhere`.
+    """A test you wrote that fails now because of it, as 'path::test_name' (a pytest node id) or 'path::"exact jest name"' (a jest file and the test's exact name in quotes); the workspace's own criterion_test_commands prefixes decide which of the two actually runs."""
     judgment: str = ""
     """Only when no test can show it: why not."""
     inferred_by: str = ""
@@ -274,6 +282,8 @@ def _start_stage(session: Session, call: StageStart, caller: Caller) -> dict[str
 
 def _complete_stage(session: Session, call: StageComplete, _caller: Caller) -> dict[str, Any]:
     ref, ticket = call.target(session)
+    # An agent's claim from a run a requeue replaced mid-flight settles nothing.
+    refuse_superseded_claim(session, ticket, call.stage_key)
     completion = OrchestrationCallbackService(session).complete_stage(
         ref.require_orchestration("stage_complete"),
         ticket,
@@ -338,6 +348,8 @@ def _skip_stage(session: Session, call: StageSkip, _caller: Caller) -> dict[str,
 
 def _block_ticket(session: Session, call: TicketBlock, _caller: Caller) -> dict[str, Any]:
     ref, ticket = call.target(session)
+    # The same for a block: the answer that requeued the stage outranks it.
+    refuse_superseded_claim(session, ticket, call.stage_key or ticket.workflow_stage_key)
     action = prepared_action_from(call.model_dump())
     OrchestrationCallbackService(session).block_ticket(
         ref.require_orchestration("ticket_block"),

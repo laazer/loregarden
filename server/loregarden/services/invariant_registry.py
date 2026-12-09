@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.answered_question_blocks import ANSWERS_OUTRANK_THE_ASKING_RUN
 from loregarden.services.block_cause import BLOCK_REASONS_NAME_A_CAUSE
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
@@ -73,6 +74,7 @@ from loregarden.services.landing_refused import landings_retried_on_refused_tips
 from loregarden.services.landing_repair_invariant import FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN
 from loregarden.services.landing_survival_checks import landings_lost_from_their_branch
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
+from loregarden.services.launch_length_invariant import NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH
 from loregarden.services.learning_ledger_invariants import (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
@@ -142,6 +144,7 @@ from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_I
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
 from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
+from loregarden.services.symbol_map.contents import UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED
 from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTITIONS_RETIRE
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
@@ -179,6 +182,7 @@ from loregarden.services.unresolved_ledger import (
 )
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
+from loregarden.services.waiting_approval_invariant import FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL
 from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
 from loregarden.services.workspace_repo_invariant import LIVE_WORKSPACES_HAVE_REAL_REPOS
 from loregarden.services.workspace_slug_invariant import (
@@ -1360,6 +1364,7 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
+    NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
@@ -1441,9 +1446,11 @@ INVARIANTS: tuple[Invariant, ...] = (
     ORCHESTRATIONS_NAME_THEIR_STAGE,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
+    ANSWERS_OUTRANK_THE_ASKING_RUN,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
@@ -1460,4 +1467,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
+    UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
 )

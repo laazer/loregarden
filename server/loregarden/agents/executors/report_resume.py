@@ -32,6 +32,7 @@ from loregarden.agents.executors.print_mode import run_print_mode
 from loregarden.dot_line import SYS
 from loregarden.models.domain import AgentRun, CliAdapter, RunStatus
 from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.run_output_files import RESUME_STEM_SUFFIX
 from loregarden.services.stage_report import (
     REPORT_BLOCK_REMINDER,
     parse_stage_report,
@@ -43,8 +44,6 @@ logger = logging.getLogger(__name__)
 #: Adapters whose session this process can continue in print mode. Claude is
 #: absent on purpose: its Stop hook keeps the turn open in-session instead.
 RESUMABLE_ADAPTERS = frozenset({CliAdapter.CURSOR})
-
-RESUME_STEM_SUFFIX = "-resume"
 
 FOLLOW_UP = (
     "Your previous turn ended without the Loregarden stage report, so this stage "

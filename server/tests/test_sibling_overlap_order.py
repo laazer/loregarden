@@ -12,6 +12,7 @@ from loregarden.models.domain import (
     AgentRun,
     Approval,
     ApprovalKind,
+    ApprovalStatus,
     ArtifactKind,
     DomainEvent,
     EventType,
@@ -24,6 +25,11 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.path_claim_enums import (
+    ClaimOutcome,
+    PathClaimSource,
+    StageParkReason,
+)
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -31,12 +37,15 @@ from loregarden.services.overlap_order_invariant import (
     remove_unfounded_overlap_orders,
     unfounded_overlap_orders,
 )
+from loregarden.services.path_claims import declare_paths
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.sibling_overlap_order import (
     ORDER_CREATED_BY,
     order_after_overlapping_siblings,
+    order_on_claim,
     unordered_overlaps,
 )
+from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
 from loregarden.services.ticket_dependencies import TicketDependencyService
 from loregarden.services.worktree_snapshot import read_tree
 from loregarden.testing.factories import make_artifact, make_ticket
@@ -175,8 +184,8 @@ def test_a_ticket_whose_branch_changes_nothing_here_is_never_ordered_on_its_plan
 
     _plan(db_session, second, ["tinkercg/AGENTS.md — NEW", "server/loregarden/ — UNTOUCHED"])
 
-    assert unordered_overlaps(db_session, second) == []
-    assert unordered_overlaps(db_session, first) == []
+    assert unordered_overlaps(db_session, second).overlaps == ()
+    assert unordered_overlaps(db_session, first).overlaps == ()
     assert _edges(db_session) == set()
     refuse_held_dispatch(db_session, second, stage_key="plan")
 
@@ -224,7 +233,9 @@ def test_a_pair_already_ordered_the_other_way_gets_no_edge(db_session, siblings)
 
     _plan(db_session, second, [LAND])
 
-    assert unordered_overlaps(db_session, second) == []
+    read = unordered_overlaps(db_session, second)
+    assert read.overlaps == ()
+    assert read.outcome is ClaimOutcome.EMPTY, "already ordered is nothing to do, not unknown"
     assert _edges(db_session) == {(first.id, second.id, "")}
 
 
@@ -241,7 +252,7 @@ def test_a_loop_raced_in_after_the_check_is_left_ordered_the_other_way(db_sessio
             content={"approach": "x", "modules_touched": [LAND]},
         )
     seen = unordered_overlaps(db_session, second)
-    assert [o.sibling.id for o in seen] == [first.id]
+    assert [o.sibling.id for o in seen.overlaps] == [first.id]
     TicketDependencyService(db_session).add_dependency(first.id, second.id)
 
     with mock.patch(
@@ -264,7 +275,7 @@ def test_a_failing_order_at_plan_time_keeps_the_plan_and_logs(db_session, siblin
     ):
         _plan(db_session, second, [LAND])
 
-    assert [o.sibling.id for o in unordered_overlaps(db_session, second)] == [first.id]
+    assert [o.sibling.id for o in unordered_overlaps(db_session, second).overlaps] == [first.id]
     assert any(r.levelname == "ERROR" and r.exc_info for r in caplog.records)
 
 
@@ -310,3 +321,204 @@ def test_an_ordering_edge_a_no_diff_ticket_earned_by_writing_is_kept(db_session,
     db_session.commit()
 
     assert unfounded_overlap_orders(db_session) == []
+
+
+# ===========================================================================
+# R4.2 — nothing to order is not the same as could not tell
+#
+# The one regression that would stall the queue. `unordered_overlaps` returns
+# nothing when the ticket has already written, when every overlap is already
+# ordered, and when one was answered "run anyway". Mapping any of those to
+# UNAVAILABLE parks every dispatch after a ticket's first run.
+# ===========================================================================
+
+
+def test_a_ticket_that_has_already_written_is_nothing_to_order_not_an_unknown(db_session, siblings):
+    """R4.2. `PathClaimSource.OBSERVED` in our own claims ends the ordering
+    question by policy: ordering helps only before the first write. EMPTY, so
+    the dispatch proceeds. UNAVAILABLE here parks every post-write stage in the
+    control plane, and the symptom does not name its cause."""
+    first, second = siblings
+    _plan(db_session, first, [LAND])
+    db_session.add(
+        AgentRun(
+            run_code="wrote-r42",
+            ticket_id=second.id,
+            workspace_id=second.workspace_id,
+            agent_id="backend_implementer",
+            stage_key="implement",
+            changed_paths_json=json.dumps([LAND]),
+            changed_paths_recorded_at=utcnow(),
+        )
+    )
+    db_session.commit()
+
+    read = unordered_overlaps(db_session, second)
+    ordering = order_after_overlapping_siblings(db_session, second, stage_key="implement")
+
+    assert PathClaimSource.OBSERVED in read.ours.claims.values()
+    assert read.overlaps == ()
+    assert read.outcome is ClaimOutcome.EMPTY
+    assert ordering.outcome is ClaimOutcome.EMPTY
+    assert ordering.ordered == () and ordering.refused == ()
+
+
+def test_every_overlap_already_ordered_is_nothing_to_order_not_an_unknown(db_session, siblings):
+    """R4.2. The second time a stage dispatches, the edge is already there."""
+    first, second = siblings
+    _plan(db_session, first, [LAND])
+    _plan(db_session, second, [LAND])
+    assert _edges(db_session) == {(second.id, first.id, ORDER_CREATED_BY)}
+
+    ordering = order_after_overlapping_siblings(db_session, second, stage_key="implement")
+
+    assert ordering.outcome is ClaimOutcome.EMPTY
+    assert ordering.ordered == () and ordering.refused == ()
+
+
+def test_an_overlap_answered_run_anyway_is_nothing_to_order_not_an_unknown(db_session, siblings):
+    """R4.2. A person already answered this pair; re-parking it would make the
+    waiver mean nothing and the stage unreachable."""
+    first, second = siblings
+    _plan(db_session, first, [LAND])
+    for ticket in (first, second):
+        make_artifact(
+            db_session,
+            ticket_id=ticket.id,
+            kind=ArtifactKind.PLAN,
+            title="Plan",
+            content={"approach": "x", "modules_touched": [LAND]},
+        )
+    approval = Approval(
+        ticket_id=second.id,
+        workspace_id=second.workspace_id,
+        kind=ApprovalKind.STAGE_PARK,
+        tool_name=StageParkReason.SIBLING_OVERLAP.value,
+        status=ApprovalStatus.APPROVED,
+        title="overlap",
+        tool_input_json=SiblingOverlapPark(
+            sibling_ids=[first.id], sibling_external_ids=[first.external_id]
+        ).model_dump_json(),
+    )
+    db_session.add(approval)
+    db_session.commit()
+
+    read = unordered_overlaps(db_session, second)
+
+    assert read.overlaps == ()
+    assert read.outcome is ClaimOutcome.EMPTY
+
+
+def test_a_read_that_could_not_run_is_carried_through_to_the_ordering(db_session, siblings):
+    """R4, and the reason `OverlapOrdering` needs the outcome at all:
+    `pre_dispatch_checks` never calls `sibling_overlaps`, it reads
+    `OverlapOrdering`, so without this field R5 cannot be implemented."""
+    first, second = siblings
+    _plan(db_session, first, [LAND])
+    make_artifact(
+        db_session,
+        ticket_id=second.id,
+        kind=ArtifactKind.PLAN,
+        title="Plan",
+        content={"approach": "x"},  # names no file: 99 of the 123 live cases
+    )
+
+    ordering = order_after_overlapping_siblings(db_session, second, stage_key="implement")
+
+    assert ordering.outcome is ClaimOutcome.UNAVAILABLE
+    assert dict(ordering.drops)
+    assert ordering.ordered == ()
+
+
+def test_order_on_claim_reports_unavailable_rather_than_an_empty_ordering(db_session, siblings):
+    """R12. The one `except Exception` this change KEEPS: it runs after a
+    committed claim and must not undo it. What changes is that it stops
+    reporting success — its `silent-ok:` reason now cites R5's park, which is
+    the first time that reason is true. Criterion 12 is what makes the swallow
+    observable instead of silent."""
+    first, second = siblings
+    _plan(db_session, first, [LAND])
+    declare_paths(db_session, second, [LAND], reason="about to edit the landing path", run_id=None)
+
+    with mock.patch(
+        "loregarden.services.sibling_overlap_order.order_after_overlapping_siblings",
+        side_effect=RuntimeError("boom"),
+    ):
+        ordering = order_on_claim(db_session, second)
+
+    assert ordering.outcome is ClaimOutcome.UNAVAILABLE
+    assert dict(ordering.drops)
+    assert ordering.ordered == () and ordering.refused == ()
+
+
+def test_order_on_claim_reports_empty_when_there_was_simply_nothing_to_order(db_session, siblings):
+    """R4.2 at the claim site. The same regression, one caller along: a claim
+    that orders nothing because nothing overlaps must not read as a failure."""
+    _first, second = siblings
+    declare_paths(
+        db_session,
+        second,
+        ["server/loregarden/services/nobody_else.py"],
+        reason="about to add a module nobody else names",
+        run_id=None,
+    )
+
+    ordering = order_on_claim(db_session, second)
+
+    assert ordering.outcome is ClaimOutcome.EMPTY
+    assert dict(ordering.drops) == {}
+    assert ordering.ordered == ()
+
+
+# ===========================================================================
+# A fifth consumer the plan and the spec both omit: the invariant that PRUNES
+#
+# `overlap_order_invariant._unfounded` reads `sibling_overlaps` and
+# `remove_unfounded_overlap_orders` then DELETES the dependency edge. That is
+# serena's `safe_delete_symbol` shape on this exact seam: a destructive action
+# taken from an empty result that cannot say whether it is a zero or a failure.
+# The ticket's AC4 — "a delete, a prune or a lane-independence claim requires
+# Found-and-empty, never Unavailable" — reaches it even though no module list
+# names it.
+# ===========================================================================
+
+
+def test_an_unavailable_read_prunes_no_ordering_edge(db_session, siblings):
+    """An edge is removed only on a trustworthy zero. With the read UNAVAILABLE
+    the edge stands: deleting it un-orders two siblings that are about to write
+    the same file, and nothing afterwards says the check never ran."""
+    first, second = siblings
+    _plan(db_session, first, [LAND])
+    TicketDependencyService(db_session).add_dependency(
+        second.id, first.id, created_by=ORDER_CREATED_BY
+    )
+    second.no_diff_reason = "The deliverable is another repository."
+    db_session.add(second)
+    db_session.commit()
+
+    with mock.patch(
+        "loregarden.services.path_claims.subtree_root", side_effect=RuntimeError("no root")
+    ):
+        violations = unfounded_overlap_orders(db_session)
+
+    assert violations == []
+    assert _edges(db_session) == {(second.id, first.id, ORDER_CREATED_BY)}
+
+
+def test_a_trustworthy_zero_still_prunes_the_unfounded_edge(db_session, siblings):
+    """The other half, so the guard above cannot be satisfied by refusing to
+    prune at all: an EMPTY read keeps today's behaviour."""
+    first, second = siblings
+    _plan(db_session, first, [LAND])
+    TicketDependencyService(db_session).add_dependency(
+        second.id, first.id, created_by=ORDER_CREATED_BY
+    )
+    second.no_diff_reason = "The deliverable is another repository."
+    db_session.add(second)
+    db_session.commit()
+
+    [violation] = unfounded_overlap_orders(db_session)
+
+    assert violation.ticket_id == second.id
+    assert remove_unfounded_overlap_orders(db_session, [violation]) == 1
+    assert _edges(db_session) == set()

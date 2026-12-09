@@ -22,6 +22,12 @@ import re
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus
 from loregarden.services.block_classification import classify_block_message, is_checkout_conflict
 from loregarden.services.cli_auth_errors import is_cli_auth_failure, missing_adapter_binary
+from loregarden.services.run_approvals import (
+    FINAL_RUN_STATUSES,
+    RUN_ENDED,
+    close_waiting_approvals,
+)
+from sqlalchemy.orm import object_session
 
 #: How a stage's run reports the checkout that failed before the agent started
 #: (`agents/executors/cli.py`, `services/parallel_stage.py`). The prefix is
@@ -51,6 +57,13 @@ PRE_SPAWN_FAILURE_PREFIXES = (
     SPAWN_FAILED_PREFIX,
     RUN_SETUP_FAILED_PREFIX,
 )
+
+#: How a run reads when its executor raised instead of settling it
+#: (`agents/executors/raised_run.settled_on_raise`). The control plane failed,
+#: not the work: whatever the agent did or did not do, nothing judged it.
+EXECUTOR_RAISED_PREFIX = "The executor raised before settling this run: "
+#: Failures whose text opens by saying the control plane, not the agent, failed.
+_HARNESS_PREFIXES = (*PRE_SPAWN_FAILURE_PREFIXES, EXECUTOR_RAISED_PREFIX)
 
 #: An integration branch refreshed from its target over conflicts
 #: (`'integration/x' cannot take 'main': merge conflicts in …`). The ticket
@@ -83,7 +96,7 @@ def classify_run_failure(text: str) -> BlockKind:
     lowered = message.lower()
     if is_checkout_conflict(message) or _TARGET_CONFLICT.search(message):
         return BlockKind.CONFLICT
-    if lowered.startswith(tuple(prefix.lower() for prefix in PRE_SPAWN_FAILURE_PREFIXES)):
+    if lowered.startswith(tuple(prefix.lower() for prefix in _HARNESS_PREFIXES)):
         return BlockKind.HARNESS
     if any(sig in lowered for sig in _CREDENTIAL_SIGNATURES) or is_cli_auth_failure(message):
         return BlockKind.HUMAN_ACTION
@@ -112,9 +125,17 @@ def set_run_status(
 
     The only writer of a FAILED status: `test_run_failure_kind` enumerates the
     rest of the tree and fails one that assigns it directly.
+
+    A final status also closes the run's waiting approval cards in the same
+    transaction (`run_approvals`): no process is left to read their answer. A run
+    not attached to a session cannot reach them here; the
+    `finished_runs_leave_no_waiting_approval` invariant closes and reports those.
     """
     run.status = status
     if status is RunStatus.FAILED:
         run.failure_kind = failure_kind or classify_run_failure(failure_text)
     else:
         run.failure_kind = None
+    session = object_session(run)
+    if status in FINAL_RUN_STATUSES and session is not None:
+        close_waiting_approvals(session, run.id, resolved_by=RUN_ENDED)
