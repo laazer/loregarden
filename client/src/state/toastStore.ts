@@ -15,12 +15,13 @@ export interface Toast {
   /**
    * What the Copy control hands over, when that is not the rendered `message`.
    *
-   * A caller that caps what it renders — the board's refusal toast shows the
-   * first 2 refusals plus "+N more — Copy message for the full list." — would
-   * otherwise make that trailer a false statement, because the clipboard would
-   * hold the same two lines already on screen. Optional and additive: left
-   * unset, the Copy control keeps handing over `message`. It is deliberately
-   * out of the dedupe key, which stays tone + title + message.
+   * A caller that caps what it renders — the board's refusal toast leads with
+   * "<shown> of <refused> shown — Copy message for all." and then renders
+   * `REFUSALS_SHOWN = 1` refusal line — would otherwise make that notice a
+   * false statement, because the clipboard would hold the same one line
+   * already on screen. Optional and additive: left unset, the Copy control
+   * keeps handing over `message`. It is deliberately out of the dedupe key,
+   * which stays tone + title + message.
    */
   copyMessage?: string;
   /** ms on screen before auto-dismiss; 0 keeps it until dismissed. */
