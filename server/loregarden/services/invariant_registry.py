@@ -113,6 +113,7 @@ from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_w
 from loregarden.services.queued_override_invariant import QUEUED_OVERRIDES_APPLY
 from loregarden.services.reference_survey.invariants import (
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
 )
@@ -1401,6 +1402,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     SURVEY_CARDS_CLOSE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
+    SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
     TICKET_BRANCHES_HOLD_HISTORY,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,

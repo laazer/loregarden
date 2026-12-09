@@ -1,11 +1,14 @@
 """The order queued passes dispatch in: workspaces take turns.
 
-Within one workspace a pass goes by its source's priority, then the oldest pass.
+A pass a person asked for now ("Review now", `SurveyPass.first_in_line`) goes
+before everything, oldest such first. Otherwise, within one workspace a pass
+goes by its source's priority, then the oldest pass.
 Across workspaces the one served longest ago goes first, so one workspace's
 backlog cannot hold the single pass slot while another's sources wait. Ordering
-by priority alone did exactly that: "Review now" leaves its source at priority 0,
-so every continuation of a loregarden source reviewed that way jumped blobert's
-queued initial passes, tick after tick.
+by priority alone did exactly that: "Review now" used to leave its source at
+priority 0, so every continuation of a loregarden source reviewed that way
+jumped blobert's queued initial passes, tick after tick. It now marks its one
+pass instead (`lg-reference-sources-3218`).
 
 A pass belongs to its source's home workspace (`SurveySource.workspace_id`), the
 one it was added from.
@@ -50,9 +53,13 @@ def queued_in_dispatch_order(session: Session) -> list[tuple[SurveyPass, SurveyS
         )
         .order_by(col(SurveySource.priority), col(SurveyPass.queued_at), col(SurveyPass.ordinal))
     ).all()
+    asked_now = sorted(
+        ((p, s) for p, s in rows if p.first_in_line), key=lambda row: row[0].queued_at
+    )
     by_workspace: dict[str, list[tuple[SurveyPass, SurveySource]]] = defaultdict(list)
     for survey_pass, source in rows:
-        by_workspace[source.workspace_id].append((survey_pass, source))
+        if not survey_pass.first_in_line:
+            by_workspace[source.workspace_id].append((survey_pass, source))
     served = _last_served(session)
     # Never served first; then served longest ago. Ties keep the order of each
     # workspace's own head, which is the priority-then-age order above.
@@ -60,7 +67,7 @@ def queued_in_dispatch_order(session: Session) -> list[tuple[SurveyPass, SurveyS
         by_workspace,
         key=lambda ws: (ws in served, served.get(ws, datetime.min)),
     )
-    return [
+    return asked_now + [
         row
         for round_ in zip_longest(*(by_workspace[ws] for ws in turn_order))
         for row in round_
