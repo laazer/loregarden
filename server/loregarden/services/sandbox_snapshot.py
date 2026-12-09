@@ -46,7 +46,8 @@ from uuid import uuid4
 from loregarden.config import resolved_database_path, resolved_memory_sqlite_path
 from loregarden.models.domain import MemoryGraphStatus, SnapshotPhase, utcnow
 from loregarden.services.local_instances import snapshot_database
-from loregarden.services.review_kit import snapshot_captures
+from loregarden.services.path_resolve import collides
+from loregarden.services.review_kit import CapturesCollisionError, snapshot_captures
 from loregarden.services.sqlite_header import BASE_GRAPH_LABEL, sniff_sqlite_header
 from pydantic import BaseModel, Field, ValidationError
 
@@ -178,65 +179,6 @@ def _clear(db_path: Path) -> None:
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
 
 
-def _file_id(path: Path) -> tuple[int, int] | None:
-    """`(st_dev, st_ino)` — the filesystem's own answer to "which file is this?".
-
-    `None` where the path cannot be stat'd, which here is not a failure but a
-    distinct answer the one caller handles explicitly: a path with no inode yet
-    has no identity to compare, so `_collides` falls back to its resolved
-    strings. That fallback is required behaviour, not a degradation — a `--into`
-    the operator has not created and a `LOREGARDEN_DATABASE_URL` naming a file
-    that does not exist yet must both still be refusable.
-    """
-    try:
-        info = path.stat()
-    except OSError:  # silent-ok: no inode is an answer, not an error — `_collides` compares resolved strings instead, which is the required behaviour for a path that does not exist yet
-        return None
-    return (info.st_dev, info.st_ino)
-
-
-def _collides(source: Path, target: Path) -> tuple[Path, Path] | None:
-    """The ONE comparison: is `target` the live `source` itself?
-
-    Every destructive site in this module clears its target before reading its
-    source, and two of them can be handed a target that IS the source — so the
-    comparison is asked in three places (the `take_snapshot` precheck and the
-    `_clear` sites in `_copy_database` and `_backup`) and implemented once.
-    Written twice it drifts, and the second copy is the one that gets the
-    message wrong.
-
-    IDENTITY, not path strings. `Path.resolve()` normalizes symlinks, `..` and
-    relative segments but does NOT fold case, and APFS/HFS+ — the filesystem
-    this control plane develops and runs on — does. So `<root>/DATA` and
-    `<root>/data` are one directory with one inode while their resolved strings
-    differ, and a string comparison never fires: `--into <live>/DATA` is a
-    one-character typo that deleted the live database outright, and on the
-    memory half deleted both live graphs while the run still exited 0.
-    Comparing `(st_dev, st_ino)` is one condition rather than an enumeration of
-    the ways two names can reach one file, so it also closes a hardlinked
-    target inside `--into`.
-
-    Where either path has no inode yet, the fallback is resolved-string
-    equality — see `_file_id`. `resolve()` keeps its default `strict=False`, so
-    a path that does not exist is compared rather than raising
-    `FileNotFoundError` from inside the guard.
-
-    Returns the resolved `(source, target)` pair on a collision, `None`
-    otherwise. A PAIR because a case-variant collision is the first one where
-    the two genuinely render as different strings, and both refusal lines name
-    the live path and the typed one separately.
-    """
-    resolved_source = source.resolve()
-    resolved_target = target.resolve()
-    source_id = _file_id(resolved_source)
-    target_id = _file_id(resolved_target)
-    if source_id is None or target_id is None:
-        same = resolved_source == resolved_target
-    else:
-        same = source_id == target_id
-    return (resolved_source, resolved_target) if same else None
-
-
 def _database_refusal(source: Path, target: Path) -> str:
     """REFUSED, not FAILED: nothing was attempted, so nothing was lost.
 
@@ -286,13 +228,13 @@ def _refuse_collisions(into: Path) -> None:
     there is no memory source to collide with, so that half is skipped and the
     database half still answers.
     """
-    database = _collides(resolved_database_path(), into / DATABASE_FILE_NAME)
+    database = collides(resolved_database_path(), into / DATABASE_FILE_NAME)
     if database is not None:
         raise SandboxSnapshotError(_database_refusal(*database))
     base = resolved_memory_sqlite_path()
     if base is None:
         return
-    memory = _collides(base.parent, into / MEMORY_DIR_NAME)
+    memory = collides(base.parent, into / MEMORY_DIR_NAME)
     if memory is not None:
         raise SandboxSnapshotError(_memory_refusal(*memory))
 
@@ -401,7 +343,7 @@ def _backup(
     # target are already in scope; a guard that lived only at the boundary
     # would leave it destructive for every other caller and every refactor that
     # moves the call.
-    collision = _collides(source, target)
+    collision = collides(source, target)
     if collision is not None:
         live_graph, copy_graph = collision
         raise SandboxSnapshotError(_memory_refusal(live_graph.parent, copy_graph.parent))
@@ -738,12 +680,30 @@ def _copy_captures(into: Path) -> Path:
 
     The partial tree goes with the failure. `snapshot_captures` replaces its
     target, so a half-copied one is a partial copy like any other, and the disk
-    this was measured on is 96% used. `review_kit.snapshot_captures` itself is
-    out of scope and unchanged; this wraps the call.
+    this was measured on is 96% used.
+
+    A REFUSAL is not such a failure, and the difference is the whole of this
+    ticket's third site. `snapshot_captures` refuses a `target` that is the
+    live captures root, and this arm used to answer that refusal by running
+    `shutil.rmtree(target, ignore_errors=True)` on it — so `--into
+    <repo>/data`, the case the description calls "usually refused", deleted
+    every stored screenshot one line after the refusal that was supposed to
+    save them, and told the operator "The partial copy was removed". So the
+    refusal is re-raised as REFUSED, with nothing removed, no `rmtree`, and no
+    sanctioned command: `--seeded` abandons intact screenshots and `rm -rf
+    <into>` names the live directory. The one next action is a different
+    `--into`, exactly as in the database and memory refusals.
     """
     target = into / CAPTURES_DIR_NAME
     try:
         return snapshot_captures(target)
+    except CapturesCollisionError as exc:
+        raise SandboxSnapshotError(
+            f"sandbox: {SnapshotPhase.CAPTURES.value}: REFUSED — the snapshot would replace the "
+            f"live review screenshots with a copy of themselves and delete them; {exc}. Nothing "
+            "was removed. Pass a --into whose directory holds neither the live screenshots nor "
+            f"the live database: {target}"
+        ) from exc
     except Exception as exc:  # noqa: BLE001 - re-raised whole; the message IS the diagnosis
         removed = "The partial copy was removed" if target.exists() else "Nothing was left behind"
         shutil.rmtree(target, ignore_errors=True)
@@ -760,7 +720,7 @@ def _copy_database(into: Path, state: _Writing) -> Path:
     # unlinks `target` and its sidecars before `snapshot_database` resolves its
     # source, so when the two are the same file the copy deletes what it was
     # about to read.
-    collision = _collides(resolved_database_path(), target)
+    collision = collides(resolved_database_path(), target)
     if collision is not None:
         raise SandboxSnapshotError(_database_refusal(*collision))
     _clear(target)
