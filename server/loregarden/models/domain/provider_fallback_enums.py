@@ -22,6 +22,16 @@ class ProviderUnavailableCause(StrEnum):
     AUTH_FAILURE = "auth_failure"
     #: The stage's transient-retry budget ran out on harness failures.
     TRANSIENT_BUDGET_EXHAUSTED = "transient_budget_exhausted"
+    #: The run started and reported `blocked` with kind `harness`: something in
+    #: the provider's environment stopped it (Codex's sandbox refused the network,
+    #: then a nested `codex exec`, on blob-sprite-studio-194). Another provider may
+    #: not have that limit. Evidence about this stage only, so it never marks the
+    #: provider unavailable for the workspace.
+    HARNESS_BLOCKED = "harness_blocked"
+    #: The provider's API or CLI errored (`provider_errors.provider_error`): a
+    #: server error, a CLI crash, a CLI refusing to start. Marked for
+    #: `PROVIDER_ERROR_COOLDOWN` only, so the provider is tried again on its own.
+    PROVIDER_ERROR = "provider_error"
 
 
 __all__ = ["ProviderUnavailableCause"]
