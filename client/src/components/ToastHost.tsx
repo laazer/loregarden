@@ -160,7 +160,7 @@ function ToastItem({
       {/* No message, no control: a disabled button is a promise the surface
           cannot keep, and it costs a tab stop to say so. */}
       {toast.message ? (
-        <CopyValueButton value={toast.message} what={copyWhat} />
+        <CopyValueButton value={toast.copyMessage ?? toast.message} what={copyWhat} />
       ) : null}
       <IconCloseButton onClick={handleClose} aria-label={dismissLabel} />
     </m.div>
