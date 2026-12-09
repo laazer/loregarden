@@ -60,16 +60,29 @@ def truncate_for_storage(message: str) -> str:
 
     The cut lands on the last ``;``, ``,`` or whitespace that is not inside a
     ``[…]`` group, so a bracketed prerequisite clause is dropped whole rather
-    than halved. A message with no such separator in the keep window is cut
-    bluntly; nothing reaching this site has a 1993-character token, but the
-    bound may not depend on that.
+    than halved. That is a preference: when honouring it would keep less than
+    half the window — an unclosed ``[``, or a long bracketed group such as a
+    ``CalledProcessError``'s argv, which stored ``Command …[cut]`` and nothing
+    else — the cut lands on the last separator at any depth instead. A message
+    with no separator in the keep window is cut bluntly; nothing reaching this
+    site has a 1993-character token, but the bound may not depend on that.
     """
     if len(message) <= ERROR_MESSAGE_LIMIT:
         return message
     keep = ERROR_MESSAGE_LIMIT - len(CUT_MARKER)
     index = _last_separator_outside_brackets(message, keep)
+    if index is None or index < keep // 2:
+        index = _last_separator(message, keep)
     head = message[:keep] if index is None else message[:index]
     return head.rstrip().rstrip(";,").rstrip() + CUT_MARKER
+
+
+def _last_separator(message: str, keep: int) -> int | None:
+    """The largest index below `keep` holding a separator, at any bracket depth."""
+    for index in range(min(keep, len(message)) - 1, -1, -1):
+        if message[index] in ";," or message[index].isspace():
+            return index
+    return None
 
 
 def _last_separator_outside_brackets(message: str, keep: int) -> int | None:

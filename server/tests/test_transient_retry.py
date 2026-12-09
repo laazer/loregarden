@@ -41,7 +41,7 @@ from loregarden.services.stage_transient_retry import (
     transient_failure_reason,
 )
 from loregarden.services.workflow_state import initial_stages_json
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 TRANSIENT_RETRIES = RetryBudgetConfig().max_transient_retries
 
@@ -330,9 +330,10 @@ def test_the_retries_are_bounded_and_the_block_names_the_environment(db_session:
     # Over the inline limit, so the prose is filed for the Timeline tab and
     # `blocking_issues` holds the pointer to it.
     error = db_session.exec(
-        select(Artifact).where(Artifact.ticket_id == ticket.id).where(Artifact.kind == "error")
-    ).first()
-    assert error is not None
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket.id, Artifact.kind == "error")
+        .where(col(Artifact.title).startswith("Stage blocked"))
+    ).one()
     blocked_message = json.loads(error.content_json)["message"]
     assert str(TRANSIENT_RETRIES) in blocked_message
     assert "environment" in blocked_message

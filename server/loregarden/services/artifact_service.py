@@ -926,20 +926,29 @@ def record_blocking_issue(
     message = strip_ansi(message or "")
     if len(message) <= BLOCKING_ISSUE_INLINE_LIMIT:
         return message
-    _upsert_artifact(
-        session,
-        ticket_id=ticket.id,
-        run_id=run_id,
-        kind=ArtifactKind.ERROR,
-        title=f"Stage blocked — {stage_key}" if stage_key else "Stage blocked",
-        content={
-            "message": message,
-            "run_code": "",
-            "agent_id": "",
-            "stage_key": stage_key,
-            "command": "",
-        },
+    # A new row, attributed to exactly `run_id`. `_upsert_artifact` keys on the
+    # kind alone, which suits a ticket's one diff, not its errors: a block
+    # overwrote the ticket's oldest error (a run failure, a gate's output) and
+    # kept that row's run id, so blob-sprite-studio-224's tmux refusal was filed
+    # under the run before the one that failed, and the refusal before it lost.
+    session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            run_id=run_id,
+            kind=ArtifactKind.ERROR,
+            title=f"Stage blocked — {stage_key}" if stage_key else "Stage blocked",
+            content_json=json.dumps(
+                {
+                    "message": message,
+                    "run_code": "",
+                    "agent_id": "",
+                    "stage_key": stage_key,
+                    "command": "",
+                }
+            ),
+        )
     )
+    session.commit()
     return inline_block_reason(message, stage_key)
 
 
