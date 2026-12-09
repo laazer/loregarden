@@ -55,6 +55,7 @@ from loregarden.services.run_capacity import runtime_for_run
 from loregarden.services.run_completion import advance_stage_after_run
 from loregarden.services.run_failure import classify_run_failure
 from loregarden.services.run_ledger import ledger_payload
+from loregarden.services.stage_report import parse_stage_report
 from loregarden.services.stage_transient_retry import stage_rearmed_for_latest_run
 from loregarden.services.usage_limit_wait import pending_usage_limit_waits, read_wait
 from loregarden.services.workflow_state import initial_stages_json
@@ -657,6 +658,77 @@ def test_spent_transient_retries_move_the_stage_without_marking_the_workspace(
         "claude": ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED
     }
     assert _choice(db_session, workspace, ticket).adapter == "codex"
+
+
+def _harness_blocked(session: Session, ticket: Ticket, adapter: str) -> AgentRun:
+    """A run that started, ran, and reported `blocked` with kind `harness`, as
+    blob-sprite-studio-194's generate did when Codex's sandbox refused it."""
+    run = _run(session, ticket, adapter)
+    run.status = RunStatus.SUCCEEDED
+    session.add(run)
+    session.commit()
+    report = parse_stage_report(
+        "<<<LOREGARDEN_STAGE_REPORT>>>\n"
+        + json.dumps(
+            {
+                "status": "blocked",
+                "confidence": 0.98,
+                "reroute_to_stage": None,
+                "reroute_context": "nested codex exec: Operation not permitted (os error 1)",
+                "unmet_criteria": [],
+                "blocked_kind": "harness",
+            }
+        )
+        + "\n<<<END_STAGE_REPORT>>>"
+    )
+    advance_stage_after_run(
+        OrchestrationService(session), ticket, run, report, RunStatus.SUCCEEDED, ""
+    )
+    session.refresh(ticket)
+    return run
+
+
+def test_a_harness_block_moves_the_stage_to_the_next_provider_without_marking_it(
+    db_session: Session, workspace: Workspace, ticket: Ticket
+):
+    """The provider's environment stopped one stage: the next provider runs it,
+    and every other stage in the workspace keeps the provider it had."""
+    _harness_blocked(db_session, ticket, "claude")
+
+    assert ticket.workflow_stage_status is StageStatus.PENDING
+    assert ticket.blocking_issues == ""
+    assert live_unavailability(db_session, workspace.id) == {}
+    assert tried_providers(db_session, ticket.id, "implement") == {
+        "claude": ProviderUnavailableCause.HARNESS_BLOCKED
+    }
+    assert _choice(db_session, workspace, ticket).adapter == "codex"
+
+
+def test_a_harness_block_on_the_last_provider_blocks_with_the_agents_own_words(
+    db_session: Session, workspace: Workspace, ticket: Ticket
+):
+    for adapter in ("claude", "codex"):
+        _harness_blocked(db_session, ticket, adapter)
+        assert ticket.workflow_stage_status is StageStatus.PENDING, adapter
+
+    _harness_blocked(db_session, ticket, "cursor")
+
+    assert ticket.workflow_stage_status is StageStatus.BLOCKED
+    assert "Operation not permitted" in _full_block_text(db_session, ticket)
+    assert live_unavailability(db_session, workspace.id) == {}
+
+
+def test_a_harness_block_with_no_chain_blocks_as_before(
+    db_session: Session, workspace: Workspace, ticket: Ticket
+):
+    workspace.cli_fallback_chain_json = ""
+    db_session.add(workspace)
+    db_session.commit()
+
+    _harness_blocked(db_session, ticket, "claude")
+
+    assert ticket.workflow_stage_status is StageStatus.BLOCKED
+    assert "Operation not permitted" in _full_block_text(db_session, ticket)
 
 
 # ---- the API ---------------------------------------------------------------------

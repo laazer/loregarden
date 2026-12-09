@@ -96,6 +96,7 @@ from loregarden.services.parallel_queue import (
     release_slot,
 )
 from loregarden.services.parent_gate_dispatch import PARENTS_RUN_THEIR_OWED_GATE
+from loregarden.services.parked_gate_sign_off import PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS
 from loregarden.services.parked_stage_resume import rerun_unasked_awaits, resume_stranded_stages
 from loregarden.services.pre_spawn_failure_invariant import (
     BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
@@ -1450,6 +1451,8 @@ INVARIANTS: tuple[Invariant, ...] = (
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,
+    # After the stale-card close, so a gate whose stage moved on is closed, not signed.
+    PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     ANSWERS_OUTRANK_THE_ASKING_RUN,
     UNJUDGED_GATES_CLOSE,

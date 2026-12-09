@@ -56,6 +56,7 @@ from loregarden.services.cli_settings import (
 )
 from loregarden.services.image_input import image_input_adapter
 from loregarden.services.provider_unavailability import live_unavailability, mark_unavailable
+from loregarden.services.stage_report import StageReport
 from loregarden.services.usage_limits import run_usage_limit
 from loregarden.websocket_events import emit_provider_switched
 from pydantic import BaseModel, ValidationError
@@ -75,7 +76,17 @@ CAUSE_WORDS: dict[ProviderUnavailableCause, str] = {
     ProviderUnavailableCause.BINARY_MISSING: "CLI not installed",
     ProviderUnavailableCause.AUTH_FAILURE: "not signed in",
     ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED: "kept failing to start",
+    ProviderUnavailableCause.HARNESS_BLOCKED: "blocked by its environment",
 }
+
+#: Causes that are evidence about one stage, not about the provider for the
+#: whole workspace, so only the stage's tried set records them.
+_STAGE_ONLY_CAUSES = frozenset(
+    {
+        ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED,
+        ProviderUnavailableCause.HARNESS_BLOCKED,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -371,6 +382,18 @@ def classify_refusal(
     return None
 
 
+def harness_refusal(report: StageReport) -> Refusal | None:
+    """A `blocked` report of kind `harness`, as a refusal another provider may not repeat.
+
+    `run_completion._block_on_report` offers it to the chain before blocking: the
+    next provider runs the stage first, and only an exhausted chain blocks, with
+    the agent's own message rather than the chain's.
+    """
+    if report.blocked_kind is not BlockKind.HARNESS:
+        return None
+    return Refusal(ProviderUnavailableCause.HARNESS_BLOCKED, None, report.reroute_context[:500])
+
+
 def plan_switch(
     session: Session,
     *,
@@ -396,10 +419,11 @@ def plan_switch(
         adapter=from_adapter,
         cause=refusal.cause,
     )
-    if refusal.cause is not ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED:
-        # One stage's spent retries are evidence about that stage, not about the
-        # provider for the whole workspace (a server reload storm spends them
-        # too), so only the tried set records that cause.
+    if refusal.cause not in _STAGE_ONLY_CAUSES:
+        # One stage's spent retries, or its environment refusing it, are evidence
+        # about that stage, not about the provider for the whole workspace (a
+        # server reload storm spends retries too; Codex's sandbox stopping a
+        # sprite generation says nothing about Codex reviewing code).
         mark_unavailable(
             session,
             workspace_id=workspace.id,
@@ -491,6 +515,7 @@ def switch_note(choice: RuntimeChoice) -> str:
 
 __all__ = [
     "CAUSE_WORDS",
+    "harness_refusal",
     "Refusal",
     "RuntimeChoice",
     "SwitchPlan",
