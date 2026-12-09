@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Approval, Ticket
+from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.survey_enums import (
     SurveyCardKind,
     SurveyPassMode,
@@ -17,21 +18,32 @@ from loregarden.models.domain.survey_enums import (
     SurveySourceKind,
     SurveySourceStatus,
 )
-from loregarden.models.domain.survey_tables import SurveyPass, SurveySource
+from loregarden.models.domain.survey_tables import DEFAULT_SOURCE_PRIORITY, SurveyPass, SurveySource
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.reference_survey import feeder
 from loregarden.services.reference_survey.errors import SurveyError
 from loregarden.services.reference_survey.inbox import SurveyCardKey, file_card
-from loregarden.services.reference_survey.queue import enqueue_source
+from loregarden.services.reference_survey.invariant_checks import (
+    first_in_line_priority_violations,
+    reset_first_in_line_priority,
+)
+from loregarden.services.reference_survey.queue import enqueue_source, next_queued_pass
 from loregarden.services.reference_survey.schedule import (
-    FIRST_IN_LINE,
     ReviewNowIn,
     queue_schedule,
     review_now,
 )
-from loregarden.services.reference_survey.schemas import SourceIn
+from loregarden.services.reference_survey.schemas import BulkSourceIn, SourceIn
+from pydantic import ValidationError
 from sqlmodel import Session, select
-from tests.survey_support import MIT_TEXT, build_world, running_pass, serve, write_tree
+from tests.survey_support import (
+    MIT_TEXT,
+    build_world,
+    running_pass,
+    second_workspace,
+    serve,
+    write_tree,
+)
 
 
 @pytest.fixture(name="ctx")
@@ -43,14 +55,24 @@ def ctx_fixture(isolated_db, tmp_path):
     session.close()
 
 
-def _source(session, world, name, *, priority=100, status=SurveySourceStatus.ACTIVE, queued=True):
+def _source(
+    session,
+    world,
+    name,
+    *,
+    priority=100,
+    status=SurveySourceStatus.ACTIVE,
+    queued=True,
+    workspace_id=None,
+):
+    home = workspace_id or world.workspace_id
     source = SurveySource(
-        workspace_id=world.workspace_id, kind=SurveySourceKind.REPO, url=f"https://github.com/acme/{name}",
+        workspace_id=home, kind=SurveySourceKind.REPO, url=f"https://github.com/acme/{name}",
         name=name, question="How do they gate?", queued_reason="r", status=status, priority=priority,
     )  # fmt: skip
     session.add(source)
     session.commit()
-    serve(session, source, world.workspace_id)
+    serve(session, source, home)
     if queued:
         session.add(
             SurveyPass(source_id=source.id, ordinal=1, mode=SurveyPassMode.INITIAL, question="q")
@@ -88,6 +110,51 @@ def test_the_schedule_names_the_head_and_every_place_in_line(ctx):
     assert schedule.running == []
 
 
+def _served(session, source, minutes_ago):
+    """A pass on `source` that was dispatched `minutes_ago` and has finished."""
+    session.add(
+        SurveyPass(
+            source_id=source.id, ordinal=99, mode=SurveyPassMode.INITIAL, question="q",
+            status=SurveyPassStatus.FINISHED, dispatched_at=utcnow() - timedelta(minutes=minutes_ago),
+        )
+    )  # fmt: skip
+    session.commit()
+
+
+def test_workspaces_take_turns_so_a_first_in_line_source_cannot_hold_the_queue(ctx):
+    session, world, _ = ctx
+    other = second_workspace(session, world)
+    # A source at the top of its workspace's priority, with its next pass queued
+    # after the other workspace's: priority alone would send it ahead every tick.
+    jumper = _source(session, world, "jumper", priority=1, queued=False)
+    _served(session, jumper, minutes_ago=5)
+    waiting = _source(session, world, "geomeshy", workspace_id=other.id)
+    session.add(
+        SurveyPass(source_id=jumper.id, ordinal=2, mode=SurveyPassMode.CONTINUATION, question="q")
+    )
+    session.commit()
+    assert next_queued_pass(session)[1].id == waiting.id
+    schedule = queue_schedule(session)
+    assert schedule.next.name == "geomeshy"
+    assert schedule.positions == {waiting.id: 1, jumper.id: 2}
+
+
+def test_the_workspace_served_longest_ago_goes_next_and_priority_orders_within_one(ctx):
+    session, world, _ = ctx
+    other = second_workspace(session, world)
+    recent = _source(session, world, "recent", queued=False)
+    _served(session, recent, minutes_ago=1)
+    home_low = _source(session, world, "home-low", priority=300)
+    home_high = _source(session, world, "home-high", priority=10)
+    stale = _source(session, world, "stale", workspace_id=other.id, queued=False)
+    _served(session, stale, minutes_ago=60)
+    other_first = _source(session, world, "other-first", workspace_id=other.id, priority=500)
+    positions = queue_schedule(session).positions
+    # blobert was served an hour ago, the home workspace a minute ago: blobert
+    # first, then alternate; the home workspace's two keep their priority order.
+    assert positions == {other_first.id: 1, home_high.id: 2, home_low.id: 3}
+
+
 def test_the_schedule_says_what_holds_the_head(ctx):
     session, world, tree = ctx
     _source(session, world, "waiting")
@@ -122,7 +189,59 @@ def test_review_now_dispatches_a_source_out_of_turn_and_puts_it_first(ctx):
     assert (result.started, result.ordinal, result.waiting) == (True, 1, "")
     assert result.carrier is not None
     session.refresh(behind)
-    assert behind.priority == FIRST_IN_LINE
+    assert behind.priority == 500
+
+
+def test_no_writer_leaves_a_source_ahead_of_its_workspace(ctx):
+    """Every writer of a source's priority: Review now marks its one pass instead,
+    and enqueue (single and bulk, REST and MCP alike) refuses a priority below 1.
+    The guard behind `survey_sources_hold_no_first_in_line_priority`."""
+    session, world, _ = ctx
+    other = second_workspace(session, world)
+    waiting = _source(session, world, "waiting", workspace_id=other.id)
+    asked = _source(session, world, "asked", priority=300)
+    _untag_carrier_parent(session, world)  # held, so the pass stays queued
+    result = review_now(session, asked.id, ReviewNowIn())
+    assert not result.started
+    session.refresh(asked)
+    assert asked.priority == 300
+    flagged = session.exec(select(SurveyPass).where(SurveyPass.first_in_line)).all()
+    assert [(p.source_id, p.ordinal) for p in flagged] == [(asked.id, 1)]
+    # The one pass a person asked for goes first, past the other workspace's turn.
+    assert queue_schedule(session).positions == {asked.id: 1, waiting.id: 2}
+    # A later pass on the same source queues in turn like any other.
+    session.add(
+        SurveyPass(source_id=asked.id, ordinal=2, mode=SurveyPassMode.CONTINUATION, question="q")
+    )
+    session.commit()
+    assert not session.exec(select(SurveyPass).where(SurveyPass.source_id == asked.id, SurveyPass.ordinal == 2)).one().first_in_line  # fmt: skip
+    for model, extra in ((SourceIn, {"url": "https://github.com/acme/x", "kind": "repo"}),
+                         (BulkSourceIn, {"urls": ["https://github.com/acme/x"]})):  # fmt: skip
+        with pytest.raises(ValidationError, match="greater than or equal to 1"):
+            model.model_validate(
+                {"workspace_slugs": [world.workspace_slug], "priority": 0, **extra}
+            )
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
+        execute_tool(
+            session,
+            "loregarden_survey_queue",
+            {"action": "enqueue", "workspace_slugs": [world.workspace_slug], "kind": "repo",
+             "url": "https://github.com/acme/zero", "priority": 0},
+        )  # fmt: skip
+
+
+def test_a_source_left_first_in_line_is_found_and_put_back(ctx):
+    session, world, _ = ctx
+    stuck = _source(session, world, "stuck", queued=False)
+    stuck.priority = 0  # as Review now used to leave it
+    session.add(stuck)
+    session.commit()
+    violations = first_in_line_priority_violations(session)
+    assert [v.subject_id for v in violations] == [stuck.id]
+    assert reset_first_in_line_priority(session, violations) == 1
+    session.refresh(stuck)
+    assert stuck.priority == DEFAULT_SOURCE_PRIORITY
+    assert first_in_line_priority_violations(session) == []
 
 
 def test_review_now_on_a_surveyed_source_queues_a_scoped_pass_on_the_question_given(ctx):

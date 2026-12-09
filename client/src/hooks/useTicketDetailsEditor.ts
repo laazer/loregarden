@@ -77,6 +77,13 @@ export function useTicketDetailsEditor(ticketId: string | null, enabled: boolean
     if (updated) cacheFresh(updated);
     void qc.invalidateQueries({ queryKey: ["ticket", ticketId] });
     if (ticket && ticket.id !== ticketId) void qc.invalidateQueries({ queryKey: ["ticket", ticket.id] });
+    // The pane is reached from surfaces keyed on the ticket LIST — the
+    // initiative board is `["tickets", "initiative-board", id]` on a 30s
+    // refetchInterval — so a save made from a board tile's clear action has to
+    // reach the tile the operator is looking at, not just this pane's own row.
+    // The prefix, not a specific list key: same invalidation as
+    // `useTicketWork.invalidateTicketQueries` after its writes.
+    void qc.invalidateQueries({ queryKey: ["tickets"] });
   };
 
   /** Submit a patch under the revision guard, and read a refusal.

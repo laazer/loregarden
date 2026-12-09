@@ -105,6 +105,14 @@ _REFS = load_refs(Path(__file__))
 #: things (lg-carry-product-1384 AC10/AC11).
 PREVENTION_SHAPE: str = _REFS.PREVENTION_SHAPE
 
+#: The shared shapes themselves, re-exported so a second consumer reaches them
+#: through this module's one `load_refs` instance rather than loading the file
+#: again (lg-carry-product-3010 R7: `asserted_not_proven/schemas.py` is that
+#: consumer). Both are `.search` patterns at source — a consumer that needs a
+#: whole-string pointer anchors them itself.
+PY_TEST_REF = _REFS.PY_TEST_REF
+JEST_TEST_REF = _REFS.JEST_TEST_REF
+
 
 def _answered(value: str, minimum: int) -> bool:
     return len(value) >= minimum and not value.startswith("<")
@@ -175,9 +183,7 @@ class FixCoverage(BaseModel):
                     "or give not_a_state_bug instead of all four"
                 )
         self._check_reentry()
-        if not _REFS.PY_TEST_REF.search(self.prevention) and not _REFS.JEST_TEST_REF.search(
-            self.prevention
-        ):
+        if not PY_TEST_REF.search(self.prevention) and not JEST_TEST_REF.search(self.prevention):
             raise ValueError(f"prevention names no test: give it {PREVENTION_SHAPE}")
         return self
 

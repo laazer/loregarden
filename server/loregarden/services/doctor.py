@@ -347,55 +347,51 @@ def check_stage_report_contract(
 ) -> DoctorFinding:
     """The stage-report contract reaches the agent's prompt with content in it.
 
-    A workspace whose own module lacks the section gets loregarden's copy
-    (`resolve_stage_report_contract`); that is reported as WARN. What follows is
-    the FAIL case, where neither copy has it.
-
-    `load_stage_report_contract_doc` returns "" for two unrelated reasons and
-    says nothing about either: the workflow-enforcement doc is absent from this
-    workspace's agent_context, or the doc is there but its STAGE REPORT CONTRACT
-    section title never matched. Either way the prompt is assembled with an
-    empty contract, the agent is never told how to write its report, and every
-    stage in the workspace fails on a report it could not have produced.
+    Agents always get loregarden's own copy (`resolve_stage_report_contract`),
+    because that is what the code parsing their report reads. A workspace copy
+    that has the section is a WARN: nobody is given it, and someone editing it
+    would expect an effect it cannot have. The FAIL case is loregarden's own
+    module losing the section, which would hand every agent in every workspace
+    an empty report format.
 
     This is the check with the clearest claim on running before dispatch:
-    nothing downstream reports it at all. The failure surfaces as unparseable
-    output several minutes and one agent turn later, naming the report rather
-    than the missing instructions.
+    nothing downstream reports an empty contract at all. The failure surfaces as
+    unparseable output several minutes and one agent turn later, naming the
+    report rather than the missing instructions.
     """
     # Either audience proves the section is there and readable; OTHER is the one
     # most stages are dispatched with.
     agent_context_dir = resolve_agent_context_dir(workspace)
     contract = resolve_stage_report_contract(agent_context_dir, audience=ContractAudience.OTHER)
-    if contract.fallback:
+    if not contract.text.strip():
+        return DoctorFinding(
+            check=DoctorCheck.STAGE_REPORT_CONTRACT,
+            status=DoctorStatus.FAIL,
+            finding="The stage-report contract is empty, so agents are given no report format.",
+            remediation=(
+                f"Restore the '{STAGE_REPORT_SECTION_TITLE}' section of "
+                f"{settings.agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL}: every workspace's "
+                "agents are given that copy."
+            ),
+        )
+    if contract.ignored_copy is not None:
         # WARN, not FAIL: agents get a working contract, so parking every
-        # dispatch over a missing workspace copy would stop work for nothing.
+        # dispatch over a copy nobody reads would stop work for nothing.
         return DoctorFinding(
             check=DoctorCheck.STAGE_REPORT_CONTRACT,
             status=DoctorStatus.WARN,
             finding=(
-                f"This workspace's {WORKFLOW_ENFORCEMENT_DOC_REL} has no "
-                f"'{STAGE_REPORT_SECTION_TITLE}' section; agents get loregarden's "
-                f"copy from {contract.source}."
+                f"{contract.ignored_copy} has its own '{STAGE_REPORT_SECTION_TITLE}' section, "
+                f"which no agent is given: they get loregarden's, from {contract.source}."
             ),
             remediation=(
-                f"Add the '{STAGE_REPORT_SECTION_TITLE}' section to {WORKFLOW_ENFORCEMENT_DOC_REL} "
-                "under this workspace's agent_context to give it its own."
+                f"Delete the '{STAGE_REPORT_SECTION_TITLE}' section from {contract.ignored_copy}, "
+                "so nobody edits it expecting an effect."
             ),
         )
-    if contract.text.strip():
-        return _ok(
-            DoctorCheck.STAGE_REPORT_CONTRACT,
-            f"Stage-report contract is {len(contract.text)} characters.",
-        )
-    return DoctorFinding(
-        check=DoctorCheck.STAGE_REPORT_CONTRACT,
-        status=DoctorStatus.FAIL,
-        finding=("The stage-report contract is empty, so agents are given no report format."),
-        remediation=(
-            f"Check {WORKFLOW_ENFORCEMENT_DOC_REL} exists under this workspace's "
-            f"agent_context and still carries its '{STAGE_REPORT_SECTION_TITLE}' section."
-        ),
+    return _ok(
+        DoctorCheck.STAGE_REPORT_CONTRACT,
+        f"Stage-report contract is {len(contract.text)} characters, from {contract.source}.",
     )
 
 

@@ -93,6 +93,7 @@ from loregarden.services.provider_fallback import (
     classify_refusal,
     clear_tried,
     exhausted_message,
+    harness_refusal,
     plan_switch,
 )
 from loregarden.services.read_evidence import record_read_evidence
@@ -633,6 +634,7 @@ def _settled_by_provider_fallback(
     stdout: str,
     stderr: str,
     refusal: Refusal | None = None,
+    block_when_exhausted: bool = True,  # False: an exhausted chain leaves the caller's block
 ) -> bool:
     """Move the stage to the next provider in the workspace's chain; True if it settled the run.
 
@@ -682,6 +684,8 @@ def _settled_by_provider_fallback(
             refusal.cause.value,
         )
         return True
+    if not block_when_exhausted:
+        return False
     message = exhausted_message(plan, run.stage_key)
     ticket.blocking_issues = _blocking_issue(orch.session, ticket, run, message)
     set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
@@ -1111,6 +1115,20 @@ def _block_on_report(
     decision) — reroute-for-rework would just waste a cycle, so this halts the
     ticket directly instead. ``unlinked`` says why a `tickets` wait fell back here.
     """
+    harness = None if unlinked else harness_refusal(report)
+    if harness is not None and _settled_by_provider_fallback(
+        orch,
+        ticket,
+        run,
+        instance,
+        stages,
+        status=run.status,
+        stdout="",
+        stderr=stderr,
+        refusal=harness,
+        block_when_exhausted=False,
+    ):
+        return
     fallback = "Agent reported this stage as blocked"
     message = report.reroute_context or stderr[:2000] or fallback
     if unlinked:
