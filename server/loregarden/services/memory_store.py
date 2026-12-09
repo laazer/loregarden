@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import sqlite3
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,7 @@ from loregarden.services.memory_errors import (
     MemoryWriteNotAppliedError,
 )
 from loregarden.services.memory_export import export_node_to_vault
+from loregarden.services.memory_graph_connection import graph_connection
 from loregarden.services.memory_graph_schema import (
     BASE_SCHEMA,
     decoded_anchors,
@@ -620,16 +622,10 @@ class MemoryGraphStore:
             return None
         return cls(path)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        if is_under_icloud(self.db_path, self._icloud_root):
-            conn.execute("PRAGMA journal_mode=DELETE")
-            conn.execute("PRAGMA synchronous=FULL")
-        else:
-            conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=30000")
-        return conn
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return graph_connection(
+            self.db_path, synced=is_under_icloud(self.db_path, self._icloud_root)
+        )
 
     def _init_schema(self) -> None:
         """Create the file if it is new, and bring an old one up to date.
@@ -646,9 +642,10 @@ class MemoryGraphStore:
             ensure_history_schema(conn)
             repair_split_json_tags(conn)
 
-    def connection(self) -> sqlite3.Connection:
+    def connection(self) -> AbstractContextManager[sqlite3.Connection]:
         """A configured connection, for the graph modules that read and write
-        beside this class (`memory_links`, `memory_curation`)."""
+        beside this class (`memory_links`, `memory_curation`). Use it in a
+        `with`: it commits, rolls back on error, and closes."""
         return self._connect()
 
     @staticmethod
