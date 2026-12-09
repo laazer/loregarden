@@ -398,7 +398,7 @@ class ParallelQueueService:
         """Fit the shared pool to `max_concurrent` slots. See `slot_pool`."""
         fit_slot_pool(self.session, self.max_concurrent)
 
-    async def queue_run(
+    def queue_run(
         self,
         workspace_id: str,
         ticket_id: str,
@@ -949,7 +949,7 @@ class ParallelQueueService:
 
         return queued_runs
 
-    async def promote_from_queue(self, run_id: str | None = None) -> dict | None:
+    def promote_from_queue(self, run_id: str | None = None) -> dict | None:
         """Async wrapper kept for the API layer; the work is sync."""
         return self.promote_from_queue_sync(run_id)
 
@@ -1061,7 +1061,7 @@ class ParallelQueueService:
 
             return None
 
-    async def on_run_complete(self, run_id: str) -> dict | None:
+    def on_run_complete(self, run_id: str) -> dict | None:
         """Async wrapper kept for existing callers; the work is sync."""
         return self.on_run_complete_sync(run_id)
 
@@ -1178,7 +1178,7 @@ class ParallelQueueService:
 
             return None
 
-    async def _reorder_queue(self) -> None:
+    def _reorder_queue(self) -> None:
         self._reorder_queue_sync()
 
     def _reorder_queue_sync(self) -> None:
@@ -1208,7 +1208,7 @@ class ParallelQueueService:
         except Exception as e:
             logger.error(f"Error reordering queue: {e}", exc_info=True)
 
-    async def cancel_queued_run(self, run_id: str) -> bool:
+    def cancel_queued_run(self, run_id: str) -> bool:
         """
         Cancel a queued run (remove from queue).
 
