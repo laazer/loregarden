@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -180,5 +180,117 @@ describe("measure-refusal-toast.mjs target gate (AC13 clause 1)", () => {
   it("accepts 127.0.0.1 on a non-8000 port as a snapshot target too", () => {
     const run = runScript(["http://127.0.0.1:8105", BOARD, "<OUT>", "--snapshot"]);
     expect(run.launchedBrowser).toBe(true);
+  }, 60_000);
+});
+
+/**
+ * AC13 clause 3 (spec round 6) — the CONTROL FLAG.
+ *
+ * Clause 3's former wording asked for `--control-add-runnable`, which selected
+ * one unheld runnable tile so the server would queue it. Measured twice, that
+ * is unsatisfiable against clause 1: every server the control plane launches on
+ * a loopback non-8000 port carries `LOREGARDEN_SANDBOX=1`
+ * (services/local_instances.py:290) and `initiative_autopilot._dispatch`
+ * returns False on `if settings.sandbox:` before any other check, so on every
+ * target clause 1 admits, `refused` always equals `requested`. The flag was
+ * therefore WITHDRAWN and `--control-understate-refused` put in its place: it
+ * starts no work, and falsifies the predicate through one of its own inputs by
+ * subtracting one from the refused count read off the toast title.
+ *
+ * What this suite can and cannot prove, stated rather than left for a reader:
+ * the control flag's EFFECT is only observable after a real board has rendered
+ * a refusal toast in a real browser, so clause 3's proof is the recorded run
+ * the criterion names, and the ticket's `out_of_scope` says so. What is
+ * testable from outside the process is the flag's relationship to the GATE —
+ * that a control flag is not an opt-in, cannot defeat either url rule, and
+ * cannot turn the gate into a blanket refusal — plus the argv contract itself.
+ */
+describe("measure-refusal-toast.mjs control flag (AC13 clause 3)", () => {
+  const SCRIPT_SOURCE = readFileSync(SCRIPT, "utf8");
+  const UNDERSTATE = "--control-understate-refused";
+  const WITHDRAWN = "--control-add-runnable";
+
+  // RED until the implementer lands spec round 6. This one assertion is
+  // STRUCTURAL rather than behavioural, deliberately: a flag's presence is only
+  // observable from outside once a board has rendered a toast, jest transforms
+  // no `.mjs` so the parser cannot be imported, and the withdrawn flag's whole
+  // defect was that on the only permitted target it did nothing observable at
+  // all — exit 0 reading as "the guard was exercised". A script that still
+  // accepts it still has that defect, and argv is the instrument's interface,
+  // not its prose. The literal is checked across the whole file on purpose: a
+  // docstring still advertising a removed flag is the docstring-as-control
+  // mistake AC13 exists to end.
+  it("parses --control-understate-refused and no longer carries the withdrawn --control-add-runnable anywhere", () => {
+    // `includes` rather than `toContain`, so a failure reports a boolean
+    // instead of dumping the whole script into the diff.
+    expect(SCRIPT_SOURCE.includes(UNDERSTATE)).toBe(true);
+    expect(SCRIPT_SOURCE.includes(WITHDRAWN)).toBe(false);
+  });
+
+  // Mutant killed: a parser that treats "a control flag was passed" as the
+  // operator having confirmed the target. The control run is still a run that
+  // clicks Start now, so it owes the same opt-in as any other.
+  // Green before the change as well as after, because today the flag is simply
+  // unknown — it is a regression pin on the order of the two decisions, not a
+  // red test.
+  it("does not accept the control flag as the --snapshot opt-in", () => {
+    const run = runScript([SAFE_BASE, BOARD, "<OUT>", UNDERSTATE]);
+    expect(run.status).not.toBe(0);
+    expect(run.status).not.toBeNull();
+    expect(run.launchedBrowser).toBe(false);
+    expect(run.outDirEntries).toEqual([]);
+    expect(run.stderrLines).toHaveLength(1);
+    expect(run.stderrLines[0]).toContain("--snapshot");
+  }, 60_000);
+
+  // Mutant killed: a control path that short-circuits the gate on the grounds
+  // that "it is only a control run". A control run on the live control plane is
+  // the hazard clause 1 exists to close, not an exception to it.
+  it("still refuses port 8000 when the control flag is passed with --snapshot", () => {
+    const run = runScript([LIVE_PORT_BASE, BOARD, "<OUT>", "--snapshot", UNDERSTATE]);
+    expect(run.status).not.toBe(0);
+    expect(run.launchedBrowser).toBe(false);
+    expect(run.outDirEntries).toEqual([]);
+    expect(run.stderrLines).toHaveLength(1);
+    expect(run.stderrLines[0]).toContain("8000");
+  }, 60_000);
+
+  // Mutant killed: the same short-circuit on the host half of the rule.
+  it("still refuses a non-loopback host when the control flag is passed with --snapshot", () => {
+    const run = runScript([REMOTE_BASE, BOARD, "<OUT>", "--snapshot", UNDERSTATE]);
+    expect(run.status).not.toBe(0);
+    expect(run.launchedBrowser).toBe(false);
+    expect(run.outDirEntries).toEqual([]);
+    expect(run.stderrLines).toHaveLength(1);
+    expect(run.stderrLines[0]).toContain("loregarden.example.com");
+  }, 60_000);
+
+  // Mutant killed: a positional parser. `[BASE, BOARD, OUT] = argv` with the
+  // flag first would consume the base url, and the run would refuse for the
+  // wrong reason — or, worse, measure the wrong target. The gate must still
+  // reach "allow" with the flag anywhere in argv.
+  it("reads the base url past a leading control flag and still allows a snapshot target", () => {
+    const run = runScript([UNDERSTATE, SAFE_BASE, BOARD, "<OUT>", "--snapshot"]);
+    expect(run.launchedBrowser).toBe(true);
+    expect(run.stderrLines.some((line) => line.includes("refusing"))).toBe(false);
+  }, 60_000);
+
+  // Null input from the matrix, and untested until now: no arguments at all.
+  // A refusal must still be one decided line, not a crash inside `new URL`.
+  it("refuses a run with no arguments at all, in one line and without launching a browser", () => {
+    const run = runScript([]);
+    expect(run.status).not.toBe(0);
+    expect(run.status).not.toBeNull();
+    expect(run.launchedBrowser).toBe(false);
+    expect(run.stderrLines).toHaveLength(1);
+    expect(run.stderr).not.toMatch(/\bat\s+\S+:\d+:\d+/);
+  }, 60_000);
+
+  // Mutant killed: a control flag implemented as an early `process.exit`, or as
+  // a refusal of its own. It must drive the PREDICATE false, not the gate.
+  it("lets a snapshot target through to the browser with the control flag set", () => {
+    const run = runScript([SAFE_BASE, BOARD, "<OUT>", "--snapshot", UNDERSTATE]);
+    expect(run.launchedBrowser).toBe(true);
+    expect(run.outDirEntries).toEqual([]);
   }, 60_000);
 });
