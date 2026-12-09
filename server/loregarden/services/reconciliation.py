@@ -104,6 +104,7 @@ from loregarden.services.invariant_registry import (
     LANDINGS_CARRY_THE_WORK,
     LANDINGS_SURVIVE_THEIR_BRANCH,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
+    NEWEST_DESIGN_OUTPUT_IS_READ,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
@@ -598,6 +599,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # operator answered while it still ran (blob-sprite-studio-194). Repaired as
     # the answer would have been: the stage is requeued and its drive resumed.
     _invariant(ANSWERS_OUTRANK_THE_ASKING_RUN),
+    _invariant(NEWEST_DESIGN_OUTPUT_IS_READ),
     # A stage sign-off waiting on a person whose ticket's review kit says nothing
     # is theirs to judge: opened outside a run, or the kit came later
     # (lg-gate-studio-2810). Approved, with the kit's proof on the history.
