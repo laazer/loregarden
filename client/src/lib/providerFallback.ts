@@ -29,8 +29,9 @@ export const CAUSE_PHRASE: Record<ProviderUnavailableCause, string> = {
   usage_limit: "out of quota",
   binary_missing: "CLI not installed",
   auth_failure: "not signed in",
-  transient_budget_exhausted: "kept failing to start",
+  transient_budget_exhausted: "still failing after retries",
   harness_blocked: "blocked by its environment",
+  provider_error: "API or CLI broken",
 };
 
 /** At the start of a row in the Unavailable-now panel. */
@@ -38,8 +39,9 @@ export const CAUSE_LABEL: Record<ProviderUnavailableCause, string> = {
   usage_limit: "Out of quota",
   binary_missing: "CLI not installed",
   auth_failure: "Not signed in",
-  transient_budget_exhausted: "Kept failing to start",
+  transient_budget_exhausted: "Still failing after retries",
   harness_blocked: "Blocked by its environment",
+  provider_error: "API or CLI broken",
 };
 
 export function isUnavailableCause(value: string): value is ProviderUnavailableCause {
