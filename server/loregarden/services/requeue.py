@@ -28,6 +28,7 @@ from loregarden.models.domain import (
     UpdateTicketRequest,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES
 from loregarden.services.stale_stage_cards import close_stale_stage_cards
 from loregarden.services.ticket_stage_control import StageControl
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -81,6 +82,40 @@ def superseded_by_requeue(session: Session, ticket: Ticket, run: AgentRun) -> bo
         run.stage_key,
     )
     return True
+
+
+class SupersededRunClaim(ValueError):
+    """A stage claim from the in-flight run a later requeue of that stage replaced.
+
+    A ValueError so both tool boundaries turn it into an ``isError`` result
+    carrying the message, with nothing written.
+    """
+
+
+def refuse_superseded_claim(session: Session, ticket: Ticket, stage_key: str) -> None:
+    """Refuse `complete_stage` from a run still in flight whose stage was requeued since.
+
+    The tool-path twin of `superseded_by_requeue`: an agent whose question the
+    operator answered mid-run can call `complete_stage(blocked)` after the answer
+    requeued its stage, which re-blocked the ticket on the answered question
+    (blob-sprite-studio-194's sentinel twin). Only an in-flight run is refused: a
+    claim made after it finished (an orchestrator settling the requeued stage)
+    is the requeue's own follow-through and stands.
+    """
+    run = session.exec(
+        select(AgentRun)
+        .where(AgentRun.ticket_id == ticket.id, AgentRun.stage_key == stage_key)
+        .order_by(col(AgentRun.created_at).desc())
+    ).first()
+    if run is None or run.status not in IN_FLIGHT_STATUSES:
+        return
+    if not requeued_since(session, ticket, stage_key, run.created_at):
+        return
+    raise SupersededRunClaim(
+        f"'{stage_key}' was requeued after run {run.run_code} started (an operator answer "
+        "or a requeue decided it runs again), so this run's claim no longer settles it and "
+        "nothing was written. End your turn; the stage re-runs with the decision in its brief."
+    )
 
 
 def _stage_order(session: Session, ticket: Ticket) -> list[tuple[str, StageStatus]]:
