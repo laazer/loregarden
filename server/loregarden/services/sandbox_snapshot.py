@@ -178,8 +178,25 @@ def _clear(db_path: Path) -> None:
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
 
 
-def _collides(source: Path, target: Path) -> Path | None:
-    """The ONE comparison: does `target` resolve onto the live `source` itself?
+def _file_id(path: Path) -> tuple[int, int] | None:
+    """`(st_dev, st_ino)` — the filesystem's own answer to "which file is this?".
+
+    `None` where the path cannot be stat'd, which here is not a failure but a
+    distinct answer the one caller handles explicitly: a path with no inode yet
+    has no identity to compare, so `_collides` falls back to its resolved
+    strings. That fallback is required behaviour, not a degradation — a `--into`
+    the operator has not created and a `LOREGARDEN_DATABASE_URL` naming a file
+    that does not exist yet must both still be refusable.
+    """
+    try:
+        info = path.stat()
+    except OSError:  # silent-ok: no inode is an answer, not an error — `_collides` compares resolved strings instead, which is the required behaviour for a path that does not exist yet
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+def _collides(source: Path, target: Path) -> tuple[Path, Path] | None:
+    """The ONE comparison: is `target` the live `source` itself?
 
     Every destructive site in this module clears its target before reading its
     source, and two of them can be handed a target that IS the source — so the
@@ -188,17 +205,36 @@ def _collides(source: Path, target: Path) -> Path | None:
     Written twice it drifts, and the second copy is the one that gets the
     message wrong.
 
-    `resolve()` keeps its default `strict=False`: a `--into` the operator has
-    not created yet, and a `LOREGARDEN_DATABASE_URL` pointing at a file that
-    does not exist yet, are both legitimate, and a refusal that raises
-    `FileNotFoundError` from inside the guard answers nothing. Resolved rather
-    than raw, because a symlinked `--into` is the case only `resolve()` can
-    see. Returns the single resolved path on a collision — in a collision the
-    two render as the same string — and `None` otherwise.
+    IDENTITY, not path strings. `Path.resolve()` normalizes symlinks, `..` and
+    relative segments but does NOT fold case, and APFS/HFS+ — the filesystem
+    this control plane develops and runs on — does. So `<root>/DATA` and
+    `<root>/data` are one directory with one inode while their resolved strings
+    differ, and a string comparison never fires: `--into <live>/DATA` is a
+    one-character typo that deleted the live database outright, and on the
+    memory half deleted both live graphs while the run still exited 0.
+    Comparing `(st_dev, st_ino)` is one condition rather than an enumeration of
+    the ways two names can reach one file, so it also closes a hardlinked
+    target inside `--into`.
+
+    Where either path has no inode yet, the fallback is resolved-string
+    equality — see `_file_id`. `resolve()` keeps its default `strict=False`, so
+    a path that does not exist is compared rather than raising
+    `FileNotFoundError` from inside the guard.
+
+    Returns the resolved `(source, target)` pair on a collision, `None`
+    otherwise. A PAIR because a case-variant collision is the first one where
+    the two genuinely render as different strings, and both refusal lines name
+    the live path and the typed one separately.
     """
     resolved_source = source.resolve()
     resolved_target = target.resolve()
-    return resolved_target if resolved_source == resolved_target else None
+    source_id = _file_id(resolved_source)
+    target_id = _file_id(resolved_target)
+    if source_id is None or target_id is None:
+        same = resolved_source == resolved_target
+    else:
+        same = source_id == target_id
+    return (resolved_source, resolved_target) if same else None
 
 
 def _database_refusal(source: Path, target: Path) -> str:
@@ -252,13 +288,13 @@ def _refuse_collisions(into: Path) -> None:
     """
     database = _collides(resolved_database_path(), into / DATABASE_FILE_NAME)
     if database is not None:
-        raise SandboxSnapshotError(_database_refusal(database, database))
+        raise SandboxSnapshotError(_database_refusal(*database))
     base = resolved_memory_sqlite_path()
     if base is None:
         return
     memory = _collides(base.parent, into / MEMORY_DIR_NAME)
     if memory is not None:
-        raise SandboxSnapshotError(_memory_refusal(memory, memory))
+        raise SandboxSnapshotError(_memory_refusal(*memory))
 
 
 def _sanctioned(template: str, into: Path) -> str:
@@ -367,7 +403,8 @@ def _backup(
     # moves the call.
     collision = _collides(source, target)
     if collision is not None:
-        raise SandboxSnapshotError(_memory_refusal(collision.parent, collision.parent))
+        live_graph, copy_graph = collision
+        raise SandboxSnapshotError(_memory_refusal(live_graph.parent, copy_graph.parent))
     target.parent.mkdir(parents=True, exist_ok=True)
     _clear(target)
     with _writing(state, target):
@@ -725,7 +762,7 @@ def _copy_database(into: Path, state: _Writing) -> Path:
     # about to read.
     collision = _collides(resolved_database_path(), target)
     if collision is not None:
-        raise SandboxSnapshotError(_database_refusal(collision, collision))
+        raise SandboxSnapshotError(_database_refusal(*collision))
     _clear(target)
     _say(SnapshotPhase.DATABASE, f"copying the control-plane database into the sandbox: {target}")
     started = time.monotonic()

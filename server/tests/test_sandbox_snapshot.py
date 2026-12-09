@@ -1894,6 +1894,74 @@ def test_a_symlinked_into_pointing_at_the_live_directory_still_refuses(tmp_path,
     assert _read(live) == "IRREPLACEABLE"
 
 
+def test_a_case_variant_into_on_a_case_insensitive_filesystem_still_refuses(tmp_path, capsys):
+    """WEAKNESS: `Path.resolve()` does not fold case, but APFS and HFS+ do.
+
+    The symlink tests above prove the guard resolves; they do not prove it
+    compares the right thing. On the macOS filesystem this control plane runs
+    on, `--into <live>/DATA` and the live `<live>/data` are the SAME DIRECTORY
+    — one inode, one set of bytes — so `into/loregarden.db` IS the live file
+    that criterion 1 says must be refused. String equality over two resolved
+    paths cannot see it: the two render differently and `_collides` returns
+    `None`, so `_clear(target)` unlinks the live database and the operator
+    reads the original `FAILED — copying … did not finish` line with its
+    `--seeded` recommendation.
+
+    A case-variant `--into` is a one-character typo, not a crafted symlink, so
+    this is the cheapest way to reach the harm the ticket is about. Skipped
+    where the filesystem really is case-sensitive, because there the two paths
+    are genuinely different files and accepting them is correct.
+    """
+    into = tmp_path / "data"
+    live = _db(into / "loregarden.db", "IRREPLACEABLE")
+    variant = tmp_path / "DATA"
+    if not (variant / "loregarden.db").exists():
+        pytest.skip("case-sensitive filesystem: the two paths are genuinely different files")
+
+    with _collide_env(database=live, memory=None):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(variant)
+
+    assert "REFUSED" in str(raised.value), str(raised.value)
+    assert live.exists(), "the live control-plane database was deleted by a case-variant --into"
+    assert _read(live) == "IRREPLACEABLE"
+
+    captured = capsys.readouterr()
+    assert "copying" not in captured.out + captured.err, (
+        "criterion 11: a refused run must never print a `copying …` line"
+    )
+
+
+def test_a_case_variant_into_on_the_live_memory_root_still_refuses(tmp_path, capsys):
+    """WEAKNESS: the same case-folding mutant on the memory half, where it is worse.
+
+    The database arm at least raises. Here the comparison misses, `_backup`
+    `_clear`s both live graphs, the copy then fails to read what it just
+    unlinked, and `_copy_graph`/`_copy_base_graph`'s broad `except Exception`
+    turns that into a non-fatal UNREADABLE outcome: `take_snapshot` RETURNS,
+    the CLI exits 0, and `snap.memory_sqlite` is handed back pointing into the
+    directory the live graphs were just deleted from, for the sandbox server to
+    open read-write. That is R1's own scenario reached without any swallowed
+    refusal, so criterion 2's "an `--into` pointed at the memory root cannot
+    delete the live `memory.db` or a workspace graph" is what fails.
+    """
+    live_root = tmp_path / "MEMORY"
+    base = _db(live_root / "memory.db", "BASE")
+    workspace = _db(live_root / "loregarden" / "memory.db", "GRAPH")
+    database = _db(tmp_path / "elsewhere" / "loregarden.db", "DB")
+    if not (tmp_path / "memory" / "memory.db").exists():
+        pytest.skip("case-sensitive filesystem: the two paths are genuinely different files")
+
+    with _collide_env(database=database, memory=base):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(tmp_path)
+
+    assert "REFUSED" in str(raised.value), str(raised.value)
+    assert base.exists() and workspace.exists(), "a live memory graph was deleted by a refusal"
+    assert _read(base) == "BASE"
+    assert _read(workspace) == "GRAPH"
+
+
 def test_a_symlinked_into_pointing_at_the_live_memory_root_still_refuses(tmp_path, capsys):
     """WEAKNESS: the same raw-comparison mutant, on the memory half.
 
