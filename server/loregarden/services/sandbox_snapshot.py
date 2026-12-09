@@ -43,10 +43,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from loregarden.config import resolved_memory_sqlite_path
+from loregarden.config import resolved_database_path, resolved_memory_sqlite_path
 from loregarden.models.domain import MemoryGraphStatus, SnapshotPhase, utcnow
 from loregarden.services.local_instances import snapshot_database
-from loregarden.services.review_kit import snapshot_captures
+from loregarden.services.path_resolve import collides
+from loregarden.services.review_kit import CapturesCollisionError, snapshot_captures
 from loregarden.services.sqlite_header import BASE_GRAPH_LABEL, sniff_sqlite_header
 from pydantic import BaseModel, Field, ValidationError
 
@@ -178,6 +179,66 @@ def _clear(db_path: Path) -> None:
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
 
 
+def _database_refusal(source: Path, target: Path) -> str:
+    """REFUSED, not FAILED: nothing was attempted, so nothing was lost.
+
+    `Nothing was removed.` is the operator's first question and comes before
+    the remedy. The one next action is a different `--into`, which is not a
+    command — and the two `SANCTIONED_COMMANDS` that would fit the slot are
+    actively harmful here (`rm -rf <into>` names the live data directory, and
+    `--seeded` abandons an intact database), so this line names none.
+    """
+    return (
+        f"sandbox: {SnapshotPhase.DATABASE.value}: REFUSED — the snapshot would write the live "
+        f"control-plane database over itself and delete it: the live file is {source} and "
+        f"--into makes its copy {target}, the same file. Nothing was removed. Pass a --into "
+        f"whose directory holds neither the live database nor the memory graphs: {target}"
+    )
+
+
+def _memory_refusal(source_root: Path, memory_root: Path) -> str:
+    """One line for every graph, not one per workspace.
+
+    `_copy_memory` derives the base graph and all six per-workspace graphs from
+    `into / MEMORY_DIR_NAME`, so one `--into` is the single cause of all of
+    them; six identical lines is a wall of repeated text.
+    """
+    return (
+        f"sandbox: {SnapshotPhase.MEMORY.value}: REFUSED — the snapshot would write the live "
+        f"memory graphs over themselves and delete them: the live graphs are in {source_root} "
+        f"and --into makes their copy {memory_root}, the same directory. Nothing was removed. "
+        "Pass a --into whose directory holds neither the live database nor the memory graphs: "
+        f"{memory_root}"
+    )
+
+
+def _refuse_collisions(into: Path) -> None:
+    """Refuse an `--into` that resolves onto a live source, before anything goes.
+
+    A precheck, not a per-phase guard: by the time the database phase is
+    reached, `_copy_captures` has already replaced — and on failure `rmtree`d —
+    `into/review-captures` inside the operator's live data directory. It runs
+    as the first statement inside `take_snapshot`'s `try`, after the lock, so a
+    live run holding the lock is still refused on the lock and the existing
+    `finally` releases ours on a refusal.
+
+    The database is checked first because that is the phase the module reaches
+    first, so a `--into` that collides in both is reported on the one the
+    operator meets. `resolved_memory_sqlite_path()` returning `None` means
+    there is no memory source to collide with, so that half is skipped and the
+    database half still answers.
+    """
+    database = collides(resolved_database_path(), into / DATABASE_FILE_NAME)
+    if database is not None:
+        raise SandboxSnapshotError(_database_refusal(*database))
+    base = resolved_memory_sqlite_path()
+    if base is None:
+        return
+    memory = collides(base.parent, into / MEMORY_DIR_NAME)
+    if memory is not None:
+        raise SandboxSnapshotError(_memory_refusal(*memory))
+
+
 def _sanctioned(template: str, into: Path) -> str:
     # Quoted: the live memory root is `~/Library/Mobile Documents/…`, and an
     # unquoted path makes the `rm -rf` this hands the operator a two-argument
@@ -277,6 +338,15 @@ def _backup(
     and re-raises bare — it waives nothing, and the `finally` still runs for an
     exception, a `KeyboardInterrupt` and a clean return alike.
     """
+    # The backstop for the memory half of `_refuse_collisions`. This is the one
+    # site that unlinks a memory file, and the only one where both source and
+    # target are already in scope; a guard that lived only at the boundary
+    # would leave it destructive for every other caller and every refactor that
+    # moves the call.
+    collision = collides(source, target)
+    if collision is not None:
+        live_graph, copy_graph = collision
+        raise SandboxSnapshotError(_memory_refusal(live_graph.parent, copy_graph.parent))
     target.parent.mkdir(parents=True, exist_ok=True)
     _clear(target)
     with _writing(state, target):
@@ -610,12 +680,30 @@ def _copy_captures(into: Path) -> Path:
 
     The partial tree goes with the failure. `snapshot_captures` replaces its
     target, so a half-copied one is a partial copy like any other, and the disk
-    this was measured on is 96% used. `review_kit.snapshot_captures` itself is
-    out of scope and unchanged; this wraps the call.
+    this was measured on is 96% used.
+
+    A REFUSAL is not such a failure, and the difference is the whole of this
+    ticket's third site. `snapshot_captures` refuses a `target` that is the
+    live captures root, and this arm used to answer that refusal by running
+    `shutil.rmtree(target, ignore_errors=True)` on it — so `--into
+    <repo>/data`, the case the description calls "usually refused", deleted
+    every stored screenshot one line after the refusal that was supposed to
+    save them, and told the operator "The partial copy was removed". So the
+    refusal is re-raised as REFUSED, with nothing removed, no `rmtree`, and no
+    sanctioned command: `--seeded` abandons intact screenshots and `rm -rf
+    <into>` names the live directory. The one next action is a different
+    `--into`, exactly as in the database and memory refusals.
     """
     target = into / CAPTURES_DIR_NAME
     try:
         return snapshot_captures(target)
+    except CapturesCollisionError as exc:
+        raise SandboxSnapshotError(
+            f"sandbox: {SnapshotPhase.CAPTURES.value}: REFUSED — the snapshot would replace the "
+            f"live review screenshots with a copy of themselves and delete them; {exc}. Nothing "
+            "was removed. Pass a --into whose directory holds neither the live screenshots nor "
+            f"the live database: {target}"
+        ) from exc
     except Exception as exc:  # noqa: BLE001 - re-raised whole; the message IS the diagnosis
         removed = "The partial copy was removed" if target.exists() else "Nothing was left behind"
         shutil.rmtree(target, ignore_errors=True)
@@ -628,6 +716,13 @@ def _copy_captures(into: Path) -> Path:
 
 def _copy_database(into: Path, state: _Writing) -> Path:
     target = into / DATABASE_FILE_NAME
+    # The backstop for the database half of `_refuse_collisions`: `_clear`
+    # unlinks `target` and its sidecars before `snapshot_database` resolves its
+    # source, so when the two are the same file the copy deletes what it was
+    # about to read.
+    collision = collides(resolved_database_path(), target)
+    if collision is not None:
+        raise SandboxSnapshotError(_database_refusal(*collision))
     _clear(target)
     _say(SnapshotPhase.DATABASE, f"copying the control-plane database into the sandbox: {target}")
     started = time.monotonic()
@@ -670,6 +765,13 @@ def _copy_graph(workspace: str, source: Path, target: Path, state: _Writing) -> 
         announced: list[str] = []
         try:
             _backup(source, target, state, _announce_graph_failure(workspace, source, announced))
+        except SandboxSnapshotError:
+            # A collision refusal is FATAL. Swallowed here it becomes a
+            # non-fatal UNREADABLE outcome, the run exits 0, and
+            # `_copy_memory` hands the LIVE base graph back as
+            # `snap.memory_sqlite` for the sandbox server to open read-write —
+            # a prevented deletion turned into live-graph corruption.
+            raise
         except Exception as exc:  # noqa: BLE001 - named on stderr and carried on the outcome
             reason = announced[0] if announced else _underlying(exc)
         else:
@@ -730,6 +832,8 @@ def _copy_base_graph(base: Path, target: Path, state: _Writing) -> None:
         announced: list[str] = []
         try:
             _backup(base, target, state, _announce_graph_failure(BASE_GRAPH_LABEL, base, announced))
+        except SandboxSnapshotError:
+            raise  # FATAL — see `_copy_graph` for what swallowing this costs.
         except Exception as exc:  # noqa: BLE001 - named on stderr; the run keeps going
             if not announced:
                 _say(
@@ -798,6 +902,7 @@ def take_snapshot(into: Path) -> SandboxSnapshot:
     lock = _claim_lock(into)
     state = _Writing(into=into)
     try:
+        _refuse_collisions(into)
         captures = _copy_captures(into)
         database = _copy_database(into, state)
         return _copy_memory(into, database, captures, state)

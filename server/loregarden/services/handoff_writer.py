@@ -46,6 +46,7 @@ from loregarden.services.handoff_store import (
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.run_worktree_commit import orchestrator_commits_stage_end
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ticket_worktree import resolve_ticket_root
 from loregarden.services.workflow_service import resolve_ticket_stages
@@ -452,15 +453,16 @@ def write_handoff(
     ticket_root = resolve_ticket_root(session, ticket, workspace)
     boundary = read_boundary(ticket_root)
 
-    # 429. Checked here, before the handoff is stored, because the transition
-    # gate already catches this — but only after the stage has been declared
-    # complete, with no repair path. The agent writing this call can still
-    # commit; the gate reading it later cannot.
+    # 429. Checked here, before the handoff is stored, because nothing used to
+    # commit the work before the next stage read it. Where the orchestrator now
+    # commits it when the stage passes, the dirt is reported, not refused: the
+    # agent was told to leave it in the tree.
     uncommitted = uncommitted_ticket_work(
         session,
         ticket,
         ticket_root=ticket_root,
         is_ticket_worktree=ticket_root != workspace_root,
+        orchestrator_commits=orchestrator_commits_stage_end(session, ticket),
     )
     if uncommitted.blocks_handoff:
         raise HandoffWriteError(uncommitted.message())

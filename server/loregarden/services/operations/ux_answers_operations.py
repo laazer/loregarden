@@ -24,7 +24,7 @@ from loregarden.services.operations.spec import (
     Transport,
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.ux_answers import UxAnswers
+from loregarden.services.ux_answers import UxAnswers, next_ux_revision
 from sqlmodel import Session
 
 #: The record's own field names, taken from the model: what the stored row
@@ -53,9 +53,13 @@ def _record(session: Session, call: Call, _caller: Caller) -> dict[str, Any]:
         # A stored `"built_surface": null` would read as the design stage having
         # answered the lane's half of the record, which is the one thing its door
         # must not be able to say.
+        # `revision` is the server's: one past the latest record, amendments
+        # included, so a design output re-recorded after the lane amended the
+        # last one is read as the newer of the two (`next_ux_revision`).
         content=call.model_dump(
             mode="json", by_alias=True, exclude_none=True, include=set(_RECORD_FIELDS)
-        ),
+        )
+        | {"revision": next_ux_revision(session, ticket)},
     )
     return {"ok": True, "artifact_id": artifact.id, "ticket": ticket.external_id}
 

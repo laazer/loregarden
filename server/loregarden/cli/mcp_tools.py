@@ -18,14 +18,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, cast
 
 from loregarden.cli.errors import UsageError
 from loregarden.cli.main_build import run_on_main_build
 from loregarden.cli.server_scheduler import start_on_server
-from loregarden.config import settings
+from loregarden.config import resolved_database_path, settings
 from loregarden.db import session as db_session
 from loregarden.db.migrations import MIGRATIONS
 from loregarden.db.migrations_runner import unknown_migration_ids
@@ -39,6 +40,7 @@ from loregarden.mcp.tool_ids import READ_ONLY_MCP_TOOLS, McpTool
 from loregarden.mcp.tools import TOOL_DEFINITIONS, execute_tool
 from loregarden.services.operations import Transport
 from loregarden.services.scheduling import orchestration_scheduler
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session
 
 TOOL_PREFIX = "loregarden_"
@@ -239,6 +241,41 @@ def refuse_stale_write(name: str, *, allow_stale: bool, supervised: bool) -> Non
     )
 
 
+class ReadOnlyDatabaseError(RuntimeError):
+    """A write this process cannot make: the database is read-only to it."""
+
+
+class _SqliteError(Protocol):
+    #: Set on every `sqlite3.Error` since Python 3.11.
+    sqlite_errorcode: int
+
+
+def _is_read_only_database(exc: OperationalError) -> bool:
+    # The database is SQLite and only SQLite, so the driver error is sqlite3's.
+    # The low byte is the primary code, whatever extended code rides above it.
+    return cast(_SqliteError, exc.orig).sqlite_errorcode & 0xFF == sqlite3.SQLITE_READONLY
+
+
+def _read_only_database_error(name: str, exc: OperationalError) -> ReadOnlyDatabaseError:
+    """Say why the write failed and where it goes instead.
+
+    This CLI is the fallback for a run with no MCP server attached, and it opens
+    the database file itself. A sandboxed agent (Codex's `workspace-write`) may
+    read that file but not write it, so from inside one every write fails here;
+    the run's attached `loregarden` MCP server writes from outside the sandbox.
+    Two blobert canary stages on 2026-12-08 took this path instead of their MCP
+    tools and blocked on the bare `OperationalError`, read as "loregarden is down".
+    """
+    return ReadOnlyDatabaseError(
+        f"{name} could not write: the database at {resolved_database_path()} is read-only to "
+        f"this process ({exc.orig}). This happens inside a sandboxed agent run, which may "
+        "read that file but not write it. Call the tool through the run's attached "
+        f"`loregarden` MCP server instead: `mcp__loregarden__{name}` (Claude Code names it "
+        f"so; under Codex it is the `loregarden` server's `{name}` tool, reachable from code "
+        f"mode as `tools.mcp__loregarden__{name}`). Read-only tools still work from this CLI."
+    )
+
+
 def _run_tool(
     name: str,
     arguments: dict[str, Any],
@@ -262,15 +299,20 @@ def _run_tool(
         )
     # The pipeline a write resumes runs in the server, never on a daemon thread
     # in this process, which exits as soon as the tool returns (`server_scheduler`).
-    with orchestration_scheduler(start_on_server), Session(db_session.engine) as session:
-        return execute_tool(
-            session,
-            name,
-            arguments,
-            orchestrated=orchestrated,
-            run_id=run_id,
-            transport=Transport.CLI,
-        )
+    try:
+        with orchestration_scheduler(start_on_server), Session(db_session.engine) as session:
+            return execute_tool(
+                session,
+                name,
+                arguments,
+                orchestrated=orchestrated,
+                run_id=run_id,
+                transport=Transport.CLI,
+            )
+    except OperationalError as exc:
+        if _is_read_only_database(exc):
+            raise _read_only_database_error(name, exc) from exc
+        raise
 
 
 def register(sub: argparse._SubParsersAction) -> None:

@@ -95,7 +95,9 @@ ALLOWED = [
 def test_the_incidents_own_command_is_refused_and_told_what_to_do_instead():
     reason = denial(INCIDENT, agent_run=True)
     assert "checkpoint log" in reason
-    assert "temporary commit" in reason
+    assert "git show HEAD:<path>" in reason
+    # The agent rule forbids a stage committing; the refusal must not prescribe one.
+    assert "git commit" not in reason
 
 
 @pytest.mark.parametrize("command", ["git stash", "git stash pop"])

@@ -40,9 +40,14 @@ _FORBIDDEN = (
     re.compile(r"^\s*\w+\s*\(\)\s*\{"),  # shell function definition
 )
 
-#: Verbs that are never allowed, even inside an otherwise-recognised command.
-#: Listed separately from the verb allowlist because the point is that adding a
-#: new safe verb later cannot accidentally re-admit one of these.
+#: Verbs this allowlist never approves on its own, even inside an otherwise-
+#: recognised command. Listed separately from the verb allowlist because the
+#: point is that adding a new safe verb later cannot accidentally re-admit one of
+#: these. "Never approved here" is not "forbidden": the command falls through to
+#: the run's ordinary permission path, so an `auto_approve` run (every nightly
+#: canary) still runs it, and any other run asks a person. A stage agent that
+#: reads this list as a ban, and a spec that writes it into a ticket's
+#: constraints, are both wrong (the 2026-12-09 loregarden canary did).
 _NEVER = re.compile(
     r"\b(curl|wget|nc|ssh|scp|rm|rmdir|mv|sudo|chmod|chown|kill|pkill|"
     r"shutdown|reboot|dd|mkfs|pip|npm\s+(install|publish|link)|"
