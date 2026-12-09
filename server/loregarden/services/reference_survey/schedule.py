@@ -36,9 +36,6 @@ from loregarden.services.reference_survey.turns import queued_in_dispatch_order
 from pydantic import BaseModel, Field
 from sqlmodel import Session, col, select
 
-#: "Review now" puts the source first in line: lower priority dispatches first.
-FIRST_IN_LINE = 0
-
 
 class RunningPass(BaseModel):
     source_id: str
@@ -260,10 +257,10 @@ def review_now(
     survey_pass = _pass_to_run(session, source, body.question)
     if body.only_for:
         survey_pass.workspaces_json = scope
-        session.add(survey_pass)
+    # This pass, not the source: its later passes queue in turn like any other.
+    survey_pass.first_in_line = True
+    session.add(survey_pass)
     linked = follow(session, source.id, initiatives, actor=actor)
-    source.priority = FIRST_IN_LINE
-    session.add(source)
     session.commit()
     waiting = _blocker(session, source, feeder.running_passes(session))
     result = feeder.FeedResult(waiting=waiting)

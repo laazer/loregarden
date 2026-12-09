@@ -48,6 +48,9 @@ from loregarden.models.domain.survey_enums import (
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
+#: A source's queue priority when nobody chose one, and what a repair restores.
+DEFAULT_SOURCE_PRIORITY = 100
+
 __all__ = [
     "SurveyCoverage",
     "SurveyEvidence",
@@ -87,8 +90,10 @@ class SurveySource(SQLModel, table=True):
     #: What the source is meant to answer, and why it is in the queue.
     question: str = ""
     queued_reason: str = ""
-    #: Lower runs first; ties go to the oldest.
-    priority: int = 100
+    #: Lower runs first within its home workspace; ties go to the oldest. 1 at
+    #: least: "Review now" puts one pass first (`SurveyPass.first_in_line`),
+    #: never the source (`survey_sources_hold_no_first_in_line_priority`).
+    priority: int = DEFAULT_SOURCE_PRIORITY
     status: SurveySourceStatus = Field(
         default=SurveySourceStatus.PROPOSED,
         sa_column=str_enum_column(SurveySourceStatus, SurveySourceStatus.PROPOSED, index=True),
@@ -202,6 +207,9 @@ class SurveyPass(SQLModel, table=True):
     #: Workspace slugs this pass reads for, when a review narrowed it to some of
     #: those its source serves; "[]" reads for all of them (`pass_workspaces`).
     workspaces_json: str = "[]"
+    #: A person asked for this pass now ("Review now"): it dispatches before every
+    #: other queued pass, in any workspace (`turns.queued_in_dispatch_order`).
+    first_in_line: bool = False
     #: Map paths this pass is assigned. Bounding a pass by the map is what makes
     #: its coverage predictable rather than "whatever fit in one context".
     slice_json: str = "[]"
