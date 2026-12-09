@@ -7,17 +7,28 @@
 // be misread as "this one is broken".
 
 /** The categorical hues already on `:root`. This ticket adds no token. */
-export declare const COLOR_SLOT_TOKENS: readonly [
+export const COLOR_SLOT_TOKENS = Object.freeze([
   "var(--blue)",
   "var(--grn)",
   "var(--amb)",
   "var(--vio)",
   "var(--ball)",
-];
+] as const);
+
+/** FNV-1a 32-bit offset basis and prime. */
+const FNV_OFFSET_BASIS = 2166136261;
+const FNV_PRIME = 16777619;
 
 /**
  * FNV-1a 32-bit over the key's UTF-16 code units, `>>> 0`, modulo
  * `COLOR_SLOT_TOKENS.length`. Stable across calls, appends and process
  * restarts; it never reads the tree.
  */
-export declare function colorSlotForAssembly(key: string): number;
+export function colorSlotForAssembly(key: string): number {
+  let hash = FNV_OFFSET_BASIS >>> 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, FNV_PRIME);
+  }
+  return (hash >>> 0) % COLOR_SLOT_TOKENS.length;
+}

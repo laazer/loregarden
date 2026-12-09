@@ -59,4 +59,4 @@ export type FloatingReason =
   | "no_piece_key";
 
 /** What an unlabeled piece is called, so it is never an anonymous brick. */
-export declare const UNLABELED_LABEL: "(unnamed piece)";
+export const UNLABELED_LABEL = "(unnamed piece)";

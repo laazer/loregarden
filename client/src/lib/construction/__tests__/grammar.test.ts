@@ -19,6 +19,16 @@ function node(key: string, parentKey: string | null, extra: Partial<Construction
   return piece({ pieceKey: key, parentKey, label: key, ticketExternalId: key, ...extra });
 }
 
+/**
+ * A deep copy of the input, taken before the call so a mutation anywhere inside
+ * it is visible. `structuredClone` is a node global that this suite's jsdom test
+ * environment does not expose, and the input is plain JSON data, so a JSON
+ * round-trip is the clone here rather than a second realm's global.
+ */
+function deepClone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 const EXPECTED_KEYS = [
   "pieceKey",
   "ticketExternalId",
@@ -735,7 +745,7 @@ describe("the emitted shape (AC-6, R8)", () => {
       pieces: [node("root", null), node("child", "root", { state: "wont_do" as const })],
       rootKey: "root",
     };
-    const before = structuredClone(input);
+    const before = deepClone(input);
     const first = buildConstructionGrammar(input);
     const second = buildConstructionGrammar(input);
     expect(first).toEqual(second);

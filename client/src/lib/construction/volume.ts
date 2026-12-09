@@ -2,7 +2,7 @@
 import type { ConstructionPiece } from "./pieceInput";
 
 /** One cycle. The named default for a piece with no estimate. */
-export declare const UNESTIMATED_VOLUME: 1;
+export const UNESTIMATED_VOLUME = 1;
 
 export type VolumeBasis = "estimated" | "unestimated" | "mixed";
 
@@ -13,13 +13,24 @@ export type OwnVolumeFields = Pick<
 >;
 
 /** True when both bounds are finite, >= 0 and low <= high. */
-export declare function isEstimated(piece: OwnVolumeFields): boolean;
+export function isEstimated(piece: OwnVolumeFields): boolean {
+  const low = piece.estimateLowCycles;
+  const high = piece.estimateHighCycles;
+  if (low === null || high === null) return false;
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return false;
+  if (low < 0 || high < 0) return false;
+  return low <= high;
+}
 
 /**
  * The midpoint of the estimate bounds, floored at `UNESTIMATED_VOLUME` so no
  * piece is drawn with zero mass; `UNESTIMATED_VOLUME` when unestimated.
  */
-export declare function ownVolumeOf(piece: OwnVolumeFields): number;
+export function ownVolumeOf(piece: OwnVolumeFields): number {
+  if (!isEstimated(piece)) return UNESTIMATED_VOLUME;
+  const midpoint = ((piece.estimateLowCycles ?? 0) + (piece.estimateHighCycles ?? 0)) / 2;
+  return midpoint > UNESTIMATED_VOLUME ? midpoint : UNESTIMATED_VOLUME;
+}
 
 /** The volume facts one piece carries, and the fold's unit. */
 export interface VolumeRollUp {
@@ -38,7 +49,39 @@ export interface VolumeRollUp {
  * to the parent's own estimate: scaling children to it would shrink every
  * sibling when one child is discovered, making discovery look like refinement.
  */
-export declare function rollUpVolume(
+export function rollUpVolume(
   piece: OwnVolumeFields,
   countedChildren: readonly VolumeRollUp[],
-): VolumeRollUp;
+): VolumeRollUp {
+  const estimated = isEstimated(piece);
+  const own = ownVolumeOf(piece);
+  const ownEstimateVolume = estimated ? own : null;
+
+  if (countedChildren.length === 0) {
+    return {
+      volume: own,
+      volumeBasis: estimated ? "estimated" : "unestimated",
+      countedLeafCount: 1,
+      ownEstimateVolume,
+      expanded: false,
+    };
+  }
+
+  let volume = 0;
+  let countedLeafCount = 0;
+  let allEstimated = true;
+  let allUnestimated = true;
+  for (const child of countedChildren) {
+    volume += child.volume;
+    countedLeafCount += child.countedLeafCount;
+    if (child.volumeBasis !== "estimated") allEstimated = false;
+    if (child.volumeBasis !== "unestimated") allUnestimated = false;
+  }
+
+  const volumeBasis: VolumeBasis = allEstimated
+    ? "estimated"
+    : allUnestimated
+      ? "unestimated"
+      : "mixed";
+  return { volume, volumeBasis, countedLeafCount, ownEstimateVolume, expanded: true };
+}
