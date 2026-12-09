@@ -36,7 +36,11 @@ without it. It was extended with the jest spelling in the same change, so the
 write and the use agree.
 - **A pointer may not leave the checkout.** `..` or a leading `/` reads a file
   outside the tree, so a member could be made `closable` by a file no checkout
-  contains and nobody reviewed.
+  contains and nobody reviewed. `escapes_checkout` is public because the
+  closability resolver asks the same question of the same string before it
+  opens anything (`listing._within_checkout`, R12), adding the resolved-path
+  comparison a textual rule cannot make — `evidence` reaches that resolver
+  without passing this boundary at all.
 - **The fallback says it is NOT BUILT.** A fallback already built is not a
   fallback for an unproven claim; it is the implementation, and the claim should
   not have been filed.
@@ -130,8 +134,14 @@ def _field_given(values: dict, name: str) -> bool:
     return bool(value)
 
 
-def _escapes_checkout(path: str) -> bool:
-    """True when the pointer reads a file the checkout does not contain."""
+def escapes_checkout(path: str) -> bool:
+    """True when the pointer reads a file the checkout does not contain.
+
+    Public, and the only spelling of this rule in the package: the closability
+    resolver asks the same question about the same string
+    (`listing.owed_test_resolves`, lg-carry-product-3010 R12), and a second
+    definition there would be a second rule to drift from this one.
+    """
     return path.startswith("/") or ".." in path.split("/")
 
 
@@ -237,7 +247,7 @@ class AssertedNotProvenClaim(BaseModel):
                 f"{TEST_REF_FORM} or {CODE_SITE_FORM}, with nothing around it"
             )
         matched = test_ref if test_ref is not None else code_site
-        if _escapes_checkout(matched.group("path")):
+        if escapes_checkout(matched.group("path")):
             raise ValueError(
                 f"owed_artifact {pointer!r} leaves the checkout: a pointer carrying '..' or a "
                 "leading '/' reads a file no checkout contains, so it could make this member "

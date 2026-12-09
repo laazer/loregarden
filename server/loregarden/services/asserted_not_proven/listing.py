@@ -47,7 +47,10 @@ from loregarden.services.asserted_not_proven.record import (
     from_payload,
     latest_row,
 )
-from loregarden.services.asserted_not_proven.schemas import AssertedNotProvenClaim
+from loregarden.services.asserted_not_proven.schemas import (
+    AssertedNotProvenClaim,
+    escapes_checkout,
+)
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.named_tests import named_test_exists
 from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
@@ -142,6 +145,26 @@ class Member:
         )
 
 
+def _within_checkout(repo_root: Path, relpath: str) -> bool:
+    """True when ``relpath`` names a file this checkout actually contains.
+
+    Two rules, and both are load-bearing. The textual one is the write
+    boundary's own (`schemas.escapes_checkout`), shared rather than written a
+    second time so the answer this resolver gives about a string cannot drift
+    from the answer `owed_artifact` got when it was written. The resolved one
+    is this resolver's addition, because `evidence` reaches here without ever
+    passing that boundary: a symlink inside the tree carries no `..` and no
+    leading `/`, so only comparing the resolved target against the root
+    catches it. The root is resolved too — against an unresolved root, a
+    checkout reached through a symlink (`/tmp` and `/var` on macOS, a worktree
+    behind one) refuses every pointer it really holds.
+    """
+    if escapes_checkout(relpath):
+        return False
+    root = repo_root.resolve()
+    return (repo_root / relpath).resolve().is_relative_to(root)
+
+
 def owed_test_resolves(repo_root: Path | None, owed_artifact: str) -> bool:
     """True when the owed test — pytest or jest — exists in this checkout.
 
@@ -158,10 +181,19 @@ def owed_test_resolves(repo_root: Path | None, owed_artifact: str) -> bool:
     too weak for python, where a comment or a parametrize list mentioning
     `test_y` would close a member nobody wrote a test for. So the python branch
     keeps asking for a definition, and only the jest branch delegates.
+
+    Either way the pointer must name a file this checkout contains, checked
+    before anything is opened (R12). `evidence` (`asserted_claims.py`) reaches
+    this resolver as a bare string that never passed the write boundary, and
+    the jest branch's answer is a one-bit oracle over whatever file it is
+    handed, so a resolver that read first and refused afterwards would already
+    have read it.
     """
     if repo_root is None or "::" not in owed_artifact:
         return False
     relpath, name = owed_artifact.split("::", 1)
+    if not _within_checkout(repo_root, relpath):
+        return False
     if name.strip().startswith('"'):
         return named_test_exists(repo_root, owed_artifact)
     target = repo_root / relpath

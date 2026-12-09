@@ -1025,7 +1025,7 @@ def test_a_jest_claim_reaches_closable_and_can_be_closed_as_proven(
 # A POINTER MAY NOT LEAVE THE CHECKOUT — AT THE RESOLVER, NOT ONLY AT THE
 # WRITE BOUNDARY (lg-carry-product-3010 R12)
 #
-# `schemas._escapes_checkout` guards `owed_artifact` where it is WRITTEN, for
+# `schemas.escapes_checkout` guards `owed_artifact` where it is WRITTEN, for
 # the reason the module docstring states. `owed_test_resolves` is reached by a
 # second field (`asserted_claims.py:139`'s bare `evidence`) and had no guard at
 # all, so the containment question was answered on one path and not on the one
@@ -1183,7 +1183,7 @@ def test_a_contained_pointer_still_resolves(repo, spelling):
 
 def test_a_filename_with_dots_in_it_is_not_an_escape(repo):
     """`..` is a path SEGMENT, never a substring — which is what
-    `_escapes_checkout` already says, by splitting on `/` before comparing. A
+    `escapes_checkout` already says, by splitting on `/` before comparing. A
     resolver that asks `".." in pointer` refuses this file, and the member it
     belongs to can never be closed."""
     land_owed_test(repo, "server/tests/test_edge..case.py::test_y")
