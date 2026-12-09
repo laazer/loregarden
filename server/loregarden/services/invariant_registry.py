@@ -143,8 +143,10 @@ from loregarden.services.start_key_invariants import (
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
 )
 from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
+from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
+from loregarden.services.superseded_decision_cards import SPENT_REPORTS_RAISE_NO_OPEN_DECISION
 from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
 from loregarden.services.symbol_map.contents import UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED
 from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTITIONS_RETIRE
@@ -1417,6 +1419,8 @@ INVARIANTS: tuple[Invariant, ...] = (
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     AWAITING_STAGES_ARE_ASKED,
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
+    # After the orphan sweep, which settles a still-active run; this takes failed ones.
+    FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES,
     HELD_TICKETS_RESUME,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
@@ -1456,6 +1460,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     # After the stale-card close, so a gate whose stage moved on is closed, not signed.
     PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
+    SPENT_REPORTS_RAISE_NO_OPEN_DECISION,
     ANSWERS_OUTRANK_THE_ASKING_RUN,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
