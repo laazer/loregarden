@@ -1213,3 +1213,27 @@ def test_the_amendment_amends_this_tickets_record_and_leaves_another_alone(
     assert latest_ux_answers(db_session, ticket).built_surface is not None
     assert latest_ux_answers(db_session, other).built_surface is None
     assert latest_ux_answers(db_session, other).revision == 0
+
+
+# ---- a re-recorded design output outranks the amendment it replaces -------------------
+
+
+def test_a_design_output_recorded_after_an_amendment_is_the_one_read(
+    db_session: Session, ticket: Ticket
+):
+    """Every writer of the kind, in the order that stranded blob-sprite-studio-224:
+    a design output, the visual lane's amendments, then the design stage
+    re-recording. The re-recorded output must be what readers and the design
+    hold see, not the amendment ranked above it."""
+    _record(db_session, ticket, **_ui_output())
+    _amend(db_session, ticket)
+    _amend(db_session, ticket)
+    amended = latest_ux_answers(db_session, ticket)
+
+    reason = "Sprite-sheet data only; no page or component in this repo changes."
+    _record(db_session, ticket, no_change_reason=reason)
+
+    latest = latest_ux_answers(db_session, ticket)
+    assert latest.no_change_reason == reason
+    assert latest.revision == amended.revision + 1
+    assert _held(db_session, ticket) == ""

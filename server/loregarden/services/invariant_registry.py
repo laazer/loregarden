@@ -182,6 +182,7 @@ from loregarden.services.unresolved_ledger import (
 )
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
+from loregarden.services.ux_answers_revisions import NEWEST_DESIGN_OUTPUT_IS_READ
 from loregarden.services.waiting_approval_invariant import FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL
 from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
 from loregarden.services.workspace_repo_invariant import LIVE_WORKSPACES_HAVE_REAL_REPOS
@@ -1468,4 +1469,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
     UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
+    NEWEST_DESIGN_OUTPUT_IS_READ,
 )
