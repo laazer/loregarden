@@ -43,7 +43,7 @@ _LEASE_TTL_SECONDS = 900
 TEST_ID_SHAPE: str = (
     "'path::test_name' (a pytest node id) or 'path::\"exact jest name\"' (a jest file and "
     "the test's exact name in quotes); the workspace's own criterion_test_commands "
-    "prefixes decide which of the two it reruns"
+    "prefixes decide which of the two actually runs"
 )
 
 

@@ -123,7 +123,7 @@ class StageFinding(BaseModel):
     # is worse than the python-only sentence lg-carry-product-3010 replaced. Held equal to
     # `tool_args.FINDING_SCHEMA['test']` by `test_provenance.py
     # ::test_the_finding_test_field_teaches_one_shape_everywhere`.
-    """A test you wrote that fails now because of it, as 'path::test_name' (a pytest node id) or 'path::"exact jest name"' (a jest file and the test's exact name in quotes); the workspace's own criterion_test_commands prefixes decide which of the two it reruns."""
+    """A test you wrote that fails now because of it, as 'path::test_name' (a pytest node id) or 'path::"exact jest name"' (a jest file and the test's exact name in quotes); the workspace's own criterion_test_commands prefixes decide which of the two actually runs."""
     judgment: str = ""
     """Only when no test can show it: why not."""
     inferred_by: str = ""
