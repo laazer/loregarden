@@ -3,7 +3,7 @@
  * Is the refusal toast's truncation notice actually on screen?
  *
  *   node scripts/measure-refusal-toast.mjs <base-url> <board-path> <out-dir> \
- *        --snapshot [--control-add-runnable]
+ *        --snapshot [--control-understate-refused]
  *
  * Starts a batch of held tiles on a running initiative board and reads
  * `.toast__message`'s own geometry back out of the browser: the notice line's
@@ -24,11 +24,25 @@
  * `chromium.launch()`, so a refusal launches nothing, clicks nothing and
  * writes nothing into the out dir.
  *
- * `--control-add-runnable` adds one UNHELD tile to the selection, so the
- * server queues that one and the nothing-started claim below goes false. That
- * is the guard shown to fire rather than assumed, and it deliberately starts
- * one real run — on the SNAPSHOT server, which is the whole reason the gate
- * above exists.
+ * `--control-understate-refused` shows the nothing-started claim below able to
+ * FAIL, and starts no work at all: it subtracts one from the refused count read
+ * off the toast title before the claim is evaluated, breaking the same conjunct
+ * a batch with one started ticket breaks — one fewer refusal than requested.
+ * Driving the claim through one of its own inputs is the only route left. Every
+ * server the gate above admits runs with LOREGARDEN_SANDBOX=1
+ * (services/local_instances.py:290) and `initiative_autopilot._dispatch`
+ * returns False on `if settings.sandbox:` before any other check, so on a
+ * permitted target `refused` ALWAYS equals `requested` and no selection can
+ * make work start. That is why the earlier flag that added one unheld runnable
+ * tile to the selection was withdrawn: on the only permitted target it changed
+ * nothing observable, so its exit 0 read as a guard exercised when it had not
+ * been (spec round 6). This flag can only
+ * ever drive the claim false, never make a failing run pass, and
+ * `control_understate_refused` is recorded in the JSON so a control run cannot
+ * be mistaken for a measurement. What it proves is the claim's wiring and
+ * arithmetic — that the predicate reads the title, that a false value reaches
+ * the ac* failure channel, and that the process exits non-zero naming it — not
+ * the server's dispatch, which a permitted target refuses by construction.
  *
  * Writes `<out-dir>/ac7.json` plus a toast and a board screenshot, prints the
  * JSON, and exits 1 when any claim in it is false — a measurement that found
@@ -44,7 +58,7 @@ const argv = process.argv.slice(2);
 // gate an operator defeats by argument order, which is the docstring problem
 // wearing different clothes.
 const SNAPSHOT_OPT_IN = argv.includes("--snapshot");
-const CONTROL_ADD_RUNNABLE = argv.includes("--control-add-runnable");
+const CONTROL_UNDERSTATE_REFUSED = argv.includes("--control-understate-refused");
 const [BASE, BOARD, OUT] = argv.filter((a) => !a.startsWith("--"));
 const WANT_REFUSALS = 5;
 const LIVE_SERVER_PORT = "8000";
@@ -122,18 +136,6 @@ for (let i = 0; i < WANT_REFUSALS; i += 1) {
   await box.check();
 }
 
-// The control: one tile with no hold in its foot, which the server will QUEUE.
-// Its point is to make `ac13_nothing_started` go false on a run where work
-// really did start, so the claim is known to be able to fail.
-if (CONTROL_ADD_RUNNABLE) {
-  const runnable = page.locator(".plan-tile-under").filter({ hasNot: page.locator(".plan-tile-hold") });
-  await runnable.first().waitFor({ timeout: 40000 });
-  const box = runnable.first().locator('input[type="checkbox"]');
-  picked.push(await box.getAttribute("aria-label"));
-  await box.scrollIntoViewIfNeeded();
-  await box.check();
-}
-
 await page.getByRole("button", { name: "Start now", exact: true }).click();
 
 const message = page.locator(".toast--warning .toast__message");
@@ -205,17 +207,29 @@ const noticeVisible =
   measured.noticeLineBoxBottomOffsetPx !== null &&
   measured.noticeLineBoxBottomOffsetPx <= measured.clientHeightPx;
 
+// The control, applied to the PREDICATE'S INPUT and nowhere else: one fewer
+// refusal than the toast reported is the arithmetic signature of a batch in
+// which one ticket actually started, so it breaks the same conjunct the real
+// hazard breaks. `refused_count` below still records what the title really
+// said, and `ac8_*` still measures the true count, so a control run fails on
+// `ac13_nothing_started` alone rather than on a second assertion for a
+// derived reason.
+const refusedForPredicate =
+  CONTROL_UNDERSTATE_REFUSED && refusedCount !== null ? refusedCount - 1 : refusedCount;
+
 // Nothing started only if every ticket this run selected came back refused.
 // Equality on both sides matters: `refused === requested` alone would hold for
 // a toast about some other batch, and `requested === picked.length` alone says
 // nothing about what the server did with them.
 const nothingStarted =
-  refusedCount !== null && refusedCount === requestedCount && requestedCount === picked.length;
+  refusedForPredicate !== null &&
+  refusedForPredicate === requestedCount &&
+  requestedCount === picked.length;
 
 const result = {
   base_url: BASE,
   board: BOARD,
-  control_add_runnable: CONTROL_ADD_RUNNABLE,
+  control_understate_refused: CONTROL_UNDERSTATE_REFUSED,
   held_tiles_on_board: heldCount,
   selected: picked,
   toast_title: titleText,
