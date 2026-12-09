@@ -3,15 +3,23 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { canaryApi, type WorkspaceCanaries } from "../../../api/canaryApi";
 import { localInstancesApi } from "../../../api/localInstancesApi";
 import type { InstallState, WorkspaceIntegration } from "../../../api/localInstancesTypes";
+import { ticketPath } from "../../../lib/appNavigation";
 import { pushToast } from "../../../state/toastStore";
+import canaryFixture from "../../../test/fixtures/prod-shape/canaries.json";
+import { serverWideOff } from "../../canary/CanaryCell";
 import { WorkspacesTable } from "../WorkspacesTable";
 
 jest.mock("../../../api/localInstancesApi", () => ({
   localInstancesApi: { integration: jest.fn(), installPullRequest: jest.fn() },
 }));
 jest.mock("../../../api/client", () => ({ api: { createWorkspaceRepository: jest.fn() } }));
+jest.mock("../../../api/canaryApi", () => ({
+  ...jest.requireActual("../../../api/canaryApi"),
+  canaryApi: { list: jest.fn(), workspace: jest.fn() },
+}));
 jest.mock("../../../state/toastStore", () => ({
   ...jest.requireActual("../../../state/toastStore"),
   pushToast: jest.fn(),
@@ -24,6 +32,9 @@ jest.mock("../WorkspaceSetupDialog", () => ({
 
 const integrationApi = localInstancesApi.integration as jest.Mock;
 const installPullRequest = localInstancesApi.installPullRequest as jest.Mock;
+const listCanaries = canaryApi.list as jest.Mock;
+/** The API's own response over the prod-shape scenario: the live nights of 2026-12-06 to -09. */
+const canaries = canaryFixture as unknown as WorkspaceCanaries[];
 
 const STATES: Record<string, [InstallState, InstallState]> = {
   blobert: ["current", "outdated"],
@@ -71,6 +82,7 @@ const names = () =>
 beforeEach(() => {
   integrationApi.mockReset().mockImplementation(async (slug: string) => integrationFor(slug));
   installPullRequest.mockReset();
+  listCanaries.mockReset().mockResolvedValue(canaries);
   (pushToast as jest.Mock).mockReset();
 });
 
@@ -140,5 +152,104 @@ describe("WorkspacesTable", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Blobert actions" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Set up…" }));
     expect(screen.getByRole("dialog", { name: "Set up Blobert" })).toBeInTheDocument();
+  });
+});
+
+describe("WorkspacesTable canary column", () => {
+  const canaryCell = async (rowName: string) => {
+    const link = await screen.findByRole("link", { name: rowName });
+    const row = link.closest("tr");
+    if (!row) throw new Error(`no row for ${rowName}`);
+    return within(row as HTMLElement);
+  };
+
+  it("names where last night's canary stopped and why, and the nights before it", async () => {
+    renderTable();
+    const blobert = await canaryCell("Blobert");
+
+    expect(await blobert.findByText(/Failed at ac_gate/, { selector: ".canary-outcome" })).toBeInTheDocument();
+    expect(blobert.getByText(/control plane is read only from this run/)).toBeInTheDocument();
+    // Its ticket is gone, so its id is named rather than linked.
+    expect(blobert.getByText("blobert-nightly-canary-4 (purged)")).toBeInTheDocument();
+    const strip = blobert.getByRole("list", { name: "Last 4 nights" });
+    expect(within(strip).getByText("2026-12-07: Timed out at ui-design")).toBeInTheDocument();
+  });
+
+  it("links the ticket a failed canary left behind", async () => {
+    renderTable();
+    const loregarden = await canaryCell("loregarden");
+
+    expect(await loregarden.findByText(/Failed at implement/, { selector: ".canary-outcome" })).toBeInTheDocument();
+    const kept = canaries.find((h) => h.workspace_slug === "loregarden")?.nights[0];
+    expect(loregarden.getByRole("link", { name: kept?.ticket_external_id })).toHaveAttribute(
+      "href",
+      ticketPath(kept?.ticket_id ?? ""),
+    );
+    expect(loregarden.getByRole("list", { name: "Last 7 nights" })).toBeInTheDocument();
+  });
+
+  it("sorts the workspaces whose canary is failing first", async () => {
+    listCanaries.mockResolvedValue(
+      canaries.map((h) =>
+        h.workspace_slug === "loregarden"
+          ? { ...h, nights: [{ ...h.nights[0], status: "passed", failed_at: "", failed_stage: "", cause: "" }] }
+          : h,
+      ),
+    );
+    renderTable();
+    await screen.findByText(/Failed at ac_gate/, { selector: ".canary-outcome" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Canary" }));
+
+    expect(screen.getByRole("columnheader", { name: /Canary/ })).toHaveAttribute("aria-sort", "descending");
+    expect(names()).toEqual(["Blobert", "loregarden"]);
+  });
+
+  it("says the history did not load rather than showing no canary", async () => {
+    listCanaries.mockRejectedValue(new Error("server unreachable"));
+    renderTable();
+    const blobert = await canaryCell("Blobert");
+
+    expect(await blobert.findByText("Not loaded")).toBeInTheDocument();
+    expect(blobert.queryByText(/Not run yet/)).toBeNull();
+  });
+
+  it("says when a workspace has no canary yet, and why one never runs", async () => {
+    listCanaries.mockResolvedValue([
+      { workspace_slug: "loregarden", switch: "on", utc_hour: 7, nights: [] },
+      { workspace_slug: "blobert", switch: "off_for_workspace", utc_hour: 7, nights: [] },
+    ]);
+    renderTable();
+
+    expect(await screen.findByText("Not run yet; the first starts at 07:00 UTC.")).toBeInTheDocument();
+    expect(screen.getByText(/Off for this workspace \(its profile sets canary.enabled: false\)/)).toBeInTheDocument();
+  });
+
+  it("leaves a reason every workspace shares out of the rows, for the page to say once", async () => {
+    const sandboxed = canaries.map((h) => ({ ...h, switch: "sandbox" as const }));
+    listCanaries.mockResolvedValue(sandboxed);
+    renderTable();
+    await screen.findByText(/Failed at ac_gate/, { selector: ".canary-outcome" });
+
+    expect(screen.queryByText(/sandbox/)).toBeNull();
+    expect(serverWideOff(sandboxed)).toBe("Not run on a sandbox server.");
+    expect(serverWideOff(canaries)).toBeNull();
+    expect(serverWideOff([])).toBeNull();
+  });
+
+  it("renders a cause's backticked names as code, and leaves an unpaired backtick as text", async () => {
+    listCanaries.mockResolvedValue(
+      canaries.map((h) =>
+        h.workspace_slug === "blobert"
+          ? { ...h, nights: [{ ...h.nights[0], cause: "still awaiting at `gate` after 8 hours; stray ` here." }] }
+          : h,
+      ),
+    );
+    renderTable();
+    const blobert = await canaryCell("Blobert");
+
+    const cause = await blobert.findByText(/still awaiting at/);
+    expect(within(cause).getByText("gate").tagName).toBe("CODE");
+    expect(cause.textContent).toBe("still awaiting at gate after 8 hours; stray ` here.");
   });
 });
