@@ -411,13 +411,11 @@ def test_a_second_claim_on_a_held_lock_is_refused_naming_the_holder(tmp_path, ca
 
     with _a_real_holder(lock, _record(holder, "2026-12-05T09:08:07")):
         with _no_descriptor_leaks("a refusal"):
-            started = time.monotonic()
-            with pytest.raises(SandboxSnapshotError) as refused:
-                sandbox_snapshot._claim_lock(into)
-            elapsed = time.monotonic() - started
+            with patch("time.sleep", side_effect=AssertionError("R6: refusal, not waiting")):
+                with pytest.raises(SandboxSnapshotError) as refused:
+                    sandbox_snapshot._claim_lock(into)
 
     message = str(refused.value)
-    assert elapsed < 5, f"R6: refusal, not waiting — the claim took {elapsed:.1f}s"
     assert f"pid {holder}" in message, f"the refusal must name the holder: {message}"
     assert f"pid {os.getpid()}" not in message, "never the run being refused"
     assert "another run is already writing" in message
@@ -1182,19 +1180,17 @@ def test_the_claim_makes_no_more_than_two_attempts_and_then_refuses(tmp_path, ca
         os.unlink(lock)
         others.append(real_open(lock, os.O_RDWR | os.O_CREAT, 0o644))
 
-    started = time.monotonic()
     try:
         with patch("os.open", count_opens):
-            with _in_the_open_flock_gap(replace_the_inode_every_round, every_round=True):
-                with pytest.raises(SandboxSnapshotError) as refused:
-                    sandbox_snapshot._claim_lock(into)
-        elapsed = time.monotonic() - started
+            with patch("time.sleep", side_effect=AssertionError("R6: refusal, not waiting")):
+                with _in_the_open_flock_gap(replace_the_inode_every_round, every_round=True):
+                    with pytest.raises(SandboxSnapshotError) as refused:
+                        sandbox_snapshot._claim_lock(into)
     finally:
         for handle in others:
             os.close(handle)
 
     assert len(attempts) == 2, f"R6: at most two attempts, got {len(attempts)}"
-    assert elapsed < 5, f"R6: refusal, not waiting — the claim took {elapsed:.1f}s"
     message = str(refused.value)
     assert "keeps being retaken" in message, f"the inherited exhaustion line: {message}"
     assert message.rstrip().endswith(str(lock))
