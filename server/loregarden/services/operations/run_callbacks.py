@@ -116,7 +116,14 @@ class StageFinding(BaseModel):
     ticket: str = ""
     """The ticket, for assigned_ticket."""
     test: str = ""
-    """A test you wrote that fails now because of it, as path::test_name."""
+    # A PLAIN string literal, on one line, deliberately: `use_attribute_docstrings=True`
+    # makes Pydantic read this field's description out of the source, and it takes an
+    # `ast.Constant` only — an f-string, a concatenation (implicit included) or a reference
+    # to `named_tests.TEST_ID_SHAPE` empties the description instead of rendering it, which
+    # is worse than the python-only sentence lg-carry-product-3010 replaced. Held equal to
+    # `tool_args.FINDING_SCHEMA['test']` by `test_provenance.py
+    # ::test_the_finding_test_field_teaches_one_shape_everywhere`.
+    """A test you wrote that fails now because of it, as 'path::test_name' (a pytest node id) or 'path::"exact jest name"' (a jest file and the test's exact name in quotes); the workspace's own criterion_test_commands prefixes decide which of the two actually runs."""
     judgment: str = ""
     """Only when no test can show it: why not."""
     inferred_by: str = ""

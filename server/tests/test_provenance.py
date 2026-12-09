@@ -24,8 +24,14 @@ from pathlib import Path
 import pytest
 from loregarden.mcp.tool_args import FINDING_SCHEMA
 from loregarden.models.domain.provenance import Provenance
+from loregarden.services.named_tests import TEST_ID_SHAPE
 from loregarden.services.operations.run_callbacks import StageFinding
+from tests.id_shape_helpers import attribute_comment, missing_shapes
+from tests.repo_paths import REPO_ROOT
 from tests.source_ast import parse_path
+
+STAGE_REPORT = REPO_ROOT / "server/loregarden/services/stage_report.py"
+RUN_CALLBACKS = REPO_ROOT / "server/loregarden/services/operations/run_callbacks.py"
 
 # --------------------------------------------------------------------------- #
 # AC9 — the value
@@ -185,3 +191,87 @@ def test_no_caller_reaches_the_field_through_a_copy_or_a_dict_update():
                 if type(value) is ast.Constant and value.value:
                     offenders.append(f"{py}:{node.lineno}")
     assert offenders == [], "a site smuggled in through a dict is still typed by its producer"
+
+
+# --------------------------------------------------------------------------- #
+# lg-carry-product-3010 R6 — the finding `test` field teaches one shape,
+# in every place that teaches it
+# --------------------------------------------------------------------------- #
+
+
+def test_the_finding_test_field_teaches_one_shape_everywhere():
+    """R6, extending the seam `test_the_schema_the_tool_actually_advertises…` opened.
+
+    Four copies of one sentence describe the finding `test` field:
+    `FINDING_SCHEMA` (the written contract), `StageFinding` (what
+    `loregarden_complete_stage` puts in front of an agent), and
+    `stage_report.Finding.test`'s `#:` comment on the domain model. Only the
+    first two can be compared as values; the third is a comment.
+
+    The non-emptiness assertion is not belt-and-braces. `StageFinding` sets
+    `model_config = ConfigDict(use_attribute_docstrings=True)`, so Pydantic
+    reads this field's description out of the SOURCE LITERAL. An f-string, a
+    concatenation or a constant reference there is not an attribute docstring,
+    so the description silently empties — and `"" == ""` passes an equality
+    check happily. Empty is strictly worse than the python-only sentence this
+    ticket is fixing: the agent is then told nothing at all.
+
+    Named literally, and placed in this module, because
+    `loregarden_record_fix_coverage` for this ticket records
+    `server/tests/test_provenance.py::test_the_finding_test_field_teaches_one_shape_everywhere`
+    and `.github/scripts/pr_fix_coverage_check.py` looks for that literal in the
+    checkout (R11). Renaming or moving it fails the PR's fix-coverage check
+    rather than the suite.
+    """
+    contract = FINDING_SCHEMA["properties"]["test"]["description"]
+    advertised = StageFinding.model_json_schema()["properties"]["test"]["description"]
+
+    # (b) first, so an emptied description reports itself rather than passing (a).
+    assert contract, "FINDING_SCHEMA's `test` description is empty"
+    assert advertised, (
+        "StageFinding.test has no description: `use_attribute_docstrings=True` reads "
+        "the source literal, so an f-string or a constant reference empties it"
+    )
+    # (a) the two agent-facing texts are one text.
+    assert contract == advertised
+    # (c) and it names both shapes.
+    assert TEST_ID_SHAPE in contract, "the finding `test` description no longer renders the shape"
+    assert missing_shapes(contract) == [], missing_shapes(contract)
+    # (d) the fourth copy, on the domain model, cannot drift either.
+    comment = attribute_comment(STAGE_REPORT.read_text(encoding="utf-8"), 'test: str = ""')
+    assert missing_shapes(comment) == [], (
+        f"stage_report.Finding.test's `#:` comment names {missing_shapes(comment)} — "
+        "a `#:` comment cannot interpolate, so it is held by this assertion"
+    )
+    assert "pytest" in comment and "jest" in comment, comment
+
+
+def test_the_stage_finding_description_is_a_plain_string_literal():
+    """The trap R6(b) only catches after the fact, caught at its cause.
+
+    This is the mutation: an implementer reaches for `f"…{TEST_ID_SHAPE}"` at
+    `run_callbacks.py` because every other site interpolates the constant.
+    Pydantic's attribute-docstring reader takes `ast.Constant` strings only, so
+    a `JoinedStr` yields no description at all — and the failure arrives as
+    "description is empty", several inferences away from the f-prefix that
+    caused it. Asserted on the AST so the message names the real cause.
+    """
+    tree = parse_path(RUN_CALLBACKS)
+    model = next(
+        node
+        for node in ast.walk(tree)
+        if type(node) is ast.ClassDef and node.name == "StageFinding"
+    )
+    body = model.body
+    index = next(
+        i
+        for i, node in enumerate(body)
+        if type(node) is ast.AnnAssign and getattr(node.target, "id", "") == "test"
+    )
+    docstring = body[index + 1]
+
+    assert type(docstring) is ast.Expr, "`test` carries no attribute docstring"
+    assert type(docstring.value) is ast.Constant and type(docstring.value.value) is str, (
+        "StageFinding.test's docstring must be a PLAIN string literal: an f-string or a "
+        "concatenation is not an attribute docstring, and Pydantic then reads no description"
+    )
