@@ -26,6 +26,12 @@ from loregarden.models.domain.memory_enums import (
 from loregarden.models.domain.memory_enums import (
     RetrievalEmptiness as RetrievalEmptiness,
 )
+from loregarden.models.domain.transport_enums import (
+    ControlPlaneTransport as ControlPlaneTransport,
+)
+from loregarden.models.domain.transport_enums import (
+    ToolCallForm as ToolCallForm,
+)
 from sqlalchemy import Column
 from sqlalchemy import Enum as SAEnum
 
@@ -200,23 +206,6 @@ class CliAdapter(str, Enum):
     CODEX = "codex"
     LMSTUDIO = "lmstudio"
     OPENCODE = "opencode"
-
-
-class ControlPlaneTransport(str, Enum):
-    """How a run actually reaches Loregarden — the channel its prompt must describe.
-
-    Not a preference and not a pin: it is resolved from the wiring the control
-    plane performed for that run. ``MCP`` means this process attached its MCP
-    server to the agent's session, so native tools exist. ``CLI`` means it did
-    not, and the agent's way in is ``scripts/loregarden-cli.sh mcp call``, which
-    runs the same tools in-process against the database.
-
-    A prompt rendered for the wrong one is not merely verbose — it instructs the
-    agent in a protocol it does not have.
-    """
-
-    MCP = "mcp"
-    CLI = "cli"
 
 
 class CompatibilityPosture(str, Enum):

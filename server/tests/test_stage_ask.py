@@ -358,6 +358,7 @@ def test_the_prompt_offers_the_ask_to_producers_and_not_to_judges(db_session, ti
             workspace=workspace,
             stage_def=WorkflowStageDef(key="implement", name="Implement", order=6),
             transport=ControlPlaneTransport.MCP,
+            adapter="claude",
             offer_stage_ask=offer,
         )
 

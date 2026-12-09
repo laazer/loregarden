@@ -221,6 +221,31 @@ def test_resolve_codex_adapter(tmp_path, monkeypatch):
     assert inv.stdin_prompt == prompt
 
 
+def test_a_codex_run_waits_long_enough_for_the_loregarden_server_to_start(tmp_path, monkeypatch):
+    """Codex gives a stdio server 10 s by default; `scripts/mcp-server.sh` took 8.8 s
+    alone on 2026-12-09, and a run that misses the limit has no loregarden tools."""
+    monkeypatch.setenv("LOREGARDEN_CLI_ADAPTER", "codex")
+    monkeypatch.setenv("LOREGARDEN_CODEX_BIN", "codex")
+    prompt_file = tmp_path / "prompt.md"
+    prompt_file.write_text("x", encoding="utf-8")
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+
+    inv = resolve_cli_invocation(
+        agent_id="backend_implementer",
+        prompt="x",
+        prompt_file=prompt_file,
+        skill_name="implement",
+        workspace_root=workspace,
+        workspace=Workspace(slug="test", name="Test"),
+    )
+
+    prefix = "mcp_servers.loregarden.startup_timeout_sec="
+    [setting] = [arg for arg in inv.argv if arg.startswith(prefix)]
+    assert inv.argv[inv.argv.index(setting) - 1] == "-c"
+    assert int(setting.removeprefix(prefix)) >= 60
+
+
 def test_resolve_cursor_adapter_text_skips_partial_stream(tmp_path, monkeypatch):
     monkeypatch.setenv("LOREGARDEN_CLI_ADAPTER", "cursor")
     monkeypatch.setenv("LOREGARDEN_ALLOW_PERMISSION_BYPASS", "1")
