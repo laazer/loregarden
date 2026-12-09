@@ -27,6 +27,11 @@ This supervisor replaces the reloader:
   load once took 182s against the 180s deadline, and the "failed, nothing may be
   serving" it left behind was read by every run's doctor for the hours the
   worker then served.
+- A second supervisor started for the same state directory while the first
+  still holds the port says so in one line and exits 0, before it touches the
+  log or the sentinel. A second `task dev` once rotated the running server's
+  ``server.log`` out from under it and, by touching the sentinel, reloaded it,
+  then died on ``EADDRINUSE`` with a traceback.
 - Everything the worker prints goes to the terminal and to ``server.log`` in
   the state directory, and each outcome is written to ``status.json`` there.
   `scripts/reload-backend.sh` waits on that file, and the doctor's
@@ -40,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import json
 import os
 import signal
@@ -158,11 +164,14 @@ class Supervisor:
         self.graceful_seconds: int = args.graceful_seconds
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = self.state_dir / LOG_FILE
+        # The port first: a start that loses it must leave the serving
+        # supervisor's log and sentinel exactly as they were.
+        self.sock = self._bind(args.host, args.port)
+        self.sentinel.touch(exist_ok=True)
         self._rotate_log()
         self.log: TextIO = self.log_path.open("a", encoding="utf-8", buffering=1)
         self.tail: deque[str] = deque(maxlen=TAIL_LINES)
         self.lock = threading.Lock()
-        self.sock = self._bind(args.host, args.port)
         self.worker: subprocess.Popen[str] | None = None
         self.stopping = False
         #: A worker past its ready deadline but still alive: what it was brought up
@@ -211,9 +220,13 @@ class Supervisor:
     def _bind(host: str, port: int) -> socket.socket:
         family = socket.AF_INET6 if ":" in host else socket.AF_INET
         sock = socket.socket(family, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((host, port))
-        sock.listen(2048)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+            sock.listen(2048)
+        except OSError:
+            sock.close()
+            raise
         sock.set_inheritable(True)
         return sock
 
@@ -396,6 +409,47 @@ class Supervisor:
         self.say(f"received signal {signum}; stopping")
 
 
+def _is_supervisor(pid: int) -> bool:
+    """Whether `pid` is a live dev supervisor, not a recycled pid."""
+    if pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError):
+        # silent-ok: a dead pid, or another user's, is the answer "not this checkout's
+        # supervisor"; the caller then reports the port as held by something else
+        return False
+    result = subprocess.run(
+        ["ps", "-o", "command=", "-p", str(pid)],  # noqa: S607 - fixed argv, no shell
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0 and "loregarden.dev_supervisor" in result.stdout
+
+
+def port_in_use_message(state_dir: Path, port: int) -> tuple[int, str]:
+    """The exit code and one line for a start that found its port taken.
+
+    0 when this state directory's own supervisor is alive and holds it (the
+    server you asked for is already running); 1 when something else does.
+    """
+    try:
+        status = read_status(state_dir)
+    except ValueError as exc:
+        return 1, f"port {port} is already in use, and {exc}"
+    if status is not None and _is_supervisor(status.supervisor_pid):
+        return 0, (
+            f"port {port} is already served by dev supervisor {status.supervisor_pid} "
+            f"(last: {status.state} - {status.detail}); not starting a second one. "
+            f"Reload it with scripts/reload-backend.sh; its log is {state_dir / LOG_FILE}"
+        )
+    return 1, (
+        f"port {port} is already in use by a process that is not this checkout's dev "
+        f"supervisor; find it with `lsof -nP -iTCP:{port} -sTCP:LISTEN`"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m loregarden.dev_supervisor")
     parser.add_argument("--app", default="loregarden.main:app")
@@ -412,7 +466,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    supervisor = Supervisor(build_parser().parse_args(argv))
+    args = build_parser().parse_args(argv)
+    try:
+        supervisor = Supervisor(args)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        code, message = port_in_use_message(Path(args.state_dir), args.port)
+        print(f"[dev-supervisor] {message}", file=sys.stdout if code == 0 else sys.stderr)
+        return code
     signal.signal(signal.SIGTERM, supervisor.shutdown)
     signal.signal(signal.SIGINT, supervisor.shutdown)
     with contextlib.closing(supervisor.log):
