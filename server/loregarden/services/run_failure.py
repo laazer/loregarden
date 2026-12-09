@@ -58,6 +58,13 @@ PRE_SPAWN_FAILURE_PREFIXES = (
     RUN_SETUP_FAILED_PREFIX,
 )
 
+#: How a run reads when its executor raised instead of settling it
+#: (`agents/executors/raised_run.settled_on_raise`). The control plane failed,
+#: not the work: whatever the agent did or did not do, nothing judged it.
+EXECUTOR_RAISED_PREFIX = "The executor raised before settling this run: "
+#: Failures whose text opens by saying the control plane, not the agent, failed.
+_HARNESS_PREFIXES = (*PRE_SPAWN_FAILURE_PREFIXES, EXECUTOR_RAISED_PREFIX)
+
 #: An integration branch refreshed from its target over conflicts
 #: (`'integration/x' cannot take 'main': merge conflicts in …`). The ticket
 #: branch's own wording is `is_checkout_conflict`; this one names no "before
@@ -89,7 +96,7 @@ def classify_run_failure(text: str) -> BlockKind:
     lowered = message.lower()
     if is_checkout_conflict(message) or _TARGET_CONFLICT.search(message):
         return BlockKind.CONFLICT
-    if lowered.startswith(tuple(prefix.lower() for prefix in PRE_SPAWN_FAILURE_PREFIXES)):
+    if lowered.startswith(tuple(prefix.lower() for prefix in _HARNESS_PREFIXES)):
         return BlockKind.HARNESS
     if any(sig in lowered for sig in _CREDENTIAL_SIGNATURES) or is_cli_auth_failure(message):
         return BlockKind.HUMAN_ACTION
