@@ -26,6 +26,7 @@ from loregarden.services.criterion_ledger import (
     unanswered_list,
     unsettled,
 )
+from loregarden.services.named_tests import TEST_ID_SHAPE
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session
 
@@ -60,7 +61,7 @@ def unsettled_pass_message(
         f"'{stage_key}' cannot pass yet: {unanswered_list(ticket, gaps)}\n\n"
         f"For each, call {McpTool.SETTLE_CRITERION.value} with ticket_id "
         f"{ticket.external_id}, the criterion word for word, disposition met, "
-        "tests naming the tests that prove it as 'path::test_name' (they are rerun "
+        f"tests naming the tests that prove it as {TEST_ID_SHAPE} (they are rerun "
         "at HEAD before the gate) or evidence_artifact_id for one a test cannot "
         f"show, and a reason. Then {then}. A criterion that is not met is not "
         "settled: report reject (needs_rework) instead, naming it in unmet_criteria."

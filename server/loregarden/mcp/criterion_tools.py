@@ -37,6 +37,7 @@ from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.criterion_gate_stages import settler_of
 from loregarden.services.criterion_ledger import record_delegation, settle_met, settle_person
 from loregarden.services.evidence import resolve_head_sha
+from loregarden.services.named_tests import TEST_ID_SHAPE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.person_gate import ticket_person_gate
@@ -48,9 +49,9 @@ CRITERION_TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Record how one acceptance criterion of a ticket is answered for. A ticket cannot "
             "enter its gate until every criterion is settled. met (verify stage, or an "
-            "operator): name the tests that prove it, repo-relative, as 'path::test_name' "
-            "(pytest node id) or 'path::\"exact jest name\"'; they are rerun at HEAD before the "
-            "gate. Use evidence_artifact_id instead only for a criterion a test cannot show. "
+            f"operator): name the tests that prove it, repo-relative, as {TEST_ID_SHAPE}; they "
+            "are rerun at HEAD before the gate. Use evidence_artifact_id instead only for a "
+            "criterion a test cannot show. "
             "delegated (spec stage, or an operator): hand it to target_ticket_id, which is given "
             "the criterion's exact text and which the parent waits for. person "
             "(verify stage, or an operator): only a judgment no test or capture can make; give "
