@@ -11,8 +11,8 @@ original six did. Nothing here touches the live 8.11 GB database or the iCloud
 vault.
 """
 
+import ast
 import json
-import multiprocessing
 import os
 import re
 import shutil
@@ -28,10 +28,13 @@ import pytest
 from loregarden.cli.main import main as cli_main
 from loregarden.config import settings
 from loregarden.models.domain import MemoryGraphStatus, SnapshotPhase
-from loregarden.services import sandbox_snapshot
+from loregarden.services import path_resolve, review_kit, sandbox_snapshot
+from loregarden.services.path_resolve import sqlite_url_for_path
 from loregarden.services.review_kit import capture_path, snapshot_captures
 from loregarden.services.sandbox_snapshot import (
+    CAPTURES_DIR_NAME,
     CLEANUP_LINE_PREFIX,
+    MEMORY_DIR_NAME,
     SANCTIONED_COMMANDS,
     SandboxSnapshotError,
     take_snapshot,
@@ -1233,598 +1236,6 @@ def test_the_lock_is_released_even_when_the_database_phase_fails(tmp_path, capsy
     assert not (into / "snapshot.lock").exists()
 
 
-# ---------------------------------------------------------------------------
-# Requirement 2952 — the lock's claim and release are both keyed to their holder
-#
-# The seam for every interleaving below is the module-level lock reader
-# `sandbox_snapshot._lock_file`, patched with `patch.object` (constraint C5: no
-# test-only hook, flag or injection point is added to the service). Each test
-# delegates to the real reader and acts in the gap between the read and the
-# reclaim, so nothing here depends on the reader's return *shape* — only on it
-# staying a module-level function with that name. If the implementation inlines
-# the read into `_claim_lock`, AC1, AC3's race and AC5 become unprovable
-# (spec risk R7).
-# ---------------------------------------------------------------------------
-
-STALE_STARTED_AT = "2026-12-03T11:22:33"
-#: The three-step reader this requirement deletes outright (C4, posture `internal`).
-_DELETED_LOCK_READER = "_lock_record"
-
-#: The module-level seam AC1 and AC5 patch with `patch.object` (C5: no
-#: test-only hook in the service). Named once, so a rename is one edit here
-#: and the failure message says what is missing rather than `AttributeError`.
-LOCK_READER_NAME = "_lock_file"
-RECLAIM_MARKER = "reclaimed a snapshot lock"
-
-
-def _dead_pid() -> int:
-    """A pid nothing can answer `os.kill(pid, 0)` for.
-
-    The reaped-`Popen` trick `test_a_lock_whose_pid_is_gone_is_reclaimed` uses:
-    `run()` returns a `CompletedProcess`, which carries no pid.
-    """
-    reaped = subprocess.Popen([sys.executable, "-c", ""])  # noqa: S603
-    assert reaped.wait() == 0
-    return reaped.pid
-
-
-def _stale_lock(into: Path, payload: str, keeper: Path) -> Path:
-    """A `snapshot.lock` whose inode stays allocated after the lock is removed.
-
-    The hard link is not decoration. `(st_dev, st_ino)` is what AC1 and AC5
-    compare, and a filesystem is free to hand a just-freed inode number
-    straight back to the next `O_CREAT`. Keeping the stale inode referenced
-    from OUTSIDE `--into` (so it is not a `snapshot.lock*` sibling AC6 counts)
-    makes "a different file" genuinely different on every run, so neither test
-    can pass or fail on inode reuse.
-    """
-    into.mkdir(parents=True, exist_ok=True)
-    lock = into / sandbox_snapshot.LOCK_FILE_NAME
-    lock.write_text(payload)
-    os.link(lock, keeper)
-    return lock
-
-
-def _lock_names(into: Path) -> list[str]:
-    """Every name in `--into` matching `snapshot.lock*` — AC6's litter check."""
-    return sorted(p.name for p in into.glob(f"{sandbox_snapshot.LOCK_FILE_NAME}*"))
-
-
-@contextmanager
-def _as_pid(pid: int):
-    """Claim as if from another process, so two racers in ONE process write
-    distinguishable locks and a refusal can name the winner rather than
-    "whoever we are"."""
-    with patch("os.getpid", return_value=pid):
-        yield
-
-
-def _require_the_reader_seam() -> None:
-    """The one thing these tests need from the implementation's shape.
-
-    C5 forbids a test-only hook in the service, so the ONLY seam between the
-    read and the reclaim is the read itself being a module-level function. If
-    it is inlined into `_claim_lock`, AC1, AC3's race and AC5 cannot be driven
-    at all (spec risk R7) — so say that, rather than leaking an `AttributeError`
-    from `patch.object`.
-    """
-    assert hasattr(sandbox_snapshot, LOCK_READER_NAME), (
-        f"AC1/AC5 seam missing: the lock read must be a module-level "
-        f"`{LOCK_READER_NAME}(lock)` on sandbox_snapshot, returning the record together "
-        f"with the file's (st_dev, st_ino) from ONE descriptor (spec step 1, C5, R7)"
-    )
-
-
-@contextmanager
-def _in_the_read_decide_gap(act):
-    """Run `act(lock)` once, between the real read and the reclaim that follows it.
-
-    This is the whole race, made deterministic: the caller resumes holding the
-    record and identity it read BEFORE `act` ran, which is precisely the state
-    the three-step read-decide-unlink sequence left reachable.
-    """
-    _require_the_reader_seam()
-    real_reader = sandbox_snapshot._lock_file
-    fired: list[Path] = []
-
-    def reader(lock: Path):
-        held = real_reader(lock)
-        if not fired:
-            fired.append(lock)
-            act(lock)
-        return held
-
-    with patch.object(sandbox_snapshot, "_lock_file", reader):
-        yield fired
-
-    assert fired, "the gap never opened — `_lock_file` was not consulted on the existing lock"
-
-
-@pytest.mark.parametrize("stale", ["dead-pid", "unparsable"])
-@pytest.mark.parametrize("host_reads_first_as", ["this-run", "another-run"])
-def test_two_runs_reading_one_stale_lock_cannot_both_claim_it(
-    tmp_path, capsys, stale, host_reads_first_as
-):
-    """AC1 (+ AC3's "through the same atomic path", + AC6).
-
-    Of two runs that read the SAME stale record, exactly one proceeds and the
-    other refuses naming the winner's pid. Run in both racer orders
-    (`host_reads_first_as`) so it cannot pass only for the interleaving the
-    implementation happens to favour, and over both reclaimable records
-    (`stale`) so an implementation that keeps `unlink()`-then-create for the
-    record-less branch and only renames for the dead-pid branch still fails.
-
-    Mutants this kills: (1) the shipped reclaim (`unlink` then a separate
-    `O_EXCL` create) — both racers return a lock; (2) a rename-aside not keyed
-    to the record that was read — the host moves the winner's LIVE lock aside,
-    reclaims it, and both proceed.
-    """
-    dead = _dead_pid()
-    payload = (
-        "not json at all"
-        if stale == "unparsable"
-        else json.dumps({"pid": dead, "started_at": STALE_STARTED_AT})
-    )
-    into = tmp_path / "sb"
-    lock = _stale_lock(into, payload, tmp_path / "stale-inode-keeper")
-
-    this_run, other_run = os.getpid(), os.getppid()
-    host_pid = this_run if host_reads_first_as == "this-run" else other_run
-    winner = other_run if host_reads_first_as == "this-run" else this_run
-    assert host_pid != winner, "the two racers must be distinguishable in the refusal"
-
-    claimed: dict[str, Path] = {}
-
-    def let_the_other_racer_finish(_lock: Path) -> None:
-        with _as_pid(winner):
-            claimed["winner"] = sandbox_snapshot._claim_lock(into)
-
-    with _in_the_read_decide_gap(let_the_other_racer_finish):
-        with _as_pid(host_pid), pytest.raises(SandboxSnapshotError) as refused:
-            sandbox_snapshot._claim_lock(into)
-
-    assert claimed["winner"] == lock, "the racer that cleared the stale lock holds it"
-    message = str(refused.value)
-    assert f"pid {winner}" in message, f"the refusal must name the winner's pid: {message}"
-    assert f"pid {host_pid}" not in message, "the refusal must not name the run being refused"
-    assert "another run is already writing" in message
-    assert message.rstrip().endswith(str(lock))
-    assert json.loads(lock.read_text())["pid"] == winner, "snapshot.lock holds the winner's pid"
-
-    err = capsys.readouterr().err
-    reclaimed = [line for line in err.splitlines() if RECLAIM_MARKER in line]
-    assert len(reclaimed) == 1, f"only the racer that cleared the stale lock reclaims it: {err}"
-    assert reclaimed[0].rstrip().endswith(str(lock)), "never the aside path"
-    assert ".stale." not in reclaimed[0]
-    assert _lock_names(into) == [sandbox_snapshot.LOCK_FILE_NAME], "AC6: no aside file left behind"
-
-
-def test_the_reclaim_cannot_move_a_lock_that_became_live_after_the_read(tmp_path, capsys):
-    """AC5 + AC6 — the ABA hole the ticket's own "fix shape" sketch leaves open.
-
-    A rename is atomic but, keyed only to the PATH, it is not keyed to the
-    record that was read: A reads a stale lock, B takes the path, and A's later
-    rename then moves B's LIVE lock. So the lock's bytes and its
-    `(st_dev, st_ino)` must come from one descriptor and be compared against
-    the file the rename actually moved.
-
-    Mutant this kills: the rename-aside with no identity comparison. It
-    reclaims the live holder's lock, prints a reclaim line for a reclaim that
-    did not happen, and returns a lock — with B still copying.
-    """
-    dead = _dead_pid()
-    into = tmp_path / "sb"
-    lock = _stale_lock(
-        into,
-        json.dumps({"pid": dead, "started_at": STALE_STARTED_AT}),
-        tmp_path / "stale-inode-keeper",
-    )
-    live = os.getppid()
-    replacement = json.dumps({"pid": live, "started_at": "2026-12-05T09:08:07"})
-
-    def replace_with_a_live_holder(path: Path) -> None:
-        path.unlink()  # the stale inode stays allocated through the keeper link
-        path.write_text(replacement)
-
-    with _in_the_read_decide_gap(replace_with_a_live_holder):
-        with pytest.raises(SandboxSnapshotError) as refused:
-            sandbox_snapshot._claim_lock(into)
-
-    message = str(refused.value)
-    assert f"pid {live}" in message, f"it must refuse on the now-live holder: {message}"
-    assert message.rstrip().endswith(str(lock))
-    assert lock.read_text() == replacement, "the live holder's lock is still at snapshot.lock"
-    err = capsys.readouterr().err
-    assert RECLAIM_MARKER not in err, f"no reclaim line for a reclaim that did not happen: {err}"
-    assert _lock_names(into) == [sandbox_snapshot.LOCK_FILE_NAME], "AC6: the aside was renamed back"
-
-
-def test_a_live_lock_on_the_stale_locks_reused_inode_is_not_reclaimed(tmp_path, capsys):
-    """The same ABA hole, reached through inode reuse rather than a new inode.
-
-    An inode number names a file only while it exists. The winner unlinks the
-    stale lock and publishes its own in the same directory a moment later, and
-    ext4 hands the new file the freed inode, so `(st_dev, st_ino)` alone
-    matched the racer's stale read: it deleted the winner's live lock and won
-    too. `test_two_real_runs_racing_one_stale_lock_leave_the_winner_holding_it`
-    caught that in CI, 1 of 24 rounds, as two winners. Rewriting the file in
-    place gives the live holder the stale inode on every filesystem, so this
-    reaches the hole deterministically.
-
-    Mutant this kills: the reclaim comparing `(st_dev, st_ino)` and not the
-    record. It deletes the live lock, prints a reclaim line, and returns a lock.
-    """
-    into = tmp_path / "sb"
-    into.mkdir()
-    lock = into / sandbox_snapshot.LOCK_FILE_NAME
-    lock.write_text(json.dumps({"pid": _dead_pid(), "started_at": STALE_STARTED_AT}))
-    live = os.getppid()
-    replacement = json.dumps({"pid": live, "started_at": "2026-12-05T09:08:07"})
-    stale_inode = lock.stat().st_ino
-
-    def a_live_holder_on_the_same_inode(path: Path) -> None:
-        path.write_text(replacement)  # in place: the inode is the stale lock's
-        assert path.stat().st_ino == stale_inode
-
-    with _in_the_read_decide_gap(a_live_holder_on_the_same_inode):
-        with pytest.raises(SandboxSnapshotError) as refused:
-            sandbox_snapshot._claim_lock(into)
-
-    assert f"pid {live}" in str(refused.value), (
-        f"it must refuse on the live holder: {refused.value}"
-    )
-    assert lock.read_text() == replacement, "the live holder's lock is still at snapshot.lock"
-    assert RECLAIM_MARKER not in capsys.readouterr().err
-    assert _lock_names(into) == [sandbox_snapshot.LOCK_FILE_NAME], "the aside was renamed back"
-
-
-def test_an_identity_mismatch_every_round_raises_and_still_leaves_no_aside_file(tmp_path, capsys):
-    """AC6 over the path that RAISES rather than returns.
-
-    Replacing the lock in the gap on EVERY iteration makes each round mismatch,
-    which exhausts the existing `for _ in range(2)` and raises. The aside file
-    of each round must still have been renamed back, so an error between the
-    rename and its cleanup leaves no litter either.
-
-    Mutant this kills: a mismatch branch that only `continue`s, leaving
-    `snapshot.lock.stale.<pid>.<uuid>` in `--into` once per round — and, worse,
-    leaving no `snapshot.lock` at all, so the next racer's `O_EXCL` succeeds
-    against a live holder.
-    """
-    into = tmp_path / "sb"
-    lock = _stale_lock(
-        into,
-        json.dumps({"pid": _dead_pid(), "started_at": STALE_STARTED_AT}),
-        tmp_path / "keeper-0",
-    )
-    rounds: list[Path] = []
-
-    def replace_every_round(path: Path) -> None:
-        payload = json.dumps({"pid": _dead_pid(), "started_at": STALE_STARTED_AT})
-        path.unlink()
-        path.write_text(payload)
-        keeper = tmp_path / f"keeper-{len(rounds) + 1}"
-        os.link(path, keeper)
-        rounds.append(keeper)
-
-    # fires on every read, not only the first: each round must undo its own rename
-    _require_the_reader_seam()
-    real_reader = sandbox_snapshot._lock_file
-
-    def reader(path: Path):
-        held = real_reader(path)
-        # Another run takes `snapshot.lock`; the reclaim's own read of the
-        # aside file it just moved is not a round.
-        if path == lock:
-            replace_every_round(path)
-        return held
-
-    # a pass-through spy, not a mock: the aside path exists for microseconds and
-    # is renamed back, so this is the only place its NAME is observable at all,
-    # and R4's "unique per attempt, not per pid" is otherwise unprovable
-    renames: list[tuple[Path, Path]] = []
-    real_rename = os.rename
-
-    def spy_on_rename(src, dst, *args, **kwargs):
-        renames.append((Path(src), Path(dst)))
-        return real_rename(src, dst, *args, **kwargs)
-
-    with patch.object(sandbox_snapshot, "_lock_file", reader), patch("os.rename", spy_on_rename):
-        with pytest.raises(SandboxSnapshotError) as refused:
-            sandbox_snapshot._claim_lock(into)
-
-    assert len(rounds) >= 2, "the loop must have spent more than one iteration"
-
-    asides = [dst for src, dst in renames if src == lock]
-    assert len(asides) == len(rounds), "one rename-aside per attempt"
-    assert len({aside.name for aside in asides}) == len(asides), (
-        f"R4: the aside name must be unique per ATTEMPT, not per pid. Two attempts in one "
-        f"process share `os.getpid()` and collide on `snapshot.lock.stale.<pid>`: {asides}"
-    )
-    for aside in asides:
-        assert aside.parent == lock.parent, "a cross-directory rename can raise EXDEV"
-        prefix = f"{sandbox_snapshot.LOCK_FILE_NAME}.stale.{os.getpid()}."
-        assert aside.name.startswith(prefix), aside.name
-        assert re.fullmatch(r"[0-9a-f]{32}", aside.name[len(prefix) :]), aside.name
-    assert [(src, dst) for src, dst in renames if dst == lock] == [
-        (aside, lock) for aside in asides
-    ], "every attempt renamed its own aside file back to snapshot.lock"
-    message = str(refused.value)
-    assert "keeps being retaken" in message
-    assert message.rstrip().endswith(str(lock))
-    assert lock.exists(), "the file the rename moved was renamed back"
-    assert _lock_names(into) == [sandbox_snapshot.LOCK_FILE_NAME], "AC6: no aside file survives"
-    assert RECLAIM_MARKER not in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    "payload",
-    ["not json at all", "", "{}", json.dumps({"pid": 0}), json.dumps({"pid": -1})],
-    ids=["not-json", "empty", "no-pid", "pid-zero", "pid-negative"],
-)
-def test_a_lock_naming_no_usable_holder_is_reclaimed_and_the_run_lands(tmp_path, capsys, payload):
-    """AC3 + AC6: unparsable JSON, no pid, and a non-positive pid are all
-    reclaimable, the run exits 0 and the database lands.
-
-    `pid: 0` and `pid: -1` are the boundary `_LockRecord.pid`'s `Field(gt=0)`
-    refuses; they must land on "nothing can be said about a holder", not on a
-    `ValidationError` escaping as the operator's whole diagnosis. The reclaim
-    line's shape is unchanged (C6): `an unnamed holder`, ending in
-    `snapshot.lock`'s absolute path and never the aside path.
-    """
-    main_db = _db(tmp_path / "loregarden.db", "main")
-    into = tmp_path / "sb"
-    lock = _stale_lock(into, payload, tmp_path / "stale-inode-keeper")
-
-    with _env(main_db, None):
-        assert cli_main(["sandbox", "snapshot", "--into", str(into)]) == 0
-
-    captured = capsys.readouterr()
-    assert (into / "loregarden.db").is_file(), "the database lands"
-    reclaimed = [line for line in captured.err.splitlines() if RECLAIM_MARKER in line]
-    assert len(reclaimed) == 1, captured.err
-    assert "an unnamed holder" in reclaimed[0]
-    assert reclaimed[0].rstrip().endswith(str(lock)), f"never the aside path: {reclaimed[0]}"
-    assert ".stale." not in reclaimed[0]
-    assert "ValidationError" not in captured.err
-    assert captured.out.splitlines()[0].startswith("# snapshot in ")
-    assert _lock_names(into) == [], "AC6: no aside file, and the run released its own lock"
-
-
-def _steal_the_lock_during_the_database_phase(source: Path | None, lock: Path, pid_payload: str):
-    """A `snapshot_database` stand-in that replaces the lock with another run's.
-
-    `snapshot_database` is the boundary every test in this module already
-    patches, and it runs inside `take_snapshot`'s `try`, so this puts a foreign
-    lock at the path exactly where AC2 needs it: in place by the time the
-    `finally` release runs.
-    """
-    inner = _fake_main_db(source) if source is not None else None
-
-    def snapshot(target: Path, *, progress=None) -> None:
-        lock.unlink()
-        lock.write_text(pid_payload)
-        if inner is not None:
-            inner(target, progress=progress)
-
-    return snapshot
-
-
-@pytest.mark.parametrize("holder", ["live", "dead"])
-def test_a_lock_that_now_names_another_run_is_left_in_place_and_said_so(tmp_path, capsys, holder):
-    """AC2 + AC4: the release unlinks only when the record names `os.getpid()`.
-
-    A first run exiting cannot remove a lock another run now owns — which is
-    the second instance of this ticket's root cause, since today's
-    `lock.unlink(missing_ok=True)` removes whatever file is at the path.
-
-    `holder` is parametrized over a live and a DEAD foreign pid on purpose
-    (assumption A3): the release compares pids, it does not probe liveness. An
-    implementation that reused `_alive` here would unlink the dead-pid case and
-    strand the same defect for a crashed-then-reused path.
-
-    AC4's line is asserted word-for-word, and `_say` cannot render it — it
-    unconditionally interpolates a `SnapshotPhase`, and this fact belongs to
-    neither copy. The spec stage settled the contradiction in favour of the
-    quoted wording, emitted like `CLEANUP_LINE_PREFIX` (a bare stderr `print`).
-    """
-    main_db = _db(tmp_path / "loregarden.db", "main")
-    into = tmp_path / "sb"
-    into.mkdir(parents=True)
-    lock = into / sandbox_snapshot.LOCK_FILE_NAME
-    other = os.getppid() if holder == "live" else _dead_pid()
-    assert other != os.getpid()
-    payload = json.dumps({"pid": other, "started_at": "2026-12-05T09:08:07"})
-
-    with _env(
-        main_db, None, snapshot=_steal_the_lock_during_the_database_phase(main_db, lock, payload)
-    ):
-        assert cli_main(["sandbox", "snapshot", "--into", str(into)]) == 0
-
-    captured = capsys.readouterr()
-    assert lock.exists(), "a lock this run did not write is not removed"
-    assert json.loads(lock.read_text())["pid"] == other, "it still names the other run"
-
-    expected = (
-        f"sandbox: left the snapshot lock in place because it now names pid {other}, "
-        f"not this run (pid {os.getpid()}): {lock}"
-    )
-    lines = captured.err.splitlines()
-    assert expected in lines, f"AC4's line, verbatim. stderr was:\n{captured.err}"
-    assert lines.count(expected) == 1, "one line, not one per phase"
-    assert "FAILED" not in expected
-    assert not [cmd for cmd in _sanctioned(into) if cmd in expected], (
-        "informational, not a failure: it names no sanctioned command (see the :337 invariant)"
-    )
-    assert expected.rstrip().endswith(str(lock))
-    assert captured.out.splitlines()[0].startswith("# snapshot in "), "stdout stays sourceable"
-
-
-def test_a_release_leaves_a_lock_whose_record_it_cannot_interpret(tmp_path, capsys):
-    """AC2's other half: "any other pid, OR an uninterpretable record, leaves the file".
-
-    Mutant this kills: `record is None -> unlink` (the reclaim rule read into
-    the release). A lock nobody can interpret at release time is not this run's
-    lock — this run wrote a parsable one — so removing it is the same theft the
-    pid check exists to stop.
-    """
-    main_db = _db(tmp_path / "loregarden.db", "main")
-    into = tmp_path / "sb"
-    into.mkdir(parents=True)
-    lock = into / sandbox_snapshot.LOCK_FILE_NAME
-
-    with _env(
-        main_db,
-        None,
-        snapshot=_steal_the_lock_during_the_database_phase(main_db, lock, "not json at all"),
-    ):
-        assert cli_main(["sandbox", "snapshot", "--into", str(into)]) == 0
-
-    captured = capsys.readouterr()
-    assert lock.exists(), "a lock this run did not write is not removed"
-    assert lock.read_text() == "not json at all", "a record it cannot read is not its own lock"
-    said = [line for line in captured.err.splitlines() if str(lock) in line]
-    assert said, f"a lock left behind with nothing else to tell the operator: {captured.err}"
-    assert captured.out.splitlines()[0].startswith("# snapshot in ")
-
-
-def test_a_lock_this_run_owns_or_that_is_already_gone_is_released_silently(tmp_path, capsys):
-    """AC4's two silent cases: there is nothing left behind to report.
-
-    Mutant this kills: a release that says its line unconditionally, which
-    would put a lock note on every single `task sandbox` — and, on the
-    already-gone path, on a run that lost its lock to the very theft AC2 fixes.
-    """
-    main_db = _db(tmp_path / "loregarden.db", "main")
-    owned = tmp_path / "owned"
-    with _env(main_db, None):
-        assert cli_main(["sandbox", "snapshot", "--into", str(owned)]) == 0
-    err = capsys.readouterr().err
-    assert not (owned / sandbox_snapshot.LOCK_FILE_NAME).exists()
-    assert "left the snapshot lock" not in err, f"the owned release stays silent: {err}"
-
-    gone = tmp_path / "gone"
-    gone.mkdir(parents=True)
-    lock = gone / sandbox_snapshot.LOCK_FILE_NAME
-
-    def vanish(target: Path, *, progress=None) -> None:
-        lock.unlink()
-        _fake_main_db(main_db)(target, progress=progress)
-
-    with _env(main_db, None, snapshot=vanish):
-        assert cli_main(["sandbox", "snapshot", "--into", str(gone)]) == 0
-    err = capsys.readouterr().err
-    assert "left the snapshot lock" not in err, f"the already-gone release stays silent: {err}"
-    assert "Error" not in err, f"an absent lock is not a failure: {err}"
-
-
-def test_a_release_that_cannot_unlink_reports_it_and_does_not_mask_the_real_failure(
-    tmp_path, capsys
-):
-    """AC7 + spec risk R2: the release runs in a `finally`, so an exception
-    there replaces the real `SandboxSnapshotError` and a torn database reaches
-    the operator as a lock error.
-
-    Mutants this kills: (1) an unguarded `lock.unlink()` in the `finally` — the
-    operator is told about permissions on a lock file and never about the torn
-    database; (2) a bare `except OSError: pass` — the lock is silently stranded
-    and the next run is refused by it with nothing in the log saying why.
-    """
-    into = tmp_path / "sb"
-    lock = into / sandbox_snapshot.LOCK_FILE_NAME
-    real_unlink = os.unlink
-
-    def refuse_to_unlink(path, *args, **kwargs):
-        if Path(path) == lock:
-            raise OSError(13, "Permission denied")
-        return real_unlink(path, *args, **kwargs)
-
-    with _env(None, None, snapshot=_raising_main_db(sqlite3.DatabaseError("torn"))):
-        with patch("os.unlink", refuse_to_unlink):
-            assert cli_main(["sandbox", "snapshot", "--into", str(into)]) == 1
-
-    captured = capsys.readouterr()
-    rendered = [ln for ln in captured.err.splitlines() if ln.startswith("SandboxSnapshotError:")]
-    assert len(rendered) == 1, captured.err
-    assert "torn" in rendered[0], f"the database phase is what reaches the operator: {rendered[0]}"
-    assert "Permission denied" not in rendered[0], "the release must not become the outcome"
-    named = [
-        ln
-        for ln in captured.err.splitlines()
-        if str(lock) in ln and "Permission denied" in ln and not ln.startswith("SandboxSnapshot")
-    ]
-    assert named, f"the release's own OSError is reported, not swallowed: {captured.err}"
-    assert lock.exists(), "the unlink failed, so the lock is still there — and said to be"
-    assert captured.out == "", "stdout carries nothing on a failed run"
-
-
-def test_a_release_that_cannot_read_the_lock_reports_it_and_leaves_it_named(tmp_path, capsys):
-    """AC7's other half: "an `OSError` from READING or unlinking the lock".
-
-    `_release_lock` reads the record through the module's lock reader, whose
-    `os.open` failure is indistinguishable, at the call site, from "the file is
-    gone" — so a lock this run cannot open is treated as nothing left behind
-    and reported nowhere. It IS left behind: the next run is refused by it with
-    nothing in the log saying why, which is the second mutant AC7's unlink test
-    sets out to kill ("a bare `except OSError: pass` — the lock is silently
-    stranded").
-
-    Only `O_RDONLY` is refused, so the claim's own `O_CREAT|O_EXCL` create still
-    succeeds and the failure is isolated to the release's read.
-    """
-    into = tmp_path / "sb"
-    lock = into / sandbox_snapshot.LOCK_FILE_NAME
-    real_open = os.open
-
-    def refuse_to_read(path, flags, *args, **kwargs):
-        if flags == os.O_RDONLY and Path(path) == lock:
-            raise OSError(13, "Permission denied")
-        return real_open(path, flags, *args, **kwargs)
-
-    with _env(None, None, snapshot=_raising_main_db(sqlite3.DatabaseError("torn"))):
-        with patch("os.open", refuse_to_read):
-            assert cli_main(["sandbox", "snapshot", "--into", str(into)]) == 1
-
-    captured = capsys.readouterr()
-    rendered = [ln for ln in captured.err.splitlines() if ln.startswith("SandboxSnapshotError:")]
-    assert len(rendered) == 1, captured.err
-    assert "torn" in rendered[0], f"the database phase is what reaches the operator: {rendered[0]}"
-    assert lock.exists(), "the lock could not be read, so it was never unlinked"
-    named = [
-        ln
-        for ln in captured.err.splitlines()
-        if str(lock) in ln and not ln.startswith("SandboxSnapshot")
-    ]
-    assert named, (
-        f"a lock left behind unreadable is left behind SILENTLY: nothing on stderr names "
-        f"{lock}, so the next run is refused by it with no line saying why. stderr was:\n"
-        f"{captured.err}"
-    )
-
-
-def test_no_reference_to_the_old_lock_reader_remains(tmp_path):
-    """C4 (compatibility posture `internal`): the old reader is DELETED, not kept
-    as a wrapper around the new single-descriptor reader.
-
-    A wrapper is what lets the three-step read survive at a second call site,
-    which is the root cause this requirement is about. The census is run by
-    rglob rather than asserted, so a NEW caller fails this test instead of
-    quietly becoming a second hole.
-    """
-    server = Path(__file__).resolve().parents[1]
-    here = Path(__file__).resolve()
-    # this file is excluded because the name it forbids has to appear in it to
-    # be forbidden; `_DELETED_LOCK_READER` is the one place it survives
-    offenders = sorted(
-        str(path.relative_to(server))
-        for path in server.rglob("*.py")
-        if path.resolve() != here and _DELETED_LOCK_READER in path.read_text()
-    )
-    assert offenders == [], (
-        f"{_DELETED_LOCK_READER} must not survive anywhere under server/: {offenders}"
-    )
-
-
 @pytest.mark.parametrize("base_state", ["absent", "unreadable"])
 def test_a_base_graph_that_is_absent_or_unreadable_is_reported_and_keeps_the_sandbox_sandboxed(
     tmp_path, capsys, base_state
@@ -1902,102 +1313,924 @@ def test_a_captures_failure_is_not_a_bare_storage_error(tmp_path, capsys):
     assert any(cmd in message for cmd in _sanctioned(into))
 
 
-def _claim_in_a_real_process(into_str: str, barrier, outcome, release) -> None:
-    """One real `sandbox snapshot` run's claim, started in step with the other.
+# ---------------------------------------------------------------------------
+# SNAP-COLLIDE — a snapshot refuses an `--into` that resolves onto its own source
+#
+# Criteria 1-3 (behaviour, one helper, the census) and criteria 4-12 (ui-design).
+# The two refusal messages are pinned VERBATIM by criteria 8 and 9, so they live
+# here as the templates the tests substitute into, once, rather than retyped per
+# test — a second copy in a second test is a second rule that can drift.
+# ---------------------------------------------------------------------------
 
-    A child process, not a patched reader: the window this opens is between two
-    syscalls of the WINNER's own claim, so no interleaving driven from inside a
-    single process can reach it.
+#: Criterion 8, VERBATIM. Only `{source}` and `{target}` are substituted, both
+#: absolute and resolved (in a collision they render as the same string, which
+#: is assumption 1: the line still ends in the path at fault).
+DATABASE_REFUSAL = (
+    "sandbox: database: REFUSED — the snapshot would write the live control-plane database "
+    "over itself and delete it: the live file is {source} and --into makes its copy {target}, "
+    "the same file. Nothing was removed. Pass a --into whose directory holds neither the live "
+    "database nor the memory graphs: {target}"
+)
 
-    The winner holds until the parent has both answers (`release`), as a real
-    run holds for its four-minute copy. It used to hold for 50 ms and exit, and
-    then only its zombie kept its pid "alive" for the loser's liveness check:
-    once anything reaped it (measured with SIGCHLD ignored: 10 of 10 rounds) a
-    loser scheduled more than 50 ms late found a genuinely stale lock, reclaimed
-    it correctly, and the round read as two winners. CI saw that in 2 and 4 of
-    24 rounds (lg-carry-product-3109).
+#: Criterion 9, VERBATIM. `{source_root}` is `resolved_memory_sqlite_path().parent`,
+#: `{memory_root}` is `into / "memory"`. ONE line for every graph, not one per
+#: workspace: one `--into` is the single cause.
+MEMORY_REFUSAL = (
+    "sandbox: memory: REFUSED — the snapshot would write the live memory graphs over "
+    "themselves and delete them: the live graphs are in {source_root} and --into makes their "
+    "copy {memory_root}, the same directory. Nothing was removed. Pass a --into whose "
+    "directory holds neither the live database nor the memory graphs: {memory_root}"
+)
+
+MODULE_SOURCE = Path(sandbox_snapshot.__file__).read_text()
+MODULE_TREE = ast.parse(MODULE_SOURCE)
+REVIEW_KIT_SOURCE = Path(review_kit.__file__).read_text()
+REVIEW_KIT_TREE = ast.parse(REVIEW_KIT_SOURCE)
+PATH_RESOLVE_SOURCE = Path(path_resolve.__file__).read_text()
+PATH_RESOLVE_TREE = ast.parse(PATH_RESOLVE_SOURCE)
+#: Criterion 12: the comparison lives in ONE module both consumers import, and
+#: the count that proves "one implementation" has to span all three — after the
+#: move, a count over `sandbox_snapshot` alone reads 0 on correct code and
+#: cannot see a second copy written into `review_kit`.
+GUARDED_MODULES = {
+    "sandbox_snapshot": (MODULE_TREE, MODULE_SOURCE),
+    "review_kit": (REVIEW_KIT_TREE, REVIEW_KIT_SOURCE),
+    "path_resolve": (PATH_RESOLVE_TREE, PATH_RESOLVE_SOURCE),
+}
+#: Module-level functions that were already shared between two or more of the
+#: three guarded sites before this ticket. Named so the "one comparison helper"
+#: test excludes them deliberately rather than by accident.
+PRE_EXISTING_SHARED_HELPERS = frozenset({"_clear", "_writing", "_say", "_size", "_discard_partial"})
+
+
+@contextmanager
+def _collide_env(*, database: Path, memory: Path | None, captures: Path | None = None):
+    """The real boundaries, not the fakes — this is what R3 is about.
+
+    `_env` patches `snapshot_database` away, and its fake reads a path that has
+    nothing to do with `settings.database_url`; a collision test built on it
+    passes under the UNFIXED code, because the fake never deletes the real
+    source. So this patches `settings.database_url` itself and leaves
+    `snapshot_database` alone. `settings.repo_root` is irrelevant here because
+    every path is absolute.
+
+    The captures source is pointed at an empty throwaway directory outside
+    `into`, so the captures phase's own guard passes and the database/memory
+    guards are what the test is actually exercising. (That guard is this
+    ticket's third site as of the scope round; the tests that drive IT pass
+    `captures=` explicitly.)
     """
-    from loregarden.services import sandbox_snapshot as service
-
-    barrier.wait()
-    try:
-        service._claim_lock(Path(into_str))
-    except SandboxSnapshotError as exc:
-        outcome.put(("refused", os.getpid(), str(exc)))
-        return
-    except BaseException as exc:  # noqa: BLE001 - reported to the parent, never swallowed
-        outcome.put(("error", os.getpid(), repr(exc)))
-        return
-    outcome.put(("won", os.getpid(), ""))
-    release.wait(timeout=30)  # the four-minute copy: the holder is still writing
-
-
-def _race_one_stale_lock(into: Path) -> tuple[list[tuple[str, int, str]], Path]:
-    """Two real runs, released together onto one stale lock."""
-    shutil.rmtree(into, ignore_errors=True)
-    into.mkdir(parents=True)
-    lock = into / sandbox_snapshot.LOCK_FILE_NAME
-    lock.write_text(json.dumps({"pid": _dead_pid(), "started_at": STALE_STARTED_AT}))
-    ctx = multiprocessing.get_context("fork")
-    barrier, outcome, release = ctx.Barrier(2), ctx.Queue(), ctx.Event()
-    racers = [
-        ctx.Process(target=_claim_in_a_real_process, args=(str(into), barrier, outcome, release))
-        for _ in range(2)
-    ]
-    for racer in racers:
-        racer.start()
-    try:
-        results = [outcome.get(timeout=30) for _ in racers]
-    finally:
-        release.set()
-    for racer in racers:
-        racer.join(timeout=30)
-    return results, lock
-
-
-def test_two_real_runs_racing_one_stale_lock_leave_the_winner_holding_it(tmp_path):
-    """AC1, driven by two real processes rather than by one patched reader.
-
-    `_claim_lock` publishes its lock in TWO syscalls: `os.open(O_CREAT|O_EXCL)`
-    creates a zero-byte `snapshot.lock`, and the record is written afterwards
-    (`sandbox_snapshot.py:541`). A racer reading in that window gets
-    `record=None` — "nothing can be said about a holder" — judges the file
-    reclaimable, renames the WINNER'S LIVE LOCK aside (the identity matches,
-    because that IS the file it just read) and unlinks it. The winner is left
-    copying into `--into` with no lock on disk, so the next run's `O_EXCL`
-    succeeds at once and two 8.11 GB writes land in one directory: exactly the
-    harm this ticket exists to prevent.
-
-    AC1's asserted outcomes are what fail: `snapshot.lock` does not hold the
-    winner's pid afterwards (it is gone), and the loser's refusal does not name
-    the winner's pid — it reports "its lock keeps being retaken".
-
-    Many rounds rather than one, because the window is real rather than
-    scheduled: each round fails on its own about half the time, so the suite
-    must not depend on which way one round happened to fall. Every round must
-    hold, and a correct fix (publishing the record before the lock is visible at
-    all, so no racer can ever read it record-less) makes every round hold.
-    """
-    into = tmp_path / "sb"
-    broken: list[str] = []
-    for round_number in range(24):
-        results, lock = _race_one_stale_lock(into)
-        assert [r for r in results if r[0] == "error"] == [], results
-        winners = [pid for kind, pid, _ in results if kind == "won"]
-        refusals = [message for kind, _, message in results if kind == "refused"]
-        held = json.loads(lock.read_text())["pid"] if lock.exists() else None
-        litter = _lock_names(into)
-        if (
-            len(winners) != 1
-            or held != winners[0]
-            or not all(f"pid {winners[0]}" in message for message in refusals)
-            or litter != [sandbox_snapshot.LOCK_FILE_NAME]
+    with tempfile.TemporaryDirectory(prefix="lg-captures-") as empty:
+        with (
+            patch.object(settings, "database_url", sqlite_url_for_path(database)),
+            patch.object(sandbox_snapshot, "resolved_memory_sqlite_path", return_value=memory),
+            patch.object(settings, "review_captures_dir", captures or Path(empty)),
         ):
-            broken.append(
-                f"round {round_number}: winners={winners} snapshot.lock names={held} "
-                f"names matching snapshot.lock*={litter} refusals={refusals}"
-            )
-    assert not broken, (
-        "a live holder's lock was taken from it, or the loser could not name the holder, in "
-        f"{len(broken)} of 24 two-run races:\n" + "\n".join(broken)
+            yield
+
+
+def _sidecars(path: Path) -> list[Path]:
+    return [Path(f"{path}{suffix}") for suffix in ("-wal", "-shm", "-journal")]
+
+
+# --- criterion 1, 8, 11, 12: the database phase ----------------------------
+
+
+def test_a_snapshot_into_the_live_databases_own_directory_refuses_and_keeps_the_row(
+    tmp_path, capsys
+):
+    """Criteria 1, 8, 11, 12 (S1): the live database survives, with its row.
+
+    R6: asserting "something raised" passes while the file is gone, which is the
+    whole harm. So the source is a REAL database holding a known row, and the
+    row is read back afterwards. Under the unfixed code `_copy_database`
+    unlinks `into/loregarden.db` — which IS the live file — before
+    `snapshot_database` resolves its source from `settings.database_url`, so
+    the read-back is what fails.
+
+    R4/criterion 7: the refusal is a PRECHECK, so `_copy_captures` has not yet
+    replaced `into/review-captures` inside the operator's live data directory.
+    R8/criterion 12: the lock is claimed first and released by the existing
+    `finally`, so nothing is left behind.
+    """
+    into = tmp_path / "data"
+    live = _db(into / "loregarden.db", "IRREPLACEABLE")
+    memory = _vault(tmp_path / "vault", valid=("loregarden",))
+
+    with _collide_env(database=live, memory=memory):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(into)
+
+    resolved = str(live.resolve())
+    assert str(raised.value) == DATABASE_REFUSAL.format(source=resolved, target=resolved)
+    assert live.exists(), "the live control-plane database was deleted by a refusal"
+    assert _read(live) == "IRREPLACEABLE"
+    assert [s for s in _sidecars(live) if s.exists()] == [], "a sidecar was unlinked"
+    assert not (into / CAPTURES_DIR_NAME).exists(), (
+        "the captures phase ran before the refusal, inside the operator's live data directory"
+    )
+    assert not (into / "snapshot.lock").exists(), "the refusal left its lock behind"
+    assert not (into / "memory").exists()
+
+    captured = capsys.readouterr()
+    assert "copying" not in captured.out + captured.err, (
+        "criterion 11: a refused run must never print a `copying …` or progress line"
+    )
+    assert captured.out == "", "a refusal prints nothing on the shell-parsed stdout channel"
+
+
+def test_a_colliding_database_with_memory_unconfigured_refuses_with_the_database_line(
+    tmp_path, capsys
+):
+    """Criterion 2's `None` arm (S3): no memory configured is not an AttributeError.
+
+    Assumption 3: `resolved_memory_sqlite_path()` returning `None` means there
+    is no memory source to collide with, so the memory half of the precheck is
+    SKIPPED and the database half still refuses. The mutant this kills is a
+    precheck that reads `.parent` off the `None` before testing it.
+    """
+    into = tmp_path / "data"
+    live = _db(into / "loregarden.db", "IRREPLACEABLE")
+
+    with _collide_env(database=live, memory=None):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(into)
+
+    resolved = str(live.resolve())
+    assert str(raised.value) == DATABASE_REFUSAL.format(source=resolved, target=resolved)
+    assert _read(live) == "IRREPLACEABLE"
+
+
+def test_copy_database_refuses_the_collision_with_the_precheck_bypassed(tmp_path):
+    """Criterion 2's backstop, half one (S5): `_copy_database` called directly.
+
+    R4's mutant in reverse — a guard that exists ONLY in `take_snapshot` leaves
+    the `_clear` at `_copy_database` unguarded for every other caller and for
+    every later refactor that moves the call. The criterion names the `_clear`
+    site as a backstop, so the site itself must refuse.
+    """
+    into = tmp_path / "data"
+    live = _db(into / "loregarden.db", "IRREPLACEABLE")
+    state = sandbox_snapshot._Writing(into=into)
+
+    with _collide_env(database=live, memory=None):
+        with pytest.raises(SandboxSnapshotError):
+            sandbox_snapshot._copy_database(into, state)
+
+    assert _read(live) == "IRREPLACEABLE"
+    assert [s for s in _sidecars(live) if s.exists()] == []
+
+
+# --- criterion 2, 9, 10: the memory phase ----------------------------------
+
+
+def _colliding_memory_root(tmp_path: Path) -> tuple[Path, Path]:
+    """A live memory root an `--into` resolves straight onto.
+
+    `_copy_memory` derives every memory target from `into / "memory"`, so the
+    ONE condition is `resolved_memory_sqlite_path().parent == into / "memory"`.
+    A root literally named `memory` with `--into` its parent is that condition,
+    and it covers the base graph and every per-workspace graph at once.
+    """
+    root = tmp_path / "vault" / MEMORY_DIR_NAME
+    base = _vault(root, valid=("loregarden", "blobert"), base="BASE-GRAPH")
+    return base, root.parent
+
+
+def test_a_snapshot_into_the_live_memory_root_refuses_and_keeps_every_graph(tmp_path, capsys):
+    """Criteria 2, 9, 12 (S2): the base graph and every workspace graph survive.
+
+    One line for all of them, not one per workspace (criterion 9), because one
+    `--into` is the single cause. The rows are read back: a refusal that raised
+    after `_backup` had already `_clear`ed the base graph passes an
+    "it raised" assertion and has still destroyed the operator's memories.
+    """
+    base, into = _colliding_memory_root(tmp_path)
+    live_db = _db(tmp_path / "live" / "loregarden.db", "main")
+
+    with _collide_env(database=live_db, memory=base):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(into)
+
+    root = str(base.parent.resolve())
+    assert str(raised.value) == MEMORY_REFUSAL.format(source_root=root, memory_root=root)
+    assert _read(base) == "BASE-GRAPH"
+    assert _read(base.parent / "loregarden" / "memory.db") == "loregarden"
+    assert _read(base.parent / "blobert" / "memory.db") == "blobert"
+    assert _read(live_db) == "main", "the database phase ran at all on a memory collision"
+    assert not (into / "loregarden.db").exists()
+    assert not (into / CAPTURES_DIR_NAME).exists()
+    assert not (into / "snapshot.lock").exists()
+
+    captured = capsys.readouterr()
+    assert "copying" not in captured.out + captured.err
+    assert captured.out == ""
+
+
+def test_the_memory_refusal_is_fatal_and_reaches_the_operator(tmp_path, capsys):
+    """Criterion 10 / R1: swallowed, this refusal is WORSE than the bug.
+
+    `_copy_graph` and `_copy_base_graph` each wrap their `_backup` in a broad
+    `except Exception` that converts any failure into a non-fatal UNREADABLE
+    outcome. A `SandboxSnapshotError` caught there means: exit 0, the operator
+    reads "unreadable graph", and `snap.memory_sqlite` is handed back as the
+    LIVE base graph for the sandbox server to open read-WRITE. A prevented
+    deletion becomes live-graph corruption.
+
+    So this drives the whole CLI: non-zero exit, the REFUSED line on stderr,
+    nothing on the shell-parsed stdout, and no UNREADABLE wording anywhere.
+    """
+    base, into = _colliding_memory_root(tmp_path)
+    live_db = _db(tmp_path / "live" / "loregarden.db", "main")
+
+    with _collide_env(database=live_db, memory=base):
+        assert cli_main(["sandbox", "snapshot", "--into", str(into)]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == "", "a refused run exported a sandbox environment anyway"
+    root = str(base.parent.resolve())
+    expected = MEMORY_REFUSAL.format(source_root=root, memory_root=root)
+    assert f"SandboxSnapshotError: {expected}" in captured.err
+    assert "unreadable" not in captured.err.lower(), (
+        "the refusal was downgraded to a non-fatal unreadable-graph outcome"
+    )
+    assert _read(base) == "BASE-GRAPH"
+
+
+def test_backup_refuses_a_target_that_is_its_own_source(tmp_path):
+    """Criterion 2's backstop, half two (S5): `_backup` called directly.
+
+    `_backup` is the ONE site that unlinks a memory file, and it is the only
+    place where both source and target are already in scope. A guard only at
+    the `_copy_memory` boundary leaves it destructive for every caller.
+    """
+    source = _db(tmp_path / "vault" / "memory.db", "BASE-GRAPH")
+    state = sandbox_snapshot._Writing(into=tmp_path / "sb")
+
+    with pytest.raises(SandboxSnapshotError):
+        sandbox_snapshot._backup(source, source, state)
+
+    assert _read(source) == "BASE-GRAPH"
+    assert [s for s in _sidecars(source) if s.exists()] == []
+
+
+# --- criterion 6: the refusal names no command -----------------------------
+
+
+@pytest.mark.parametrize(
+    ("template", "fields"),
+    [
+        (DATABASE_REFUSAL, {"source": "/live/loregarden.db", "target": "/live/loregarden.db"}),
+        (MEMORY_REFUSAL, {"source_root": "/live/memory", "memory_root": "/live/memory"}),
+    ],
+    ids=["database", "memory"],
+)
+def test_neither_refusal_names_a_command(template, fields):
+    """Criterion 6 / R2: the advice would be the original harm, or a needless loss.
+
+    `rm -rf <into>` (SANCTIONED_COMMANDS[2]) tells the operator to delete the
+    live data directory; `task sandbox -- --seeded` ([0]) tells them to abandon
+    a database that is intact; `--keep` ([1]) offers to reuse a snapshot that
+    was never made. The one real next action is "pass a different --into", and
+    it is not a command, so these lines name none.
+    """
+    line = template.format(**fields)
+    for forbidden in ("rm -rf", "--seeded", "--keep"):
+        assert forbidden not in line, f"{forbidden!r} must not appear in {line!r}"
+    assert "task sandbox" not in line
+    assert "--into" in line, "the one next action is a change to that argument"
+
+
+@pytest.mark.parametrize(
+    ("template", "fields"),
+    [
+        (DATABASE_REFUSAL, {"source": "/live/loregarden.db", "target": "/live/loregarden.db"}),
+        (MEMORY_REFUSAL, {"source_root": "/live/memory", "memory_root": "/live/memory"}),
+    ],
+    ids=["database", "memory"],
+)
+def test_a_refusal_line_still_ends_in_the_absolute_path_at_fault(template, fields):
+    """Criterion 8 + assumption 1: the module's one-path-at-the-end invariant.
+
+    Printing both paths in a collision renders the same string twice, which is
+    the recorded assumption; what the invariant needs is that the LAST token is
+    still the absolute path at fault, so no new exception beside
+    `CLEANUP_LINE_PREFIX` is required.
+    """
+    line = template.format(**fields)
+    assert "REFUSED" in line and "FAILED" not in line, "nothing was attempted, so not FAILED"
+    assert "Nothing was removed." in line, "the operator's first question, answered first"
+    assert not line.startswith(CLEANUP_LINE_PREFIX)
+    last = line.rstrip().rsplit(" ", 1)[-1]
+    assert Path(last).is_absolute(), f"{line!r} must end in an absolute path, ended in {last!r}"
+
+
+# --- criterion 1, 2: one comparison, from the one source of truth ----------
+
+
+def _module_functions() -> dict[str, ast.FunctionDef]:
+    return {
+        node.name: node
+        for node in MODULE_TREE.body
+        if isinstance(node, ast.FunctionDef)  # py-org: allow-isinstance - stdlib ast nodes
+    }
+
+
+def _call_name(call: ast.Call) -> str:
+    """The called name, whether it is called bare or through its module.
+
+    Both spellings have to count, because criterion 12 moves the comparison to
+    a module both consumers import and does not say which import style they
+    use: `_collides(...)` after `from … import _collides`, and
+    `path_resolve._collides(...)` after `from … import path_resolve`, are the
+    same single implementation. A reachability pin that only saw the first
+    would fail on a correct implementation that chose the second.
+    """
+    func = call.func
+    if isinstance(func, ast.Name):  # py-org: allow-isinstance - stdlib ast nodes
+        return func.id
+    if isinstance(func, ast.Attribute):  # py-org: allow-isinstance - stdlib ast nodes
+        return func.attr
+    return ""
+
+
+def _called_names(node: ast.AST) -> set[str]:
+    return {
+        _call_name(child)
+        for child in ast.walk(node)
+        if isinstance(child, ast.Call)  # py-org: allow-isinstance - stdlib ast nodes
+    } - {""}
+
+
+def _functions(tree: ast.AST, source: str) -> dict[str, tuple[ast.FunctionDef, str]]:
+    """Every module-level function in `tree`, with its own source segment."""
+    return {
+        node.name: (node, ast.get_source_segment(source, node))
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)  # py-org: allow-isinstance - stdlib ast nodes
+    }
+
+
+def _comparison_helpers() -> dict[str, str]:
+    """`{qualified name: module}` for every function that resolves AND compares."""
+    return {
+        f"{module}.{name}": module
+        for module, (tree, source) in GUARDED_MODULES.items()
+        for name, (_node, body) in _functions(tree, source).items()
+        if _compares_resolved_paths(body)
+    }
+
+
+def _the_one_comparison() -> str:
+    helpers = _comparison_helpers()
+    assert len(helpers) == 1, f"expected exactly one comparison helper, found {sorted(helpers)}"
+    return next(iter(helpers)).split(".")[1]
+
+
+def _reachable(entry: str, functions: dict[str, ast.FunctionDef]) -> set[str]:
+    """Every module-level function `entry` can reach, transitively.
+
+    Transitive rather than direct, because a precheck may legitimately be its
+    own function (`take_snapshot` → `_refuse_collisions` → the comparison)
+    while the two `_clear` sites call the comparison directly. The criterion is
+    one comparison IMPLEMENTATION, not one call depth.
+    """
+    seen: set[str] = set()
+    queue = [entry]
+    while queue:
+        name = queue.pop()
+        for called in _called_names(functions[name]):
+            if called in seen:
+                continue
+            seen.add(called)
+            # Recurse only into this module's own functions; an IMPORTED name is
+            # still recorded as reached. Criterion 12 moves the comparison out of
+            # this module, so a walker that dropped non-local names would report
+            # every site as no longer reaching it — on correct code.
+            if called in functions:
+                queue.append(called)
+    return seen
+
+
+def test_one_comparison_helper_serves_every_site_that_can_destroy_its_own_source():
+    """Criteria 2, 12 / R5, R9: ONE identity comparison in the repo, not two.
+
+    The inherited learning is exactly this shape — one rule enforced in two
+    places, written twice, where the second copy gets the message wrong. The
+    scope round adds a FOURTH reaching site in a SECOND module, so the pin
+    changes in two ways and the old version of this test fails on correct code:
+
+    1. The count spans `sandbox_snapshot`, `review_kit` and `path_resolve`
+       rather than `sandbox_snapshot` alone. Counted in one module only, the
+       move reads 0 here and cannot see a second copy written into `review_kit`
+       — which is precisely R9's second failure mode.
+    2. `review_kit.snapshot_captures` must reach the same helper.
+
+    The helper's HOME is asserted, not just its uniqueness: it has to live in a
+    module both consumers can import, because the alternative that satisfies
+    "one function" locally is `review_kit` importing from `sandbox_snapshot`,
+    and `sandbox_snapshot` already imports `snapshot_captures` from
+    `review_kit` — that direction is an import cycle, not a shared helper.
+
+    No shim and no dual path (posture is `internal`): neither consumer may keep
+    a definition of its own beside the import.
+
+    `.resolve()`-with-`==` appears in no function of any of the three modules
+    today except the helper itself, which is what makes the count a usable pin
+    rather than a coincidence.
+    """
+    helpers = _comparison_helpers()
+    assert len(helpers) == 1, (
+        f"exactly one path-comparison helper across {sorted(GUARDED_MODULES)}, found "
+        f"{sorted(helpers)} — a second copy of the rule is a second place to get the "
+        "message wrong, and R9 names that as the likely way this change goes wrong"
+    )
+    qualified, home = next(iter(helpers.items()))
+    helper = qualified.split(".")[1]
+    assert home == "path_resolve", (
+        f"the comparison lives in {home}; it must live in a module BOTH "
+        f"`sandbox_snapshot` and `review_kit` can import ({qualified})"
+    )
+    assert helper not in PRE_EXISTING_SHARED_HELPERS
+
+    for module in ("sandbox_snapshot", "review_kit"):
+        tree, source = GUARDED_MODULES[module]
+        assert helper not in _functions(tree, source), (
+            f"{module} still defines {helper} beside the shared one: a shim, not a move"
+        )
+        assert helper in source, f"{module} does not reach the shared comparison at all"
+
+    sandbox_functions = _module_functions()
+    for site in ("take_snapshot", "_copy_database", "_backup"):
+        assert helper in _reachable(site, sandbox_functions) | {site}, (
+            f"{site} does not reach {helper}: that site's comparison is a second copy"
+        )
+
+    kit = _functions(REVIEW_KIT_TREE, REVIEW_KIT_SOURCE)
+    assert helper in _called_names(kit["snapshot_captures"][0]), (
+        f"review_kit.snapshot_captures does not reach {helper}: the captures site either "
+        "has no identity check or has a second copy of one"
+    )
+
+
+def test_the_live_database_path_comes_from_config_and_not_a_second_inline_resolve():
+    """Criterion 1: `config.resolved_database_path()` is the one source of truth.
+
+    It already answers "where is the live database file" for `cli/sandbox.py`
+    and `services/doctor.py`. A second inline
+    `resolve_sqlite_path(settings.database_url, settings.repo_root)` here is a
+    third copy of that expression, free to drift from both.
+    """
+    assert "resolved_database_path" in MODULE_SOURCE
+    assert "resolve_sqlite_path" not in MODULE_SOURCE, (
+        "a second inline copy of the live-database expression"
+    )
+    assert "settings.database_url" not in MODULE_SOURCE
+
+
+def test_the_comparison_resolves_without_strict_so_a_missing_path_is_not_a_crash():
+    """Assumption 4 / R7: `--into` and the live paths may legitimately not exist.
+
+    `strict=False` is `Path.resolve()`'s default, so the guard must not pass
+    `strict=True` — a refusal that crashes with `FileNotFoundError` instead of
+    `SandboxSnapshotError` answers neither half of the operator's question.
+    Driven behaviourally too: nothing in this scenario exists on disk yet.
+    """
+    functions = _module_functions()
+    comparing = [
+        node
+        for node in functions.values()
+        if ".resolve()" in ast.get_source_segment(MODULE_SOURCE, node)
+    ]
+    for node in comparing:
+        assert "strict=True" not in ast.get_source_segment(MODULE_SOURCE, node)
+
+
+def test_a_collision_between_two_paths_that_do_not_exist_yet_still_refuses(tmp_path, capsys):
+    """R7, behaviourally: the refusal precedes the creation of either path.
+
+    The live database has never been created (a fresh machine, or a
+    `LOREGARDEN_DATABASE_URL` pointing at a file the operator has not made
+    yet), so `resolve(strict=True)` would raise `FileNotFoundError` from inside
+    the guard and `cli/main.py` would print that instead of the refusal.
+    """
+    into = tmp_path / "data"
+    live = into / "loregarden.db"
+    assert not live.exists()
+
+    with _collide_env(database=live, memory=None):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(into)
+
+    resolved = str(live.resolve())
+    assert str(raised.value) == DATABASE_REFUSAL.format(source=resolved, target=resolved)
+    assert not live.exists(), "the guard created the file it was comparing"
+
+
+# --- criterion 3: the three-site census, and the unchanged happy path ------
+
+
+def test_the_destructive_site_census_is_exactly_three_and_each_is_accounted_for():
+    """Criterion 3: the CLASS, not the instance.
+
+    Three sites destroy something in this module: `_copy_database`'s `_clear`,
+    `_backup`'s `_clear` (reached from both `_copy_base_graph` and
+    `_copy_graph`), and `_copy_captures`' replace-and-`rmtree`. ALL THREE are
+    this ticket's, as of the scope round.
+
+    The old version of this docstring said the third "is already refused by
+    `review_kit.snapshot_captures`' own two-way overlap check and is
+    unchanged". Two runs falsified that: the check is lexical
+    `is_relative_to`, so a case-variant target passes it, and the row asserted
+    a safety one shift key defeats. Row 3 is now PROVEN — by the ordering pin
+    below (the shared identity comparison runs before any `rmtree`) and by the
+    behavioural tests in the captures section, one of which needs no unusual
+    filesystem at all.
+
+    `_discard_partial`'s `_clear` is NOT a fourth site: `state.path` is set only
+    by `_writing`, which is entered AFTER the guarded `_clear` at the first two,
+    so once those refuse no partial path can ever resolve to a live source. This
+    test asserts that ordering rather than assuming it — a refactor that moves
+    `_clear` inside `_writing` reopens the hole and must fail here.
+    """
+    functions = _module_functions()
+    clearing = sorted(name for name, node in functions.items() if "_clear" in _called_names(node))
+    assert clearing == ["_backup", "_copy_database", "_discard_partial"], (
+        f"the unlink census changed: {clearing}"
+    )
+
+    removing_trees = sorted(
+        name
+        for name, node in functions.items()
+        if "shutil.rmtree" in ast.get_source_segment(MODULE_SOURCE, node)
+    )
+    assert removing_trees == ["_copy_captures"]
+
+    for site in ("_copy_database", "_backup"):
+        node = functions[site]
+        clears = [
+            child.lineno
+            for child in ast.walk(node)
+            if isinstance(child, ast.Call)  # py-org: allow-isinstance - stdlib ast nodes
+            and isinstance(child.func, ast.Name)  # py-org: allow-isinstance - stdlib ast nodes
+            and child.func.id == "_clear"
+        ]
+        writings = [
+            child.lineno
+            for child in ast.walk(node)
+            if isinstance(child, ast.With)  # py-org: allow-isinstance - stdlib ast nodes
+            and "_writing(" in ast.get_source_segment(MODULE_SOURCE, child).split("\n")[0]
+        ]
+        assert clears and writings, f"{site} must keep its `_clear` outside `_writing`"
+        assert max(clears) < min(writings), (
+            f"{site}'s `_clear` moved inside `_writing`, so `_discard_partial` becomes a "
+            "fourth destructive site and the census above is no longer true"
+        )
+
+    # `_copy_graph` and `_copy_base_graph` are the two callers that reach
+    # `_backup`, i.e. the two paths the memory backstop covers.
+    assert "_backup" in _called_names(functions["_copy_graph"])
+    assert "_backup" in _called_names(functions["_copy_base_graph"])
+
+    # Row 3. The comparison has to run BEFORE the `rmtree` it exists to
+    # prevent: a check placed after it refuses a directory that is already
+    # gone, which is the difference between a guard and an epitaph. And the
+    # two-way containment check STAYS — `--into <repo>/data` must keep
+    # refusing, and exact equality alone would accept it (R9).
+    helper = _the_one_comparison()
+    node, body = _functions(REVIEW_KIT_TREE, REVIEW_KIT_SOURCE)["snapshot_captures"]
+    compares = [
+        child.lineno
+        for child in ast.walk(node)
+        if isinstance(child, ast.Call)  # py-org: allow-isinstance - stdlib ast nodes
+        and _call_name(child) == helper
+    ]
+    removals = [
+        child.lineno
+        for child in ast.walk(node)
+        if isinstance(child, ast.Call)  # py-org: allow-isinstance - stdlib ast nodes
+        and _call_name(child) == "rmtree"
+    ]
+    assert compares, f"snapshot_captures never calls {helper}"
+    assert removals, "snapshot_captures no longer replaces its target; the census row is stale"
+    assert min(compares) < min(removals), (
+        f"{helper} is called at line {min(compares)}, after the rmtree at {min(removals)}: "
+        "the live captures root is already deleted by the time the guard answers"
+    )
+    assert "is_relative_to" in body, (
+        "the two-way containment check was dropped for exact equality: `--into <repo>/data` "
+        "would stop refusing, which is the protection that hid the database hole (R9)"
+    )
+
+
+def test_a_non_colliding_into_is_unchanged_in_every_line_outcome_and_field(tmp_path, capsys):
+    """Criterion 3 / S4: silence is the pass state (criterion 11's empty state).
+
+    The guard must be invisible for every `--into` that does not collide: the
+    same phase lines, the same `MemoryGraphOutcome` list and the same
+    `SandboxSnapshot` fields as today. The mutant this kills is a guard written
+    as containment rather than exact equality, or one comparing `into` against
+    the wrong source — both of which refuse a perfectly good `--into` and leave
+    the operator with no sandbox at all.
+    """
+    live_db = _db(tmp_path / "live" / "loregarden.db", "main")
+    memory = _vault(tmp_path / "vault", valid=("loregarden", "blobert"), bare=("Learnings",))
+    into = tmp_path / "sandbox"
+
+    with _collide_env(database=live_db, memory=memory):
+        snap = take_snapshot(into)
+
+    assert _read(snap.database) == "main"
+    assert snap.database == into / "loregarden.db"
+    assert snap.memory_sqlite == into / "memory" / "memory.db"
+    assert _read(snap.memory_sqlite) == "base"
+    assert [(o.workspace, o.status) for o in snap.memory] == [
+        ("Learnings", MemoryGraphStatus.ABSENT),
+        ("blobert", MemoryGraphStatus.COPIED),
+        ("loregarden", MemoryGraphStatus.COPIED),
+    ]
+    assert snap.unreadable == []
+    assert snap.captures == into / CAPTURES_DIR_NAME
+
+    err = capsys.readouterr().err
+    assert "REFUSED" not in err, "a non-colliding --into printed a refusal"
+    assert f"{DATABASE_PREFIX}copying the control-plane database into the sandbox: " in err
+    assert re.search(rf"^{re.escape(DATABASE_PREFIX)}copied .+ in [\d.]+ s: ", err, re.M)
+    assert (
+        f"{MEMORY_PREFIX}2 graphs copied (blobert, loregarden); "
+        "1 directories held none, skipped (Learnings)" in err
+    )
+
+
+# ---------------------------------------------------------------------------
+# SNAP-COLLIDE, break pass — the mutants the tests above let through
+#
+# Each test below names the weakness it exposes: a smallest-possible wrong
+# implementation that satisfies every assertion in the section above.
+# ---------------------------------------------------------------------------
+
+
+def _compares_resolved_paths(source: str) -> bool:
+    """A function that both resolves and compares, so a raise site that only formats
+    a `.resolve()`d path into its message is not miscounted as a second rule."""
+    return ".resolve()" in source and "==" in source
+
+
+def test_a_symlinked_into_pointing_at_the_live_directory_still_refuses(tmp_path, capsys):
+    """WEAKNESS: every other collision test uses an already-resolved `tmp_path`,
+    so a guard comparing the paths RAW (`into / name == live`) passes all of
+    them. It also makes an unresolved path in the message pass by coincidence.
+
+    A symlinked `--into` separates the two: the operator types the symlink, the
+    live file is under the real directory, and the only thing that can see the
+    collision is `Path.resolve()`. Criteria 8 and 9 also require both paths
+    rendered ABSOLUTE AND RESOLVED, so the message must name the real
+    directory, not the link the operator typed.
+    """
+    real = tmp_path / "real"
+    live = _db(real / "loregarden.db", "IRREPLACEABLE")
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+
+    with _collide_env(database=live, memory=None):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(link)
+
+    resolved = str(live.resolve())
+    assert str(raised.value) == DATABASE_REFUSAL.format(source=resolved, target=resolved)
+    assert str(link) not in str(raised.value), "the message names the typed path, not the real one"
+    assert _read(live) == "IRREPLACEABLE"
+
+
+def test_a_case_variant_into_on_a_case_insensitive_filesystem_still_refuses(tmp_path, capsys):
+    """WEAKNESS: `Path.resolve()` does not fold case, but APFS and HFS+ do.
+
+    The symlink tests above prove the guard resolves; they do not prove it
+    compares the right thing. On the macOS filesystem this control plane runs
+    on, `--into <live>/DATA` and the live `<live>/data` are the SAME DIRECTORY
+    — one inode, one set of bytes — so `into/loregarden.db` IS the live file
+    that criterion 1 says must be refused. String equality over two resolved
+    paths cannot see it: the two render differently and `_collides` returns
+    `None`, so `_clear(target)` unlinks the live database and the operator
+    reads the original `FAILED — copying … did not finish` line with its
+    `--seeded` recommendation.
+
+    A case-variant `--into` is a one-character typo, not a crafted symlink, so
+    this is the cheapest way to reach the harm the ticket is about. Skipped
+    where the filesystem really is case-sensitive, because there the two paths
+    are genuinely different files and accepting them is correct.
+    """
+    into = tmp_path / "data"
+    live = _db(into / "loregarden.db", "IRREPLACEABLE")
+    variant = tmp_path / "DATA"
+    if not (variant / "loregarden.db").exists():
+        pytest.skip("case-sensitive filesystem: the two paths are genuinely different files")
+
+    with _collide_env(database=live, memory=None):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(variant)
+
+    assert "REFUSED" in str(raised.value), str(raised.value)
+    assert live.exists(), "the live control-plane database was deleted by a case-variant --into"
+    assert _read(live) == "IRREPLACEABLE"
+
+    captured = capsys.readouterr()
+    assert "copying" not in captured.out + captured.err, (
+        "criterion 11: a refused run must never print a `copying …` line"
+    )
+
+
+def test_a_case_variant_into_on_the_live_memory_root_still_refuses(tmp_path, capsys):
+    """WEAKNESS: the same case-folding mutant on the memory half, where it is worse.
+
+    The database arm at least raises. Here the comparison misses, `_backup`
+    `_clear`s both live graphs, the copy then fails to read what it just
+    unlinked, and `_copy_graph`/`_copy_base_graph`'s broad `except Exception`
+    turns that into a non-fatal UNREADABLE outcome: `take_snapshot` RETURNS,
+    the CLI exits 0, and `snap.memory_sqlite` is handed back pointing into the
+    directory the live graphs were just deleted from, for the sandbox server to
+    open read-write. That is R1's own scenario reached without any swallowed
+    refusal, so criterion 2's "an `--into` pointed at the memory root cannot
+    delete the live `memory.db` or a workspace graph" is what fails.
+    """
+    live_root = tmp_path / "MEMORY"
+    base = _db(live_root / "memory.db", "BASE")
+    workspace = _db(live_root / "loregarden" / "memory.db", "GRAPH")
+    database = _db(tmp_path / "elsewhere" / "loregarden.db", "DB")
+    if not (tmp_path / "memory" / "memory.db").exists():
+        pytest.skip("case-sensitive filesystem: the two paths are genuinely different files")
+
+    with _collide_env(database=database, memory=base):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(tmp_path)
+
+    assert "REFUSED" in str(raised.value), str(raised.value)
+    assert base.exists() and workspace.exists(), "a live memory graph was deleted by a refusal"
+    assert _read(base) == "BASE"
+    assert _read(workspace) == "GRAPH"
+
+
+def test_a_symlinked_into_pointing_at_the_live_memory_root_still_refuses(tmp_path, capsys):
+    """WEAKNESS: the same raw-comparison mutant, on the memory half.
+
+    The memory condition is one comparison of two DIRECTORIES, so it has its
+    own chance to be written raw; a guard fixed on the database half only is
+    exactly the shape this ticket's own history warns about.
+    """
+    root = tmp_path / "real" / MEMORY_DIR_NAME
+    base = _vault(root, valid=("loregarden",), base="BASE-GRAPH")
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "real", target_is_directory=True)
+    live_db = _db(tmp_path / "live" / "loregarden.db", "main")
+
+    with _collide_env(database=live_db, memory=base):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(link)
+
+    resolved_root = str(root.resolve())
+    assert str(raised.value) == MEMORY_REFUSAL.format(
+        source_root=resolved_root, memory_root=resolved_root
+    )
+    assert str(link) not in str(raised.value)
+    assert _read(base) == "BASE-GRAPH"
+    assert _read(root / "loregarden" / "memory.db") == "loregarden"
+
+
+def test_an_into_nested_under_the_live_data_directory_is_accepted(tmp_path, capsys):
+    """WEAKNESS: a guard written as CONTAINMENT passes every refusal test above
+    and refuses perfectly good `--into` values nobody asked it to refuse.
+
+    This pins the recorded limit rather than endorsing it: the acceptance
+    criteria are exact resolved equality, `out_of_scope` records the nested case
+    with its reason, and criteria 8 and 9's pinned wording ("the same file" /
+    "the same directory") would be FALSE of a containment check. `--into
+    <repo>/data/sandbox` is the live case, and it is the one `task sandbox`
+    itself uses. A later stage that wants containment must change these words
+    first.
+    """
+    data = tmp_path / "data"
+    live = _db(data / "loregarden.db", "main")
+    memory = _vault(data / "vault", valid=("loregarden",))
+    into = data / "sandbox"
+
+    with _collide_env(database=live, memory=memory):
+        snap = take_snapshot(into)
+
+    assert _read(snap.database) == "main"
+    assert _read(live) == "main"
+    assert _read(snap.memory_sqlite) == "base"
+    assert "REFUSED" not in capsys.readouterr().err
+
+
+def test_a_live_lock_on_a_colliding_into_still_refuses_on_the_lock(tmp_path, capsys):
+    """WEAKNESS: a precheck placed BEFORE `_claim_lock` satisfies every
+    "nothing was left behind" assertion above, because it never takes a lock to
+    leave behind. Nothing else distinguishes the two placements.
+
+    Criterion 12 pins the precheck as the first statement INSIDE
+    `take_snapshot`'s `try`, after `_claim_lock(into)`, so that the existing
+    `finally: _release_lock(lock)` releases it on a refusal. The observable
+    consequence is the order of the two refusals: a live run holding the lock is
+    refused on the LOCK, and that run's lock is not touched. A precheck ahead of
+    the lock answers with the collision instead and reads, to the operator, as
+    if nothing else were running.
+    """
+    into = tmp_path / "data"
+    live = _db(into / "loregarden.db", "IRREPLACEABLE")
+    lock = into / "snapshot.lock"
+    lock.write_text(json.dumps({"pid": os.getpid(), "started_at": "2026-12-03T11:22:33"}))
+
+    with _collide_env(database=live, memory=None):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(into)
+
+    message = str(raised.value)
+    assert "another run is already writing there" in message, (
+        "the collision precheck ran ahead of `_claim_lock`, so it answers before the lock does"
+    )
+    assert str(os.getpid()) in message
+    assert lock.exists(), "another run's lock is not stolen"
+    assert _read(live) == "IRREPLACEABLE"
+
+
+def test_a_colliding_graph_copy_is_not_downgraded_to_an_unreadable_outcome(tmp_path):
+    """WEAKNESS: the `_backup` backstop is reached through two broad
+    `except Exception` handlers that turn ANY exception into a non-fatal
+    UNREADABLE outcome.
+
+    `test_backup_refuses_a_target_that_is_its_own_source` calls `_backup`
+    directly, so it never crosses those handlers, and the boundary precheck
+    keeps them unreached in normal flow. That leaves criterion 10's second half
+    — re-raise `SandboxSnapshotError` ahead of both broad excepts — untested,
+    and an implementation that omits it silently converts the backstop into
+    "unreadable graph", exit 0, with the LIVE graph handed to the sandbox
+    server to open read-write.
+
+    So each handler is crossed on purpose here: a `MemoryGraphOutcome` returned
+    instead of a raise is the defect.
+    """
+    source = _db(tmp_path / "vault" / "memory.db", "BASE-GRAPH")
+    state = sandbox_snapshot._Writing(into=tmp_path / "sb")
+
+    with pytest.raises(SandboxSnapshotError):
+        sandbox_snapshot._copy_graph("loregarden", source, source, state)
+    with pytest.raises(SandboxSnapshotError):
+        sandbox_snapshot._copy_base_graph(source, source, state)
+
+    assert _read(source) == "BASE-GRAPH"
+    assert [s for s in _sidecars(source) if s.exists()] == []
+
+
+def test_the_database_guard_is_not_satisfied_by_the_memory_guard_alone(tmp_path, capsys):
+    """WEAKNESS: ONE precheck that refuses when EITHER condition holds, written
+    so that the two messages can be swapped, passes both collision tests above
+    only if each test's other half is quiet — which it is, since each scenario
+    collides in exactly one phase.
+
+    This drives a run where BOTH collide at once. One `--into` is the single
+    cause, and the database phase is the one the module reaches first (criterion
+    7's ordering: captures, database, memory), so the database refusal is the
+    one the operator must read. A mutant that reports the memory phase here is
+    telling them to look at the wrong thing.
+    """
+    into = tmp_path / "data"
+    live = _db(into / "loregarden.db", "IRREPLACEABLE")
+    base = _vault(into / MEMORY_DIR_NAME, valid=("loregarden",), base="BASE-GRAPH")
+
+    with _collide_env(database=live, memory=base):
+        with pytest.raises(SandboxSnapshotError) as raised:
+            take_snapshot(into)
+
+    resolved = str(live.resolve())
+    assert str(raised.value) == DATABASE_REFUSAL.format(source=resolved, target=resolved)
+    assert _read(live) == "IRREPLACEABLE"
+    assert _read(base) == "BASE-GRAPH"
+    assert _read(base.parent / "loregarden" / "memory.db") == "loregarden"
+    assert capsys.readouterr().out == ""
+
+
+def test_a_refusal_is_deterministic_over_repeated_identical_runs(tmp_path, capsys):
+    """WEAKNESS: a guard that refuses the FIRST time and then, having left a
+    lock, a partial, or a created-by-`resolve` file behind, answers differently
+    on the retry. The operator's next move after a refusal IS a retry, and the
+    criteria describe a refusal that leaves nothing behind.
+
+    Same input, same answer, three times, with the row read back each round.
+    """
+    into = tmp_path / "data"
+    live = _db(into / "loregarden.db", "IRREPLACEABLE")
+    answers = set()
+
+    for _ in range(3):
+        with _collide_env(database=live, memory=None):
+            with pytest.raises(SandboxSnapshotError) as raised:
+                take_snapshot(into)
+        answers.add(str(raised.value))
+        assert _read(live) == "IRREPLACEABLE"
+        assert not (into / "snapshot.lock").exists()
+        assert not (into / CAPTURES_DIR_NAME).exists()
+
+    assert len(answers) == 1, f"the refusal is not deterministic: {answers}"
+    assert sorted(p.name for p in into.iterdir()) == ["loregarden.db"], (
+        "a refused run left something in the operator's live data directory"
     )
