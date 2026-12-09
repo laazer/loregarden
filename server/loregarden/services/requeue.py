@@ -28,6 +28,7 @@ from loregarden.models.domain import (
     UpdateTicketRequest,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES
 from loregarden.services.stale_stage_cards import close_stale_stage_cards
 from loregarden.services.ticket_stage_control import StageControl
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -57,6 +58,64 @@ def requeued_since(session: Session, ticket: Ticket, stage_key: str, since: date
     """Whether a person requeued `stage_key` after `since`: a decision later than it."""
     record = _latest_requeue(session, ticket.id, stage_key)
     return record is not None and record.created_at > since
+
+
+def superseded_by_requeue(session: Session, ticket: Ticket, run: AgentRun) -> bool:
+    """Whether `run`'s own stage was requeued after it started: its verdict is spent.
+
+    The requeue already put the stage back to PENDING for the run it wants, so
+    settling the old run's verdict on top of it undoes a person's decision. On
+    blob-sprite-studio-194 (2026-12-08) the operator answered a blocking question
+    ten seconds after the agent asked it, the answer requeued `brief`, and the
+    asking run's own `blocked` report landed eleven seconds later and re-blocked
+    the ticket on the answered question, with nothing left to unblock it. Said
+    out loud because the report it drops is the run's claim: it is still
+    persisted as the run's stage-report artifact.
+    """
+    if not requeued_since(session, ticket, run.stage_key, run.created_at):
+        return False
+    logger.warning(
+        "%s: run %s on '%s' finished after a requeue of its stage; its verdict is not "
+        "settled and the stage stays PENDING for the run the requeue asked for",
+        ticket.external_id,
+        run.run_code,
+        run.stage_key,
+    )
+    return True
+
+
+class SupersededRunClaim(ValueError):
+    """A stage claim from the in-flight run a later requeue of that stage replaced.
+
+    A ValueError so both tool boundaries turn it into an ``isError`` result
+    carrying the message, with nothing written.
+    """
+
+
+def refuse_superseded_claim(session: Session, ticket: Ticket, stage_key: str) -> None:
+    """Refuse `complete_stage` from a run still in flight whose stage was requeued since.
+
+    The tool-path twin of `superseded_by_requeue`: an agent whose question the
+    operator answered mid-run can call `complete_stage(blocked)` after the answer
+    requeued its stage, which re-blocked the ticket on the answered question
+    (blob-sprite-studio-194's sentinel twin). Only an in-flight run is refused: a
+    claim made after it finished (an orchestrator settling the requeued stage)
+    is the requeue's own follow-through and stands.
+    """
+    run = session.exec(
+        select(AgentRun)
+        .where(AgentRun.ticket_id == ticket.id, AgentRun.stage_key == stage_key)
+        .order_by(col(AgentRun.created_at).desc())
+    ).first()
+    if run is None or run.status not in IN_FLIGHT_STATUSES:
+        return
+    if not requeued_since(session, ticket, stage_key, run.created_at):
+        return
+    raise SupersededRunClaim(
+        f"'{stage_key}' was requeued after run {run.run_code} started (an operator answer "
+        "or a requeue decided it runs again), so this run's claim no longer settles it and "
+        "nothing was written. End your turn; the stage re-runs with the decision in its brief."
+    )
 
 
 def _stage_order(session: Session, ticket: Ticket) -> list[tuple[str, StageStatus]]:

@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import sqlite3
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,7 @@ from loregarden.services.memory_errors import (
     MemoryWriteNotAppliedError,
 )
 from loregarden.services.memory_export import export_node_to_vault
+from loregarden.services.memory_graph_connection import graph_connection
 from loregarden.services.memory_graph_schema import (
     BASE_SCHEMA,
     decoded_anchors,
@@ -73,6 +75,7 @@ from loregarden.services.memory_scope import (
 )
 from loregarden.services.memory_tag_repair import repair_split_json_tags
 from loregarden.services.path_resolve import (
+    is_evicted,
     is_under_icloud,
     resolve_icloud_root,
     sqlite_url_for_path,
@@ -415,14 +418,27 @@ class ObsidianMemoryStore:
                 workspace_slug, include_checkpoints=include_checkpoints
             )
         notes: list[MemoryNote] = []
+        evicted = 0
         for path in self._iter_note_paths(roots):
+            if is_evicted(path):
+                # Reading it would block on iCloud; skipped, then warned below
+                # and counted in the search basis by `count_evicted_notes`.
+                evicted += 1
+                continue
             note = self._read_note(path)
             if note and self._note_visible(
                 note, note_type=note_type, workspace_slug=workspace_slug
             ):
                 notes.append(note)
             if len(notes) >= limit:
-                return notes
+                break
+        if evicted:
+            logger.warning(
+                "Memory vault: skipped %d note(s) iCloud has evicted under %s; mark the "
+                "vault folder Keep Downloaded in Finder to read them",
+                evicted,
+                self.vault_dir,
+            )
         return notes
 
     def count_notes(self, *, workspace_slug: str = "", include_checkpoints: bool = True) -> int:
@@ -435,6 +451,11 @@ class ObsidianMemoryStore:
         """
         roots = self._standard_note_roots(workspace_slug, include_checkpoints=include_checkpoints)
         return sum(1 for _ in self._iter_note_paths(roots))
+
+    def count_evicted_notes(self, *, workspace_slug: str = "") -> int:
+        """How many of `count_notes`' files iCloud has evicted, which no scan reads."""
+        roots = self._standard_note_roots(workspace_slug, include_checkpoints=True)
+        return sum(1 for path in self._iter_note_paths(roots) if is_evicted(path))
 
     @staticmethod
     def _iter_note_paths(roots: list[Path]):
@@ -601,16 +622,10 @@ class MemoryGraphStore:
             return None
         return cls(path)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        if is_under_icloud(self.db_path, self._icloud_root):
-            conn.execute("PRAGMA journal_mode=DELETE")
-            conn.execute("PRAGMA synchronous=FULL")
-        else:
-            conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=30000")
-        return conn
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return graph_connection(
+            self.db_path, synced=is_under_icloud(self.db_path, self._icloud_root)
+        )
 
     def _init_schema(self) -> None:
         """Create the file if it is new, and bring an old one up to date.
@@ -627,9 +642,10 @@ class MemoryGraphStore:
             ensure_history_schema(conn)
             repair_split_json_tags(conn)
 
-    def connection(self) -> sqlite3.Connection:
+    def connection(self) -> AbstractContextManager[sqlite3.Connection]:
         """A configured connection, for the graph modules that read and write
-        beside this class (`memory_links`, `memory_curation`)."""
+        beside this class (`memory_links`, `memory_curation`). Use it in a
+        `with`: it commits, rolls back on error, and closes."""
         return self._connect()
 
     @staticmethod

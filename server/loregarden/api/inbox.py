@@ -28,6 +28,7 @@ from loregarden.services.prepared_action import (
     run_prepared_action,
 )
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.ticket_worktree import resolve_ticket_root
 from pydantic import ValidationError
 from sqlmodel import Session, col, select
 
@@ -177,7 +178,10 @@ def run_human_action(
     """
     approval, action, ticket, workspace = _runnable_human_action(session, approval_id)
 
-    result = run_prepared_action(repo_path=workspace.repo_path, action=action)
+    # The ticket's own tree: the agent that prepared the script ran there, and a
+    # stage agent does not commit, so the primary checkout never has it.
+    ticket_root = resolve_ticket_root(session, ticket, workspace)
+    result = run_prepared_action(repo_path=str(ticket_root), action=action)
     callbacks = OrchestrationCallbackService(session)
     callbacks.attach_artifact(
         ticket,

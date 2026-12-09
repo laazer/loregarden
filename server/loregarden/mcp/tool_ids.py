@@ -52,6 +52,7 @@ class McpTool(StrEnum):
     REQUEUE_TICKET = "loregarden_requeue_ticket"
     PIN_STAGE_AGENT = "loregarden_pin_stage_agent"
     LAND_TICKET = "loregarden_land_ticket"
+    REPAIR_INTEGRATION_BRANCH = "loregarden_repair_integration_branch"
     MERGE_PULL_REQUEST = "loregarden_merge_pull_request"
     MERGE_QUEUE_STATUS = "loregarden_merge_queue_status"
     ENQUEUE_MERGE = "loregarden_enqueue_merge"
@@ -476,6 +477,18 @@ CHAT_WAIT_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.REGISTER_CHAT_WAIT}
 #: save time, paid out of that stage's own timeout.
 STAGE_ASK_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.ASK_EARLIER_STAGE})
 
+#: Bringing a tree's integration branch up to its base. Auto-approved, in a set
+#: of its own because it moves a ref, which no set above promises not to do.
+#: Every move it makes is one the next dispatch into the tree makes unasked
+#: (`target_branch.refresh_from_tips`): a clean merge, or a reset to the base
+#: when the base already holds every change on the branch. Both go through
+#: `integration_branch_moves.mover` (compare-and-swap, landing guard, ledger
+#: row), and a branch with work the base lacks is never reset. A real conflict
+#: goes to the merge turn under the switch and per-tip budget the health sweep
+#: already obeys. Gating it would file an approval in order to clear one: the
+#: tool exists so triage can clear a "Merge conflict:" card without a person.
+INTEGRATION_REPAIR_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.REPAIR_INTEGRATION_BRANCH})
+
 AUTO_APPROVED_MCP_TOOLS: frozenset[McpTool] = (
     READ_ONLY_MCP_TOOLS
     | CONTROL_PLANE_WRITE_MCP_TOOLS
@@ -484,6 +497,7 @@ AUTO_APPROVED_MCP_TOOLS: frozenset[McpTool] = (
     | LOCAL_INSTANCE_WRITE_MCP_TOOLS
     | CHAT_WAIT_MCP_TOOLS
     | STAGE_ASK_MCP_TOOLS
+    | INTEGRATION_REPAIR_MCP_TOOLS
 )
 
 #: Tools whose safety depends on *which* action was asked for, not just the tool
@@ -506,6 +520,9 @@ TRIAGE_OPS_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.REQUEUE_TICKET,
     McpTool.PIN_STAGE_AGENT,
     McpTool.LAND_TICKET,
+    # Repairs the tree's integration branch: the move a "Merge conflict:" card
+    # asks for, when the base already holds the work or the merge is clean.
+    McpTool.REPAIR_INTEGRATION_BRANCH,
     # Squash-merges the ticket's PR once GitHub says it can merge, then removes
     # its branch. Gated like any write (not auto-approved), and never a pipeline
     # stage's to call on the ticket it runs.
@@ -626,6 +643,7 @@ TICKET_SCOPED_MCP_TOOLS: frozenset[McpTool] = frozenset(
     {
         McpTool.UPDATE_TICKET,
         McpTool.BLOCK_TICKET,
+        McpTool.REPAIR_INTEGRATION_BRANCH,
         McpTool.ATTACH_ARTIFACT,
         McpTool.RECORD_UX_ANSWERS,
         McpTool.RECORD_VISUAL_QA_RESULT,

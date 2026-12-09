@@ -54,11 +54,11 @@ from tests.slow_test_ceiling import register as register_slow_test_ceiling
 from tests.slow_test_ratchet import INHERITED as INHERITED_SLOW_TESTS
 from tests.source_ast import _package_trees  # noqa: F401 - registers the `package_trees` fixture
 from tests.tmux_reaper import TEST_SOCKET_PREFIX, reap_orphaned_test_servers
-from tests.worktree_helpers import seed_stage_report_contract
 
 # Every git a test runs, in-process or in a subprocess, sees CI's config, not the
 # developer's: no global identity, default branch or excludes. `run_git` keeps
-# these two variables (it scrubs only repo bindings and GIT_CONFIG_KEY_/VALUE_).
+# these two variables (it scrubs repo bindings, GIT_CONFIG_KEY_/VALUE_ and
+# GIT_CONFIG_PARAMETERS, none of which these are).
 os.environ["GIT_CONFIG_GLOBAL"] = str(Path(__file__).with_name("hermetic.gitconfig"))
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 
@@ -105,10 +105,12 @@ _ENGINE_BINDINGS = (
     "loregarden.services.drain.engine",
     "loregarden.services.integration_branch_health.engine",
     "loregarden.services.tree_publish_scheduler.engine",
+    "loregarden.services.waiting_tree_check.engine",
     "loregarden.services.process_identity.engine",
     "loregarden.services.run_cancellation.engine",
     "loregarden.services.run_lease.engine",
     "loregarden.agents.executors.permission_bridge.engine",
+    "loregarden.agents.executors.approval_resolution.engine",
     "loregarden.services.triage_run_service.engine",
     "loregarden.services.branch_triage_run_service.engine",
     "loregarden.services.baxter_chat_run_service.engine",
@@ -236,6 +238,30 @@ def scrub_ambient_git_env(monkeypatch):
     """
     for name in GIT_LOCATION_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+
+
+#: `run_log_dir` as `loregarden.config` resolved it at import, before
+#: `isolate_run_log_dir` replaces it in every test.
+_RESOLVED_RUN_LOG_DIR = settings.run_log_dir
+
+
+@pytest.fixture
+def resolved_run_log_dir():
+    """The real `run_log_dir`, for a test of how the setting resolves."""
+    return _RESOLVED_RUN_LOG_DIR
+
+
+@pytest.fixture(autouse=True)
+def isolate_run_log_dir(tmp_path, monkeypatch):
+    """Keep every detached run's files in this test's own directory.
+
+    Only a few test files isolated it themselves, so the rest wrote fake-agent
+    transcripts into the operator's real `data/run-logs`: 35,376 of them by
+    2026-12-07 (lg-workflow-integrity-3070). A test that wants its own path
+    still patches it over this one; one that checks the real value asks for
+    `resolved_run_log_dir`.
+    """
+    monkeypatch.setattr(settings, "run_log_dir", tmp_path / "run-logs")
 
 
 @pytest.fixture(autouse=True)
@@ -686,10 +712,6 @@ def _init_seeded_workspace_repo(repo) -> None:
     git("config", "user.email", "test@example.com")
     git("config", "user.name", "Test")
     (repo / "README.md").write_text("# test\n", encoding="utf-8")
-    # The dispatch preflight refuses a workspace with no stage-report contract,
-    # so a repo standing in for a real workspace has to carry one. Before the
-    # commit, so the tree it hands to orchestration is clean.
-    seed_stage_report_contract(repo)
     git("add", ".")
     git("commit", "-m", "init")
     settle_template(repo, env)

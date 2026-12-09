@@ -15,9 +15,11 @@ So run only what finishes inside your turn, in the foreground.
   nothing the narrow run does not. One verify run sat 53 minutes in such a sweep
   and was killed with no output.
 - **If the workspace ships a test selector, use it.** In loregarden:
-  `python .lefthook/scripts/select_pytest_targets.py --repo . --base origin/main --nearest`
+  `python .lefthook/scripts/select_pytest_targets.py --repo . --base origin/main --nearest --worktree`
   prints the server test files nearest the branch's changes, closest first (the
-  import graph, the same set pre-push runs). Exit 2 means it could not map the change and would run
+  import graph, the same set pre-push runs). Keep `--worktree`: your stage's own
+  edits are uncommitted until the stage passes, and without it the selector sees
+  only earlier stages' commits. Exit 2 means it could not map the change and would run
   everything; do not, and instead name the test files yourself. For the client,
   `npx jest --changedSince=origin/main`.
 - **Otherwise, name the test files** that cover the changed modules and run those.

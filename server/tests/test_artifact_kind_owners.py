@@ -129,6 +129,8 @@ RESERVED_KINDS = frozenset(
         "unresolved_open",
         "unresolved_waiver",
         "unresolved_clear",
+        # Read as "this tip passed on the base", which spaces the next check.
+        "waiting_tree_check",
     }
 )
 

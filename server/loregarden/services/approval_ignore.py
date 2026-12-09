@@ -31,12 +31,11 @@ from loregarden.models.domain import (
     IgnoreEffect,
     Ticket,
 )
+from loregarden.services.run_approvals import AGENT_WAITER_KINDS
 from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES
 from loregarden.services.stale_stage_cards import is_stale_stage_card
 from sqlmodel import Session
 
-#: Kinds a live agent process polls for an answer (`permission_bridge`).
-_AGENT_WAITER_KINDS = frozenset({ApprovalKind.CLI_PERMISSION, ApprovalKind.CLI_QUESTION})
 #: Kinds a ticket's stage is parked on until someone answers.
 _STAGE_WAITER_KINDS = frozenset(
     {
@@ -55,7 +54,7 @@ MAX_IGNORE_REASON = 500
 
 def ignore_effect(session: Session, approval: Approval) -> IgnoreEffect:
     """What ignoring ``approval`` now would do to whatever waits on it."""
-    if approval.kind in _AGENT_WAITER_KINDS:
+    if approval.kind in AGENT_WAITER_KINDS:
         run = session.get(AgentRun, approval.run_id) if approval.run_id else None
         if run is not None and run.status in IN_FLIGHT_STATUSES:
             return IgnoreEffect.DENIES_AGENT

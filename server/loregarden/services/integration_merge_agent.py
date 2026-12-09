@@ -175,11 +175,17 @@ def merge_base_by_agent(
     base: str,
     files: tuple[str, ...],
     about: str = "",
+    failing: str = "",
 ) -> MergeResolution:
     """Have the repair agent merge ``base`` into ``branch``. Blocks while it runs.
 
     ``about`` tells the agent what ``branch`` is and what each side holds; the
     default describes ``root``'s integration branch.
+
+    ``failing`` is the output of tests that fail on a merge git makes cleanly
+    (`waiting_tree_check`). With it the agent runs even when there is no
+    conflict, and a turn that leaves the clean merge unchanged is refused: the
+    branch would take the base and still fail.
 
     ``ok`` means the caller's refresh can be retried: the branch was merged
     here, or by a concurrent caller while this one waited for the lock.
@@ -264,6 +270,7 @@ def merge_base_by_agent(
                     # and what it said, so it is not the same turn again.
                     refused=_previous_turn(refused[-1]) if refused else "",
                     about=about,
+                    failing=failing,
                     move=mover(
                         session,
                         workspace,
@@ -403,6 +410,7 @@ def _merge_in_worktree(
     files: tuple[str, ...],
     refused: str,
     about: str,
+    failing: str,
     move: MoveRef,
 ) -> tuple[MergeResolution, str]:
     branch_sha, base_sha = tips
@@ -416,8 +424,10 @@ def _merge_in_worktree(
         # `--no-commit` either way: the commit is written below, never by a hook-run `git commit`.
         merged = _git(tree, "merge", "--no-ff", "--no-commit", base_sha)
         turn = AgentTurn(reply="git merged cleanly in a checkout; no agent turn was needed.")
-        if merged.returncode != 0:
+        clean_tree = _clean_merge_tree(tree) if merged.returncode == 0 and failing else ""
+        if merged.returncode != 0 or failing:
             # Exit 1 with conflicts is the expected start; the agent finishes it.
+            # A clean merge with failing tests is the other: the agent fixes them.
             turn = _attempt(
                 session,
                 workspace,
@@ -431,8 +441,11 @@ def _merge_in_worktree(
                 files=files,
                 refused=refused,
                 about=about,
+                failing=failing,
             )
         verdict = _settle(repo_root, tree, branch=branch, base=base, tips=tips, files=files)
+        if verdict.ok and clean_tree:
+            verdict = _changed_the_clean_merge(tree, clean_tree)
         if not verdict.ok:
             if turn.error:
                 # An agent that never got to try leaves the conflicts as git left
@@ -482,6 +495,7 @@ def _attempt(
     files: tuple[str, ...],
     refused: str,
     about: str,
+    failing: str,
 ) -> AgentTurn:
     """Run the agent. Its failure is not final on its own: a turn that staged the
     resolution and then timed out still did the work, and the tree, not the
@@ -501,6 +515,7 @@ def _attempt(
                 files=files,
                 refused=refused,
                 about=about,
+                failing=failing,
             )
         )
     except CliTurnTimeout as exc:
@@ -547,6 +562,27 @@ def _settle(
     if not verdict.ok:
         return verdict
     return _grade(tree, base=base, base_sha=base_sha, branch_sha=branch_sha)
+
+
+def _clean_merge_tree(tree: Path) -> str:
+    """The tree git's own clean merge staged, before the agent touches it."""
+    written = _git(tree, "write-tree")
+    if written.returncode != 0 or not written.stdout.strip():
+        raise RuntimeError(f"cannot read the clean merge: {_words(written, 'git write-tree')}")
+    return written.stdout.strip()
+
+
+def _changed_the_clean_merge(tree: Path, clean_tree: str) -> MergeResolution:
+    """Refuse a turn handed failing tests that committed git's merge unchanged."""
+    committed = _git(tree, "rev-parse", "--verify", "HEAD^{tree}")
+    if committed.returncode != 0:
+        return _unable(f"cannot read the merge commit: {_words(committed, 'git rev-parse')}")
+    if committed.stdout.strip() == clean_tree:
+        return _refused(
+            "the turn changed nothing over git's clean merge, so the tests it was handed "
+            "still fail on it"
+        )
+    return MergeResolution(True)
 
 
 def _keeps_branch_work(tree: Path, *, branch: str) -> MergeResolution:
@@ -638,6 +674,7 @@ def _run_agent(
     files: tuple[str, ...],
     refused: str,
     about: str,
+    failing: str,
 ) -> str:
     stub = stub_response(INTEGRATION_MERGE_CLI_PROFILE)
     if stub is not None:
@@ -657,6 +694,7 @@ def _run_agent(
             files=files,
             refused=refused,
             about=about,
+            failing=failing,
             budget_seconds=budget,
         ),
         run_id=run.id,
@@ -681,6 +719,7 @@ def merge_brief(
     files: tuple[str, ...],
     refused: str = "",
     about: str = "",
+    failing: str = "",
     budget_seconds: int | None = None,
 ) -> str:
     branch_sha, base_sha = tips
@@ -708,6 +747,16 @@ def merge_brief(
         if budget_seconds
         else ""
     )
+    if failing.strip():
+        return _failing_brief(
+            branch=branch,
+            base=base,
+            tips=tips,
+            about=about,
+            failing=failing,
+            previous=previous,
+            budget=budget,
+        )
     return (
         f"# Merge `{base}` into `{branch}`\n\n"
         f"{about}\n\n"
@@ -847,3 +896,54 @@ def _remove_worktree(repo_root: Path, tree: Path) -> None:
             tree,
             _words(removed, "git worktree remove"),
         )
+
+
+def _failing_brief(
+    *,
+    branch: str,
+    base: str,
+    tips: tuple[str, str],
+    about: str,
+    failing: str,
+    previous: str,
+    budget: str,
+) -> str:
+    """The brief for a merge git made cleanly whose tests fail (`waiting_tree_check`)."""
+    branch_sha, base_sha = tips
+    return (
+        f"# Fix `{branch}` so it passes on `{base}`\n\n"
+        f"{about}\n\n"
+        f"This working tree is detached at `{branch}` ({branch_sha[:12]}) and mid-merge with "
+        f"`{base}` ({base_sha[:12]}). git merged without conflicts, but the workspace's land "
+        f"verification fails on the result. The branch passed on the `{base}` it last took, so "
+        f"the failure comes from `{base}`'s newer commits meeting this branch's work: a renamed "
+        "import, a changed fixture, a test that now contradicts a change on the other side.\n\n"
+        "## What failed\n"
+        f"```\n{_tail(failing, 6000)}\n```\n\n"
+        f"{budget}"
+        f"{previous}"
+        "## Do\n"
+        "1. Read the first failure, not the loudest. For the file it names, read what each side "
+        "meant: `git log --oneline HEAD...MERGE_HEAD -- <file>`.\n"
+        "2. Fix it so both intents survive. Do not revert either side's change to make a test "
+        "pass.\n"
+        "3. `git add` each fix as soon as you make it, before running anything.\n"
+        "4. Run the failing tests named above, once, and fix what is still red. Leave no "
+        "unstaged change and no untracked file.\n\n"
+        "Do not commit. Loregarden writes the merge commit from what you staged, runs the "
+        f"workspace gates on what it adds over `{base}`, and moves `{branch}` only if they pass "
+        "and you changed something: git's merge alone is what fails.\n\n"
+        "## Do not\n"
+        "- commit, push, switch branches, rebase, reset, or abort the merge;\n"
+        f"- delete a file that only `{branch}` added;\n"
+        "- skip, xfail or delete a failing test instead of fixing what it found;\n"
+        "- run the whole suite, or build another checkout to compare against.\n\n"
+        "If the fix needs a decision only a person can make, stage nothing and say why in your "
+        "reply: the branch is not moved, and a person is asked instead."
+    )
+
+
+def _tail(text: str, room: int) -> str:
+    """The end of ``text``, where a test run puts its failures and summary."""
+    text = text.strip()
+    return text if len(text) <= room else "…\n" + text[-room:]
