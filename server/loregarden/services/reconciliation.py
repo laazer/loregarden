@@ -118,6 +118,7 @@ from loregarden.services.invariant_registry import (
     ORPHANED_SYMBOL_MAP_PARTITION,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
     PARENTS_RUN_THEIR_OWED_GATE,
+    PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
     PARKED_STARTS_KEEP_THEIR_KEY,
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
@@ -587,6 +588,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # stage already ran. Every answer on one would move a stage it no longer
     # describes. Closed as superseded.
     _invariant(STALE_STAGE_CARDS_ARE_CLOSED),
+    # A gate a parked ticket waits on for a person, though the sign-off rule now
+    # lets automation answer it: raised before the rule changed, or before its
+    # criteria check landed (lg-workflow-integrity-3200). Signed with the rule and
+    # the history record a run's end uses. After the close above, so a gate whose
+    # stage moved on is closed rather than signed.
+    _invariant(PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS),
     # An ordering edge a no-diff ticket got from prose its plan wrote
     # ("server/loregarden/ — UNTOUCHED"), holding it behind siblings it shares
     # no file with (lg-intervention-guards-3014). Removed.
