@@ -23,6 +23,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import FindingDisposition
+from loregarden.services.named_tests import TEST_ID_SHAPE
 from loregarden.services.ticket_documents import DEFAULT_DOCUMENT_KIND, MAX_ARTIFACT_LIST_LIMIT
 
 logger = logging.getLogger(__name__)
@@ -466,7 +467,11 @@ FINDING_SCHEMA: dict[str, Any] = {
         },
         "test": {
             "type": "string",
-            "description": "A test you wrote that fails now because of it, as path::test_name.",
+            # Identical, word for word, to `StageFinding.test`'s attribute docstring
+            # (`services/operations/run_callbacks.py`), which Pydantic reads out of the
+            # source and so cannot interpolate. `test_provenance.py
+            # ::test_the_finding_test_field_teaches_one_shape_everywhere` pins the two equal.
+            "description": f"A test you wrote that fails now because of it, as {TEST_ID_SHAPE}.",
         },
         "judgment": {
             "type": "string",
