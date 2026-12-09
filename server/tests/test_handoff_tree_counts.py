@@ -231,14 +231,15 @@ def test_the_dirty_count_sees_every_change_the_refresh_itself_refuses_to_merge_o
     uncommitted work that is the reason it is behind and the one thing they can
     act on.
     """
+    # A tracked file of its own to delete, carried by the target too, so only
+    # the one commit `_ahead` adds separates them.
+    commit_on(repo, "main", "notes.md", "a tracked note\n")
+    git(repo, "branch", "-f", TARGET, "main")
     _ahead(repo, 1)
     (repo / "seed.txt").write_text("an operator edited this\n")  # modified, unstaged
     (repo / "staged.txt").write_text("and staged this\n")
     git(repo, "add", "staged.txt")  # added, staged
-    tracked = next(
-        line for line in git(repo, "ls-files").stdout.splitlines() if line.endswith(".md")
-    )
-    (repo / tracked).unlink()  # deleted, unstaged
+    (repo / "notes.md").unlink()  # deleted, unstaged
     porcelain = git(repo, "status", "--porcelain").stdout.splitlines()
     assert len(porcelain) == 3, f"fixture: three changes, none of them untracked: {porcelain}"
 

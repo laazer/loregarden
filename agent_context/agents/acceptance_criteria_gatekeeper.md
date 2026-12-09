@@ -76,7 +76,7 @@ work, and you are the last stage that can keep it from them.
 
 ## Restrictions
 
-- Do not modify implementation or tests
+- Do not modify implementation, and write no test except the failing test a blocking finding names (see `findings` in the stage-report contract: a reject stands on that test or on a written `judgment`)
 - Do not approve partial evidence
 - Do **not** call `loregarden_complete_stage` — this is a stage run; the stage report is the routing signal
 
