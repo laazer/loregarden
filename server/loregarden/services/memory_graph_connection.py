@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+
+from loregarden.services.graph_file_state import describe_graph_file
+
+logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -24,14 +29,27 @@ def graph_connection(db_path: Path, *, synced: bool) -> Iterator[sqlite3.Connect
     """
     conn = sqlite3.connect(db_path, timeout=30.0)
     try:
-        conn.row_factory = sqlite3.Row
-        if synced:
-            conn.execute("PRAGMA journal_mode=DELETE")
-            conn.execute("PRAGMA synchronous=FULL")
-        else:
-            conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=30000")
+        try:
+            _configure(conn, synced=synced)
+        except sqlite3.DatabaseError as exc:
+            # The first statement is the first read of the file, so this is
+            # where "file is not a database" surfaces. Say what the file was
+            # right then; afterwards it has always looked healthy.
+            state = describe_graph_file(db_path)
+            exc.add_note(f"the graph file when it would not open: {state}")
+            logger.warning("Memory graph %s would not open (%s); the file: %s", db_path, exc, state)
+            raise
         with conn:
             yield conn
     finally:
         conn.close()
+
+
+def _configure(conn: sqlite3.Connection, *, synced: bool) -> None:
+    conn.row_factory = sqlite3.Row
+    if synced:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("PRAGMA synchronous=FULL")
+    else:
+        conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
