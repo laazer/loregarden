@@ -93,10 +93,12 @@ from loregarden.services.provider_fallback import (
     classify_refusal,
     clear_tried,
     exhausted_message,
+    harness_refusal,
     plan_switch,
 )
 from loregarden.services.read_evidence import record_read_evidence
 from loregarden.services.recheck_round import prior_findings
+from loregarden.services.requeue import superseded_by_requeue
 from loregarden.services.rework_brief import rework_context
 from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
@@ -632,6 +634,7 @@ def _settled_by_provider_fallback(
     stdout: str,
     stderr: str,
     refusal: Refusal | None = None,
+    block_when_exhausted: bool = True,  # False: an exhausted chain leaves the caller's block
 ) -> bool:
     """Move the stage to the next provider in the workspace's chain; True if it settled the run.
 
@@ -681,6 +684,8 @@ def _settled_by_provider_fallback(
             refusal.cause.value,
         )
         return True
+    if not block_when_exhausted:
+        return False
     message = exhausted_message(plan, run.stage_key)
     ticket.blocking_issues = _blocking_issue(orch.session, ticket, run, message)
     set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
@@ -1110,6 +1115,20 @@ def _block_on_report(
     decision) — reroute-for-rework would just waste a cycle, so this halts the
     ticket directly instead. ``unlinked`` says why a `tickets` wait fell back here.
     """
+    harness = None if unlinked else harness_refusal(report)
+    if harness is not None and _settled_by_provider_fallback(
+        orch,
+        ticket,
+        run,
+        instance,
+        stages,
+        status=run.status,
+        stdout="",
+        stderr=stderr,
+        refusal=harness,
+        block_when_exhausted=False,
+    ):
+        return
     fallback = "Agent reported this stage as blocked"
     message = report.reroute_context or stderr[:2000] or fallback
     if unlinked:
@@ -1316,9 +1335,14 @@ def _stop_if_already_settled(
     reported nothing for the tool path to have already settled, and blocking its
     stage is the only way the operator learns it died — the guard used to swallow
     that too, leaving an unknown-agent failure reading as work still moving.
+
+    A requeue of the stage after the run started settled it too: a person's
+    answer, which outranks the run's verdict (`superseded_by_requeue`).
     """
     if report is None and status is not RunStatus.SUCCEEDED:
         return False, report
+    if status is RunStatus.SUCCEEDED and superseded_by_requeue(orch.session, ticket, run):
+        return True, report
     stage_map = parse_stage_map(instance, stages)
     if stage_map.get(run.stage_key) not in _FINISHED_STAGE_STATUSES:
         return False, report

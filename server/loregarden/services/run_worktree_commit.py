@@ -118,6 +118,31 @@ def _skip_reason(
     """
     if run is not None and run.status not in _COMMITTABLE:
         return WorktreeCommitSkip.FAILED_RUN
+    structural = _structural_skip(session, ticket)
+    if structural is not None:
+        return structural
+    worktree_id = _live_writer_worktree_id(session, ticket, run)
+    if worktree_id and _has_live_writer(session, worktree_id, run):
+        return WorktreeCommitSkip.LIVE_WRITER
+    return None
+
+
+def orchestrator_commits_stage_end(session: Session, ticket: Ticket) -> bool:
+    """Whether a passed stage's work on this ticket is committed by the orchestrator.
+
+    True when commit automation is on and the ticket has a worktree of its own:
+    then every path that finishes a stage commits before it is marked done
+    (`run_completion._advance_clean_exit`, the parallel reconcile, and
+    `OrchestrationCallbackService.complete_stage`), and an agent is told not to
+    commit by hand (`workflow_enforcement_v1.md` § GIT / VCS). A check that runs
+    inside the stage, such as the handoff's committed-work check, asks this
+    rather than asking the agent to commit.
+    """
+    return _structural_skip(session, ticket) is None
+
+
+def _structural_skip(session: Session, ticket: Ticket) -> WorktreeCommitSkip | None:
+    """The skips that depend on the ticket's setup, not on a particular run."""
     workspace = workspace_for_ticket(session, ticket)
     if workspace is None:
         return WorktreeCommitSkip.NOT_TICKET_WORKTREE
@@ -125,9 +150,6 @@ def _skip_reason(
         return WorktreeCommitSkip.COMMIT_OFF
     if resolve_ticket_root(session, ticket, workspace) == resolve_workspace_root(workspace):
         return WorktreeCommitSkip.NOT_TICKET_WORKTREE
-    worktree_id = _live_writer_worktree_id(session, ticket, run)
-    if worktree_id and _has_live_writer(session, worktree_id, run):
-        return WorktreeCommitSkip.LIVE_WRITER
     return None
 
 

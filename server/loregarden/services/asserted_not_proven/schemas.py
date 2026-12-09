@@ -10,13 +10,37 @@ failure is silent:
 
 - **The owed artifact is a resolvable pointer, never prose.** The enumeration
   computes `closable` by opening it; prose cannot be opened, so a prose pointer
-  degrades the class to a list nobody can act on. Both accepted forms are
-  anchored with `fullmatch`, not `search`: `FC._TEST_REF` is a `.search` pattern
-  at its source, and reusing it that way accepts ``TODO path.py::test_y`` and
-  the refusal stops holding without an assertion going red.
+  degrades the class to a list nobody can act on.
+
+A test is not necessarily a python test, so a document-shaped member's owed
+artifact takes **both spellings**: a pytest node id `path.py::test_name` and a
+jest file with its exact name in quotes `path.test.ts::"exact jest name"`
+(lg-carry-product-3010 R7). The patterns are not this module's own: they are
+`lg-carry-product-1384`'s shared `PY_TEST_REF` and `JEST_TEST_REF`
+(`.github/scripts/fix_coverage_refs.py`), reached through
+`loregarden.services.fix_coverage`, which holds the one `load_refs` instance the
+PR check also holds. A local copy is what this replaces.
+
+The **`fullmatch` anchoring is this module's own addition**, and it has to be,
+because both shared patterns are `.search` patterns at their source
+(`fix_coverage.py:186` uses them that way, correctly, on a prose field). Reused
+with `.search` here they accept ``TODO path.py::test_y``, and AC12(b)'s refusal
+— the bar the whole enumeration rests on — stops holding without an assertion
+going red. Both branches are anchored, or the hole reopens on whichever
+spelling was left alone.
+
+Accepting a spelling here without teaching the **closability** resolver to read
+it would file claims that can never be closed: `listing.owed_test_resolves`
+computes `evidence_exists`, and `record._closable_as` refuses a `PROVEN` outcome
+without it. It was extended with the jest spelling in the same change, so the
+write and the use agree.
 - **A pointer may not leave the checkout.** `..` or a leading `/` reads a file
   outside the tree, so a member could be made `closable` by a file no checkout
-  contains and nobody reviewed.
+  contains and nobody reviewed. `escapes_checkout` is public because the
+  closability resolver asks the same question of the same string before it
+  opens anything (`listing._within_checkout`, R12), adding the resolved-path
+  comparison a textual rule cannot make — `evidence` reaches that resolver
+  without passing this boundary at all.
 - **The fallback says it is NOT BUILT.** A fallback already built is not a
   fallback for an unproven claim; it is the implementation, and the claim should
   not have been filed.
@@ -32,14 +56,15 @@ import re
 
 from loregarden.agents.registry import AGENTS
 from loregarden.models.domain import AssertedNotProvenKind
+from loregarden.services import fix_coverage
 from loregarden.services.fix_coverage import MIN_ANSWER, MIN_WAIVER
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-#: The two forms an owed artifact may take, anchored. The named groups mirror
-#: `fix_coverage._TEST_REF`; the anchoring is the difference that matters.
-TEST_REF_FORM = "path/to/test_file.py::test_name"
+#: The forms an owed artifact may take. `TEST_REF_FORM` names BOTH test
+#: spellings because it appears in four refusal messages, and a refusal naming
+#: one of two accepted forms teaches the defect lg-carry-product-3010 removed.
+TEST_REF_FORM = 'path/to/test_file.py::test_name or path/to/file.test.ts::"exact jest name"'
 CODE_SITE_FORM = "path/to/file.py:<line>"
-_TEST_REF = re.compile(r"(?P<path>[\w./-]+\.py)::(?P<name>test_\w+)")
 _CODE_SITE = re.compile(r"(?P<path>[\w./-]+\.py):(?P<line>[1-9][0-9]*)")
 
 #: Wider than `fix_coverage._BACKTICKED`, which is `[a-z][a-z0-9_]*` and so does
@@ -109,8 +134,14 @@ def _field_given(values: dict, name: str) -> bool:
     return bool(value)
 
 
-def _escapes_checkout(path: str) -> bool:
-    """True when the pointer reads a file the checkout does not contain."""
+def escapes_checkout(path: str) -> bool:
+    """True when the pointer reads a file the checkout does not contain.
+
+    Public, and the only spelling of this rule in the package: the closability
+    resolver asks the same question about the same string
+    (`listing.owed_test_resolves`, lg-carry-product-3010 R12), and a second
+    definition there would be a second rule to drift from this one.
+    """
     return path.startswith("/") or ".." in path.split("/")
 
 
@@ -205,7 +236,10 @@ class AssertedNotProvenClaim(BaseModel):
                 f"{CODE_SITE_FORM}. Prose describing a measurement or a reproduction goes in "
                 "owed_description, which never substitutes for the pointer"
             )
-        test_ref = _TEST_REF.fullmatch(pointer)
+        # `fullmatch`, never `search`, on BOTH spellings: see the module docstring.
+        test_ref = fix_coverage.PY_TEST_REF.fullmatch(
+            pointer
+        ) or fix_coverage.JEST_TEST_REF.fullmatch(pointer)
         code_site = _CODE_SITE.fullmatch(pointer)
         if test_ref is None and code_site is None:
             raise ValueError(
@@ -213,7 +247,7 @@ class AssertedNotProvenClaim(BaseModel):
                 f"{TEST_REF_FORM} or {CODE_SITE_FORM}, with nothing around it"
             )
         matched = test_ref if test_ref is not None else code_site
-        if _escapes_checkout(matched.group("path")):
+        if escapes_checkout(matched.group("path")):
             raise ValueError(
                 f"owed_artifact {pointer!r} leaves the checkout: a pointer carrying '..' or a "
                 "leading '/' reads a file no checkout contains, so it could make this member "

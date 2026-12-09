@@ -206,7 +206,9 @@ def test_arguments_from_the_command_reach_the_script(tmp_path):
 # --- the whole path ----------------------------------------------------------
 
 
-def _blocked_with(db_session, tmp_path, action: PreparedAction | None, message: str):
+def _blocked_with(
+    db_session, tmp_path, action: PreparedAction | None, message: str, *, branch: str = ""
+):
     """Block a ticket the way an agent does, and return (ticket, approval)."""
     from loregarden.models.domain import (
         Approval,
@@ -233,6 +235,7 @@ def _blocked_with(db_session, tmp_path, action: PreparedAction | None, message: 
         state=TicketState.IN_PROGRESS,
         work_item_type=WorkItemType.TASK,
         workflow_stage_key="implement",
+        branch=branch,
     )
     db_session.add(ticket)
     db_session.commit()
@@ -407,3 +410,45 @@ def test_a_card_naming_no_stage_is_refused_before_its_script_runs(client, db_ses
 
     assert res.status_code == 400
     assert not marker.exists()
+
+
+def test_a_script_left_in_the_tickets_worktree_runs_from_the_inbox(client, db_session, tmp_path):
+    """A stage agent does not commit, so its script is only in the ticket's tree.
+
+    The inbox ran it from the workspace's primary checkout, where that script
+    never exists, so ONE_CLICK could not be reached from a worktree run.
+    """
+    from loregarden.models.domain import AgentRun, RunStatus, Workspace
+    from loregarden.services.ticket_worktree import resolve_execution_root
+    from tests.worktree_helpers import make_repo
+
+    repo = make_repo(tmp_path, name="repo")
+    action = PreparedAction(
+        tier=HumanActionTier.ONE_CLICK,
+        attempted="Headless probe reports no GPU counters.",
+        command="capture.sh",
+        script_path="capture.sh",
+    )
+    ticket, approval = _blocked_with(
+        db_session, repo, action, "Needs a display.", branch="loregarden/pa-1"
+    )
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    run = AgentRun(
+        workspace_id=workspace.id,
+        ticket_id=ticket.id,
+        run_code="pa-tree",
+        agent_id="backend_implementer",
+        stage_key="implement",
+        status=RunStatus.SUCCEEDED,
+    )
+    db_session.add(run)
+    db_session.commit()
+    tree = resolve_execution_root(db_session, run, ticket, workspace)
+    assert tree != repo
+    _script(tree, "echo 'from the ticket tree'")
+
+    res = client.post(f"/api/inbox/approvals/{approval.id}/run")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["ok"] is True, res.json()
+    assert "from the ticket tree" in res.json()["output"]

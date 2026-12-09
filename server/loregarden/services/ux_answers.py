@@ -687,6 +687,20 @@ def latest_ux_answers(session: Session, ticket: Ticket) -> UxAnswers | None:
     return answers
 
 
+def next_ux_revision(session: Session, ticket: Ticket) -> int:
+    """The revision a new design output for ``ticket`` takes: one past the latest.
+
+    `latest_ux_answers` ranks by revision before time, and the visual lane's
+    amendment carries `revision + 1`. A design output re-recorded after an
+    amendment at revision 0 therefore read as OLDER than the amendment it
+    replaced, so the design stage could never supersede it: blob-sprite-studio-224
+    re-recorded twice and was held on a revision-3 amendment both times, until
+    the convergence guard blocked it as stuck.
+    """
+    latest = latest_ux_answers(session, ticket)
+    return 0 if latest is None else latest.revision + 1
+
+
 def _validated(ticket: Ticket, artifact: Artifact) -> UxAnswers:
     try:
         return UxAnswers.model_validate(json.loads(artifact.content_json or "{}"))
