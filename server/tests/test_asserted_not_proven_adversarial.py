@@ -1205,3 +1205,24 @@ def test_the_checkout_root_is_resolved_before_the_comparison(repo, tmp_path):
     os.symlink(repo, through_a_link)
 
     assert owed_test_resolves(through_a_link, "server/tests/test_x.py::test_y") is True
+
+
+@pytest.mark.parametrize("pad", [" ", "\t"], ids=["space", "tab"])
+def test_a_padded_absolute_pointer_does_not_sneak_past_the_containment_check(repo, outside, pad):
+    """R12, defeated by one leading space, because two parsers read one string.
+
+    `owed_test_resolves` asks the containment question about the RAW left half
+    of the pointer, and the jest branch then hands the WHOLE pointer to
+    `named_tests.split_test_id`, which `.strip()`s the path before opening it.
+    `" /etc/passwd"` is not absolute to `escapes_checkout` and, joined to the
+    root, resolves inside it — so both halves of `_within_checkout` pass — and
+    is absolute again by the time the file is opened, where `root / "/abs"` is
+    `/abs`. The answer is the same one-bit oracle R12 was written to close,
+    over any file the server user can read.
+
+    Containment must be asked about the path the reader will actually open:
+    parse once, with `split_test_id`, and check that.
+    """
+    pointer = f'{pad}{outside}/credentials::"{_ESCAPED_NAME}"'
+
+    assert owed_test_resolves(repo, pointer) is False

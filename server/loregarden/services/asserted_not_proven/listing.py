@@ -52,7 +52,7 @@ from loregarden.services.asserted_not_proven.schemas import (
     escapes_checkout,
 )
 from loregarden.services.git_subprocess import run_git
-from loregarden.services.named_tests import named_test_exists
+from loregarden.services.named_tests import named_test_exists, split_test_id
 from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from sqlmodel import Session, col, select
 
@@ -188,13 +188,22 @@ def owed_test_resolves(repo_root: Path | None, owed_artifact: str) -> bool:
     the jest branch's answer is a one-bit oracle over whatever file it is
     handed, so a resolver that read first and refused afterwards would already
     have read it.
+
+    The pointer is parsed ONCE, by `split_test_id` — the same function
+    `named_test_exists` parses it with. Asking the containment question about
+    `owed_artifact.split("::", 1)[0]` instead read the string by a second rule:
+    that half is not stripped, so `" /etc/passwd"` is not absolute to
+    `escapes_checkout`, joins under the root as a relative segment, resolves
+    inside it, and is absolute again at `split_test_id`'s `.strip()` when the
+    file is opened (`root / "/abs"` is `/abs`). One leading space recovered the
+    whole oracle. Two readings of one string is the defect, so there is one.
     """
     if repo_root is None or "::" not in owed_artifact:
         return False
-    relpath, name = owed_artifact.split("::", 1)
-    if not _within_checkout(repo_root, relpath):
+    relpath, name = split_test_id(owed_artifact)
+    if not name or not _within_checkout(repo_root, relpath):
         return False
-    if name.strip().startswith('"'):
+    if owed_artifact.partition("::")[2].strip().startswith('"'):
         return named_test_exists(repo_root, owed_artifact)
     target = repo_root / relpath
     if not target.is_file():
