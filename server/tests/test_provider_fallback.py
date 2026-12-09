@@ -59,7 +59,7 @@ from loregarden.services.stage_transient_retry import stage_rearmed_for_latest_r
 from loregarden.services.usage_limit_wait import pending_usage_limit_waits, read_wait
 from loregarden.services.workflow_state import initial_stages_json
 from pydantic import ValidationError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 #: A provider limit with a reset the parser resolves ("in 6 days").
 WEEKLY = (
@@ -173,7 +173,10 @@ def _advance(session: Session, ticket: Ticket, run: AgentRun, stderr: str) -> No
 def _full_block_text(session: Session, ticket: Ticket) -> str:
     """The whole block message: the inline field keeps its head, the rest is an artifact."""
     row = session.exec(
-        select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == "error")
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket.id, Artifact.kind == "error")
+        .where(col(Artifact.title).startswith("Stage blocked"))
+        .order_by(col(Artifact.created_at).desc())
     ).first()
     return json.loads(row.content_json)["message"] if row else ticket.blocking_issues
 
