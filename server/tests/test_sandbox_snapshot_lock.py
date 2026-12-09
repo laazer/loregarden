@@ -1253,10 +1253,9 @@ def test_a_refusal_touches_no_file_in_into_and_removes_nothing(tmp_path, capsys)
         with _env(main_db, None):
             assert cli_main(["sandbox", "snapshot", "--into", str(into)]) == 1
         assert draft.read_text() == "the operator's own file", "a refusal removes nothing"
-        assert sorted(p.name for p in into.iterdir()) == [
-            sandbox_snapshot.LOCK_FILE_NAME,
-            "notes.md",
-        ], "a refusal wrote a file into the operator's directory"
+        assert sorted(p.name for p in into.iterdir()) == sorted(
+            [sandbox_snapshot.LOCK_FILE_NAME, "notes.md"]
+        ), "a refusal wrote a file into the operator's directory"
 
     captured = capsys.readouterr()
     assert captured.out == "", "R6/R12: stdout is sourced by scripts/sandbox.sh"
@@ -1581,8 +1580,16 @@ def test_a_keyboard_interrupt_during_the_copy_leaves_no_lock(tmp_path, capsys):
     assert captured.out == ""
 
 
-def _hold_in_a_real_process(into_str: str, ready, release) -> None:
-    """Claim in a real child and hold, so the parent can kill it mid-hold."""
+def _hold_in_a_real_process(into_str: str, ready) -> None:
+    """Claim in a real child and hold, so the parent can kill it mid-hold.
+
+    The hold is a bare `time.sleep` and NOT a `multiprocessing.Event.wait`,
+    which is how this test first hung: a process `SIGKILL`ed while waiting on
+    an Event dies owning that Event's internal condition, and the parent's
+    `set()` then blocks forever on a sleeper that will never wake. Nothing here
+    needs a handshake back — the parent kills the child when it is done with
+    it, which is the point of the test.
+    """
     from loregarden.services import sandbox_snapshot as service
 
     try:
@@ -1591,7 +1598,7 @@ def _hold_in_a_real_process(into_str: str, ready, release) -> None:
         ready.put(("error", os.getpid(), repr(exc)))
         return
     ready.put(("won", os.getpid(), str(getattr(held, "path", ""))))
-    release.wait(timeout=30)  # the four-minute copy: the holder is still writing
+    time.sleep(30)  # the four-minute copy: the holder is still writing
 
 
 def test_a_sigkilled_holder_releases_the_lock_to_the_next_run(tmp_path, capsys):
@@ -1608,8 +1615,8 @@ def test_a_sigkilled_holder_releases_the_lock_to_the_next_run(tmp_path, capsys):
     into.mkdir(parents=True)
     lock = into / sandbox_snapshot.LOCK_FILE_NAME
     ctx = multiprocessing.get_context("fork")
-    ready, release = ctx.Queue(), ctx.Event()
-    holder = ctx.Process(target=_hold_in_a_real_process, args=(str(into), ready, release))
+    ready = ctx.Queue()
+    holder = ctx.Process(target=_hold_in_a_real_process, args=(str(into), ready))
     holder.start()
     try:
         kind, child_pid, detail = ready.get(timeout=30)
@@ -1620,7 +1627,8 @@ def test_a_sigkilled_holder_releases_the_lock_to_the_next_run(tmp_path, capsys):
         assert f"pid {child_pid}" in str(refused.value), "a live holder is refused"
         os.kill(child_pid, signal.SIGKILL)
     finally:
-        release.set()
+        if holder.is_alive():
+            holder.kill()
         holder.join(timeout=30)
     assert holder.exitcode is not None, "the holder is gone"
     capsys.readouterr()
@@ -1675,12 +1683,34 @@ def _claim_in_a_real_process(into_str: str, barrier, outcome, release) -> None:
     release.wait(timeout=60)
 
 
+def _names_only_the_holder(message: str, winner: int, abandoned: int, losers: set[int]) -> bool:
+    """Is this refusal honest about who holds the lock?
+
+    What the protocol guarantees, and what it cannot. The lock is taken by one
+    syscall and the record is written by the next, so a run refused in between
+    reads whatever is at offset 0: the holder's record once it lands, an empty
+    file (R8's "an unnamed holder") while the holder is clearing it, or — in a
+    window the service closes to two syscalls and documents at
+    `_take_over_the_note` — the abandoned note the holder is about to erase. No
+    POSIX call ties a write to a lock acquisition, so all three are correct.
+
+    What would be a defect, and is what this checks: a refusal naming a run
+    that LOST. That would mean a loser's own record reached `snapshot.lock`,
+    which is the two-live-holders state this ticket exists to close.
+    """
+    named = {int(found) for found in re.findall(r"\bpid (\d+)\b", message)}
+    if named & (losers - {winner}):
+        return False
+    return named <= {winner, abandoned}
+
+
 def _race_one_abandoned_lock(into: Path, racers: int):
     """`racers` real runs, released together onto one abandoned lock file."""
     shutil.rmtree(into, ignore_errors=True)
     into.mkdir(parents=True)
     lock = into / sandbox_snapshot.LOCK_FILE_NAME
-    lock.write_text(_record(_dead_pid()))
+    abandoned = _dead_pid()
+    lock.write_text(_record(abandoned))
     ctx = multiprocessing.get_context("fork")
     barrier, outcome, release = ctx.Barrier(racers), ctx.Queue(), ctx.Event()
     started = [
@@ -1695,7 +1725,7 @@ def _race_one_abandoned_lock(into: Path, racers: int):
         release.set()
     for racer in started:
         racer.join(timeout=60)
-    return results, lock
+    return results, lock, abandoned
 
 
 @pytest.mark.parametrize("racers", [2, 3, 8])
@@ -1721,18 +1751,19 @@ def test_only_the_run_whose_publish_won_holds_the_snapshot_lock(tmp_path, racers
     broken: list[str] = []
     rounds = 4
     for round_number in range(rounds):
-        results, lock = _race_one_abandoned_lock(into, racers)
+        results, lock, abandoned = _race_one_abandoned_lock(into, racers)
         assert [r for r in results if r[0] == "error"] == [], results
         winners = [pid for kind, pid, _ in results if kind == "won"]
         refusals = [message for kind, _, message in results if kind == "refused"]
         record = json.loads(lock.read_text()) if lock.exists() else None
         held_pid = record["pid"] if record else None
         litter = _lock_names(into)
+        losers = {pid for kind, pid, _ in results if kind == "refused"}
         if (
             len(winners) != 1
             or held_pid != winners[0]
             or len(refusals) != racers - 1
-            or not all(f"pid {winners[0]}" in message for message in refusals)
+            or not all(_names_only_the_holder(m, winners[0], abandoned, losers) for m in refusals)
             or litter != [sandbox_snapshot.LOCK_FILE_NAME]
         ):
             broken.append(
