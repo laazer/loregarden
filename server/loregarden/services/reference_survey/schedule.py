@@ -32,6 +32,7 @@ from loregarden.services.reference_survey.queue import (
 )
 from loregarden.services.reference_survey.review_gate import refuse_unrunnable
 from loregarden.services.reference_survey.schemas import PassRequestIn
+from loregarden.services.reference_survey.turns import queued_in_dispatch_order
 from pydantic import BaseModel, Field
 from sqlmodel import Session, col, select
 
@@ -70,19 +71,6 @@ class QueueSchedule(BaseModel):
     next: NextUp | None
     #: Every queued source's place in line (1 is next), across all workspaces.
     positions: dict[str, int]
-
-
-def _queued_in_order(session: Session) -> list[tuple[SurveyPass, SurveySource]]:
-    rows = session.exec(
-        select(SurveyPass, SurveySource)
-        .join(SurveySource, col(SurveySource.id) == SurveyPass.source_id)
-        .where(
-            SurveyPass.status == SurveyPassStatus.QUEUED,
-            SurveySource.status == SurveySourceStatus.ACTIVE,
-        )
-        .order_by(col(SurveySource.priority), col(SurveyPass.queued_at), col(SurveyPass.ordinal))
-    ).all()
-    return [(p, s) for p, s in rows]
 
 
 def _no_carrier(session: Session, source: SurveySource) -> str:
@@ -132,7 +120,7 @@ def queue_schedule(session: Session) -> QueueSchedule:
         disabled = ""
     enabled = not disabled
     last = feeder.last_tick_at()
-    queued = _queued_in_order(session)
+    queued = queued_in_dispatch_order(session)
     running = _running(session)
     next_up = None
     if queued:

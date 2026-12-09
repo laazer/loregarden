@@ -60,6 +60,8 @@ export interface LibraryRow {
   discovered_by: string | null;
   /** Project areas it serves, as `<workspace>/<slug>` labels. */
   areas: string[];
+  /** Initiatives following it, so its row can unlink one without opening it. */
+  initiatives: LinkedInitiative[];
 }
 
 /** What a completed delete destroyed, for the toast that names it. */
@@ -298,6 +300,16 @@ export interface UnlinkResult {
   kept: string[];
 }
 
+export interface UnserveResult {
+  source_id: string;
+  /** Workspaces it no longer serves. */
+  detached: string[];
+  /** Its home afterwards: the oldest remaining workspace when the home was unlinked. */
+  home: string;
+  /** Queued passes withdrawn because they read only for an unlinked workspace. */
+  refused_passes: number[];
+}
+
 export interface LibraryDetail {
   source: LibraryRow;
   /** Initiatives following this source: its open tickets are their members. */
@@ -416,6 +428,12 @@ export const referenceLibraryApi = {
   unlinkSourceInitiative: (sourceId: string, initiativeId: string) =>
     request<UnlinkResult>(
       `/api/reference-library/${encodeURIComponent(sourceId)}/initiatives/${encodeURIComponent(initiativeId)}`,
+      { method: "DELETE" },
+    ),
+  /** Stop the source serving a workspace; what it already gave that workspace stays. */
+  unserveSourceWorkspace: (sourceId: string, workspaceSlug: string) =>
+    request<UnserveResult>(
+      `/api/reference-library/${encodeURIComponent(sourceId)}/workspaces/${encodeURIComponent(workspaceSlug)}`,
       { method: "DELETE" },
     ),
 };

@@ -38,6 +38,7 @@ from loregarden.models.domain import (
 from loregarden.services import provider_fallback, provider_unavailability, run_completion
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.provider_fallback import (
+    PROVIDER_ERROR_COOLDOWN,
     Refusal,
     RuntimeChoice,
     classify_refusal,
@@ -729,6 +730,45 @@ def test_a_harness_block_with_no_chain_blocks_as_before(
 
     assert ticket.workflow_stage_status is StageStatus.BLOCKED
     assert "Operation not permitted" in _full_block_text(db_session, ticket)
+
+
+_TRUST = " ⚠ Workspace Trust Required    Cursor Agent can execute code and access files"
+
+
+def test_a_broken_cli_moves_the_stage_and_keeps_the_provider_out_for_a_cooldown(
+    db_session: Session, workspace: Workspace, ticket: Ticket
+):
+    """Retrying a CLI that refuses to start does nothing; the next provider is ready now.
+    The mark expires on its own, since a bad release or an outage clears without anyone."""
+    run = _run(db_session, ticket, "claude", failure_kind=BlockKind.HARNESS)
+    before = utcnow().replace(tzinfo=timezone.utc)
+
+    _advance(db_session, ticket, run, _TRUST)
+
+    assert ticket.workflow_stage_status is StageStatus.PENDING
+    mark = live_unavailability(db_session, workspace.id)["claude"]
+    assert mark.cause is ProviderUnavailableCause.PROVIDER_ERROR
+    reset = mark.reset_at.replace(tzinfo=timezone.utc)
+    assert (
+        before + PROVIDER_ERROR_COOLDOWN
+        <= reset
+        <= utcnow().replace(tzinfo=timezone.utc) + PROVIDER_ERROR_COOLDOWN
+    )
+    assert _choice(db_session, workspace, ticket).adapter == "codex"
+
+
+def test_a_broken_cli_with_no_chain_settles_as_before(
+    db_session: Session, workspace: Workspace, ticket: Ticket
+):
+    workspace.cli_fallback_chain_json = ""
+    db_session.add(workspace)
+    db_session.commit()
+    run = _run(db_session, ticket, "claude", failure_kind=BlockKind.HARNESS)
+
+    _advance(db_session, ticket, run, _TRUST)
+
+    assert live_unavailability(db_session, workspace.id) == {}
+    assert tried_providers(db_session, ticket.id, "implement") == {}
 
 
 # ---- the API ---------------------------------------------------------------------

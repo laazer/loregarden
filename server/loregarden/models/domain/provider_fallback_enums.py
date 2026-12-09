@@ -28,6 +28,10 @@ class ProviderUnavailableCause(StrEnum):
     #: not have that limit. Evidence about this stage only, so it never marks the
     #: provider unavailable for the workspace.
     HARNESS_BLOCKED = "harness_blocked"
+    #: The provider's API or CLI errored (`provider_errors.provider_error`): a
+    #: server error, a CLI crash, a CLI refusing to start. Marked for
+    #: `PROVIDER_ERROR_COOLDOWN` only, so the provider is tried again on its own.
+    PROVIDER_ERROR = "provider_error"
 
 
 __all__ = ["ProviderUnavailableCause"]
