@@ -78,8 +78,9 @@ fi
 
 uv sync
 
+# Not touched here: the supervisor creates it once it holds the port. A touch
+# from a start that then loses the port reloads the server already running.
 RELOAD_TRIGGER="$ROOT/server/.self-improve-restart"
-touch "$RELOAD_TRIGGER"
 
 # Loopback unless asked otherwise. LOREGARDEN_DEV_HOST=0.0.0.0 serves the whole
 # local network — do that only on a network you trust, because the API writes
