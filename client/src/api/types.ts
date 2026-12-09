@@ -1148,7 +1148,8 @@ export type ProviderUnavailableCause =
   | "binary_missing"
   | "auth_failure"
   | "transient_budget_exhausted"
-  | "harness_blocked";
+  | "harness_blocked"
+  | "provider_error";
 
 /** One entry of a workspace's provider fallback order, as saved. */
 export interface FallbackChainEntry {
