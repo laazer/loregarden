@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import pytest
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.db.versions import fix_coverage_lanes
 from loregarden.models.domain import StudioAgent
 from sqlmodel import Session, select
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, strip_role_marker
 
 ROLES = pytest.mark.parametrize(
     ("slug", "role_file", "marker"), fix_coverage_lanes.ROLES, ids=lambda v: str(v)[:24]
@@ -22,7 +21,7 @@ def _agent(session: Session, slug: str) -> StudioAgent:
 @ROLES
 def test_the_seed_carries_the_marker_and_names_the_record(slug, role_file, marker):
     assert AGENTS[slug]["role_file"] == role_file
-    seed = (settings.agent_context_dir / role_file).read_text(encoding="utf-8")
+    seed = seed_body(role_file)
     assert marker in seed
     assert "fix_coverage" in seed
 
