@@ -22,9 +22,15 @@ keeps that enumeration complete, while
 `test_the_scope_control_enterer_census_covers_every_module` holds the list of
 modules that enter `scope_control_refinement()` — a new entrant fails there at
 the commit that adds it. Neither census reads call sites for correctness; what
-keeps the admission honest is that it is narrowed to the parent its caller names
-(see below), asserted per enterer by
-`test_no_unrelated_ticket_is_parented_onto_a_started_brick_inside_the_admission`.
+keeps the admission honest is that it is narrowed to the parent its caller
+names (see below). In `tests/test_started_brick_children.py`,
+`test_no_enterer_opens_an_admission_naming_no_parent` asserts per enterer that
+every module in that census names a parent when it opens the admission, and
+four cases say what naming one buys:
+`test_inside_an_admission_the_named_brick_gains_its_child`,
+`test_inside_an_admission_a_different_started_brick_is_still_refused`,
+`test_an_admission_naming_no_parent_admits_nothing` and
+`test_the_admission_does_not_outlive_its_context`.
 
 **What it refuses:** a ticket created under, or reparented onto, a brick with any
 started stage — "started" being any stage-map status other than `pending`, a
@@ -76,12 +82,12 @@ def scope_control_refinement(parent_id: str | None = None) -> Iterator[None]:
 
     **It admits the parent the caller names, and nothing else.** A flush carries
     more than its caller's own writes, so an admission that said only "scope
-    control is happening" turned the guard off for every ticket in the flush:
-    inside it, any ticket could be reparented onto any started brick, which is
-    the rule this guard exists to hold. Both enterers know their parent (the
-    criterion split's `parent_id`, the oversized split's own `ticket.id`), so
-    there is nothing to discover. Naming no parent admits no parent, because an
-    admission that names nothing has asked for nothing.
+    control is happening" would have exempted every ticket in that flush: inside
+    it, any ticket could be reparented onto any started brick, which is the rule
+    this guard exists to hold. Both enterers know their parent (the criterion
+    split's `parent_id`, the oversized split's own `ticket.id`), so there is
+    nothing to discover. Naming no parent admits no parent, because an admission
+    that names nothing has asked for nothing.
 
     Nesting composes: the admitted set is the union of the parents named by the
     contexts currently open, so an enterer that calls another does not lose its
@@ -92,9 +98,22 @@ def scope_control_refinement(parent_id: str | None = None) -> Iterator[None]:
     it on; and `test_the_scope_control_enterer_census_covers_every_module` in
     `tests/test_started_brick_children.py` enumerates every module under
     `loregarden/` that enters it, so a new entrant fails that census at the
-    commit that adds it, while
-    `test_no_unrelated_ticket_is_parented_onto_a_started_brick_inside_the_admission`
-    asserts per enterer that nothing else gets through.
+    commit that adds it.
+
+    What the paragraph above claims is checked, in that same file, by five
+    tests: `test_no_enterer_opens_an_admission_naming_no_parent` runs over the
+    enterer census and asserts each module opens the admission with a parent
+    rather than bare; `test_inside_an_admission_the_named_brick_gains_its_child`
+    and `test_inside_an_admission_a_different_started_brick_is_still_refused`
+    bound it from both sides — the named brick takes its child, a second started
+    brick in the same flush is still refused;
+    `test_an_admission_naming_no_parent_admits_nothing` holds the
+    `parent_id=None` case; and `test_the_admission_does_not_outlive_its_context`
+    holds that the refusal returns once the block exits. None of them claims
+    that an unrelated ticket cannot be parented onto the NAMED brick: the
+    admission is keyed on the parent, not on the child, so inside
+    `scope_control_refinement(A.id)` anything may become a child of `A`. That is
+    the narrowing on offer, and it is what these tests check.
     """
     admitted = _ADMITTED_PARENTS.get()
     token = _ADMITTED_PARENTS.set(admitted if parent_id is None else admitted | {parent_id})
