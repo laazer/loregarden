@@ -34,6 +34,7 @@ const FOLLOW_REASON: Record<FollowMainState, string> = {
   diverged: "it is not following main",
   refused: "it is not following main",
   git_failed: "it is not following main",
+  deps_failed: "follow-main pulled main, but client/node_modules is behind its lockfile",
 };
 
 export function serverStatus(version: RunningVersion): PartStatus {

@@ -74,6 +74,9 @@ class FollowMainState(StrEnum):
     REFUSED = "refused"
     #: Main's tip could not be fetched or the checkout could not be read.
     GIT_FAILED = "git_failed"
+    #: The checkout follows main, but `client/node_modules` is older than
+    #: `client/package-lock.json`: the post-merge `npm ci` failed or never ran.
+    DEPS_FAILED = "deps_failed"
 
 
 __all__ = ["BranchHolder", "DirtyCheckoutCause", "FollowMainState", "PrimaryCheckoutUse"]
