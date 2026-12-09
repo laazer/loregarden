@@ -166,6 +166,7 @@ from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
 from loregarden.services.nightly_canary import settle_canaries, start_due_canaries
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.orphaned_temp_processes import reap_orphaned_temp_processes
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
     resume_usage_limit_waits,
@@ -299,6 +300,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Before the landings below: a landing waits for host capacity, and one
     # queued behind a lease this step would free waits its whole budget.
     SweepStep("reap_docker_leases", reap_docker_leases),
+    # Processes an agent's tests left running from a temp checkout loregarden
+    # has since deleted (a killed pytest never ran its teardown). Acts only on a
+    # holder directory that is gone, so work still under way is never touched.
+    SweepStep("reap_orphaned_temp_processes", reap_orphaned_temp_processes),
     # Periodic by the same rule: it selects only tickets with no agent run and
     # no orchestration behind them. It sits after the settlers so a stage they
     # just settled is read at its new status, and before `reconcile_all_parents`

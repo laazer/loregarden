@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     #: to notice; 0 or less turns the timer off and leaves repair to startup,
     #: which is the cadence this replaced.
     reconcile_interval_seconds: float = 30.0
+    #: Stopping processes left running from a deleted loregarden temp checkout
+    #: (`services.orphaned_temp_processes`), on the reconciliation pass. A
+    #: sandbox never runs it: the main server owns this machine's processes.
+    orphaned_temp_process_sweep_enabled: bool = True
     #: The nightly workspace canary (`services.nightly_canary`), started by the
     #: reconciliation pass. Off here turns it off everywhere; a workspace's
     #: profile (`canary.enabled`) turns it off for that workspace alone.
