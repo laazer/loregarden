@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from enum import StrEnum
 
 from loregarden.agents.registry import UI_DESIGN_AGENT_ID
@@ -661,6 +662,62 @@ def _argument_undecided(answers: UxAnswers) -> list[str]:
     return owed
 
 
+def _stored_rows(session: Session, ticket: Ticket) -> Sequence[Artifact]:
+    """Every `ux_answers` row ``ticket`` has stored.
+
+    The `Artifact.ticket_id ==` clause is load-bearing: without it a reader
+    ranks another ticket's record first and a writer hands this ticket a
+    revision taken from somebody else's history.
+    """
+    return session.exec(
+        select(Artifact).where(
+            Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.UX_ANSWERS
+        )
+    ).all()
+
+
+def raw_revision(artifact: Artifact) -> int:
+    """The revision ``artifact`` CLAIMS, read from its stored body without trusting it.
+
+    Total by construction, and that is the whole point: ranking runs over rows
+    the model refuses, so a body that is not JSON, JSON that is not an object,
+    or a `revision` that is not a number must each answer 0 rather than throw.
+    A rank key that raises only moves the outage one layer down, where no catch
+    site is watching for it.
+
+    0 is the right default in both directions: every row stored today carries no
+    `revision` at all, and the amendment's first write is `revision + 1`.
+
+    Public because it is reused: `ux_answers_revisions` imports it rather than
+    keeping a second copy. The two modules share this reader and NOT their sort
+    keys: `latest_ux_answers` ranks `(revision, created_at)` while `_shadowed`
+    ranks `(created_at, revision)` precisely to detect the two disagreeing.
+    """
+    try:
+        # Narrow by failure, not by shape: `json.loads` raises ValueError on a
+        # body that is not JSON, `.get` raises AttributeError on JSON that is
+        # not an object, and `int` raises ValueError or TypeError on a revision
+        # that is not a number. Each means "this row claims nothing", which is 0.
+        return int(json.loads(artifact.content_json or "{}").get("revision", 0))
+    # py-silent: allow - totality IS the contract here, and the reason is in the
+    # docstring: the rank key runs over rows the model refuses, so a body that
+    # claims no readable revision claims 0. The row is not lost — it stays a
+    # candidate, and if it wins, `_validated` raises naming it, which is the
+    # report. `latest_ux_answers_is_readable` reports the same row on the timer.
+    except (ValueError, TypeError, AttributeError):
+        return 0
+
+
+def latest_stored_row(artifacts: Sequence[Artifact]) -> Artifact:
+    """The row `latest_ux_answers` would return out of ``artifacts``.
+
+    Ranked `(raw revision, created_at)`, on the raw stored field, so the choice
+    is made before anything is validated. Shared with the readability invariant,
+    which must ask the same question of the same rows.
+    """
+    return max(artifacts, key=lambda artifact: (raw_revision(artifact), artifact.created_at))
+
+
 def latest_ux_answers(session: Session, ticket: Ticket) -> UxAnswers | None:
     """The answers last recorded for ``ticket``, or None when it has none.
 
@@ -670,25 +727,28 @@ def latest_ux_answers(session: Session, ticket: Ticket) -> UxAnswers | None:
     share a `created_at` with the design output it amends — a tie SQLite breaks
     by rowid, which is to say by luck.
 
+    **The read is lazy, and that is this function's contract.** Candidates are
+    ranked on the RAW `revision` and only the winner is validated. Validating
+    every row first turned one row written under a looser model into a
+    permanent outage on four readers, over append-only history no agent can
+    repair: a ticket with a valid newer record could not be read at all
+    (lg-carry-product-3026).
+
     A recorded artifact that no longer validates raises ``ValueError`` naming
     THAT row: this module wrote it, so a row that fails is a defect, not an
     answer, and whoever reads the hold is sent to the row that failed rather
-    than to one that validates fine.
+    than to one that validates fine. The raise is kept for the row RETURNED —
+    an older row nobody reads harms nobody, and skipping an invalid row that
+    wins would hand back a record the ticket superseded.
     """
-    artifacts = session.exec(
-        select(Artifact).where(
-            Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.UX_ANSWERS
-        )
-    ).all()
-    recorded = [(_validated(ticket, artifact), artifact) for artifact in artifacts]
-    if not recorded:
+    artifacts = _stored_rows(session, ticket)
+    if not artifacts:
         return None
-    answers, _artifact = max(recorded, key=lambda entry: (entry[0].revision, entry[1].created_at))
-    return answers
+    return _validated(ticket, latest_stored_row(artifacts))
 
 
 def next_ux_revision(session: Session, ticket: Ticket) -> int:
-    """The revision a new design output for ``ticket`` takes: one past the latest.
+    """The revision a new design output for ``ticket`` takes: one past the highest stored.
 
     `latest_ux_answers` ranks by revision before time, and the visual lane's
     amendment carries `revision + 1`. A design output re-recorded after an
@@ -696,14 +756,42 @@ def next_ux_revision(session: Session, ticket: Ticket) -> int:
     replaced, so the design stage could never supersede it: blob-sprite-studio-224
     re-recorded twice and was held on a revision-3 amendment both times, until
     the convergence guard blocked it as stuck.
+
+    **It validates nothing, so it cannot raise.** The only writer of a design
+    output calls it (`operations/ux_answers_operations._record`), so while it
+    read through `latest_ux_answers` the act both of the visual lane's held
+    messages name — "re-record the design answers, then report pass again" —
+    was refused by the record tool with the very `ValueError` that caused the
+    hold. Counting past the highest RAW revision, rather than the highest
+    readable one, also keeps the re-record above the unreadable row it
+    supersedes instead of tying with it.
     """
-    latest = latest_ux_answers(session, ticket)
-    return 0 if latest is None else latest.revision + 1
+    return (
+        max((raw_revision(artifact) for artifact in _stored_rows(session, ticket)), default=-1) + 1
+    )
+
+
+def unreadable_reason(artifact: Artifact) -> str:
+    """Why ``artifact`` can no longer be read back, or "" when it reads fine.
+
+    The question `_validated` asks, without the raise, for the readability
+    invariant's detector: a detector that validated by catching the reader's
+    own exception would have to re-derive which row the reader picked.
+    """
+    try:
+        _parsed(artifact)
+    except (ValidationError, ValueError) as exc:
+        return str(exc)
+    return ""
+
+
+def _parsed(artifact: Artifact) -> UxAnswers:
+    return UxAnswers.model_validate(json.loads(artifact.content_json or "{}"))
 
 
 def _validated(ticket: Ticket, artifact: Artifact) -> UxAnswers:
     try:
-        return UxAnswers.model_validate(json.loads(artifact.content_json or "{}"))
+        return _parsed(artifact)
     except (ValidationError, ValueError) as exc:
         raise ValueError(
             f"{ticket.external_id}'s recorded UX answers ({artifact.id}) no longer validate: {exc}"

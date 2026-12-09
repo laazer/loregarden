@@ -432,10 +432,13 @@ def test_latest_wins_is_deterministic_across_two_reads(db_session: Session, tick
 # runs over rows the model refuses, and a rank key that raises simply moves the
 # outage one layer down — which is what the malformed-shape pass below is for.
 #
-# `_raw_revision` is the plan's name for the one reader of that raw field
+# `raw_revision` is the plan's name for the one reader of that raw field (the
+# plan wrote `_raw_revision`; `py_organization_check`'s private-import rule
+# refuses a second module importing an underscored name and names promotion as
+# the fix, so the shared reader is public)
 # (`ux_answers.py`, imported by `ux_answers_revisions.py`). Reached through the
 # MODULE rather than imported at the top of this file on purpose: a top-level
-# `from … import _raw_revision` would make this whole module uncollectable while
+# `from … import raw_revision` would make this whole module uncollectable while
 # the implementation is still red, and the module's job is to be the guard that
 # runs before, during and after.
 
@@ -492,7 +495,7 @@ def test_an_older_row_that_no_longer_validates_does_not_block_the_newer_one(
     assert latest.question == A_STORED_UI_OUTPUT["question"]
 
 
-def test_the_winner_is_picked_by_raw_revision_not_by_position_among_the_valid_rows(
+def test_the_winner_is_picked_byraw_revision_not_by_position_among_the_valid_rows(
     db_session: Session, ticket: Ticket
 ):
     """The mutation R1 alone does not kill: "validate every row, drop the ones
@@ -529,7 +532,7 @@ def test_an_older_invalid_row_on_the_same_ticket_does_not_raise_even_when_it_is_
 # ---- R2: the raise is kept for the row actually returned -----------------------------
 
 
-def test_an_invalid_row_carrying_the_highest_raw_revision_wins_and_raises(
+def test_an_invalid_row_carrying_the_highestraw_revision_wins_and_raises(
     db_session: Session, ticket: Ticket
 ):
     """R2's other half, and the mutation that "skip the rows that do not
@@ -614,27 +617,27 @@ def test_a_malformed_row_that_is_the_latest_raises_naming_that_row(
 
 
 @pytest.mark.parametrize("body", MALFORMED_BODIES)
-def test_the_raw_revision_reader_answers_zero_on_a_malformed_body(
+def test_theraw_revision_reader_answers_zero_on_a_malformed_body(
     db_session: Session, ticket: Ticket, body: str
 ):
     """The helper on its own, so a failure says the rank key is wrong rather
     than the read. Pure and total: every body in the column has an answer."""
     artifact = _store_raw(db_session, ticket, body, created_at=_EARLY)
 
-    assert ux_answers_module._raw_revision(artifact) == 0
+    assert ux_answers_module.raw_revision(artifact) == 0
 
 
-def test_the_raw_revision_reader_answers_the_stored_revision_on_a_good_row(
+def test_theraw_revision_reader_answers_the_stored_revision_on_a_good_row(
     db_session: Session, ticket: Ticket
 ):
     """The other direction: a reader hardcoded to 0 passes every malformed case
     above and flattens the whole ranking."""
     artifact = _store(db_session, ticket, A_STORED_UI_OUTPUT | {"revision": 7}, created_at=_EARLY)
 
-    assert ux_answers_module._raw_revision(artifact) == 7
+    assert ux_answers_module.raw_revision(artifact) == 7
 
 
-def test_the_raw_revision_reader_answers_zero_on_a_row_carrying_no_revision(
+def test_theraw_revision_reader_answers_zero_on_a_row_carrying_no_revision(
     db_session: Session, ticket: Ticket
 ):
     """All 273 stored rows carry no `revision`, and the amendment's first write
@@ -642,7 +645,7 @@ def test_the_raw_revision_reader_answers_zero_on_a_row_carrying_no_revision(
     shadowing."""
     artifact = _store(db_session, ticket, A_STORED_UI_OUTPUT, created_at=_EARLY)
 
-    assert ux_answers_module._raw_revision(artifact) == 0
+    assert ux_answers_module.raw_revision(artifact) == 0
 
 
 # ---- R4: `next_ux_revision` validates nothing ----------------------------------------
@@ -669,7 +672,7 @@ def test_next_ux_revision_on_a_ticket_whose_only_row_does_not_validate_returns_a
     [(0, 1), (4, 5), (12, 13)],
     ids=["revision-0", "revision-4", "revision-12"],
 )
-def test_next_ux_revision_counts_past_an_unreadable_rows_raw_revision(
+def test_next_ux_revision_counts_past_an_unreadable_rowsraw_revision(
     db_session: Session, ticket: Ticket, revision: int, expected: int
 ):
     """ "One past the highest RAW revision", not "one past the highest valid
@@ -684,7 +687,7 @@ def test_next_ux_revision_counts_past_an_unreadable_rows_raw_revision(
     assert ux_answers_module.next_ux_revision(db_session, ticket) == expected
 
 
-def test_next_ux_revision_takes_the_highest_raw_revision_not_the_latest_rows(
+def test_next_ux_revision_takes_the_highestraw_revision_not_the_latest_rows(
     db_session: Session, ticket: Ticket
 ):
     """`max(raw revision) + 1` over the ticket's rows, so a re-record is newer
@@ -730,7 +733,7 @@ def _module_tree(module) -> ast.Module:
     return ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
 
 
-def test_ux_answers_revisions_defines_no_raw_revision_reader_of_its_own():
+def test_ux_answers_revisions_defines_noraw_revision_reader_of_its_own():
     """R6. `ux_answers_revisions._revision` and the rank key this ticket adds
     answer one question — "what revision does this stored row claim" — and two
     copies of it is the exact drift this ticket is made of. The copy in
@@ -745,7 +748,7 @@ def test_ux_answers_revisions_defines_no_raw_revision_reader_of_its_own():
 
     assert "_revision" not in defined, (
         "`ux_answers_revisions._revision` still exists; R6 replaces it with "
-        "`ux_answers._raw_revision` rather than keeping a second copy"
+        "`ux_answers.raw_revision` rather than keeping a second copy"
     )
 
 
@@ -759,7 +762,7 @@ def test_ux_answers_revisions_imports_the_reader_from_ux_answers():
         for alias in node.names
     }
 
-    assert "_raw_revision" in imported, imported
+    assert "raw_revision" in imported, imported
 
 
 def test_ux_answers_does_not_import_ux_answers_revisions():

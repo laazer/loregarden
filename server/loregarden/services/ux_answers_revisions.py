@@ -20,6 +20,7 @@ from datetime import date
 from loregarden.models.domain import Artifact, ArtifactKind, InvariantReentry, Ticket
 from loregarden.services.artifact_write import write_artifact
 from loregarden.services.invariants import Invariant, Violation
+from loregarden.services.ux_answers import raw_revision
 from sqlmodel import Session, select
 
 
@@ -27,10 +28,6 @@ from sqlmodel import Session, select
 class _Shadowed:
     newest: Artifact
     highest_revision: int
-
-
-def _revision(artifact: Artifact) -> int:
-    return int(json.loads(artifact.content_json or "{}").get("revision", 0))
 
 
 def _shadowed(session: Session) -> dict[str, _Shadowed]:
@@ -44,9 +41,9 @@ def _shadowed(session: Session) -> dict[str, _Shadowed]:
         rows[artifact.ticket_id].append(artifact)
     found: dict[str, _Shadowed] = {}
     for ticket_id, artifacts in rows.items():
-        newest = max(artifacts, key=lambda a: (a.created_at, _revision(a)))
-        highest = max(_revision(a) for a in artifacts)
-        if _revision(newest) < highest:
+        newest = max(artifacts, key=lambda a: (a.created_at, raw_revision(a)))
+        highest = max(raw_revision(a) for a in artifacts)
+        if raw_revision(newest) < highest:
             found[ticket_id] = _Shadowed(newest=newest, highest_revision=highest)
     return found
 
@@ -59,7 +56,7 @@ def shadowed_design_outputs(session: Session) -> list[Violation]:
             entered_at=shadow.newest.created_at,
             detail=(
                 f"newest UX record {shadow.newest.id} is revision "
-                f"{_revision(shadow.newest)}, below an older record's revision "
+                f"{raw_revision(shadow.newest)}, below an older record's revision "
                 f"{shadow.highest_revision}, so readers see the older one"
             ),
         )
