@@ -69,7 +69,7 @@ from loregarden.services.reload_yield import (
     yielded_to_reload,
 )
 from loregarden.services.review_relens import decide_lenses, record_relens_decisions
-from loregarden.services.run_boundary import boundary_block
+from loregarden.services.run_boundary import block_at_run_boundary
 from loregarden.services.run_cancellation import (
     orchestration_cancel_requested,
     settle_stopped_before_start,
@@ -278,17 +278,7 @@ class BuiltinOrchestrator:
 
             self._complete_run(orch_run, ticket)
         except Exception as exc:  # noqa: BLE001 - run boundary; the ticket is blocked with this message
-            # An exception this driver caught at the run boundary; `run_boundary`
-            # decides by its type whose block it is.
-            block = boundary_block(exc)
-            self.callbacks.block_ticket(
-                orch_run,
-                ticket,
-                origin=BlockOrigin.CONTROL_PLANE,
-                repair=block.repair,
-                message=str(exc),
-                declared=block.declared,
-            )
+            block_at_run_boundary(self.session, self.callbacks, orch_run, ticket, exc)
         finally:
             # The run's standing host lease, handed back at every exit from this
             # method. The park predicate decides which parks hold it; this

@@ -177,6 +177,7 @@ from loregarden.services.run_service import (
     settle_orphaned_agent_runs,
     settle_stranded_stages,
 )
+from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.ticket_rollup import reconcile_all_parents
 from loregarden.services.waiting_tree_check import check_waiting_trees
@@ -266,6 +267,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # rather than repaired quietly (lg-tickets-reach-2975).
     _invariant(RUNNING_STAGES_HAVE_A_LIVE_RUN),
     SweepStep("settle_stranded_stages", settle_stranded_stages),
+    # After the lease sweep and the stranded-stage settle: a drive either just
+    # failed between two stages is queued to carry on this same pass, and a stage
+    # still reading running is theirs, not this one's (lg-workflow-integrity-3220).
+    _invariant(FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES),
     # Before `reconcile_lanes`, and that order is the whole point. The lane
     # sweep *repairs* a ghost lane already — quietly, as backlog — so running
     # this after it would mean the detector never saw one and a DEFECT re-entry
