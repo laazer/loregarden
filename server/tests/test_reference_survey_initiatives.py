@@ -183,6 +183,13 @@ def test_the_api_links_and_unlinks(client: TestClient, isolated_db, tmp_path):
             work_item_type=WorkItemType.INITIATIVE,
         )
         source_id, initiative_id = source.id, initiative.id
+        slug = world.workspace_slug
+
+    def listed() -> list[dict]:
+        rows = client.get("/api/reference-library", params={"workspace_slug": slug}).json()
+        return next(r for r in rows["sources"] if r["id"] == source_id)["initiatives"]
+
+    assert listed() == []
     linked = client.post(
         f"/api/reference-library/{source_id}/initiatives", json={"initiative_id": "init-api-2"}
     )
@@ -190,10 +197,13 @@ def test_the_api_links_and_unlinks(client: TestClient, isolated_db, tmp_path):
     assert linked.json()["initiative"] == "init-api-2"
     detail = client.get(f"/api/reference-library/{source_id}").json()
     assert [i["external_id"] for i in detail["initiatives"]] == ["init-api-2"]
+    # The list row carries the same links, so a row can unlink without opening it.
+    assert listed() == detail["initiatives"]
     assert (
         client.delete(f"/api/reference-library/{source_id}/initiatives/{initiative_id}").status_code
         == 200
     )
+    assert listed() == []
     assert (
         client.delete(f"/api/reference-library/{source_id}/initiatives/{initiative_id}").status_code
         == 422

@@ -725,6 +725,26 @@ def test_cli_prints_repo_relative_paths(git_repo: Path):
     assert result.stdout.split() == ["server/tests/test_dynamic.py", "server/tests/test_middle.py"]
 
 
+def test_a_stage_runs_uncommitted_edits_are_seen_only_with_worktree(git_repo: Path):
+    """A stage agent leaves its work in the tree for the orchestrator's commit.
+
+    Without `--worktree` the selector diffs `base...HEAD`, so the stage's own
+    edit is invisible and it reports no diff at all.
+    """
+    leaf = git_repo / "server" / "loregarden" / "services" / "leaf.py"
+    leaf.write_text("VALUE = 2\n", encoding="utf-8")
+
+    committed_only = _run_cli(git_repo, "HEAD")
+    with_tree = _run_cli(git_repo, "HEAD", "--worktree")
+
+    assert committed_only.stdout == ""
+    assert with_tree.returncode == selector.EXIT_SELECTED, with_tree.stderr
+    assert with_tree.stdout.split() == [
+        "server/tests/test_dynamic.py",
+        "server/tests/test_middle.py",
+    ]
+
+
 def test_cli_signals_full_suite_with_a_reason(git_repo: Path):
     (git_repo / ".gitignore").write_text("x: 1\n", encoding="utf-8")
     _git(git_repo, "add", "-A")

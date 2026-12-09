@@ -96,6 +96,7 @@ from loregarden.services.parallel_queue import (
     release_slot,
 )
 from loregarden.services.parent_gate_dispatch import PARENTS_RUN_THEIR_OWED_GATE
+from loregarden.services.parked_gate_sign_off import PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS
 from loregarden.services.parked_stage_resume import rerun_unasked_awaits, resume_stranded_stages
 from loregarden.services.pre_spawn_failure_invariant import (
     BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
@@ -112,6 +113,7 @@ from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_w
 from loregarden.services.queued_override_invariant import QUEUED_OVERRIDES_APPLY
 from loregarden.services.reference_survey.invariants import (
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
 )
@@ -141,8 +143,10 @@ from loregarden.services.start_key_invariants import (
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
 )
 from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
+from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
+from loregarden.services.superseded_decision_cards import SPENT_REPORTS_RAISE_NO_OPEN_DECISION
 from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
 from loregarden.services.symbol_map.contents import UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED
 from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTITIONS_RETIRE
@@ -182,6 +186,7 @@ from loregarden.services.unresolved_ledger import (
 )
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
+from loregarden.services.ux_answers_revisions import NEWEST_DESIGN_OUTPUT_IS_READ
 from loregarden.services.waiting_approval_invariant import FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL
 from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
 from loregarden.services.workspace_repo_invariant import LIVE_WORKSPACES_HAVE_REAL_REPOS
@@ -1399,6 +1404,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     SURVEY_CARDS_CLOSE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
+    SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
     TICKET_BRANCHES_HOLD_HISTORY,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
@@ -1413,6 +1419,8 @@ INVARIANTS: tuple[Invariant, ...] = (
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     AWAITING_STAGES_ARE_ASKED,
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
+    # After the orphan sweep, which settles a still-active run; this takes failed ones.
+    FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES,
     HELD_TICKETS_RESUME,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
@@ -1449,7 +1457,10 @@ INVARIANTS: tuple[Invariant, ...] = (
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,
+    # After the stale-card close, so a gate whose stage moved on is closed, not signed.
+    PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
+    SPENT_REPORTS_RAISE_NO_OPEN_DECISION,
     ANSWERS_OUTRANK_THE_ASKING_RUN,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
@@ -1468,4 +1479,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
     UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
+    NEWEST_DESIGN_OUTPUT_IS_READ,
 )
