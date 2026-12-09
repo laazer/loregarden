@@ -209,6 +209,14 @@ workspace's git automation settings.
 So: do not run `git commit`, `git push`, `git merge`, or `git checkout` as part
 of finishing a stage. Leave your work in the tree. A stage that commits by hand
 races the orchestrator's own commit and can strand half the change.
+`loregarden_write_handoff` accepts a handoff over work left in the tree for that
+commit.
+
+The one exception: a workspace with commit automation switched off, or a ticket
+running in the shared checkout rather than a worktree of its own. Nothing
+commits there, so `loregarden_write_handoff` refuses while your files are
+uncommitted and names them. When it does, commit exactly those files, then
+write the handoff again.
 
 **`git stash` is forbidden** — see TESTING DISCIPLINE below for why, and for what
 to do instead. A guard refuses the command; only `list`, `show`, `create`,

@@ -885,8 +885,10 @@ def build_mcp_run_context(
             "your response. A clean exit with no report **blocks** the stage.",
             "Do **not** call "
             f"{tool_reference('loregarden_complete_stage', transport)} "
-            "(or skip/block orchestration tools) from a stage run — those are for "
-            "the orchestrator / autopilot. Attach detail with "
+            f"or {tool_reference('loregarden_skip_stage', transport)} from a stage run — "
+            "those are for "
+            "the orchestrator / autopilot. To stop on something you cannot get past, "
+            "report `blocked` with its `blocked_kind` in the stage report. Attach detail with "
             f"{tool_reference('loregarden_attach_artifact', transport)} when needed.",
             "",
             *_artifact_section_lines(workspace, transport),
