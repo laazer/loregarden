@@ -57,6 +57,7 @@ from loregarden.services.workflow_state import set_stage_status
 from sqlalchemy import event
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, select
+from tests.repo_paths import REPO_ROOT
 from tests.test_integration_subtree_writers import (
     _ASSIGNMENT_RE,
     _SOURCE_ROOT,
@@ -1141,9 +1142,7 @@ def _ceiling_gate():
     the marker shape written here: two graders of one marker drift, and the one
     that blocks the commit is the gate.
     """
-    path = (
-        Path(__file__).resolve().parents[2] / ".lefthook" / "scripts" / "py_ceiling_marker_check.py"
-    )
+    path = REPO_ROOT / ".lefthook" / "scripts" / "py_ceiling_marker_check.py"
     assert path.is_file(), f"The ceiling-marker gate AC10 names is not at {path}."
     spec = importlib.util.spec_from_file_location("py_ceiling_marker_check", path)
     assert spec and spec.loader, f"{path} could not be loaded as a module."
