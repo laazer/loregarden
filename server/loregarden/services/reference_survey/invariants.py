@@ -14,8 +14,10 @@ from loregarden.services.reference_survey.invariant_checks import (
     cleared_card_violations,
     close_cleared_card_violations,
     finish_carrier_violations,
+    first_in_line_priority_violations,
     open_carrier_violations,
     remap_unsplit_violations,
+    reset_first_in_line_priority,
     unsplit_map_violations,
 )
 
@@ -68,5 +70,22 @@ SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD = Invariant(
     prevented_by=(
         "server/tests/test_reference_survey_slicing.py"
         "::test_every_map_the_feeder_stores_splits_what_no_pass_can_hold"
+    ),
+)
+
+SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY = Invariant(
+    name="survey_sources_hold_no_first_in_line_priority",
+    ticket="lg-reference-sources-3218",
+    statement=(
+        "no survey source sits below priority 1: Review now puts one pass first "
+        "(`first_in_line`), never its source, whose every later pass would go first too"
+    ),
+    detect=first_in_line_priority_violations,
+    repair=reset_first_in_line_priority,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 9),
+    prevented_by=(
+        "server/tests/test_reference_survey_schedule.py"
+        "::test_no_writer_leaves_a_source_ahead_of_its_workspace"
     ),
 )

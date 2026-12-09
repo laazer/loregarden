@@ -136,6 +136,7 @@ from loregarden.services.invariant_registry import (
     RUNS_COMPLETE_ONCE,
     SETTLED_HOLDS_READ_BLOCKED,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
+    SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
     STALE_STAGE_CARDS_ARE_CLOSED,
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
@@ -404,6 +405,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # one local clone per map that needs it (47 on the first pass, 2026-11-06),
     # so periodic only, off the boot path.
     _invariant(SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD, at_startup=False),
+    # A source below priority 1 sends every pass on it ahead of its workspace's
+    # others (lg-reference-sources-3218). An unindexed scan of a few hundred
+    # sources; a repair is a column write.
+    _invariant(SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY),
     # Report-only: work left in a finished ticket's tree is a person's call to
     # commit or discard. Reads `git status` of the trees `worktree_lifecycle`
     # kept, which is a handful, not one per ticket.
