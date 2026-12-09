@@ -318,3 +318,366 @@ describe("where Add criteria lands", () => {
     expect(await screen.findByRole("button", { name: /add criterion/i })).toBeInTheDocument();
   });
 });
+
+/**
+ * lg-work-model-2935 AC1/AC2/AC3/AC5/AC10 — what the operator meets after
+ * pressing the hold's one control.
+ *
+ * The describe above proves the editor arrives. These prove it is the ONLY
+ * criteria surface in the dialog, that an empty one reads as empty rather than
+ * broken, that the keyboard can drive the whole round trip, and that the hold
+ * row is a function of the server's read and nothing else.
+ *
+ * All of it goes through the real `TicketPeekHost` → `useTicketDetailsEditor` →
+ * `TicketDetailsModal` chain. A test that rendered `TicketDetailsModal` with
+ * `openInEditMode` directly would assert the modal and skip the seam the clear
+ * action actually uses.
+ */
+
+const EDITOR_EMPTY = "No acceptance criteria yet.";
+const READ_MODE_EMPTY = "No acceptance criteria yet. Edit the ticket to add some.";
+const EDITOR_HINT = "Enter adds a criterion below; Backspace on an empty one removes it.";
+
+function heldTicket(over: Partial<TicketDetail> = {}): TicketDetail {
+  return ticket({
+    start_hold: NO_CRITERIA,
+    acceptance_criteria: [],
+    checked_acceptance_criteria: [],
+    revision: 1,
+    ...over,
+  });
+}
+
+/** The strip and the dialog host it opens, as AppLayout mounts them. */
+function renderWithPeekHost(detail: TicketDetail) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <TicketAttention ticket={detail} hasRunErrors={false} />
+        <TicketPeekHost />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const rerenderWith = (next: TicketDetail) =>
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TicketAttention ticket={next} hasRunErrors={false} />
+          <TicketPeekHost />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  return { ...view, rerenderWith };
+}
+
+async function clickAddCriteria() {
+  const action = await screen.findByRole("button", { name: /add criteria/i });
+  await userEvent.click(action);
+  return action;
+}
+
+describe("AC1 — one criteria editor, and no read-only view beside it", () => {
+  it("renders exactly one Acceptance Criteria card, the editor's", async () => {
+    // `TicketCriteriaEditor` and `TicketCriteriaView` both render a
+    // `state-label` reading "Acceptance Criteria", and `TicketDetailsModal`'s
+    // editing (:442) and read (:482) branches are mutually exclusive. Counting
+    // that label is what tells a branch from a both: two cards would mean the
+    // operator reads one list and edits another.
+    const detail = heldTicket({ acceptance_criteria: ["an existing criterion"] });
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+    expect(screen.getAllByText("Acceptance Criteria")).toHaveLength(1);
+  });
+
+  it("puts the stored criterion in an editable field, not a read-only label", async () => {
+    // MUTANT KILLED: opening in READ mode renders one Acceptance Criteria card
+    // too — the view's — so the count above passes against a dialog with no
+    // editor in it at all. The editable field is what distinguishes them.
+    const detail = heldTicket({ acceptance_criteria: ["an existing criterion"] });
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+
+    const field = await screen.findByLabelText("Criterion 1");
+    expect(field).toHaveValue("an existing criterion");
+    expect(field.tagName).toBe("TEXTAREA");
+  });
+
+  it("renders no second editor anywhere in the dialog", async () => {
+    // One "+ Add criterion" means one editor. A dialog that mounted the editor
+    // twice (a stray `TicketEditForm` beside the branch) would render two
+    // controls that write to two drafts, and whichever the operator did not use
+    // would silently win the save.
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+
+    expect(await screen.findAllByRole("button", { name: /add criterion/i })).toHaveLength(1);
+  });
+});
+
+describe("AC2 — the empty state of an editor opened on a piece with no criteria", () => {
+  it("renders the editor's own empty string, exactly", async () => {
+    // `getByText` with a string matches the WHOLE normalised text, which is the
+    // point: the editor's string (`TicketCriteriaChecklist.tsx:146`) is a
+    // PREFIX of the read-mode one (:40), so a substring matcher — `/no
+    // acceptance criteria yet/i` — passes against the wrong component and
+    // reports a read-only pane as the editor.
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+
+    expect(await screen.findByText(EDITOR_EMPTY)).toBeInTheDocument();
+    expect(screen.queryByText(READ_MODE_EMPTY)).toBeNull();
+  });
+
+  it("says it with no error styling and no var(--red)", async () => {
+    // "0 criteria" is the legitimate state of the exact piece this hold fires
+    // on. An empty state that looks like a failure tells 103 of 2,260 open
+    // leaves that something went wrong.
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+
+    const empty = await screen.findByText(EDITOR_EMPTY);
+    expect(empty).toHaveClass("modal-hint", "ticket-empty-hint");
+    expect(empty.getAttribute("style") ?? "").not.toContain("--red");
+    expect(empty.closest('[role="alert"]')).toBeNull();
+  });
+
+  it("offers + Add criterion and the keyboard hint, both live", async () => {
+    // The two affordances that make the empty state actionable rather than a
+    // statement. A disabled Add on a piece holding ZERO criteria would be the
+    // cap refusal firing at the bottom of its range.
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+
+    const add = await screen.findByRole("button", { name: /add criterion/i });
+    expect(add).toBeEnabled();
+    expect(screen.getByText(EDITOR_HINT)).toBeInTheDocument();
+  });
+
+  it("adds the first criterion on + Add criterion, replacing the empty string", async () => {
+    // MUTANT KILLED: a button rendered but wired to nothing leaves every
+    // assertion above true and the empty state permanent.
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+    await userEvent.click(await screen.findByRole("button", { name: /add criterion/i }));
+
+    expect(await screen.findByLabelText("Criterion 1")).toBeInTheDocument();
+    expect(screen.queryByText(EDITOR_EMPTY)).toBeNull();
+  });
+});
+
+describe("AC4 — the clear action's target", () => {
+  it("opens the dialog in EDIT mode for that row's own ticket", async () => {
+    // MUTANT KILLED: `peekTicket(ticketId)` sets the same `ticketId` and passes
+    // the existing "opens that ticket's criteria editor" assertion while
+    // landing the operator on a read-only pane — two clicks short of the write
+    // the hold promised. `edit: true` is the whole difference.
+    renderStrip(ticket({ start_hold: NO_CRITERIA }));
+
+    await clickAddCriteria();
+
+    expect(useTicketPeekStore.getState().peek).toMatchObject({ ticketId: "t1", edit: true });
+  });
+
+  it("carries the row's id, not a hardcoded or stale one", async () => {
+    renderStrip(ticket({ id: "another-piece", start_hold: NO_CRITERIA }));
+
+    await clickAddCriteria();
+
+    expect(useTicketPeekStore.getState().peek?.ticketId).toBe("another-piece");
+  });
+});
+
+describe("AC5 — the keyboard round trip", () => {
+  it("takes focus into the dialog panel when the clear action opens it", async () => {
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+  });
+
+  it("backs Escape out exactly one level: editor first, then the dialog", async () => {
+    // `TicketDetailsModal.tsx:232-245`. One press must not take both, or an
+    // operator dismissing the editor loses the dialog they were reading.
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+    await screen.findByRole("button", { name: /add criterion/i });
+
+    await userEvent.keyboard("{Escape}");
+
+    // Out of the editor, still in the dialog: the read-mode criteria card is
+    // what proves which level was left.
+    await waitFor(() => expect(screen.queryByRole("button", { name: /add criterion/i })).toBeNull());
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText(READ_MODE_EMPTY)).toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("returns focus to the clear-action button that opened it", async () => {
+    // `useDialogFocusTrap.ts:158,233-234` captures the opener and refocuses it.
+    // Without it the keyboard operator is dropped at the top of the document
+    // and has to tab back through the whole page to the row they were on.
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    const action = await clickAddCriteria();
+    await screen.findByRole("dialog");
+
+    await userEvent.click(screen.getByRole("button", { name: "Close ticket details" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(action));
+  });
+
+  it("names the attention row's action by the action alone", async () => {
+    // The board tile qualifies its name with the ticket title because a board
+    // holds dozens of tiles (AC5); this strip is one ticket's own page, where
+    // the title would be noise read aloud on every row.
+    renderStrip(ticket({ start_hold: NO_CRITERIA }));
+
+    const action = await screen.findByRole("button", { name: "Add criteria" });
+    expect(action).toBeInTheDocument();
+  });
+});
+
+describe("AC10 — the dialog while the ticket is still loading", () => {
+  /** A fetch that never settles: the loading state, held open. */
+  function renderLoading() {
+    ticketFetch.mockReturnValue(new Promise(() => {}));
+    return renderWithPeekHost(heldTicket());
+  }
+
+  it("says what it is doing in the body, with Loading... as the title", async () => {
+    renderLoading();
+
+    await clickAddCriteria();
+
+    expect(await screen.findByText("Loading ticket details…")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Loading...");
+  });
+
+  it("uses no spinner and no skeleton", async () => {
+    // AC10 names the text deliberately: the dialog's wait is one request and
+    // its shape is not known until it answers, so a skeleton would be a lie
+    // about the layout and a spinner says less than the sentence does.
+    const { container } = renderLoading();
+
+    await clickAddCriteria();
+
+    await screen.findByText("Loading ticket details…");
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(container.querySelector('[class*="skeleton"]')).toBeNull();
+    expect(container.querySelector('[class*="spinner"]')).toBeNull();
+  });
+
+  it("keeps the close control and Escape live, and nothing else", async () => {
+    renderLoading();
+
+    await clickAddCriteria();
+    await screen.findByText("Loading ticket details…");
+
+    const dialog = screen.getByRole("dialog");
+    expect(screen.getByRole("button", { name: "Close ticket details" })).toBeEnabled();
+    // No editor, no Edit, no Save: there is nothing loaded to act on.
+    expect(screen.queryByRole("button", { name: /add criterion/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /save changes/i })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /^edit$/i })).toBeNull();
+
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("adds no loading state to the hold row itself", async () => {
+    // AC10: the hold arrives ON the ticket read model, so the row paints with
+    // the data. A row with its own pending state would flash on every poll.
+    renderLoading();
+
+    await clickAddCriteria();
+
+    expect(holdRows()).toHaveLength(1);
+    expect(holdRows()[0].getAttribute("aria-busy")).toBeNull();
+    expect(holdRows()[0]).toHaveTextContent(NO_CRITERIA.reasons.no_criteria!);
+  });
+});
+
+describe("AC3 — the row goes away only because the server said so", () => {
+  it("keeps the hold row after the clear action is pressed", async () => {
+    // Nothing is cleared optimistically. The hold is derived server-side, and a
+    // save can be refused, or trim a whitespace criterion back to none — so
+    // pressing "Add criteria" must not itself un-hold the piece.
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+    await screen.findByRole("dialog");
+
+    expect(holdRows()).toHaveLength(1);
+  });
+
+  it("keeps the row when the refetched read still carries no_criteria", async () => {
+    // MUTANT KILLED: holding "the operator dealt with this" in component state
+    // passes every green render test here and hides a live hold the moment the
+    // save did not land.
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    const { rerenderWith } = renderWithPeekHost(detail);
+
+    await clickAddCriteria();
+    rerenderWith(heldTicket({ revision: 2 }));
+
+    await waitFor(() => expect(holdRows()).toHaveLength(1));
+  });
+
+  it("drops the row when the refetched read comes back with no hold", async () => {
+    // The other half, and the control for the test above: an implementation
+    // that never drops the row passes it while leaving a cleared hold on screen
+    // for good.
+    const detail = heldTicket();
+    ticketFetch.mockResolvedValue(detail);
+    const { rerenderWith } = renderWithPeekHost(detail);
+
+    await waitFor(() => expect(holdRows()).toHaveLength(1));
+    rerenderWith(heldTicket({ revision: 2, start_hold: null, acceptance_criteria: ["one"] }));
+
+    // The whole strip goes with it: a cleared hold was the only thing this
+    // piece had to say, so `queryByRole` rather than `holdRows()`, which reads
+    // through a section that is now correctly absent.
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull(),
+    );
+    expect(screen.queryByText(NO_CRITERIA.reasons.no_criteria!)).toBeNull();
+  });
+});

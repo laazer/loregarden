@@ -79,6 +79,11 @@
   font-size: var(--fs-small);
   line-height: 1.45;
   color: var(--txm);
+  /* A newline-joined message (the board's refusal list) is written as lines and
+     has to render as lines; `pre-line` collapses runs of spaces exactly as
+     `normal` does, and `.toast__path-part`'s own `nowrap` still governs inside
+     path spans (lg-external-harness-954). */
+  white-space: pre-line;
   /* Server detail can be a stack-sized string; keep the toast a toast. */
   max-height: 5.8em;
   overflow: hidden;
