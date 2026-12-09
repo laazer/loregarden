@@ -35,6 +35,9 @@ Why each group exists, in one line:
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
+from unittest import mock
 
 import pytest
 from loregarden.models.domain import (
@@ -44,6 +47,7 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
+from loregarden.services.asserted_not_proven import listing
 from loregarden.services.asserted_not_proven.listing import open_claims, owed_test_resolves
 from loregarden.services.asserted_not_proven.record import (
     amend_claim,
@@ -1015,3 +1019,189 @@ def test_a_jest_claim_reaches_closable_and_can_be_closed_as_proven(
 
     settled = listed_members(_list(db_session, workspace, repo, status=AssertedClaimStatus.SETTLED))
     assert [m["outcome"] for m in settled] == [ClaimOutcome.PROVEN.value], settled
+
+
+# =========================================================================== #
+# A POINTER MAY NOT LEAVE THE CHECKOUT — AT THE RESOLVER, NOT ONLY AT THE
+# WRITE BOUNDARY (lg-carry-product-3010 R12)
+#
+# `schemas._escapes_checkout` guards `owed_artifact` where it is WRITTEN, for
+# the reason the module docstring states. `owed_test_resolves` is reached by a
+# second field (`asserted_claims.py:139`'s bare `evidence`) and had no guard at
+# all, so the containment question was answered on one path and not on the one
+# that opens the file.
+#
+# Measured at HEAD, before R12, all six of these returned True:
+#
+#     owed_test_resolves(repo, '<abs>/credentials::"wJalrXUtnFEMI"')     -> True
+#     owed_test_resolves(repo, '../credentials::"wJalrXUtnFEMI"')        -> True
+#     owed_test_resolves(repo, 'server/tests/linked/credentials::"…"')   -> True
+#     …and the three pytest spellings of the same three escapes.
+#
+# The one-character variant of that name returned False, which is what makes it
+# an oracle rather than a coincidence: the answer is read out of a file outside
+# the tree. R7's loosening is what put an arbitrary file within reach of the
+# jest branch, so the containment question belongs here now.
+# =========================================================================== #
+
+
+#: A string that exists only in a file OUTSIDE the checkout. The resolver
+#: answering True about it is the resolver having read that file.
+_ESCAPED_NAME = "wJalrXUtnFEMI"
+
+
+@pytest.fixture(name="outside")
+def outside_fixture(repo):
+    """Readable files outside ``repo``, and a symlink from inside it to them.
+
+    Three, deliberately. `credentials` is an arbitrary file — the real reach of
+    the jest branch, which asks only whether a name appears in it. The other
+    two are well-formed pointers of each spelling, so the agreement test below
+    can ask the WRITE boundary about the same strings without its refusal
+    coming from the pointer's shape instead of from containment.
+    """
+    outside = repo.parent
+    (outside / "credentials").write_text(f"AWS_SECRET={_ESCAPED_NAME}\n", encoding="utf-8")
+    (outside / "tests").mkdir(parents=True, exist_ok=True)
+    (outside / "tests" / "test_leak.py").write_text(
+        "def test_y():\n    assert True\n", encoding="utf-8"
+    )
+    (outside / "client").mkdir(parents=True, exist_ok=True)
+    (outside / "client" / "leak.test.ts").write_text(
+        f'it("{_ESCAPED_NAME}", () => {{}});\n', encoding="utf-8"
+    )
+    link = repo / "server" / "tests" / "linked"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(outside, link)
+    return outside
+
+
+#: How a pointer leaves the checkout. `symlink` is the one a textual rule
+#: cannot see: it carries no `..` and no leading `/`, so only resolving the
+#: path and comparing it to the resolved root catches it.
+_ESCAPE_STEMS = {"absolute": None, "dot-dot": "..", "symlink": "server/tests/linked"}
+
+
+def _escaping(repo: Path, outside: Path, shape: str, spelling: str) -> str:
+    stem = str(outside) if shape == "absolute" else _ESCAPE_STEMS[shape]
+    if spelling == "jest":
+        return f'{stem}/credentials::"{_ESCAPED_NAME}"'
+    return f"{stem}/tests/test_leak.py::test_y"
+
+
+@pytest.mark.parametrize("shape", list(_ESCAPE_STEMS), ids=list(_ESCAPE_STEMS))
+@pytest.mark.parametrize("spelling", ["pytest", "jest"])
+def test_a_pointer_that_leaves_the_checkout_does_not_resolve(repo, outside, shape, spelling):
+    """R12. Six pointers, three escapes by two spellings, all True at HEAD.
+
+    Both spellings, parametrized rather than asserted once: the finding that
+    produced R12 was written about the jest branch, and a containment check
+    added to that branch alone leaves the python branch exactly as it was
+    while every sentence of the report reads as answered.
+    """
+    assert owed_test_resolves(repo, _escaping(repo, outside, shape, spelling)) is False
+
+
+@pytest.mark.parametrize("shape", list(_ESCAPE_STEMS), ids=list(_ESCAPE_STEMS))
+@pytest.mark.parametrize("spelling", ["pytest", "jest"])
+def test_an_escaping_pointer_is_refused_before_any_file_is_opened(repo, outside, shape, spelling):
+    """R12's "before it opens anything", which the verdict alone cannot show.
+
+    A resolver that reads the file and then throws the answer away returns
+    False too, and passes the test above. It has still read a file the operator
+    never authorised — which on this path is the whole defect, because the
+    answer is a one-bit oracle over that file's contents. Both readers are
+    replaced by a raise, so an implementation that opens first goes red with
+    the reason named.
+    """
+    pointer = _escaping(repo, outside, shape, spelling)
+
+    with (
+        mock.patch.object(Path, "read_text", side_effect=AssertionError(f"opened {pointer!r}")),
+        mock.patch.object(
+            listing,
+            "named_test_exists",
+            side_effect=AssertionError(f"delegated {pointer!r} before checking containment"),
+        ),
+    ):
+        assert owed_test_resolves(repo, pointer) is False
+
+
+@pytest.mark.parametrize("shape", ["absolute", "dot-dot"], ids=["absolute", "dot-dot"])
+@pytest.mark.parametrize("spelling", ["pytest", "jest"])
+def test_the_resolver_refuses_what_the_write_boundary_already_refuses(
+    repo, outside, shape, spelling
+):
+    """R12's "shared rather than written a second time", asked as behaviour.
+
+    Both pointers here are well-formed test refs of their spelling and both
+    name a file that really exists outside the checkout, so neither refusal can
+    come from the pointer's shape. The write boundary refuses them today; the
+    resolver must give the same answer about the same string, or there are two
+    containment rules and the one that drifts is the one nobody is testing.
+    """
+    stem = str(outside) if shape == "absolute" else ".."
+    pointer = (
+        f'{stem}/client/leak.test.ts::"{_ESCAPED_NAME}"'
+        if spelling == "jest"
+        else f"{stem}/tests/test_leak.py::test_y"
+    )
+
+    assert _refusal(claim_values(owed_artifact=pointer))
+    assert owed_test_resolves(repo, pointer) is False
+
+
+def test_the_textual_containment_rule_has_exactly_one_definition():
+    """R12 again: shared, not copied. A second spelling of `..`/leading-`/` in
+    this package is the drift the test above can only catch once it has already
+    happened on a case someone thought to parametrize."""
+    package = Path(listing.__file__).parent
+    sources = {module.name: module.read_text(encoding="utf-8") for module in package.glob("*.py")}
+    spellers = sorted(
+        name
+        for name, text in sources.items()
+        if 'startswith("/")' in text or '".." in' in text or "'..' in" in text
+    )
+
+    assert len(spellers) == 1, f"the containment rule is spelled in {spellers}; share one"
+    assert "listing.py" not in spellers, (
+        "the resolver carries its own copy of the write boundary's rule"
+    )
+
+
+@pytest.mark.parametrize("spelling", ["pytest", "jest"])
+def test_a_contained_pointer_still_resolves(repo, spelling):
+    """The over-refusal direction. `return False` satisfies every assertion
+    above, and R7's whole point was that a jest claim must be closable."""
+    if spelling == "jest":
+        land_owed_jest_test(repo, JEST_OWED)
+        assert owed_test_resolves(repo, JEST_OWED) is True
+    else:
+        land_owed_test(repo, "server/tests/test_x.py::test_y")
+        assert owed_test_resolves(repo, "server/tests/test_x.py::test_y") is True
+
+
+def test_a_filename_with_dots_in_it_is_not_an_escape(repo):
+    """`..` is a path SEGMENT, never a substring — which is what
+    `_escapes_checkout` already says, by splitting on `/` before comparing. A
+    resolver that asks `".." in pointer` refuses this file, and the member it
+    belongs to can never be closed."""
+    land_owed_test(repo, "server/tests/test_edge..case.py::test_y")
+
+    assert owed_test_resolves(repo, "server/tests/test_edge..case.py::test_y") is True
+
+
+def test_the_checkout_root_is_resolved_before_the_comparison(repo, tmp_path):
+    """The half-fix that passes every escape test and refuses everything real.
+
+    `(repo_root / relpath).resolve().is_relative_to(repo_root)` — the resolved
+    target against the UNresolved root — is False for every pointer whenever
+    the checkout is reached through a symlink, which is the ordinary case on
+    macOS (`/tmp` and `/var` are symlinks) and for a worktree reached through
+    one. R12 names `repo_root.resolve()` for this reason.
+    """
+    land_owed_test(repo, "server/tests/test_x.py::test_y")
+    through_a_link = tmp_path / "ws-reached-through-a-link"
+    os.symlink(repo, through_a_link)
+
+    assert owed_test_resolves(through_a_link, "server/tests/test_x.py::test_y") is True
