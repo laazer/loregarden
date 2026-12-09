@@ -47,6 +47,8 @@ dev server is up, or stdio via `scripts/mcp-server.sh`). Call **native MCP tools
 do not reach the HTTP endpoint via Bash/curl or hand-written JSON-RPC.
 
 - **Claude Code tool names:** `mcp__loregarden__<tool>` (e.g. `mcp__loregarden__loregarden_get_ticket`)
+- **Codex tool names:** the same `mcp__loregarden__<tool>`; from code mode, call
+  `tools.mcp__loregarden__<tool>(...)` inside `exec`
 - Config uses `"type": "stdio"` or `"type": "http"` — never a bare `url` alone (Claude Code
   schema validation fails).
 
@@ -60,6 +62,8 @@ approval.
 
 If the MCP tools error or the server is unreachable, run the same tool from Bash:
 `./scripts/loregarden-cli.sh mcp call <tool> key=value…` (`mcp describe <tool>` for arguments).
+In a sandboxed run (Codex), that CLI can read the database but **cannot write it**: a write
+fails naming the MCP tool to call instead. Make every write through the MCP tool.
 If that fails too, see *When the control plane fails* below.
 <!-- /loregarden:transport -->
 
