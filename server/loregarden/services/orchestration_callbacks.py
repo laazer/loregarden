@@ -75,6 +75,7 @@ from loregarden.services.run_concurrency import (
 from loregarden.services.run_interruption import (
     blocked_by_interruption,
 )
+from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.sibling_overlap_order import order_on_claim
 from loregarden.services.stage_report import Finding
 from loregarden.services.stage_retry_budget import (
@@ -94,6 +95,7 @@ from loregarden.services.stage_verdict import (
 from loregarden.services.stale_stage_cards import close_stale_stage_cards
 from loregarden.services.start_keys import name_run, release_unstarted
 from loregarden.services.studio_routing import (
+    is_parallel_stage,
     is_prunable_stage,
     prunable_stage_keys,
 )
@@ -127,16 +129,52 @@ def _refuse_before_writes(
     run: AgentRun | None,
     outcome: str,
     findings: list[Finding] | None,
+    advance: bool,
 ) -> None:
     """Refuse a claim the live agent can still fix in this turn.
 
     A pass from the stage that settles criteria, with one unsettled
-    (`criterion_settle_check`), and a reject whose tests do not fail
-    (`finding_bar.refuse_unshown_reject`).
+    (`criterion_settle_check`), a reject whose tests do not fail
+    (`finding_bar.refuse_unshown_reject`), and an advancing pass whose work the
+    orchestrator could not commit (`_commit_before_pass`).
     """
     if claim_from_tool_outcome(outcome) is StageReportStatus.PASS:
         refuse_pass_with_unsettled(session, ticket, stage.key, retry_tool=McpTool.COMPLETE_STAGE)
     refuse_unshown_reject(session, ticket, stage, run, outcome=outcome, findings=findings)
+    if advance:
+        _commit_before_pass(session, ticket, stage, run, outcome)
+
+
+def _commit_before_pass(
+    session: Session,
+    ticket: Ticket,
+    stage: WorkflowStageDef,
+    run: AgentRun | None,
+    outcome: str,
+) -> None:
+    """Commit the stage's work before a pass is recorded, as a supervised run's end does.
+
+    The orchestrator owns the commit (`workflow_enforcement_v1.md` § GIT / VCS)
+    and the handoff no longer refuses work left in the tree for it
+    (`run_worktree_commit.orchestrator_commits_stage_end`). A stage finished
+    through this tool (a terminal agent, an outside harness) has no run end to
+    commit at, so it commits here; without this, a stage that kept the rule
+    would hand the next stage a tree with its work uncommitted. A parallel
+    stage commits once, in its reconcile, after every member is back.
+
+    Raised before anything is written, so a commit git refuses reaches the agent
+    as a tool error with the stage untouched, and it can fix the cause and call
+    again.
+    """
+    if is_parallel_stage(stage) or claim_from_tool_outcome(outcome) is not StageReportStatus.PASS:
+        return
+    commit = commit_succeeded_run_worktree(session, ticket, run)
+    if commit.error:
+        raise ValueError(
+            "Stage not completed: the orchestrator could not commit this stage's "
+            f"work ({commit.error}). Fix what refused the commit, then call "
+            f"{McpTool.COMPLETE_STAGE} again."
+        )
 
 
 def _reconcile_and_advance_group(
@@ -557,7 +595,7 @@ class OrchestrationCallbackService:
         group_run, run = self._stage_runs(ticket, stage_key)
         agent_id = (run.agent_id if run else "") or stage_def.agent_id
         # Before anything is written: the agent is still live.
-        _refuse_before_writes(self.session, ticket, stage_def, run, outcome, findings)
+        _refuse_before_writes(self.session, ticket, stage_def, run, outcome, findings, advance)
 
         ticket.revision += 1
         ticket.last_updated_by = "orchestrator"

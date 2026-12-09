@@ -35,6 +35,7 @@ from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.invariant_registry import LANDED_WORK_IS_COMMITTED
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.parallel_stage import member_result, reconcile_parallel_stage
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
@@ -1020,3 +1021,76 @@ def test_landed_work_is_committed_prevented_by_is_the_stage_end_hook():
     assert LANDED_WORK_IS_COMMITTED.reentry is InvariantReentry.DEFECT
     assert "commit them" in LANDED_WORK_IS_COMMITTED.unrepaired_action.lower()
     assert "land" in LANDED_WORK_IS_COMMITTED.unrepaired_action.lower()
+
+
+def _complete_through_the_tool(session: Session, ticket: Ticket, run: AgentRun, *, outcome: str):
+    orch_run = session.get(OrchestrationRun, run.orchestration_run_id)
+    assert orch_run is not None
+    return OrchestrationCallbackService(session).complete_stage(
+        orch_run, ticket, stage_key=_IMPLEMENT, outcome=outcome
+    )
+
+
+def _implement_ticket(session: Session, repo: Path) -> tuple[Workspace, Ticket]:
+    workspace = _workspace(session, repo)
+    ticket = _ticket(
+        session,
+        workspace,
+        commit=True,
+        stage_key=_IMPLEMENT,
+        stages=_stages_single(),
+        transitions=[
+            {"from": _IMPLEMENT, "to": _VERIFY, "when": "pass"},
+            {"from": _VERIFY, "to": "done", "when": "pass"},
+            {"from": _IMPLEMENT, "to": _IMPLEMENT, "when": "reject"},
+        ],
+    )
+    return workspace, ticket
+
+
+def test_a_pass_through_complete_stage_commits_the_stages_work(session, repo: Path):
+    """A stage finished by `loregarden_complete_stage` has no run end to commit at.
+
+    The handoff no longer refuses work left in the tree for the orchestrator, so
+    the tool has to make that commit itself, or a stage that kept the no-commit
+    rule hands the next stage a tree without its work.
+    """
+    workspace, ticket = _implement_ticket(session, repo)
+    tree, run = _cut_tree(session, workspace, ticket, stage_key=_IMPLEMENT)
+    _dirty(tree)
+
+    _complete_through_the_tool(session, ticket, run, outcome="pass")
+
+    assert _head_tracked(tree) == _EDIT
+    assert uncommitted_at_landing(session, ticket, workspace) == ()
+
+
+def test_a_reject_through_complete_stage_leaves_the_work_uncommitted(session, repo: Path):
+    """The control, matching `test_needs_rework_report_does_not_commit` for a run."""
+    workspace, ticket = _implement_ticket(session, repo)
+    tree, run = _cut_tree(session, workspace, ticket, stage_key=_IMPLEMENT)
+    _dirty(tree)
+
+    with patch(
+        "loregarden.services.orchestration_callbacks.refuse_unshown_reject", return_value=None
+    ):
+        _complete_through_the_tool(session, ticket, run, outcome="reject")
+
+    assert _head_tracked(tree) == "VALUE = 1\n"
+
+
+def test_a_commit_git_refuses_fails_the_tool_call_and_leaves_the_stage(session, repo: Path):
+    """Raised before any write, so the agent can fix the cause and call again."""
+    workspace, ticket = _implement_ticket(session, repo)
+    tree, run = _cut_tree(session, workspace, ticket, stage_key=_IMPLEMENT)
+    _dirty(tree)
+    _refuse_commit(repo)
+    revision = ticket.revision
+
+    with pytest.raises(ValueError, match="refused by the workspace gate"):
+        _complete_through_the_tool(session, ticket, run, outcome="pass")
+
+    session.refresh(ticket)
+    assert ticket.revision == revision
+    assert _stage_map(session, ticket)[_IMPLEMENT] is not StageStatus.DONE
+    assert _head_tracked(tree) == "VALUE = 1\n"

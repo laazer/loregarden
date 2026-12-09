@@ -193,9 +193,21 @@ def _run_git(args: list[str], repo: Path) -> str:
     return proc.stdout
 
 
-def changed_files(repo: Path, base: str) -> list[str]:
+def changed_files(repo: Path, base: str, worktree: bool = False) -> list[str]:
+    """The branch's changed paths since it left `base`.
+
+    `worktree` adds what is not committed yet: tracked edits and new untracked
+    files. A stage agent leaves its work in the tree for the orchestrator's
+    commit, so without it the selector cannot see the change it is asked about.
+    """
     out = _run_git(["diff", "--name-only", f"{base}...HEAD"], repo)
-    return [line for line in out.splitlines() if line.strip()]
+    paths = [line for line in out.splitlines() if line.strip()]
+    if worktree:
+        merge_base = _run_git(["merge-base", base, "HEAD"], repo).strip()
+        if merge_base:
+            paths += _run_git(["diff", "--name-only", merge_base], repo).splitlines()
+        paths += _run_git(["ls-files", "--others", "--exclude-standard"], repo).splitlines()
+    return list(dict.fromkeys(path for path in paths if path.strip()))
 
 
 def full_suite_reason(paths: list[str]) -> str | None:
@@ -964,6 +976,11 @@ def main() -> int:
         help=f"keep only the tests within {NEAREST_HOPS} imports of the change (a push)",
     )
     parser.add_argument(
+        "--worktree",
+        action="store_true",
+        help="also count uncommitted edits and new files (a stage run, which does not commit)",
+    )
+    parser.add_argument(
         "--budget",
         type=_positive_int,
         default=None,
@@ -971,7 +988,9 @@ def main() -> int:
     )
     args = parser.parse_args()
     repo = args.repo.resolve()
-    selected, why = _selection(repo, args.base, args.nearest, args.run_first_out)
+    selected, why = _selection(
+        repo, args.base, args.nearest, args.run_first_out, worktree=args.worktree
+    )
     if args.budget is not None:
         selected = _budgeted(repo, selected, args.budget, why)
     elif why:
@@ -984,11 +1003,11 @@ def main() -> int:
 
 
 def _selection(
-    repo: Path, base: str, nearest: bool, run_first_out: Path | None
+    repo: Path, base: str, nearest: bool, run_first_out: Path | None, worktree: bool = False
 ) -> tuple[list[Path], str | None]:
     """The tests to run first, closest first, and why the run should be the
     full suite instead, if it should."""
-    paths = changed_files(repo, base)
+    paths = changed_files(repo, base, worktree)
     if not paths:
         _write_run_first(run_first_out, repo, [])
         return [], f"no diff against {base}"

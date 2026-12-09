@@ -723,7 +723,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "is not the same as it passing, and an error artifact says so on the ticket. Write "
             "the (from_agent → to_agent) pair your stage prompt names from the ticket's "
             "workflow, with the frozen catalog's exact item_key/item labels when the catalog "
-            "has that pair (see mandatory_workflow_gates_v1.md). A pair the workflow runs is "
+            "has that pair (see the workspace's own mandatory_workflow_gates_v1.md, where its "
+            "handoff gate ships one). A pair the workflow runs is "
             "stored even when the gate's pair table does not know it."
         ),
         "inputSchema": _tool_schema(
