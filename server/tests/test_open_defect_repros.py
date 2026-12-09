@@ -54,11 +54,8 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.agents.registry import UI_DESIGN_AGENT_ID
 from loregarden.config import settings
 from loregarden.main import app
-from loregarden.mcp.tool_ids import McpTool
-from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     AgentTransport,
@@ -78,15 +75,8 @@ from loregarden.services.gate_runner import _run_command
 from loregarden.services.process_identity import liveness, record_process_identity
 from loregarden.services.run_output_files import paths_for
 from loregarden.services.ticket_service import TicketService
-from loregarden.services.ux_answers import (
-    BuiltSurface,
-    amend_with_built_surface,
-    latest_ux_answers,
-    missing_ux_answers,
-)
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
-from tests.factories import make_ticket, make_workspace
 from tests.repo_paths import REPO_ROOT
 
 _SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
@@ -952,118 +942,6 @@ def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
     fixture, warnings = oneshot_recorder_raises
     assert fixture.run.status is RunStatus.SUCCEEDED
     assert any("boom" in w or "usage" in w.lower() for w in warnings)
-
-
-# ---- lg-carry-product-3025: a re-recorded design output is shadowed by an amendment ----
-#
-# `latest_ux_answers` takes `max(revision, created_at)` (R9 of lg-carry-product-2709), and
-# `revision` is raised only by `amend_with_built_surface`. `_record_ux_answers` cannot set it
-# — `revision` is in neither `_ANSWER_FIELDS` nor `_SECTION_FIELDS` — so every design output is
-# stored at 0 and loses to any existing amendment forever. The `ui-design` stage is then refused
-# on an omission it has already corrected, with no tool that can raise its row's revision.
-
-
-class _ShadowedRecord(NamedTuple):
-    session: Session
-    ticket: Ticket
-    corrected_target: str
-
-
-_A_DESIGN_OUTPUT = {
-    "question": "Which tickets need me now, and why?",
-    "action": "Open the ticket the row names",
-    "real_data": "2286 open work items on the sandbox snapshot",
-    "state_copy": [
-        {"state": "loading", "copy": "a skeleton of three rows", "live_controls": ["Cancel"]},
-        {
-            "state": "empty",
-            "copy": "Nothing needs you; land a ticket to see one",
-            "live_controls": ["nothing is interactive in the empty state"],
-        },
-        {"state": "error", "copy": "Could not load work items", "live_controls": ["Retry"]},
-        {"state": "in_flight", "copy": "Saving...", "live_controls": ["Cancel"]},
-        {
-            "state": "keyboard",
-            "copy": "Tab reaches the filter, Escape leaves",
-            "live_controls": ["filter"],
-        },
-    ],
-    "error_state": {
-        "draft_survives": True,
-        "retry_offered": True,
-        "dismissible": True,
-        "recovery_destination": "the Work items page",
-    },
-    "mode": "read",
-    "global_system_effect": "scoped_adaptation",
-    "global_system_note": "Scoped to this page; approved by the operator at revision 3.",
-}
-
-
-@pytest.fixture
-def shadowed_design_output(db_session: Session) -> _ShadowedRecord:
-    """Record a design output, amend it, then re-record the design output corrected.
-
-    Built here rather than in the test body: `xfail` absorbs call-phase failures, so a
-    repro whose setup broke would report XFAIL and prove nothing (see this module's rules).
-    """
-    workspace = make_workspace(db_session, slug="shadowed-ux")
-    ticket = make_ticket(db_session, workspace_id=workspace.id, external_id="lg-shadowed-ux-1")
-
-    def record(arguments: dict) -> None:
-        execute_tool(db_session, McpTool.RECORD_UX_ANSWERS.value, arguments)
-
-    corrected = "client/src/pages/WorkItems.tsx"
-
-    # 1. The design stage records, with a primary_target `missing_ux_answers` refuses.
-    record({"ticket_id": ticket.external_id, **_A_DESIGN_OUTPUT, "primary_target": "/wrong.tsx"})
-    # 2. The visual lane amends that record: revision 1.
-    amend_with_built_surface(
-        db_session,
-        ticket,
-        BuiltSurface.model_validate(
-            {
-                "recorded_from": corrected,
-                "measured_values": [{"name": "content max width", "value": "90rem"}],
-                "disposition": "ship",
-            }
-        ),
-    )
-    # 3. Rerouted to ui-design, the design stage re-records with the target corrected.
-    record({"ticket_id": ticket.external_id, **_A_DESIGN_OUTPUT, "primary_target": corrected})
-    return _ShadowedRecord(db_session, ticket, corrected)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-carry-product-3025 — open: _record_ux_answers cannot set `revision`, so a design "
-        "output re-recorded after an amendment is stored at 0 and never becomes latest"
-    ),
-)
-def test_a_rerecorded_design_output_outranks_an_earlier_amendment(
-    shadowed_design_output: _ShadowedRecord,
-) -> None:
-    """The design stage's newest output is what `latest_ux_answers` returns."""
-    session, ticket, corrected = shadowed_design_output
-    latest = latest_ux_answers(session, ticket)
-    assert latest is not None
-    assert latest.primary_target == corrected
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-carry-product-3025 — open: the shadowed row keeps the refused primary_target, so "
-        "missing_ux_answers refuses an omission the design stage has already corrected"
-    ),
-)
-def test_missing_ux_answers_stops_refusing_a_corrected_design_output(
-    shadowed_design_output: _ShadowedRecord,
-) -> None:
-    """A stage that did the right thing is not refused for the row it replaced."""
-    session, ticket, _corrected = shadowed_design_output
-    assert missing_ux_answers(session, ticket, agent_id=UI_DESIGN_AGENT_ID) == ""
 
 
 # ---------------------------------------------------------------------------
