@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { defineConfig, type Plugin } from 'vite'
+import { createLogger, defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { foldBackendRestarts } from './src/lib/devProxyLogger.ts'
 
 const clientDir = fileURLToPath(new URL('.', import.meta.url))
 
@@ -37,6 +38,8 @@ const socketTarget = apiTarget.replace(/^http/, 'ws')
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), stampCommit()],
+  // A backend reload resets every proxied socket; one line per burst, not a stack per socket.
+  customLogger: foldBackendRestarts(createLogger()),
   server: {
     // Loopback unless asked otherwise, matching scripts/dev-server.sh. Set
     // LOREGARDEN_DEV_HOST=0.0.0.0 to serve the local network.
