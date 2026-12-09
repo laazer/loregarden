@@ -45,7 +45,19 @@ from sqlmodel import Session
 logger = logging.getLogger(__name__)
 
 
-class TmuxSpawnError(subprocess.CalledProcessError):
+class AgentSpawnError(subprocess.SubprocessError):
+    """The agent's process could not be started detached; no agent ran.
+
+    The executor settles the run FAILED with this text the moment it is raised
+    (`cli.CliAgentExecutor.execute`). Before this type, a tmux refusal was a bare
+    `CalledProcessError` the executor did not catch: it escaped to the
+    orchestration's run boundary, the run stayed in flight, and the orphan sweep
+    failed it a moment later as "left in flight" — the only failure the run
+    ever carried (blob-sprite-studio-224, run_1f828e and run_54ab16).
+    """
+
+
+class TmuxSpawnError(subprocess.CalledProcessError, AgentSpawnError):
     """`tmux new-session` failed, with tmux's own words in the message.
 
     A plain `CalledProcessError` drops `stderr` from `str()`, so the run's
@@ -53,11 +65,20 @@ class TmuxSpawnError(subprocess.CalledProcessError):
     (`server exited unexpectedly`, `duplicate session`, an unknown option on an
     old tmux) was captured and then thrown away. Still a `CalledProcessError`,
     so nothing that catches one changes.
+
+    The message leads with what tmux said and does not repeat the argv. The argv
+    holds the whole pane command — over 16 000 characters when tmux refuses it
+    as too long — so `CalledProcessError`'s own `Command '[…]' returned …` put
+    the reason past every width it was stored in, and the orchestration's error
+    read `Command …[cut]`. `cmd` still carries the argv for a caller that wants it.
     """
 
     def __str__(self) -> str:
         said = (self.stderr or "").strip() or "<tmux printed nothing on stderr>"
-        return f"{super().__str__()} tmux said: {said}"
+        return (
+            f"tmux said: {said} (tmux new-session exited {self.returncode}; "
+            f"launch command of {len(shlex.join(self.cmd))} characters)"
+        )
 
 
 @dataclass(frozen=True)
@@ -369,7 +390,7 @@ def _await_session_leader(pid: int, session: str) -> int:
             session,
             killed.stderr.strip(),
         )
-    raise subprocess.SubprocessError(
+    raise AgentSpawnError(
         f"tmux pane {pid} of session {session} did not become a session leader within "
         f"{_PANE_SETSID_SECONDS:.0f}s; the session was killed rather than left running "
         "with a pid no stop could reach"
