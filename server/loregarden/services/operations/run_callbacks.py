@@ -32,6 +32,7 @@ from loregarden.services.operations.advertised import items_like, one_of
 from loregarden.services.operations.spec import Caller, Effect, Operation, OperationId
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.prepared_action import assess_handover, prepared_action_from
+from loregarden.services.requeue import refuse_superseded_claim
 from loregarden.services.run_resolution import RunRef, attributed_agent_run_id, resolve_run_ref
 from loregarden.services.stage_report import findings_from
 from loregarden.services.stage_shape import current_stage_shape
@@ -274,6 +275,8 @@ def _start_stage(session: Session, call: StageStart, caller: Caller) -> dict[str
 
 def _complete_stage(session: Session, call: StageComplete, _caller: Caller) -> dict[str, Any]:
     ref, ticket = call.target(session)
+    # An agent's claim from a run a requeue replaced mid-flight settles nothing.
+    refuse_superseded_claim(session, ticket, call.stage_key)
     completion = OrchestrationCallbackService(session).complete_stage(
         ref.require_orchestration("stage_complete"),
         ticket,
@@ -338,6 +341,8 @@ def _skip_stage(session: Session, call: StageSkip, _caller: Caller) -> dict[str,
 
 def _block_ticket(session: Session, call: TicketBlock, _caller: Caller) -> dict[str, Any]:
     ref, ticket = call.target(session)
+    # The same for a block: the answer that requeued the stage outranks it.
+    refuse_superseded_claim(session, ticket, call.stage_key or ticket.workflow_stage_key)
     action = prepared_action_from(call.model_dump())
     OrchestrationCallbackService(session).block_ticket(
         ref.require_orchestration("ticket_block"),
