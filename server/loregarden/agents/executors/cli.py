@@ -12,12 +12,17 @@ from loregarden.agents.cli_adapters import (
     resolve_terminal_handoff_invocation,
 )
 from loregarden.agents.evidence_context import ticket_evidence_ledger
+from loregarden.agents.executors.agent_spawn import AgentSpawnError
 from loregarden.agents.executors.dirty_checkout import park_on_dirty_checkout
 from loregarden.agents.executors.dispatch_warnings import (
     warn_before_run,
 )
 from loregarden.agents.executors.pre_dispatch_checks import park_unless_fit_to_run
-from loregarden.agents.executors.prompt_size import record_prompt_size
+from loregarden.agents.executors.prompt_size import (
+    record_prompt_size,
+    report_prompt_truncations,
+)
+from loregarden.agents.executors.raised_run import settled_on_raise
 from loregarden.agents.executors.rework_round import prepare_round, run_round
 from loregarden.agents.executors.run_evidence import (
     record_finished_run_evidence,
@@ -60,7 +65,6 @@ from loregarden.agents.stage_digest import stage_digest_for
 from loregarden.agents.verify_context import build_verify_context
 from loregarden.models.domain import (
     AgentRun,
-    ArtifactKind,
     ContractAudience,
     MemoryBriefingAssembly,
     RunStatus,
@@ -88,7 +92,6 @@ from loregarden.services.handoff_tree_status import (
 from loregarden.services.learning_outcomes import confidence_for
 from loregarden.services.memory_briefing_telemetry import record_briefing
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import ProfileUnreadableError
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
@@ -234,6 +237,7 @@ class CliAgentExecutor:
         self.preflight_ledger = preflight_ledger or PreflightLedger()
 
     @executed_once
+    @settled_on_raise
     def execute(
         self,
         run: AgentRun,
@@ -471,7 +475,7 @@ class CliAgentExecutor:
                     streamer=streamer,
                     advance_workflow=advance_workflow,
                 )
-            except OSError as exc:
+            except (OSError, AgentSpawnError) as exc:  # no agent ran: the OS or tmux refused it
                 streamer.finalize(status=RunStatus.FAILED, stderr=str(exc))
                 return self.orchestration.complete_run(
                     run,
@@ -1183,41 +1187,5 @@ class CliAgentExecutor:
             titled_block("## Stage report contract", stage_report_doc),
         ]
         prompt = "\n".join(line for block in blocks for line in block)
-        self._report_prompt_truncations(ticket, run, truncations)
+        report_prompt_truncations(self.session, ticket, run, truncations)
         return prompt
-
-    def _report_prompt_truncations(
-        self, ticket: Ticket, run: AgentRun, truncations: list[PromptTruncation]
-    ) -> None:
-        """Say out loud that an agent was handed less than the prompt intended.
-
-        A cap that bites removes instructions the agent is then judged against,
-        and it used to do so with no log, no artifact and no trace — the
-        gatekeeper agent lost its entire approve/reject contract this way and
-        the run looked normal (lg-workflow-integrity-91). `titled_block` already
-        logged; this puts it where an operator reviewing the ticket will find
-        it.
-        """
-        if not truncations:
-            return
-        detail = "\n".join(f" - {record.describe()}" for record in truncations)
-        OrchestrationCallbackService(self.session).attach_artifact(
-            ticket,
-            kind=ArtifactKind.ERROR,
-            title=f"Prompt truncated — {run.stage_key or run.agent_id}",
-            content={
-                "message": (
-                    "This run's prompt exceeded its size caps and was cut before the "
-                    f"agent saw it:\n{detail}\n\n"
-                    "The agent was judged on instructions it did not fully receive. Cuts "
-                    "are made at a section boundary, so what arrived is whole sections — "
-                    "but the dropped ones are gone. Shorten the source document or raise "
-                    "the cap."
-                ),
-                "run_code": run.run_code,
-                "agent_id": run.agent_id,
-                "stage_key": run.stage_key or "",
-                "command": "",
-            },
-            run_id=run.id,
-        )
