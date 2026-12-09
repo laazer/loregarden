@@ -54,7 +54,6 @@ from tests.slow_test_ceiling import register as register_slow_test_ceiling
 from tests.slow_test_ratchet import INHERITED as INHERITED_SLOW_TESTS
 from tests.source_ast import _package_trees  # noqa: F401 - registers the `package_trees` fixture
 from tests.tmux_reaper import TEST_SOCKET_PREFIX, reap_orphaned_test_servers
-from tests.worktree_helpers import seed_stage_report_contract
 
 # Every git a test runs, in-process or in a subprocess, sees CI's config, not the
 # developer's: no global identity, default branch or excludes. `run_git` keeps
@@ -713,10 +712,6 @@ def _init_seeded_workspace_repo(repo) -> None:
     git("config", "user.email", "test@example.com")
     git("config", "user.name", "Test")
     (repo / "README.md").write_text("# test\n", encoding="utf-8")
-    # The dispatch preflight refuses a workspace with no stage-report contract,
-    # so a repo standing in for a real workspace has to carry one. Before the
-    # commit, so the tree it hands to orchestration is clean.
-    seed_stage_report_contract(repo)
     git("add", ".")
     git("commit", "-m", "init")
     settle_template(repo, env)

@@ -687,49 +687,46 @@ def select_audience_blocks(text: str, audience: ContractAudience) -> str:
     return _AUDIENCE_BLOCK_RE.sub(_keep, text)
 
 
-#: Workspace agent_context dirs already warned about falling back, so the
-#: warning is once per process rather than once per dispatch.
-_contract_fallback_warned: set[str] = set()
-
-
 class StageReportContract(BaseModel):
     """The STAGE REPORT CONTRACT section an agent is given, and where it came from.
 
-    ``text`` is empty only when neither the workspace nor this control plane has
-    the section. ``fallback`` is True when the workspace's own copy lacked it and
-    this control plane's was used instead.
+    ``text`` is empty only when this control plane's own module has lost the
+    section. ``ignored_copy`` is a workspace's own copy of the section, which no
+    agent is given (`resolve_stage_report_contract`).
     """
 
     model_config = ConfigDict(frozen=True)
 
     text: str
     source: Path | None
-    fallback: bool
+    ignored_copy: Path | None = None
 
 
 def resolve_stage_report_contract(
     agent_context_dir: Path, *, audience: ContractAudience
 ) -> StageReportContract:
-    """The workspace's STAGE REPORT CONTRACT section, or this control plane's.
+    """This control plane's STAGE REPORT CONTRACT section, whatever the workspace holds.
 
-    The workspace's own copy wins when it has the section: a workspace may have
-    tuned it. When it does not, this control plane's copy is used rather than
-    an empty contract, because no installer carries the module into other
-    workspaces: loremaker's had no such section, and every one of its stages
-    parked at preflight before an agent ran (2026-11-22). The doctor
-    check reports the fallback as a warning, so the gap stays visible.
+    The contract describes the report that `stage_report` parses and
+    `finding_bar` judges, and both run from this checkout, so the contract has
+    to come from here too. A workspace's own copy used to win when it had the
+    section. Blobert's was copied in once, when it had none, and never changed
+    again; it predates the `findings` rules, so its review agents were never
+    told what a reject must carry, and 22 of their rejects on 7 tickets were
+    settled as passes for naming no blocking finding.
+
+    A workspace copy that has the section is returned as ``ignored_copy`` so
+    the doctor can say it does nothing (`agent_context_dir` is only read for that).
     """
-    own = agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL
-    text = _contract_section(own, audience)
-    if text:
-        return StageReportContract(text=text, source=own, fallback=False)
     shared = settings.agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL
-    if shared.resolve() == own.resolve():
-        return StageReportContract(text="", source=None, fallback=False)
+    own = agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL
     text = _contract_section(shared, audience)
-    if not text:
-        return StageReportContract(text="", source=None, fallback=False)
-    return StageReportContract(text=text, source=shared, fallback=True)
+    shadow = own.resolve() != shared.resolve() and bool(_contract_section(own, audience))
+    return StageReportContract(
+        text=text,
+        source=shared if text else None,
+        ignored_copy=own if shadow else None,
+    )
 
 
 def load_stage_report_contract_doc(agent_context_dir: Path, *, audience: ContractAudience) -> str:
@@ -740,19 +737,10 @@ def load_stage_report_contract_doc(agent_context_dir: Path, *, audience: Contrac
     ticket markdown files that do not exist, and pins a stage enum that predates
     `workflow_templates`, whose values would poison `reroute_to_stage`. Within it,
     the rules only a judging stage uses (findings, rechecks, when a reject
-    stands) reach only a judging stage. Falls back to this control plane's copy
+    stands) reach only a judging stage. Always this control plane's copy
     (`resolve_stage_report_contract`).
     """
-    contract = resolve_stage_report_contract(agent_context_dir, audience=audience)
-    if contract.fallback and str(agent_context_dir) not in _contract_fallback_warned:
-        _contract_fallback_warned.add(str(agent_context_dir))
-        logger.warning(
-            "%s has no %s section; agents get this control plane's copy from %s",
-            agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL,
-            STAGE_REPORT_SECTION_TITLE,
-            contract.source,
-        )
-    return contract.text
+    return resolve_stage_report_contract(agent_context_dir, audience=audience).text
 
 
 def _contract_section(path: Path, audience: ContractAudience) -> str:
