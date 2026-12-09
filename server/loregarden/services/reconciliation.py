@@ -137,6 +137,7 @@ from loregarden.services.invariant_registry import (
     SETTLED_HOLDS_READ_BLOCKED,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
+    SPENT_REPORTS_RAISE_NO_OPEN_DECISION,
     STALE_STAGE_CARDS_ARE_CLOSED,
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
@@ -176,6 +177,7 @@ from loregarden.services.run_service import (
     settle_orphaned_agent_runs,
     settle_stranded_stages,
 )
+from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.ticket_rollup import reconcile_all_parents
 from loregarden.services.waiting_tree_check import check_waiting_trees
@@ -265,6 +267,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # rather than repaired quietly (lg-tickets-reach-2975).
     _invariant(RUNNING_STAGES_HAVE_A_LIVE_RUN),
     SweepStep("settle_stranded_stages", settle_stranded_stages),
+    # After the lease sweep and the stranded-stage settle: a drive either just
+    # failed between two stages is queued to carry on this same pass, and a stage
+    # still reading running is theirs, not this one's (lg-workflow-integrity-3220).
+    _invariant(FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES),
     # Before `reconcile_lanes`, and that order is the whole point. The lane
     # sweep *repairs* a ghost lane already — quietly, as backlog — so running
     # this after it would mean the detector never saw one and a DEFECT re-entry
@@ -607,6 +613,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # orchestrator's pass read the old run's `report:blocked` (blob-sprite-studio-227).
     # Report-only: running the stage again is the operator's call.
     _invariant(REQUEUES_SUPERSEDE_EARLIER_REPORTS),
+    # A decision card raised by the report of a run a requeue had already
+    # replaced (lg-workflow-integrity-3217): it restates an answered question.
+    # Before the next step, which skips a ticket with any open decision.
+    _invariant(SPENT_REPORTS_RAISE_NO_OPEN_DECISION),
     # A ticket re-blocked by the report of the run that asked a question the
     # operator answered while it still ran (blob-sprite-studio-194). Repaired as
     # the answer would have been: the stage is requeued and its drive resumed.
