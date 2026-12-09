@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 
 import type { LibraryRow } from "../../api/referenceLibraryApi";
-import { memoryPath } from "../../lib/appNavigation";
+import { initiativePath, memoryPath } from "../../lib/appNavigation";
 import { recordFocusIntent } from "../../lib/focusIntent";
 import {
   STATE_LABELS,
@@ -11,7 +11,9 @@ import {
   type LibrarySort,
   type LibrarySortKey,
 } from "../../lib/referenceLibrary";
+import { pushToast } from "../../state/toastStore";
 import { Button } from "../ui/Button";
+import { InitiativeUnlink } from "./ReferenceInitiativeUnlink";
 import { KeepOrDrop } from "./ReferenceKeepDrop";
 import { ReferenceSourceDelete } from "./ReferenceSourceDelete";
 import "./ReferenceAreas.css";
@@ -117,6 +119,22 @@ export function ReferenceLibraryTable({
                       </span>
                     ))}
                   </span>
+                ) : null}
+                {row.initiatives.length > 0 ? (
+                  <ul className="rl-row-initiatives" aria-label={`Initiatives following ${row.name}`}>
+                    {row.initiatives.map((initiative) => (
+                      <li key={initiative.id} className="rl-row-initiative">
+                        <Link className="rl-initiative-tag" to={initiativePath(initiative.id)} title={initiative.title}>
+                          {initiative.external_id}
+                        </Link>
+                        <InitiativeUnlink
+                          sourceId={row.id}
+                          initiative={initiative}
+                          onUnlinked={(message) => pushToast({ tone: "success", title: message })}
+                        />
+                      </li>
+                    ))}
+                  </ul>
                 ) : null}
                 {row.workspaces.length > 1 ? (
                   <span className="rl-also">

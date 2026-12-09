@@ -60,6 +60,7 @@ from loregarden.services.reference_survey.rereview import (
 from loregarden.services.reference_survey.schedule import ReviewNowIn, ReviewNowResult
 from loregarden.services.reference_survey.schemas import BulkSourceIn, SourceIn
 from loregarden.services.reference_survey.topics import TopicView, topic_list
+from loregarden.services.reference_survey.unserve import UnserveResult
 from pydantic import BaseModel, Field
 from sqlmodel import Session
 
@@ -333,6 +334,23 @@ def unlink(
             "action": SurveyQueueAction.UNLINK_INITIATIVE,
             "source_id": source_id,
             "initiative_id": initiative_id,
+        },
+        refusals=_INVALID,
+    )
+
+
+@router.delete("/{source_id}/workspaces/{workspace_slug}", response_model=UnserveResult)
+def unserve(
+    source_id: str, workspace_slug: str, session: Session = Depends(get_session)
+) -> UnserveResult:
+    """Stop the source serving a workspace; what it already gave that workspace stays."""
+    return run_rest_operation(
+        session,
+        OperationId.SURVEY_QUEUE,
+        {
+            "action": SurveyQueueAction.UNSERVE_WORKSPACE,
+            "source_id": source_id,
+            "workspace_slugs": [workspace_slug],
         },
         refusals=_INVALID,
     )

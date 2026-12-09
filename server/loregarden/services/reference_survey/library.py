@@ -39,7 +39,11 @@ from loregarden.services.memory_store import AgentMemoryService
 from loregarden.services.reference_survey.areas import area_labels_by_source
 from loregarden.services.reference_survey.discovery import DiscoveryView, recent_discoveries
 from loregarden.services.reference_survey.errors import SurveyNotFound
-from loregarden.services.reference_survey.initiatives import LinkedInitiative, linked_initiatives
+from loregarden.services.reference_survey.initiatives import (
+    LinkedInitiative,
+    linked_initiatives,
+    linked_initiatives_by_source,
+)
 from loregarden.services.reference_survey.passes import (
     coverage_report,
     dispatched_passes,
@@ -101,6 +105,8 @@ class LibraryRow(BaseModel):
     discovered_by: str | None
     #: Project areas it serves, as `<workspace>/<slug>` labels.
     areas: list[str]
+    #: Initiatives following it, so the list can unlink one without opening it.
+    initiatives: list[LinkedInitiative]
 
 
 class LibraryList(BaseModel):
@@ -329,6 +335,7 @@ def _rows(session: Session, sources: list[SurveySource]) -> list[LibraryRow]:
     ).all():
         serving[source_id].append(slug)
     areas = area_labels_by_source(session, ids)
+    following = linked_initiatives_by_source(session, ids)
     rows = []
     for source in sources:
         count, last = pass_stats.get(source.id, (0, None))
@@ -367,6 +374,7 @@ def _rows(session: Session, sources: list[SurveySource]) -> list[LibraryRow]:
                 auto_rereview_excluded=source.auto_rereview_excluded,
                 discovered_by=discovered.get(source.discovery_id) if source.discovery_id else None,
                 areas=areas.get(source.id, []),
+                initiatives=following.get(source.id, []),
             )
         )
     return rows

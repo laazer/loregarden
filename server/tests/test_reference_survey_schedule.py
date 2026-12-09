@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Approval, Ticket
+from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.survey_enums import (
     SurveyCardKind,
     SurveyPassMode,
@@ -22,7 +23,7 @@ from loregarden.services.orchestration import ApprovalService
 from loregarden.services.reference_survey import feeder
 from loregarden.services.reference_survey.errors import SurveyError
 from loregarden.services.reference_survey.inbox import SurveyCardKey, file_card
-from loregarden.services.reference_survey.queue import enqueue_source
+from loregarden.services.reference_survey.queue import enqueue_source, next_queued_pass
 from loregarden.services.reference_survey.schedule import (
     FIRST_IN_LINE,
     ReviewNowIn,
@@ -31,7 +32,14 @@ from loregarden.services.reference_survey.schedule import (
 )
 from loregarden.services.reference_survey.schemas import SourceIn
 from sqlmodel import Session, select
-from tests.survey_support import MIT_TEXT, build_world, running_pass, serve, write_tree
+from tests.survey_support import (
+    MIT_TEXT,
+    build_world,
+    running_pass,
+    second_workspace,
+    serve,
+    write_tree,
+)
 
 
 @pytest.fixture(name="ctx")
@@ -43,14 +51,24 @@ def ctx_fixture(isolated_db, tmp_path):
     session.close()
 
 
-def _source(session, world, name, *, priority=100, status=SurveySourceStatus.ACTIVE, queued=True):
+def _source(
+    session,
+    world,
+    name,
+    *,
+    priority=100,
+    status=SurveySourceStatus.ACTIVE,
+    queued=True,
+    workspace_id=None,
+):
+    home = workspace_id or world.workspace_id
     source = SurveySource(
-        workspace_id=world.workspace_id, kind=SurveySourceKind.REPO, url=f"https://github.com/acme/{name}",
+        workspace_id=home, kind=SurveySourceKind.REPO, url=f"https://github.com/acme/{name}",
         name=name, question="How do they gate?", queued_reason="r", status=status, priority=priority,
     )  # fmt: skip
     session.add(source)
     session.commit()
-    serve(session, source, world.workspace_id)
+    serve(session, source, home)
     if queued:
         session.add(
             SurveyPass(source_id=source.id, ordinal=1, mode=SurveyPassMode.INITIAL, question="q")
@@ -86,6 +104,51 @@ def test_the_schedule_names_the_head_and_every_place_in_line(ctx):
     assert (schedule.next.waiting, schedule.next.can_start_now) == ("", True)
     assert schedule.positions == {first.id: 1, later.id: 2}
     assert schedule.running == []
+
+
+def _served(session, source, minutes_ago):
+    """A pass on `source` that was dispatched `minutes_ago` and has finished."""
+    session.add(
+        SurveyPass(
+            source_id=source.id, ordinal=99, mode=SurveyPassMode.INITIAL, question="q",
+            status=SurveyPassStatus.FINISHED, dispatched_at=utcnow() - timedelta(minutes=minutes_ago),
+        )
+    )  # fmt: skip
+    session.commit()
+
+
+def test_workspaces_take_turns_so_a_first_in_line_source_cannot_hold_the_queue(ctx):
+    session, world, _ = ctx
+    other = second_workspace(session, world)
+    # A source "Review now" left first in line, with its next pass queued after
+    # the other workspace's: priority alone sends it ahead every tick.
+    jumper = _source(session, world, "jumper", priority=FIRST_IN_LINE, queued=False)
+    _served(session, jumper, minutes_ago=5)
+    waiting = _source(session, world, "geomeshy", workspace_id=other.id)
+    session.add(
+        SurveyPass(source_id=jumper.id, ordinal=2, mode=SurveyPassMode.CONTINUATION, question="q")
+    )
+    session.commit()
+    assert next_queued_pass(session)[1].id == waiting.id
+    schedule = queue_schedule(session)
+    assert schedule.next.name == "geomeshy"
+    assert schedule.positions == {waiting.id: 1, jumper.id: 2}
+
+
+def test_the_workspace_served_longest_ago_goes_next_and_priority_orders_within_one(ctx):
+    session, world, _ = ctx
+    other = second_workspace(session, world)
+    recent = _source(session, world, "recent", queued=False)
+    _served(session, recent, minutes_ago=1)
+    home_low = _source(session, world, "home-low", priority=300)
+    home_high = _source(session, world, "home-high", priority=10)
+    stale = _source(session, world, "stale", workspace_id=other.id, queued=False)
+    _served(session, stale, minutes_ago=60)
+    other_first = _source(session, world, "other-first", workspace_id=other.id, priority=500)
+    positions = queue_schedule(session).positions
+    # blobert was served an hour ago, the home workspace a minute ago: blobert
+    # first, then alternate; the home workspace's two keep their priority order.
+    assert positions == {other_first.id: 1, home_high.id: 2, home_low.id: 3}
 
 
 def test_the_schedule_says_what_holds_the_head(ctx):
