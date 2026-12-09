@@ -492,6 +492,16 @@ def _no_nightly_canary(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_orphaned_temp_process_sweep(monkeypatch):
+    """The orphaned temp process sweep is off; its own tests turn it back on.
+
+    It signals real processes on the host, so a test that calls
+    `reconcile_once` would stop whatever leaked on the machine running it.
+    """
+    monkeypatch.setattr(settings, "orphaned_temp_process_sweep_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def _no_workspace_preflight(request, monkeypatch):
     """The workspace readiness hold (`readiness_gate._hold_for_workspace`) is off
     unless a test asks for it with `@pytest.mark.workspace_preflight`.
