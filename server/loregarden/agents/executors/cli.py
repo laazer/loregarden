@@ -1049,6 +1049,7 @@ class CliAgentExecutor:
             workspace=workspace,
             stage_def=stage_def,
             transport=transport,
+            adapter=adapter,
             offer_stage_ask=not is_judging(run.agent_id, stage_def),
         )
         mcp_doc = load_loregarden_mcp_doc(transport=transport)

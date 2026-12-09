@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.mcp_context import (
     CLAUDE_MCP_TOOL_PREFIX,
@@ -22,6 +23,7 @@ from loregarden.agents.mcp_context import (
     load_loregarden_mcp_doc,
     resolve_control_plane_transport,
     supervised_run_env,
+    tool_call_form,
 )
 from loregarden.config import settings
 from loregarden.mcp.caller import ORCHESTRATED_HEADER, RUN_ID_HEADER
@@ -31,6 +33,7 @@ from loregarden.models.domain import (
     ExternalHarness,
     MemoryBriefingAssembly,
     Ticket,
+    ToolCallForm,
     Workspace,
 )
 from loregarden.services.code_map import MAP_FILENAME
@@ -123,6 +126,71 @@ def test_a_supervised_run_is_still_told_to_call_mcp_tools():
     assert f"{CLAUDE_MCP_TOOL_PREFIX}loregarden_get_ticket" in prompt
     assert "MCP server is **pre-configured**" in prompt
     assert "no MCP tools attached" not in prompt
+
+
+#: A control-plane tool name, with Codex code mode's `tools.` prefix when present.
+_TOOL_NAME = re.compile(r"(tools\.)?mcp__loregarden__loregarden_\w+")
+
+
+def _named_tools(prompt: str) -> tuple[list[str], list[str]]:
+    """Control-plane tool names in ``prompt``: (code-mode, bare). The shared MCP
+    module lists Claude Code's naming on its own labelled line; that line is the
+    reference table, not an instruction, and is left out."""
+    code_mode: list[str] = []
+    bare: list[str] = []
+    for line in prompt.splitlines():
+        if line.lstrip("- ").startswith("**Claude Code tool names:**"):
+            continue
+        for match in _TOOL_NAME.finditer(line):
+            (code_mode if match.group(1) else bare).append(match.group(0))
+    return code_mode, bare
+
+
+def test_a_codex_run_is_shown_its_tools_where_code_mode_puts_them():
+    """Codex's code mode keeps MCP tools out of its visible tool list. Handed only
+    Claude Code's names, a third of its stage runs went to the CLI wrapper, whose
+    sandbox could not write the database (lg-workflow-integrity-3227)."""
+    with mock.patch.dict(os.environ, {"LOREGARDEN_CLI_ADAPTER": "codex"}):
+        with _session() as session:
+            prompt = _render(session, harness=None)
+
+    code_mode, bare = _named_tools(prompt)
+    assert bare == [], "every call a Codex run is shown is one it can make"
+    assert f"{CLI_TOOL_COMMAND} loregarden_" not in prompt, "nor sent to the read-only CLI"
+    assert "tools.mcp__loregarden__loregarden_get_ticket_by_external" in code_mode
+    assert re.search(
+        r"`await tools\.mcp__loregarden__loregarden_get_ticket_by_external\("
+        r'\{workspace_slug: "[^"]+", external_id: "[^"]+"\}\)` inside `exec`',
+        prompt,
+    ), "the first call is worked in the syntax exec runs"
+    assert 'ALL_TOOLS.filter(t => t.name.includes("loregarden"))' in prompt
+    assert "no MCP tools attached" not in prompt
+
+
+def test_a_claude_run_is_not_shown_code_mode_calls():
+    with mock.patch.dict(os.environ, {"LOREGARDEN_CLI_ADAPTER": "claude"}):
+        with _session() as session:
+            prompt = _render(session, harness=None)
+
+    code_mode, bare = _named_tools(prompt)
+    assert code_mode == []
+    assert f"{CLAUDE_MCP_TOOL_PREFIX}loregarden_get_ticket_by_external" in bare
+    assert "ALL_TOOLS" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("transport", "adapter", "form"),
+    [
+        (ControlPlaneTransport.MCP, "codex", ToolCallForm.MCP_CODE_MODE),
+        (ControlPlaneTransport.MCP, "claude", ToolCallForm.MCP_NATIVE),
+        (ControlPlaneTransport.MCP, "cursor", ToolCallForm.MCP_NATIVE),
+        (ControlPlaneTransport.CLI, "codex", ToolCallForm.CLI),
+        (ControlPlaneTransport.CLI, "claude", ToolCallForm.CLI),
+    ],
+)
+def test_the_call_form_follows_the_runner_on_the_transport_the_run_has(transport, adapter, form):
+    assert tool_call_form(transport, adapter) is form
+    assert form.transport is transport
 
 
 def test_transport_is_read_off_the_wiring_not_off_the_kind_of_run():

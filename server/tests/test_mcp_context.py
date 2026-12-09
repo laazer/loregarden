@@ -186,7 +186,11 @@ def test_build_mcp_run_context_includes_ids():
     )
     workspace = Workspace(id="ws-1", slug="loregarden", name="Loregarden")
     text = build_mcp_run_context(
-        ticket=ticket, run=run, workspace=workspace, transport=ControlPlaneTransport.MCP
+        ticket=ticket,
+        run=run,
+        workspace=workspace,
+        transport=ControlPlaneTransport.MCP,
+        adapter="claude",
     )
     assert "loregarden_get_ticket" in text
     assert "native MCP tools" in text
@@ -223,6 +227,7 @@ def _handoff_run(stage_type: str) -> str:
         workspace=workspace,
         stage_def=stage_def,
         transport=ControlPlaneTransport.MCP,
+        adapter="claude",
     )
 
 
@@ -246,7 +251,11 @@ def test_handoff_instruction_defaults_to_linear_when_stage_unknown():
     run = AgentRun(run_code="run_h", ticket_id="t", workspace_id="ws", agent_id="static_qa")
     workspace = Workspace(id="ws", slug="loregarden", name="Loregarden")
     text = build_mcp_run_context(
-        ticket=ticket, run=run, workspace=workspace, transport=ControlPlaneTransport.MCP
+        ticket=ticket,
+        run=run,
+        workspace=workspace,
+        transport=ControlPlaneTransport.MCP,
+        adapter="claude",
     )
     assert "**Finishing agents:**" in text
 
