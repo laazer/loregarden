@@ -243,6 +243,8 @@ _FOLLOW_REMEDIATION = {
     "changed; the next CI poll tick pulls and reloads.",
     FollowMainState.GIT_FAILED: "Run the git command it names in the server's checkout to see "
     "why; a network failure clears on its own.",
+    FollowMainState.DEPS_FAILED: "Run `npm ci` in the server checkout's client/ and read why it "
+    "fails; the dev client restarts itself once the install finishes.",
 }
 
 
