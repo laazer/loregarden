@@ -83,6 +83,7 @@
  * dependencies, which is lg-construction-view-2895's decision. This module
  * emits the LAYER and stops.
  */
+import type { ConstructionArchetype } from "./archetype";
 import { fnv1a32 } from "./color";
 import type { ConstructionGrammarResult } from "./grammar";
 import type { SupportingEdge } from "./supporting";
@@ -153,6 +154,21 @@ export interface ConstructionLayoutOptions {
   supporting?: readonly SupportingEdge[];
   /** The operator's current detail level. Defaults to EMPTY. */
   collapsedKeys?: readonly string[];
+  /**
+   * The geometric rule the child frames follow (lg-construction-view-2895).
+   *
+   * Defaults to `"village"`, which is today's expression byte-for-byte, so
+   * `layoutConstruction(grammar)` is unchanged and every existing test in
+   * `__tests__/` is the Village case.
+   *
+   * DECLARED BY THE TEST-DESIGN STAGE AND NOT YET READ. The field exists so
+   * AC-1a's tests type-check at the stage boundary; reading it is the implement
+   * stage's work, alongside `archetype.ts`'s `childFrame`. Until that lands the
+   * option changes no geometry, which is why `archetype.test.ts`'s "draws tower
+   * and bridge differently" row and `layoutLiveShape.test.ts`'s per-archetype
+   * literals are red.
+   */
+  archetype?: ConstructionArchetype;
 }
 
 export interface ConstructionLayoutResult {
