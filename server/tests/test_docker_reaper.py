@@ -526,7 +526,10 @@ def test_a_parent_with_a_stale_lease_under_a_live_server_is_also_reclaimed(sessi
     """
     import os
 
-    from loregarden.services.run_concurrency import ORCHESTRATION_LEASE, orchestration_lease_expired
+    from loregarden.services.runs.run_concurrency import (
+        ORCHESTRATION_LEASE,
+        orchestration_lease_expired,
+    )
 
     before = _host_totals(session)
     stale_minutes = int(ORCHESTRATION_LEASE.total_seconds() // 60) + 30

@@ -42,11 +42,11 @@ from loregarden.services.oversized_ticket_split import (
     TICKET_SPLIT_CLI_PROFILE,
     split_child_type,
 )
-from loregarden.services.run_interruption import (
+from loregarden.services.runs.run_interruption import (
     INTERRUPTED_RUN_MESSAGE,
     SUPERSEDED_RUN_MESSAGE,
 )
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     fail_interrupted_runs,
 )

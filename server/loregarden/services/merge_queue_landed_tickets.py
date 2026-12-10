@@ -41,7 +41,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.merge_queue_reports import RESOLVED_BY_QUEUE
-from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
 from loregarden.services.ticket_ids import AmbiguousTicketReference, TicketNotFound, resolve_one
 from loregarden.services.ticket_rollup import reconcile_ancestors
 from loregarden.services.ticket_state_service import choose

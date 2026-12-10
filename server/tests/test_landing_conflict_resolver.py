@@ -234,7 +234,7 @@ def test_a_passing_run_never_marks_the_terminal_stage_done(session, conflicted):
     marks its stage DONE, and `set_stage_status` on the terminal stage derives
     `done` on the ticket — finishing it with the work unlanded."""
     from loregarden.models.domain import RunStatus
-    from loregarden.services.run_completion import _advance_clean_exit
+    from loregarden.services.runs.run_completion import _advance_clean_exit
     from loregarden.services.stage_report import parse_stage_report
     from tests.factories import make_agent_run
 

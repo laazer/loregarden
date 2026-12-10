@@ -146,8 +146,13 @@ MIN_FILES_SCANNED = 500
 #: `models/domain/tables.py`, not nullable), read by the delete check and the
 #: Changes card for the thread's base branch and slug. The other 40 are unchanged,
 #: so this is package growth, not reach.
+#: 40 on `refactor/one-home-copied-helpers` (2026-12-10): one site removed. The two
+#: identical `_selected_adapter` copies (`run_steering`, `run_resupervise`), each an
+#: `AgentRun` receiver (not nullable), became one `selected_run_adapter` in
+#: `services/exit_action_ledger.py`. The other 39 are unchanged, so this is package
+#: shrinkage, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 41
+NON_NULLABLE_RECEIVER_LOOKUPS = 40
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

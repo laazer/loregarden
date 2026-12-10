@@ -33,7 +33,7 @@ from loregarden.services.invariant_registry import RUNNING_STAGES_HAVE_A_LIVE_RU
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.run_service import fail_interrupted_orchestration_runs
+from loregarden.services.runs.run_service import fail_interrupted_orchestration_runs
 from loregarden.services.seed import seed_database
 from loregarden.services.stage_liveness import stranded_running_tickets
 from loregarden.services.stage_retry_budget import resolve_stage_retry_budget

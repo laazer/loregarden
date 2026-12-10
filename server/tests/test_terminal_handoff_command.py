@@ -35,7 +35,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import orchestration_profile as orchestration_profile_module
 from loregarden.services.orchestration_profile import GitAutomationConfig
-from loregarden.services.run_service import RunService
+from loregarden.services.runs.run_service import RunService
 from loregarden.services.stage_retry_budget import StageRetryBudgetExceeded, count_stage_dispatches
 from loregarden.services.target_branch import resolve_target_branch
 from sqlmodel import Session, select

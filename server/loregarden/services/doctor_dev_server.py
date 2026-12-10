@@ -16,12 +16,12 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
-import os
 import shutil
 import sys
 from pathlib import Path
 
 from loregarden.config import settings
+from loregarden.core.process_liveness import pid_alive
 from loregarden.dev_supervisor import STATE_DIR, ReloadState, read_status
 from loregarden.models.domain import (
     BinaryArch,
@@ -48,18 +48,6 @@ FINDING_TAIL = 8
 _SERVING = frozenset({ReloadState.OK, ReloadState.STARTING})
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except (
-        ProcessLookupError
-    ):  # silent-ok: no such process is the answer this asks for, not a failure
-        return False
-    except PermissionError:  # silent-ok: the process exists under another user; that is the answer
-        return True
-    return True
-
-
 def check_dev_server_reload(
     _session: Session, _workspace: Workspace, _repo_root: Path
 ) -> DoctorFinding:
@@ -78,7 +66,7 @@ def check_dev_server_reload(
             finding=f"The dev server's reload status is unreadable: {exc}",
             remediation="Run ./scripts/reload-backend.sh to record a fresh one.",
         )
-    if status is None or not _alive(status.supervisor_pid):
+    if status is None or not pid_alive(status.supervisor_pid):
         return DoctorFinding(
             check=DoctorCheck.DEV_SERVER_RELOAD,
             status=DoctorStatus.PASS,

@@ -325,7 +325,7 @@ class Settings(BaseSettings):
     host_load_patience_seconds: float = 600.0
     host_load_max_age_seconds: float = 15.0
     # Every agent run holds a small host lease for its lifetime (see
-    # services/run_capacity.py). A run waits in line while it moves; when nothing
+    # services/runs/run_capacity.py). A run waits in line while it moves; when nothing
     # ahead has finished or been seen working for this long it fails naming who
     # holds the line (services/capacity_line.py). It once failed after this long
     # however fast the line moved, which blocked a survey pass behind an orderly

@@ -28,7 +28,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
-from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
 from sqlmodel import Session, col, select
 from sqlmodel.sql.expression import SelectOfScalar
 

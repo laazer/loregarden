@@ -41,7 +41,7 @@ from loregarden.services.autopilot_sign_off import (
 from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.orchestration import ApprovalService
-from loregarden.services.run_concurrency import find_active_orchestration_run
+from loregarden.services.runs.run_concurrency import find_active_orchestration_run
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

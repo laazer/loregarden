@@ -11,7 +11,11 @@ from loregarden.services.orchestration_capacity import (
     release_terminal_run_parent,
     terminal_run_parents,
 )
-from loregarden.services.run_finality import completions, note_overwritten_runs, overwritten_runs
+from loregarden.services.runs.run_finality import (
+    completions,
+    note_overwritten_runs,
+    overwritten_runs,
+)
 from sqlmodel import Session
 
 

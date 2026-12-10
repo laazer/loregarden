@@ -84,6 +84,12 @@ def commit_succeeded_run_worktree(
 
     stage_key = run.stage_key if run is not None else ticket.workflow_stage_key
     message = f"{ticket.external_id}: {stage_key}"
+    # `git commit` runs the workspace's hooks, which take tens of seconds. The
+    # caller arrives with the run's own writes flushed, holding SQLite's single
+    # write lock, and every other writer fails at `busy_timeout` (30 s) behind
+    # it: a gate's lease release that did took the 2026-12-10 canary down. What
+    # is pending here is about the finished run and true whatever git does.
+    session.commit()
     try:
         commit_paths_in(ticket_root, message, paths)
     except ValueError as exc:

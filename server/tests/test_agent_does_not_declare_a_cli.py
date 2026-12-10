@@ -314,7 +314,7 @@ def test_r7_pipeline_callers_stop_passing_a_declared_cli():
     root = Path(loregarden.__file__).parent
     callers = (
         "agents/executors/cli.py",
-        "services/run_capacity.py",
+        "services/runs/run_capacity.py",
         "services/agent_turn_runner.py",
         "services/ticket_studio_service.py",
     )
@@ -390,7 +390,7 @@ def test_r7_no_agent_run_adapter_column():
 def test_r7_reconstructed_invocation_does_not_default_missing_registry_key_to_local(
     db_session,
 ):
-    from loregarden.services.run_resupervise import _reconstructed_invocation
+    from loregarden.services.runs.run_resupervise import _reconstructed_invocation
 
     ticket = db_session.exec(select(Ticket)).first()
     workspace = db_session.get(Workspace, ticket.workspace_id)
