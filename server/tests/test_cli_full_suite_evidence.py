@@ -5,12 +5,13 @@ green run as reusable, commit-scoped evidence. Consumers reuse it via the genera
 evidence ledger (see test_evidence_ledger.py), not here.
 """
 
-from loregarden.agents.executors.cli import CliAgentExecutor
+from loregarden.agents.evidence_context import full_suite_producer_note
 from sqlmodel import Session
 
 
 def _note(db_session: Session, skill: str) -> str:
-    return CliAgentExecutor(db_session)._full_suite_producer_note(skill)
+    del db_session
+    return full_suite_producer_note(skill)
 
 
 def test_suite_runner_is_told_to_record_green_evidence(db_session: Session):

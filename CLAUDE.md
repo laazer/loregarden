@@ -230,14 +230,16 @@ Work it in this order:
    showed 54 "unable to find an element" errors and 4 timeouts; the 54 were downstream of the
    first timeout corrupting that file's harness state. Counting symptoms picked the wrong
    suspect. Read the first `●` in each failing file.
-2. **Read the failure's own words.** `Exceeded timeout of 5000 ms` names its cause. Do not
+2. **Read the failure's own words.** A message like `Exceeded timeout of N ms` names its
+   cause. Do not
    theorize past a message that is already specific.
 3. **Look for a quantity that separates pass from fail.** Wall-clock, worker count, ordering,
    `--changedSince` base. Here `client-tests` passed at 310s and failed at 323s / 369s / 442s.
    That correlation *is* the evidence, and it arrived faster than any of the retries.
 4. **Rule out your own change with an import path, not a feeling.** "Unrelated" means the failing
    file cannot reach what you edited. Check it: `grep -rl <module> client/src`.
-5. **Distinguish slow from hung.** A file that completes in 45s under load and 9s idle has a
+5. **Distinguish slow from hung.** Measured 2026-08-30: a file completing in 45s under load
+   and 9s idle has a
    budget problem. One that never returns has a deadlock. Only the first is fixed by a timeout.
 
 State what you could not determine. "It passed on retry" is not a diagnosis, and reporting it as
@@ -429,7 +431,8 @@ A fix that leaves nothing persisted (a crash, a wrong label, a typo) says
   `data/dev-server/server.log`, and `loregarden_doctor` reports a refused or failed reload.
 - **Pushing from a worktree no longer breaks the pre-push suite.** Git exports an absolute
   `GIT_DIR` into hooks when you push from a worktree; tests that build throwaway repos in
-  `tmp_path` inherited it (`GIT_DIR` beats `cwd`) and died with `git add .` exit-128.
+  `tmp_path` inherited it (`GIT_DIR` beats `cwd`) and died with a `git add .` exit code of
+  128 (`GIT_EXIT_CHECKOUT`).
   `.lefthook/scripts/hook-noninteractive.sh` now unsets `GIT_DIR`/`GIT_WORK_TREE`, so the
   `env -u GIT_DIR -u GIT_WORK_TREE` workaround is no longer needed. Still scrub the env if you
   invoke pytest yourself from a context that already has `GIT_DIR` set (e.g. nested in a hook),
@@ -438,8 +441,9 @@ A fix that leaves nothing persisted (a crash, a wrong label, a typo) says
   walks the import graph (string constants included, so `import_module("loregarden.x")` counts)
   and pytest runs the tests within two imports of a changed module, plus those that read the
   package's source or name a changed file; jest runs `--changedSince`. A landing
-  (`LOREGARDEN_TESTS_BASE`) runs the same nearest tests, capped at `LOREGARDEN_LAND_TEST_FILES`
-  (default 300), since its tree's PR still runs CI's full suite in the merge queue. A hook or repo script (`.lefthook/scripts/`,
+  (`LOREGARDEN_TESTS_BASE`) runs the same nearest tests, capped at
+  `LOREGARDEN_LAND_TEST_FILES` (default 300), since its tree's PR still runs CI's full suite
+  in the merge queue. A hook or repo script (`.lefthook/scripts/`,
   `scripts/`) selects the tests that name it, or name a script that runs or imports it. A push
   never runs the full server suite: it runs at most `LOREGARDEN_PUSH_TEST_FILES` (default 40)
   files, closest first, and a change it cannot map (`conftest.py`, `pyproject.toml`, anything
@@ -484,7 +488,8 @@ bridge gives the same answer. Codex and opencode runs get no such hook.
 
 This includes the case that feels unfair: **a file already over a limit before you touched it.**
 The size, complexity and organization gates run on the whole staged file, not on your diff, so
-editing one line of a 1673-line component makes its 1200-line cap yours to satisfy. That is
+editing one line of an oversized component makes its 1200-line cap (`MAX_FILE_LINES`) yours
+to satisfy. The one that prompted this was 1673 lines, measured 2026-08-30. That is
 deliberate. It is how a file that has been growing unchecked finally gets split, and the person
 who touched it next is the one holding the context to do it. Extract the cohesive piece, keep
 state where it is, let `tsc`/`pytest` prove the seam, and say in the PR why an unrelated-looking
@@ -510,3 +515,48 @@ Four more, from the sections above: **no retrying a failing push in place of dia
 fix for a bad state without its invariant**, and **no user-facing change that names none of
 the five states**. The last one is the hardest to
 notice, because it looks finished, passes review, and ships a blank pane.
+
+## Thresholds
+
+<!-- loregarden:thresholds:begin -->
+### Thresholds, generated from the registry
+
+34 registered rows: 28 read their live value out of the code, 6 are enforced by no constant, 7 are not evaluated. Re-run `python scripts/generate_threshold_docs.py` after editing a threshold; `server/tests/test_threshold_docs.py::test_generated_block_is_current` fails otherwise, because a stale block tells an agent a number the code does not enforce.
+
+| Where it lives | Key | Value | Provenance | May change when | Re-run after | Cannot see |
+|---|---|---|---|---|---|---|
+| `.lefthook/scripts/capacity-run.sh:EXIT_QUEUE_STALLED` | `EXIT_QUEUE_STALLED` | 75 exit code | external source — https://man.freebsd.org/cgi/man.cgi?query=sysexits | never without changing every caller that reads it as 'the line stopped moving' | `server/tests/test_capacity_run_wrapper.py::test_the_stall_timeout_is_passed_to_the_cli` | whether the holder ahead is hung or merely slow |
+| `.lefthook/scripts/push-base.sh:LOREGARDEN_LAND_TEST_FILES` | `LOREGARDEN_LAND_TEST_FILES` | 300 files | measured — measured 2026-11-27 over this machine's land runs: at their per-file cost this many files is about half the wall limit, beside jest and lint | raise it only together with the wall limit it has to fit inside; the merge queue runs CI's full suite on what the cap leaves out | `server/tests/test_pytest_target_selection.py::test_a_landing_takes_its_file_budget_from_the_environment_and_ignores_the_pushes` | whether the files it left out are the ones the landing can break |
+| `.lefthook/scripts/push-base.sh:LOREGARDEN_PUSH_TEST_FILES` | `LOREGARDEN_PUSH_TEST_FILES` | 40 files | reasoned — the nearest forty files fit inside the push budget on this machine | raise it only together with the push budget it has to fit inside | `server/tests/test_pytest_target_selection.py::test_mappable_change_is_narrowed` | whether the files it chose are the ones the change can break |
+| `.lefthook/scripts/server-tests.sh:LOREGARDEN_PUSH_BUDGET_SECONDS` | `LOREGARDEN_PUSH_BUDGET_SECONDS` | 300 seconds | reasoned — a push a person waits for, measured against the median hook run | raise it only when the median push genuinely needs longer; it is a report, not a kill | `server/tests/test_push_run_log.py::test_the_report_counts_fallbacks_and_the_median_over_the_window` | whether the suite it ran was the one the diff reaches |
+| `.lefthook/scripts/server-tests.sh:LOREGARDEN_TEST_WALL_LIMIT_SECONDS` | `LOREGARDEN_TEST_WALL_LIMIT_SECONDS` | 1800 seconds | reasoned — a hook run past half an hour is hung rather than slow | lower it when the suite gets faster; raising it hides a hang | `server/tests/test_wall_limit.py::test_a_run_past_the_limit_is_stopped_and_names_its_slowest_files` | whether a run under the limit was slow for a reason worth fixing |
+| `.lefthook/scripts/ts_motion_check.cjs:UI_DURATION_CEILING_MS` | `UI_DURATION_CEILING_MS` | 400 ms | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts | change the token set in @lore-eden/ui first; this mirrors it | `server/tests/test_motion_gate.py::test_a_hardcoded_ui_duration_names_its_token` | whether the motion under the ceiling reads as deliberate |
+| `.lefthook/scripts/ts_organization_check.cjs:MAX_FILE_LINES` | `MAX_FILE_LINES` | 1200 lines | reasoned — a module past this has stopped being one thing, measured against this tree | split the file instead; the gate exists to make that the cheaper move | `server/tests/test_organization_file_length_gate.py::test_production_cap_is_unchanged` | whether the lines under the cap are cohesive |
+| `.lefthook/scripts/workspace-gates.sh:EX_UNAVAILABLE` | `EX_UNAVAILABLE` | 69 exit code | external source — https://man.freebsd.org/cgi/man.cgi?query=sysexits | never: sysexits defines it, and gate_runner reads it as GateOutcome.UNAVAILABLE | `server/tests/test_workspace_gates_dispatcher.py::test_unavailable_alone_exits_unavailable` | why the gate could not run, only that it could not |
+| `@lore-eden/ui tokens/specs.ts, outside this checkout` | `ENTRANCE_DURATION_MS` | 600–800ms (no constant enforces it) | not evaluated | change the token set in @lore-eden/ui; nothing here enforces the range | `server/tests/test_threshold_scan.py::test_scanner_over_the_live_corpus_reports_zero_tier1_failures` | not evaluated |
+| `client/src/index.css --t-fast, mirrored from @lore-eden/ui tokens/specs.ts` | `T_FAST` | 120 ms | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts | change the token set in @lore-eden/ui first; index.css mirrors it | `server/tests/test_threshold_docs.py::test_generated_block_is_current` | whether the motion at this duration reads as deliberate |
+| `client/src/index.css --t-med, mirrored from @lore-eden/ui tokens/specs.ts` | `T_MED` | 200 ms | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts | change the token set in @lore-eden/ui first; index.css mirrors it | `server/tests/test_threshold_docs.py::test_generated_block_is_current` | whether the motion at this duration reads as deliberate |
+| `client/src/index.css --t-slow, mirrored from @lore-eden/ui tokens/specs.ts` | `T_SLOW` | 300 ms | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts | change the token set in @lore-eden/ui first; index.css mirrors it | `server/tests/test_threshold_docs.py::test_generated_block_is_current` | whether a panel needs the slowest step at all |
+| `client/src/index.css --t-stagger, mirrored from @lore-eden/ui tokens/specs.ts` | `T_STAGGER` | 40 ms | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts | change the token set in @lore-eden/ui first; index.css mirrors it | `server/tests/test_threshold_docs.py::test_generated_block_is_current` | how long the whole sequence takes, which depends on the item count |
+| `client/src/index.css:--fs-body` | `FS_BODY` | 13 px | not evaluated | change the scale in index.css, never a call site | `server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass` | not evaluated |
+| `client/src/index.css:--fs-display` | `FS_DISPLAY` | 24 px | not evaluated | change the scale in index.css, never a call site | `server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass` | not evaluated |
+| `client/src/index.css:--fs-lead` | `FS_LEAD` | 15 px | not evaluated | change the scale in index.css, never a call site | `server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass` | not evaluated |
+| `client/src/index.css:--fs-micro` | `FS_MICRO` | 11 px | measured — measured 2026-11-26 on this tree: tertiary text below this failed to read at all | nothing goes below micro; change the scale in index.css, never a call site | `server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass` | whether the text at this size is text anyone needs to read |
+| `client/src/index.css:--fs-small` | `FS_SMALL` | 12 px | not evaluated | change the scale in index.css, never a call site | `server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass` | not evaluated |
+| `client/src/index.css:--fs-title` | `FS_TITLE` | 19 px | not evaluated | change the scale in index.css, never a call site | `server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass` | not evaluated |
+| `client/src/lib/usabilityCheck.ts:LONG_LIST` | `LONG_LIST` | 50 items | reasoned — a list this long with no way to narrow it cannot be used, measured on the prod-shape scenario | change it with the filter rule in CLAUDE.md, which quotes the same number | `client/src/lib/__tests__/usabilityCheck.test.ts::"flags a run of cards past the long-list threshold with no way to narrow it"` | whether the filter a surface offers narrows by anything an operator asks for |
+| `client/src/lib/usabilityCheck.ts:REPEATED` | `REPEATED` | 12 rows | reasoned — the same sentence this many times is a wall, whatever varies inside it | change it with the grouping rule in CLAUDE.md, which quotes the same number | `client/src/lib/__tests__/usabilityCheckRepeatedText.test.ts::"stays silent at the threshold, identical or not"` | whether the rows under it are worth reading |
+| `client/src/lib/usabilityCheck.ts:TABULAR_FIELDS` | `TABULAR_FIELDS` | 5 fields | reasoned — a name and three short tags is still a list; a name and four attributes is a row | change it with the list-versus-table rule in CLAUDE.md, which quotes the same number | `client/src/lib/__tests__/usabilityCheck.test.ts::"flags list items that all repeat a name and four attributes"` | whether the fields it counted are the ones a reader compares across |
+| `client/src/lib/usabilityCheck.ts:TABULAR_ITEMS` | `TABULAR_ITEMS` | 8 items | reasoned — this many items sharing one shape are records, and records are rows | change it with the list-versus-table rule in CLAUDE.md, which quotes the same number | `client/src/lib/__tests__/usabilityCheck.test.ts::"flags list items that all repeat a name and four attributes"` | whether a table would answer the operator's question better than the list |
+| `git itself, outside this repository` | `GIT_EXIT_CHECKOUT` | 128 (no constant enforces it) | external source — https://git-scm.com/docs/git#_exit_status | never: git sets it | `server/tests/test_threshold_scan.py::test_scanner_over_the_live_corpus_reports_zero_tier1_failures` | which of git's failures produced it |
+| `nowhere in code: CLAUDE.md states it as a judgement` | `SKELETON_WAIT_MS` | 200 (no constant enforces it) | not evaluated | measure the wait on real data first; the number is a reading aid, not a gate | `server/tests/test_threshold_scan.py::test_scanner_over_the_live_corpus_reports_zero_tier1_failures` | not evaluated |
+| `nowhere in code: CLAUDE.md states it as a layout rule` | `CARDS_AT_MOST` | 12 (no constant enforces it) | reasoned — past a dozen summaries of equal weight the operator is reading a table | change it with the layout table in CLAUDE.md, which is where it is read | `server/tests/test_threshold_scan.py::test_scanner_over_the_live_corpus_reports_zero_tier1_failures` | whether the cards are summaries or records |
+| `nowhere in code: the motion guidance states it as a judgement` | `STAGGER_SEQUENCE_MS` | 500 (no constant enforces it) | reasoned — past this a list is animating rather than appearing | change it with the stagger token, since the two decide each other | `server/tests/test_threshold_scan.py::test_scanner_over_the_live_corpus_reports_zero_tier1_failures` | how many items the list actually has |
+| `server/loregarden/agents/mcp_context.py:CONTROL_PLANE_MODULE_CAP` | `CONTROL_PLANE_MODULE_CAP` | 12000 chars | reasoned — the control-plane module is the longest asset an agent must read in full | raise it only together with the module it caps, after rendering the module against it | `server/tests/test_common_asset_caps.py::test_capped_common_asset_fits_its_cap` | whether the section the cut removed was the one that mattered |
+| `server/loregarden/agents/mcp_context.py:MEMORY_PROTOCOL_MODULE_CAP` | `MEMORY_PROTOCOL_MODULE_CAP` | 8000 chars | reasoned — the memory protocol fits inside this with its tables intact | raise it only together with the module it caps, after rendering the module against it | `server/tests/test_common_asset_caps.py::test_capped_common_asset_fits_its_cap` | whether the section the cut removed was the one that mattered |
+| `server/loregarden/services/review_kit.py:MAX_CAPTURE_BYTES` | `MAX_CAPTURE_BYTES` | 10 MB | reasoned — a full-page screenshot of this control plane's largest pane fits well inside it | raise it only when a legitimate capture is refused | `server/tests/test_review_queue.py::test_ingest_stores_screenshot_and_replaces_its_path` | whether the capture is of the surface the ticket changed |
+| `server/loregarden/services/review_kit.py:MAX_SCREENSHOTS` | `MAX_SCREENSHOTS` | 12 screenshots | reasoned — a reviewer reads one picture per claim, and a kit past this is a gallery | raise it only when a single review genuinely needs more claims pictured | `server/tests/test_review_queue.py::test_ingest_stores_screenshot_and_replaces_its_path` | whether any picture shows what its caption claims |
+| `server/loregarden/services/rework_feedback.py:MAX_REWORK_REROUTES` | `MAX_REWORK_REROUTES` | 3 reroutes | reasoned — three framings of one fix falsified in a row is evidence about the method | clear one ticket's cap with loregarden_requeue_ticket instead; raise the constant only with a named unmet criterion | `server/tests/test_rework_routing.py::test_a_reject_at_the_cap_still_blocks` | whether the rounds already spent found anything a criterion asked for |
+| `server/loregarden/skills/registry.py:SKILL_PROMPT_CAP` | `SKILL_PROMPT_CAP` | 3000 chars | reasoned — a skill is a procedure, and past this the rest of the prompt is squeezed out | raise it only when a skill body is genuinely longer than this and the whole body is needed in the prompt | `server/tests/test_threshold_docs.py::test_generated_block_is_current` | whether the kept characters are the useful ones |
+| `the Bash tool's settings, outside this repository` | `BASH_TOOL_TIMEOUT_MS` | 600000 (no constant enforces it) | external source — https://docs.claude.com/en/docs/claude-code/settings | it is not ours to change; a run that needs longer splits the command | `server/tests/test_threshold_scan.py::test_scanner_over_the_live_corpus_reports_zero_tier1_failures` | whether a command that fits inside it was the right command |
+<!-- loregarden:thresholds:end -->
