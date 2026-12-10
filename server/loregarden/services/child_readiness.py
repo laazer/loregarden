@@ -28,6 +28,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.dependency_readiness import (
     UnmetPrerequisite,
     UnmetReason,
@@ -148,7 +149,7 @@ def has_work_left(session: Session, ticket: Ticket) -> bool:
     exists to stop. So here a missing instance means the work is still owed, and
     only an empty stage map (no workflow to run) is complete.
     """
-    if ticket.state in (TicketState.DONE, TicketState.WONT_DO):
+    if ticket.state in CLOSED_TICKET_STATES:
         return False
     _, stages = resolve_ticket_stages(session, ticket)
     if not stages:

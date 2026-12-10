@@ -28,8 +28,9 @@ from datetime import date, datetime, timedelta
 from enum import StrEnum
 from statistics import median
 
-from loregarden.models.domain import AgentRun, RunStatus
+from loregarden.models.domain import AgentRun
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.run_token_usage import TokenTotals, is_costable_model, totals_for
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, col, select
@@ -54,9 +55,6 @@ FLAT_BAND_PERCENT = 5.0
 #: ``run_token_usage.usage_by_model``.
 UNATTRIBUTED_MODEL = "(unattributed)"
 
-#: Only finished runs. An in-flight run has not printed its usage event yet and
-#: would count as unmeasured when it is merely unfinished.
-_FINISHED = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
 
 _QUEUE_SLACK = timedelta(days=7)
 
@@ -175,7 +173,9 @@ def _load_window(session: Session, *, since: date, workspace_id: str | None) -> 
     # the boundary from falling out. Rows bucketed before ``since`` are ignored.
     since_dt = datetime.combine(since, datetime.min.time()) - _QUEUE_SLACK
     conditions = [
-        col(AgentRun.status).in_(_FINISHED),
+        # Only finished runs. An in-flight run has not printed its usage event yet and
+        # would count as unmeasured when it is merely unfinished.
+        col(AgentRun.status).in_(TERMINAL_RUN_STATUSES),
         col(AgentRun.created_at) >= since_dt,
     ]
     if workspace_id is not None:

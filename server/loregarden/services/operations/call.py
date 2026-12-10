@@ -10,6 +10,7 @@ from typing import Any
 
 from loregarden.models.domain import Ticket
 from loregarden.services.operations.asserted_claims import ASSERTED_CLAIMS
+from loregarden.services.operations.canary_operations import CANARY_OPERATIONS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
@@ -79,6 +80,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *DISK_OPERATIONS,
         *INTERVENTION_OPERATIONS,
         *VERSION_OPERATIONS,
+        *CANARY_OPERATIONS,
         *REVIEW_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
         *ORGANIZATION_OPERATIONS,

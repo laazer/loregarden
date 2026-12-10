@@ -25,6 +25,7 @@ from loregarden.models.domain import (
     WorkspaceRuntimeUpdate,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.agent_turn_runner import (
     AdapterCapabilities,
     TurnIntent,
@@ -54,7 +55,7 @@ from loregarden.services.gate_checklist import gate_checklist_for_ticket
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.landing_status import landing_summary, ticket_landing_status
 from loregarden.services.review_kit import TicketReviewKit, review_kits_for
-from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES, find_stage_run_beside_chat
+from loregarden.services.run_concurrency import find_stage_run_beside_chat
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_decision_section import build_decision_section
@@ -206,7 +207,7 @@ def _checkout_note(run: AgentRun) -> str:
     Without it the chat read its own checkout as some other agent it could not
     reach (blob-sprite-studio-227, 2026-12-04) and sent the operator to the UI.
     """
-    if run.status not in IN_FLIGHT_STATUSES or run.external_harness is None:
+    if run.status not in IN_PROGRESS_RUN_STATUSES or run.external_harness is None:
         return ""
     if run.checked_out_by_run_id:
         return (

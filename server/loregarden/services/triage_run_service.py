@@ -9,14 +9,13 @@ workflow stage.
 from __future__ import annotations
 
 import logging
-import os
 import secrets
-import threading
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from loregarden.agents.registry import get_agent
 from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.core.background import InlineSwitch, runs_inline, start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -28,6 +27,7 @@ from loregarden.models.domain import (
     TriageMessage,
     Workspace,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
 from loregarden.services.agent_turn_runner import (
     AgentTurnRequest,
     TurnIntent,
@@ -180,7 +180,7 @@ def start_triage_continuation(
     session.commit()
     session.refresh(run)
     attach_continuation_run(session, wait, run.id)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
+    if not runs_inline(InlineSwitch.RUNS):
         schedule_triage_turn(run.id)
     return run
 
@@ -397,7 +397,7 @@ def execute_triage_turn_background(run_id: str) -> None:
         try:
             with Session(engine) as session:
                 run = session.get(AgentRun, run_id)
-                if run and run.status in {RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION}:
+                if run and run.status in IN_PROGRESS_RUN_STATUSES:
                     set_run_status(run, RunStatus.FAILED, failure_text=str(exc))
                     run.stderr = str(exc)[:4000]
                     run.finished_at = datetime.now(timezone.utc)
@@ -436,9 +436,7 @@ def fail_interrupted_triage_turns(
     orphaned = session.exec(
         select(AgentRun).where(
             AgentRun.agent_id == TRIAGE_AGENT_ID,
-            col(AgentRun.status).in_(
-                [RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]
-            ),
+            col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES),
         )
     ).all()
     settled: list[AgentRun] = []
@@ -465,16 +463,9 @@ def fail_interrupted_triage_turns(
 
 def schedule_triage_turn(run_id: str) -> None:
     """Queue triage-turn execution without blocking the API request thread."""
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_triage_turn_background(run_id)
-        return
-    thread = threading.Thread(
-        target=execute_triage_turn_background,
-        args=(run_id,),
-        name=f"loregarden-triage-{run_id[:8]}",
-        daemon=True,
+    start_in_background(
+        execute_triage_turn_background, (run_id,), name=f"loregarden-triage-{run_id[:8]}"
     )
-    thread.start()
 
 
 def cancel_triage_turn(

@@ -30,6 +30,7 @@ absolute path, what was attempted and the remediation by itself.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shlex
@@ -41,7 +42,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import uuid4
 
 from loregarden.config import resolved_database_path, resolved_memory_sqlite_path
 from loregarden.models.domain import MemoryGraphStatus, SnapshotPhase, utcnow
@@ -467,104 +467,155 @@ def _lock_file(lock: Path) -> _LockRead:
     return _LockRead(file=_LockFile(dev=info.st_dev, ino=info.st_ino, record=record))
 
 
-def _reclaim_stale(lock: Path, held: _LockFile) -> bool:
-    """Clear a lock established as stale, and say whether THIS call cleared it.
+@dataclass(frozen=True)
+class _HeldLock:
+    """`snapshot.lock` together with the descriptor whose `flock` holds it.
 
-    `os.rename` is the claim: of several runs that read the same stale record
-    only one rename finds the file, and the loser is told so by
-    `FileNotFoundError`. The comparison is what keys that rename to the
-    record that was read — without it a lock that became live after the read
-    is moved aside and stolen (the ABA hole). It compares the record as well as
-    `(st_dev, st_ino)`, because an inode number names a file only while it
-    exists: the winner unlinks the stale lock and publishes its own a moment
-    later in the same directory, and ext4 hands that new file the freed inode.
-    On identity alone a racer still holding the stale read then deleted the
-    winner's live lock and won too (CI, 1 of 24 two-run rounds). Every path,
-    including an error between the rename and its cleanup, either removes the
-    unique sibling or puts the file back at `snapshot.lock`.
+    The descriptor IS the lock, and it is the whole of lg-carry-product-3071's
+    fix. lg-carry-product-2952 made the file's existence the lock and cleared
+    an abandoned one by moving it aside, comparing `(st_dev, st_ino)` and
+    putting it back on a mismatch — and that restore is a write with no name at
+    the path in between, so a third run's publish landed in the gap and the
+    restore silently overwrote it: two runs, each believing it held the lock,
+    both copying ~3.3 GB into one `--into`. No portable call renames a path
+    only while it is still inode I0 (`renameat2 RENAME_EXCHANGE` is Linux-only
+    and macOS's `renamex_np` is not exposed in `os`), so the shape cannot be
+    repaired from inside. An advisory lock held for the DURATION can only be
+    held by one open file description at a time, and the kernel answers in one
+    syscall rather than from the momentary state of a path.
+
+    Python's `os.open` yields a non-inheritable descriptor (PEP 446), so a
+    subprocess cannot carry the lock past this run, and the kernel drops it
+    when the process dies — which is why nothing here probes a pid and why no
+    line may tell the operator to delete a lock file by hand.
     """
-    aside = lock.with_name(f"{LOCK_FILE_NAME}.stale.{os.getpid()}.{uuid4().hex}")
-    try:
-        os.rename(lock, aside)
-    # silent-ok: "no such file" IS this rename's answer — another racer renamed
-    # the same stale lock first, so this call cleared nothing and the caller's
-    # next `O_EXCL` create (or its refusal on the winner) is the real outcome
-    except FileNotFoundError:
-        return False
-    reclaimed = False
-    try:
-        reclaimed = _lock_file(aside).file == held
-    finally:
-        if reclaimed:
-            os.unlink(aside)
-        else:
-            # The mismatch path puts the file back, and that restore is itself a
-            # write: `os.rename` replaces its target without a word, and between
-            # the two renames `snapshot.lock` has no name on disk at all. With two
-            # runs that is still sound — the only file either one can publish in
-            # that gap is the one this call is about to restore. A third run's
-            # `_publish_lock` can land in it, and this restore then clobbers a lock
-            # whose holder is already copying.
-            # ceiling: 3 or more runs starting together on one stale lock — upgrade: lg-carry-product-3071 swaps this protocol for an advisory lock (`fcntl.flock`) held for the duration of the snapshot
-            # That upgrade retires `_alive`, the `(st_dev, st_ino)` comparison and
-            # `_reclaim_stale` together, because POSIX has no portable "rename only
-            # if the path is still inode I0" to close this inside the present shape.
-            os.rename(aside, lock)
-    return reclaimed
+
+    path: Path
+    fd: int
 
 
-def _publish_lock(lock: Path) -> bool:
-    """Make `snapshot.lock` exist only once it already names its holder.
+def _read_lock_bytes(fd: int) -> bytes:
+    """Whatever the file behind `fd` holds, without moving its offset.
 
-    `os.open(lock, O_CREAT|O_EXCL)` followed by a write publishes the path in
-    two steps, and the file is visible at ZERO BYTES in between. A racer
-    reading it there gets `record=None` — "nothing can be said about a holder"
-    — judges a LIVE holder's lock reclaimable, and `_reclaim_stale` moves it
-    aside with the identity comparison agreeing, because that genuinely is the
-    file it just read. The winner then copies into `--into` with no lock on
-    disk at all, so the next run's create succeeds at once: the doubled 8.11 GB
-    write this lock exists to prevent. Measured at 20-24 of 24 two-racer
-    rounds.
-
-    So the record is written to a unique sibling first (same directory: a
-    cross-directory link can raise `EXDEV`) and `os.link` publishes it under
-    the lock's own name. `os.link` is the mutual exclusion the `O_EXCL` create
-    was — it raises `FileExistsError` rather than overwriting, which is exactly
-    why `os.rename` cannot be used here — and it publishes a file that is
-    complete before it has a name any racer reads. The sibling is removed on
-    every path, won or lost, so AC6's "no litter on any path the process
-    controls" covers it too.
+    `os.pread` rather than `os.read`, because the claim's own descriptor is
+    positioned by whatever was written through it and neither the refusal's
+    read nor the takeover's may disturb that.
     """
-    staged = lock.with_name(f"{LOCK_FILE_NAME}.new.{os.getpid()}.{uuid4().hex}")
-    handle = os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     try:
-        with os.fdopen(handle, "w") as out:
-            out.write(json.dumps({"pid": os.getpid(), "started_at": utcnow().isoformat()}))
-        try:
-            os.link(staged, lock)
-        # silent-ok: "the path exists" IS this link's answer, and it is the
-        # mutual exclusion itself — `False` means "someone else holds the lock",
-        # which `_claim_lock` acts on by reading WHO and then refusing on a live
-        # holder or reclaiming a stale one. The real outcome is that refusal or
-        # that reclaim line, never a quiet success
-        except FileExistsError:
-            return False
-    finally:
-        os.unlink(staged)
-    return True
+        return os.pread(fd, _LOCK_READ_LIMIT, 0)
+    except OSError:  # silent-ok: an unreadable note is one of this read's answers
+        return b""
 
 
-def _release_lock(lock: Path) -> None:
-    """Remove the lock only when it still names this process.
+def _parse_record(payload: bytes) -> _LockRecord | None:
+    """The run a lock file names, or `None` when it names none.
 
-    Two reasons this is not `lock.unlink(missing_ok=True)`. It must not remove
-    a file this run did not write — after a reclaim race that file is another
-    run's live lock, and deleting it is the same theft at the other end of the
-    protocol. And it runs in `take_snapshot`'s `finally`, so it must not raise:
-    an exception here replaces the failure the operator actually needs to read
-    (a torn database arriving as a lock error), so its own `OSError` is
-    reported on stderr instead.
+    `None` covers every way a file can fail to name a run — zero bytes,
+    unparsable JSON, a missing pid, a non-positive one (`_LockRecord.pid` is
+    `Field(gt=0)`) — because all of them leave the same fact behind: the lock
+    is the lock, and the record is only a note about who was here.
     """
+    if not payload:
+        return None
+    try:
+        return _LockRecord.model_validate_json(payload)
+    except ValidationError:  # silent-ok: "nothing can be said about the holder"
+        return None
+
+
+def _lock_failure(what: str, lock: Path, exc: OSError) -> SandboxSnapshotError:
+    """A claim failure that is NOT contention, said out loud.
+
+    Only `BlockingIOError` means another run holds the lock. `ENOLCK`,
+    `EOPNOTSUPP` on a filesystem with no advisory locking, `EACCES` on a
+    directory this operator does not own: none of them is a holder, and
+    answering any of them with "another run is already writing there" sends the
+    operator to wait for a run that does not exist. Retrying them silently is
+    the same swallow one diagnosis further on, so they are not retried either.
+    """
+    return SandboxSnapshotError(
+        f"refusing to snapshot into {lock.parent}: {what} the snapshot lock failed "
+        f"({exc.strerror or exc}): {lock}"
+    )
+
+
+def _open_lock(lock: Path) -> int:
+    """Open (creating) the lock file. No `O_EXCL`: existence is not the lock."""
+    try:
+        return os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as exc:
+        raise _lock_failure("opening", lock, exc) from exc
+
+
+def _take_over_the_note(lock: Path, fd: int) -> str | None:
+    """Read the abandoned note off the lock file, then clear the file.
+
+    Done as the FIRST thing after the lock is acquired, and that is the whole
+    reason it is not folded into the record write. A run refused in the window
+    between this run's `flock` and its own record landing reads whatever is at
+    offset 0, and the honest answer there is "an unnamed holder" (R8's second
+    substitution) rather than the pid of a run that walked away: clearing
+    immediately is what makes the empty file, not the abandoned note, the thing
+    a loser is overwhelmingly likely to see. The window cannot be closed
+    outright — no POSIX call ties a write to a lock acquisition — so it is
+    closed to two syscalls and said out loud here.
+
+    Truncating also keeps the record honest in the other direction: an
+    abandoned note may be longer than this run's, and a partial overwrite would
+    leave `snapshot.lock` naming two runs at once.
+
+    `None` means there is nothing to narrate — the file was absent (just
+    created at zero bytes) or empty, which is the ordinary first run and a
+    claim that died before writing anything. Neither is a recovery, and a line
+    on either would put a lock note on every `task sandbox`.
+    """
+    payload = _read_lock_bytes(fd)
+    try:
+        os.ftruncate(fd, 0)
+    except OSError as exc:
+        raise _lock_failure("clearing the record in", lock, exc) from exc
+    if not payload:
+        return None
+    record = _parse_record(payload)
+    if record is None:
+        return "an unnamed holder"
+    return f"pid {record.pid}, started {record.started_at}"
+
+
+def _write_record(lock: Path, fd: int) -> None:
+    """Say who holds the lock, through the descriptor that holds it.
+
+    The file was emptied by `_take_over_the_note` while this run already held
+    the lock, so there is no racer this write can tear a record for.
+    """
+    try:
+        os.pwrite(
+            fd, json.dumps({"pid": os.getpid(), "started_at": utcnow().isoformat()}).encode(), 0
+        )
+    except OSError as exc:
+        raise _lock_failure("writing the record into", lock, exc) from exc
+
+
+def _release_lock(held: _HeldLock) -> None:
+    """Drop the lock, removing the file only while it is still the file we held.
+
+    Order, and it is load-bearing: read the record and that file's identity
+    through ONE descriptor (`_lock_file`), compare it to `os.fstat` of the
+    descriptor this run holds, unlink, and only then close. Closing first drops
+    the advisory lock while the name still exists, so a racer can take the
+    flock on it and this run's unlink then deletes a live holder's lock — the
+    same theft at the other end of the protocol.
+
+    The comparison is why this is not `lock.unlink(missing_ok=True)`: the file
+    at the path may be another run's live lock. It does not probe a pid, and a
+    record this run cannot interpret is not this run's record either.
+
+    It runs in `take_snapshot`'s `finally`, so it must not raise: an exception
+    here replaces the failure the operator actually needs to read (a torn
+    database arriving as a lock error), so its own `OSError` is reported on
+    stderr instead.
+    """
+    lock = held.path
     try:
         read = _lock_file(lock)
         if read.error is not None:
@@ -574,13 +625,14 @@ def _release_lock(lock: Path) -> None:
             # sandbox gets wedged with no line in the log naming the file.
             _report_unreleasable(lock, read.error)
             return
-        held = read.file
-        if held is None:
+        file = read.file
+        if file is None:
             return  # already gone: nothing left behind, so nothing to report
-        if held.record is not None and held.record.pid == os.getpid():
+        mine = os.fstat(held.fd)
+        if (file.dev, file.ino) == (mine.st_dev, mine.st_ino):
             os.unlink(lock)
             return
-        holder = f"pid {held.record.pid}" if held.record is not None else "an unnamed holder"
+        holder = f"pid {file.record.pid}" if file.record is not None else "an unnamed holder"
         # A bare stderr line, like CLEANUP_LINE_PREFIX: `_say` interpolates a
         # phase, and a lock left behind belongs to neither copy. Informational,
         # so it carries no `FAILED` and no sanctioned command, and it still
@@ -593,6 +645,14 @@ def _release_lock(lock: Path) -> None:
         )
     except OSError as exc:
         _report_unreleasable(lock, exc)
+    finally:
+        try:
+            os.close(held.fd)
+        except OSError as exc:
+            # The process is about to drop the lock anyway, but a descriptor
+            # that would not close is a fact about this directory and the
+            # operator reads it here or nowhere.
+            _report_unreleasable(lock, exc)
 
 
 def _report_unreleasable(lock: Path, exc: OSError) -> None:
@@ -610,58 +670,71 @@ def _report_unreleasable(lock: Path, exc: OSError) -> None:
     )
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:  # silent-ok: "no such process" IS this predicate's answer
-        return False
-    except PermissionError:
-        return True  # another user owns it, which means it exists — that is the question
-    return True
-
-
-def _claim_lock(into: Path) -> Path:
+def _claim_lock(into: Path) -> _HeldLock:
     """Refuse a second concurrent snapshot into the same directory.
 
-    Not demanded by any original criterion. It is here because the measured cost
-    of the race is two 8.11 GB four-minute writes into one directory against 39
-    GiB free, which is the same class of harm as the leftovers the ticket is
-    about.
+    Not demanded by any original criterion. It is here because the measured
+    cost of the race is two ~3.3 GB four-minute writes into one directory
+    against 6.4 GiB free, which is the same class of harm as the leftovers the
+    ticket is about.
+
+    "Does another run hold this directory?" is answered by `fcntl.flock(fd,
+    LOCK_EX | LOCK_NB)` and never by the file's existence, its record or a pid
+    probe. `LOCK_NB` is what makes this a refusal rather than a wait: no
+    timeout, no queue, no `--force`, and the bounded retry below is for one
+    thing only — the descriptor turning out not to be the file at the path.
+
+    That revalidation is MANDATORY. The previous holder may unlink the inode
+    between this run's `os.open` and its `flock`, and a lock on a file with no
+    name guards nothing: this run would hold an orphan while another run holds
+    the fresh file at the same path. Two holders, one path — the defect in a
+    new disguise, which is why the advisory lock does not retire the
+    `(st_dev, st_ino)` comparison but changes what it is for.
     """
     lock = into / LOCK_FILE_NAME
     for _ in range(2):
-        if _publish_lock(lock):
-            return lock
-        held = _lock_file(lock).file
-        if held is None:
-            # Gone, or unopenable by this process: either way there is no
-            # record to judge and no identity to key a reclaim to, so this
-            # path legitimately wants one answer for both. Retry the publish.
-            continue
-        record = held.record
-        if record is not None and _alive(record.pid):
-            # A live holder is a pure read: nothing on disk is touched, so
-            # another run's lock is never even moved aside.
-            raise SandboxSnapshotError(
-                f"refusing to snapshot into {into}: another run is already writing there, "
-                f"pid {record.pid} started at {record.started_at}. Wait for it, or re-run "
-                f"with `{SANCTIONED_COMMANDS[1]}` to reuse the snapshot it leaves; if that "
-                f"process is gone, remove its lock: {lock}"
-            ) from None
-        if not _reclaim_stale(lock, held):
-            # Either a racer cleared it first, or the file at the path is no
-            # longer the one we judged — the next iteration refuses on the
-            # holder it names. No reclaim happened, so nothing says one did.
-            continue
-        holder = (
-            f"pid {record.pid}, started {record.started_at}"
-            if record is not None
-            else "an unnamed holder"
-        )
-        _say(
-            SnapshotPhase.DATABASE,
-            f"reclaimed a snapshot lock whose holder ({holder}) is no longer running: {lock}",
-        )
+        fd = _open_lock(lock)
+        kept = False
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # The one failure that means a holder. A pure read follows:
+                # nothing on disk is touched, so the holder's lock is never
+                # even moved, and the record is read through the descriptor
+                # already open on its file.
+                record = _parse_record(_read_lock_bytes(fd))
+                who = (
+                    f"pid {record.pid} started at {record.started_at}"
+                    if record is not None
+                    else "an unnamed holder: it holds the lock but has not yet written its record"
+                )
+                raise SandboxSnapshotError(
+                    f"refusing to snapshot into {into}: another run is already writing "
+                    f"there, {who}. Wait for it, or re-run with `{SANCTIONED_COMMANDS[1]}` "
+                    f"to reuse the snapshot it leaves: {lock}"
+                ) from None
+            except OSError as exc:
+                raise _lock_failure("taking the advisory lock on", lock, exc) from exc
+            previous = _take_over_the_note(lock, fd)
+            try:
+                at_path = os.stat(lock)
+            except OSError:
+                continue  # the path is gone: this descriptor guards nothing
+            mine = os.fstat(fd)
+            if (at_path.st_dev, at_path.st_ino) != (mine.st_dev, mine.st_ino):
+                continue  # an orphan inode; the file at the path is someone else's
+            _write_record(lock, fd)
+            kept = True
+        finally:
+            if not kept:
+                os.close(fd)
+        if previous is not None:
+            _say(
+                SnapshotPhase.DATABASE,
+                f"took over a snapshot lock that nothing holds, left by {previous}: {lock}",
+            )
+        return _HeldLock(path=lock, fd=fd)
     raise SandboxSnapshotError(
         f"refusing to snapshot into {into}: its lock keeps being retaken by another run. "
         f"Re-run with `{SANCTIONED_COMMANDS[1]}` to reuse what is there, or remove: {lock}"
@@ -899,7 +972,7 @@ def take_snapshot(into: Path) -> SandboxSnapshot:
     instead, because it costs its own workspace and nothing else.
     """
     into.mkdir(parents=True, exist_ok=True)
-    lock = _claim_lock(into)
+    held = _claim_lock(into)
     state = _Writing(into=into)
     try:
         _refuse_collisions(into)
@@ -907,4 +980,4 @@ def take_snapshot(into: Path) -> SandboxSnapshot:
         database = _copy_database(into, state)
         return _copy_memory(into, database, captures, state)
     finally:
-        _release_lock(lock)
+        _release_lock(held)

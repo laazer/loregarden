@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 
 from loregarden.core.event_bus import event_bus
 from loregarden.core.stage_groups import group_members, group_would_be_emptied
-from loregarden.core.state_machine import StateMachine
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import (
@@ -36,6 +35,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.agent_group_runs import (
     advance_group_cursor,
     group_run_for_completion,
@@ -397,7 +397,7 @@ class OrchestrationCallbackService:
         if active:
             raise OrchestrationAlreadyRunning(active)
 
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             now = datetime.now(timezone.utc)
             run = OrchestrationRun(
                 run_code=_orch_code(),
@@ -1153,10 +1153,7 @@ class OrchestrationCallbackService:
         status: OrchestrationRunStatus,
         message: str = "",
     ) -> OrchestrationRun:
-        if status == OrchestrationRunStatus.SUCCEEDED and ticket.state not in (
-            TicketState.DONE,
-            TicketState.WONT_DO,
-        ):
+        if status == OrchestrationRunStatus.SUCCEEDED and ticket.state not in CLOSED_TICKET_STATES:
             instance, stages = self.orch._resolve_stages(ticket)
             if instance and stages:
                 self.orch.reconcile_ticket(ticket)

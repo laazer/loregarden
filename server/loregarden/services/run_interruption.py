@@ -1,5 +1,5 @@
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import AgentRun, StageStatus, Ticket
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.interruption_messages import (
     INTERRUPTED_RUN_MESSAGE,
     INTERRUPTION_MESSAGES,
@@ -14,8 +14,7 @@ from sqlmodel import Session, select
 def blocked_by_interruption(ticket: Ticket) -> bool:
     """Whether a reload artifact, rather than a real failure, blocks this ticket."""
     return (
-        ticket.state not in StateMachine.TERMINAL_TICKET_STATES
-        and ticket.blocking_issues in INTERRUPTION_MESSAGES
+        ticket.state not in CLOSED_TICKET_STATES and ticket.blocking_issues in INTERRUPTION_MESSAGES
     )
 
 

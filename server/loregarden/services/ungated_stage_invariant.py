@@ -15,8 +15,8 @@ from loregarden.models.domain import (
     OrchestrationRun,
     StageStatus,
     Ticket,
-    TicketState,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.owed_gate import finished_runs, gate_settled, tree_passed_since
 from loregarden.services.studio_routing import is_terminal_stage
@@ -32,7 +32,7 @@ def stages_left_ungated(session: Session) -> list[Violation]:
     ticket afterwards (it reads the same tree) or the stage runs again.
     """
     open_tickets = session.exec(
-        select(Ticket).where(col(Ticket.state).not_in([TicketState.DONE, TicketState.WONT_DO]))
+        select(Ticket).where(col(Ticket.state).not_in(CLOSED_TICKET_STATES))
     ).all()
     return [v for ticket in open_tickets for v in _left_ungated(session, ticket)]
 

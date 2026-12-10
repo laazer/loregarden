@@ -10,12 +10,11 @@ the UI on a promise that never settles.
 from __future__ import annotations
 
 import logging
-import os
-import threading
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.permission_bridge import BRANCH_TRIAGE_STAGE_KEY
 from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.core.background import InlineSwitch, runs_inline, start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -144,7 +143,7 @@ def start_branch_triage_continuation(
     session.refresh(run)
     session.refresh(assistant)
     attach_continuation_run(session, wait, run.id)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
+    if not runs_inline(InlineSwitch.RUNS):
         schedule_branch_triage_turn(assistant.id)
     return run
 
@@ -290,16 +289,11 @@ def _latest_user_content(session: Session, workspace_id: str, branch: str) -> st
 
 def schedule_branch_triage_turn(assistant_id: str) -> None:
     """Queue turn execution without blocking the API request thread."""
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_branch_triage_turn_background(assistant_id)
-        return
-    thread = threading.Thread(
-        target=execute_branch_triage_turn_background,
-        args=(assistant_id,),
+    start_in_background(
+        execute_branch_triage_turn_background,
+        (assistant_id,),
         name=f"loregarden-branch-triage-{assistant_id[:8]}",
-        daemon=True,
     )
-    thread.start()
 
 
 def fail_interrupted_branch_triage_turns(
