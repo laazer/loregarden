@@ -16,11 +16,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from pydantic import StrictStr, TypeAdapter, ValidationError
+from pydantic import StrictBool, StrictFloat, StrictInt, StrictStr, TypeAdapter, ValidationError
 
 _OBJECT = TypeAdapter(dict[str, Any])
 _LIST = TypeAdapter(list[Any])
 _TEXT = TypeAdapter(StrictStr)
+_INT = TypeAdapter(StrictInt)
+_FLOAT = TypeAdapter(StrictFloat)
+_BOOL = TypeAdapter(StrictBool)
 
 
 def as_object(value: object) -> dict[str, Any] | None:
@@ -44,6 +47,30 @@ def as_text(value: object) -> str | None:
     try:
         return _TEXT.validate_python(value)
     except ValidationError:  # silent-ok: "not a string" is this reader's answer; None says it
+        return None
+
+
+def as_int(value: object) -> int | None:
+    """`value` when it is a JSON integer, else None; `true` and `3.0` are not integers."""
+    try:
+        return _INT.validate_python(value)
+    except ValidationError:  # silent-ok: "not an integer" is this reader's answer; None says it
+        return None
+
+
+def as_float(value: object) -> float | None:
+    """`value` when it is a JSON number (an integer included), else None; `true` is not one."""
+    try:
+        return _FLOAT.validate_python(value)
+    except ValidationError:  # silent-ok: "not a number" is this reader's answer; None says it
+        return None
+
+
+def as_bool(value: object) -> bool | None:
+    """`value` when it is a JSON boolean, else None; `1` and `"true"` are not booleans."""
+    try:
+        return _BOOL.validate_python(value)
+    except ValidationError:  # silent-ok: "not a boolean" is this reader's answer; None says it
         return None
 
 
