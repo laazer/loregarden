@@ -285,7 +285,7 @@ class WorktreeService:
         try:
             claim = ClaimIdentity.current()
         except BootIdentityUnavailable:
-            # silent-ok: the claim is bookkeeping, and an unstamped or stale one
+            # the claim is bookkeeping, and an unstamped or stale one
             # is read as unproven by the gate, which keeps the tree — so the
             # failure cannot license a delete. Logged, never swallowed quietly.
             logger.warning(
@@ -312,14 +312,22 @@ class WorktreeService:
         worktree.cleaned_at = datetime.now(timezone.utc)
         self.session.add(worktree)
         self.session.commit()
-        # silent-ok: pruning stale metadata is idempotent and best-effort; the
-        # next cleanup or `worktree add` prunes again if this one did nothing
-        run_git(
+        prune = run_git(
             ["worktree", "prune"],
             cwd=str(self.repo_path),
             check=False,
             capture_output=True,
         )
+        if prune.returncode != 0:
+            # Not fatal: the row is already retired. But `worktree add` does not
+            # prune, so the next add for this branch fails with "already checked
+            # out" unless someone can see why.
+            logger.warning(
+                "worktree prune failed in %s (rc=%s): %s",
+                self.repo_path,
+                prune.returncode,
+                (prune.stderr or "").strip(),
+            )
 
     def _refresh_onto(self, worktree_path: Path, branch: str, parent_branch: str) -> None:
         merged = run_git(

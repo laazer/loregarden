@@ -160,7 +160,7 @@ def record_base_holdings(session: Session) -> int:
     for workspace in workspaces:
         try:
             recorded += record_workspace(session, workspace)
-        except Exception:  # silent-ok: logged with traceback; one bad repo must not hide the others
+        except Exception:  # logged with traceback; one bad repo must not hide the others
             failures += 1
             session.rollback()
             logger.exception("Recording base holdings failed for workspace %s", workspace.slug)
@@ -214,7 +214,7 @@ def _held_on_their_own(
         try:
             found = holder(repo_root, ticket.landed_sha, bases)
         except RuntimeError as exc:
-            # silent-ok: asked again next pass; until then the ticket reads "not on main", which it shows
+            # asked again next pass; until then the ticket reads "not on main", which it shows
             logger.warning("Could not tell whether the base holds %s: %s", ticket.external_id, exc)
             continue
         if found:
@@ -239,7 +239,7 @@ def _held_by_tree(
         try:
             held.update(_tree_holdings(session, repo_root, workspace, branch, tickets, bases))
         except RuntimeError as exc:
-            # silent-ok: each ticket is still asked on its own below, and the next pass asks the tree again
+            # each ticket is still asked on its own below, and the next pass asks the tree again
             logger.warning("Could not tell whether the base holds %s: %s", branch, exc)
     return held
 

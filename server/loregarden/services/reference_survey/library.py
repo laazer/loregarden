@@ -504,7 +504,7 @@ def _learnings(
     for workspace, _link in target_workspaces(session, source.id):
         try:
             graph = service.require_graph(workspace.slug)
-        except ValueError as exc:  # silent-ok: not swallowed; the reason is returned and the library shows "could not read learnings"
+        except ValueError as exc:  # not swallowed; the reason is returned and the library shows "could not read learnings"
             unavailable.append(f"{workspace.slug}: {exc}")
             continue
         placeholders = ",".join("?" for _ in refs)

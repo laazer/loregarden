@@ -186,7 +186,7 @@ def check_waiting_trees(session: Session) -> list[WaitingTree]:
     for workspace in workspaces:
         try:
             due.extend(t for t in waiting_trees(session, workspace) if is_due(session, t, now=now))
-        except Exception:  # silent-ok: logged with traceback; one bad repo must not hide the others
+        except Exception:  # logged with traceback; one bad repo must not hide the others
             failures += 1
             logger.exception("Waiting-tree check failed for workspace %s", workspace.slug)
     if workspaces and failures == len(workspaces):

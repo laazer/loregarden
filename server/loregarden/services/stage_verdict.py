@@ -612,7 +612,7 @@ def _load_pair_catalogs(path: Path) -> Mapping[Any, Any] | None:
     try:
         spec.loader.exec_module(module)
     except Exception:  # noqa: BLE001
-        # py-silent: allow - workspace catalog is optional; unloadable means
+        # workspace catalog is optional; unloadable means
         # skip absent-key detection (R3), not a crash of collect_signals
         logger.exception("Could not load handoff pair catalog from %s", path)
         return None

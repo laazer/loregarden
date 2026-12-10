@@ -187,9 +187,28 @@ def is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
     if _both_commits(ancestor, descendant):
         try:
             return _commit_is_ancestor(str(repo_root), ancestor, descendant)
-        except _AncestryUndecided:  # silent-ok: the uncached path below reads the same failure as False too; it is not remembered, and callers that must tell it from "no" prove it with raising calls
+        except _AncestryUndecided as exc:
+            logger.warning(
+                "merge-base --is-ancestor %s %s exited %s; read as not an ancestor",
+                ancestor,
+                descendant,
+                exc,
+            )
             return False
-    return _git(repo_root, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
+    code = _git(repo_root, "merge-base", "--is-ancestor", ancestor, descendant).returncode
+    if code not in (0, 1):
+        _log_undecided(ancestor, descendant, code)
+    return code == 0
+
+
+def _log_undecided(ancestor: str, descendant: str, code: int) -> None:
+    """False is also this predicate's "no", so a git failure is said here."""
+    logger.warning(
+        "merge-base --is-ancestor %s %s exited %s; read as not an ancestor",
+        ancestor,
+        descendant,
+        code,
+    )
 
 
 @lru_cache(maxsize=_COMMIT_PAIR_MEMO)

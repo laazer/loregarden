@@ -21,6 +21,7 @@ It never fetches and never executes anything in the tree.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +29,8 @@ from pathlib import Path
 import tomllib
 from loregarden.models.domain.survey_enums import LicenceBasis, LicenceKind, LicenceUse
 from pydantic import BaseModel, ConfigDict
+
+logger = logging.getLogger(__name__)
 
 #: Fail-closed ordering: when two readings disagree, the lower rank wins.
 _RANK: dict[LicenceKind, int] = {
@@ -364,7 +367,10 @@ def _manifest_claim(root: Path, name: str) -> str:
             manifest = _ManifestLicence.model_validate(
                 data.get("package") or data.get("project") or {}
             )
-    except ValueError:  # silent-ok: an unparseable manifest makes no claim, and the verdict falls to NONE, the stricter reading
+    except ValueError as exc:
+        # The verdict falls to NONE, the stricter reading; the parse failure is
+        # still said, so "no licence" and "unreadable manifest" can be told apart.
+        logger.warning("unparseable manifest %s: %s", path, exc)
         return ""
     return str(manifest.license).strip()
 

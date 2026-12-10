@@ -1349,8 +1349,10 @@ class PermissionBridgeRunner:
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                # silent-ok: teardown — reaping an exited CLI; an unreaped returncode
-                # of None still resolves the run below as RunStatus.FAILED.
+                logger.warning(
+                    "agent CLI pid %s reported exit but was not reaped within 5s; killing it",
+                    proc.pid,
+                )
                 proc.kill()
         stderr_stream = proc.stderr
         if stderr_stream:
