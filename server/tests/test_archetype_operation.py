@@ -66,7 +66,11 @@ from loregarden.services.operations import (
 )
 from loregarden.services.seed import seed_database
 from sqlmodel import Session
-from tests.archetype_shapes import plant
+
+# Sentence (b) is imported rather than re-spelled: AC-3c asserts the SAME
+# sentence from both writers, so a second copy of the expected text here
+# would let the two suites drift into two wordings while both stayed green.
+from tests.archetype_shapes import NOT_AN_INITIATIVE, plant
 from tests.factories import make_workspace_ticket
 
 CHOICE_MODULE = (
@@ -77,10 +81,6 @@ CHOICE_MODULE = (
 SAME_ARCHETYPE = (
     "{external_id} is already {chosen}, so nothing changed; one record per choice "
     "means a no-op would overwrite who chose it and when"
-)
-NOT_AN_INITIATIVE = (
-    "{external_id} is not an initiative, so it has no archetype; an archetype is "
-    "chosen for the initiative whose structure is drawn"
 )
 UNKNOWN_NAME = (
     "`{name}` is not one of the archetypes this phase ships; choose Tower, Bridge or Village"

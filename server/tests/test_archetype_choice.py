@@ -57,9 +57,13 @@ from loregarden.services.construction_archetype import (
 from loregarden.services.operations import OPERATIONS, Effect
 from loregarden.services.operations.ticket_writes import TicketUpdateArgs
 from loregarden.services.seed import seed_database
-from sqlalchemy import event
 from sqlmodel import Session
-from tests.archetype_shapes import extend, plant
+from tests.archetype_shapes import (
+    ARCHETYPE_WRITERS,
+    StatementCounter,
+    extend,
+    plant,
+)
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1] / "loregarden"
 
@@ -67,12 +71,6 @@ CHOICE_MODULE = SOURCE_ROOT / "services" / "archetype_choice.py"
 
 #: The migration list's tail at write time (`db/versions/drop_dead_feature_tables.py`).
 TAIL_AT_WRITE_TIME = "20261210_drop_dead_feature_tables"
-
-#: AC-3a's writer enumeration: the only two functions that may assign the column.
-ARCHETYPE_WRITERS = {
-    "services/archetype_choice.py::choose_archetype",
-    "services/archetype_choice.py::set_archetype",
-}
 
 
 @pytest.fixture(autouse=True)
@@ -140,7 +138,10 @@ def test_only_archetype_choice_writes_the_column():
                 if isinstance(target, ast.Attribute) and target.attr == "archetype":
                     rel = path.relative_to(SOURCE_ROOT).as_posix()
                     found.add(f"{rel}::{enclosing.get(node, '<module>')}")
-    assert found == ARCHETYPE_WRITERS, sorted(found)
+    # The set is `archetype_shapes.ARCHETYPE_WRITERS`, shared with AC-3c's guard
+    # loop, so a third writer cannot be added to one list and forgotten in the
+    # other.
+    assert found == set(ARCHETYPE_WRITERS), sorted(found)
 
 
 def test_no_other_module_names_the_column_in_an_update_payload():
@@ -317,28 +318,6 @@ def test_the_stored_archetype_survives_pieces_that_would_reclassify_it(
 # --------------------------------------------------------------------------- #
 # UX-5 — one read of the parent subtree, spelled as `depth + 2` statements
 # --------------------------------------------------------------------------- #
-
-
-class StatementCounter:
-    """Every statement the engine executed while the block ran."""
-
-    def __init__(self, session: Session) -> None:
-        self.engine = session.get_bind()
-        self.statements: list[str] = []
-
-    def __enter__(self) -> StatementCounter:
-        event.listen(self.engine, "before_cursor_execute", self._record)
-        return self
-
-    def __exit__(self, *_exc) -> None:
-        event.remove(self.engine, "before_cursor_execute", self._record)
-
-    def _record(self, _conn, _cursor, statement, _params, _context, _many) -> None:
-        self.statements.append(statement)
-
-    @property
-    def selects(self) -> list[str]:
-        return [s for s in self.statements if s.lstrip().upper().startswith("SELECT")]
 
 
 def _wide_subtree(session: Session) -> Ticket:
