@@ -70,6 +70,7 @@ from loregarden.services.exit_action_ledger import (
     stored_run_adapter,
 )
 from loregarden.services.exit_actions import attest_assigned_actions
+from loregarden.services.fanout_attempt_settle import is_fanout_attempt, settle_fanout_attempt
 from loregarden.services.finding_bar import admit_run_report
 from loregarden.services.gate_approvals import create_workflow_gate_approval
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
@@ -459,6 +460,9 @@ def complete_run_tail(
     advance_workflow: bool,
 ) -> AgentRun:
     """The ticket-dependent half of ``complete_run``. See that caller for why it splits."""
+    # A fan-out attempt never owns its stage, whichever caller completes it (the
+    # boot reaper passes the default True); `fanout_attempt_settle` says why.
+    advance_workflow = advance_workflow and not is_fanout_attempt(orch.session, run.id)
     ticket = orch.get_ticket(run.ticket_id)
     if not ticket:
         return run
@@ -516,6 +520,7 @@ def complete_run_tail(
                 workspace=workspace,
             )
     finalize_run_log_artifact(run, status=status, stderr=stderr)
+    settle_fanout_attempt(orch.session, run, status=status, stdout=stdout, stderr=stderr)
     return run
 
 
@@ -523,36 +528,6 @@ def _apply_overrides_queued_behind(orch: OrchestrationService, ticket: Ticket) -
     """The operator answered while this run held the ticket; their override waited for now."""
     if apply_queued_overrides(orch.session, orch, ticket):
         resume_orchestration(orch.session, ticket)
-
-
-def release_execution_slot(orch: OrchestrationService, run: AgentRun) -> None:
-    """Give back the queue slot this run held, if it held one.
-
-    Called from `complete_run`'s `finally` rather than from the tail above,
-    because everything in that tail is best-effort and any of it can raise: a
-    ticket that will not load returns early, an artifact refresh that fails
-    unwinds the rest. Releasing last *inside* the tail meant each of those
-    leaked a slot — the board then showed the lane running a run that had
-    finished, which is where a lane reading "succeeded" comes from.
-
-    Hooked at completion because this is the one place every run reaches its
-    terminal status, whatever started it. `ParallelRunService` once had an
-    `on_parallel_run_complete` written to do this with no callers at all, so a
-    run started from the queue claimed a slot and never gave it back — the
-    board lost a lane per launch until nothing could start. (That method, and
-    the publish half stranded with it, are gone: landing now happens at the
-    ticket's terminal stage — see `landing.py`.)
-
-    Best-effort: a run's completion is already durable by the time we get here,
-    and failing to release a slot must not undo it. The slot is recoverable
-    (it releases on the next completion, or by hand); a lost completion is not.
-    """
-    from loregarden.services.parallel_queue import ParallelQueueService
-
-    try:
-        ParallelQueueService(orch.session).on_run_complete_sync(run.id)
-    except Exception:  # noqa: BLE001 - best-effort slot release; a lost completion is worse
-        logger.warning("Failed to release the execution slot for run %s", run.id, exc_info=True)
 
 
 def settle_stage_after_failed_completion(

@@ -18,7 +18,6 @@ between the two paths now: approvals, not visibility.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -33,6 +32,7 @@ from loregarden.agents.cli_adapters import CliInvocation, build_triage_invocatio
 from loregarden.agents.registry import get_agent
 from loregarden.agents.tool_grants import agent_tool_grants
 from loregarden.config import settings
+from loregarden.core.json_payload import parse_object
 from loregarden.models.domain import ChatSurface, Workspace
 from loregarden.services.cli_output import extract_triage_reply
 from loregarden.services.cli_settings import resolve_effective_adapter
@@ -103,10 +103,10 @@ def _stream_events(stdout_text: str) -> list[dict]:
         if not line.startswith("{"):
             continue
         try:
-            event = json.loads(line)
+            event = parse_object(line)
         except ValueError:  # silent-ok: a non-JSON line is plain CLI output, read below
             continue
-        if isinstance(event, dict):  # py-org: allow-isinstance — a foreign CLI's stream
+        if event is not None:
             events.append(event)
     return events
 

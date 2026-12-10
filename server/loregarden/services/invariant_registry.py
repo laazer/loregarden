@@ -56,6 +56,10 @@ from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
 from loregarden.services.external_run_boundary import EXTERNAL_RUNS_RECORD_THEIR_START
+from loregarden.services.fanout_attempt_invariant import (
+    FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
+    SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
+)
 from loregarden.services.finding_placement_checks import (
     follow_ups_under_their_source,
     unrecorded_children_of_a_run,
@@ -1480,4 +1484,6 @@ INVARIANTS: tuple[Invariant, ...] = (
     STORED_TRANSCRIPTS_ARE_BOUNDED,
     UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
     NEWEST_DESIGN_OUTPUT_IS_READ,
+    FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
+    SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
 )

@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from loregarden.core.json_payload import as_list, as_object, as_text
 from loregarden.models.domain import (
     ArtifactKind,
     ClaimCertainty,
@@ -112,17 +113,20 @@ def _status_and_required(
 
 
 def _normalize_checklist(raw: Any) -> list[dict[str, Any]]:
-    if isinstance(raw, str):
+    text = as_text(raw)
+    if text is not None:
         try:
-            raw = json.loads(raw)
+            raw = json.loads(text)
         except json.JSONDecodeError as exc:
             raise HandoffWriteError(f"checklist is not valid JSON: {exc}") from exc
-    if not isinstance(raw, list) or not raw:
+    entries = as_list(raw)
+    if not entries:
         raise HandoffWriteError("checklist must be a non-empty list of items")
 
     items: list[dict[str, Any]] = []
-    for i, entry in enumerate(raw):
-        if not isinstance(entry, dict):
+    for i, value in enumerate(entries):
+        entry = as_object(value)
+        if entry is None:
             raise HandoffWriteError(f"checklist[{i}] must be an object")
         item_key = str(entry.get("item_key", "")).strip()
         label = str(entry.get("item", "")).strip()
@@ -133,8 +137,7 @@ def _normalize_checklist(raw: Any) -> list[dict[str, Any]]:
                 f"checklist[{i}].item (label) is required and must match the catalog text for "
                 f"{item_key!r}"
             )
-        evidence_raw = entry.get("evidence", "")
-        evidence = evidence_raw if isinstance(evidence_raw, str) else str(evidence_raw)
+        evidence = str(entry.get("evidence", ""))
         status, required = _status_and_required(entry, index=i, item_key=item_key)
 
         item: dict[str, Any] = {
@@ -267,13 +270,12 @@ def _validate_via_workspace_gate(
                 "skip": HandoffGateSkip.UNPARSEABLE,
                 "reason": f"Gate produced unparseable output: {stdout[:400]}",
             }
-        if not isinstance(result, dict):  # py-org: allow-isinstance
+        result_object = as_object(result)
+        if result_object is None:
             # Valid JSON of the wrong shape — a gate that returns None prints
             # `null`, which parses. Reading `.get` off it raised AttributeError
             # out of this function and out of `write_handoff`, so a gate with a
-            # missing return crashed the caller instead of failing closed. The
-            # payload is a third-party gate's stdout, which is the foreign
-            # object the organization gate's waiver exists for.
+            # missing return crashed the caller instead of failing closed.
             return {
                 "ran": False,
                 "skip": HandoffGateSkip.UNPARSEABLE,
@@ -281,11 +283,11 @@ def _validate_via_workspace_gate(
             }
         return {
             "ran": True,
-            "status": result.get("status", "FAIL"),
-            "message": result.get("message", ""),
-            "violations": result.get("violations", []),
-            "remediation_hints": result.get("remediation_hints", []),
-            "gaps": result.get("gaps", []),
+            "status": result_object.get("status", "FAIL"),
+            "message": result_object.get("message", ""),
+            "violations": result_object.get("violations", []),
+            "remediation_hints": result_object.get("remediation_hints", []),
+            "gaps": result_object.get("gaps", []),
         }
 
     stderr = (completed.stderr or "").strip()

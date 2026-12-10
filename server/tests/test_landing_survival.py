@@ -102,7 +102,7 @@ KNOWN_REF_WRITERS = {
     "services/merge_queue_pull_heads.py": "the queue's pull refs",
     "services/change_pr.py": "deletes the branch it created a moment before",
     "services/chat_branch_sweep.py": "chat branches",
-    "services/stage_fanout_service.py": "parallel attempt branches",
+    "services/fanout_attempt_discard.py": "parallel attempt branches",
     "services/git_automation.py": "push_commit_as: a remote PR branch, leased on what it just read",
     "services/merge_queue_loop.py": "delete_staging_ref: the queue's own staging ref on GitHub",
     "services/pull_request_merge.py": "a merged PR's head on GitHub; the local one is delete_branch",

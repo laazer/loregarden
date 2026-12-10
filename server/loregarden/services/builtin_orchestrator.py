@@ -1294,7 +1294,7 @@ def _run_and_collect_parallel_results(
 
     from sqlmodel.pool import StaticPool
 
-    if isinstance(engine.pool, StaticPool):
+    if isinstance(engine.pool, StaticPool):  # py-org: allow-isinstance - SQLAlchemy pool class
         for run in runs:
             try:
                 results.append(_run_agent(run.id))
