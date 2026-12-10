@@ -17,7 +17,6 @@ currency filter would never see two at once.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
@@ -39,9 +38,13 @@ from loregarden.services.ticket_growth_guard import (
 )
 from loregarden.services.ticket_ids import resolve as resolve_ticket_id
 from loregarden.services.ticket_service import TicketService
+from pydantic import StrictStr, TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
+
+_FINDING_PAYLOAD = TypeAdapter(dict[str, object])
+_FINDING_TIME = TypeAdapter(StrictStr)
 
 ESCALATION_THRESHOLD = 2
 #: Characters held back from the cap for the "N more omitted" footer.
@@ -127,7 +130,7 @@ def escalate_invariant_reentries(
     ).all()
     groups: dict[str, list[_CurrentFinding]] = defaultdict(list)
     for artifact, ticket in rows:
-        payload = _parse_payload(artifact.content_json)
+        payload = _parse_payload(artifact)
         if payload is None:
             continue
         groups[ticket.workspace_id].append(
@@ -189,10 +192,10 @@ def _current_groups(
             _INVARIANT_PREFIXES
         ):
             continue
-        payload = _parse_payload(artifact.content_json)
+        payload = _parse_payload(artifact)
         if payload is None:
             continue
-        last_seen = _parse_last_seen(payload.get("last_seen"))
+        last_seen = _parse_last_seen(artifact, payload.get("last_seen"))
         if last_seen is None:
             continue
         if last_seen < sweep_started_at:
@@ -214,10 +217,7 @@ def _title_is_workspace_scoped(title: str) -> bool:
 
 
 def _as_str(value: object) -> str:
-    try:
-        return value if value.__class__ is str else ""
-    except AttributeError:  # silent-ok: None/foreign objects have no usable summary
-        return ""
+    return value if value.__class__ is str else ""
 
 
 def _as_str_dict(value: object) -> dict[str, str]:
@@ -232,35 +232,43 @@ def _as_str_dict(value: object) -> dict[str, str]:
     return out
 
 
-def _parse_payload(content_json: str | None) -> dict[str, object] | None:
-    if not content_json:
+def _parse_payload(artifact: Artifact) -> dict[str, object] | None:
+    """The finding's JSON object, or None when it has no content.
+
+    The content is `record_findings`' own output, so a row that is not a JSON
+    object is a defect, not a transient: it is left out of escalation and said.
+    """
+    if not artifact.content_json:
         return None
     try:
-        payload = json.loads(content_json)
-    except (
-        TypeError,
-        ValueError,
-        json.JSONDecodeError,
-    ):  # silent-ok: corrupt finding JSON is skipped, not counted
-        return None
-    try:
-        # Mapping protocol — lists/null from json.loads have no .items().
-        return dict(payload.items())
-    except AttributeError:  # silent-ok: non-object JSON cannot carry last_seen
+        return _FINDING_PAYLOAD.validate_json(artifact.content_json)
+    except ValidationError:
+        logger.warning(
+            "monitor finding %s is not a JSON object; left out of escalation", artifact.id
+        )
         return None
 
 
-def _parse_last_seen(raw: object) -> datetime | None:
-    try:
-        text = raw.strip()
-    except AttributeError:  # silent-ok: non-string last_seen is ignored for currency
+def _parse_last_seen(artifact: Artifact, raw: object) -> datetime | None:
+    """When the finding was last seen, or None when it does not say.
+
+    An absent `last_seen` is quiet; one that is present and unreadable is said,
+    since either way the finding is left out of this sweep's escalation.
+    """
+    if raw is None:
         return None
-    if not text:
-        return None
     try:
+        text = _FINDING_TIME.validate_python(raw).strip()
+        if not text:
+            return None
         # record_findings may emit +00:00 or Z; fromisoformat (3.11+) accepts both.
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except (TypeError, ValueError):  # silent-ok: unparseable last_seen is ignored for currency
+    except (ValidationError, ValueError):
+        logger.warning(
+            "monitor finding %s has an unreadable last_seen %r; left out of escalation",
+            artifact.id,
+            raw,
+        )
         return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)

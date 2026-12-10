@@ -59,7 +59,7 @@ def _stale(session: Session) -> list[tuple[Approval, MergeQueueEntry]]:
     for card in cards:
         pr_number = _card_pr_number(card)
         if pr_number is None:
-            continue  # silent-ok: not a queue card's title shape; report_stopped writes only PR #<n>
+            continue  # not a queue card's title shape; report_stopped writes only PR #<n>
         newest = _newest_entry(session, card.workspace_id, pr_number)
         if newest is not None and newest.state not in _STILL_STOPPED:
             stale.append((card, newest))

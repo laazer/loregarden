@@ -136,10 +136,13 @@ def denial(command: str) -> str:
                 return _REASON.format(
                     form=form, wrapper=_CAPACITY_RUN, example=_example(form.split()[0])
                 )
-    except (
-        RecursionError
-    ):  # silent-ok: the stash guard, run beside this one, refuses it and says so
-        return ""
+    except RecursionError:
+        # Hundreds of nested `$(`: nothing an agent writes to get work done, and
+        # nothing this can vouch for. The stash guard only reads commands that
+        # name `stash`, so this guard refuses it itself; split up, it reads.
+        return _REASON.format(
+            form="<nested too deeply to read>", wrapper=_CAPACITY_RUN, example=_example("pytest")
+        )
     return ""
 
 

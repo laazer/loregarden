@@ -96,7 +96,7 @@ def landings_lost_from_their_branch(session: Session) -> list[Violation]:
             try:
                 detail = _why_lost(repo_root, ticket, tip, base)
             except RuntimeError as exc:
-                # silent-ok: asked again next pass; a check git could not run is not a violation
+                # asked again next pass; a check git could not run is not a violation
                 logger.warning("Could not tell where %s's landing is: %s", ticket.external_id, exc)
                 continue
             if detail:

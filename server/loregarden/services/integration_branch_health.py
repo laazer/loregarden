@@ -352,7 +352,7 @@ def check_integration_branches(session: Session) -> list[BranchHealth]:
     for workspace in workspaces:
         try:
             report.extend(check_workspace(session, workspace))
-        except Exception:  # silent-ok: logged with traceback; one bad repo must not hide the others
+        except Exception:  # logged with traceback; one bad repo must not hide the others
             failures += 1
             logger.exception("Integration-branch check failed for workspace %s", workspace.slug)
     if workspaces and failures == len(workspaces):

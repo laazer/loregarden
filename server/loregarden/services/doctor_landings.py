@@ -206,7 +206,7 @@ def audit_landed_files(session: Session, workspace: Workspace, repo_root: Path) 
             if _awaiting_publish(repo_root, ticket, base, branch_tips):
                 continue
             added = _added_by(repo_root, ticket.landed_sha)
-        except RuntimeError:  # silent-ok: counted in `unreadable` and named in the finding
+        except RuntimeError:  # counted in `unreadable` and named in the finding
             unreadable.append(ticket.external_id)
             continue
         examined += 1

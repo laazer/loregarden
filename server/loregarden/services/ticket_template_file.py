@@ -30,7 +30,7 @@ from lore_eden.instances import (
     load_template_file,
     parse_template_file,
 )
-from loregarden.models.domain import Ticket
+from loregarden.models.domain import Ticket, WorkItemType
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.target_branch import integration_branch_for
 from loregarden.services.tree_root import TargetBranchError, subtree_root
@@ -95,7 +95,14 @@ def ticket_copy(session: Session, ticket: Ticket, repo_root: Path) -> TemplateFi
 def _integration_branch(session: Session, ticket: Ticket) -> str:
     try:
         return integration_branch_for(subtree_root(session, ticket))
-    except TargetBranchError:  # silent-ok: an initiative roots no tree, so it has no branch to read; the primary checkout answers
+    except TargetBranchError as exc:
+        if ticket.work_item_type is not WorkItemType.INITIATIVE:
+            logger.warning(
+                "%s has no tree to read the template from; using the primary checkout: %s",
+                ticket.external_id,
+                exc,
+            )
+        # silent-ok: an initiative roots no tree, so it has no branch to read; the primary checkout answers
         return ""
 
 

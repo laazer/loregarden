@@ -534,8 +534,9 @@ def _transcript_row(line: str) -> TranscriptRow | None:
     try:
         row = json.loads(line)
     except json.JSONDecodeError:
-        # silent-ok: one half-flushed JSONL row out of millions; every
-        # other row in the transcript is still counted
+        # The scanner hands over complete lines only, so this is a corrupt row
+        # whose tokens go missing from the breakdown; every other row counts.
+        logger.warning("unparseable transcript row left out of usage: %.120s", line)
         return None
     # A transcript row is a foreign payload written by another tool, and a line
     # that is not an object is not ours to model.
