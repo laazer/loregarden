@@ -187,6 +187,17 @@ def test_invocation_env_drops_the_bindings_to_this_servers_state(tmp_path, monke
     assert resolved["PATH"] == os.environ["PATH"]
 
 
+def test_invocation_env_drops_the_servers_own_virtualenv(tmp_path, monkeypatch):
+    """poetry and uv obey VIRTUAL_ENV over the agent's own project: a loremaker
+    verify run's `poetry run pytest` used loregarden's venv and collected nothing."""
+    monkeypatch.setenv("VIRTUAL_ENV", "/srv/loregarden/server/.venv")
+
+    resolved = invocation_env(_stage_invocation(tmp_path, _workspace()))
+
+    assert "VIRTUAL_ENV" not in resolved
+    assert resolved["PATH"] == os.environ["PATH"]
+
+
 def test_permission_bypass_is_opt_in(tmp_path, monkeypatch):
     """`--auto` is opencode's own flag (opencode.ai/docs/cli). These assertions
     named Claude Code's `--dangerously-skip-permissions` until it was noticed

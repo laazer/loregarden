@@ -20,7 +20,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from loregarden.dev_supervisor import LOG_FILE, ReloadState, Status, read_status
+from loregarden.dev_supervisor import (
+    LOG_FILE,
+    LOG_ROTATE_BYTES,
+    ReloadState,
+    Status,
+    read_status,
+)
 from tests.repo_paths import REPO_ROOT
 
 REPO = REPO_ROOT
@@ -241,3 +247,65 @@ def test_a_worker_that_starts_after_the_deadline_is_recorded_serving_once_it_ans
     assert served.trigger == trigger
     assert "past the 0.5s ready deadline" in served.detail
     assert impatient_server.get() == "v2"
+
+
+def _second_start(
+    root: Path, port: int, state_dir: Path, sentinel: Path
+) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE"}}
+    env["PYTHONPATH"] = str(root)
+    return subprocess.run(
+        [
+            sys.executable, "-m", "loregarden.dev_supervisor",
+            "--app", "fakeapp:app",
+            "--port", str(port),
+            "--sentinel", str(sentinel),
+            "--state-dir", str(state_dir),
+        ],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+        check=False,
+    )  # fmt: skip
+
+
+def test_a_second_start_leaves_the_serving_supervisor_alone_and_exits_zero(server: Server):
+    log = server.state_dir / LOG_FILE
+    # Past the rotation size without writing 20 MB: st_size counts a sparse file's length.
+    os.truncate(log, LOG_ROTATE_BYTES + 1)
+    log_inode = log.stat().st_ino
+    sentinel_mtime = server.sentinel.stat().st_mtime_ns
+    before = read_status(server.state_dir)
+
+    result = _second_start(server.root, server.port, server.state_dir, server.sentinel)
+
+    assert result.returncode == 0, result.stderr
+    assert f"already served by dev supervisor {server.process.pid}" in result.stdout
+    assert "Traceback" not in result.stderr
+    assert log.stat().st_ino == log_inode
+    assert not log.with_suffix(".log.1").exists()
+    assert server.sentinel.stat().st_mtime_ns == sentinel_mtime
+    time.sleep(1.5)  # three supervisor ticks: a touch would have started a reload by now
+    assert read_status(server.state_dir) == before
+    assert server.get() == "v1"
+
+
+def test_a_start_whose_port_another_process_holds_exits_non_zero_and_writes_nothing(
+    tmp_path: Path,
+):
+    state_dir = tmp_path / "state"
+    sentinel = tmp_path / ".self-improve-restart"
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        port = holder.getsockname()[1]
+
+        result = _second_start(tmp_path, port, state_dir, sentinel)
+
+    assert result.returncode == 1
+    assert f"lsof -nP -iTCP:{port}" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not (state_dir / LOG_FILE).exists()
+    assert not sentinel.exists()

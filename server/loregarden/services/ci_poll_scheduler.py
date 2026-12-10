@@ -36,6 +36,7 @@ import threading
 from dataclasses import dataclass, field
 
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.models.domain import MergeQueueState, PrListingState, Workspace
 from loregarden.services.active_workspaces import active_workspaces
@@ -209,18 +210,6 @@ def _fast_tick() -> list[WorkspacePoll]:
         return run_merge_queue_fast_tick(session)
 
 
-async def run_ci_poll_loop(tick_seconds: float) -> None:
-    """Poll every `tick_seconds` until cancelled."""
-    while True:
-        try:
-            await asyncio.sleep(tick_seconds)
-            await asyncio.to_thread(_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point
-            logger.exception("CI poll tick failed; continuing")
-
-
 def start_ci_poll_loop(tick_seconds: float | None = None) -> asyncio.Task | None:
     """Start the poller, or return None when CI is off or the tick disables it."""
     if tick_seconds is None:
@@ -233,19 +222,7 @@ def start_ci_poll_loop(tick_seconds: float | None = None) -> asyncio.Task | None
             tick_seconds,
         )
         return None
-    return asyncio.create_task(run_ci_poll_loop(tick_seconds))
-
-
-async def run_merge_queue_fast_loop(tick_seconds: float) -> None:
-    """Advance busy merge queues every `tick_seconds` until cancelled."""
-    while True:
-        try:
-            await asyncio.sleep(tick_seconds)
-            await asyncio.to_thread(_fast_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point
-            logger.exception("Merge queue fast tick failed; continuing")
+    return asyncio.create_task(run_every(tick_seconds, _tick, logger=logger, what="CI poll tick"))
 
 
 def start_merge_queue_fast_loop(tick_seconds: float | None = None) -> asyncio.Task | None:
@@ -260,4 +237,6 @@ def start_merge_queue_fast_loop(tick_seconds: float | None = None) -> asyncio.Ta
             tick_seconds,
         )
         return None
-    return asyncio.create_task(run_merge_queue_fast_loop(tick_seconds))
+    return asyncio.create_task(
+        run_every(tick_seconds, _fast_tick, logger=logger, what="Merge queue fast tick")
+    )

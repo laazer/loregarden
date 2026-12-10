@@ -51,6 +51,7 @@ from loregarden.models.domain import (
     WorkItemType,
     comparable_utc,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.deferral_state import is_deferred
 from loregarden.services.initiative_coverage import InitiativeCoverage, plan_coverage
 from loregarden.services.initiative_forecast import (
@@ -63,7 +64,6 @@ from loregarden.services.initiative_service import load_targets, workspace_slugs
 from loregarden.services.run_duration_stats import cached_duration_stats
 from loregarden.services.runnable_readiness import leaf_map, runnable_start_hold
 from loregarden.services.ticket_activity import classify_ticket_activity
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from loregarden.services.ticket_tags import load_tags
 from loregarden.services.ticket_tree_estimate import TicketTreeEstimator
 from sqlmodel import Session, col, select
@@ -161,7 +161,7 @@ def lane_for(ticket: Ticket, slug: str) -> str:
 
 def _status(ticket: Ticket, activity: TicketActivity) -> tuple[NodeStatus, bool]:
     """(status before dependencies are considered, whether it holds its lane)."""
-    if ticket.state in RESOLVED_STATES:
+    if ticket.state in CLOSED_TICKET_STATES:
         return NodeStatus.DONE, False
     # A stage parked on its gate has no live run, so activity reads idle; it is
     # mid-workflow and waiting on an answer, not ready to start again.
@@ -303,7 +303,7 @@ class PlanGraphBuilder:
         estimator = TicketTreeEstimator(
             self.session, stats=cached_duration_stats(self.session), now=self.now
         )
-        open_nodes = [n for n in nodes.values() if n.ticket.state not in RESOLVED_STATES]
+        open_nodes = [n for n in nodes.values() if n.ticket.state not in CLOSED_TICKET_STATES]
         lanes_per_workspace: dict[str, set[str]] = defaultdict(set)
         for node in open_nodes:
             lanes_per_workspace[node.ticket.workspace_id or ""].add(node.lane)

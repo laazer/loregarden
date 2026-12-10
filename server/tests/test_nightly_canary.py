@@ -67,6 +67,9 @@ from loregarden.services.land_ticket import land_ticket
 from loregarden.services.landing_carried_work import done_tickets_that_landed_nothing
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
 from loregarden.services.merge_queue import Candidate
+from loregarden.services.operations import OperationId
+from loregarden.services.operations.call import run_operation
+from loregarden.services.operations.spec import Caller, Transport
 from loregarden.services.orchestration_profile import OrchestrationProfile, load_profile_from_path
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.reconciliation import PERIODIC_STEPS
@@ -853,3 +856,143 @@ def test_the_profile_switch_is_read_from_yaml(tmp_path: Path):
     path.write_text("slug: ws\ncanary:\n  enabled: false\n", encoding="utf-8")
     assert load_profile_from_path(path).canary.enabled is False
     assert OrchestrationProfile(slug="d").canary.enabled is True
+
+
+# ---- purging failed canaries (loregarden_purge_failed_canaries) -----------
+
+
+def _fail_it(session: Session, canary: Ticket) -> WorkspaceCanaryRun:
+    """Record the canary's night as failed at review, its ticket and checkout kept."""
+    run = session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    run.status, run.failed_at, run.failed_stage = (
+        CanaryStatus.FAILED,
+        CanaryFailurePoint.STAGE,
+        "review",
+    )
+    session.add(run)
+    session.commit()
+    return run
+
+
+def _purge_tool(session: Session, **arguments) -> dict:
+    return run_operation(session, OperationId.CANARY_PURGE, arguments, Caller(Transport.MCP))
+
+
+def test_the_tool_purges_a_failed_canarys_tickets_checkout_and_branch(
+    db_session: Session, workspace: Workspace, git_repo: Path, passed_canary
+):
+    canary, worktree = passed_canary
+    run = _fail_it(db_session, canary)
+    branch, path = worktree.branch, Path(worktree.worktree_path)
+    canary_id, root_id, run_id = canary.id, canary.parent_ticket_id, run.id
+    root = db_session.get(Ticket, root_id)
+    assert root is not None
+    expected_tickets = sorted([canary.external_id, root.external_id])
+
+    result = _purge_tool(db_session, workspace_slug=workspace.slug, night=NIGHT)
+
+    assert result["purged"] == 1 and result["failed"] == 0
+    [night] = result["nights"]
+    assert night["night"] == NIGHT and night["purged"] and night["error"] == ""
+    assert sorted(night["tickets"]) == expected_tickets
+    assert db_session.get(Ticket, canary_id) is None and db_session.get(Ticket, root_id) is None
+    assert not path.exists() and _git(git_repo, "branch", "--list", branch) == ""
+    row = db_session.get(WorkspaceCanaryRun, run_id)
+    assert row is not None and row.purged_at is not None and row.status is CanaryStatus.FAILED
+
+
+def test_the_tool_with_no_arguments_purges_every_failed_canary_and_nothing_else(
+    db_session: Session, workspace: Workspace, git_repo: Path, passed_canary
+):
+    canary, _ = passed_canary
+    _fail_it(db_session, canary)
+    other = _workspace(db_session, str(git_repo))
+    running = _start(db_session, other)
+
+    result = _purge_tool(db_session)
+
+    assert [n["workspace_slug"] for n in result["nights"]] == [workspace.slug]
+    db_session.refresh(running)
+    assert running.status is CanaryStatus.RUNNING and running.purged_at is None
+    assert db_session.get(Ticket, running.canary_ticket_id) is not None
+
+
+@pytest.mark.parametrize(
+    ("state", "refusal"),
+    [
+        ("passed", "is passed, not failed"),
+        ("running", "is running, not failed"),
+        ("purged", "already purged"),
+        ("absent", "no canary ran on 2026-12-04"),
+    ],
+)
+def test_the_tool_refuses_a_named_night_with_nothing_to_purge(
+    db_session: Session, workspace: Workspace, canary: Ticket, state: str, refusal: str
+):
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    night = "2026-12-04" if state == "absent" else NIGHT
+    if state == "passed":
+        run.status = CanaryStatus.PASSED
+    if state == "purged":
+        run.status, run.purged_at = CanaryStatus.FAILED, IN_WINDOW.replace(tzinfo=None)
+    db_session.add(run)
+    db_session.commit()
+
+    with pytest.raises(ValueError, match=refusal):
+        _purge_tool(db_session, workspace_slug=workspace.slug, night=night)
+    assert db_session.get(Ticket, canary.id) is not None
+
+
+def test_a_purge_the_tool_cannot_finish_says_why_and_keeps_the_rows(
+    db_session: Session, workspace: Workspace, passed_canary
+):
+    canary, _ = passed_canary
+    run = _fail_it(db_session, canary)
+    canary_id, run_id = canary.id, run.id
+    with patch.object(
+        nightly_canary, "purge_canary", return_value=PurgeOutcome(False, "checkout busy")
+    ):
+        result = _purge_tool(db_session, workspace_slug=workspace.slug)
+
+    assert result["purged"] == 0 and result["failed"] == 1
+    assert result["nights"][0]["error"] == "checkout busy"
+    row = db_session.get(WorkspaceCanaryRun, run_id)
+    assert row is not None and row.purged_at is None and row.purge_error == "checkout busy"
+    assert db_session.get(Ticket, canary_id) is not None
+
+
+def _night_row(session: Session, workspace: Workspace) -> WorkspaceCanaryRun:
+    return session.exec(
+        select(WorkspaceCanaryRun).where(WorkspaceCanaryRun.workspace_id == workspace.id)
+    ).one()
+
+
+def test_the_tool_narrows_to_one_workspace_and_never_repurges(
+    db_session: Session, workspace: Workspace, git_repo: Path, passed_canary
+):
+    canary, _ = passed_canary
+    _fail_it(db_session, canary)
+    other = _workspace(db_session, str(git_repo))
+    other_run = _start(db_session, other)
+    other_run.status = CanaryStatus.FAILED
+    db_session.add(other_run)
+    db_session.commit()
+    other_ticket, other_run_id = other_run.canary_ticket_id, other_run.id
+
+    first = _purge_tool(db_session, workspace_slug=workspace.slug)
+
+    assert [n["workspace_slug"] for n in first["nights"]] == [workspace.slug]
+    assert db_session.get(Ticket, other_ticket) is not None
+    stamped = _night_row(db_session, workspace)
+    first_id, purged_at = stamped.id, stamped.purged_at
+    assert purged_at is not None
+
+    second = _purge_tool(db_session)
+
+    assert [n["workspace_slug"] for n in second["nights"]] == [other.slug]
+    assert db_session.get(Ticket, other_ticket) is None
+    other_row = db_session.get(WorkspaceCanaryRun, other_run_id)
+    assert other_row is not None and other_row.purged_at is not None
+    first_row = db_session.get(WorkspaceCanaryRun, first_id)
+    assert first_row is not None and first_row.purged_at == purged_at
+    assert _purge_tool(db_session) == {"purged": 0, "failed": 0, "nights": []}

@@ -38,20 +38,17 @@ from pathlib import Path
 
 from loregarden.core.workflow_terminal import find_terminal_stage
 from loregarden.models.domain import AgentRun, OrchestrationRun, Ticket, TicketState
+from loregarden.models.domain.status_groups import SETTLED_TICKET_STATES, UNFINISHED_RUN_STATUSES
 from loregarden.models.domain.survey_enums import SurveyPassStatus
 from loregarden.models.domain.survey_tables import SurveyPass
 from loregarden.services.git_tree_paths import paths_merged_in_since
 from loregarden.services.orchestration import LIVE_ORCHESTRATION_STATUSES, OrchestrationService
 from loregarden.services.queue_repair import unblock_for_rerun
-from loregarden.services.run_lease import IN_FLIGHT
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
-
-#: Decided already: DONE and WONT_DO by the workflow, PARKED by a person.
-_SETTLED = (TicketState.DONE, TicketState.WONT_DO, TicketState.PARKED)
 
 
 @dataclass(frozen=True)
@@ -62,7 +59,7 @@ class OpenCarrier:
 
 def carriers_behind_finished_passes(session: Session) -> list[OpenCarrier]:
     """Carriers still open, with nothing live behind them, whose pass finished."""
-    live_runs = select(AgentRun.ticket_id).where(col(AgentRun.status).in_(IN_FLIGHT))
+    live_runs = select(AgentRun.ticket_id).where(col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES))
     live_orchestrations = select(OrchestrationRun.ticket_id).where(
         col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES)
     )
@@ -70,7 +67,7 @@ def carriers_behind_finished_passes(session: Session) -> list[OpenCarrier]:
         select(SurveyPass, Ticket)
         .join(Ticket, col(Ticket.id) == SurveyPass.carrier_ticket_id)
         .where(SurveyPass.status == SurveyPassStatus.FINISHED)
-        .where(col(Ticket.state).not_in(_SETTLED))
+        .where(col(Ticket.state).not_in(SETTLED_TICKET_STATES))
         .where(col(Ticket.state_locked).is_(False))
         .where(col(Ticket.id).not_in(live_runs))
         .where(col(Ticket.id).not_in(live_orchestrations))

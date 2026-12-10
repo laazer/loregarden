@@ -130,6 +130,12 @@ STATE_BINDING_ENV_VARS = (
     "LOREGARDEN_MEMORY_SQLITE_URL",
 )
 
+#: The server's own ``uv run`` virtualenv. An agent works in another checkout,
+#: often another workspace, and poetry and uv both obey ``VIRTUAL_ENV`` over the
+#: project's own environment: a loremaker verify run's ``poetry run pytest`` used
+#: loregarden's venv, lacked ``cryptography``, and could not collect a test.
+SERVER_VENV_ENV_VARS = ("VIRTUAL_ENV",)
+
 #: A supervised run's identity (see ``mcp.caller``). Stripped from what a
 #: subprocess inherits and set only by ``resolve_cli_invocation``, so a chat or
 #: terminal session spawned by a process that itself carries one never claims a
@@ -147,7 +153,7 @@ def invocation_env(invocation: CliInvocation) -> dict[str, str]:
     """Full environment for spawning ``invocation``.
 
     The supervising process's environment, minus ``STATE_BINDING_ENV_VARS``,
-    ``RUN_IDENTITY_ENV_VARS`` and git's repo bindings (``without_git_bindings``:
+    ``RUN_IDENTITY_ENV_VARS``, ``SERVER_VENV_ENV_VARS`` and git's repo bindings (``without_git_bindings``:
     a ``GIT_DIR`` or ``GIT_CONFIG_PARAMETERS`` the server inherited from the shell
     that started it would otherwise steer every agent's own ``git`` and ``gh``
     calls), plus the invocation's own overlay, which is applied last and so may
@@ -160,7 +166,7 @@ def invocation_env(invocation: CliInvocation) -> dict[str, str]:
     anyway: most stages never call ``gh``, the doctor's ``gh_account`` check
     reports the cause, and an agent ``gh`` call that needed it fails visibly.
     """
-    stripped = {*STATE_BINDING_ENV_VARS, *RUN_IDENTITY_ENV_VARS}
+    stripped = {*STATE_BINDING_ENV_VARS, *RUN_IDENTITY_ENV_VARS, *SERVER_VENV_ENV_VARS}
     env = {k: v for k, v in without_git_bindings(os.environ).items() if k not in stripped}
     try:
         gh_token = configured_gh_token()

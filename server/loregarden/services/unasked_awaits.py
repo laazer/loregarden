@@ -25,7 +25,6 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from loregarden.db.closed_workflow_guard import CLOSED_STATES
 from loregarden.models.domain import (
     ADVISORY_APPROVAL_KINDS,
     Approval,
@@ -35,6 +34,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkflowInstance,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.block_settlement import settle_block
 from loregarden.services.ticket_state_service import InvalidTicketTransition, choose
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -98,7 +98,7 @@ def unasked_awaits(session: Session) -> list[UnaskedAwait]:
     board read, and the stage map's rows. Closed tickets are
     `closed_tickets_have_closed_workflows`'s: their open stages close with them.
     """
-    open_tickets = col(Ticket.state).not_in(list(CLOSED_STATES))
+    open_tickets = col(Ticket.state).not_in(list(CLOSED_TICKET_STATES))
     cursors = session.exec(
         select(Ticket).where(open_tickets, Ticket.workflow_stage_status == StageStatus.AWAITING)
     ).all()

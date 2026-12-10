@@ -127,8 +127,12 @@ def _add_and_commit(repo_root: Path, message: str, live: set[str]) -> bool:
 
     # A path that is dirty and ignored was untracked with `git rm --cached`: the
     # index already holds its removal, and `git add` of it is an error.
+    # What is left git either does not ignore or already tracks. A tracked file
+    # inside an ignored directory (a marker under an excluded `.loregarden/`) is
+    # still refused by `git add` unless forced; nothing ignored-and-untracked is
+    # left for `-f` to pull in.
     to_add = sorted(live - _ignored(repo_root, live))
-    add = run_git(["add", "--", *to_add], cwd=repo_root, capture_output=True, text=True)
+    add = run_git(["add", "-f", "--", *to_add], cwd=repo_root, capture_output=True, text=True)
     if add.returncode != 0:
         raise ValueError((add.stderr or add.stdout or "git add failed").strip())
 

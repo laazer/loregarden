@@ -114,7 +114,7 @@ describe('tabs', () => {
     render(<QueueDashboard />);
 
     expect(screen.getByText('Overview')).toBeInTheDocument();
-    expect(screen.getByText('Review')).toBeInTheDocument();
+    expect(screen.queryByText('Review')).not.toBeInTheDocument();
     expect(screen.getByText('Controls')).toBeInTheDocument();
     expect(screen.getByText('Analytics')).toBeInTheDocument();
   });
