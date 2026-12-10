@@ -25,24 +25,11 @@ const SCALE_FACTOR = 4;
 /** A quadratic rule costs 16x at 4x the pieces; 8x is the honest allowance. */
 const LINEARITY_ALLOWANCE = 8;
 /**
- * The floor below which a ratio is measuring timer noise rather than the
- * implementation. Without it, a live-shape minimum of a few hundred
- * microseconds makes `8 x minimum` smaller than one scheduler tick and the
- * oracle fails on a correct implementation.
+ * The floor below which a timing is measuring timer noise rather than the
+ * implementation. Below it the oracle's quotient is a reading of the clock's
+ * resolution, so the ratio assertion is not taken.
  */
 const NOISE_FLOOR_MS = 4;
-
-/** The minimum of `REPEATS` timed layouts, after one warm-up call. */
-function minimumMs(grammar: ConstructionGrammarResult): number {
-  layoutConstruction(grammar);
-  const samples: number[] = [];
-  for (let i = 0; i < REPEATS; i += 1) {
-    const started = performance.now();
-    layoutConstruction(grammar);
-    samples.push(performance.now() - started);
-  }
-  return Math.min(...samples);
-}
 
 function medianMs(samples: readonly number[]): number {
   const sorted = [...samples].sort((a, b) => a - b);
@@ -85,8 +72,24 @@ describe("layout at the largest realistic volume (AC-5)", () => {
 
   // The oracle. A quadratic implementation costs ~16x at 4x the pieces, so it
   // fails here even where the 50 ms ceiling above passes it comfortably.
+  //
+  // The two timings are INTERLEAVED and the minimum is taken of the per-round
+  // RATIO, not of each side independently. R1's minimum-of-repeats argument —
+  // load can only inflate a timing, never deflate it — protects an absolute
+  // ceiling and does NOT protect a ratio: the numerator and the denominator are
+  // then measured at different moments under different load, and load that
+  // lands on the scaled rounds alone inflates the quotient with no bound. That
+  // is not a hypothesis. Measured on this implementation: solo the ratio is
+  // 4.15x, 4.26x, 4.56x over three runs, and under the directory's parallel
+  // workers one run put the scaled minimum at 32.519 ms against an unmoved live
+  // minimum of 3.666 ms — 8.87x, a failure against the 8x allowance produced
+  // entirely by when each half was timed. Interleaved, a round that is preempted
+  // is preempted in both halves and its ratio stays honest, while the minimum
+  // over rounds keeps the cleanest round's verdict. The ALLOWANCE is untouched
+  // at AC-5's 8x, and a quadratic rule still fails: its per-round ratio is ~16x
+  // in every round, so the minimum over rounds is ~16x too.
   it("costs no more than eight times as much at four times the piece count", () => {
-    const liveMinimum = minimumMs(liveGrammar());
+    const liveGram = liveGrammar();
     const scaledTree = buildScaledLiveShapeTree(SCALE_FACTOR);
     const scaledGrammar = buildConstructionGrammar({
       pieces: scaledTree.pieces,
@@ -98,16 +101,45 @@ describe("layout at the largest realistic volume (AC-5)", () => {
     expect(scaledLaid.pieces.length).toBeGreaterThanOrEqual(
       SCALE_FACTOR * LIVE_SHAPE.subtreePieceCount,
     );
-    const scaledMinimum = minimumMs(scaledGrammar);
+
+    layoutConstruction(liveGram);
+    layoutConstruction(scaledGrammar);
+    const liveSamples: number[] = [];
+    const scaledSamples: number[] = [];
+    const ratios: number[] = [];
+    for (let i = 0; i < REPEATS; i += 1) {
+      const liveStarted = performance.now();
+      layoutConstruction(liveGram);
+      const live = performance.now() - liveStarted;
+      const scaledStarted = performance.now();
+      layoutConstruction(scaledGrammar);
+      const scaled = performance.now() - scaledStarted;
+      liveSamples.push(live);
+      scaledSamples.push(scaled);
+      ratios.push(scaled / Math.max(live, 1e-6));
+    }
+    const liveMinimum = Math.min(...liveSamples);
+    const scaledMinimum = Math.min(...scaledSamples);
+    const ratio = Math.min(...ratios);
     // eslint-disable-next-line no-console
     console.log(
       `AC-5 linearity oracle: ${scaledLaid.pieces.length} pieces at ` +
         `${scaledMinimum.toFixed(3)} ms against ${liveMinimum.toFixed(3)} ms for ` +
-        `${LIVE_SHAPE.pieceCount}; ratio ${(scaledMinimum / Math.max(liveMinimum, 1e-6)).toFixed(2)}x.`,
+        `${LIVE_SHAPE.pieceCount}; ratio ${ratio.toFixed(2)}x (minimum of ` +
+        `${REPEATS} interleaved rounds).`,
     );
-    expect(scaledMinimum).toBeLessThanOrEqual(
-      Math.max(LINEARITY_ALLOWANCE * liveMinimum, NOISE_FLOOR_MS),
-    );
+    expect(ratios).toHaveLength(REPEATS);
+    // The noise floor applies to the absolute scaled timing: below it the
+    // quotient is a reading of the clock's resolution rather than of the
+    // layout, so the statement that still means something is the absolute one.
+    // Written as a branch with BOTH sides asserting, never as a guard that can
+    // leave the test with nothing to say. Measured today: 15.0-16.5 ms, well
+    // above the 4 ms floor, so the ratio is the branch that runs.
+    if (scaledMinimum > NOISE_FLOOR_MS) {
+      expect(ratio).toBeLessThanOrEqual(LINEARITY_ALLOWANCE);
+    } else {
+      expect(scaledMinimum).toBeLessThanOrEqual(NOISE_FLOOR_MS);
+    }
   });
 
   // BREAK: a layout that got fast by emitting less is not fast. The oracle above
