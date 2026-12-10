@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from loregarden.agents.prompt_blocks import ROLE_BODY_CAP
+from loregarden.agents.prompt_blocks import ROLE_BODY_CAP, PromptTruncation, titled_block
 from loregarden.agents.registry import get_agent
 from loregarden.core.agent_groups import combined_gate_def, group_span
 from loregarden.models.domain import AgentRun, Ticket, WorkflowStageDef
@@ -30,7 +30,7 @@ def _gate_lines(stage: WorkflowStageDef) -> list[str]:
 
 def _role_body(session: Session, agent_id: str) -> str:
     config = studio_agent_config(session, agent_id) or get_agent(agent_id) or {}
-    return str(config.get("role_body") or "")[:ROLE_BODY_CAP]
+    return str(config.get("role_body") or "")
 
 
 def _step_lines(
@@ -39,6 +39,7 @@ def _step_lines(
     step: WorkflowStageDef,
     position: str,
     agent_context_dir: Path,
+    truncations: list[PromptTruncation],
 ) -> list[str]:
     agent_id, skill_name = resolve_stage_execution(ticket, step)
     skill_body = (
@@ -57,7 +58,12 @@ def _step_lines(
         lines += ["#### Brief", step.stage_brief]
     if skill_body:
         lines += ["#### Skill", skill_body]
-    lines += ["#### Role", _role_body(session, agent_id)]
+    lines += titled_block(
+        "#### Role",
+        _role_body(session, agent_id),
+        cap=ROLE_BODY_CAP,
+        truncations=truncations,
+    )
     return lines
 
 
@@ -67,8 +73,13 @@ def build_group_steps_block(
     run: AgentRun,
     stages: list[WorkflowStageDef],
     agent_context_dir: Path,
+    truncations: list[PromptTruncation],
 ) -> list[str]:
-    """The grouped-steps prompt lines for a group run; `[]` for an ungrouped run."""
+    """The grouped-steps prompt lines for a group run; `[]` for an ungrouped run.
+
+    A covered step's role past `ROLE_BODY_CAP` is cut at a section boundary and
+    recorded in `truncations`, never sliced silently.
+    """
     covered = run_covered_keys(run)
     if not covered:
         return []
@@ -93,5 +104,7 @@ def build_group_steps_block(
         *_gate_lines(combined),
     ]
     for index, key in enumerate(covered, start=1):
-        lines += _step_lines(session, ticket, by_key[key], f"{index} of {count}", agent_context_dir)
+        lines += _step_lines(
+            session, ticket, by_key[key], f"{index} of {count}", agent_context_dir, truncations
+        )
     return lines
