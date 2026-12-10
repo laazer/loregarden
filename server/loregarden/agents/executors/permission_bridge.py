@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from sqlmodel import Session
 
 if TYPE_CHECKING:
-    from loregarden.services.run_stream_sink import RunStreamSink
+    from loregarden.services.runs.run_stream_sink import RunStreamSink
 from loregarden.agents.cli_adapters import CliInvocation, invocation_env
 from loregarden.agents.executors.approval_resolution import (
     ApprovalResolution,
@@ -76,10 +76,10 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.permission_allowlist import is_permission_allowed
 from loregarden.services.rate_limit import rate_limit_denial
 from loregarden.services.rework_feedback import record_reroute_exhausts_budget
-from loregarden.services.run_cancellation import cancel_requested
-from loregarden.services.run_errors import TIMEOUT_HARD_CAP_MULTIPLIER, agent_timeout_message
-from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_steering import (
+from loregarden.services.runs.run_cancellation import cancel_requested
+from loregarden.services.runs.run_errors import TIMEOUT_HARD_CAP_MULTIPLIER, agent_timeout_message
+from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs.run_steering import (
     POLL_INTERVAL_SECONDS,
     mark_delivered,
     pending_messages,

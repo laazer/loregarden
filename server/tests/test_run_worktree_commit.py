@@ -23,7 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
-from loregarden.services.run_worktree_commit import (
+from loregarden.services.runs.run_worktree_commit import (
     WorktreeCommitSkip,
     commit_succeeded_run_worktree,
 )
@@ -288,7 +288,7 @@ def test_leftover_dirt_after_false_sets_error(session, repo: Path):
     _dirty(tree)
 
     with patch(
-        "loregarden.services.run_worktree_commit.commit_paths_in",
+        "loregarden.services.runs.run_worktree_commit.commit_paths_in",
         return_value=False,
     ):
         result = commit_succeeded_run_worktree(session, ticket, run)
@@ -361,7 +361,7 @@ def test_uncommitted_at_landing_runtimeerror_sets_error(session, repo: Path):
     session.commit()
 
     with patch(
-        "loregarden.services.run_worktree_commit.uncommitted_at_landing",
+        "loregarden.services.runs.run_worktree_commit.uncommitted_at_landing",
         side_effect=RuntimeError("git ls-files failed in the ticket worktree"),
     ):
         result = commit_succeeded_run_worktree(session, ticket, run)
@@ -437,7 +437,7 @@ def test_missing_workspace_skips_not_ticket_worktree(session, repo: Path):
     _dirty(tree)
 
     with patch(
-        "loregarden.services.run_worktree_commit.workspace_for_ticket",
+        "loregarden.services.runs.run_worktree_commit.workspace_for_ticket",
         return_value=None,
     ):
         result = commit_succeeded_run_worktree(session, ticket, run)
@@ -502,7 +502,7 @@ def test_live_writer_beats_uncommitted_runtimeerror(session, repo: Path):
     _dirty(tree)
 
     with patch(
-        "loregarden.services.run_worktree_commit.uncommitted_at_landing",
+        "loregarden.services.runs.run_worktree_commit.uncommitted_at_landing",
         side_effect=RuntimeError("git ls-files failed in the ticket worktree"),
     ):
         result = commit_succeeded_run_worktree(session, ticket, run)

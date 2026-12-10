@@ -106,9 +106,9 @@ from loregarden.services.rework_feedback import (
 )
 from loregarden.services.rework_pause import file_rework_pause
 from loregarden.services.rework_routing import handoff_target, owner_of_finding, same_stage_agent
-from loregarden.services.run_failure import classify_run_failure
-from loregarden.services.run_log_stream import finalize_run_log_artifact
-from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.runs.run_failure import classify_run_failure
+from loregarden.services.runs.run_log_stream import finalize_run_log_artifact
+from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.spec_snapshot import record_spec_drift
 from loregarden.services.stage_report import (
     StageReport,

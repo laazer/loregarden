@@ -521,7 +521,7 @@ class AgentRun(SQLModel, table=True):
     #: got to do the work (a CLI usage limit, auth, a spawn failure, loregarden's
     #: own crash), `WORK` when it did and the result was refused, `CONFLICT` when
     #: its checkout could not take its target. Written with the status by
-    #: `services.run_failure.set_run_status`, the only writer of FAILED; the
+    #: `services.runs.run_failure.set_run_status`, the only writer of FAILED; the
     #: integration merge turn's attempt budget counts only `WORK`
     #: (lg-milestone-that-959). Null on any other status.
     failure_kind: BlockKind | None = Field(
@@ -592,7 +592,7 @@ class AgentRun(SQLModel, table=True):
     #: The spec this run was given, and its sha256; "" is no record (`spec_snapshot`).
     spec_snapshot_json: str = ""
     spec_hash: str = ""
-    #: Renewed by the thread supervising this run; see services/run_lease.
+    #: Renewed by the thread supervising this run; see services/runs/run_lease.
     #: Null means never renewed, which reads as the run's start time.
     last_seen_at: datetime | None = None
     # Cooperative stop: set by the API, observed by the permission bridge /
@@ -617,7 +617,7 @@ class AgentRun(SQLModel, table=True):
     # never will, a local adapter reports none, and a run killed mid-flight may
     # never print its usage block. SUM skips NULL and COUNT(col) counts only the
     # measured rows, so an unmeasured run drops out of a cost aggregate instead
-    # of quietly deflating it — see `services.run_token_usage`.
+    # of quietly deflating it — see `services.runs.run_token_usage`.
     # Characters in the rendered stage prompt at dispatch. Chars, not tokens:
     # this is exact and free, whereas a token count here would be a second
     # estimate of something the provider already reports below. Read alongside

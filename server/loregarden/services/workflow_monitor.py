@@ -63,7 +63,7 @@ from loregarden.services.orchestration_profile import (
     MonitorConfig,
     resolve_orchestration_profile,
 )
-from loregarden.services.run_duration_stats import (
+from loregarden.services.runs.run_duration_stats import (
     MIN_SAMPLES,
     DurationStats,
     cached_duration_stats,

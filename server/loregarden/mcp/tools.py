@@ -90,7 +90,7 @@ from loregarden.mcp.visual_qa_tools import VISUAL_QA_TOOL_DEFINITIONS
 from loregarden.services.evidence import EVIDENCE_KINDS
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.run_resolution import (
+from loregarden.services.runs.run_resolution import (
     TICKET_RUN_ID_DESCRIPTION,
     attributed_agent_run_id,
     resolve_run_ref,

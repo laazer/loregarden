@@ -21,7 +21,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services.run_duration_stats import DurationStats
+from loregarden.services.runs.run_duration_stats import DurationStats
 from loregarden.services.ticket_tree_estimate import TicketTreeEstimator
 from sqlalchemy import update
 from sqlmodel import Session

@@ -22,7 +22,7 @@ What it flags, on changed lines only (diff-scoped like its siblings):
 - **fail-in-place** — a function that both marks a run's usage interrupted
   (``ensure_terminal_usage_status(..., interrupted=True)``) and sets it FAILED
   (``set_run_status(..., RunStatus.FAILED, ...)``): failing a run outside
-  ``complete_run`` by hand. Use ``loregarden.services.run_failure.fail_run_in_place``.
+  ``complete_run`` by hand. Use ``loregarden.services.runs.run_failure.fail_run_in_place``.
 
 Each rule's own home is exempt, and so are tests, which keep their own literal
 oracles and set the switches. Waive a finding with
@@ -213,7 +213,7 @@ def _fail_in_place(node: ast.AST, _parents: dict[ast.AST, ast.AST]) -> str | Non
     if any(_marks_interrupted(c) for c in calls) and any(_sets_failed(c) for c in calls):
         return (
             f"`{node.name}` fails a run row by hand; "
-            "use loregarden.services.run_failure.fail_run_in_place"
+            "use loregarden.services.runs.run_failure.fail_run_in_place"
         )
     return None
 
@@ -245,7 +245,7 @@ RULES = (
     ),
     Rule(
         "fail-in-place",
-        ("loregarden", "services", "run_failure.py"),
+        ("loregarden", "services", "runs", "run_failure.py"),
         _fail_in_place,
         ("ensure_terminal_usage_status",),
     ),

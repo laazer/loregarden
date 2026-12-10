@@ -15,8 +15,8 @@ from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import OrchestrationProfile
-from loregarden.services.run_interruption import SUPERSEDED_RUN_MESSAGE
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_interruption import SUPERSEDED_RUN_MESSAGE
+from loregarden.services.runs.run_service import (
     INTERRUPTED_RUN_MESSAGE,
     STRANDED_STAGE_MESSAGE,
     RunService,
@@ -487,7 +487,7 @@ def test_a_failure_in_the_tail_blocks_the_stage_when_the_ticket_is_readable(isol
         run = orch.start_run(ticket, stage_key="testing")
 
         with mock.patch(
-            "loregarden.services.run_completion.advance_stage_after_run",
+            "loregarden.services.runs.run_completion.advance_stage_after_run",
             side_effect=ValueError("routing blew up"),
         ):
             orch.complete_run(run, status=RunStatus.SUCCEEDED, stdout="")

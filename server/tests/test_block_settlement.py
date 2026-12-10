@@ -156,7 +156,7 @@ def test_a_clean_exit_with_no_stage_report_is_settled_without_advancing_the_stag
     is the stage reaching DONE on a report nobody produced.
     """
     from loregarden.services.orchestration import OrchestrationService
-    from loregarden.services.run_completion import advance_stage_after_run
+    from loregarden.services.runs.run_completion import advance_stage_after_run
 
     ticket, orch_run, _ = review_ticket
     orch = OrchestrationService(db_session)
@@ -197,7 +197,7 @@ def test_the_repair_turn_is_told_what_the_failed_run_said_last(db_session: Sessi
     carries them, with the run that said them.
     """
     from loregarden.services.orchestration import OrchestrationService
-    from loregarden.services.run_completion import advance_stage_after_run
+    from loregarden.services.runs.run_completion import advance_stage_after_run
 
     ticket, orch_run, _ = review_ticket
     last_words = "Full server suite is running under a capacity lease; I'll report once it lands."
@@ -308,7 +308,7 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/ci_autofix_dispatch.py:block_for_ci": (
         "delegates: artifact_service.block_ticket_for_unresolved_blocker"
     ),
-    "services/run_boundary.py:block_at_run_boundary": (
+    "services/runs/run_boundary.py:block_at_run_boundary": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
     "services/builtin_orchestrator.py:_run_parallel_stage_or_stop": (
@@ -342,18 +342,18 @@ BLOCK_WRITERS: dict[str, str] = {
     ),
     "services/parallel_stage.py:_route_parallel_stage_failures": "settles",
     "services/parallel_stage.py:reconcile_parallel_stage": "settles",
-    "services/run_completion.py:_reroute_or_block_for_rework": "settles",
-    "services/run_completion.py:settle_stage_after_failed_completion": "settles",
-    "services/run_completion.py:_block_for_usage_limit": "settles",
-    "services/run_completion.py:_parked_for_network": "settles",
-    "services/run_completion.py:_settled_by_provider_fallback": "settles",
-    "services/run_completion.py:_advance_clean_exit": "settles",
-    "services/run_completion.py:_held_for_operation_criteria": "settles",
-    "services/run_completion.py:_rearmed_for_transient_retry": "settles",
-    "services/run_completion.py:advance_stage_after_run": "settles",
-    "services/run_completion.py:_block_on_report": "settles",
-    "services/run_service.py:settle_stranded_stages": "settles",
-    "services/run_service.py:_hold_idle_ticket": "delegates: orchestration_callbacks.block_ticket",
+    "services/runs/run_completion.py:_reroute_or_block_for_rework": "settles",
+    "services/runs/run_completion.py:settle_stage_after_failed_completion": "settles",
+    "services/runs/run_completion.py:_block_for_usage_limit": "settles",
+    "services/runs/run_completion.py:_parked_for_network": "settles",
+    "services/runs/run_completion.py:_settled_by_provider_fallback": "settles",
+    "services/runs/run_completion.py:_advance_clean_exit": "settles",
+    "services/runs/run_completion.py:_held_for_operation_criteria": "settles",
+    "services/runs/run_completion.py:_rearmed_for_transient_retry": "settles",
+    "services/runs/run_completion.py:advance_stage_after_run": "settles",
+    "services/runs/run_completion.py:_block_on_report": "settles",
+    "services/runs/run_service.py:settle_stranded_stages": "settles",
+    "services/runs/run_service.py:_hold_idle_ticket": "delegates: orchestration_callbacks.block_ticket",
     "services/queue_repair_settle.py:reblock_settled": (
         "exempt: it restores a block that was already settled when it first blocked, with the "
         "kind recorded then; the lane hold that re-armed it was that settlement's repair, and "

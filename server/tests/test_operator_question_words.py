@@ -54,7 +54,7 @@ def _stored_question(asked: Approval) -> str:
 
 
 def _resolve(session: Session, asked: Approval, *, words: str = "") -> None:
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         ApprovalService(session).resolve(
             asked.id, approved=True, answers={_stored_question(asked): REJECT}, response_text=words
         )
@@ -88,7 +88,7 @@ def test_the_words_go_with_the_pick_and_the_override_confirms_none_of_the_guess(
 def test_words_beside_the_default_are_delivered_as_an_override(db_session, ticket):
     asked = _ask(db_session, ticket)
 
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         ApprovalService(db_session).resolve(
             asked.id, approved=True, answers={QUESTION: APPROVE}, response_text="and silver buckle"
         )

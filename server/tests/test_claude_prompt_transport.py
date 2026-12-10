@@ -43,7 +43,11 @@ from loregarden.services.launch_length_invariant import (
     TMUX_REFUSED_LENGTH,
     tickets_blocked_by_a_refused_launch,
 )
-from loregarden.services.run_output_files import RunOutputPaths, wrap_for_files, write_prompt_file
+from loregarden.services.runs.run_output_files import (
+    RunOutputPaths,
+    wrap_for_files,
+    write_prompt_file,
+)
 from loregarden.testing.factories import make_artifact, make_ticket, make_workspace
 from sqlmodel import Session
 

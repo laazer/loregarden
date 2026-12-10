@@ -51,8 +51,8 @@ from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.finding_bar import is_judging
 from loregarden.services.rework_resume import record_cli_session, session_id_of
-from loregarden.services.run_concurrency import new_run_code
-from loregarden.services.run_failure import set_run_status
+from loregarden.services.runs.run_concurrency import new_run_code
+from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.session_prompt import read_session_prompt, session_prompt_path
 from loregarden.services.stage_report import result_envelope
 from loregarden.services.workflow_service import resolve_ticket_stages

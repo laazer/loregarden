@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from loregarden.db.session import engine
 from loregarden.models.domain import AgentRun
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
-from loregarden.services.run_lease import run_is_locally_supervised
+from loregarden.services.runs.run_lease import run_is_locally_supervised
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

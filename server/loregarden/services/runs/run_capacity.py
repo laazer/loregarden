@@ -70,8 +70,8 @@ from loregarden.services.docker_leases import (
 )
 from loregarden.services.orchestration_capacity import parent_lease_for
 from loregarden.services.provider_fallback import resolve_dispatch_choice
-from loregarden.services.run_cancellation import cancel_requested
-from loregarden.services.run_wait_log import RunWaitLog
+from loregarden.services.runs.run_cancellation import cancel_requested
+from loregarden.services.runs.run_wait_log import RunWaitLog
 from loregarden.services.stage_docker_capacity import stage_docker_capacity
 from sqlmodel import Session
 

@@ -25,7 +25,7 @@ import threading
 from loregarden.models.domain import AgentRun, ProcessState
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.process_identity import liveness
-from loregarden.services.run_lease import RENEWAL_INTERVAL_SECONDS, renew_agent_run_lease
+from loregarden.services.runs.run_lease import RENEWAL_INTERVAL_SECONDS, renew_agent_run_lease
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ def _supervise(run_id: str, interval_seconds: float) -> None:
     settle, which is the honest fallback, but only if somebody can find out it
     happened.
     """
-    from loregarden.services import run_resupervise
+    from loregarden.services.runs import run_resupervise
 
     try:
         run_resupervise.resupervise(run_id, interval_seconds=interval_seconds)
@@ -108,7 +108,7 @@ def reattach_surviving_runs(
 
     Called before the boot reapers, which skip these runs on the strength of the
     same predicate. Each adopted run gets a daemon thread that RESUMES it — see
-    `services.run_resupervise`. A thread that only renewed the lease was the
+    `services.runs.run_resupervise`. A thread that only renewed the lease was the
     half-measure this replaced: the agent finished, nothing read its exit status
     or its stage report, and the row settled at the lease boundary as
     un-supervised, so the stage never completed, committed or routed.

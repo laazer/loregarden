@@ -18,8 +18,8 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Artifact, RunLogLine, RunStatus, Ticket
-from loregarden.services import run_log_stream
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs import run_log_stream
+from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, select
 from tests.factories import make_agent_run

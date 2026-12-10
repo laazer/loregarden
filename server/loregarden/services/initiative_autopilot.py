@@ -107,11 +107,11 @@ from loregarden.services.initiative_service import load_plan_root
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.queue_lanes import QueueLaneService, least_busy_lane
 from loregarden.services.queue_repair import prepare_rerun
-from loregarden.services.run_concurrency import (
+from loregarden.services.runnable_readiness import held_sentence
+from loregarden.services.runs.run_concurrency import (
     find_active_orchestration_run,
     find_driving_ancestor,
 )
-from loregarden.services.runnable_readiness import held_sentence
 from loregarden.services.ticket_tags import load_tags, serialize_tags
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, col, select

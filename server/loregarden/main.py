@@ -106,8 +106,8 @@ from loregarden.services.reconcile_timer import start_reconcile_loop
 from loregarden.services.reconciliation import reconcile_once
 from loregarden.services.reference_survey.feeder import start_survey_loop
 from loregarden.services.reference_survey.research_scheduler import start_research_schedule_loop
-from loregarden.services.run_reattach import reattach_surviving_runs
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_reattach import reattach_surviving_runs
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     fail_interrupted_runs,
     settle_stranded_stages,

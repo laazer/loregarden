@@ -36,8 +36,8 @@ from loregarden.services.external_harness import (
     finish_external_stage,
     start_external_orchestration,
 )
-from loregarden.services.run_concurrency import orchestration_lease_expired
-from loregarden.services.run_service import settle_expired_orchestration_leases
+from loregarden.services.runs.run_concurrency import orchestration_lease_expired
+from loregarden.services.runs.run_service import settle_expired_orchestration_leases
 from loregarden.services.ticket_service import TicketService
 
 

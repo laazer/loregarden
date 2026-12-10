@@ -13,7 +13,7 @@ from uuid import uuid4
 import pytest
 from loregarden.models.domain import AgentRun, RunLogLine, RunStatus, Workspace
 from loregarden.services.queue_status import _attach_activity
-from loregarden.services.run_latest_activity import ACTIVITY_CHARS, latest_activity
+from loregarden.services.runs.run_latest_activity import ACTIVITY_CHARS, latest_activity
 from sqlmodel import Session
 
 #: The clock the module reads, frozen so a quiet span is an exact number, not a range.
@@ -22,7 +22,7 @@ NOW = datetime(2026, 12, 2, 20, 0, tzinfo=UTC)
 
 @pytest.fixture(autouse=True)
 def frozen_clock():
-    with patch("loregarden.services.run_latest_activity.utcnow", return_value=NOW):
+    with patch("loregarden.services.runs.run_latest_activity.utcnow", return_value=NOW):
         yield
 
 

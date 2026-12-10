@@ -156,7 +156,7 @@ def test_approving_gate_with_rework_route_triggers_resume(db_session: Session, m
     Run/Agents Assemble click."""
     calls: list[str] = []
     monkeypatch.setattr(
-        "loregarden.services.run_service.schedule_orchestration",
+        "loregarden.services.runs.run_service.schedule_orchestration",
         lambda ticket_id, **kwargs: calls.append(ticket_id),
     )
     ticket, instance, stages, approval = _setup_playtest_ticket(db_session)
@@ -181,7 +181,7 @@ def test_plain_approve_resumes_the_workflow(db_session: Session, monkeypatch):
     """
     calls: list[str] = []
     monkeypatch.setattr(
-        "loregarden.services.run_service.schedule_orchestration",
+        "loregarden.services.runs.run_service.schedule_orchestration",
         lambda ticket_id, **kwargs: calls.append(ticket_id),
     )
     ticket, instance, stages, approval = _setup_playtest_ticket(db_session)
@@ -197,7 +197,7 @@ def test_reject_with_explicit_route_does_not_trigger_resume(db_session: Session,
     before the operator would want it to run again."""
     calls: list[str] = []
     monkeypatch.setattr(
-        "loregarden.services.run_service.schedule_orchestration",
+        "loregarden.services.runs.run_service.schedule_orchestration",
         lambda ticket_id, **kwargs: calls.append(ticket_id),
     )
     ticket, instance, stages, approval = _setup_playtest_ticket(db_session)

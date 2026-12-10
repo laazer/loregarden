@@ -15,10 +15,10 @@ import pathlib
 
 import pytest
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus
-from loregarden.services import run_failure
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.pre_spawn_failure_invariant import PRE_SPAWN_FAILURES_ARE_NOT_WORK
-from loregarden.services.run_failure import (
+from loregarden.services.runs import run_failure
+from loregarden.services.runs.run_failure import (
     CHECKOUT_FAILED_PREFIX,
     PRE_SPAWN_FAILURE_PREFIXES,
     RUN_SETUP_FAILED_PREFIX,
@@ -29,7 +29,7 @@ from loregarden.services.run_failure import (
     classify_run_failure,
     set_run_status,
 )
-from loregarden.services.run_failure_invariant import (
+from loregarden.services.runs.run_failure_invariant import (
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     classify_failed_runs,
     failed_runs_without_a_kind,
@@ -39,7 +39,7 @@ from tests.factories import make_agent_run, make_workspace
 from tests.source_ast import parse_path, parse_source
 
 _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
-_HELPER = "services/run_failure.py"
+_HELPER = "services/runs/run_failure.py"
 
 #: Every function that settles a run as FAILED itself (rather than handing a
 #: FAILED result to `complete_run`). Each must reach `set_run_status`.
@@ -51,9 +51,9 @@ _KNOWN_WRITERS = (
     ("services/branch_triage_run_service.py", "_settle"),
     ("services/integration_merge_agent.py", "_finish_run"),
     ("services/orchestration.py", "complete_run"),
-    ("services/run_resupervise.py", "_complete"),
+    ("services/runs/run_resupervise.py", "_complete"),
     # The chat reapers and the triage cancel fail their runs through this.
-    ("services/run_failure.py", "fail_run_in_place"),
+    ("services/runs/run_failure.py", "fail_run_in_place"),
     ("services/triage_run_service.py", "_finish"),
     ("services/triage_run_service.py", "execute_triage_turn_background"),
 )
