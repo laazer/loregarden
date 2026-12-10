@@ -168,6 +168,9 @@ def _commit_before_pass(
     """
     if is_parallel_stage(stage) or claim_from_tool_outcome(outcome) is not StageReportStatus.PASS:
         return
+    # The commit's hooks take minutes. What is staged by now (`complete_stage`'s
+    # lease touch, nothing of the verdict) must not hold the write lock across them.
+    session.commit()
     commit = commit_succeeded_run_worktree(session, ticket, run)
     if commit.error:
         raise ValueError(
