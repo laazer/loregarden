@@ -206,16 +206,44 @@ function anchorOf(pieceKey: string): Anchor {
   };
 }
 
-function emptyResult(floatingKeys: readonly string[]): ConstructionLayoutResult {
-  return {
-    pieces: [],
-    byKey: new Map(),
-    rootBounds: { ...ZERO_BOX },
-    bounds: { ...ZERO_BOX },
-    hiddenKeys: [],
-    floatingKeys: [...floatingKeys].sort(),
-    overlaps: { count: 0, pairs: [] },
-  };
+/**
+ * The floating strip, for every key the grammar floated.
+ *
+ * Extracted so there is ONE site that places it, and so no path can reach the
+ * result without having placed it. The defect this shape makes unreachable: the
+ * degenerate-structure answer used to be an early `return` taken BEFORE the
+ * strip was placed, so a floating piece alongside an empty structure was named
+ * on `floatingKeys` and got no placement at all — `byKey` held no entry and
+ * `bounds` was zero-extent. That is UX-4's own failure mode ("never at the
+ * origin where it stacks invisibly under it") one step further on: -2896 held a
+ * key it had been told to list by name, with no geometry to draw it with, so a
+ * transport data defect became invisible rather than unmissable. UX-4's empty
+ * half and its floating half are INDEPENDENT claims about the same call, and a
+ * result that satisfies one by discarding the other satisfies neither.
+ *
+ * A piece's offset is its OWN anchor and never its index in the input array,
+ * which is what keeps AC-1's shuffle byte-identical and what gives two floating
+ * pieces two different positions.
+ */
+function placeFloatingStrip(grammar: ConstructionGrammarResult): {
+  keys: string[];
+  positionOf: Map<string, { x: number; y: number }>;
+  ownBoxOf: Map<string, Box>;
+} {
+  const keys = [...grammar.floatingKeys].sort(compareKeys);
+  const positionOf = new Map<string, { x: number; y: number }>();
+  const ownBoxOf = new Map<string, Box>();
+  for (const key of keys) {
+    const piece = grammar.byKey.get(key);
+    if (piece === undefined) continue;
+    const anchor = anchorOf(key);
+    const side = Math.sqrt(piece.volume);
+    const x = FRAME_SIDE + FLOAT_GAP + anchor.u * FRAME_SIDE;
+    const y = anchor.v * FRAME_SIDE;
+    positionOf.set(key, { x, y });
+    ownBoxOf.set(key, { x, y, width: side, height: side });
+  }
+  return { keys, positionOf, ownBoxOf };
 }
 
 function unionBoxes(boxes: readonly Box[]): Box {
@@ -288,7 +316,14 @@ export function layoutConstruction(
   const supporting = options.supporting ?? [];
   const collapsedKeys = options.collapsedKeys ?? [];
 
-  if (grammar.pieces.length === 0) return emptyResult(grammar.floatingKeys);
+  // NO EARLY RETURN, for any degenerate input. The empty piece set, the
+  // childless root and the set in which every piece floats all fall through to
+  // the single assembly at the end of this function. An early return for a
+  // degenerate STRUCTURE is exactly what dropped the floating strip, because
+  // the strip is placed further down the function than the degeneracy was
+  // detected. What a degenerate structure suppresses is the STRUCTURAL half
+  // only, and it suppresses it by emptying `placedStructural` rather than by
+  // leaving the function.
 
   // A piece is laid out in the nested frame space when it is not floating and
   // its parent chain is intact. A piece whose parent is absent, or is itself
@@ -319,13 +354,21 @@ export function layoutConstruction(
   // UX-4 — a root with no children is the EMPTY state, not a one-brick
   // structure: `init-pre-tinkercg-3` is 1 of 7 live initiatives and has 0
   // subtree pieces, so -2896 draws its own empty state instead of a blank pane.
-  const frameRoots = structural
+  // An empty piece set reaches the same answer by the same arithmetic, with no
+  // branch of its own: no structural piece means no frame root, no footprint,
+  // and a zero-extent `rootBounds` out of `unionBoxes([])`.
+  //
+  // The flag suppresses the STRUCTURAL half and nothing else. A set in which
+  // every piece floats is degenerate here too — `structural` is empty, so there
+  // is no root under any reading, which is not "a root with no children" — and
+  // its floating pieces are still placed. That is the whole reason this is a
+  // flag and not a return.
+  const structureIsDegenerate = structural.length <= 1 && childrenOf.size === 0;
+  const placedStructural = structureIsDegenerate ? [] : structural;
+  const frameRoots = placedStructural
     .filter((piece) => (layoutParentOf.get(piece.pieceKey) ?? null) === null)
     .map((piece) => piece.pieceKey)
     .sort(compareKeys);
-  if (structural.length <= 1 && childrenOf.size === 0) {
-    return emptyResult(grammar.floatingKeys);
-  }
 
   const layers = supportLayers(supporting);
   const positionOf = new Map<string, { x: number; y: number }>();
@@ -367,41 +410,31 @@ export function layoutConstruction(
     }
   }
 
-  // UX-4 — a floating piece goes in a deterministic strip BEYOND the root
-  // frame's far edge, never at the origin where it stacks invisibly under the
-  // structure. The offset is the piece's OWN anchor and never its index in the
-  // input array, which is what keeps AC-1's shuffle byte-identical and what
-  // gives two floating pieces two different positions.
+  // UX-4's floating half, placed by the one function that places it. The
+  // guarantee it carries, and the volume at which that guarantee stops holding:
   //
-  // UX-4 guarantees a floating box "cannot overlap `rootBounds` at any volume
-  // the strip is sized for" and names no such volume. It is 289: the strip's
-  // near edge is `FRAME_SIDE + FLOAT_GAP` = 17 and the root's own box is the
-  // square of side `sqrt(volume)`, so the structure reaches the strip at a
-  // counted volume of 17^2. The largest live initiative carries 262, which is
-  // 27 counted leaves of headroom — about 10% — on a number that grows every
-  // time a ticket is filed. Published as a number by `layoutEdges.test.ts`'s
-  // "keeps the floating strip clear of the structure, with the margin named",
-  // so a growing initiative trips a test rather than a drawing nobody is
-  // looking at. 0 of 580 live subtree pieces float today, so the crossing has
-  // no symptom on the surface.
+  // UX-4 says a floating box "cannot overlap `rootBounds` at any volume the
+  // strip is sized for" and names no such volume. It is 289: the strip's near
+  // edge is `FRAME_SIDE + FLOAT_GAP` = 17 and the root's own box is the square
+  // of side `sqrt(volume)`, so the structure reaches the strip at a counted
+  // volume of 17^2. The largest live initiative carries 262, which is 27
+  // counted leaves of headroom — about 10% — on a number that grows every time
+  // a ticket is filed. Published as a number by `layoutEdges.test.ts`'s "keeps
+  // the floating strip clear of the structure, with the margin named", so a
+  // growing initiative trips a test rather than a drawing nobody is looking at.
+  // 0 of 580 live subtree pieces float today, so the crossing has no symptom on
+  // the surface.
   // ceiling: 289 counted leaves, at which the root's own box reaches the floating strip's near edge (live 262) — upgrade: scale the strip's offset off the root's own box side instead of FRAME_SIDE, which is a change to geometry -2896 renders and so belongs with a measurement rather than here
-  const floatingKeys = [...grammar.floatingKeys].sort(compareKeys);
-  for (const key of floatingKeys) {
-    const piece = grammar.byKey.get(key);
-    if (piece === undefined) continue;
-    const anchor = anchorOf(key);
-    const side = Math.sqrt(piece.volume);
-    const x = FRAME_SIDE + FLOAT_GAP + anchor.u * FRAME_SIDE;
-    const y = anchor.v * FRAME_SIDE;
-    positionOf.set(key, { x, y });
-    ownBoxOf.set(key, { x, y, width: side, height: side });
-  }
+  const floating = placeFloatingStrip(grammar);
+  const floatingKeys = floating.keys;
+  for (const [key, position] of floating.positionOf) positionOf.set(key, position);
+  for (const [key, box] of floating.ownBoxOf) ownBoxOf.set(key, box);
 
   // Bottom-up, mirroring `rollUpVolume`: a piece's footprint is its own box
   // unioned with its COUNTED children's footprints, an abandoned child excluded
   // by the same rule `volume.ts` already uses. A childless piece's footprint is
   // its own box. Deepest first, so a child is always folded before its parent.
-  const byDepthThenKey = [...structural].sort(
+  const byDepthThenKey = [...placedStructural].sort(
     (a, b) => a.depth - b.depth || compareKeys(a.pieceKey, b.pieceKey),
   );
   const footprintOf = new Map<string, Box>();
@@ -423,13 +456,23 @@ export function layoutConstruction(
   // widens it to the floating strip. Both are read off the uncollapsed fold, so
   // collapsing a key — including the root — changes what is DRAWN and never the
   // structure's own extent.
-  const rootBounds = unionBoxes(
-    structural.map((piece) => footprintOf.get(piece.pieceKey) ?? { ...ZERO_BOX }),
+  //
+  // `bounds` is the union of the emitted FOOTPRINTS, not of `rootBounds` with
+  // the strip. The two are identical whenever a structure was placed, because
+  // `rootBounds` IS the union of those same structural footprints. They differ
+  // in exactly the case this round fixed: with a degenerate structure
+  // `rootBounds` is a zero-extent box AT THE ORIGIN, and folding that box in
+  // would stretch `bounds` from the origin out to the strip — reporting a
+  // 17-wide panel for a drawing that holds one floating leaf. What UX-4 wants
+  // there is the strip's own extent.
+  const structuralFootprints = placedStructural.map(
+    (piece) => footprintOf.get(piece.pieceKey) ?? { ...ZERO_BOX },
   );
-  const bounds = unionBoxes([
-    rootBounds,
-    ...floatingKeys.map((key) => footprintOf.get(key) ?? { ...ZERO_BOX }),
-  ]);
+  const floatingFootprints = floatingKeys.map(
+    (key) => footprintOf.get(key) ?? { ...ZERO_BOX },
+  );
+  const rootBounds = unionBoxes(structuralFootprints);
+  const bounds = unionBoxes([...structuralFootprints, ...floatingFootprints]);
 
   // The detail level. A collapsed piece keeps the footprint it has when
   // `collapsedKeys` is empty; its descendants are omitted from `pieces` and
@@ -469,10 +512,10 @@ export function layoutConstruction(
   // overlap; moving one to avoid the other IS the defect AC-2 forbids, so the
   // collisions are emitted instead of being quietly fixed.
   //
-  // Ancestor/descendant pairs are EXCLUDED: the footprint fold nests one inside
-  // the other by construction, so on the live shape every one of ~570 such
-  // pairs overlaps, and reporting them would bury the handful an operator can
-  // actually act on.
+  // Ancestor/descendant pairs do not arise: the reported set is pieces that
+  // SHARE A PARENT, and the footprint fold nests a piece inside its ancestors
+  // by construction, so the scope excludes them with no filter needed. Measured
+  // rather than assumed — see the note at the grouping below.
   //
   // The reported set is pieces that SHARE A PARENT, which is the set an operator
   // can act on: one assembly's leaves colliding is what -2897's exploded view
@@ -494,37 +537,18 @@ export function layoutConstruction(
   //
   // NEVER a shrink derived from the child count, which would make position
   // sibling-dependent again and reintroduce the AC-2 defect above.
-  const depthIn = new Map<string, number>();
-  const depthOut = new Map<string, number>();
-  let tick = 0;
-  for (const rootKey of frameRoots) {
-    const walk: { key: string; entered: boolean }[] = [{ key: rootKey, entered: false }];
-    while (walk.length > 0) {
-      const step = walk.pop();
-      if (step === undefined) continue;
-      if (step.entered) {
-        depthOut.set(step.key, tick);
-        tick += 1;
-        continue;
-      }
-      depthIn.set(step.key, tick);
-      tick += 1;
-      walk.push({ key: step.key, entered: true });
-      for (const childKey of childrenOf.get(step.key) ?? []) {
-        walk.push({ key: childKey, entered: false });
-      }
-    }
-  }
-  const isAncestorPair = (a: string, b: string): boolean => {
-    const aIn = depthIn.get(a);
-    const aOut = depthOut.get(a);
-    const bIn = depthIn.get(b);
-    const bOut = depthOut.get(b);
-    if (aIn === undefined || aOut === undefined || bIn === undefined || bOut === undefined) {
-      return false;
-    }
-    return (aIn < bIn && bOut < aOut) || (bIn < aIn && aOut < bOut);
-  };
+  // No ancestor/descendant filter here, and the reason is a measurement rather
+  // than an argument. An earlier revision carried an Euler-tour DFS plus an
+  // ancestor predicate at this point, with a comment claiming it removed "~570
+  // such pairs" on the live shape. It removed NONE. Under the sibling scope
+  // every candidate pair already shares a parent, so neither can be the other's
+  // ancestor; two frame roots cannot be either, because a frame root's parent is
+  // absent from the structural set and its chain is cut; and a floating piece is
+  // in no tour at all. Probed by making the predicate THROW when it returned
+  // true and running the whole directory: it fired 0 times across 281 rows,
+  // including the 293-piece live shape. Thirty lines that looked load-bearing,
+  // asserted a quantity they did not remove, and walked the tree on every call.
+  // Nesting is excluded by the SCOPE, not by a filter.
 
   // THREE kinds of group, not two, and the group key is PREFIXED so none of
   // them can collide with a pieceKey. UX-5 reports the pairs that share a
@@ -560,7 +584,6 @@ export function layoutConstruction(
       for (let j = i + 1; j < group.length; j += 1) {
         const a = group[i];
         const b = group[j];
-        if (isAncestorPair(a.pieceKey, b.pieceKey)) continue;
         if (!overlapsStrictly(a.footprint, b.footprint)) continue;
         pairs.push(
           compareKeys(a.pieceKey, b.pieceKey) < 0

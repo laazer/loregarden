@@ -214,6 +214,50 @@ describe("the empty case and the degenerate piece (UX-4)", () => {
   // BREAK: a root that could not be resolved collapses the grammar to one
   // assembly. The layout must still be total — it is a data defect to report,
   // not an exception to throw.
+  // BREAK: the structure being empty must not take the floating strip with it.
+  // A root whose only child is floating (`parent_missing`, the ordinary
+  // transport defect) is NOT "a root with no children": the piece set is not
+  // empty and a floating piece exists, so UX-4's floating half still applies —
+  // it must carry a position in the strip and widen `bounds`, or -2896 has a
+  // name on `floatingKeys` and no geometry to draw it with, which is the
+  // invisibility UX-4 exists to prevent one step further on than the origin.
+  it("places the floating piece even when the structure itself is empty", () => {
+    const pieces = [
+      piece({ pieceKey: "r", label: "Root", ticketExternalId: "init-1", parentKey: "outside" }),
+      // Its parent is not in the set, so the grammar floats it.
+      piece({ pieceKey: "lost", label: "Lost", ticketExternalId: "lost", parentKey: "gone" }),
+    ];
+    const grammar = buildConstructionGrammar({ pieces, rootKey: "r" });
+    expect(grammar.floatingKeys).toEqual(["lost"]);
+    const laid = layoutConstruction(grammar);
+
+    expect(laid.floatingKeys).toEqual(["lost"]);
+    const floating = laid.byKey.get("lost");
+    expect(floating).toBeDefined();
+    expect(floating?.position.x).toBeGreaterThanOrEqual(17);
+    expect(laid.bounds.width).toBeGreaterThan(0);
+    for (const value of numbersOf(laid)) expect(Number.isFinite(value)).toBe(true);
+
+    // The same defect one step further: a set in which EVERY piece floats is
+    // not "a root with no children" at all, because there is no root. Both
+    // rows are the same class, so a fix must cover the class rather than its
+    // first row.
+    const allFloating = buildConstructionGrammar({
+      pieces: [
+        piece({ pieceKey: "a", label: "A", ticketExternalId: "a", parentKey: "gone" }),
+        piece({ pieceKey: "b", label: "B", ticketExternalId: "b", parentKey: "gone" }),
+      ],
+      rootKey: null,
+    });
+    expect(allFloating.floatingKeys).toEqual(["a", "b"]);
+    const laidAll = layoutConstruction(allFloating);
+    expect(laidAll.byKey.get("a")).toBeDefined();
+    expect(laidAll.byKey.get("b")).toBeDefined();
+    expect(laidAll.byKey.get("a")?.position).not.toEqual(laidAll.byKey.get("b")?.position);
+    expect(laidAll.bounds.width).toBeGreaterThan(0);
+    for (const value of numbersOf(laidAll)) expect(Number.isFinite(value)).toBe(true);
+  });
+
   it("is total when the root could not be resolved", () => {
     const tree = buildLiveShapeTree();
     const grammar = buildConstructionGrammar({ pieces: tree.pieces, rootKey: "no-such-root" });
