@@ -5,7 +5,20 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const DIR = join(__dirname, "..");
-const SOURCE_FILES = ["index.ts", "pieceInput.ts", "lifecycle.ts", "volume.ts", "color.ts", "grammar.ts"];
+// UX-1 of lg-construction-view-2894 extends this set from six files to eight.
+// The rules below are the directory's standing discipline, and the two new
+// geometry modules are held to them rather than exempted: `layout.ts` emits
+// numbers only, so the no-colour-literal rule is not waived for it.
+const SOURCE_FILES = [
+  "index.ts",
+  "pieceInput.ts",
+  "lifecycle.ts",
+  "volume.ts",
+  "color.ts",
+  "grammar.ts",
+  "layout.ts",
+  "supporting.ts",
+];
 
 function read(name: string): string {
   return readFileSync(join(DIR, name), "utf8");
@@ -17,7 +30,7 @@ function importsOf(source: string): string[] {
 }
 
 describe("module layout (AC-R0.1)", () => {
-  it("is exactly these six source files, plus tests", () => {
+  it("is exactly these eight source files, plus tests", () => {
     const present = readdirSync(DIR, { withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))
       .map((entry) => entry.name)
@@ -28,13 +41,13 @@ describe("module layout (AC-R0.1)", () => {
 
 // AC-1's and AC-11's only proof of "no layout or DOM dependency" and "no colour
 // value" lives in this block, so each test below carries ONE LITERAL name and
-// loops over the six source files inside its body. An `it.each(SOURCE_FILES)`
+// loops over the eight source files inside its body. An `it.each(SOURCE_FILES)`
 // name is built at runtime, and the criterion gate finds a test by scanning the
 // source for its literal name: those four reported `not found`, which left the
 // criteria with passing tests that could not be named as their proof. The loop
 // keeps the coverage, and every failure names the file it came from.
 describe("purity (AC-1, AC-R0.2)", () => {
-  it("imports nothing outside the permitted set, in all six source files", () => {
+  it("imports nothing outside the permitted set, in all eight source files", () => {
     const permitted = new Set(["../../api/types"]);
     const offenders: string[] = [];
     for (const name of SOURCE_FILES) {
@@ -46,7 +59,7 @@ describe("purity (AC-1, AC-R0.2)", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("touches no DOM, no React and no renderer, in all six source files", () => {
+  it("touches no DOM, no React and no renderer, in all eight source files", () => {
     const forbidden = [
       "document.",
       "window.",
@@ -69,7 +82,7 @@ describe("purity (AC-1, AC-R0.2)", () => {
 
   // BREAK: the one import that is permitted must stay a TYPE import. A value
   // import from the API layer would pull the client into a pure module.
-  it("imports the API types as types only, in all six source files", () => {
+  it("imports the API types as types only, in all eight source files", () => {
     const offenders: string[] = [];
     for (const name of SOURCE_FILES) {
       for (const line of read(name).split("\n")) {
@@ -82,7 +95,7 @@ describe("purity (AC-1, AC-R0.2)", () => {
 
   // AC-R6.7 / ts_theme_check: a colour VALUE can never follow a theme, so the
   // grammar emits only `var(--…)` names.
-  it("contains no colour literal, in all six source files", () => {
+  it("contains no colour literal, in all eight source files", () => {
     const offenders: string[] = [];
     for (const name of SOURCE_FILES) {
       const source = read(name);
@@ -99,8 +112,13 @@ describe("purity (AC-1, AC-R0.2)", () => {
   // ticket it names is the consumer that will wire the module in.
   it("carries the kept-for marker on the first line of index.ts", () => {
     const first = read("index.ts").split("\n")[0];
+    // Re-pointed by lg-construction-view-2894: once `layout.ts` and
+    // `supporting.ts` land, the geometry this directory was being kept for
+    // EXISTS, and the consumer still waiting is -2896's renderer. The marker and
+    // this literal move together, in `index.ts` and here, or the ts-unreachable
+    // gate fails the whole commit.
     expect(first).toBe(
-      "// kept-for: lg-construction-view-2894 - the per-piece volumes and resolution its geometry is derived from",
+      "// kept-for: lg-construction-view-2896 - the geometry and grammar its renderer draws from",
     );
   });
 });
@@ -123,6 +141,16 @@ describe("the question and the action, stated in the module docstring (AC-6, AC-
   it("names both consumers it emits properties for", () => {
     expect(head).toContain("-2894");
     expect(head).toContain("-2896");
+  });
+
+  // UX-1 — `layout.ts` and `supporting.ts` are exported from the same barrel,
+  // which is also what makes them reachable from the `kept-for:` marker above.
+  it("exports the two geometry modules from the same barrel", () => {
+    const source = read("index.ts");
+    expect(source).toContain('from "./layout"');
+    expect(source).toContain('from "./supporting"');
+    expect(source).toContain("layoutConstruction");
+    expect(source).toContain("selectSupporting");
   });
 
   // BREAK: the two obligations the grammar cannot enforce are the easiest thing
