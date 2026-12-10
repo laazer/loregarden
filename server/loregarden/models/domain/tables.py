@@ -83,6 +83,10 @@ class Workspace(SQLModel, table=True):
     #: a JSON list of `FallbackChainEntry`. "[]" keeps one provider, then park
     #: or block. See `services.provider_fallback`.
     cli_fallback_chain_json: str = "[]"
+    #: The commands that provision a fresh worktree of this repository: a JSON
+    #: list of `WorktreeSetupStep`. "[]" provisions from the lockfiles the tree
+    #: tracks. See `services.worktree_environment`.
+    worktree_setup_json: str = "[]"
     # Workspace-wide default; a ticket or any of its ancestors may override it.
     compatibility_posture: str = DEFAULT_COMPATIBILITY_POSTURE.value
     created_at: datetime = Field(default_factory=utcnow)

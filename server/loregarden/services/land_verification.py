@@ -75,6 +75,7 @@ from loregarden.services.git_subprocess import run_git, scrubbed_git_env
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.worktree_environment import provision_worktree
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -520,6 +521,20 @@ def _verify_candidate(
             ) as lease,
             _syncing_progress(session, lease, progress),
         ):
+            # The environments a ticket tree gets, installed under the lease the
+            # suite holds. A suite run without them reports `No module named …`
+            # as a test failure, which is a refusal no agent can fix.
+            _announce(progress, "installing the tree's environments")
+            environment = provision_worktree(workspace, repo_root, tree)
+            if not environment.ok:
+                return _refusal(
+                    VerifyOutcome(
+                        ok=False,
+                        outcome=GateOutcome.UNAVAILABLE,
+                        detail=environment.describe_failure(),
+                    ),
+                    lead=lead,
+                )
             for index, command in enumerate(commands, start=1):
                 # Ours first, so the lease names the command even when it never
                 # reports; a command that does (server-tests.sh) overwrites it.

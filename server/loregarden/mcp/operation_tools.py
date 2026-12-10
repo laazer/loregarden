@@ -64,6 +64,8 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.FALLBACK_CHAIN.value: OperationId.FALLBACK_CHAIN,
     McpTool.SET_FALLBACK_CHAIN.value: OperationId.FALLBACK_CHAIN_SET,
     McpTool.CLEAR_PROVIDER_UNAVAILABLE.value: OperationId.PROVIDER_UNAVAILABILITY_CLEAR,
+    McpTool.WORKTREE_SETUP.value: OperationId.WORKTREE_SETUP,
+    McpTool.SET_WORKTREE_SETUP.value: OperationId.WORKTREE_SETUP_SET,
     McpTool.PURGE_FAILED_CANARIES.value: OperationId.CANARY_PURGE,
     McpTool.DISK_USAGE.value: OperationId.DISK_USAGE,
     McpTool.INTERVENTION_METRIC.value: OperationId.INTERVENTION_METRIC,

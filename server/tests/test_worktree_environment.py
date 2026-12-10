@@ -1,0 +1,303 @@
+"""A fresh worktree gets its own Python environments, and a `.env` it can read.
+
+Ticket runs met `No module named …` in blobert, loremaker and lore-eden trees
+because nothing installed anything in a tree; agents improvised. These pin what
+each repository shape is given, that a tree installs once per manifest state,
+and that a failure is recorded where the doctor reads it.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+from loregarden.models.domain import AgentRun, Ticket, TicketState, Workspace, WorktreeSetupSource
+from loregarden.services import worktree_environment
+from loregarden.services.doctor import check_toolchain_installed
+from loregarden.services.toolchain_links import link_ignored_toolchains, own_toolchain_links
+from loregarden.services.worktree_environment import (
+    WorktreeSetupStep,
+    detected_steps,
+    dump_setup_steps,
+    provision_worktree,
+    stamped_report,
+)
+from loregarden.services.worktree_service import WorktreeService
+from sqlmodel import Session
+from tests.worktree_helpers import git, make_repo
+
+
+def _commit(repo: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "files")
+
+
+def _tree(repo: Path) -> Path:
+    tree = repo.parent / f"tree-{len(list(repo.parent.iterdir()))}"
+    git(repo, "worktree", "add", "-q", "--detach", str(tree))
+    return tree
+
+
+def _workspace(repo: Path, steps: list[WorktreeSetupStep] | None = None) -> Workspace:
+    return Workspace(
+        slug="env",
+        name="env",
+        repo_path=str(repo),
+        worktree_setup_json=dump_setup_steps(steps or []),
+    )
+
+
+def _recorder(log: Path, *, exit_code: int = 0) -> WorktreeSetupStep:
+    """A step that appends the environment it ran with to ``log``, then exits ``exit_code``."""
+    script = (
+        "import json, os, sys; "
+        f"open({str(log)!r}, 'a').write(json.dumps(dict(os.environ)) + '\\n'); "
+        f"sys.exit({exit_code})"
+    )
+    return WorktreeSetupStep(command=(sys.executable, "-c", script), env={"STEP_ONLY": "1"})
+
+
+def _runs(log: Path) -> list[dict[str, str]]:
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_a_uv_project_syncs_its_lock_with_every_extra(tmp_path):
+    repo = make_repo(tmp_path)
+    _commit(repo, {"py/pyproject.toml": "[project]\nname='p'\n", "py/uv.lock": "version = 1\n"})
+
+    steps = detected_steps(repo, _tree(repo))
+
+    assert steps == [
+        WorktreeSetupStep(dir="py", command=("uv", "sync", "--frozen", "--all-extras"))
+    ]
+
+
+def test_a_poetry_project_installs_into_the_tree_on_its_pinned_python(tmp_path):
+    repo = make_repo(tmp_path)
+    _commit(
+        repo,
+        {
+            "server/pyproject.toml": "[tool.poetry]\nname='s'\n",
+            "server/poetry.lock": "# lock\n",
+            "server/.python-version": "3.10\n",
+        },
+    )
+
+    steps = detected_steps(repo, _tree(repo))
+
+    in_tree = {"POETRY_VIRTUALENVS_IN_PROJECT": "true"}
+    assert steps == [
+        WorktreeSetupStep(dir="server", command=("poetry", "env", "use", "3.10"), env=in_tree),
+        WorktreeSetupStep(
+            dir="server", command=("poetry", "install", "--no-interaction"), env=in_tree
+        ),
+    ]
+
+
+def test_an_unlocked_project_is_installed_only_where_the_parent_installed_it(tmp_path):
+    repo = make_repo(tmp_path)
+    pyproject = "[project]\nname='p'\n[project.optional-dependencies]\nsql=['x']\ndev=['y']\n"
+    _commit(
+        repo, {"python/pyproject.toml": pyproject, "gates/pyproject.toml": "[project]\nname='g'\n"}
+    )
+    (repo / "python" / ".venv").mkdir()
+
+    steps = detected_steps(repo, _tree(repo))
+
+    assert steps == [
+        WorktreeSetupStep(dir="python", command=("uv", "venv", "--allow-existing", ".venv")),
+        WorktreeSetupStep(
+            dir="python", command=("uv", "pip", "install", "--python", ".venv", "-e", ".[dev,sql]")
+        ),
+    ]
+
+
+def test_a_repository_with_no_python_project_installs_nothing(tmp_path):
+    repo = make_repo(tmp_path)
+    tree = _tree(repo)
+
+    report = provision_worktree(_workspace(repo), repo, tree)
+
+    assert report.ok and report.source is WorktreeSetupSource.NONE and not report.steps
+
+
+def test_stored_steps_replace_detection_and_run_without_the_servers_venv(tmp_path):
+    repo = make_repo(tmp_path)
+    _commit(repo, {"pyproject.toml": "[project]\nname='p'\n", "uv.lock": "version = 1\n"})
+    log = tmp_path / "log.jsonl"
+    tree = _tree(repo)
+
+    with mock.patch.dict(
+        "os.environ", {"VIRTUAL_ENV": "/server/.venv", "UV_PROJECT_ENVIRONMENT": "/x"}
+    ):
+        report = provision_worktree(_workspace(repo, [_recorder(log)]), repo, tree)
+
+    assert report.ok and report.source is WorktreeSetupSource.WORKSPACE
+    [ran] = _runs(log)
+    assert "VIRTUAL_ENV" not in ran and "UV_PROJECT_ENVIRONMENT" not in ran
+    assert ran["STEP_ONLY"] == "1"
+
+
+def test_a_tree_installs_once_until_a_manifest_changes(tmp_path):
+    repo = make_repo(tmp_path)
+    _commit(repo, {"pyproject.toml": "[project]\nname='p'\n"})
+    log = tmp_path / "log.jsonl"
+    tree = _tree(repo)
+    workspace = _workspace(repo, [_recorder(log)])
+
+    first = provision_worktree(workspace, repo, tree)
+    again = provision_worktree(workspace, repo, tree)
+    (tree / "pyproject.toml").write_text("[project]\nname='p'\nversion='2'\n")
+    changed = provision_worktree(workspace, repo, tree)
+
+    assert first.ok and not first.reused
+    assert again.reused
+    assert not changed.reused
+    assert len(_runs(log)) == 2
+
+
+def test_a_failed_install_is_recorded_for_the_doctor_and_retried_later(tmp_path, isolated_db):
+    repo = make_repo(tmp_path)
+    log = tmp_path / "log.jsonl"
+    tree = _tree(repo)
+    workspace = _workspace(repo, [_recorder(log, exit_code=3), _recorder(log)])
+
+    failed = provision_worktree(workspace, repo, tree)
+    soon = provision_worktree(workspace, repo, tree)
+    with mock.patch.object(worktree_environment.time, "time", return_value=failed.at + 601):
+        later = provision_worktree(workspace, repo, tree)
+
+    assert not failed.ok and failed.failed_step is not None
+    assert failed.failed_step.returncode == 3
+    assert len(failed.steps) == 1  # stopped at the failure
+    assert soon.reused
+    assert not later.reused
+    assert len(_runs(log)) == 2
+    assert stamped_report(tree) == later
+    with Session(isolated_db) as session:
+        finding = check_toolchain_installed(session, workspace, tree)
+    assert finding.status.value == "fail"
+    assert "exit 3" in finding.finding
+
+
+def test_a_missing_installer_is_a_failure_not_a_crash(tmp_path):
+    repo = make_repo(tmp_path)
+    step = WorktreeSetupStep(command=("no-such-installer-xyz", "sync"))
+
+    report = provision_worktree(_workspace(repo, [step]), repo, _tree(repo))
+
+    assert not report.ok
+    assert report.failed_step is not None and report.failed_step.returncode == 127
+
+
+def test_a_stored_step_may_not_leave_the_tree(tmp_path):
+    repo = make_repo(tmp_path)
+    step = WorktreeSetupStep(dir="../..", command=("true",))
+
+    report = provision_worktree(_workspace(repo, [step]), repo, _tree(repo))
+
+    assert not report.ok and "leaves the tree" in report.describe_failure()
+
+
+@pytest.fixture(name="env_repo")
+def env_repo_fixture(tmp_path):
+    """loremaker's shape: a tracked template, an ignored local `.env` beside it."""
+    repo = make_repo(tmp_path)
+    _commit(
+        repo,
+        {
+            ".gitignore": ".env\n",
+            ".env.tmpl": "SECRET=\n",
+            "client/.env.tmpl": "API=\n",
+            "client/.env.local": "tracked=1\n",
+        },
+    )
+    (repo / ".env").write_text("SECRET=s\n")
+    (repo / "client" / ".env").write_text("API=a\n")
+    return repo
+
+
+def test_an_ignored_env_file_is_linked_and_not_counted_as_work(env_repo):
+    tree = _tree(env_repo)
+
+    link_ignored_toolchains(env_repo, tree)
+
+    assert (tree / ".env").is_symlink() and (tree / ".env").read_text() == "SECRET=s\n"
+    assert (tree / "client" / ".env").read_text() == "API=a\n"
+    assert git(tree, "status", "--porcelain").stdout == ""
+    assert own_toolchain_links(tree) == frozenset()  # ignored: git never lists it
+
+
+def test_an_env_file_the_parent_does_not_ignore_is_not_linked(tmp_path):
+    repo = make_repo(tmp_path)
+    _commit(repo, {".env.example": "A=\n"})
+    (repo / ".env").write_text("A=untracked-not-ignored\n")
+    tree = _tree(repo)
+
+    link_ignored_toolchains(repo, tree)
+
+    assert not (tree / ".env").exists()
+
+
+def test_a_ticket_tree_is_provisioned_when_cut_and_when_handed_back(tmp_path, isolated_db):
+    repo = make_repo(tmp_path)
+    _commit(repo, {"pyproject.toml": "[project]\nname='p'\n"})
+    log = tmp_path / "log.jsonl"
+    with Session(isolated_db) as session:
+        workspace = _workspace(repo, [_recorder(log)])
+        session.add(workspace)
+        session.commit()
+        ticket = Ticket(
+            external_id="env-1",
+            workspace_id=workspace.id,
+            title="t",
+            state=TicketState.IN_PROGRESS,
+            branch="loregarden/env-1",
+        )
+        session.add(ticket)
+        session.commit()
+        run = AgentRun(run_code="r", ticket_id=ticket.id, workspace_id=workspace.id, agent_id="a")
+        session.add(run)
+        session.commit()
+        service = WorktreeService(session, repo_path=str(repo))
+
+        cut = service.get_or_create_for_ticket(ticket, run.id)
+        assert cut is not None
+        tree = Path(cut.worktree_path)
+        (tree / "pyproject.toml").write_text("[project]\nname='p'\nversion='2'\n")
+        service.get_or_create_for_ticket(ticket, run.id)
+
+    assert len(_runs(log)) == 2
+    assert stamped_report(tree) is not None
+
+
+def test_provisioning_asks_git_nothing_the_links_did_not_already_ask(tmp_path):
+    """The per-stage git ceiling (`test_stage_git_snapshot`) has no room for a
+    second manifest listing or a `rev-parse` for the record's path: detection
+    and the record ride on the one listing `link_ignored_toolchains` made."""
+    repo = make_repo(tmp_path)
+    _commit(repo, {"pyproject.toml": "[project]\nname='p'\n", "client/package.json": "{}\n"})
+    log = tmp_path / "log.jsonl"
+    tree = _tree(repo)
+    link_ignored_toolchains(repo, tree)
+
+    real_run = subprocess.run
+
+    def no_git(argv, *args, **kwargs):
+        assert argv[0] != "git", f"provisioning asked git: {argv}"
+        return real_run(argv, *args, **kwargs)
+
+    with mock.patch.object(subprocess, "run", side_effect=no_git):
+        report = provision_worktree(_workspace(repo, [_recorder(log)]), repo, tree)
+        detected = detected_steps(repo, tree)
+
+    assert report.ok and len(_runs(log)) == 1
+    assert detected == []  # unlocked, and the parent never made a .venv

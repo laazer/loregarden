@@ -1740,3 +1740,29 @@ def test_the_verifier_reaches_land_ticket_without_a_lazy_import():
         "import hides the cycle above rather than fixing it, and the next module "
         "to need the capacity ledger from the land path meets it again"
     )
+
+
+def test_a_tree_whose_environment_cannot_be_installed_is_refused_unavailable_unrun(
+    session, workspace, repo, milestone, tmp_path
+):
+    """The suite never runs against a tree missing its environments: `No module
+    named …` would read as the ticket's failing test, a claim about the code."""
+    from loregarden.services.land_verification import land_verifier
+    from loregarden.services.worktree_environment import WorktreeSetupStep, dump_setup_steps
+
+    ran = tmp_path / "suite-ran"
+    workspace.worktree_setup_json = dump_setup_steps(
+        [WorktreeSetupStep(command=("python3", "-c", "import sys; print('no index'); sys.exit(2)"))]
+    )
+    session.add(workspace)
+    session.commit()
+    ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-v-env")
+    _configure(session, ticket, land_verify_commands=[f"touch {ran}"])
+
+    outcome = land_verifier(session, ticket, workspace)(
+        _merge_candidate(repo, target, ticket.branch)
+    )
+
+    assert outcome.outcome is GateOutcome.UNAVAILABLE and not outcome.ok, outcome
+    assert "exit 2" in outcome.detail and "no index" in outcome.detail, outcome.detail
+    assert not ran.exists(), "the suite ran in a tree without its environment"
