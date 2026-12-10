@@ -123,7 +123,7 @@ def test_r2_leftover_role_cli_does_not_steer_unpinned_pipeline():
     # CHECKPOINT: ticket studio stays on the pipeline seam, so leftover claude
     on the role must not keep inherit sessions off process-default local.
     """
-    from loregarden.services.ticket_studio_service import (
+    from loregarden.services.tickets.ticket_studio_service import (
         _assert_adapter_can_read_extra_dirs,
     )
 
@@ -288,7 +288,7 @@ def test_r5_chat_callers_do_not_call_the_pipeline_resolver():
 
 
 def test_r5_ticket_studio_stays_on_the_pipeline_resolver():
-    from loregarden.services import ticket_studio_service
+    from loregarden.services.tickets import ticket_studio_service
 
     src = inspect.getsource(ticket_studio_service)
     assert "resolve_effective_adapter(" in src

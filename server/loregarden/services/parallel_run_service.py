@@ -18,7 +18,7 @@ from pathlib import Path
 from loregarden.models.domain import AgentRun, Ticket, Worktree
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)

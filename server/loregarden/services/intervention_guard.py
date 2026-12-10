@@ -59,8 +59,8 @@ from loregarden.services.intervention_metric import (
     classify_approval,
     resolved_by_a_person,
 )
-from loregarden.services.ticket_ids import resolve as resolve_ticket_id
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_ids import resolve as resolve_ticket_id
+from loregarden.services.tickets.ticket_service import TicketService
 from pydantic import BaseModel
 from sqlmodel import Session, col, func, select
 

@@ -74,7 +74,7 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.stage_report import STAGE_REPORT_SENTINEL, final_agent_message
 from loregarden.services.stage_retry_budget import charge_fanout_dispatch
 from loregarden.services.target_branch import resolve_target_branch
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session, select

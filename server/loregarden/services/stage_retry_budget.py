@@ -63,7 +63,7 @@ from loregarden.services.orchestration_profile import (
     resolve_orchestration_profile,
 )
 from loregarden.services.runs.run_lease import agent_run_lease_expired, run_has_renewer
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel
 from sqlmodel import Session, select
 

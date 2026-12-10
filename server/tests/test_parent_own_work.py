@@ -33,7 +33,7 @@ from loregarden.services.criterion_ledger import settle_met
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.subtree_auto_run import finalize_aggregator_ticket
 from loregarden.services.target_branch import resolve_target_branch
-from loregarden.services.ticket_rollup import (
+from loregarden.services.tickets.ticket_rollup import (
     OWN_WORK_NOTE,
     reconcile_all_parents,
     reconcile_ancestors,

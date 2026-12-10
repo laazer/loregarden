@@ -2,7 +2,7 @@
 
 The ``external_id`` in a proposal is the ref that wires parents to children in
 the payload, not the id the created ticket ends up with: the endpoint spells
-that from workspace, milestone and number (see ``services.ticket_ids``) and
+that from workspace, milestone and number (see ``services.tickets.ticket_ids``) and
 keeps the ref as ``legacy_external_id``. These tests therefore look rows up by
 the ref they submitted, under the column it lands in.
 """
@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from loregarden.models.domain import Ticket, WorkItemType
 from loregarden.services.finalize_hierarchy import _resolve_parent
-from loregarden.services.ticket_ids import resolve
+from loregarden.services.tickets.ticket_ids import resolve
 from sqlmodel import Session, select
 from tests.factories import make_ticket, make_workspace
 

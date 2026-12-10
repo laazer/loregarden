@@ -33,8 +33,8 @@ from loregarden.models.domain import Ticket, TicketDependency
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.deferral_state import is_deferred
 from loregarden.services.discovered_work import owned_children
-from loregarden.services.ticket_discovery import looks_like_ticket_uuid
-from loregarden.services.ticket_ids import TicketNotFound, resolve_one
+from loregarden.services.tickets.ticket_discovery import looks_like_ticket_uuid
+from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
 from sqlmodel import Session, col, select
 
 #: Raised when an edge would wait on a parent (or further ancestor). Cycle

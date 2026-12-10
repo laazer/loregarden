@@ -18,7 +18,7 @@ class StageRoutePlan:
 
 
 class StateMachine:
-    """Workflow stage routing. Ticket *state* is `services.ticket_state_service`.
+    """Workflow stage routing. Ticket *state* is `services.tickets.ticket_state_service`.
 
     This class once carried a ticket transition table too. It described moves
     the system does not make and forbade several it does, and it was consulted

@@ -39,10 +39,10 @@ from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.piece_model import PIECE_FIELD_NAMES, piece_fields_of, resolve_piece_edit
 from loregarden.services.stage_liveness import refuse_unrun_running
-from loregarden.services.ticket_growth_guard import guard_description_growth
-from loregarden.services.ticket_rollup import reconcile_ancestors, reconcile_lineage
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_tags import serialize_tags
+from loregarden.services.tickets.ticket_growth_guard import guard_description_growth
+from loregarden.services.tickets.ticket_rollup import reconcile_ancestors, reconcile_lineage
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_tags import serialize_tags
 from loregarden.services.unasked_awaits import refuse_unasked_awaits
 from loregarden.services.workflow_service import WorkflowService
 from loregarden.services.workflow_state import (

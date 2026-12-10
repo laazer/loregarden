@@ -12,9 +12,9 @@ from loregarden.db.session import get_session
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.operations import OperationId
 from loregarden.services.pull_request_merge import MergeAndCleanUp
-from loregarden.services.ticket_ids import resolve as resolve_external_id
-from loregarden.services.ticket_pull_request import TicketPullRequest, ticket_pull_request
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_pull_request import TicketPullRequest, ticket_pull_request
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])

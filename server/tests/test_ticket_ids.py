@@ -8,7 +8,7 @@ import pytest
 from loregarden.db.migrations_ticket_ids import m_structured_ticket_ids
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.services.hierarchy_service import reparent_ticket
-from loregarden.services.ticket_ids import (
+from loregarden.services.tickets.ticket_ids import (
     NO_MILESTONE_SEGMENT,
     derive_milestone_code,
     derive_workspace_prefix,
@@ -19,7 +19,7 @@ from loregarden.services.ticket_ids import (
     respell_external_id,
     spell_external_id,
 )
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import text
 from sqlmodel import Session, select
 from tests.factories import make_ticket, make_workspace
@@ -490,7 +490,7 @@ class TestBackfillMigration:
 def _initiative_helpers():
     """Import the 733 helpers, or fail with a clear implement signal."""
     try:
-        from loregarden.services import ticket_ids as tid
+        from loregarden.services.tickets import ticket_ids as tid
     except ImportError as exc:  # pragma: no cover
         raise AssertionError("ticket_ids missing") from exc
     missing = [

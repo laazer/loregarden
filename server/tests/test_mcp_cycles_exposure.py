@@ -31,8 +31,8 @@ from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import TicketState, WorkItemType, Workspace
 from loregarden.models.domain.appetite_enums import AppetiteSource
 from loregarden.services.initiative_appetite import accept_blueprint, set_appetite
-from loregarden.services.ticket_detail_view import ticket_detail
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_detail_view import ticket_detail
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import event
 from sqlmodel import select
 from tests.cycle_fixtures import (

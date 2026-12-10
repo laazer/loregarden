@@ -19,7 +19,7 @@ from loregarden.services.reference_repo_service import (
     is_cloned,
     parse_repo_url,
 )
-from loregarden.services.ticket_studio_service import (
+from loregarden.services.tickets.ticket_studio_service import (
     _assert_adapter_can_read_extra_dirs,
     _selected_findings_block,
     build_studio_prompt,

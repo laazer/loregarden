@@ -246,7 +246,7 @@ def test_a_repository_with_no_base_ref_removes_nothing(session, workspace, pruni
 
 def test_a_ticket_worktree_is_not_a_chat_worktree(session, workspace, repo, pruning):
     """The sweep selects on `chat_session_id`, and must not widen to every tree."""
-    from loregarden.services.ticket_worktree import resolve_execution_root
+    from loregarden.services.tickets.ticket_worktree import resolve_execution_root
     from tests.worktree_helpers import make_ticket
 
     ticket = make_ticket(session, workspace)

@@ -13,7 +13,7 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import Ticket, Workspace, Worktree, WorktreeState
 from loregarden.services.git_automation_config import serialize_override
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session
 from tests.worktree_helpers import head_branch, make_repo, make_run, make_ticket
@@ -148,7 +148,7 @@ def test_being_told_the_target_resolves_nothing_itself(session, workspace, ticke
     """
     from unittest import mock
 
-    from loregarden.services import ticket_worktree
+    from loregarden.services.tickets import ticket_worktree
 
     told: list[str] = []
 
@@ -200,8 +200,8 @@ def test_the_default_still_resolves_through_its_own_binding(session, workspace, 
     """
     from unittest import mock
 
-    from loregarden.services import ticket_worktree
     from loregarden.services.target_branch import resolve_target_branch as real
+    from loregarden.services.tickets import ticket_worktree
 
     seen: list[dict] = []
 
@@ -280,7 +280,7 @@ def test_a_ticket_with_worktrees_off_is_never_asked_for_a_target(session, worksp
 
 
 def _checkout_types():
-    from loregarden.services.ticket_worktree import TicketCheckout, resolve_ticket_checkout
+    from loregarden.services.tickets.ticket_worktree import TicketCheckout, resolve_ticket_checkout
 
     return TicketCheckout, resolve_ticket_checkout
 
@@ -400,7 +400,7 @@ def test_a_merged_worktree_does_not_carry_its_parent_branch(session, workspace, 
 
 def test_resolve_ticket_checkout_makes_one_active_worktree_lookup(session, workspace, ticket, repo):
     """R5: one WorktreeService.active_worktree_for_ticket lookup, not a second query."""
-    from loregarden.services.ticket_worktree import resolve_ticket_checkout
+    from loregarden.services.tickets.ticket_worktree import resolve_ticket_checkout
 
     with mock.patch.object(
         WorktreeService, "active_worktree_for_ticket", return_value=None

@@ -24,12 +24,12 @@ from loregarden.services import (
     monitor_escalation,
     review_launcher,
     sandbox_snapshot,
-    ticket_template_file,
     tool_call_line,
     usage_service,
     worktree_service,
 )
 from loregarden.services.reference_survey import licence
+from loregarden.services.tickets import ticket_template_file
 from loregarden.services.tree_root import TargetBranchError
 
 

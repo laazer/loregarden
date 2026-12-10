@@ -40,8 +40,8 @@ from loregarden.services.stage_retry_budget import (
     gate_failure_artifact_title,
 )
 from loregarden.services.studio_routing import is_terminal_stage
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel
 from sqlmodel import Session, col, select

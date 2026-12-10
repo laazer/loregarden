@@ -24,7 +24,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.initiative_autopilot import BREAKER_LIMIT, run_autopilot, set_autopilot
 from loregarden.services.queue_lanes import QueueLaneService
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 from tests.test_initiative_graph import (  # noqa: F401 - fixtures are used by name
     NOW,

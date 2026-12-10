@@ -23,9 +23,9 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import ticket_rollup
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_rollup import (
+from loregarden.services.tickets import ticket_rollup
+from loregarden.services.tickets.ticket_rollup import (
     derive_parent_state,
     reconcile_all_parents,
     reconcile_ancestors,

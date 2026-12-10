@@ -8,7 +8,7 @@ from loregarden.models.domain.ticket_studio_schemas import (
     TicketStudioSessionCreate,
     TicketStudioSessionUpdate,
 )
-from loregarden.services.ticket_studio_service import (
+from loregarden.services.tickets.ticket_studio_service import (
     TicketStudioService,
     clarifying_questions_resolved,
     format_studio_reply_for_display,
@@ -634,7 +634,7 @@ def test_interrupted_studio_turn_is_settled_not_stranded(client: TestClient, mon
     from unittest.mock import patch
 
     from loregarden.db.session import engine
-    from loregarden.services.ticket_studio_run_service import fail_interrupted_studio_turns
+    from loregarden.services.tickets.ticket_studio_run_service import fail_interrupted_studio_turns
     from sqlmodel import Session
 
     monkeypatch.setenv("LOREGARDEN_TICKET_STUDIO_STUB_RESPONSE", SCOPE_STUB)
@@ -654,7 +654,7 @@ def test_interrupted_studio_turn_is_settled_not_stranded(client: TestClient, mon
 
 
 def test_failed_turn_is_recorded_as_failed(client: TestClient, monkeypatch):
-    from loregarden.services import ticket_studio_service
+    from loregarden.services.tickets import ticket_studio_service
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("model exploded")
@@ -712,8 +712,8 @@ def test_ticket_studio_prompt_and_turn_grant_ticket_mcp(client: TestClient, monk
     from loregarden.db.session import engine
     from loregarden.mcp.tool_ids import TICKET_STUDIO_MCP_TOOLS, mcp_tool_values
     from loregarden.models.domain import TicketStudioSession, Workspace
-    from loregarden.services import ticket_studio_service
-    from loregarden.services.ticket_studio_service import (
+    from loregarden.services.tickets import ticket_studio_service
+    from loregarden.services.tickets.ticket_studio_service import (
         build_studio_prompt,
         invoke_ticket_studio_model,
     )
@@ -792,8 +792,8 @@ def test_a_late_reply_does_not_resurrect_a_stopped_turn(client: TestClient, monk
     """
     from unittest.mock import patch
 
-    from loregarden.services import ticket_studio_run_service
-    from loregarden.services.ticket_studio_run_service import execute_studio_turn_background
+    from loregarden.services.tickets import ticket_studio_run_service
+    from loregarden.services.tickets.ticket_studio_run_service import execute_studio_turn_background
 
     monkeypatch.setenv("LOREGARDEN_TICKET_STUDIO_STUB_RESPONSE", SCOPE_STUB)
     session_id = _draft_session(client, "Stopped mid-flight")
@@ -823,7 +823,7 @@ def test_grilled_answers_survive_past_the_history_window(client: TestClient):
     """A long grill must not lose its first answers before scope is generated."""
     from loregarden.db.session import engine
     from loregarden.models.domain import TicketStudioMessage, TicketStudioSession, Workspace
-    from loregarden.services.ticket_studio_service import (
+    from loregarden.services.tickets.ticket_studio_service import (
         ANSWERS_MESSAGE_HEADER,
         MAX_STUDIO_HISTORY_MESSAGES,
         build_studio_prompt,

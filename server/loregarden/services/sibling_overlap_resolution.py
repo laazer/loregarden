@@ -11,7 +11,7 @@ import logging
 
 from loregarden.models.domain import Approval, ApprovalKind, Ticket
 from loregarden.models.domain.path_claim_enums import StageParkReason
-from loregarden.services.ticket_dependencies import TicketDependencyService, wait_path
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService, wait_path
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 

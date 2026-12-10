@@ -32,7 +32,10 @@ from loregarden.core.json_payload import (
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import FindingDisposition
 from loregarden.services.named_tests import TEST_ID_SHAPE
-from loregarden.services.ticket_documents import DEFAULT_DOCUMENT_KIND, MAX_ARTIFACT_LIST_LIMIT
+from loregarden.services.tickets.ticket_documents import (
+    DEFAULT_DOCUMENT_KIND,
+    MAX_ARTIFACT_LIST_LIMIT,
+)
 
 logger = logging.getLogger(__name__)
 

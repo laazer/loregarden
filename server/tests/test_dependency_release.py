@@ -37,8 +37,8 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.runs.run_completion import advance_stage_after_run
 from loregarden.services.seed import seed_database
 from loregarden.services.stage_report import StageReport
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_tags import load_tags
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_tags import load_tags
 from loregarden.services.workflow_routing import apply_stage_route
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket

@@ -18,7 +18,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     WorkflowStageView,
 )
-from loregarden.services.ticket_state_service import derive, record_derived_change
+from loregarden.services.tickets.ticket_state_service import derive, record_derived_change
 from sqlalchemy import inspect as sa_inspect
 from sqlmodel import SQLModel
 

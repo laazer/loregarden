@@ -17,7 +17,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.ticket_rollup import (
+from loregarden.services.tickets.ticket_rollup import (
     BLOCKED_UNDER_NOTE,
     reconcile_all_parents,
     reconcile_parent,

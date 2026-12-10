@@ -30,7 +30,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.stale_stage_cards import close_stale_stage_cards
-from loregarden.services.ticket_stage_control import StageControl
+from loregarden.services.tickets.ticket_stage_control import StageControl
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select, true

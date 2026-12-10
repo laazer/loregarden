@@ -54,7 +54,7 @@ from loregarden.services.operation_criteria import (
 from loregarden.services.operator_relay_record import RelayRecord, relay_record
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.ticket_stage_control import StageControl
+from loregarden.services.tickets.ticket_stage_control import StageControl
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)

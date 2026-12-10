@@ -32,7 +32,11 @@ from loregarden.services.initiative_membership import (
 )
 from loregarden.services.initiative_service import load_initiative
 from loregarden.services.reference_survey.errors import SurveyError, SurveyNotFound
-from loregarden.services.ticket_ids import AmbiguousTicketReference, TicketNotFound, resolve_one
+from loregarden.services.tickets.ticket_ids import (
+    AmbiguousTicketReference,
+    TicketNotFound,
+    resolve_one,
+)
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, col, select

@@ -825,7 +825,7 @@ def test_artifacts_grouped_recaptures_stored_vs_main_for_an_integration_parent(s
     and returns the recapture without storing it.
 
     Covering only ensure_diff_artifact is not done. Must fail on the
-    sections-only short-circuit in services.ticket_detail_view.artifacts_grouped.
+    sections-only short-circuit in services.tickets.ticket_detail_view.artifacts_grouped.
 
     Cheats this refuses (test-break). Recapture is the proof — inspect.getsource
     that the if is gone is not enough. # CHECKPOINT
@@ -837,7 +837,7 @@ def test_artifacts_grouped_recaptures_stored_vs_main_for_an_integration_parent(s
     (f) parent-ahead only on build_verify_context — this test never calls it
     (g) inspect.getsource that the if is gone — recapture runs first
     """
-    from loregarden.services.ticket_detail_view import artifacts_grouped
+    from loregarden.services.tickets.ticket_detail_view import artifacts_grouped
 
     graph = _ticket_local_graph(tmp_path)
     assert graph.merge_base != "main"

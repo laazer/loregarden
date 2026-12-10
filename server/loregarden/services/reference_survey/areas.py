@@ -20,7 +20,11 @@ from loregarden.models.domain.survey_area_tables import SurveyArea, SurveySource
 from loregarden.services.reference_survey.area_homes import home_external_ids
 from loregarden.services.reference_survey.errors import SurveyError, SurveyNotFound
 from loregarden.services.reference_survey.schemas import EntryAreaIn
-from loregarden.services.ticket_ids import AmbiguousTicketReference, TicketNotFound, resolve_one
+from loregarden.services.tickets.ticket_ids import (
+    AmbiguousTicketReference,
+    TicketNotFound,
+    resolve_one,
+)
 from pydantic import BaseModel, Field, field_validator
 from sqlmodel import Session, col, select
 

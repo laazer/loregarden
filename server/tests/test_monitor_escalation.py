@@ -26,7 +26,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.enums import AUTO_FIXABLE_CONDITIONS, MonitorMode
 from loregarden.models.domain.workflow_monitor import MonitorFinding
 from loregarden.services.orchestration_profile import MonitorConfig
-from loregarden.services.ticket_ids import resolve as resolve_ticket_id
+from loregarden.services.tickets.ticket_ids import resolve as resolve_ticket_id
 from loregarden.services.workflow_monitor import AUTO_FIXABLE, _finding_title
 from sqlmodel import Session, SQLModel, col, create_engine, select
 from sqlmodel.pool import StaticPool
@@ -429,7 +429,7 @@ def test_stale_only_title_does_not_refresh_existing_escalation(db_session: Sessi
 
 def test_concurrent_create_valueerror_reresolves_and_refreshes(db_session: Session):
     """IDEM-2. ValueError('external_id already exists…') → re-resolve + refresh."""
-    from loregarden.services.ticket_service import TicketService
+    from loregarden.services.tickets.ticket_service import TicketService
 
     a = make_workspace_ticket(db_session, "esc-race-a")
     b = make_workspace_ticket(db_session, "esc-race-b")
@@ -661,7 +661,7 @@ def test_escalate_never_dispatches_orchestration_or_approvals(db_session: Sessio
 
 def test_concurrent_milestone_create_valueerror_reresolves(db_session: Session):
     """IDEM-2 race on the Milestone key, not only the Bug — re-resolve + continue."""
-    from loregarden.services.ticket_service import TicketService
+    from loregarden.services.tickets.ticket_service import TicketService
 
     a = make_workspace_ticket(db_session, "esc-ms-race-a")
     b = make_workspace_ticket(db_session, "esc-ms-race-b")
@@ -805,7 +805,7 @@ def test_non_finding_artifact_kind_does_not_count(db_session: Session):
 
 def test_unrelated_create_valueerror_is_not_swallowed_as_race(db_session: Session):
     """IDEM-2 is narrow: only 'external_id already exists…' re-resolves; other ValueErrors propagate."""
-    from loregarden.services.ticket_service import TicketService
+    from loregarden.services.tickets.ticket_service import TicketService
 
     a = make_workspace_ticket(db_session, "esc-ve-a")
     b = make_workspace_ticket(db_session, "esc-ve-b")

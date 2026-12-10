@@ -17,7 +17,7 @@ from loregarden.models.domain import (
     Ticket,
     TicketSplit,
 )
-from loregarden.services.ticket_size_limits import over_limits
+from loregarden.services.tickets.ticket_size_limits import over_limits
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 

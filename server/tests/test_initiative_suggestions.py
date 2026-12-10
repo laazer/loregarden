@@ -17,7 +17,7 @@ from loregarden.models.domain import (
 from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.initiative_suggestion_agent import GROUPER_CLI_PROFILE
 from loregarden.services.initiative_suggestions import theme_suggestions
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.testing.factories import make_ticket, utcnow
 from sqlmodel import Session, select
 

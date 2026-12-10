@@ -22,7 +22,7 @@ from loregarden.db.migrations import apply_migrations
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.services.hierarchy_service import build_tree, reparent_ticket
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, select
@@ -40,7 +40,7 @@ def _initiative() -> WorkItemType:
 
 def _validate_workspace_binding(work_item_type: WorkItemType, workspace_id: str | None) -> None:
     try:
-        from loregarden.services.ticket_workspace_binding import validate_workspace_binding
+        from loregarden.services.tickets.ticket_workspace_binding import validate_workspace_binding
     except ImportError as exc:
         raise AssertionError(
             "ticket_workspace_binding.validate_workspace_binding missing — R1"
@@ -207,7 +207,7 @@ class TestInitiativeCreateSkips:
     """AC3 — workspace assign_external_id / next_ticket_number must not run for initiatives."""
 
     def test_assign_external_id_not_called(self, db_session: Session):
-        with patch("loregarden.services.ticket_service.assign_external_id") as assign_mock:
+        with patch("loregarden.services.tickets.ticket_service.assign_external_id") as assign_mock:
             initiative = _create_initiative(db_session, title="No assign")
         assign_mock.assert_not_called()
         assert initiative.workspace_id is None

@@ -29,7 +29,7 @@ from loregarden.models.domain import (
     Workspace,
     Worktree,
 )
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_receipt import Receipt, Unresolved, resolve_receipt
 from sqlmodel import Session, select
 from tests.worktree_helpers import (

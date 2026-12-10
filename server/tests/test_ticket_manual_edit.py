@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from loregarden.models.domain import Ticket, UpdateTicketRequest
 from loregarden.models.domain.enums import CompatibilityPosture
-from loregarden.services.ticket_manual_edit import _apply_operator_edits
+from loregarden.services.tickets.ticket_manual_edit import _apply_operator_edits
 
 
 def _ticket(**fields) -> Ticket:

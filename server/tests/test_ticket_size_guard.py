@@ -52,14 +52,14 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.reference_survey import ticket_writer
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_growth_guard import (
+from loregarden.services.tickets.ticket_growth_guard import (
     MAX_DESCRIPTION_CHARS,
     DescriptionCapError,
     guard_description_growth,
     would_exceed,
 )
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_size_limits import (
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_size_limits import (
     SPLIT_AT_ACCEPTANCE_CRITERIA,
     SPLIT_AT_DESCRIPTION_CHARS,
 )
@@ -934,8 +934,8 @@ UNGUARDED_WRITERS: dict[str, str] = {
 #: Every writer that must call a growth guard before it writes.
 GUARDED_WRITERS: frozenset[str] = frozenset(
     {
-        "loregarden/services/ticket_manual_edit.py::_apply_content_edits",
-        "loregarden/services/ticket_service.py::_create_ticket_impl",
+        "loregarden/services/tickets/ticket_manual_edit.py::_apply_content_edits",
+        "loregarden/services/tickets/ticket_service.py::_create_ticket_impl",
         "loregarden/services/finalize_hierarchy.py::_build_ticket",
         "loregarden/services/monitor_escalation.py::_refresh_bug",
         "loregarden/services/intervention_review.py::_update",

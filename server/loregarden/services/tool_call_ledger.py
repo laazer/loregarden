@@ -30,8 +30,8 @@ from typing import Any
 
 from loregarden.models.domain import AgentRun, OrchestrationRun, Ticket
 from loregarden.services.runs.run_concurrency import find_active_run
-from loregarden.services.ticket_discovery import looks_like_ticket_uuid
-from loregarden.services.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_discovery import looks_like_ticket_uuid
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
 from loregarden.services.tool_policy import LOREGARDEN_SERVER
 from loregarden.services.tool_telemetry import record_tool_call
 from sqlmodel import Session

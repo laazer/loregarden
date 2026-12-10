@@ -39,7 +39,7 @@ from loregarden.services.read_evidence import latest_stage_run, stage_read_evide
 from loregarden.services.spec_snapshot import run_spec_drift, unsettled_criteria_detail
 from loregarden.services.stage_report import StageReport
 from loregarden.services.studio_routing import is_agentless_stage, took_light_route
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ux_answers import missing_ux_answers
 from loregarden.services.visual_qa_result import (
     missing_visual_qa_result,

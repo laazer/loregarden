@@ -55,16 +55,16 @@ from loregarden.services.piece_model import (
 from loregarden.services.runnable_readiness import runnable_start_hold
 from loregarden.services.runs.run_errors import normalize_timeout_stderr
 from loregarden.services.studio_routing import ticket_stage_agent
-from loregarden.services.ticket_activity import (
+from loregarden.services.tickets.ticket_activity import (
     activity_for,
 )
-from loregarden.services.ticket_dependencies import (
+from loregarden.services.tickets.ticket_dependencies import (
     TicketDependencyService,
 )
-from loregarden.services.ticket_pull_request import ships_with_branch
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_split_view import ticket_split
-from loregarden.services.ticket_tags import load_tags
+from loregarden.services.tickets.ticket_pull_request import ships_with_branch
+from loregarden.services.tickets.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_split_view import ticket_split
+from loregarden.services.tickets.ticket_tags import load_tags
 from loregarden.services.workflow_routing import normalize_transitions
 from loregarden.services.workflow_service import (
     resolve_ticket_transitions,

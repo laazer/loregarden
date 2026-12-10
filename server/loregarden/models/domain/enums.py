@@ -117,7 +117,7 @@ class TicketActivity(StrEnum):
 
     ``TicketState.IN_PROGRESS`` means started-and-unfinished, which most of the
     board is; it does not mean an agent is on it. This is the orthogonal axis,
-    computed from the run tables by ``services.ticket_activity``.
+    computed from the run tables by ``services.tickets.ticket_activity``.
     """
 
     RUNNING = "running"

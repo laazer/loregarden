@@ -35,7 +35,7 @@ from loregarden.services.sibling_overlap_resolution import (
     is_sibling_overlap_park,
     wait_for_siblings,
 )
-from loregarden.services.ticket_dependencies import DependencyCycleError
+from loregarden.services.tickets.ticket_dependencies import DependencyCycleError
 from loregarden.services.unresolved_ledger import (
     HUMAN_AGENT_ID,
     LedgerActor,

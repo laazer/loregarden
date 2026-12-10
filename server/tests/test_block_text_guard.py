@@ -30,7 +30,7 @@ from loregarden.services.artifact_service import (
 )
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
 from loregarden.services.invariants import run_invariant
-from loregarden.services.ticket_rollup import BLOCKED_UNDER_NOTE, reconcile_all_parents
+from loregarden.services.tickets.ticket_rollup import BLOCKED_UNDER_NOTE, reconcile_all_parents
 from sqlalchemy import event, text
 from sqlmodel import Session
 from tests.source_ast import PACKAGE, parse_path
@@ -181,7 +181,7 @@ REACHABLE_WRITERS: dict[str, Callable[[Session, Ticket], str]] = {
     "services/artifact_service.py:record_blocking_issue (over the limit)": (
         _via_unresolved_blocker_over_the_limit
     ),
-    "services/ticket_rollup.py:reconcile_all_parents": _via_rollup,
+    "services/tickets/ticket_rollup.py:reconcile_all_parents": _via_rollup,
 }
 
 
@@ -287,8 +287,8 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/runs/run_service.py": "assigns, through record_blocking_issue",
     "services/scope_round.py": "assigns",
     "services/subtree_auto_run.py": "assigns",
-    "services/ticket_detail_view.py": "reads it into the detail view; stores nothing",
-    "services/ticket_rollup.py": "assigns",
+    "services/tickets/ticket_detail_view.py": "reads it into the detail view; stores nothing",
+    "services/tickets/ticket_rollup.py": "assigns",
     "services/unasked_awaits.py": "assigns",
     "services/unrun_gate_resume.py": "assigns: clears it as a parked gate is re-run",
     "services/workflow_routing.py": "assigns",

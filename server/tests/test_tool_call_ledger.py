@@ -15,7 +15,7 @@ from loregarden.models.domain import (
     Ticket,
     WorkItemType,
 )
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.tool_telemetry import (
     DECISION_ALLOWLIST,
     DECISION_APPROVED,

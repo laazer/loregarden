@@ -33,7 +33,6 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
-from loregarden.services import ticket_manual_edit
 from loregarden.services.agent_group_runs import group_run_stamp
 from loregarden.services.approval_answers import record_approval_answer
 from loregarden.services.approval_ignore import ignore_approval
@@ -98,9 +97,14 @@ from loregarden.services.studio_routing import (
     resolve_stage_execution,
     ticket_stage_definition,
 )
-from loregarden.services.ticket_rollup import has_children, reconcile_ancestors, reconcile_parent
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets import ticket_manual_edit
+from loregarden.services.tickets.ticket_rollup import (
+    has_children,
+    reconcile_ancestors,
+    reconcile_parent,
+)
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_publish_scheduler import refuse_closing_unpublished
 from loregarden.services.unresolved_ledger import visible_unresolved
 from loregarden.services.workflow_service import (

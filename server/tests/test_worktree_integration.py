@@ -22,7 +22,7 @@ from loregarden.services.handoff_store import (
 )
 from loregarden.services.handoff_writer import write_handoff
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from sqlmodel import Session
 from tests.worktree_helpers import make_repo, make_ticket
 

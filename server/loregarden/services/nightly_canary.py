@@ -86,7 +86,7 @@ from loregarden.services.orchestration_profile import (
 )
 from loregarden.services.queue_lanes import QueueLaneService, least_busy_lane
 from loregarden.services.runs.run_token_usage import totals_for
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.workspace_readiness import workspace_gaps
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
