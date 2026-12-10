@@ -33,7 +33,8 @@ _SENTINEL_RE = re.compile(
 
 _VALID_STATUSES = {"pass", "fail", "needs_rework", "blocked"}
 
-_SENTINEL = "<<<LOREGARDEN_STAGE_REPORT>>>"
+STAGE_REPORT_SENTINEL = "<<<LOREGARDEN_STAGE_REPORT>>>"
+_SENTINEL = STAGE_REPORT_SENTINEL
 
 
 @dataclass(frozen=True)

@@ -44,6 +44,7 @@ from loregarden.services.directory_release import (
     ReleaseDisposition,
     directory_state,
 )
+from loregarden.services.git_merge_noco import is_ancestor
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.parent_ref import parent_comparison_ref
@@ -353,6 +354,50 @@ def canary_keep_reason(session: Session, worktree: Worktree) -> KeepReason | Non
     """
     del session  # the seam's signature; this variant asks the row only
     return _claim_refusal(_claim_state(worktree))
+
+
+def fanout_attempt_keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
+    """`_keep_reason` for a settled fan-out attempt, which may commit nothing.
+
+    A ticket tree with nothing committed is kept, because from outside that is
+    what a crashed stage looks like. A fan-out attempt is different: its run
+    has settled before anything retires it, and an attempt at a stage that
+    writes no files (plan, review) or that lost with no commits commits
+    nothing by design. Its branch then names commits its parent branch already
+    reaches, so removing the checkout and the branch loses nothing, and
+    keeping them leaked one tree and one branch per such attempt.
+
+    An attempt WITH commits still answers every premise of `_keep_reason`,
+    the receipt included: work nobody chose keeps its only ref.
+    """
+    claimed = _claim_refusal(_claim_state(worktree))
+    if claimed is not None:
+        return claimed
+    path = Path(worktree.worktree_path)
+    loss = checkout_loss(path)
+    if loss is not None:
+        return loss
+    if _parent_reaches_branch(path, worktree):
+        return None
+    return _keep_reason(session, worktree)
+
+
+def _parent_reaches_branch(path: Path, worktree: Worktree) -> bool:
+    """True when the branch holds no commit its parent branch does not.
+
+    Asked of the local parent and of the comparison ref, since either one
+    keeps the commits reachable once the branch is gone. Unreadable answers
+    False: an unprovable premise is not a satisfied one.
+    """
+    tip = _rev(path, worktree.branch) if worktree.branch else ""
+    if not tip or not worktree.parent_branch:
+        return False
+    parents = {f"refs/heads/{worktree.parent_branch}", _base_ref(path, worktree.parent_branch)}
+    return any(
+        is_ancestor(path, tip, parent_tip)
+        for parent_tip in (_rev(path, ref) for ref in parents if ref)
+        if parent_tip
+    )
 
 
 def checkout_loss(path: Path) -> KeepReason | None:
