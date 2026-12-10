@@ -679,9 +679,15 @@ def load_loregarden_mcp_doc(*, transport: ControlPlaneTransport) -> str:
     return select_transport_blocks(path.read_text(encoding="utf-8"), transport)
 
 
-def load_memory_protocol_doc(agent_context_dir: Path) -> str:
-    path = agent_context_dir / MEMORY_DOC_REL
+def load_memory_protocol_doc() -> str:
+    """The memory module, from this control plane's own ``agent_context``.
+
+    It documents this server's memory tools, so, as with the MCP module, a
+    workspace copy can only be a stale fork; blobert's dated from July.
+    """
+    path = settings.agent_context_dir / MEMORY_DOC_REL
     if not path.is_file():
+        logger.warning("Loregarden memory module missing at %s; prompts will omit it", path)
         return ""
     return path.read_text(encoding="utf-8")
 
