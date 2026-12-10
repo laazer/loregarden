@@ -6,6 +6,7 @@ import logging
 from collections.abc import Iterable
 from pathlib import Path
 
+from loregarden.db.write_lock_hold import refuse_slow_work_under_write_lock
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.models.domain import Ticket
 from loregarden.services.branch_names import resolve_ticket_branch, validate_branch_name
@@ -124,6 +125,8 @@ def _ignored(repo_root: Path, paths: set[str]) -> set[str]:
 def _add_and_commit(repo_root: Path, message: str, live: set[str]) -> bool:
     if not live:
         return False
+    # The commit runs the repository's pre-commit hooks: minutes, under load.
+    refuse_slow_work_under_write_lock(f"git commit in {repo_root}")
 
     # A path that is dirty and ignored was untracked with `git rm --cached`: the
     # index already holds its removal, and `git add` of it is an error.
@@ -172,6 +175,8 @@ def commit_and_push_ticket_branch(session: Session, ticket: Ticket) -> dict:
 
     branch = resolve_ticket_branch(ticket)
     validate_branch_name(branch)
+    # Hooks on the commit and the push: minutes, under load.
+    refuse_slow_work_under_write_lock(f"git commit and push in {repo_root}")
 
     add = run_git(
         ["add", "-A", *excluding_own_files(repo_root)],
