@@ -12,6 +12,7 @@ vault.
 """
 
 import ast
+import fcntl
 import json
 import os
 import re
@@ -158,6 +159,28 @@ def _env(main_db: Path | None, memory: Path | None, *, snapshot=None, captures: 
             patch.object(settings, "review_captures_dir", captures or Path(empty)),
         ):
             yield
+
+
+@contextmanager
+def _a_live_holder(lock: Path, record: str):
+    """Another run holding the lock the way the service does since
+    lg-carry-product-3071: `fcntl.flock` on its own descriptor.
+
+    A lock FILE no longer refuses anything — R5(a) drops liveness by
+    `os.kill(pid, 0)`, so an abandoned file is taken over whatever its pid
+    says. `fcntl.flock` is keyed to the open file description rather than the
+    process, so a second descriptor on the same path conflicts even inside one
+    process, which is what lets a contended case be set up here rather than
+    raced. The protocol itself is tested in `test_sandbox_snapshot_lock.py`.
+    """
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    handle = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.write(handle, record.encode())
+        yield handle
+    finally:
+        os.close(handle)
 
 
 def _lines(captured: str, prefix: str = "") -> list[str]:
@@ -1164,31 +1187,50 @@ def test_an_unconfigured_graph_summary_says_so(tmp_path, capsys):
 
 
 def test_a_second_run_refuses_and_names_the_holder(tmp_path, capsys):
-    """AC11 (CUTTABLE): two concurrent 8.11 GB writes into one directory against
-    the measured 38 GiB free. Refusing is cheaper than racing."""
+    """AC11 (CUTTABLE): two concurrent ~3.3 GB writes into one directory against
+    the measured 6.4 GiB free. Refusing is cheaper than racing.
+
+    lg-carry-product-3071 changed WHAT makes the holder a holder, and this test
+    had to change with it: a lock FILE naming a live pid no longer refuses
+    anything, because an abandoned file is taken over whatever its pid says.
+    The holder here therefore holds what the service now holds — an advisory
+    lock on its own descriptor, which conflicts across descriptions even inside
+    one process. The behaviour dropped is liveness by `os.kill(pid, 0)`; the
+    refusal, its wording and its path-at-the-end are unchanged.
+    """
     main_db = _db(tmp_path / "loregarden.db", "main")
     into = tmp_path / "sb"
     into.mkdir(parents=True)
     lock = into / "snapshot.lock"
-    lock.write_text(json.dumps({"pid": os.getpid(), "started_at": "2026-12-03T11:22:33"}))
+    holder = os.getppid()
+    record = json.dumps({"pid": holder, "started_at": "2026-12-03T11:22:33"})
 
-    with _env(main_db, None):
-        code = cli_main(["sandbox", "snapshot", "--into", str(into)])
+    with _a_live_holder(lock, record):
+        with _env(main_db, None):
+            code = cli_main(["sandbox", "snapshot", "--into", str(into)])
+        captured = capsys.readouterr()
+        assert lock.exists(), "another run's lock is not stolen"
 
-    captured = capsys.readouterr()
     assert code == 1
     message = next(ln for ln in captured.err.splitlines() if "SandboxSnapshotError:" in ln)
-    assert str(os.getpid()) in message
+    assert str(holder) in message
     assert "2026-12-03T11:22:33" in message
     assert "task sandbox -- --keep" in message
     assert message.rstrip().endswith(str(lock))
     assert not (into / "loregarden.db").exists(), "it refuses BEFORE spending the copy"
-    assert lock.exists(), "another run's lock is not stolen"
     assert captured.out == ""
 
 
 def test_a_lock_whose_pid_is_gone_is_reclaimed(tmp_path, capsys):
-    """AC11: a crashed run must not wedge the sandbox forever."""
+    """AC11: a crashed run must not wedge the sandbox forever.
+
+    lg-carry-product-3071 keeps the guarantee and drops the word. The old
+    assertion was `"reclaim" in err.lower()`, and there is no reclaim left: an
+    abandoned lock file holds no advisory lock, so it is TAKEN OVER, and the
+    line says so without claiming the pid it names is gone — which this code
+    never probes and cannot know. The pid still has to appear, because it is
+    the one fact the file carries about who was here.
+    """
     main_db = _db(tmp_path / "loregarden.db", "main")
     into = tmp_path / "sb"
     into.mkdir(parents=True)
@@ -1205,7 +1247,8 @@ def test_a_lock_whose_pid_is_gone_is_reclaimed(tmp_path, capsys):
 
     err = capsys.readouterr().err
     assert str(dead) in err
-    assert "reclaim" in err.lower()
+    assert "took over a snapshot lock" in err, err
+    assert "reclaim" not in err.lower(), "the retired wording went with the retired behaviour"
     assert (into / "loregarden.db").is_file()
 
 
@@ -2138,18 +2181,24 @@ def test_a_live_lock_on_a_colliding_into_still_refuses_on_the_lock(tmp_path, cap
     into = tmp_path / "data"
     live = _db(into / "loregarden.db", "IRREPLACEABLE")
     lock = into / "snapshot.lock"
-    lock.write_text(json.dumps({"pid": os.getpid(), "started_at": "2026-12-03T11:22:33"}))
+    holder = os.getppid()
+    record = json.dumps({"pid": holder, "started_at": "2026-12-03T11:22:33"})
 
-    with _collide_env(database=live, memory=None):
+    # lg-carry-product-3071: a lock FILE no longer refuses anything, so the
+    # holder has to hold what the service holds. `holder` is another pid than
+    # this one, which is also the stronger assertion — the refusal must name
+    # the run that holds the lock and not the run being refused.
+    with _a_live_holder(lock, record), _collide_env(database=live, memory=None):
         with pytest.raises(SandboxSnapshotError) as raised:
             take_snapshot(into)
+        assert lock.exists(), "another run's lock is not stolen"
 
     message = str(raised.value)
     assert "another run is already writing there" in message, (
         "the collision precheck ran ahead of `_claim_lock`, so it answers before the lock does"
     )
-    assert str(os.getpid()) in message
-    assert lock.exists(), "another run's lock is not stolen"
+    assert str(holder) in message
+    assert str(os.getpid()) not in message, "the refusal names the holder, not the refused run"
     assert _read(live) == "IRREPLACEABLE"
 
 
