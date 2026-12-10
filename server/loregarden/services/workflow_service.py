@@ -22,7 +22,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.discovered_work import has_owned_children
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_state import initial_stages_json, reconcile_workflow_state
 from sqlmodel import Session, col, select
 

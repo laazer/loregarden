@@ -21,7 +21,7 @@ from loregarden.services.stage_verdict import (
     unresolved_section_lines,
 )
 from loregarden.services.studio_routing import is_prunable_stage
-from loregarden.services.ticket_deferral import deferral_context_lines
+from loregarden.services.tickets.ticket_deferral import deferral_context_lines
 from loregarden.services.unresolved_ledger import LedgerActor, visible_unresolved
 from sqlmodel import Session
 

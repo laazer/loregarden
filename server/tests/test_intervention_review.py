@@ -48,7 +48,7 @@ from loregarden.services.intervention_review import (
 )
 from loregarden.services.merge_queue_cards import QUEUE_CARD_PREFIX
 from loregarden.services.reconciliation import PERIODIC_STEPS, reconcile_once
-from loregarden.services.ticket_ids import resolve as resolve_ticket_id
+from loregarden.services.tickets.ticket_ids import resolve as resolve_ticket_id
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
 

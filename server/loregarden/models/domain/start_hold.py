@@ -96,7 +96,7 @@ class ValidationTicketRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["ticket"] = "ticket"
-    #: A UUID or an external id — both resolve (`services.ticket_ids`).
+    #: A UUID or an external id — both resolve (`services.tickets.ticket_ids`).
     ticket_id: str = Field(min_length=1)
 
     @field_validator("ticket_id")

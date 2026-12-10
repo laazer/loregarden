@@ -34,7 +34,7 @@ from loregarden.models.domain import Artifact, ArtifactKind, Ticket, TicketState
 from loregarden.models.domain.enums import GateOutcome, utcnow
 from loregarden.services.git_merge_noco import rev
 from loregarden.services.land_verification import RECEIPT_FAILED, VerifyOutcome
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select

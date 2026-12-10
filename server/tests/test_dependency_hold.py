@@ -28,7 +28,7 @@ from loregarden.services.dependency_hold import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from sqlmodel import Session, select
 from tests.dispatch_enumeration import NOT_DISPATCHES, calls, function_node, stage_starters
 from tests.factories import make_workspace_ticket

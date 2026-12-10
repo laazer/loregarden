@@ -23,7 +23,7 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.services.chat_primitives import EMPTY_PARTS_JSON, cli_card_corrector, settle_reply
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.ticket_studio_service import (
+from loregarden.services.tickets.ticket_studio_service import (
     STUDIO_PROMPT_MODES,
     STUDIO_TURN_BOOTSTRAP_CLARIFY,
     STUDIO_TURN_CHAT,

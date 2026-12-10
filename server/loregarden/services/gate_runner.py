@@ -34,7 +34,7 @@ from loregarden.services.orchestration_profile import (
     GatesConfig,
     OrchestrationProfile,
 )
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.verbatim_files import VerbatimUnreadable
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session

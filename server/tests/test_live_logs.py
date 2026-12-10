@@ -4,11 +4,11 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 from loregarden.models.domain import AgentRun, Artifact, RunStatus, Ticket, utcnow
-from loregarden.services import ticket_detail_view
 from loregarden.services.artifact_service import load_run_log
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_detail_view import artifacts_grouped
+from loregarden.services.tickets import ticket_detail_view
+from loregarden.services.tickets.ticket_detail_view import artifacts_grouped
 from sqlmodel import Session, SQLModel, create_engine, select
 from sqlmodel.pool import StaticPool
 

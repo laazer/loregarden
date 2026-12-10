@@ -27,8 +27,8 @@ from loregarden.services.prepared_action import (
     PreparedAction,
     run_prepared_action,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from pydantic import ValidationError
 from sqlmodel import Session, col, select
 

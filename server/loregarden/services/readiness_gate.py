@@ -28,7 +28,7 @@ from loregarden.services.stage_readiness import (
     missing_inputs,
     record_inputs_missing,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import next_executable_stage, parse_stage_map
 from loregarden.services.workspace_paths import resolve_workspace_root

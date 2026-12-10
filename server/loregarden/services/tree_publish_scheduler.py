@@ -60,7 +60,7 @@ from loregarden.services.publish_tree import (
     published_branch,
     tree_chain,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_ux_section import MISSING_UX_CARD_PREFIX
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root

@@ -66,7 +66,7 @@ from loregarden.services.runs.run_concurrency import (
 )
 from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.runs.run_lease import lease_renewal
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 

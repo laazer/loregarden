@@ -96,7 +96,7 @@ from loregarden.services.target_branch import (
     integration_branch_for,
     subtree_root,
 )
-from loregarden.services.ticket_pull_request import GhCheck, check_outcome
+from loregarden.services.tickets.ticket_pull_request import GhCheck, check_outcome
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from sqlmodel import Session, col, desc, select

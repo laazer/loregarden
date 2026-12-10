@@ -131,8 +131,8 @@ from loregarden.services.stage_verdict import (
     handoff_expected_for,
     report_with_verdict,
 )
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
 from loregarden.services.usage_limits import (

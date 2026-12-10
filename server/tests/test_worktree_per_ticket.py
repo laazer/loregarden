@@ -23,7 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.parallel_stage import prepare_tree_for_parallel_stage
 from loregarden.services.target_branch import resolve_target_branch
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session
 from tests.worktree_helpers import (
@@ -1147,7 +1147,7 @@ def _resolution_spies():
 
     return calls, (
         patch("loregarden.agents.executors.cli.resolve_target_branch", spy),
-        patch("loregarden.services.ticket_worktree.resolve_target_branch", spy),
+        patch("loregarden.services.tickets.ticket_worktree.resolve_target_branch", spy),
     )
 
 
@@ -1495,7 +1495,7 @@ def _parallel_resolution_spies():
 
     return calls, (
         patch("loregarden.services.parallel_stage.resolve_target_branch", spy),
-        patch("loregarden.services.ticket_worktree.resolve_target_branch", spy),
+        patch("loregarden.services.tickets.ticket_worktree.resolve_target_branch", spy),
     )
 
 

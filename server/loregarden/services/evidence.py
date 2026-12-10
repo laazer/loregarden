@@ -22,8 +22,8 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.services.git_commit_push_service import head_commit_sha
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.worktree_snapshot import TreeSnapshot, read_tree
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlmodel import Session, col, select

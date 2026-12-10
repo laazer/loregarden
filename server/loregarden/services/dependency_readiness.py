@@ -36,7 +36,7 @@ from loregarden.services.deferral_state import is_deferred
 from loregarden.services.git_automation_config import base_branch
 from loregarden.services.git_merge_noco import BranchTips, read_branch_tips
 from loregarden.services.target_branch import target_branch_name
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, select

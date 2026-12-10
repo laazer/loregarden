@@ -34,7 +34,7 @@ from loregarden.services.living_map.records import (
     chat_records,
     ticket_records,
 )
-from loregarden.services.ticket_ids import resolve_one
+from loregarden.services.tickets.ticket_ids import resolve_one
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 

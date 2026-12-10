@@ -18,7 +18,7 @@ from loregarden.services.git_boundary import (
     read_boundary,
     stamp_run_boundary,
 )
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_snapshot import TreeSnapshot
 from sqlmodel import Session
 from tests.worktree_helpers import git, make_repo, make_ticket

@@ -119,7 +119,7 @@ from loregarden.services.sandbox_endpoint import (
     verify_this_instance,
 )
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_studio_run_service import fail_interrupted_studio_turns
+from loregarden.services.tickets.ticket_studio_run_service import fail_interrupted_studio_turns
 from loregarden.services.triage_run_service import fail_interrupted_triage_turns
 from loregarden.services.worktree_lifecycle import reconcile_worktrees
 

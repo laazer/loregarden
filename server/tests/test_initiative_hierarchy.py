@@ -17,7 +17,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.hierarchy_service import build_tree, reparent_ticket
 from loregarden.services.subtree_auto_run import child_sort_key
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 from tests.domain_assignments import domain_assignment_source
 

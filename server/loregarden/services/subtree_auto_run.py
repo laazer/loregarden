@@ -34,12 +34,12 @@ from loregarden.services.exit_action_ledger import gate_is_operator_judgment_onl
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.studio_routing import is_terminal_stage
-from loregarden.services.ticket_rollup import (
+from loregarden.services.tickets.ticket_rollup import (
     own_reason_to_stay_open,
     reconcile_ancestors,
     reconcile_parent,
 )
-from loregarden.services.ticket_state_service import choose
+from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlmodel import Session, select
 

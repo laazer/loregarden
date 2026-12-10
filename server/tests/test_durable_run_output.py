@@ -25,7 +25,7 @@ import time
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, WorkItemType
 from loregarden.services.runs.run_log_stream import RunLogStreamer
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 
 
 @pytest.fixture(name="ticket")

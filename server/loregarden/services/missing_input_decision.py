@@ -43,7 +43,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.ticket_stage_control import StageControl
+from loregarden.services.tickets.ticket_stage_control import StageControl
 from sqlmodel import Session
 
 #: Both picks are matched by string equality below, so each has exactly one

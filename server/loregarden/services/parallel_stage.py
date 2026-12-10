@@ -71,8 +71,8 @@ from loregarden.services.stage_verdict import (
 )
 from loregarden.services.target_branch import TargetBranchError, resolve_target_branch
 from loregarden.services.target_branch_memo import target_branch_once
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
 from loregarden.services.usage_limits import (
