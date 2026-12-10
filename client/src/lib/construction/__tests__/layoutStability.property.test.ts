@@ -10,13 +10,30 @@
 // runtime dependency for one test file has no mandate here. Two further rules
 // it records are followed exactly:
 //
-//   1. ONE LITERAL `it` NAME per family. An `it.each` name is built at runtime
-//      and the criterion gate, which finds a test by scanning for its literal
-//      name, reported four such names `not found` on this very directory. The
+//   1. ONE LITERAL `it` NAME per family. A name built at runtime by the
+//      parameterising `each` helper defeats the criterion gate, which finds a
+//      test by scanning for its literal name and reported four such names
+//      `not found` on this very directory. AC-1c states the rule as a grep:
+//      that helper's spelling must not appear in a changed test file at all,
+//      comments included, so it is described here and never written. The
 //      seed loop lives inside the body and every failure names its seed.
 //   2. Each premise is computed INSIDE its own test body with no module-level
 //      state. The gate reruns a named test alone, so a premise a sibling test
 //      set is no premise at all.
+//
+// AC-1c (lg-construction-view-2895) — every `it` below, the non-vacuity family
+// included, runs under ALL THREE archetypes, with the archetype loop INSIDE the
+// literal `it` body beside the seed loop and every failure naming its archetype
+// as well as its seed. The loop is inside the body for rule 1 above: an
+// parameterising helper over the archetypes would build three names at runtime
+// and the criterion gate has already reported exactly that on this directory. A
+// parameterised `describe` would do the same thing one level up.
+//
+// What the archetype loop does NOT assert is that the archetype changes
+// anything: every row here is an equality between two runs of the SAME
+// archetype, so an implementation that ignored the option would pass the whole
+// file three times over. That hole is closed by the last family in this file
+// and by `archetype.test.ts`'s own "draws tower and bridge differently" row.
 //
 // A4 — every family runs with `supporting: []`, which is also the shipping
 // configuration under UX-7. A supporting edge is permitted to move pieces
@@ -44,15 +61,50 @@ const SEEDS = [
 
 const NO_SUPPORT = { supporting: [] as const, collapsedKeys: [] as const };
 
+/** The three archetypes Phase 2 ships (AC-1c). `village` is also the default. */
+const ARCHETYPES = ["village", "tower", "bridge"] as const;
+
+type Archetype = (typeof ARCHETYPES)[number];
+
+function optionsFor(archetype: Archetype) {
+  return { ...NO_SUPPORT, archetype };
+}
+
+/**
+ * Every archetype exercised the SAME non-zero number of trees.
+ *
+ * Not a product of `ARCHETYPES.length * SEEDS.length`: a seed whose generated
+ * tree has no append or split target is skipped, exactly as this file already
+ * skipped it before the archetype loop existed, and how many seeds that is is
+ * the generator's business rather than a number to pin here. What matters is
+ * that the three archetypes each ran the same trees — a loop that silently did
+ * less work for one archetype is the way a parameterised family goes vacuous
+ * for two thirds of its cases and still reports green.
+ */
+function expectEveryArchetypeRanTheSameTrees(runs: Map<Archetype, number>): void {
+  const counts = ARCHETYPES.map((archetype) => runs.get(archetype) ?? 0);
+  expect(counts[0]).toBeGreaterThan(0);
+  for (const archetype of ARCHETYPES) {
+    expect({ archetype, runs: runs.get(archetype) ?? 0 }).toEqual({
+      archetype,
+      runs: counts[0],
+    });
+  }
+}
+
 interface Laid {
   grammar: ConstructionGrammarResult;
   byKey: Map<string, PiecePlacement>;
   order: string[];
 }
 
-function lay(pieces: readonly ConstructionPiece[], rootKey: string): Laid {
+function lay(
+  pieces: readonly ConstructionPiece[],
+  rootKey: string,
+  archetype: Archetype,
+): Laid {
   const grammar = buildConstructionGrammar({ pieces: [...pieces], rootKey });
-  const layout = layoutConstruction(grammar, NO_SUPPORT);
+  const layout = layoutConstruction(grammar, optionsFor(archetype));
   return {
     grammar,
     byKey: new Map(layout.pieces.map((p) => [p.pieceKey, p])),
@@ -151,6 +203,7 @@ function assertNothingElseMoved(
   afterPieces: readonly ConstructionPiece[],
   changedKeys: readonly string[],
   seed: number,
+  archetype: Archetype,
 ): number {
   const ancestors = new Set<string>();
   for (const key of changedKeys) {
@@ -165,14 +218,21 @@ function assertNothingElseMoved(
     const now = after.byKey.get(key);
     // The seed and the key travel WITH the assertion, so a property failure
     // names the tree it came from instead of a bare "Received: false".
-    expect({ seed, key, emitted: now !== undefined }).toEqual({ seed, key, emitted: true });
-    expect({ seed, key, json: JSON.stringify(now?.position) }).toEqual({
+    expect({ seed, archetype, key, emitted: now !== undefined }).toEqual({
       seed,
+      archetype,
+      key,
+      emitted: true,
+    });
+    expect({ seed, archetype, key, json: JSON.stringify(now?.position) }).toEqual({
+      seed,
+      archetype,
       key,
       json: JSON.stringify(placement.position),
     });
-    expect({ seed, key, json: JSON.stringify(now?.footprint) }).toEqual({
+    expect({ seed, archetype, key, json: JSON.stringify(now?.footprint) }).toEqual({
       seed,
+      archetype,
       key,
       json: JSON.stringify(placement.footprint),
     });
@@ -227,8 +287,9 @@ function assertNothingElseMoved(
     const was = before.byKey.get(key);
     const now = after.byKey.get(key);
     if (was === undefined || now === undefined) continue;
-    expect({ seed, key, json: JSON.stringify(now.position) }).toEqual({
+    expect({ seed, archetype, key, json: JSON.stringify(now.position) }).toEqual({
       seed,
+      archetype,
       key,
       json: JSON.stringify(was.position),
     });
@@ -237,8 +298,9 @@ function assertNothingElseMoved(
     // rounding artefact the layout introduced.
     const nowVolume = after.grammar.byKey.get(key)?.volume ?? 0;
     const wasVolume = before.grammar.byKey.get(key)?.volume ?? 0;
-    expect({ seed, key, side: ownBoxOf(now, nowVolume).width }).toEqual({
+    expect({ seed, archetype, key, side: ownBoxOf(now, nowVolume).width }).toEqual({
       seed,
+      archetype,
       key,
       side: Math.sqrt(nowVolume),
     });
@@ -252,8 +314,9 @@ function assertNothingElseMoved(
     if (was === undefined || now === undefined) continue;
 
     // Unconditional, for every proper ancestor: the origin does not move.
-    expect({ seed, ancestorKey, json: JSON.stringify(now.position) }).toEqual({
+    expect({ seed, archetype, ancestorKey, json: JSON.stringify(now.position) }).toEqual({
       seed,
+      archetype,
       ancestorKey,
       json: JSON.stringify(was.position),
     });
@@ -261,11 +324,12 @@ function assertNothingElseMoved(
     const subtree = subtreeKeysOf(afterPieces, ancestorKey);
     const withdrawn = [...decreasedKeys].filter((key) => subtree.has(key));
     if (withdrawn.length === 0) {
-      expect({ seed, ancestorKey, contained: contains(now.footprint, was.footprint) }).toEqual({
+      expect({
         seed,
+        archetype,
         ancestorKey,
-        contained: true,
-      });
+        contained: contains(now.footprint, was.footprint),
+      }).toEqual({ seed, archetype, ancestorKey, contained: true });
       expect(now.footprint.width).toBeGreaterThanOrEqual(was.footprint.width - 1e-9);
       expect(now.footprint.height).toBeGreaterThanOrEqual(was.footprint.height - 1e-9);
       continue;
@@ -287,8 +351,9 @@ function assertNothingElseMoved(
           : ownBoxOf(placement, volume);
       }),
     ]);
-    expect({ seed, ancestorKey, contained: contains(restored, was.footprint) }).toEqual({
+    expect({ seed, archetype, ancestorKey, contained: contains(restored, was.footprint) }).toEqual({
       seed,
+      archetype,
       ancestorKey,
       contained: true,
     });
@@ -306,98 +371,133 @@ function assertNothingElseMoved(
 
 describe("appending a leaf (AC-2)", () => {
   it("moves nothing but the new leaf and its proper ancestors, over 25 seeds", () => {
-    let seedsExercised = 0;
-    for (const seed of SEEDS) {
-      const tree = generateTree(seed);
-      const target = appendTargetOf(tree);
-      if (target === null) continue;
-      const appended = appendedLeafUnder(target);
-      const after = [...tree.pieces, appended];
-      const decreased = assertNothingElseMoved(
-        lay(tree.pieces, tree.rootKey),
-        lay(after, tree.rootKey),
-        tree.pieces,
-        after,
-        [appended.pieceKey],
-        seed,
-      );
-      // An APPEND can only add mass: the appended leaf is unestimated and
-      // carries volume 1, which every ancestor's counted sum takes on. So the
-      // volume-decrease branch of (b) must never fire here, and the footprint
-      // claim is unconditional for this half of AC-2. The conditional half
-      // belongs to the split alone, which is where it is exercised.
-      expect({ seed, decreased }).toEqual({ seed, decreased: 0 });
-      seedsExercised += 1;
+    const runs = new Map<Archetype, number>();
+    // AC-1c — the archetype loop sits beside the seed loop, in this body.
+    for (const archetype of ARCHETYPES) {
+      let runsExercised = 0;
+      for (const seed of SEEDS) {
+        const tree = generateTree(seed);
+        const target = appendTargetOf(tree);
+        if (target === null) continue;
+        const appended = appendedLeafUnder(target);
+        const after = [...tree.pieces, appended];
+        const decreased = assertNothingElseMoved(
+          lay(tree.pieces, tree.rootKey, archetype),
+          lay(after, tree.rootKey, archetype),
+          tree.pieces,
+          after,
+          [appended.pieceKey],
+          seed,
+          archetype,
+        );
+        // An APPEND can only add mass: the appended leaf is unestimated and
+        // carries volume 1, which every ancestor's counted sum takes on. So the
+        // volume-decrease branch of (b) must never fire here, and the footprint
+        // claim is unconditional for this half of AC-2. The conditional half
+        // belongs to the split alone, which is where it is exercised.
+        expect({ seed, archetype, decreased }).toEqual({ seed, archetype, decreased: 0 });
+        runsExercised += 1;
+      }
+      runs.set(archetype, runsExercised);
     }
-    expect(seedsExercised).toBeGreaterThan(0);
+    expectEveryArchetypeRanTheSameTrees(runs);
   });
 
   // BREAK: appending at the END of the array is the easy case for any
   // order-dependent fold. Appending at the FRONT, and in the middle, is the one
   // that catches it — and it must give the same answer as appending at the end.
   it("gives the same layout wherever the new leaf sits in the input array", () => {
-    let seedsExercised = 0;
-    for (const seed of SEEDS) {
-      const tree = generateTree(seed);
-      const target = appendTargetOf(tree);
-      if (target === null) continue;
-      const appended = appendedLeafUnder(target);
-      const atEnd = JSON.stringify(
-        layoutConstruction(
-          buildConstructionGrammar({ pieces: [...tree.pieces, appended], rootKey: tree.rootKey }),
-          NO_SUPPORT,
-        ),
-      );
-      const atFront = JSON.stringify(
-        layoutConstruction(
-          buildConstructionGrammar({ pieces: [appended, ...tree.pieces], rootKey: tree.rootKey }),
-          NO_SUPPORT,
-        ),
-      );
-      const middle = Math.floor(tree.pieces.length / 2);
-      const inMiddle = JSON.stringify(
-        layoutConstruction(
-          buildConstructionGrammar({
-            pieces: [...tree.pieces.slice(0, middle), appended, ...tree.pieces.slice(middle)],
-            rootKey: tree.rootKey,
-          }),
-          NO_SUPPORT,
-        ),
-      );
-      expect(atFront).toBe(atEnd);
-      expect(inMiddle).toBe(atEnd);
-      seedsExercised += 1;
+    const runs = new Map<Archetype, number>();
+    for (const archetype of ARCHETYPES) {
+      let runsExercised = 0;
+      for (const seed of SEEDS) {
+        const tree = generateTree(seed);
+        const target = appendTargetOf(tree);
+        if (target === null) continue;
+        const appended = appendedLeafUnder(target);
+        const options = optionsFor(archetype);
+        const atEnd = JSON.stringify(
+          layoutConstruction(
+            buildConstructionGrammar({ pieces: [...tree.pieces, appended], rootKey: tree.rootKey }),
+            options,
+          ),
+        );
+        const atFront = JSON.stringify(
+          layoutConstruction(
+            buildConstructionGrammar({ pieces: [appended, ...tree.pieces], rootKey: tree.rootKey }),
+            options,
+          ),
+        );
+        const middle = Math.floor(tree.pieces.length / 2);
+        const inMiddle = JSON.stringify(
+          layoutConstruction(
+            buildConstructionGrammar({
+              pieces: [...tree.pieces.slice(0, middle), appended, ...tree.pieces.slice(middle)],
+              rootKey: tree.rootKey,
+            }),
+            options,
+          ),
+        );
+        expect({ seed, archetype, same: atFront === atEnd }).toEqual({
+          seed,
+          archetype,
+          same: true,
+        });
+        expect({ seed, archetype, same: inMiddle === atEnd }).toEqual({
+          seed,
+          archetype,
+          same: true,
+        });
+        runsExercised += 1;
+      }
+      runs.set(archetype, runsExercised);
     }
-    expect(seedsExercised).toBeGreaterThan(0);
+    expectEveryArchetypeRanTheSameTrees(runs);
   });
 });
 
 describe("splitting a leaf in place (AC-2)", () => {
   it("moves nothing but the split leaf and its proper ancestors, over 25 seeds", () => {
-    let seedsExercised = 0;
-    let decreasesSeen = 0;
-    for (const seed of SEEDS) {
-      const tree = generateTree(seed);
-      const target = splitTargetOf(tree);
-      if (target === null) continue;
-      const children = splitChildrenOf(target, 1 + (seed % 4));
-      const after = [...tree.pieces, ...children];
-      decreasesSeen += assertNothingElseMoved(
-        lay(tree.pieces, tree.rootKey),
-        lay(after, tree.rootKey),
-        tree.pieces,
-        after,
-        [target, ...children.map((c) => c.pieceKey)],
-        seed,
-      );
-      seedsExercised += 1;
+    const runs = new Map<Archetype, number>();
+    const decreasesPerArchetype = new Map<Archetype, number>();
+    for (const archetype of ARCHETYPES) {
+      let forThisArchetype = 0;
+      let runsExercised = 0;
+      for (const seed of SEEDS) {
+        const tree = generateTree(seed);
+        const target = splitTargetOf(tree);
+        if (target === null) continue;
+        const children = splitChildrenOf(target, 1 + (seed % 4));
+        const after = [...tree.pieces, ...children];
+        forThisArchetype += assertNothingElseMoved(
+          lay(tree.pieces, tree.rootKey, archetype),
+          lay(after, tree.rootKey, archetype),
+          tree.pieces,
+          after,
+          [target, ...children.map((c) => c.pieceKey)],
+          seed,
+          archetype,
+        );
+        runsExercised += 1;
+      }
+      decreasesPerArchetype.set(archetype, forThisArchetype);
+      runs.set(archetype, runsExercised);
     }
-    expect(seedsExercised).toBeGreaterThan(0);
+    expectEveryArchetypeRanTheSameTrees(runs);
     // Non-vacuity for the ONE conditional in all of AC-2: at least one seed
     // really did reach the volume-decrease branch. A condition no input
-    // satisfies is not an exception, it is a hole, and it would pass this family
-    // whether the branch asserted anything or nothing at all.
-    expect(decreasesSeen).toBeGreaterThan(0);
+    // satisfies is not an exception, it is a hole, and it would pass this
+    // family whether the branch asserted anything or nothing at all.
+    //
+    // BREAK: asserted PER ARCHETYPE rather than once over the three. A single
+    // counter is satisfied by one archetype reaching the branch, so the
+    // exception could be a hole under the other two and no row would say so.
+    for (const archetype of ARCHETYPES) {
+      expect({ archetype, reached: (decreasesPerArchetype.get(archetype) ?? 0) > 0 }).toEqual({
+        archetype,
+        reached: true,
+      });
+    }
   });
 
   // AC-2(c) — the split leaf's own footprint is the bounding box of its own box
@@ -409,37 +509,49 @@ describe("splitting a leaf in place (AC-2)", () => {
   // box, and a mass-carrying piece whose own box were dropped from the union
   // would shrink below its own volume.
   it("gives the split leaf the bounding box of its own box and its new children", () => {
-    let parentsChecked = 0;
-    for (const seed of SEEDS) {
-      const tree = generateTree(seed);
-      const target = splitTargetOf(tree);
-      if (target === null) continue;
-      const children = splitChildrenOf(target, 1 + (seed % 4));
-      const after = lay([...tree.pieces, ...children], tree.rootKey);
-      const parent = after.byKey.get(target);
-      const parentGrammar = after.grammar.byKey.get(target);
-      if (parent === undefined || parentGrammar === undefined) continue;
-      const childBoxes = children
-        .map((c) => after.byKey.get(c.pieceKey))
-        .filter((p): p is PiecePlacement => p !== undefined)
-        .filter((p) => {
-          const g = after.grammar.byKey.get(p.pieceKey);
-          // Counted children only: an abandoned child is excluded by the same
-          // rule `volume.ts` already uses. None of the split children is
-          // abandoned, so this is an identity here and a guard against a
-          // generator change.
-          return g !== undefined && !g.abandoned;
-        })
-        .map((p) => p.footprint);
-      expect(childBoxes.length).toBeGreaterThan(0);
-      const expected = boundingBox([ownBoxOf(parent, parentGrammar.volume), ...childBoxes]);
-      expect(parent.footprint.x).toBeCloseTo(expected.x, 9);
-      expect(parent.footprint.y).toBeCloseTo(expected.y, 9);
-      expect(parent.footprint.width).toBeCloseTo(expected.width, 9);
-      expect(parent.footprint.height).toBeCloseTo(expected.height, 9);
-      parentsChecked += 1;
+    const runs = new Map<Archetype, number>();
+    for (const archetype of ARCHETYPES) {
+      let parentsChecked = 0;
+      for (const seed of SEEDS) {
+        const tree = generateTree(seed);
+        const target = splitTargetOf(tree);
+        if (target === null) continue;
+        const children = splitChildrenOf(target, 1 + (seed % 4));
+        const after = lay([...tree.pieces, ...children], tree.rootKey, archetype);
+        const parent = after.byKey.get(target);
+        const parentGrammar = after.grammar.byKey.get(target);
+        if (parent === undefined || parentGrammar === undefined) continue;
+        const childBoxes = children
+          .map((c) => after.byKey.get(c.pieceKey))
+          .filter((p): p is PiecePlacement => p !== undefined)
+          .filter((p) => {
+            const g = after.grammar.byKey.get(p.pieceKey);
+            // Counted children only: an abandoned child is excluded by the same
+            // rule `volume.ts` already uses. None of the split children is
+            // abandoned, so this is an identity here and a guard against a
+            // generator change.
+            return g !== undefined && !g.abandoned;
+          })
+          .map((p) => p.footprint);
+        expect(childBoxes.length).toBeGreaterThan(0);
+        const expected = boundingBox([ownBoxOf(parent, parentGrammar.volume), ...childBoxes]);
+        expect({ seed, archetype, x: parent.footprint.x }).toEqual({
+          seed,
+          archetype,
+          x: expected.x,
+        });
+        expect({ seed, archetype, y: parent.footprint.y }).toEqual({
+          seed,
+          archetype,
+          y: expected.y,
+        });
+        expect(parent.footprint.width).toBeCloseTo(expected.width, 9);
+        expect(parent.footprint.height).toBeCloseTo(expected.height, 9);
+        parentsChecked += 1;
+      }
+      runs.set(archetype, parentsChecked);
     }
-    expect(parentsChecked).toBeGreaterThan(0);
+    expectEveryArchetypeRanTheSameTrees(runs);
   });
 
   // BREAK: a split that drops the leaf's mass would let the parent SHRINK while
@@ -452,42 +564,56 @@ describe("splitting a leaf in place (AC-2)", () => {
   // with it and the footprint can shrink. What is unconditional, and asserted
   // for every seed either way, is that the ORIGIN does not move.
   it("never shrinks the split leaf's own footprint", () => {
-    let checked = 0;
-    let decreasesSeen = 0;
-    for (const seed of SEEDS) {
-      const tree = generateTree(seed);
-      const target = splitTargetOf(tree);
-      if (target === null) continue;
-      const children = splitChildrenOf(target, 1 + (seed % 4));
-      const beforeLaid = lay(tree.pieces, tree.rootKey);
-      const afterLaid = lay([...tree.pieces, ...children], tree.rootKey);
-      const was = beforeLaid.byKey.get(target);
-      const now = afterLaid.byKey.get(target);
-      const wasVolume = beforeLaid.grammar.byKey.get(target)?.volume;
-      const nowVolume = afterLaid.grammar.byKey.get(target)?.volume;
-      if (was === undefined || now === undefined) continue;
-      if (wasVolume === undefined || nowVolume === undefined) continue;
-      expect({ seed, json: JSON.stringify(now.position) }).toEqual({
-        seed,
-        json: JSON.stringify(was.position),
-      });
-      if (nowVolume >= wasVolume - 1e-9) {
-        expect({ seed, contained: contains(now.footprint, was.footprint) }).toEqual({
+    const runs = new Map<Archetype, number>();
+    const decreasesPerArchetype = new Map<Archetype, number>();
+    for (const archetype of ARCHETYPES) {
+      let decreasesSeen = 0;
+      let checked = 0;
+      for (const seed of SEEDS) {
+        const tree = generateTree(seed);
+        const target = splitTargetOf(tree);
+        if (target === null) continue;
+        const children = splitChildrenOf(target, 1 + (seed % 4));
+        const beforeLaid = lay(tree.pieces, tree.rootKey, archetype);
+        const afterLaid = lay([...tree.pieces, ...children], tree.rootKey, archetype);
+        const was = beforeLaid.byKey.get(target);
+        const now = afterLaid.byKey.get(target);
+        const wasVolume = beforeLaid.grammar.byKey.get(target)?.volume;
+        const nowVolume = afterLaid.grammar.byKey.get(target)?.volume;
+        if (was === undefined || now === undefined) continue;
+        if (wasVolume === undefined || nowVolume === undefined) continue;
+        expect({ seed, archetype, json: JSON.stringify(now.position) }).toEqual({
           seed,
-          contained: true,
+          archetype,
+          json: JSON.stringify(was.position),
         });
-      } else {
-        decreasesSeen += 1;
-        const restored = boundingBox([now.footprint, ownBoxOf(was, wasVolume)]);
-        expect({ seed, contained: contains(restored, was.footprint) }).toEqual({
-          seed,
-          contained: true,
-        });
+        if (nowVolume >= wasVolume - 1e-9) {
+          expect({ seed, archetype, contained: contains(now.footprint, was.footprint) }).toEqual({
+            seed,
+            archetype,
+            contained: true,
+          });
+        } else {
+          decreasesSeen += 1;
+          const restored = boundingBox([now.footprint, ownBoxOf(was, wasVolume)]);
+          expect({ seed, archetype, contained: contains(restored, was.footprint) }).toEqual({
+            seed,
+            archetype,
+            contained: true,
+          });
+        }
+        checked += 1;
       }
-      checked += 1;
+      decreasesPerArchetype.set(archetype, decreasesSeen);
+      runs.set(archetype, checked);
     }
-    expect(checked).toBeGreaterThan(0);
-    expect(decreasesSeen).toBeGreaterThan(0);
+    expectEveryArchetypeRanTheSameTrees(runs);
+    for (const archetype of ARCHETYPES) {
+      expect({ archetype, reached: (decreasesPerArchetype.get(archetype) ?? 0) > 0 }).toEqual({
+        archetype,
+        reached: true,
+      });
+    }
   });
 
   // The exception as a MEASURED counterexample rather than a branch in a loop.
@@ -508,34 +634,40 @@ describe("splitting a leaf in place (AC-2)", () => {
 
     const children = splitChildrenOf(target, 1 + (seed % 4));
     expect(children).toHaveLength(1);
-    const beforeLaid = lay(tree.pieces, tree.rootKey);
-    const afterLaid = lay([...tree.pieces, ...children], tree.rootKey);
-    const was = beforeLaid.grammar.byKey.get(target);
-    const now = afterLaid.grammar.byKey.get(target);
+    // The archetype loop is real here rather than ceremony: the VOLUME figures
+    // are the grammar's and cannot move with the archetype, so running all
+    // three is how this row says so — a layout that leaked geometry back into
+    // `volume` would show up as one archetype disagreeing with the literals.
+    for (const archetype of ARCHETYPES) {
+      const beforeLaid = lay(tree.pieces, tree.rootKey, archetype);
+      const afterLaid = lay([...tree.pieces, ...children], tree.rootKey, archetype);
+      const was = beforeLaid.grammar.byKey.get(target);
+      const now = afterLaid.grammar.byKey.get(target);
 
-    // The leaf is ESTIMATED, which is what makes the decrease possible at all:
-    // an unestimated leaf carries volume 1 and a split can only add to it.
-    expect(was?.ownEstimateVolume).toBe(1.5);
-    expect(was?.volume).toBe(1.5);
-    // One unestimated child sums to 1, and `rollUpVolume` does NOT renormalise
-    // that back up to the parent's own 1.5 estimate.
-    expect(now?.volume).toBe(1);
-    expect(now?.ownEstimateVolume).toBe(1.5);
+      // The leaf is ESTIMATED, which is what makes the decrease possible at all:
+      // an unestimated leaf carries volume 1 and a split can only add to it.
+      expect(was?.ownEstimateVolume).toBe(1.5);
+      expect(was?.volume).toBe(1.5);
+      // One unestimated child sums to 1, and `rollUpVolume` does NOT renormalise
+      // that back up to the parent's own 1.5 estimate.
+      expect(now?.volume).toBe(1);
+      expect(now?.ownEstimateVolume).toBe(1.5);
 
-    const placementBefore = beforeLaid.byKey.get(target);
-    const placementAfter = afterLaid.byKey.get(target);
-    expect(placementBefore).toBeDefined();
-    expect(placementAfter).toBeDefined();
-    // The origin is byte-identical: the piece did not move, it lost mass.
-    expect(JSON.stringify(placementAfter?.position)).toBe(
-      JSON.stringify(placementBefore?.position),
-    );
-    // And the own box side fell exactly from sqrt(1.5) to 1.
-    expect(ownBoxOf(placementBefore as PiecePlacement, 1.5).width).toBeCloseTo(
-      Math.sqrt(1.5),
-      12,
-    );
-    expect(ownBoxOf(placementAfter as PiecePlacement, 1).width).toBe(1);
+      const placementBefore = beforeLaid.byKey.get(target);
+      const placementAfter = afterLaid.byKey.get(target);
+      expect(placementBefore).toBeDefined();
+      expect(placementAfter).toBeDefined();
+      // The origin is byte-identical: the piece did not move, it lost mass.
+      expect(JSON.stringify(placementAfter?.position)).toBe(
+        JSON.stringify(placementBefore?.position),
+      );
+      // And the own box side fell exactly from sqrt(1.5) to 1.
+      expect(ownBoxOf(placementBefore as PiecePlacement, 1.5).width).toBeCloseTo(
+        Math.sqrt(1.5),
+        12,
+      );
+      expect(ownBoxOf(placementAfter as PiecePlacement, 1).width).toBe(1);
+    }
   });
 });
 
@@ -543,36 +675,92 @@ describe("splitting a leaf in place (AC-2)", () => {
 // the criterion gate reruns a named test alone.
 describe("the generated trees reach the cases AC-2 names (AC-2 non-vacuity)", () => {
   it("produced at least one tree of depth 3 or more", () => {
-    const depthsSeen: number[] = [];
-    for (const seed of SEEDS) {
-      const tree = generateTree(seed);
-      depthsSeen.push(Math.max(...depthsOf(tree).values()));
+    for (const archetype of ARCHETYPES) {
+      const depthsSeen: number[] = [];
+      for (const seed of SEEDS) {
+        const tree = generateTree(seed);
+        depthsSeen.push(Math.max(...depthsOf(tree).values()));
+        // AC-1c — the archetype loop is made to do work rather than spin: the
+        // deep tree is actually LAID under this archetype and every generated
+        // piece comes back placed. A branch that dropped a frame below some
+        // depth would pass every equality in this file, because an absent
+        // piece is absent from both the before and the after run.
+        //
+        // A ONE-PIECE tree is excluded, and that is `layout.ts`'s own rule
+        // rather than an exemption: a root with no children is UX-4's EMPTY
+        // state, which emits no placement at all, so it has nothing to say
+        // about an archetype's frames.
+        if (tree.pieces.length <= 1) continue;
+        const laid = lay(tree.pieces, tree.rootKey, archetype);
+        expect({ seed, archetype, placed: laid.order.length }).toEqual({
+          seed,
+          archetype,
+          placed: tree.pieces.length,
+        });
+      }
+      expect({ archetype, deepest: Math.max(...depthsSeen) >= 3 }).toEqual({
+        archetype,
+        deepest: true,
+      });
+      // And varies, so one lucky deep tree is not carrying every seed.
+      expect(new Set(depthsSeen).size).toBeGreaterThan(1);
     }
-    expect(Math.max(...depthsSeen)).toBeGreaterThanOrEqual(3);
-    // And varies, so one lucky deep tree is not carrying every seed.
-    expect(new Set(depthsSeen).size).toBeGreaterThan(1);
   });
 
   it("directed at least one append into a parent that already had ten children", () => {
-    const fanouts: number[] = [];
-    for (const seed of SEEDS) {
-      const tree = generateTree(seed);
-      const target = appendTargetOf(tree);
-      if (target === null) continue;
-      fanouts.push((childrenByParent(tree).get(target) ?? []).length);
+    for (const archetype of ARCHETYPES) {
+      const fanouts: number[] = [];
+      let widest: { seed: number; target: string; count: number } | null = null;
+      for (const seed of SEEDS) {
+        const tree = generateTree(seed);
+        const target = appendTargetOf(tree);
+        if (target === null) continue;
+        const count = (childrenByParent(tree).get(target) ?? []).length;
+        fanouts.push(count);
+        if (widest === null || count > widest.count) widest = { seed, target, count };
+      }
+      expect({ archetype, wide: Math.max(...fanouts) >= 10 }).toEqual({ archetype, wide: true });
+      // The ten-child parent is laid under this archetype and its children are
+      // all distinct placements. Tower puts every child of one frame on the
+      // same bottom edge, so this is the row where a branch that collapsed the
+      // horizontal offset — the cheapest way to read "a vertical step" — would
+      // stack ten pieces on one point and be caught.
+      if (widest === null) throw new Error("no append target in any generated tree");
+      const widestTree = generateTree(widest.seed);
+      const laid = lay(widestTree.pieces, widestTree.rootKey, archetype);
+      const childKeys = childrenByParent(widestTree).get(widest.target) ?? [];
+      const origins = new Set(
+        childKeys.map((key) => JSON.stringify(laid.byKey.get(key)?.position)),
+      );
+      expect({ archetype, distinct: origins.size }).toEqual({
+        archetype,
+        distinct: childKeys.length,
+      });
     }
-    expect(Math.max(...fanouts)).toBeGreaterThanOrEqual(10);
   });
 
   it("split at least one leaf sitting at depth 2 or deeper", () => {
-    const depthsSplit: number[] = [];
-    for (const seed of SEEDS) {
-      const tree = generateTree(seed);
-      const target = splitTargetOf(tree);
-      if (target === null) continue;
-      depthsSplit.push(depthsOf(tree).get(target) ?? 0);
+    for (const archetype of ARCHETYPES) {
+      const depthsSplit: number[] = [];
+      for (const seed of SEEDS) {
+        const tree = generateTree(seed);
+        const target = splitTargetOf(tree);
+        if (target === null) continue;
+        depthsSplit.push(depthsOf(tree).get(target) ?? 0);
+        // Laid under this archetype, so the deep split target really has a
+        // placement to compare before and after.
+        const laid = lay(tree.pieces, tree.rootKey, archetype);
+        expect({ seed, archetype, placed: laid.byKey.has(target) }).toEqual({
+          seed,
+          archetype,
+          placed: true,
+        });
+      }
+      expect({ archetype, deep: Math.max(...depthsSplit) >= 2 }).toEqual({
+        archetype,
+        deep: true,
+      });
     }
-    expect(Math.max(...depthsSplit)).toBeGreaterThanOrEqual(2);
   });
 
   // BREAK: every assertion above is vacuous if the generator produces one shape.
@@ -582,5 +770,36 @@ describe("the generated trees reach the cases AC-2 names (AC-2 non-vacuity)", ()
     expect(Math.max(...sizes)).toBeGreaterThan(50);
     expect(JSON.stringify(generateTree(987))).toBe(JSON.stringify(generateTree(987)));
     expect(JSON.stringify(generateTree(987))).not.toBe(JSON.stringify(generateTree(610)));
+    // And the layout is stable per archetype across two runs of one tree: the
+    // generator's determinism is only half of what every equality above needs.
+    for (const archetype of ARCHETYPES) {
+      const tree = generateTree(987);
+      const once = lay(tree.pieces, tree.rootKey, archetype);
+      const twice = lay(tree.pieces, tree.rootKey, archetype);
+      const first = JSON.stringify(once.byKey.get(tree.rootKey));
+      const second = JSON.stringify(twice.byKey.get(tree.rootKey));
+      expect({ archetype, first }).toEqual({ archetype, first: second });
+    }
+  });
+
+  // BREAK: every row in this file is an equality between two runs of the SAME
+  // archetype, so an implementation that accepted `archetype` and ignored it
+  // would pass the entire file three times over. This row is the one that
+  // refuses that: on a generated tree with real nesting the three archetypes
+  // must draw three different structures, and each must differ from the other
+  // two in the POSITIONS it emits and not merely somewhere in the JSON.
+  it("draws a different structure under each of the three archetypes", () => {
+    let treesChecked = 0;
+    for (const seed of SEEDS) {
+      const tree = generateTree(seed);
+      if (Math.max(...depthsOf(tree).values()) < 2) continue;
+      const positions = ARCHETYPES.map((archetype) => {
+        const laid = lay(tree.pieces, tree.rootKey, archetype);
+        return JSON.stringify(laid.order.map((key) => laid.byKey.get(key)?.position));
+      });
+      expect({ seed, distinct: new Set(positions).size }).toEqual({ seed, distinct: 3 });
+      treesChecked += 1;
+    }
+    expect(treesChecked).toBeGreaterThan(0);
   });
 });

@@ -88,6 +88,10 @@ class OperationId(StrEnum):
     #: The Initiatives page's switch, which takes an initiative and nothing else.
     INITIATIVE_AUTOPILOT_SET = "initiative_autopilot_set"
     INITIATIVE_WORK_START = "initiative_work_start"
+    #: An initiative's structure archetype, re-chosen by an explicit action
+    #: (`archetype.py`). The choice is recorded so it does not flip as pieces
+    #: are added, which is why it is an operation and not a patch field.
+    INITIATIVE_ARCHETYPE_SET = "initiative_archetype_set"
     INITIATIVE_NEEDS_PERSON = "initiative_needs_person"
     #: Cycles spent, and the appetite the blueprint is shaped to
     #: (`lg-cycles-one-2852`). The read is offered to agents on the plan tool;
