@@ -31,10 +31,17 @@ from loregarden.models.domain import (
     ExitActionRequirementKind,
     ExitActionResolution,
     HumanRequiredExitAction,
+    Ticket,
     WorkflowStageDef,
+    Workspace,
+)
+from loregarden.services.cli_settings import (
+    get_ticket_orchestration_runtime,
+    resolve_effective_adapter,
 )
 from loregarden.services.exit_actions import allowed_resolution_actions, resolve_exit_actions
 from pydantic import ValidationError
+from sqlalchemy.orm import object_session
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -218,6 +225,22 @@ def stored_run_snapshot(run: AgentRun) -> dict | None:
 def stored_run_adapter(run: AgentRun) -> str:
     """The harness recorded at dispatch, or \"\" when the snapshot has none."""
     return str((stored_run_snapshot(run) or {}).get("adapter") or "")
+
+
+def selected_run_adapter(run: AgentRun) -> str:
+    """The harness this run used: dispatch snapshot, else re-resolved."""
+    recorded = stored_run_adapter(run)
+    if recorded:
+        return recorded
+    session = object_session(run)
+    workspace = session.get(Workspace, run.workspace_id) if session and run.workspace_id else None
+    ticket = session.get(Ticket, run.ticket_id) if session and run.ticket_id else None
+    ticket_adapter = (
+        get_ticket_orchestration_runtime(ticket).cli_adapter if ticket is not None else "default"
+    )
+    return resolve_effective_adapter(
+        workspace=workspace, ticket_adapter=ticket_adapter, agent_id=run.agent_id
+    )
 
 
 def outstanding_exit_actions(

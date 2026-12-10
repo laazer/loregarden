@@ -16,8 +16,8 @@ from datetime import date
 
 from loregarden.models.domain import AgentRun, InvariantReentry, RunStatus
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.run_errors import failure_reason
-from loregarden.services.run_failure import classify_run_failure
+from loregarden.services.runs.run_errors import failure_reason
+from loregarden.services.runs.run_failure import classify_run_failure
 from sqlmodel import Session, col, select
 
 

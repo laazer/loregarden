@@ -9,7 +9,7 @@ from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
 from loregarden.agents.executors.print_mode import run_print_mode
 from loregarden.agents.executors.report_resume import resume_for_missing_report
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs.run_log_stream import RunLogStreamer
 from sqlmodel import Session
 
 

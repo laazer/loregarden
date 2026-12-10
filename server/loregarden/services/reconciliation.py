@@ -172,7 +172,7 @@ from loregarden.services.parked_stage_resume import (
     resume_usage_limit_waits,
 )
 from loregarden.services.queue_lanes import QueueLaneService
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_service import (
     settle_expired_agent_runs,
     settle_expired_orchestration_leases,
     settle_orphaned_agent_runs,

@@ -32,7 +32,7 @@ from loregarden.services.interruption_messages import (
     restart_interruption_message,
 )
 from loregarden.services.orchestration_profile import MonitorConfig
-from loregarden.services.run_errors import NO_RECORDED_REASON, agent_timeout_message
+from loregarden.services.runs.run_errors import NO_RECORDED_REASON, agent_timeout_message
 from loregarden.services.stage_report import is_transient_failure
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_monitor import (

@@ -33,7 +33,7 @@ from loregarden.services.operations.spec import Caller, Effect, Operation, Opera
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.prepared_action import assess_handover, prepared_action_from
 from loregarden.services.requeue import refuse_superseded_claim
-from loregarden.services.run_resolution import RunRef, attributed_agent_run_id, resolve_run_ref
+from loregarden.services.runs.run_resolution import RunRef, attributed_agent_run_id, resolve_run_ref
 from loregarden.services.stage_report import findings_from
 from loregarden.services.stage_shape import current_stage_shape
 from loregarden.services.stage_verdict import StageCompletion

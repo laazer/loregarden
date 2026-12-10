@@ -25,7 +25,7 @@ from loregarden.services.artifact_service import record_blocking_issue
 from loregarden.services.hold_line import ERROR_MESSAGE_LIMIT, truncate_for_storage
 from loregarden.services.interruption_messages import ORPHAN_OF_TERMINAL_ORCH_MESSAGE
 from loregarden.services.launch_length_invariant import TMUX_REFUSED_LENGTH
-from loregarden.services.run_failure import EXECUTOR_RAISED_PREFIX, SPAWN_FAILED_PREFIX
+from loregarden.services.runs.run_failure import EXECUTOR_RAISED_PREFIX, SPAWN_FAILED_PREFIX
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
 

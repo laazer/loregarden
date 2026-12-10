@@ -45,7 +45,7 @@ from loregarden.services.git_automation import (
 from loregarden.services.git_automation_config import base_branch, resolve_git_automation
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.own_tree_files import excluding_own_files
-from loregarden.services.run_worktree_commit import (
+from loregarden.services.runs.run_worktree_commit import (
     RunWorktreeCommit,
     WorktreeCommitSkip,
     commit_succeeded_run_worktree,

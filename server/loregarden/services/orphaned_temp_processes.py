@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from loregarden.config import settings
+from loregarden.core.process_liveness import SendSignal, pid_alive
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -80,7 +81,6 @@ class OrphanSweep:
 
 
 ListProcesses = Callable[[], list[ProcessRow]]
-SendSignal = Callable[[int, int], None]
 
 
 def list_processes() -> list[ProcessRow]:
@@ -153,16 +153,6 @@ def deleted_holder(command: str, roots: frozenset[str]) -> str:
     return ""
 
 
-def _alive(pid: int, send_signal: SendSignal) -> bool:
-    try:
-        send_signal(pid, 0)
-    except (
-        ProcessLookupError
-    ):  # silent-ok: ESRCH is the probe's answer, "no such process", not a failure
-        return False
-    return True
-
-
 def _stop(
     targets: Iterable[tuple[ProcessRow, str]],
     *,
@@ -183,11 +173,11 @@ def _stop(
             continue
         signalled.append((row, holder))
     deadline = time.monotonic() + grace_seconds
-    while time.monotonic() < deadline and any(_alive(r.pid, send_signal) for r, _ in signalled):
+    while time.monotonic() < deadline and any(pid_alive(r.pid, send_signal) for r, _ in signalled):
         time.sleep(_POLL_SECONDS)
     for row, holder in signalled:
         killed = False
-        if _alive(row.pid, send_signal):
+        if pid_alive(row.pid, send_signal):
             try:
                 send_signal(row.pid, signal.SIGKILL)
                 killed = True

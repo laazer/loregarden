@@ -56,18 +56,14 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
-from loregarden.services.cli_settings import (
-    get_ticket_orchestration_runtime,
-    resolve_effective_adapter,
-)
-from loregarden.services.exit_action_ledger import stored_run_adapter
+from loregarden.services.exit_action_ledger import selected_run_adapter
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.parallel_stage import member_runs_and_results, reconcile_parallel_stage
 from loregarden.services.process_identity import liveness
-from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_lease import RENEWAL_INTERVAL_SECONDS, renew_agent_run_lease
-from loregarden.services.run_log_stream import RunLogStreamer, streams_partial_output
-from loregarden.services.run_output_files import (
+from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs.run_lease import RENEWAL_INTERVAL_SECONDS, renew_agent_run_lease
+from loregarden.services.runs.run_log_stream import RunLogStreamer, streams_partial_output
+from loregarden.services.runs.run_output_files import (
     RunOutputPaths,
     RunOutputTail,
     paths_for,
@@ -77,7 +73,6 @@ from loregarden.services.run_output_files import (
 )
 from loregarden.services.studio_routing import is_parallel_stage, ticket_stage_definition
 from loregarden.services.workspace_paths import resolve_workspace_root
-from sqlalchemy.orm import object_session
 from sqlmodel import Session, col, update
 
 logger = logging.getLogger(__name__)
@@ -439,25 +434,9 @@ def _reconstructed_invocation(run: AgentRun) -> CliInvocation:
     """
     return CliInvocation(
         argv=[],
-        adapter=_selected_adapter(run),
+        adapter=selected_run_adapter(run),
         model=run.model or "",
         effort=run.effort or "",
-    )
-
-
-def _selected_adapter(run: AgentRun) -> str:
-    """The harness this run used: dispatch snapshot, else re-resolved."""
-    recorded = stored_run_adapter(run)
-    if recorded:
-        return recorded
-    session = object_session(run)
-    workspace = session.get(Workspace, run.workspace_id) if session and run.workspace_id else None
-    ticket = session.get(Ticket, run.ticket_id) if session and run.ticket_id else None
-    ticket_adapter = (
-        get_ticket_orchestration_runtime(ticket).cli_adapter if ticket is not None else "default"
-    )
-    return resolve_effective_adapter(
-        workspace=workspace, ticket_adapter=ticket_adapter, agent_id=run.agent_id
     )
 
 

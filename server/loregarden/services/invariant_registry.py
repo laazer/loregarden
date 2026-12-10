@@ -119,14 +119,14 @@ from loregarden.services.reference_survey.invariants import (
 )
 from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_IN_LOREGARDEN
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
-from loregarden.services.run_ending_invariants import (
+from loregarden.services.runs.run_ending_invariants import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNS_COMPLETE_ONCE,
 )
-from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
-from loregarden.services.run_output_sweep import SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES
-from loregarden.services.run_service import settle_stranded_stages
-from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
+from loregarden.services.runs.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
+from loregarden.services.runs.run_output_sweep import SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES
+from loregarden.services.runs.run_service import settle_stranded_stages
+from loregarden.services.runs.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 from loregarden.services.scope_invariants import (
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     FINDINGS_OUTLIVE_THEIR_SOURCE,

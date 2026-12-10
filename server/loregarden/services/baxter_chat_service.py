@@ -117,7 +117,7 @@ from loregarden.services.cli_settings import (
     validated_effort_pins,
 )
 from loregarden.services.codex_model_availability import require_available_codex_model
-from loregarden.services.run_concurrency import find_active_chat_thread_run
+from loregarden.services.runs.run_concurrency import find_active_chat_thread_run
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import ticket_stage_agent
 from loregarden.services.triage_service import (

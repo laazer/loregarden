@@ -16,9 +16,9 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.run_concurrency import find_active_orchestration_run
-from loregarden.services.run_interruption import blocked_by_interruption, interrupted_stage_key
-from loregarden.services.run_service import execute_orchestration_background
+from loregarden.services.runs.run_concurrency import find_active_orchestration_run
+from loregarden.services.runs.run_interruption import blocked_by_interruption, interrupted_stage_key
+from loregarden.services.runs.run_service import execute_orchestration_background
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, select
 

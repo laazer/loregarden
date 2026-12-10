@@ -25,7 +25,7 @@ from typing import Protocol
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_failure import EXECUTOR_RAISED_PREFIX
+from loregarden.services.runs.run_failure import EXECUTOR_RAISED_PREFIX
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)

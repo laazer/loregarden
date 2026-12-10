@@ -120,6 +120,9 @@ class OperationId(StrEnum):
     FALLBACK_CHAIN = "fallback_chain"
     FALLBACK_CHAIN_SET = "fallback_chain_set"
     PROVIDER_UNAVAILABILITY_CLEAR = "provider_unavailability_clear"
+    #: How a workspace's fresh worktrees are provisioned (`worktree_setup_operations.py`).
+    WORKTREE_SETUP = "worktree_setup"
+    WORKTREE_SETUP_SET = "worktree_setup_set"
     #: Clear failed nightly canaries' tickets (`canary_purge_operations.py`).
     CANARY_PURGE = "canary_purge"
     #: An agent's one-call answer about disk use; may start a scan.

@@ -87,7 +87,7 @@ from loregarden.services.rework_feedback import (
     reset_rework_budget,
     rework_reroute_count,
 )
-from loregarden.services.run_concurrency import find_active_stage_run
+from loregarden.services.runs.run_concurrency import find_active_stage_run
 from loregarden.services.ticket_stage_control import StageControl
 from loregarden.services.workflow_service import resolve_ticket_stages
 from pydantic import BaseModel, ConfigDict

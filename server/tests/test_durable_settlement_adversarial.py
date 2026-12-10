@@ -43,9 +43,9 @@ import pytest
 from loregarden.agents.executors import print_mode
 from loregarden.agents.executors.print_mode import run_print_mode
 from loregarden.models.domain import AgentRun, Artifact, ProcessState, RunStatus
-from loregarden.services import run_resupervise
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_output_files import RunOutputTail, paths_for
+from loregarden.services.runs import run_resupervise
+from loregarden.services.runs.run_output_files import RunOutputTail, paths_for
 from sqlmodel import Session, select
 from tests.test_print_mode_detached import (  # noqa: F401 -- run_key_fixture used by name
     _CollectingStreamer,
@@ -416,7 +416,7 @@ def test_a_settlement_that_fails_is_not_reported_as_a_settlement(
             run_resupervise.resupervise(adopted.id, interval_seconds=0)
 
     errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
-    assert [record.name for record in errors] == ["loregarden.services.run_resupervise"]
+    assert [record.name for record in errors] == ["loregarden.services.runs.run_resupervise"]
     assert errors[0].exc_info
 
 

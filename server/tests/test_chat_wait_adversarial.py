@@ -36,7 +36,7 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.services.chat_wait import continuation_blocks, outstanding_for, register
 from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_waits
 from loregarden.services.process_identity import IdentityReading, identify, session_of
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
+from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from loregarden.services.triage_run_service import cancel_triage_turn
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, triage_snapshot
 from sqlalchemy.exc import IntegrityError

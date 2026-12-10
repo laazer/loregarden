@@ -312,7 +312,7 @@ def build_interactive_invocation(
     Claude-only, and that is a property of the tools rather than a gap here: the
     bridge holds stdin open and speaks stream-json into the session, which needs
     `--input-format stream-json`. `cursor-agent` has no such flag (see
-    `services.run_steering`), so it cannot be driven this way at all — cursor
+    `services.runs.run_steering`), so it cannot be driven this way at all — cursor
     stage runs go through `_cursor_print_invocation` regardless of permission
     bypass.
 

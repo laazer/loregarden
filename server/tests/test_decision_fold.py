@@ -213,7 +213,7 @@ def test_answering_the_one_item_resolves_the_question_and_the_block(db_session, 
     db_session.commit()
 
     text = json.loads(item.tool_input_json)["questions"][0]["question"]
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         ApprovalService(db_session).resolve(item.id, approved=True, answers={text: OPTIONS[1]})
 
     db_session.refresh(item)

@@ -38,7 +38,7 @@ from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.pre_spawn_failure_invariant import BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND
-from loregarden.services.run_failure import (
+from loregarden.services.runs.run_failure import (
     CHECKOUT_FAILED_PREFIX,
     SPAWN_FAILED_PREFIX,
     WORKSPACE_MISSING_PREFIX,

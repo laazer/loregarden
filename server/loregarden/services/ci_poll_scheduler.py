@@ -176,7 +176,7 @@ def run_merge_queue_fast_tick(session: Session) -> list[WorkspacePoll]:
             continue
         lock = _queue_lock(workspace.id)
         if not lock.acquire(blocking=False):
-            continue  # silent-ok: the CI tick or the webhook is running this queue's cycle now
+            continue  # the CI tick or the webhook is running this queue's cycle now
         poll = WorkspacePoll(slug=workspace.slug)
         try:
             _run_cycle(session, workspace, poll)

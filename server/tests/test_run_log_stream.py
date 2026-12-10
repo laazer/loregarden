@@ -4,7 +4,7 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import Artifact, RunStatus, Ticket
 from loregarden.services.artifact_service import load_run_log
-from loregarden.services.run_log_stream import RunLogStreamer, format_stream_payload
+from loregarden.services.runs.run_log_stream import RunLogStreamer, format_stream_payload
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, SQLModel, create_engine, select
 from sqlmodel.pool import StaticPool
@@ -76,7 +76,7 @@ def test_run_log_streamer_updates_cmd_after_bootstrap():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -138,7 +138,7 @@ def test_run_log_streamer_accumulates_stream_deltas():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -198,7 +198,7 @@ def test_run_log_streamer_coalesces_cursor_partial_assistant_tokens():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -275,7 +275,7 @@ def test_run_log_streamer_coalesces_cursor_thinking_deltas():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -368,7 +368,7 @@ def test_run_log_streamer_drops_repeated_cursor_message_snapshot():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -430,7 +430,7 @@ def test_run_log_streamer_finalize_is_idempotent():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -494,7 +494,7 @@ def test_run_log_streamer_persists_live_log():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -541,7 +541,7 @@ def test_run_log_streamer_keeps_buffer_on_non_json_line():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -591,7 +591,7 @@ def test_run_log_streamer_assistant_does_not_truncate_delta_buffer():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -649,7 +649,7 @@ def test_run_log_streamer_persists_long_output():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -736,7 +736,7 @@ def test_thinking_and_answer_in_one_message_land_on_their_own_channels():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -856,7 +856,7 @@ def test_run_log_streamer_logs_each_tool_call_after_the_text_that_led_to_it():
     )
     SQLModel.metadata.create_all(engine)
 
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     original_engine = stream_mod.engine
     stream_mod.engine = engine
@@ -950,7 +950,7 @@ class _Stream:
 
 @pytest.fixture(name="stream_db")
 def stream_db_fixture():
-    import loregarden.services.run_log_stream as stream_mod
+    import loregarden.services.runs.run_log_stream as stream_mod
 
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
