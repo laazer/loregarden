@@ -509,11 +509,13 @@ class CliAgentExecutor:
         # permission bridge runs one deadline and raises stdlib TimeoutExpired,
         # which carries no kind to read. Foreign exception, not a type switch
         # over our own models.
+        # isinstance: narrows RunTimeout | stdlib TimeoutExpired
         kind = exc.kind if isinstance(exc, RunTimeout) else None  # py-org: allow-isinstance
         msg = agent_timeout_message(exc.timeout or fallback_timeout, kind)
         streamer.finalize(status=RunStatus.FAILED, stderr=msg)
         # TimeoutExpired.output is bytes | str | None — a foreign union, not a schema.
         output = exc.output
+        # isinstance: stdlib TimeoutExpired.output is bytes|str|None
         partial_stdout = output if isinstance(output, str) else ""  # py-org: allow-isinstance
         # A killed run still touched and read things, and a partial transcript is
         # a partial record rather than no record.

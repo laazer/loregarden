@@ -154,13 +154,15 @@ class StageReport:
 
 def _embedded_strings(node: object):
     """Yield every string inside a decoded stream-json line that carries a report."""
-    if isinstance(node, str):
+    if isinstance(node, str):  # py-org: allow-isinstance - walks foreign stream-json of any shape
         if _SENTINEL in node:
             yield node
-    elif isinstance(node, dict):
+    # isinstance: walks foreign stream-json of any shape
+    elif isinstance(node, dict):  # py-org: allow-isinstance
         for value in node.values():
             yield from _embedded_strings(value)
-    elif isinstance(node, list):
+    # isinstance: walks foreign stream-json of any shape
+    elif isinstance(node, list):  # py-org: allow-isinstance
         for value in node:
             yield from _embedded_strings(value)
 

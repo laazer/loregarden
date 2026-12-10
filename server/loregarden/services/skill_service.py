@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import yaml
 from loregarden.config import settings
+from loregarden.core.json_payload import as_list, as_object, as_text
 from loregarden.models.domain import (
     Skill,
     SkillVersion,
@@ -81,14 +82,13 @@ def _frontmatter_fields(frontmatter: str, slug_value: str) -> tuple[str, str]:
     except yaml.YAMLError as exc:
         logger.warning("Invalid skill frontmatter for %r: %s", slug_value, exc)
         return "", ""
-    if not isinstance(loaded, dict):
+    fields = as_object(loaded)
+    if fields is None:
         logger.warning("Skill frontmatter for %r is not a mapping", slug_value)
         return "", ""
-    raw_name = loaded.get("name")
-    raw_description = loaded.get("description")
     return (
-        raw_name.strip() if isinstance(raw_name, str) else "",
-        raw_description.strip() if isinstance(raw_description, str) else "",
+        (as_text(fields.get("name")) or "").strip(),
+        (as_text(fields.get("description")) or "").strip(),
     )
 
 
@@ -133,9 +133,7 @@ def _required_capabilities(raw: str) -> list[str]:
             exc_info=True,
         )
         return []
-    if not isinstance(loaded, list):
-        return []
-    return [item for item in loaded if isinstance(item, str)]
+    return [text for item in as_list(loaded) or [] if (text := as_text(item)) is not None]
 
 
 def _skill_view(skill: Skill, *, read_only: bool = False) -> StudioSkillView:

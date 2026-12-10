@@ -280,10 +280,12 @@ def _settle_closed_workflows(session: OrmSession, _flush: UOWTransaction, _objec
     touched = [*session.new, *session.dirty]
     # session.new/dirty is SQLAlchemy's heterogeneous set of every mapped
     # object in the flush; there is no protocol to dispatch on, only the type.
+    # isinstance: SQLAlchemy session sets hold every mapped class
     tickets = [o for o in touched if isinstance(o, Ticket)]  # py-org: allow-isinstance
     instances = {
         o.ticket_id: o
         for o in touched
+        # isinstance: SQLAlchemy session sets hold every mapped class
         if isinstance(o, WorkflowInstance)  # py-org: allow-isinstance
     }
     if not tickets and not instances:
