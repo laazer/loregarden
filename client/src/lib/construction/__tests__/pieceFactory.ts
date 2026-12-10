@@ -62,6 +62,16 @@ export const IMPLEMENT_RUNNING: ConstructionStage[] = [
  */
 export const LIVE_SHAPE = Object.freeze({
   rootKey: "root-0",
+  /**
+   * The root's own parent, which is NOT in the handed set. A real subtree root
+   * is reached by drilling into it, so its `parentKey` names the piece above it:
+   * measured read-only on the live database 2026-12-09, 33 of 129 milestones
+   * carry a parent, and all 14 direct assemblies of init-tinkercg-build-1 are
+   * milestones with one. Giving the fixture root `parentKey: null` was the one
+   * shape that needs no `rootKey` at all, and it hid a defect that floated the
+   * root of every real subtree.
+   */
+  rootParentKey: "milestone-outside-set",
   assemblyCount: 14,
   leafCount: 277,
   pieceCount: 292,
@@ -126,7 +136,7 @@ export function buildLiveShapeTree(): { pieces: ConstructionPiece[]; rootKey: st
       pieceKey: LIVE_SHAPE.rootKey,
       ticketExternalId: "init-tinkercg-build-1",
       label: "Initiative root",
-      parentKey: null,
+      parentKey: LIVE_SHAPE.rootParentKey,
       stages: ALL_PENDING,
     }),
   ];

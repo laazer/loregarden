@@ -69,6 +69,16 @@ describe("the live-shape tree (AC-R9.1)", () => {
     }
   });
 
+  // The shape the defect hid: a real subtree root is reached by drilling into
+  // it, so its own parent is the piece above and is NOT in the handed set. With
+  // `parentKey: null` this tree was the one shape that needs no `rootKey`, and
+  // AC-7's 292 pieces proved nothing about the case live data is always in.
+  it("gives the root a parent outside the handed set, as live data does", () => {
+    const root = tree.pieces.find((p) => p.pieceKey === tree.rootKey);
+    expect(root?.parentKey).toBe(LIVE_SHAPE.rootParentKey);
+    expect(tree.pieces.map((p) => p.pieceKey)).not.toContain(LIVE_SHAPE.rootParentKey);
+  });
+
   it("is deterministic: two builds are deeply equal", () => {
     expect(buildLiveShapeTree()).toEqual(buildLiveShapeTree());
   });
@@ -125,6 +135,26 @@ describe("the grammar over the live-shape tree (AC-R9.2 – AC-R9.5)", () => {
   it("floats nothing, because every piece has a parent inside the set", () => {
     expect(result.floatingKeys).toEqual([]);
     expect(result.pieces.filter((p) => p.floating)).toHaveLength(0);
+    // Including the root, whose own parent is outside the set: `rootKey` is what
+    // exempts it, and it must beat parent_missing to do so.
+    expect(result.byKey.get(LIVE_SHAPE.rootKey)?.floatingReason).toBeNull();
+    expect(result.rootKey).toBe(LIVE_SHAPE.rootKey);
+    expect(result.unresolvedRootKey).toBeNull();
+  });
+
+  // The measured consequence of losing the root: not a missing label but a
+  // collapsed structure, which is why an unresolvable rootKey is named.
+  it("collapses to one assembly on one colour slot when the root is lost", () => {
+    const tree = buildLiveShapeTree();
+    const lost = buildConstructionGrammar({ pieces: tree.pieces, rootKey: "no-such-root" });
+    expect(lost.unresolvedRootKey).toBe("no-such-root");
+    expect(new Set(lost.pieces.map((p) => p.assemblyKey)).size).toBe(1);
+    expect(new Set(lost.pieces.map((p) => p.colorSlot)).size).toBe(1);
+    // Against 15 assemblies and all 5 slots with the real key.
+    expect(new Set(result.pieces.map((p) => p.assemblyKey)).size).toBe(
+      LIVE_SHAPE.assemblyCount + 1,
+    );
+    expect(new Set(result.pieces.map((p) => p.colorSlot)).size).toBe(COLOR_SLOT_TOKENS.length);
   });
 
   it("draws every unestimated mass unfilled and keeps every silhouette", () => {

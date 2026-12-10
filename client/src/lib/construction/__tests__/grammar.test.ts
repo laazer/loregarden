@@ -13,6 +13,7 @@ import {
   resolutionOf,
 } from "../index";
 import type { ConstructionPiece } from "../index";
+import type { StartHold } from "../../../api/types";
 import { ALL_PENDING, IMPLEMENT_DONE, IMPLEMENT_RUNNING, piece } from "./pieceFactory";
 
 function node(key: string, parentKey: string | null, extra: Partial<ConstructionPiece> = {}) {
@@ -222,6 +223,41 @@ describe("abandoned and held (AC-10, R5)", () => {
       rootKey: "stuck",
     });
     expect(result.pieces[0].heldReason).toBe(HELD_REASON_UNNAMED);
+  });
+
+  // AC-12's totality clause, at the one place untyped server JSON is indexed.
+  // `codes` arrives over the wire, so a code naming an inherited property would
+  // read a FUNCTION off the prototype, slip past a `?? ""` guard and throw on
+  // `.trim()` out of a function that is promised never to throw.
+  it("does not read a hold reason off the prototype chain", () => {
+    const codes = ["constructor", "toString", "no_criteria"] as unknown as StartHold["codes"];
+    expect(() =>
+      buildConstructionGrammar({
+        pieces: [
+          node("stuck", null, {
+            state: "blocked",
+            blockingIssues: "",
+            startHold: {
+              codes,
+              reasons: { no_criteria: "It has no criteria." },
+              clear_action: "add_criteria",
+            },
+          }),
+        ],
+        rootKey: "stuck",
+      }),
+    ).not.toThrow();
+    const result = buildConstructionGrammar({
+      pieces: [
+        node("stuck", null, {
+          state: "blocked",
+          blockingIssues: "",
+          startHold: { codes, reasons: { no_criteria: "It has no criteria." }, clear_action: "add_criteria" },
+        }),
+      ],
+      rootKey: "stuck",
+    });
+    expect(result.pieces[0].heldReason).toBe("It has no criteria.");
   });
 
   // BREAK: a mutant that computes heldReason unconditionally leaves a stale
@@ -476,6 +512,83 @@ describe("floating and totality (AC-12, R7)", () => {
     expect(result.byKey.get("root")?.floatingReason).toBeNull();
     expect(result.byKey.get("root")?.depth).toBe(0);
     expect(result.floatingKeys).toEqual([]);
+  });
+
+  // AC-R7.5, the live shape: the named root's own `parentKey` points at its
+  // milestone, which is OUTSIDE the handed set. `rootKey` exists so that root is
+  // not floated; it must beat `parent_missing`, not only `no_parent_in_set`.
+  it("does not float the named root when its parent is outside the handed set", () => {
+    const result = buildConstructionGrammar({
+      pieces: [node("root", "milestone-outside-set"), node("child", "root")],
+      rootKey: "root",
+    });
+    expect(result.byKey.get("root")?.floating).toBe(false);
+    expect(result.byKey.get("root")?.floatingReason).toBeNull();
+    expect(result.floatingKeys).toEqual([]);
+  });
+
+  // The exemption is STRUCTURAL only, and this is the boundary. A root the
+  // grammar can neither label nor name is still an anonymous brick, which AC-6
+  // forbids without qualifying it by position, so the naming causes outlive the
+  // root exemption. The alternative — exempting the root from everything — would
+  // emit the one piece every consumer draws first as "(unnamed piece)" with no
+  // reason for -2896 to list it by.
+  it("still floats the named root when it can be neither labelled nor named", () => {
+    const result = buildConstructionGrammar({
+      pieces: [
+        piece({ pieceKey: "root", parentKey: "milestone-outside-set", label: "", ticketExternalId: "" }),
+        node("child", "root"),
+      ],
+      rootKey: "root",
+    });
+    expect(result.byKey.get("root")).toMatchObject({
+      label: UNLABELED_LABEL,
+      floating: true,
+      floatingReason: "unlabeled",
+    });
+    // The structural exemption still held: it did not fall through to
+    // parent_missing on the way.
+    expect(result.byKey.get("root")?.floatingReason).not.toBe("parent_missing");
+  });
+
+  // BREAK: the exemption must beat `cycle` too, not only the two parent causes,
+  // and the roll-up must stay finite while it does.
+  it("does not float a named root whose parent chain cycles, and still terminates", () => {
+    const result = buildConstructionGrammar({
+      pieces: [node("root", "mid"), node("mid", "root")],
+      rootKey: "root",
+    });
+    expect(result.byKey.get("root")?.floating).toBe(false);
+    expect(result.byKey.get("root")?.floatingReason).toBeNull();
+    expect(result.byKey.get("mid")?.floatingReason).toBe("cycle");
+    expect(result.byKey.get("root")?.volume).toBe(UNESTIMATED_VOLUME);
+  });
+
+  // An unresolvable rootKey and no rootKey at all are DIFFERENT facts that both
+  // leave `rootKey: null`, and the difference is not small: on the live-shape
+  // tree a resolved root gives 15 assemblies across 5 colour slots while an
+  // unresolvable one collapses the structure to one assembly on one slot. The
+  // grammar names it rather than letting -2896 draw the flattened version.
+  it("names a rootKey that resolves to nothing instead of collapsing it to null", () => {
+    const missing = buildConstructionGrammar({
+      pieces: [node("a", null), node("b", "a")],
+      rootKey: "not-in-the-set",
+    });
+    expect(missing.rootKey).toBeNull();
+    expect(missing.unresolvedRootKey).toBe("not-in-the-set");
+
+    const resolved = buildConstructionGrammar({
+      pieces: [node("a", null), node("b", "a")],
+      rootKey: "a",
+    });
+    expect(resolved.rootKey).toBe("a");
+    expect(resolved.unresolvedRootKey).toBeNull();
+
+    // No root asked for is not a defect, so it names nothing.
+    const none = buildConstructionGrammar({ pieces: [node("a", null)], rootKey: null });
+    expect(none.rootKey).toBeNull();
+    expect(none.unresolvedRootKey).toBeNull();
+    expect(buildConstructionGrammar({ pieces: [], rootKey: null }).unresolvedRootKey).toBeNull();
   });
 
   // AC-R7.2 — one case per FloatingReason, none of which throws.

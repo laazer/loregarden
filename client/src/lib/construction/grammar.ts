@@ -1,6 +1,7 @@
 // The grammar itself: one pure function from a piece tree to per-piece visual
 // properties. No layout, no geometry, no DOM, no API call, no React.
 import type { ConstructionInput, ConstructionPiece, FloatingReason } from "./pieceInput";
+import type { StartHold, StartHoldCode } from "../../api/types";
 import { UNLABELED_LABEL } from "./pieceInput";
 import type { PieceLifecycle } from "./lifecycle";
 import { LIFECYCLE_FILL_OPACITY, OUTLINE_OPACITY, derivePieceLifecycle } from "./lifecycle";
@@ -88,7 +89,20 @@ export interface ConstructionGrammarResult {
   pieces: ConstructionPieceGrammar[];
   byKey: ReadonlyMap<string, ConstructionPieceGrammar>;
   floatingKeys: string[];
+  /** The resolved root, or null when none was handed OR none was found. */
   rootKey: string | null;
+  /**
+   * The `rootKey` that was handed in when it names no piece in the set; null
+   * when the root resolved, and null when no root was handed at all.
+   *
+   * It exists because those last two are different facts with the same
+   * `rootKey: null`, and the consequence is not small: over the live-shape tree
+   * a resolved root gives 15 assemblies across all 5 colour slots, while an
+   * unresolvable one collapses the whole structure to ONE assembly on ONE slot.
+   * lg-construction-view-2896 lists this the way it lists `floatingKeys` — a
+   * named data defect rather than a silently flattened drawing.
+   */
+  unresolvedRootKey: string | null;
 }
 
 /** The scaffolding kind, drawn differently because it is not the building. */
@@ -162,7 +176,32 @@ function buildCycleTest(parentEdge: ReadonlyMap<string, string>): (key: string) 
   };
 }
 
-/** The ONE reason a piece floats: the first cause that holds, in this order. */
+/**
+ * The ONE reason a piece floats: the first cause that holds, in this order.
+ *
+ * The causes fall into two groups, and `rootKey` exempts the named root from the
+ * STRUCTURAL group only.
+ *
+ * STRUCTURAL (`no_parent_in_set`, `parent_missing`, `cycle`) — where the piece
+ * sits. The named root is exempt from all three as a PRECONDITION, not as a test
+ * inside one branch, because a root cannot be misplaced by definition. This is
+ * what `ConstructionInput.rootKey` exists for: a real subtree root's own
+ * `parentKey` names its milestone, which sits OUTSIDE the handed set (measured
+ * read-only on the live database 2026-12-09: 33 of 129 milestones carry a
+ * parent, and all 14 direct assemblies of init-tinkercg-build-1 do), so the
+ * exemption must beat `parent_missing` and not only `no_parent_in_set`. Checking
+ * it inside the `parentKey === null` branch floated the root of every real
+ * subtree.
+ *
+ * NAMING (`unlabeled`, `no_piece_key`) — whether the piece can be addressed at
+ * all. These apply to the root TOO. AC-6 forbids an anonymous brick without
+ * qualifying it by position, so a root the grammar can neither label nor name
+ * floats like any other piece; exempting it there would emit the one piece every
+ * consumer draws first as "(unnamed piece)" with no reason to list it by.
+ *
+ * A cyclic root is exempt from the `cycle` REASON but its parent edge is still
+ * dropped by the caller, so the roll-up and the depth walk stay finite.
+ */
 function floatingReasonFor(
   source: ConstructionPiece,
   key: string,
@@ -170,11 +209,11 @@ function floatingReasonFor(
   rootKey: string | null,
   reachesCycle: (key: string) => boolean,
 ): FloatingReason | null {
-  if (source.parentKey === null) {
-    return key === rootKey ? null : "no_parent_in_set";
+  if (key !== rootKey) {
+    if (source.parentKey === null) return "no_parent_in_set";
+    if (parentResolved === null) return "parent_missing";
+    if (reachesCycle(key)) return "cycle";
   }
-  if (parentResolved === null) return "parent_missing";
-  if (reachesCycle(key)) return "cycle";
   if (source.label.trim() === "" && source.ticketExternalId.trim() === "") return "unlabeled";
   if (source.pieceKey.trim() === "") return "no_piece_key";
   return null;
@@ -214,6 +253,18 @@ function postOrder(
   return order;
 }
 
+/**
+ * One hold reason, read as an OWN property. `codes` arrives from the server as
+ * JSON, so a code naming an inherited property (`constructor`, `toString`)
+ * would index a function, slip past a `?? ""` guard and throw on `.trim()` out
+ * of a function AC-12 promises is total.
+ */
+function ownReason(reasons: StartHold["reasons"], code: StartHoldCode): string {
+  if (!Object.prototype.hasOwnProperty.call(reasons, code)) return "";
+  const reason = reasons[code];
+  return typeof reason === "string" ? reason.trim() : "";
+}
+
 /** `blockingIssues` first, then the 2853 start hold, then the named constant. */
 function heldReasonFor(source: ConstructionPiece): string {
   const blockMessage = source.blockingIssues.trim();
@@ -221,7 +272,7 @@ function heldReasonFor(source: ConstructionPiece): string {
   const hold = source.startHold;
   if (hold !== null) {
     const joined = hold.codes
-      .map((code) => (hold.reasons[code] ?? "").trim())
+      .map((code) => ownReason(hold.reasons, code))
       .filter((reason) => reason !== "")
       .join(" ");
     if (joined !== "") return joined;
@@ -247,10 +298,12 @@ export function buildConstructionGrammar(input: ConstructionInput): Construction
     if (own !== "" && !keyByOriginal.has(own)) keyByOriginal.set(own, keys[index]);
   });
   const presentKeys = new Set(keys);
-  const rootKey =
-    input.rootKey !== null && presentKeys.has(keyByOriginal.get(input.rootKey) ?? input.rootKey)
-      ? (keyByOriginal.get(input.rootKey) ?? input.rootKey)
-      : null;
+  const requestedRoot = input.rootKey;
+  const candidateRoot =
+    requestedRoot === null ? null : (keyByOriginal.get(requestedRoot) ?? requestedRoot);
+  const rootKey = candidateRoot !== null && presentKeys.has(candidateRoot) ? candidateRoot : null;
+  // Asked for a root and got none: a defect to name, not a flattened drawing.
+  const unresolvedRootKey = requestedRoot !== null && rootKey === null ? requestedRoot : null;
 
   const parentResolved = sources.map((source) =>
     source.parentKey === null ? null : (keyByOriginal.get(source.parentKey.trim()) ?? null),
@@ -423,5 +476,6 @@ export function buildConstructionGrammar(input: ConstructionInput): Construction
     byKey: new Map(emitted.map((piece) => [piece.pieceKey, piece])),
     floatingKeys: emitted.filter((piece) => piece.floating).map((piece) => piece.pieceKey),
     rootKey,
+    unresolvedRootKey,
   };
 }
