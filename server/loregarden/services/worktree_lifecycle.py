@@ -59,7 +59,7 @@ from loregarden.services.worktree_premises import (
     RemovalFailure,
     RetirementRefusal,
 )
-from loregarden.services.worktree_receipt import Receipt, resolve_receipt
+from loregarden.services.worktree_receipt import resolve_receipt
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
 
@@ -287,9 +287,9 @@ def _keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
     claimed = _claim_refusal(_claim_state(worktree))
     if claimed is not None:
         return claimed
-    receipt = resolve_receipt(session, worktree)
-    if not isinstance(receipt, Receipt):  # py-org: allow-isinstance - a two-member answer
-        return receipt.reason
+    kept = resolve_receipt(session, worktree).keep_reason
+    if kept is not None:
+        return kept
     loss = checkout_loss(path)
     if loss is not None:
         return loss

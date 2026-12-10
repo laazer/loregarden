@@ -349,7 +349,8 @@ class Settings(BaseSettings):
     @field_validator("database_url", "memory_sqlite_url", mode="before")
     @classmethod
     def _strip_sqlite_url(cls, value: object) -> object:
-        if isinstance(value, str):
+        # isinstance: pydantic before-validator receives raw input
+        if isinstance(value, str):  # py-org: allow-isinstance
             return value.strip()
         return value
 

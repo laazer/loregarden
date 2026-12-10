@@ -12,6 +12,7 @@ Formatting helpers (``shell``, ``kv``, ``clip``, ``Tag.maybe``,
 from __future__ import annotations
 
 from collections.abc import Iterator
+from functools import singledispatch
 
 
 class Dot:
@@ -86,9 +87,10 @@ class LogLine:
         return self.as_tuple()[index]
 
     def __eq__(self, other: object) -> bool:
-        if isinstance(other, LogLine):
+        if isinstance(other, LogLine):  # py-org: allow-isinstance - __eq__ against any object
             return self.tag == other.tag and self._parts == other._parts
-        if isinstance(other, tuple) and len(other) == 2:
+        # __eq__ compares against any object; a 2-tuple is the (tag, text) form.
+        if isinstance(other, tuple) and len(other) == 2:  # py-org: allow-isinstance - __eq__
             return self.as_tuple() == other
         return NotImplemented
 
@@ -133,17 +135,25 @@ class Tag:
         return f"Tag({self.name!r})"
 
 
+@singledispatch
 def _parts_from(part: object) -> list[str]:
+    """A segment's parts: a `Dot` or `LogLine` keeps its own, anything else is its text."""
     if part is None:
         return []
-    if isinstance(part, Dot):
-        return list(part._parts)
-    if isinstance(part, LogLine):
-        return list(part._parts)
     text = str(part)
     if not text:
         return []
     return [text]
+
+
+@_parts_from.register
+def _(part: Dot) -> list[str]:
+    return list(part._parts)
+
+
+@_parts_from.register
+def _(part: LogLine) -> list[str]:
+    return list(part._parts)
 
 
 def mid_dot(*parts: object) -> str:

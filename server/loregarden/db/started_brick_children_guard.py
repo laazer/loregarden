@@ -189,6 +189,7 @@ def _started_stages(session: OrmSession, parent_id: str) -> list[str]:
         for obj in session.new
         # session.new is SQLAlchemy's heterogeneous set of every mapped object in
         # the flush; there is no protocol to dispatch on, only the type.
+        # isinstance: SQLAlchemy session sets hold every mapped class
         if isinstance(obj, WorkflowInstance)  # py-org: allow-isinstance
         and obj.ticket_id == parent_id
     ]
@@ -232,7 +233,9 @@ def guard_started_brick_children(
     still judged.
     """
     # Same heterogeneous-set reason as above: only the type is available.
+    # isinstance: SQLAlchemy session sets hold every mapped class
     new = [o for o in session.new if isinstance(o, Ticket)]  # py-org: allow-isinstance
+    # isinstance: SQLAlchemy session sets hold every mapped class
     dirty = [o for o in session.dirty if isinstance(o, Ticket)]  # py-org: allow-isinstance
     moved = [t for t in dirty if _new_parent_id(t, new=False)]
     if not new and not moved:

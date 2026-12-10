@@ -15,6 +15,7 @@ from pathlib import Path
 
 import httpx
 from loregarden.agents.condenser import Condenser, NoOpCondenser
+from loregarden.core.json_payload import parse_object
 from loregarden.mcp.caller import ORCHESTRATED_HEADER, RUN_ID_HEADER
 from loregarden.services.lmstudio_discovery import is_chat_lmstudio_model
 
@@ -485,15 +486,13 @@ def _chat_with_tools(
             function = call.get("function") or {}
             name = str(function.get("name") or "")
             try:
-                arguments = json.loads(function.get("arguments") or "{}")
+                arguments = parse_object(function.get("arguments") or "{}") or {}
             except json.JSONDecodeError:
                 # The call is still attempted with no arguments — local models emit
                 # invalid JSON often enough that the tool's own error is the better
                 # correction signal — but the operator has to see which call lost
                 # its arguments, or an empty-argument tool result looks intended.
                 logger.warning("%s: tool arguments are not valid JSON", name, exc_info=True)
-                arguments = {}
-            if not isinstance(arguments, dict):
                 arguments = {}
             print(f"[TOOL] {name}", flush=True)
             try:
@@ -517,7 +516,7 @@ def _chat_with_tools(
     # spending — this cap bounds one conversation, not the stage.
     print(f"[WARN] stopped after {MAX_TOOL_ROUNDS} tool rounds", file=sys.stderr)
     last = next((m for m in reversed(messages) if m.get("role") == "assistant"), {})
-    content = _assistant_text(last if isinstance(last, dict) else {})
+    content = _assistant_text(last)
     print(content)
     return _IterationResult(text=content, finished=False)
 

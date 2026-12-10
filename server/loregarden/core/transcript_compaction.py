@@ -35,6 +35,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from loregarden.core.json_payload import parse_object
+
 #: A string at most this long is kept whole.
 MAX_STRING_CHARS = 18_000
 #: Of a longer one, this much of its start ...
@@ -125,10 +127,10 @@ def _compact_line(line: str) -> str | None:
     if not stripped.startswith("{"):
         return _cut(line)
     try:
-        event = json.loads(stripped)
+        event = parse_object(stripped)
     except ValueError:  # silent-ok: not an event line; kept as plain text, cut like one
         return _cut(line)
-    if not isinstance(event, dict):  # py-org: allow-isinstance - a foreign CLI's JSON
+    if event is None:
         return _cut(line)
     compacted = _compact_event(event)
     if compacted is None:
