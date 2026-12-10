@@ -708,6 +708,36 @@ def raw_revision(artifact: Artifact) -> int:
         return 0
 
 
+def stored_body(artifact: Artifact) -> dict[str, object] | None:
+    """``artifact``'s stored body as a JSON object, or None when it is not one.
+
+    The question a WRITER over a stored row has to ask, where `raw_revision`
+    asks the reader's: `newest_design_output_is_read`'s repair copies this body
+    forward and assigns `revision` into the copy, and a body that is not a JSON
+    object cannot take that assignment. Making the rank key total
+    (lg-carry-product-3026 R6) widened that detector over bodies the repair
+    still could not read, so the raise moved from the detector to the repair —
+    onto the reconcile timer, after `run_invariant` had already written the
+    re-entry finding (lg-carry-product-3228). Asking here, once, is what keeps
+    the two halves from parting.
+
+    A fresh dict rather than the parsed object, so the caller may assign into it
+    without editing anything shared.
+    """
+    try:
+        # Narrow by failure, as `raw_revision` does: `json.loads` raises
+        # ValueError on a body that is not JSON, and `{**x}` raises TypeError on
+        # JSON that is not an object (a list, a string, a number, null). Both
+        # mean "there is no object here to copy forward", which is None.
+        return {**json.loads(artifact.content_json or "{}")}
+    # py-silent: allow - the answer IS the return value, not a swallow: None
+    # means "not a JSON object", which every caller branches on. Nothing is
+    # lost either — the row is handed to `latest_ux_answers_is_readable`, which
+    # reports it on every pass with the act that clears it.
+    except (ValueError, TypeError):
+        return None
+
+
 def latest_stored_row(artifacts: Sequence[Artifact]) -> Artifact:
     """The row `latest_ux_answers` would return out of ``artifacts``.
 

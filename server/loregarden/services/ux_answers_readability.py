@@ -22,11 +22,22 @@ from datetime import date
 from loregarden.models.domain import Artifact, ArtifactKind, InvariantReentry
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.ux_answers import latest_stored_row, unreadable_reason
+from loregarden.services.ux_answers_revisions import unrepairable_newest_row
 from sqlmodel import Session, select
 
 
 def unreadable_latest_records(session: Session) -> list[Violation]:
     """Tickets whose newest `ux_answers` row cannot be read back.
+
+    Two shapes, one owner. The row `latest_ux_answers` RETURNS, when it no
+    longer validates: that is the only shape still holding a reader once the
+    read went lazy. And the row the ticket last WROTE, when it is not a
+    readable JSON object: `newest_design_output_is_read` hands those over
+    because its repair cannot copy such a body forward, and without this half
+    the row would be reported by nobody, which is the raise it replaced minus
+    the traceback (lg-carry-product-3228). The two are asked under different
+    sort keys on purpose, so one ticket can be in either and only one violation
+    is reported for it.
 
     `entered_at` is the row's own `created_at`: the state began when that row
     became the latest, which is when it was written.
@@ -42,25 +53,45 @@ def unreadable_latest_records(session: Session) -> list[Violation]:
         reason = unreadable_reason(newest)
         if reason:
             violations.append(
-                Violation(
-                    subject_id=ticket_id,
-                    ticket_id=ticket_id,
-                    entered_at=newest.created_at,
-                    detail=(
-                        f"newest UX record {newest.id} no longer validates, so every reader of "
-                        f"this ticket's surface record is held: {reason}"
-                    ),
+                _held(
+                    ticket_id,
+                    newest,
+                    f"newest UX record {newest.id} no longer validates, so every reader of "
+                    f"this ticket's surface record is held: {reason}",
+                )
+            )
+            continue
+        handed_over = unrepairable_newest_row(artifacts)
+        if handed_over is not None:
+            violations.append(
+                _held(
+                    ticket_id,
+                    handed_over,
+                    f"UX record {handed_over.id} is this ticket's last-written row and is not a "
+                    "readable JSON object, so `newest_design_output_is_read` cannot copy it "
+                    "forward past the higher revision it shadows: "
+                    f"{unreadable_reason(handed_over)}",
                 )
             )
     return violations
+
+
+def _held(ticket_id: str, row: Artifact, detail: str) -> Violation:
+    return Violation(
+        subject_id=ticket_id,
+        ticket_id=ticket_id,
+        entered_at=row.created_at,
+        detail=detail,
+    )
 
 
 LATEST_UX_ANSWERS_IS_READABLE = Invariant(
     name="latest_ux_answers_is_readable",
     ticket="lg-carry-product-3026",
     statement=(
-        "no ticket's newest UX answers record fails the model, so the record its readers "
-        "rank first is one they can read"
+        "every ticket's newest UX answers record reads back: the row its readers rank first "
+        "passes the model, and the row it last wrote is a readable JSON object the shadow "
+        "invariant's repair can copy forward"
     ),
     detect=unreadable_latest_records,
     repair=None,
