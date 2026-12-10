@@ -76,6 +76,31 @@ class ArchetypeChange:
     summary: str
 
 
+def _require_initiative(ticket: Ticket) -> None:
+    """Refuse a ticket that has no archetype to hold — UX-3's sentence (b).
+
+    The ONE home of that sentence and the ONE spelling of the comparison
+    (AC-3c). Both writers reach it, so the two cannot drift into two wordings,
+    and `choose_archetype` reaches it BEFORE it reads the subtree or a stored
+    value. That ordering is the whole remedy rather than tidiness: AC-3's
+    freeze would hand a wrong row back unchanged forever, while `set_archetype`
+    refuses the same row with this sentence before it could clear or correct
+    it, so a non-initiative row written once could never be taken back.
+
+    Placed ahead of the "nothing to shape" check in both writers, which is
+    UX-3's order — (c) unknown name, (b) not an initiative, (d) nothing to
+    shape, (a) same archetype — so an empty milestone is told it is not an
+    initiative rather than being told it has no pieces.
+    """
+    if ticket.work_item_type is WorkItemType.INITIATIVE:
+        return
+    named = ticket.external_id or ticket.id
+    raise ValueError(
+        f"{named} is not an initiative, so it has no archetype; an archetype is "
+        "chosen for the initiative whose structure is drawn"
+    )
+
+
 def choose_archetype(session: Session, initiative: Ticket) -> ArchetypeDecision:
     """The initiative's archetype: the stored one, or a fresh classification.
 
@@ -87,6 +112,7 @@ def choose_archetype(session: Session, initiative: Ticket) -> ArchetypeDecision:
     call — a lazy fill that bumped the revision on every read would make a read
     path look like an edit on the ticket page and in the history.
     """
+    _require_initiative(initiative)
     signals = extract_dependency_shape(session, initiative)
     stored = initiative.archetype
     if stored is not None:
@@ -128,11 +154,7 @@ def set_archetype(
             f"`{archetype}` is not one of the archetypes this phase ships; "
             "choose Tower, Bridge or Village"
         )
-    if initiative.work_item_type is not WorkItemType.INITIATIVE:
-        raise ValueError(
-            f"{named} is not an initiative, so it has no archetype; an archetype is "
-            "chosen for the initiative whose structure is drawn"
-        )
+    _require_initiative(initiative)
     # The same extractor the classifier reads, so "nothing to shape" cannot
     # disagree with the shape the drawing is made from.
     if extract_dependency_shape(session, initiative).pieces < 1:
