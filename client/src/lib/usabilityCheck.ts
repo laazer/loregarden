@@ -425,7 +425,7 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
    */
   let pseudoCapable = false;
   let pseudoError: string | null = null;
-  const probeTarget = root instanceof Element ? root : doc.body ?? doc.documentElement;
+  const probeTarget = root instanceof Element ? root : (doc?.body ?? doc?.documentElement ?? null);
   if (probeTarget) {
     try {
       pseudoCapable = view.getComputedStyle(probeTarget, "::before").content !== "";
