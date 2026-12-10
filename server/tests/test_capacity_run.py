@@ -613,8 +613,12 @@ def test_what_an_earlier_child_used_is_not_this_runs(isolated_db, host) -> None:
         assert "on 0.0 of 2 cpus" in _exit_line(isolated_db, ["sleep", "1.1"])
 
 
-def test_a_run_too_short_to_measure_says_nothing(isolated_db, host) -> None:
-    assert " cpus" not in _exit_line(isolated_db, ["true"])
+def test_a_run_too_short_to_measure_says_nothing() -> None:
+    # Asked of the rule itself, with the run's start taken just now. Through
+    # `run_holding` with `true`, the spawn and the lease bookkeeping alone passed
+    # the one-second floor at a load average near 140, and the test failed on a
+    # wall clock rather than on the rule.
+    assert capacity_run._use_of_grant(0.0, time.monotonic(), 2) == ""
 
 
 def test_the_lease_is_renewed_while_the_command_runs(isolated_db, session, host) -> None:

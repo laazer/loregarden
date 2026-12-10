@@ -35,12 +35,12 @@ still in flight before anything executes it.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 
+from loregarden.core.process_liveness import pid_alive
 from loregarden.db.session import engine
 from loregarden.models.domain import AgentRun, ProcessState
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
@@ -60,29 +60,6 @@ AGENT_RUN_LEASE = timedelta(minutes=10)
 #: live run, and each renewal is a SQLite write lock per running agent (it was
 #: every 30s, twenty per window).
 RENEWAL_INTERVAL_SECONDS = 120.0
-
-
-def pid_alive(pid: int) -> bool:
-    """Whether `pid` is a live process on this host.
-
-    Valid only because every run this control plane supervises — including a
-    terminal handoff pasted into a shell — executes on the same machine as the
-    control plane. There is no remote-execution path.
-    """
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        # silent-ok: "no such process" IS the answer, not a failure to get one
-        return False
-    except PermissionError:
-        # silent-ok: EPERM proves the process exists; ownership is not our concern
-        return True
-    except OSError:
-        logger.warning(
-            "Could not probe pid %s for liveness; treating it as dead", pid, exc_info=True
-        )
-        return False
-    return True
 
 
 def run_has_renewer(run: AgentRun) -> bool:

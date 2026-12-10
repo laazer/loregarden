@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.usage_absent import mark_interrupted_usage_if_cli_evidence
 from loregarden.core.background import InlineSwitch, start_in_background
+from loregarden.core.process_liveness import pid_alive
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -66,7 +67,6 @@ from loregarden.services.run_lease import (
     AGENT_RUN_LEASE,
     RunStoppedBeforeStart,
     agent_run_lease_expired,
-    pid_alive,
     supervised,
 )
 from loregarden.services.run_reattach import runs_to_spare

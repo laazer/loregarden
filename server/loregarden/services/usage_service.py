@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 from loregarden.config import settings
+from loregarden.core.timestamps import iso_from_text
 from loregarden.services import (
     claude_header_usage,
     claude_rate_limit_events,
@@ -148,15 +149,6 @@ def _iso_from_epoch_ms(value: Any) -> str | None:
         return None
     seconds = number / 1000 if abs(number) >= 1e10 else number
     return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
-
-
-def _iso_from_text(value: Any) -> str | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).isoformat()
-    except ValueError:
-        return None
 
 
 def _as_number(value: Any) -> float | None:
@@ -418,7 +410,7 @@ def _append_claude_window(
             limit=100.0,
             unit="percent",
             percent_used=used,
-            resets_at=_iso_from_text(window.get("resets_at"))
+            resets_at=iso_from_text(window.get("resets_at"))
             or _iso_from_epoch_ms(window.get("resets_at")),
             status=_meter_status(used),
         )
@@ -453,7 +445,7 @@ def _append_claude_scoped_limit(
                 limit=100.0,
                 unit="percent",
                 percent_used=used,
-                resets_at=_iso_from_text(entry.get("resets_at"))
+                resets_at=iso_from_text(entry.get("resets_at"))
                 or _iso_from_epoch_ms(entry.get("resets_at")),
                 status=_meter_status(used),
             )
@@ -891,16 +883,6 @@ def _claude_usage_from_run_events(live: ProviderUsage) -> ProviderUsage:
     if not meters:
         return live
     return replace(live, meters=meters, observed_at=observed_at)
-
-
-def _cursor_state_db() -> Path:
-    home = Path.home()
-    if platform.system() == "Darwin":
-        return home / "Library/Application Support/Cursor/User/globalStorage/state.vscdb"
-    if platform.system() == "Windows":
-        appdata = os.environ.get("APPDATA", "")
-        return Path(appdata) / "Cursor/User/globalStorage/state.vscdb"
-    return home / ".config/Cursor/User/globalStorage/state.vscdb"
 
 
 def _read_cursor_access_token() -> str | None:
