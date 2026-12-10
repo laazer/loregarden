@@ -7,7 +7,8 @@
 // up being overwritten by a roll-up.
 import { buildConstructionGrammar, layoutConstruction } from "../index";
 import type { ConstructionGrammarResult } from "../index";
-import { LIVE_SHAPE, assemblyKeyFor, buildLiveShapeTree } from "./pieceFactory";
+import { LIVE_SHAPE, assemblyKeyFor, buildLiveShapeTree, piece } from "./pieceFactory";
+import { boundingBox, contains, ownBoxOf } from "./layoutHelpers";
 
 function liveGrammar(): ConstructionGrammarResult {
   const tree = buildLiveShapeTree();
@@ -33,6 +34,8 @@ function descendantsOf(grammar: ConstructionGrammarResult, key: string): Set<str
   }
   return out;
 }
+
+const ZERO = { x: 0, y: 0, width: 0, height: 0 };
 
 /** Two assemblies with very different leaf counts, so one row cannot carry both. */
 const COLLAPSED = [assemblyKeyFor(1), assemblyKeyFor(13)];
@@ -156,11 +159,127 @@ describe("a collapsed assembly keeps its footprint (AC-3)", () => {
       .map((p) => open.byKey.get(p.pieceKey)?.footprint)
       .filter((box): box is NonNullable<typeof box> => box !== undefined);
     expect(counted).toHaveLength(64 - LIVE_SHAPE.states.wont_do);
-    // Every counted child is inside; an abandoned child contributes nothing to
-    // the extent, which is only observable because 16 of them are here.
+    // Every counted child is inside, and the fold is the bounding box of the
+    // assembly's OWN box together with those counted children, exactly.
+    const placement = open.byKey.get(assembly);
+    expect(placement).toBeDefined();
+    const own = ownBoxOf(
+      placement as NonNullable<typeof placement>,
+      grammar.byKey.get(assembly)?.volume ?? 0,
+    );
+    expect(JSON.stringify(footprint)).toBe(JSON.stringify(boundingBox([own, ...counted])));
     for (const box of counted) {
       expect(box.x).toBeGreaterThanOrEqual((footprint?.x ?? 0) - 1e-9);
       expect(box.y).toBeGreaterThanOrEqual((footprint?.y ?? 0) - 1e-9);
+    }
+
+    // MEASURED, and corrected from a comment that claimed the opposite: the
+    // exclusion is NOT observable on this fixture. All 16 abandoned leaves fall
+    // INSIDE this assembly's footprint anyway, because the assembly's own box of
+    // side sqrt(48) = 6.93 already covers its children's whole frame, so folding
+    // them in gives a byte-identical box. An implementation that counted
+    // abandoned children would pass every row above. The exclusion is killed in
+    // the next test, on a fixture where it changes a number.
+    const abandonedBoxes = abandoned
+      .map((p) => open.byKey.get(p.pieceKey)?.footprint)
+      .filter((box): box is NonNullable<typeof box> => box !== undefined);
+    expect(abandonedBoxes).toHaveLength(LIVE_SHAPE.states.wont_do);
+    for (const box of abandonedBoxes) expect(contains(footprint ?? ZERO, box)).toBe(true);
+    expect(JSON.stringify(boundingBox([own, ...counted, ...abandonedBoxes]))).toBe(
+      JSON.stringify(footprint),
+    );
+  });
+
+  /**
+   * An assembly whose abandoned child lands OUTSIDE its extent.
+   *
+   * The assembly holds one counted leaf and one abandoned leaf, so its own box
+   * is one unit wide (`rollUpVolume` gives it the counted sum, 1) while its
+   * children's frame is four units across. Where the abandoned leaf's anchor
+   * puts it in the far part of that frame, its box falls outside everything the
+   * assembly's fold covers — which is what makes the exclusion a number rather
+   * than a comment. The key `drop-a` is chosen for exactly that: anchors come
+   * from the key's hash, so the case is selected by naming it.
+   */
+  function fixtureWithAbandonedOutside() {
+    const pieces = [
+      piece({ pieceKey: "r", label: "R", ticketExternalId: "init-r", parentKey: null }),
+      piece({ pieceKey: "asm", label: "A", ticketExternalId: "asm", parentKey: "r" }),
+      piece({ pieceKey: "keep", label: "K", ticketExternalId: "keep", parentKey: "asm" }),
+      piece({
+        pieceKey: "drop-a",
+        label: "D",
+        ticketExternalId: "drop-a",
+        parentKey: "asm",
+        state: "wont_do",
+      }),
+    ];
+    const grammar = buildConstructionGrammar({ pieces, rootKey: "r" });
+    return { grammar, laid: layoutConstruction(grammar) };
+  }
+
+  // BREAK: this is the row that actually kills "count the abandoned child too".
+  // AC-3 and §5 say the fold excludes an abandoned child by the same rule
+  // `volume.ts` already uses, and on the UX-3 shape that rule changes no number,
+  // so the criterion was unfalsifiable there. Here it changes the assembly's
+  // width.
+  it("leaves an abandoned child out of the fold even when it lands outside", () => {
+    const { grammar, laid } = fixtureWithAbandonedOutside();
+    expect(grammar.byKey.get("drop-a")?.abandoned).toBe(true);
+    expect(grammar.byKey.get("asm")?.volume).toBe(1);
+
+    const assembly = laid.byKey.get("asm");
+    const keep = laid.byKey.get("keep");
+    const drop = laid.byKey.get("drop-a");
+    expect(assembly).toBeDefined();
+    expect(keep).toBeDefined();
+    expect(drop).toBeDefined();
+
+    // Non-vacuity, and the whole point of this fixture: the abandoned leaf
+    // really is outside the assembly's extent, so including it would be visible.
+    expect(contains(assembly?.footprint ?? ZERO, drop?.footprint ?? ZERO)).toBe(false);
+
+    // The fold is own box + COUNTED children, exactly, and folding the abandoned
+    // child in would give a different box.
+    const own = ownBoxOf(assembly as NonNullable<typeof assembly>, 1);
+    const excluded = boundingBox([own, keep?.footprint ?? ZERO]);
+    const included = boundingBox([own, keep?.footprint ?? ZERO, drop?.footprint ?? ZERO]);
+    expect(JSON.stringify(assembly?.footprint)).toBe(JSON.stringify(excluded));
+    expect(JSON.stringify(included)).not.toBe(JSON.stringify(excluded));
+
+    // And the abandoned piece is still EMITTED with a placement of its own: it
+    // is left out of the parent's extent, not dropped from the drawing.
+    expect(laid.pieces.map((p) => p.pieceKey)).toContain("drop-a");
+    expect(laid.hiddenKeys).toEqual([]);
+  });
+
+  // BREAK: and this is why §1.6 redefined `rootBounds` as the union of every
+  // non-floating footprint rather than the ROOT's footprint. On the UX-3 shape
+  // the two are byte-identical, so every containment row there passes under
+  // either definition and the redefinition is unfalsifiable. Here they differ:
+  // §5 excludes the abandoned leaf from its parent's fold, so its box enters no
+  // ancestor's footprint, and under the old definition it would be drawn outside
+  // `rootBounds` — falsifying UX-3's and UX-6's containment rows the first time
+  // a wont_do ticket landed where this one did.
+  it("takes rootBounds from every non-floating footprint, not from the root's", () => {
+    const { laid } = fixtureWithAbandonedOutside();
+    const rootFootprint = laid.byKey.get("r")?.footprint;
+    const drop = laid.byKey.get("drop-a")?.footprint;
+    expect(rootFootprint).toBeDefined();
+    expect(drop).toBeDefined();
+
+    // The two definitions genuinely disagree on this fixture.
+    expect(JSON.stringify(laid.rootBounds)).not.toBe(JSON.stringify(rootFootprint));
+    expect(contains(rootFootprint ?? ZERO, drop ?? ZERO)).toBe(false);
+
+    // The union is what makes containment true for every emitted non-floating
+    // piece, abandoned ones included — which is the property UX-3 and UX-6 rely
+    // on holding by construction.
+    for (const placement of laid.pieces) {
+      expect({
+        key: placement.pieceKey,
+        inside: contains(laid.rootBounds, placement.footprint),
+      }).toEqual({ key: placement.pieceKey, inside: true });
     }
   });
 

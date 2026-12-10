@@ -23,6 +23,18 @@ function read(name: string): string {
   return readFileSync(join(DIR, name), "utf8");
 }
 
+/**
+ * The source with its comments removed, so an arithmetic row examines CODE.
+ *
+ * Block comments first, then line comments. Neither module contains a regex
+ * literal or a string holding `//` or `/*`, which is what would make a
+ * stripper this simple wrong; the row below asserts code survives the strip, so
+ * a change that introduced one would not pass silently.
+ */
+function codeWithoutComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+}
+
 function liveLayout() {
   const tree = buildLiveShapeTree();
   const grammar = buildConstructionGrammar({ pieces: tree.pieces, rootKey: tree.rootKey });
@@ -215,11 +227,65 @@ describe("neither new module reads a clock or a random source (AC-1)", () => {
   // The arithmetic is restricted so the result is bit-reproducible across
   // machines: `Math.sqrt`, `Math.min`/`max`, `Math.imul` and the four
   // operators. A trig or exponential call is the mutant this kills.
+  //
+  // The exponentiation half is asserted on the source with its COMMENTS
+  // STRIPPED, which is this change's correction to a row that could not pass.
+  // `expect(source).not.toMatch(/\*\*/)` intends to forbid `**`; it matches the
+  // `/**` that opens every JSDoc block, and UX-1 separately REQUIRES a docstring
+  // on both modules, so the row failed on the documentation it also demands and
+  // never looked at an operator at all. Stripping comments first tests the
+  // OPERATOR, which is what the criterion asks for, and leaves prose free to say
+  // the word `**` when explaining why the module does not use it.
   it("uses no transcendental or platform-variable arithmetic", () => {
     for (const name of ["layout.ts", "supporting.ts"]) {
+      const code = codeWithoutComments(read(name));
+      expect(code).not.toMatch(/Math\s*\.\s*(?:sin|cos|tan|atan2|exp|log|pow|cbrt|hypot)\b/);
+      expect(code).not.toMatch(/\*\*/);
+    }
+  });
+
+  // BREAK: the row above is only a test if its comment stripper keeps the
+  // operator it is looking for. A stripper that ate everything, or a regex that
+  // matched nothing, would pass over any arithmetic whatsoever — which is
+  // exactly the failure the `/\*\*/` row shipped with, one direction over. So
+  // the stripper is exercised on both answers: a docstring must survive as
+  // nothing, and real exponentiation must survive as a match.
+  it("strips comments without stripping the exponentiation it looks for", () => {
+    expect(codeWithoutComments("/** doc ** doc */\nconst a = 1;\n")).not.toMatch(/\*\*/);
+    expect(codeWithoutComments("// a ** b\nconst a = 1;\n")).not.toMatch(/\*\*/);
+    expect(codeWithoutComments("const a = 2 ** 3;\n")).toMatch(/\*\*/);
+    expect(codeWithoutComments("const a = 2**3;\n")).toMatch(/\*\*/);
+    expect(codeWithoutComments("let a = 2;\na **= 3;\n")).toMatch(/\*\*/);
+    // And the real modules still have code left to examine after stripping, so
+    // the row above is not passing on an empty string.
+    for (const name of ["layout.ts", "supporting.ts"]) {
+      const code = codeWithoutComments(read(name));
+      expect(code).toContain("export function");
+      expect(code.length).toBeGreaterThan(500);
+    }
+  });
+
+  // BREAK: every row in this file reads the module with `readFileSync(.., "utf8")`,
+  // which decodes a stray control byte into a lone character and reads on, so a
+  // source file can be a BINARY blob and still satisfy all of them. `layout.ts`
+  // shipped exactly that: `ANCHOR_SALT` held a raw NUL byte rather than the `\0`
+  // ESCAPE its own docstring reads as. Runtime behaviour is identical, which is
+  // why nothing here caught it, and the costs are all on the humans and tools
+  // downstream: `git` classifies the file as binary and prints no diff for it,
+  // `grep` and `file` treat it as data, and a reviewer sees "Bin 0 -> 23574
+  // bytes" where the placement rule should be. A geometry module whose diffs
+  // cannot be read is the one module in this directory that must be reviewable.
+  it("keeps both modules as reviewable text, with no raw control byte", () => {
+    for (const name of ["layout.ts", "supporting.ts"]) {
       const source = read(name);
-      expect(source).not.toMatch(/Math\s*\.\s*(?:sin|cos|tan|atan2|exp|log|pow|cbrt|hypot)\b/);
-      expect(source).not.toMatch(/\*\*/);
+      // Tab, newline and carriage return are the only control characters text
+      // is allowed; anything else is named with its code point and position so
+      // the failure says where to look rather than printing the whole module.
+      const offenders = [...source]
+        .map((character, index) => ({ index, code: character.codePointAt(0) ?? 0 }))
+        .filter(({ code }) => code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d)
+        .map(({ index, code }) => `${name}@${index}:U+${code.toString(16).padStart(4, "0")}`);
+      expect(offenders).toEqual([]);
     }
   });
 

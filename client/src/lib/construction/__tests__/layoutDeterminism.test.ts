@@ -91,6 +91,52 @@ describe("determinism across input order (AC-1)", () => {
     expect(JSON.stringify(Object.keys(a))).toBe(JSON.stringify(Object.keys(b)));
   });
 
+  // BREAK: `JSON.stringify` CANNOT SEE A MAP. `JSON.stringify({ byKey: new Map(
+  // [["a", 1]]) })` is `{"byKey":{}}`, so every byte-identity row in this file —
+  // the shuffle, the ten shuffles, the two calls on one array — is blind to
+  // `byKey`'s contents AND to its iteration order. A layout that built `byKey`
+  // by walking `grammar.byKey`, which `grammar.ts` fills in INPUT order, would
+  // hand -2896 and the blueprint diff a map whose order changes with the API's
+  // response order while passing AC-1's stated comparison. That is the exact
+  // defect AC-1 exists to forbid, in the one field the comparison cannot reach,
+  // so `byKey` is serialized by hand here and compared across the shuffle.
+  it("keeps byKey byte-identical across the shuffle, which stringify cannot see", () => {
+    const tree = buildLiveShapeTree();
+    const reordered = shuffled(tree.pieces, SHUFFLE_SEED);
+    expect(reordered.map((p) => p.pieceKey)).not.toEqual(tree.pieces.map((p) => p.pieceKey));
+
+    const serializeByKey = (pieces: readonly ConstructionPiece[]): string => {
+      const grammar = buildConstructionGrammar({ pieces: [...pieces], rootKey: tree.rootKey });
+      const laid = layoutConstruction(grammar);
+      // Entries in ITERATION order, so the order is part of the comparison and
+      // not normalised away by sorting it first.
+      return JSON.stringify([...laid.byKey.entries()]);
+    };
+
+    const fromOriginal = serializeByKey(tree.pieces);
+    expect(serializeByKey(reordered)).toBe(fromOriginal);
+    // Non-vacuity: the hand-rolled serialization really does carry the entries,
+    // where the stringify every other row uses collapses them to `{}`.
+    expect(fromOriginal).toContain("footprint");
+    expect(fromOriginal.length).toBeGreaterThan(1000);
+    const grammar = buildConstructionGrammar({ pieces: tree.pieces, rootKey: tree.rootKey });
+    expect(JSON.stringify(layoutConstruction(grammar))).toContain('"byKey":{}');
+  });
+
+  // BREAK: and `byKey` must agree with `pieces`, in both membership and order.
+  // UX-2 gives `pieces` the back-to-front order -2896 paints in; a `byKey` built
+  // from a different traversal would disagree with it invisibly, because the row
+  // above only proves it is STABLE, not that it is the same map.
+  it("builds byKey from pieces, in the same order", () => {
+    const tree = buildLiveShapeTree();
+    const grammar = buildConstructionGrammar({ pieces: tree.pieces, rootKey: tree.rootKey });
+    const laid = layoutConstruction(grammar);
+    expect([...laid.byKey.keys()]).toEqual(laid.pieces.map((p) => p.pieceKey));
+    for (const placement of laid.pieces) {
+      expect(laid.byKey.get(placement.pieceKey)).toBe(placement);
+    }
+  });
+
   it("does not mutate the grammar result it was handed", () => {
     const tree = buildLiveShapeTree();
     const grammar = buildConstructionGrammar({ pieces: tree.pieces, rootKey: tree.rootKey });

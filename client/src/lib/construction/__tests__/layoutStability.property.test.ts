@@ -72,6 +72,29 @@ function properAncestorsOf(pieces: readonly ConstructionPiece[], key: string): S
   return out;
 }
 
+/** `key` and every descendant of it, read off the input edges. */
+function subtreeKeysOf(pieces: readonly ConstructionPiece[], key: string): Set<string> {
+  const childrenOf = new Map<string, string[]>();
+  for (const p of pieces) {
+    if (p.parentKey === null) continue;
+    const bucket = childrenOf.get(p.parentKey) ?? [];
+    bucket.push(p.pieceKey);
+    childrenOf.set(p.parentKey, bucket);
+  }
+  const out = new Set<string>([key]);
+  const pending = [key];
+  while (pending.length > 0) {
+    const next = pending.pop();
+    if (next === undefined) continue;
+    for (const child of childrenOf.get(next) ?? []) {
+      if (out.has(child)) continue;
+      out.add(child);
+      pending.push(child);
+    }
+  }
+  return out;
+}
+
 /** The parent in the generated tree that an append is directed at, by seed. */
 function appendTargetOf(tree: GeneratedTree): string | null {
   const children = childrenByParent(tree);
@@ -114,7 +137,13 @@ function splitChildrenOf(leafKey: string, count: number): ConstructionPiece[] {
   );
 }
 
-/** The four AC-2 assertions, run for one before/after pair. */
+/**
+ * The four AC-2 assertions, run for one before/after pair.
+ *
+ * Returns how many proper ancestors took the VOLUME-DECREASE branch of (b), so
+ * a caller can assert the exception was exercised rather than trusted. An
+ * exception nothing reaches is indistinguishable from a hole.
+ */
 function assertNothingElseMoved(
   before: Laid,
   after: Laid,
@@ -122,7 +151,7 @@ function assertNothingElseMoved(
   afterPieces: readonly ConstructionPiece[],
   changedKeys: readonly string[],
   seed: number,
-): void {
+): number {
   const ancestors = new Set<string>();
   for (const key of changedKeys) {
     for (const ancestor of properAncestorsOf(afterPieces, key)) ancestors.add(ancestor);
@@ -152,20 +181,117 @@ function assertNothingElseMoved(
   // Every pair must constrain SOMETHING, or the family is vacuous per seed.
   expect(unchangedChecked).toBeGreaterThan(0);
 
-  // (b) each proper ancestor's new footprint CONTAINS its previous footprint and
-  // never shrinks. Asserted POSITIVELY: an exception that is only excluded from
-  // the check above is the hole the whole criterion leaks through.
+  // (b) POSITION stability is unconditional, and it is asserted for every proper
+  // ancestor rather than inferred from (a) having skipped them: an anchor does
+  // not move, so no piece other than the changed one moves, ever.
+  //
+  // The FOOTPRINT claim is conditional, and this change names the condition
+  // instead of leaving it as a hole. Each ancestor's new footprint contains its
+  // previous one and never shrinks PROVIDED the grammar's `volume` for that
+  // piece did not decrease. An in-place split CAN decrease it, and that is
+  // `volume.ts`'s existing rule rather than this module's: `rollUpVolume` is
+  // never renormalised to the parent's own estimate, so splitting an ESTIMATED
+  // leaf into children whose summed volume falls below its own estimate midpoint
+  // lowers its volume and shrinks its own box, which is part of the footprint
+  // union. Round 2 of this spec asserted the unconditional claim "by
+  // construction" on the grounds that anchor-fixed origins mean boxes only grow;
+  // the origin half is sound and the footprint half is false, because a
+  // footprint also contains the piece's OWN box.
+  //
+  // For a piece whose volume DID fall, the exception is asserted positively, so
+  // it discloses a real fact about the data — a split into smaller children
+  // reduces believed mass — rather than excusing a moving piece: the origin is
+  // byte-identical, the own box is exactly the square of side `sqrt(volume)` at
+  // that origin, and everything the old footprint covered is still covered once
+  // the own box it gave up is added back. Nothing else is allowed to change.
+  // The pieces whose believed mass FELL. Measured, rather than assumed to be
+  // the split leaf alone: a split that lowers a leaf's volume lowers it for
+  // every proper ancestor up to the root by the same amount, because
+  // `rollUpVolume` sums counted children. Seed 233 splits leaf `g-10` (own
+  // estimate 6) into two unestimated children and the chain drops together —
+  // g-10 6 -> 2, g-8 9 -> 5, g-1 18.5 -> 14.5. So an ancestor's footprint can
+  // shrink for a reason that is NOT its own box: a counted descendant's own box
+  // shrank and the fold carried it up.
+  const decreasedKeys = new Set<string>();
+  for (const [key] of before.byKey) {
+    const wasVolume = before.grammar.byKey.get(key)?.volume;
+    const nowVolume = after.grammar.byKey.get(key)?.volume;
+    if (wasVolume === undefined || nowVolume === undefined) continue;
+    if (nowVolume < wasVolume - 1e-9) decreasedKeys.add(key);
+  }
+
+  // Unconditional for every such piece, and asserted BEFORE the footprint
+  // exception is allowed to add anything back: losing mass is not permission to
+  // move. Without this row the restoration below could excuse a moved piece.
+  for (const key of decreasedKeys) {
+    const was = before.byKey.get(key);
+    const now = after.byKey.get(key);
+    if (was === undefined || now === undefined) continue;
+    expect({ seed, key, json: JSON.stringify(now.position) }).toEqual({
+      seed,
+      key,
+      json: JSON.stringify(was.position),
+    });
+    // And the own box is exactly the square of side `sqrt(volume)` at that
+    // origin, strictly smaller than it was: the shrink is the data's, not a
+    // rounding artefact the layout introduced.
+    const nowVolume = after.grammar.byKey.get(key)?.volume ?? 0;
+    const wasVolume = before.grammar.byKey.get(key)?.volume ?? 0;
+    expect({ seed, key, side: ownBoxOf(now, nowVolume).width }).toEqual({
+      seed,
+      key,
+      side: Math.sqrt(nowVolume),
+    });
+    expect(ownBoxOf(now, nowVolume).width).toBeLessThan(Math.sqrt(wasVolume));
+  }
+
+  let volumeDecreased = 0;
   for (const ancestorKey of ancestors) {
     const was = before.byKey.get(ancestorKey);
     const now = after.byKey.get(ancestorKey);
     if (was === undefined || now === undefined) continue;
-    expect({ seed, ancestorKey, contained: contains(now.footprint, was.footprint) }).toEqual({
+
+    // Unconditional, for every proper ancestor: the origin does not move.
+    expect({ seed, ancestorKey, json: JSON.stringify(now.position) }).toEqual({
+      seed,
+      ancestorKey,
+      json: JSON.stringify(was.position),
+    });
+
+    const subtree = subtreeKeysOf(afterPieces, ancestorKey);
+    const withdrawn = [...decreasedKeys].filter((key) => subtree.has(key));
+    if (withdrawn.length === 0) {
+      expect({ seed, ancestorKey, contained: contains(now.footprint, was.footprint) }).toEqual({
+        seed,
+        ancestorKey,
+        contained: true,
+      });
+      expect(now.footprint.width).toBeGreaterThanOrEqual(was.footprint.width - 1e-9);
+      expect(now.footprint.height).toBeGreaterThanOrEqual(was.footprint.height - 1e-9);
+      continue;
+    }
+
+    volumeDecreased += 1;
+    // The conditional claim, stated precisely: everything the old footprint
+    // covered is still covered once the mass the DATA withdrew is added back —
+    // the old own boxes of the pieces in this ancestor's own subtree whose
+    // volume fell, and nothing else. Scoped to the subtree, because a strict
+    // ancestor's own box is larger and would mask a real shrink here.
+    const restored = boundingBox([
+      now.footprint,
+      ...withdrawn.map((key) => {
+        const placement = before.byKey.get(key);
+        const volume = before.grammar.byKey.get(key)?.volume ?? 0;
+        return placement === undefined
+          ? { x: 0, y: 0, width: 0, height: 0 }
+          : ownBoxOf(placement, volume);
+      }),
+    ]);
+    expect({ seed, ancestorKey, contained: contains(restored, was.footprint) }).toEqual({
       seed,
       ancestorKey,
       contained: true,
     });
-    expect(now.footprint.width).toBeGreaterThanOrEqual(was.footprint.width - 1e-9);
-    expect(now.footprint.height).toBeGreaterThanOrEqual(was.footprint.height - 1e-9);
   }
 
   // (d) the relative back-to-front order of any two PRE-EXISTING pieces is
@@ -174,6 +300,8 @@ function assertNothingElseMoved(
   const beforeOrder = before.order.filter((key) => preExisting.has(key));
   const afterOrder = after.order.filter((key) => preExisting.has(key));
   expect(afterOrder).toEqual(beforeOrder);
+
+  return volumeDecreased;
 }
 
 describe("appending a leaf (AC-2)", () => {
@@ -185,7 +313,7 @@ describe("appending a leaf (AC-2)", () => {
       if (target === null) continue;
       const appended = appendedLeafUnder(target);
       const after = [...tree.pieces, appended];
-      assertNothingElseMoved(
+      const decreased = assertNothingElseMoved(
         lay(tree.pieces, tree.rootKey),
         lay(after, tree.rootKey),
         tree.pieces,
@@ -193,6 +321,12 @@ describe("appending a leaf (AC-2)", () => {
         [appended.pieceKey],
         seed,
       );
+      // An APPEND can only add mass: the appended leaf is unestimated and
+      // carries volume 1, which every ancestor's counted sum takes on. So the
+      // volume-decrease branch of (b) must never fire here, and the footprint
+      // claim is unconditional for this half of AC-2. The conditional half
+      // belongs to the split alone, which is where it is exercised.
+      expect({ seed, decreased }).toEqual({ seed, decreased: 0 });
       seedsExercised += 1;
     }
     expect(seedsExercised).toBeGreaterThan(0);
@@ -241,13 +375,14 @@ describe("appending a leaf (AC-2)", () => {
 describe("splitting a leaf in place (AC-2)", () => {
   it("moves nothing but the split leaf and its proper ancestors, over 25 seeds", () => {
     let seedsExercised = 0;
+    let decreasesSeen = 0;
     for (const seed of SEEDS) {
       const tree = generateTree(seed);
       const target = splitTargetOf(tree);
       if (target === null) continue;
       const children = splitChildrenOf(target, 1 + (seed % 4));
       const after = [...tree.pieces, ...children];
-      assertNothingElseMoved(
+      decreasesSeen += assertNothingElseMoved(
         lay(tree.pieces, tree.rootKey),
         lay(after, tree.rootKey),
         tree.pieces,
@@ -258,6 +393,11 @@ describe("splitting a leaf in place (AC-2)", () => {
       seedsExercised += 1;
     }
     expect(seedsExercised).toBeGreaterThan(0);
+    // Non-vacuity for the ONE conditional in all of AC-2: at least one seed
+    // really did reach the volume-decrease branch. A condition no input
+    // satisfies is not an exception, it is a hole, and it would pass this family
+    // whether the branch asserted anything or nothing at all.
+    expect(decreasesSeen).toBeGreaterThan(0);
   });
 
   // AC-2(c) — the split leaf's own footprint is the bounding box of its own box
@@ -306,20 +446,96 @@ describe("splitting a leaf in place (AC-2)", () => {
   // still containing its children. (b) above is asserted on ancestors of the
   // change; the split leaf itself is the change, so its own non-shrinking is
   // asserted here or nowhere.
+  //
+  // Conditional on the same named condition as (b), and for the same reason:
+  // where the grammar's `volume` for the split leaf FELL, its own box side fell
+  // with it and the footprint can shrink. What is unconditional, and asserted
+  // for every seed either way, is that the ORIGIN does not move.
   it("never shrinks the split leaf's own footprint", () => {
     let checked = 0;
+    let decreasesSeen = 0;
     for (const seed of SEEDS) {
       const tree = generateTree(seed);
       const target = splitTargetOf(tree);
       if (target === null) continue;
       const children = splitChildrenOf(target, 1 + (seed % 4));
-      const was = lay(tree.pieces, tree.rootKey).byKey.get(target);
-      const now = lay([...tree.pieces, ...children], tree.rootKey).byKey.get(target);
+      const beforeLaid = lay(tree.pieces, tree.rootKey);
+      const afterLaid = lay([...tree.pieces, ...children], tree.rootKey);
+      const was = beforeLaid.byKey.get(target);
+      const now = afterLaid.byKey.get(target);
+      const wasVolume = beforeLaid.grammar.byKey.get(target)?.volume;
+      const nowVolume = afterLaid.grammar.byKey.get(target)?.volume;
       if (was === undefined || now === undefined) continue;
-      expect(contains(now.footprint, was.footprint)).toBe(true);
+      if (wasVolume === undefined || nowVolume === undefined) continue;
+      expect({ seed, json: JSON.stringify(now.position) }).toEqual({
+        seed,
+        json: JSON.stringify(was.position),
+      });
+      if (nowVolume >= wasVolume - 1e-9) {
+        expect({ seed, contained: contains(now.footprint, was.footprint) }).toEqual({
+          seed,
+          contained: true,
+        });
+      } else {
+        decreasesSeen += 1;
+        const restored = boundingBox([now.footprint, ownBoxOf(was, wasVolume)]);
+        expect({ seed, contained: contains(restored, was.footprint) }).toEqual({
+          seed,
+          contained: true,
+        });
+      }
       checked += 1;
     }
     expect(checked).toBeGreaterThan(0);
+    expect(decreasesSeen).toBeGreaterThan(0);
+  });
+
+  // The exception as a MEASURED counterexample rather than a branch in a loop.
+  //
+  // It is spelled out on one named seed with its numbers as literals, because a
+  // conditional inside a 25-seed property family is exactly where a false claim
+  // hides: every row above would still pass if the condition never held, and the
+  // non-vacuity counters above only prove that it held SOMEWHERE. This row says
+  // where, and what the numbers were, so a later edit that quietly renormalised
+  // `rollUpVolume` to the parent's own estimate — making discovery look like
+  // refinement, which `volume.ts` records that it refuses to do — fails here
+  // with the exact figure that changed.
+  it("discloses the measured case where a split lowers believed mass", () => {
+    const seed = 8;
+    const target = "g-11";
+    const tree = generateTree(seed);
+    expect(splitTargetOf(tree)).toBe(target);
+
+    const children = splitChildrenOf(target, 1 + (seed % 4));
+    expect(children).toHaveLength(1);
+    const beforeLaid = lay(tree.pieces, tree.rootKey);
+    const afterLaid = lay([...tree.pieces, ...children], tree.rootKey);
+    const was = beforeLaid.grammar.byKey.get(target);
+    const now = afterLaid.grammar.byKey.get(target);
+
+    // The leaf is ESTIMATED, which is what makes the decrease possible at all:
+    // an unestimated leaf carries volume 1 and a split can only add to it.
+    expect(was?.ownEstimateVolume).toBe(1.5);
+    expect(was?.volume).toBe(1.5);
+    // One unestimated child sums to 1, and `rollUpVolume` does NOT renormalise
+    // that back up to the parent's own 1.5 estimate.
+    expect(now?.volume).toBe(1);
+    expect(now?.ownEstimateVolume).toBe(1.5);
+
+    const placementBefore = beforeLaid.byKey.get(target);
+    const placementAfter = afterLaid.byKey.get(target);
+    expect(placementBefore).toBeDefined();
+    expect(placementAfter).toBeDefined();
+    // The origin is byte-identical: the piece did not move, it lost mass.
+    expect(JSON.stringify(placementAfter?.position)).toBe(
+      JSON.stringify(placementBefore?.position),
+    );
+    // And the own box side fell exactly from sqrt(1.5) to 1.
+    expect(ownBoxOf(placementBefore as PiecePlacement, 1.5).width).toBeCloseTo(
+      Math.sqrt(1.5),
+      12,
+    );
+    expect(ownBoxOf(placementAfter as PiecePlacement, 1).width).toBe(1);
   });
 });
 

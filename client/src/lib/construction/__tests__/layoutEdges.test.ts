@@ -113,6 +113,104 @@ describe("the empty case and the degenerate piece (UX-4)", () => {
     }
   });
 
+  // BREAK: UX-5 reports the pairs that SHARE A PARENT, and says two floating
+  // pieces count as sharing one. It does NOT say the structure's own root
+  // shares that parent, and it must not: "this piece is the top of the
+  // structure" and "this piece could not be placed in the structure at all" are
+  // two different facts, and the cheapest implementation of the floating group
+  // is a sentinel parent key that a frame root with a null parent also falls
+  // into. That mutant is INVISIBLE on live data — 0 of 580 live subtree pieces
+  // are floating, and the strip is placed so a floating box cannot reach
+  // `rootBounds` — so it survives every row on the UX-3 shape and surfaces the
+  // first time a data defect puts a floating piece on screen, as the root
+  // listed among the pieces drawn under one another.
+  //
+  // Driven here with the strip deliberately brought INTO the root's own box, so
+  // an overlap exists for the grouping to report if it is going to. The mass is
+  // put on the CHILD, not on the root: `rollUpVolume` gives a piece with counted
+  // children the SUM of those children and ignores its own estimate, so a root
+  // carrying the estimate itself would still be drawn one unit wide. 900 cycles
+  // gives the root an own box of side 30, which reaches well past the strip's
+  // near edge at `FRAME_SIDE + FLOAT_GAP` = 17.
+  it("never pairs the root with a floating piece as if they were siblings", () => {
+    const pieces = [
+      piece({ pieceKey: "r", label: "Root", ticketExternalId: "init-1", parentKey: "outside" }),
+      piece({
+        pieceKey: "c1",
+        label: "C1",
+        ticketExternalId: "c1",
+        parentKey: "r",
+        estimateLowCycles: 900,
+        estimateHighCycles: 900,
+      }),
+      piece({ pieceKey: "lost-a", label: "A", ticketExternalId: "la", parentKey: "gone" }),
+      piece({ pieceKey: "lost-b", label: "B", ticketExternalId: "lb", parentKey: "gone" }),
+    ];
+    const grammar = buildConstructionGrammar({ pieces, rootKey: "r" });
+    expect([...grammar.floatingKeys].sort()).toEqual(["lost-a", "lost-b"]);
+    const laid = layoutConstruction(grammar);
+
+    // Non-vacuity: the root's own box really does reach the floating strip, so
+    // a grouping that pooled them would have an overlapping pair to report.
+    const rootBox = laid.byKey.get("r")?.footprint ?? ZERO_BOX;
+    const strip = laid.byKey.get("lost-a")?.footprint ?? ZERO_BOX;
+    expect(overlapsStrictly(rootBox, strip)).toBe(true);
+
+    for (const [a, b] of laid.overlaps.pairs) {
+      expect([a, b]).not.toContain("r");
+    }
+  });
+
+  // BREAK: UX-4 says a floating piece's own box "cannot overlap `rootBounds` at
+  // any volume the strip is sized for", and NAMES NO SUCH VOLUME. There is one,
+  // it is reachable, and no row anywhere asserted it: the strip's near edge is
+  // `FRAME_SIDE + FLOAT_GAP` = 17, the root's own box is the square of side
+  // `sqrt(volume)`, so the structure reaches the strip at a counted volume of
+  // 17^2 = 289. The largest live initiative carries 262, which is 27 counted
+  // leaves of headroom — about 10% — on a number that grows every time a ticket
+  // is filed.
+  //
+  // Nothing would catch the crossing. UX-4's own rows use a four-piece fixture
+  // whose volumes are 1, and the UX-3 shape has 0 floating pieces (0 of 580
+  // live), so the first floating piece to appear above 289 would be drawn
+  // underneath the structure — which is the precise failure UX-4 exists to
+  // prevent, and the standing obligation `index.ts` places on its consumers.
+  // Asserted as the margin itself, so a growing initiative trips a test with a
+  // number in it rather than a drawing nobody is looking at.
+  it("keeps the floating strip clear of the structure, with the margin named", () => {
+    const tree = buildLiveShapeTree();
+    const grammar = buildConstructionGrammar({ pieces: tree.pieces, rootKey: tree.rootKey });
+    const laid = layoutConstruction(grammar);
+
+    // The strip's near edge, recomputed from the emitted geometry rather than
+    // from the module's constants, by placing one floating piece beside the
+    // same structure and reading where it landed.
+    const withFloating = buildConstructionGrammar({
+      pieces: [
+        ...tree.pieces,
+        piece({ pieceKey: "lost", label: "Lost", ticketExternalId: "lost", parentKey: "gone" }),
+      ],
+      rootKey: tree.rootKey,
+    });
+    const laidWithFloating = layoutConstruction(withFloating);
+    expect(laidWithFloating.floatingKeys).toEqual(["lost"]);
+    const stripBox = laidWithFloating.byKey.get("lost")?.footprint ?? ZERO_BOX;
+
+    // The guarantee, on the live shape: strictly clear, not merely outside.
+    expect(overlapsStrictly(stripBox, laidWithFloating.rootBounds)).toBe(false);
+
+    // And the margin it holds by. `rootBounds` is 16.1864 wide at a counted
+    // volume of 262; the strip begins at 17. The headroom is the quantity this
+    // row exists to publish: when it reaches zero the strip is no longer beside
+    // the structure, it is inside it.
+    const nearEdge = 17;
+    expect(laid.rootBounds.width).toBeLessThan(nearEdge);
+    expect(laid.rootBounds.width).toBeCloseTo(Math.sqrt(262), 6);
+    const headroomInCountedLeaves = nearEdge * nearEdge - laid.rootBounds.width ** 2;
+    expect(headroomInCountedLeaves).toBeCloseTo(27, 6);
+    expect(headroomInCountedLeaves).toBeGreaterThan(0);
+  });
+
   // BREAK: a root that could not be resolved collapses the grammar to one
   // assembly. The layout must still be total — it is a data defect to report,
   // not an exception to throw.
