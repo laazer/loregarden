@@ -1,7 +1,14 @@
 // AC-7 / R9 — real data, not a fixture. Measured read-only on the live database
 // 2026-12-09: 0 of 3,887 tickets carry an estimate, 0 are is_conceptual, 5 are
-// kind scaffold; the largest initiative subtree (init-tinkercg-build-1) is ~291
-// pieces at depth 2 with 14 direct assemblies and the state mix below.
+// kind scaffold; the largest initiative subtree (init-tinkercg-build-1) is 292
+// SUBTREE pieces at depth 2 with 14 direct assemblies holding 6, 6, 6, 7, 7, 9,
+// 10, 12, 17, 19, 23, 27, 64, 65 leaves, and the state mix below.
+//
+// Migrated with lg-construction-view-2894's UX-3, which corrected
+// `buildLiveShapeTree()` from a 1…13-then-186 distribution that matches no live
+// initiative. Every count below moved with the fixture in that same change; the
+// spread restated here is the MEASURED 10.8x on identical evidence, not the old
+// 186x that the wrong distribution produced.
 //
 // A three-node fixture is explicitly not sufficient evidence for any criterion
 // on this ticket, so every criterion whose behaviour is only visible at volume
@@ -33,13 +40,55 @@ describe("the live-shape tree (AC-R9.1)", () => {
       LIVE_SHAPE.assemblyCount,
     );
     expect(LIVE_SHAPE.assemblyCount).toBeGreaterThanOrEqual(14);
-    expect(LIVE_SHAPE.pieceCount).toBeGreaterThanOrEqual(291);
+    expect(LIVE_SHAPE.subtreePieceCount).toBeGreaterThanOrEqual(291);
+    // The two counts are different facts and are asserted as such: 292 live
+    // subtree pieces, 293 rows once the root they hang from is included.
+    expect(LIVE_SHAPE.pieceCount).toBe(LIVE_SHAPE.subtreePieceCount + 1);
+    expect(LIVE_SHAPE.subtreePieceCount).toBe(
+      LIVE_SHAPE.assemblyCount + LIVE_SHAPE.leafCount,
+    );
   });
 
-  it("carries the measured state mix verbatim", () => {
+  // The mix is measured over the 292 SUBTREE pieces, so the root is counted
+  // separately rather than folded into backlog — the conflation that left the
+  // old fixture recording five counts that summed to 292 beside a 291 it also
+  // named.
+  it("carries the measured state mix verbatim over the subtree, root excluded", () => {
     const counts: Record<string, number> = {};
-    for (const p of tree.pieces) counts[p.state] = (counts[p.state] ?? 0) + 1;
+    for (const p of tree.pieces) {
+      if (p.pieceKey === LIVE_SHAPE.rootKey) continue;
+      counts[p.state] = (counts[p.state] ?? 0) + 1;
+    }
     expect(counts).toEqual({ ...LIVE_SHAPE.states });
+    const total = Object.values(LIVE_SHAPE.states).reduce((a, b) => a + b, 0);
+    expect(total).toBe(LIVE_SHAPE.subtreePieceCount);
+    expect(tree.pieces.find((p) => p.pieceKey === LIVE_SHAPE.rootKey)?.state).toBe("backlog");
+  });
+
+  // BREAK: the wont_do block is INSIDE the 64-leaf assembly 13 on purpose. Under
+  // the corrected distribution the eight smallest assemblies hold 6…12 leaves,
+  // so a contiguous 16-leaf abandoned block low in the flat index would wholly
+  // abandon at least one assembly; `rollUpVolume` then gives that assembly its
+  // own mass of 1 as a childless piece and the root identity below breaks by
+  // exactly the number of wholly abandoned assemblies. The old fixture avoided
+  // this by luck, so nothing asserted it.
+  it("leaves no assembly wholly abandoned, so the root volume identity holds", () => {
+    const abandonedByParent = new Map<string, number>();
+    const leavesByParent = new Map<string, number>();
+    for (const p of tree.pieces) {
+      if (p.parentKey === null || p.parentKey === LIVE_SHAPE.rootParentKey) continue;
+      if (p.parentKey === LIVE_SHAPE.rootKey) continue;
+      leavesByParent.set(p.parentKey, (leavesByParent.get(p.parentKey) ?? 0) + 1);
+      if (p.state === "wont_do") {
+        abandonedByParent.set(p.parentKey, (abandonedByParent.get(p.parentKey) ?? 0) + 1);
+      }
+    }
+    expect(leavesByParent.size).toBe(LIVE_SHAPE.assemblyCount);
+    for (const [assemblyKey, leaves] of leavesByParent) {
+      expect(abandonedByParent.get(assemblyKey) ?? 0).toBeLessThan(leaves);
+    }
+    // Non-vacuity: at least one assembly really does hold abandoned leaves.
+    expect(abandonedByParent.size).toBeGreaterThan(0);
   });
 
   it("has every piece unestimated and none conceptual, as on live data", () => {
@@ -55,9 +104,15 @@ describe("the live-shape tree (AC-R9.1)", () => {
       leavesInAssembly(i + 1),
     );
     expect(leafCounts.reduce((a, b) => a + b, 0)).toBe(LIVE_SHAPE.leafCount);
-    expect(distinct(leafCounts)).toBe(LIVE_SHAPE.assemblyCount);
-    expect(Math.min(...leafCounts)).toBe(1);
-    expect(Math.max(...leafCounts)).toBeGreaterThanOrEqual(40);
+    expect(distinct(leafCounts)).toBe(LIVE_SHAPE.distinctLeafCounts);
+    expect(Math.min(...leafCounts)).toBe(LIVE_SHAPE.minLeafCount);
+    expect(Math.max(...leafCounts)).toBe(LIVE_SHAPE.maxLeafCount);
+    // Ascending by index, as measured, so a reader of one index knows the order.
+    expect([...leafCounts].sort((a, b) => a - b)).toEqual(leafCounts);
+    // The measured spread, 10.8x on identical evidence. The old 186x came from
+    // a distribution no live initiative has.
+    expect(LIVE_SHAPE.maxLeafCount / LIVE_SHAPE.minLeafCount).toBeCloseTo(10.8, 1);
+    expect(LIVE_SHAPE.largestAssemblyLeafShare).toBeLessThan(0.25);
   });
 
   it("parents every piece inside the set", () => {
@@ -230,14 +285,15 @@ describe("the grammar over the live-shape tree (AC-R9.2 – AC-R9.5)", () => {
   it("discloses the weight trap instead of hiding it", () => {
     const smallest = byKey.get(assemblyKeyFor(1));
     const largest = byKey.get(assemblyKeyFor(14));
-    expect(smallest?.volume).toBe(1);
+    expect(smallest?.volume).toBe(LIVE_SHAPE.minLeafCount);
     expect(largest?.volume).toBe(leavesInAssembly(14));
+    expect(leavesInAssembly(14)).toBe(LIVE_SHAPE.maxLeafCount);
     expect(smallest?.resolution).toBe(largest?.resolution);
     expect(smallest?.volumeBasis).toBe(largest?.volumeBasis);
     expect(smallest?.countedLeafCount).not.toBe(largest?.countedLeafCount);
   });
 
-  // AC-R9.5 — the exact-key-set assertion, over all 292 pieces.
+  // AC-R9.5 — the exact-key-set assertion, over all 293 pieces.
   it("emits exactly the named property keys for every piece", () => {
     for (const p of result.pieces) {
       expect(Object.keys(p)).toEqual([...GRAMMAR_PROPERTY_KEYS]);
@@ -254,7 +310,7 @@ describe("the grammar over the live-shape tree (AC-R9.2 – AC-R9.5)", () => {
     }
   });
 
-  // BREAK: at 292 pieces a quadratic ancestor walk or a per-piece rebuild is
+  // BREAK: at 293 pieces a quadratic ancestor walk or a per-piece rebuild is
   // still fast, but a result that is not referentially transparent at volume
   // (an accumulated Map reused across calls) shows up here and nowhere else.
   it("returns a deeply equal result on a second build", () => {
