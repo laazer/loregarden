@@ -148,7 +148,7 @@ def purge_canary(session: Session, run: WorkspaceCanaryRun) -> PurgeOutcome:
     ids = [ticket.id for ticket in tickets]
     live = _live_runs(session, ids)
     if live:
-        return PurgeOutcome(False, f"{live} run(s) on the canary are still live; retried next pass")
+        return PurgeOutcome(False, f"{live} run(s) on the canary are still live")
     root = session.get(Ticket, run.canary_root_ticket_id) if run.canary_root_ticket_id else None
     repo_root = resolve_workspace_root(workspace)
     errors = _remove_checkouts(session, str(repo_root), tickets)
