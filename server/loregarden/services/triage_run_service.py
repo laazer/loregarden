@@ -60,7 +60,7 @@ from loregarden.services.run_concurrency import (
     find_active_run,
     new_run_code,
 )
-from loregarden.services.run_failure import set_run_status
+from loregarden.services.run_failure import fail_run_in_place, set_run_status
 from loregarden.services.run_lease import supervised
 from loregarden.services.run_service import fail_stale_handoff_runs
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
@@ -441,11 +441,7 @@ def fail_interrupted_triage_turns(
     ).all()
     settled: list[AgentRun] = []
     for run in orphaned:
-        ensure_terminal_usage_status(session, run, interrupted=True)
-        set_run_status(run, RunStatus.FAILED, failure_text=message)
-        run.stderr = message[:4000]
-        run.finished_at = datetime.now(timezone.utc)
-        session.add(run)
+        fail_run_in_place(session, run, message)
         if run.ticket_id:
             session.add(
                 TriageMessage(
@@ -502,11 +498,7 @@ def cancel_triage_turn(
         # is waiting on, so this is not a failure of the stop.
         logger.warning("Triage run %s would not take a cancel request", run.id)
 
-    ensure_terminal_usage_status(session, run, interrupted=True)
-    set_run_status(run, RunStatus.FAILED, failure_text=message)
-    run.stderr = message[:4000]
-    run.finished_at = datetime.now(timezone.utc)
-    session.add(run)
+    fail_run_in_place(session, run, message)
     session.add(
         TriageMessage(
             ticket_id=ticket_id,
