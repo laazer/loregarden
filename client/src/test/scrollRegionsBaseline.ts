@@ -292,16 +292,8 @@ export const BASELINE: readonly BaselineEntry[] = [
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <Button> components/QueueHistoryRail.tsx:108 (gated on runtime state)",
   },
-  {
-    selector: ".diff-content",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Textarea> components/QueueDiffViewer.tsx:95 (gated on runtime state)",
-  },
-  {
-    selector: ".modal-content",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Select> components/QueueOperationReview.tsx:209",
-  },
+
+
   {
     selector: ".fanout-attempt__diff",
     reason: "tabbable",

@@ -910,18 +910,6 @@ class EventType(str, Enum):
     PIECE_CONCEPTUAL_CHANGED = "PieceConceptualChanged"
 
 
-class QueueOperationType(str, Enum):
-    """Types of queue operations that can be reviewed."""
-
-    BULK_CANCEL = "bulk_cancel"
-    BULK_PAUSE = "bulk_pause"
-    BULK_REORDER = "bulk_reorder"
-    RETRY = "retry"
-    RETRY_ALL = "retry_all"
-    SKIP_FAILED = "skip_failed"
-    RESTORE = "restore"
-
-
 class TicketStudioSessionStatus(str, Enum):
     DRAFT = "draft"
     COMMITTED = "committed"
