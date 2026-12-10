@@ -48,7 +48,6 @@ from loregarden.api import (
     queue_events,
     queue_lanes,
     queue_management,
-    queue_review,
     reference_areas,
     reference_library,
     reference_repos,
@@ -451,7 +450,6 @@ app.include_router(queue_lanes.router)
 app.include_router(merge_queue.router)
 app.include_router(queue_management.router)
 app.include_router(bulk_queue_operations.router)
-app.include_router(queue_review.router)
 app.include_router(analytics.router)
 app.include_router(terminal.router)
 app.include_router(queue_events.router)
