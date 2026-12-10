@@ -202,6 +202,7 @@ def test_missing_ux_answers_stops_refusing_a_corrected_design_output(
 #: Written through the table rather than through `write_artifact`, because these
 #: tests turn on which row is newest and the service stamps `utcnow()` per call.
 _EARLY = datetime(2026, 12, 6, 12, 0, 0)
+_MIDDLE = datetime(2026, 12, 6, 12, 30, 0)
 _LATE = datetime(2026, 12, 6, 13, 0, 0)
 
 #: A body the model accepts, so a test's OTHER row is never the thing under test.
@@ -440,6 +441,36 @@ def test_the_repairable_shape_is_still_reported_and_still_repaired(db_session: S
     assert [v.subject_id for v in violations] == [ticket.id]
     assert restore_newest_design_output(db_session, violations) == 1
     assert latest_ux_answers(db_session, ticket).revision == 2
+    assert unreadable_latest_records(db_session) == []
+
+
+def test_an_unreadable_row_that_is_not_the_newest_leaves_the_repair_alone(db_session: Session):
+    """The mutation none of the tests above kills: excluding a ticket because
+    ANY of its rows is unreadable, instead of because its NEWEST row is.
+
+    R9 scopes the exclusion to "the newest `ux_answers` row", and every other
+    test in this section gives the subject exactly two rows, so an exclusion
+    written as `any(not readable(a) for a in artifacts)` passes all twelve R9
+    cases and every control. Three rows separate the two readings: an unreadable
+    row recorded BETWEEN a revision-3 amendment and a revision-0 re-record is
+    not the newest, `restore_newest_design_output` never reads it, and the
+    ticket is as repairable as the control above. The wider exclusion abandons
+    it, and `latest_ux_answers_is_readable` does not own it either — its own
+    latest row is readable — so the ticket would fall out of both invariants
+    and shadow its design output for ever, which is the silent skip R9 forbids
+    arriving by a different door.
+    """
+    ticket = _shadowing_ticket(db_session, "ux-3228-middle", "lg-ux-3228-middle")
+    _json_row(db_session, ticket, _A_VALID_BODY | {"revision": 3}, created_at=_EARLY)
+    _raw_row(db_session, ticket, "not JSON at all", created_at=_MIDDLE)
+    _json_row(db_session, ticket, _A_VALID_BODY | {"revision": 0}, created_at=_LATE)
+
+    violations = shadowed_design_outputs(db_session)
+
+    assert [v.subject_id for v in violations] == [ticket.id]
+    assert restore_newest_design_output(db_session, violations) == 1
+    assert shadowed_design_outputs(db_session) == []
+    assert latest_ux_answers(db_session, ticket).revision == 4
     assert unreadable_latest_records(db_session) == []
 
 
