@@ -271,6 +271,11 @@ TRANSITION_GATES = [
         '    return run_git(["branch", "-D", branch], cwd=repo, check=False)\n',
         id="py-ref-writers",
     ),
+    pytest.param(
+        "py_one_home_check.py",
+        'import os\n\n\ndef inline():\n    return os.environ.get("LOREGARDEN_SYNC_RUNS") == "1"\n',
+        id="py-one-home",
+    ),
 ]
 
 

@@ -18,13 +18,16 @@ orchestration modules, so those can import it.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus
 from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.block_classification import classify_block_message, is_checkout_conflict
 from loregarden.services.cli_auth_errors import is_cli_auth_failure, missing_adapter_binary
 from loregarden.services.run_approvals import RUN_ENDED, close_waiting_approvals
 from sqlalchemy.orm import object_session
+from sqlmodel import Session
 
 #: How a stage's run reports the checkout that failed before the agent started
 #: (`agents/executors/cli.py`, `services/parallel_stage.py`). The prefix is
@@ -136,3 +139,20 @@ def set_run_status(
     session = object_session(run)
     if status in TERMINAL_RUN_STATUSES and session is not None:
         close_waiting_approvals(session, run.id, resolved_by=RUN_ENDED)
+
+
+def fail_run_in_place(session: Session, run: AgentRun, message: str) -> None:
+    """Fail `run` now, without `OrchestrationService.complete_run`.
+
+    For a run whose failure must not move a workflow. A chat turn (Baxter,
+    branch triage, ticket triage) shares the run table with stage runs, but
+    routing it through `complete_run` would advance the ticket's stage off a
+    chat message. This does the rest of what `complete_run` does to the row:
+    marks its usage interrupted, sets FAILED with its kind, and stamps `stderr`
+    and `finished_at`. The caller adds whatever reply the surface shows and commits.
+    """
+    ensure_terminal_usage_status(session, run, interrupted=True)
+    set_run_status(run, RunStatus.FAILED, failure_text=message)
+    run.stderr = message[:4000]
+    run.finished_at = datetime.now(timezone.utc)
+    session.add(run)

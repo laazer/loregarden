@@ -29,6 +29,7 @@ import threading
 import time
 
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.models.domain import GithubSyncSettings, Ticket
 from loregarden.services.github_issue_sync import link_for_ticket, sync_link
@@ -153,14 +154,9 @@ def process_due_pushes(now: float | None = None) -> dict[str, str]:
 
 async def run_push_worker(poll_seconds: float) -> None:
     try:
-        while True:
-            try:
-                await asyncio.sleep(poll_seconds)
-                await asyncio.to_thread(process_due_pushes)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 — the worker outliving a bad pass is the point
-                logger.exception("Push-on-edit worker pass failed; continuing")
+        await run_every(
+            poll_seconds, process_due_pushes, logger=logger, what="Push-on-edit worker pass"
+        )
     finally:
         edit_push_queue.accepting = False
         edit_push_queue.clear()
