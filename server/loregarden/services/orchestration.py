@@ -64,13 +64,13 @@ from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
 from loregarden.services.runs.run_completion import (
     complete_run_tail,
-    release_execution_slot,
     settle_stage_after_failed_completion,
 )
 from loregarden.services.runs.run_errors import failure_reason
 from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.runs.run_finality import claim_completion, refuse_late_completion
 from loregarden.services.runs.run_log_stream import bootstrap_run_log
+from loregarden.services.runs.run_slot_release import release_execution_slot
 from loregarden.services.stage_dispatch_prep import (
     consume_dispatch_waiver,
     consume_next_agent_pin,
@@ -700,6 +700,10 @@ class OrchestrationService:
         The first version hooked orchestration completion instead and found
         the ticket already done every time (lg-milestone-that-777).
         """
+        # Landing is git work (merge, verification, the gates it reserves capacity for).
+        # Whatever the caller staged is committed first, or its write lock is held
+        # across all of it; a failed landing commits the same edits with its block.
+        self.session.commit()
         if not land_before_done(self.session, ticket, instance, stages, stage_key=stage_key):
             self.session.add(ticket)
             self.session.add(instance)

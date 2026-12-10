@@ -562,7 +562,8 @@ def _merge_block(raw: dict, key: str, values: dict) -> None:
     mapping's keys leaves the nodes, and their comments, in place.
     """
     block = raw.get(key)
-    if not isinstance(block, dict):
+    # isinstance: ruamel node, mutated in place to keep comments
+    if not isinstance(block, dict):  # py-org: allow-isinstance
         raw[key] = dict(values)
         return
     for name, value in values.items():

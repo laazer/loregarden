@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 import time
 from unittest import mock
 
@@ -113,3 +114,78 @@ def test_each_transaction_is_timed_from_its_own_first_write(engine, caplog) -> N
         conn.commit()
 
     assert _held(caplog) == []
+
+
+def test_slow_work_under_this_threads_write_lock_is_refused(engine) -> None:
+    with engine.connect() as conn:
+        conn.execute(text("INSERT INTO t VALUES (1)"))
+        with (
+            mock.patch.object(write_lock_hold, "REFUSE_SLOW_WORK", True),
+            pytest.raises(write_lock_hold.WriteLockHeldError, match="test_slow_work_under"),
+        ):
+            write_lock_hold.refuse_slow_work_under_write_lock("slow work")
+        conn.commit()
+
+
+def test_a_server_logs_slow_work_under_the_write_lock_and_goes_on(engine, caplog) -> None:
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    with engine.connect() as conn:
+        conn.execute(text("INSERT INTO t VALUES (1)"))
+        with mock.patch.object(write_lock_hold, "REFUSE_SLOW_WORK", False):
+            write_lock_hold.refuse_slow_work_under_write_lock("slow work")
+        conn.rollback()
+
+    assert any("slow work started while this thread holds" in m for m in _held(caplog))
+
+
+@pytest.mark.parametrize("end", ["commit", "rollback", "close", "read only"])
+def test_no_write_lock_is_held_once_the_transaction_ends_or_never_wrote(engine, end) -> None:
+    conn = engine.connect()
+    if end == "read only":
+        conn.execute(text("SELECT * FROM t")).all()
+    else:
+        conn.execute(text("INSERT INTO t VALUES (1)"))
+        assert write_lock_hold.write_lock_held_here() is not None
+    if end == "commit":
+        conn.commit()
+    elif end == "rollback":
+        conn.rollback()
+    elif end == "close":
+        conn.close()
+
+    assert write_lock_hold.write_lock_held_here() is None
+    with mock.patch.object(write_lock_hold, "REFUSE_SLOW_WORK", True):
+        write_lock_hold.refuse_slow_work_under_write_lock("slow work")
+    conn.close()
+
+
+def test_another_threads_write_lock_is_not_this_threads(engine) -> None:
+    """The lock another thread holds is its own to commit; this thread may do slow work."""
+    holding, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with engine.connect() as conn:
+            conn.execute(text("INSERT INTO t VALUES (1)"))
+            holding.set()
+            release.wait(5)
+            conn.commit()
+
+    other = threading.Thread(target=hold)
+    other.start()
+    try:
+        assert holding.wait(5)
+        assert write_lock_hold.write_lock_held_here() is None
+    finally:
+        release.set()
+        other.join(5)
+
+
+def test_a_connection_closed_without_an_end_event_holds_no_lock(tmp_path) -> None:
+    driver = sqlite3.connect(tmp_path / "closed.db")
+    driver.close()
+    began = write_lock_hold.WriteBegan(at=time.monotonic(), thread="t", frames="f")
+    info = {write_lock_hold._INFO_KEY: began}
+    write_lock_hold._holds()[id(info)] = (driver, info, began)
+
+    assert write_lock_hold.write_lock_held_here() is None
+    assert id(info) not in write_lock_hold._holds()

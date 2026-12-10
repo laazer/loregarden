@@ -509,11 +509,13 @@ class CliAgentExecutor:
         # permission bridge runs one deadline and raises stdlib TimeoutExpired,
         # which carries no kind to read. Foreign exception, not a type switch
         # over our own models.
+        # isinstance: narrows RunTimeout | stdlib TimeoutExpired
         kind = exc.kind if isinstance(exc, RunTimeout) else None  # py-org: allow-isinstance
         msg = agent_timeout_message(exc.timeout or fallback_timeout, kind)
         streamer.finalize(status=RunStatus.FAILED, stderr=msg)
         # TimeoutExpired.output is bytes | str | None — a foreign union, not a schema.
         output = exc.output
+        # isinstance: stdlib TimeoutExpired.output is bytes|str|None
         partial_stdout = output if isinstance(output, str) else ""  # py-org: allow-isinstance
         # A killed run still touched and read things, and a partial transcript is
         # a partial record rather than no record.
@@ -1000,8 +1002,10 @@ class CliAgentExecutor:
         # reads role_file from the workspace filesystem — the DB is authoritative.
         # Its doc paths resolve in the run's tree, so that tree gets this control
         # plane's copies and the paths are pointed at them (`control_plane_docs`).
+        # Whole, not sliced: the role block below caps it and reports the cut
+        # (lg-workflow-integrity-3240). A bare slice here hid two roles' endings.
         role_body = point_at_staged_docs(
-            (agent.get("role_body") or "")[:ROLE_BODY_CAP], stage_control_plane_docs(repo_root)
+            agent.get("role_body") or "", stage_control_plane_docs(repo_root)
         )
 
         stage_skill = (run.skill_name or "").strip()
@@ -1028,9 +1032,11 @@ class CliAgentExecutor:
             adapter=adapter,
         )
         template_stages = self._resolve_template_stages(ticket)
+        # Every capped block reports into this list, the group's roles included.
+        truncations: list[PromptTruncation] = []
         # A group run's steps replace the one stage's skill and role (`group_context`).
         group_steps = build_group_steps_block(
-            self.session, ticket, run, template_stages, agent_context_dir
+            self.session, ticket, run, template_stages, agent_context_dir, truncations
         )
         orchestration_context = build_orchestration_context(
             ticket=ticket,
@@ -1074,7 +1080,6 @@ class CliAgentExecutor:
         # Ordered prompt blocks. Add a section by inserting a block here rather
         # than threading another conditional through the assembly; each block
         # carries its own leading blank line and drops out when empty.
-        truncations: list[PromptTruncation] = []
         blocks: list[list[str]] = [
             [
                 f"# Run: {run.run_code}",
@@ -1161,7 +1166,12 @@ class CliAgentExecutor:
                 if group_steps
                 else [
                     skill_prompt_block(skill_name, skill_body),
-                    titled_block(AGENT_ROLE_HEADING, role_body),
+                    titled_block(
+                        AGENT_ROLE_HEADING,
+                        role_body,
+                        cap=ROLE_BODY_CAP,
+                        truncations=truncations,
+                    ),
                 ]
             ),
             raw_block(build_studio_prompt_sections(agent, transport=transport, stage_run=True)),

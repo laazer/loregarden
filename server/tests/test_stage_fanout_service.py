@@ -8,15 +8,23 @@ leave a worktree or a branch behind.
 """
 
 import json
+import os
+import subprocess
+import threading
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from loregarden.agents.executors import cli as cli_executor
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.models.domain import (
+    AgentRun,
     RunStatus,
+    RunUsageStatus,
+    StageFanoutAttempt,
     StageFanoutAttemptStatus,
+    StageFanoutGroup,
     StageFanoutGroupStatus,
     StageFanoutOutcome,
     StageStatus,
@@ -29,6 +37,16 @@ from loregarden.models.domain import (
     Workspace,
     Worktree,
 )
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
+from loregarden.services import fanout_attempt_discard, stage_fanout_service
+from loregarden.services.fanout_attempt_invariant import (
+    attempts_outliving_their_run,
+    remove_spare_attempt_trees,
+    settle_attempts_from_their_run,
+    spare_attempt_trees,
+)
+from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs.run_service import fail_interrupted_runs
 from loregarden.services.stage_fanout_service import (
     FanoutError,
     attempt_diffs,
@@ -39,6 +57,8 @@ from loregarden.services.stage_fanout_service import (
 )
 from loregarden.services.ticket_worktree import resolve_ticket_root
 from loregarden.services.workflow_state import initial_stages_json
+from loregarden.services.worktree_lifecycle import Retirement
+from loregarden.services.worktree_premises import KeepReason
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, land_branch_onto, make_repo
 
@@ -116,7 +136,7 @@ def ticket_fixture(session, workspace):
     return ticket
 
 
-def _fake_execute(*, fail_indexes=()):
+def _fake_execute(*, fail_indexes=(), writes=True):
     """Stand in for the agent: write one file in whatever tree the run got."""
     seen: list[str] = []
 
@@ -127,7 +147,6 @@ def _fake_execute(*, fail_indexes=()):
         # concurrently, so arrival order is not the attempt number.
         index = int(worktree.branch.rsplit("-", 1)[-1]) - 1
         seen.append(root)
-        (Path(root) / "answer.txt").write_text(f"{worktree.branch} says hello\n")
         # COMMITTED, as a real attempt's run is (lg-external-harness-1026
         # implement, AC18). Leaving the file uncommitted made every attempt's
         # tree hold work that exists in exactly one place, and the receipt gate
@@ -135,8 +154,11 @@ def _fake_execute(*, fail_indexes=()):
         # is the gate working, not a regression. An attempt whose work is only
         # in its working tree is covered on purpose by
         # `test_worktree_gate_chokepoint.py`, where the refusal is the subject.
-        git(root, "add", "-A")
-        git(root, "commit", "-q", "-m", f"{worktree.branch} attempt")
+        # `writes=False` is a stage that changes no file (plan, review).
+        if writes:
+            (Path(root) / "answer.txt").write_text(f"{worktree.branch} says hello\n")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", f"{worktree.branch} attempt")
         failing = index in fail_indexes
         return self.orchestration.complete_run(
             run,
@@ -259,7 +281,6 @@ def test_a_losing_branch_survives_a_failed_worktree_removal(
     """
     import logging
 
-    from loregarden.services import stage_fanout_service
     from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
     from loregarden.services.git_subprocess import run_git as real_run_git
     from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
@@ -317,7 +338,7 @@ def test_a_losing_branch_survives_a_failed_worktree_removal(
     with caplog.at_level(logging.WARNING):
         with (
             patch.object(WorktreeService, "remove_checkout", flaky_cleanup),
-            patch.object(stage_fanout_service, "run_git", spying_run_git),
+            patch.object(fanout_attempt_discard, "run_git", spying_run_git),
         ):
             settled = decline_fanout(session, group["id"])
 
@@ -401,6 +422,104 @@ def test_promoting_lands_the_winner_and_removes_every_loser(session, ticket, wor
     assert not _live_worktrees_for(session, group["id"], keep=winner["id"])
     session.refresh(ticket)
     assert ticket.workflow_stage_status == StageStatus.DONE
+
+
+def test_promoting_on_a_fresh_ticket_merges_into_its_branch_and_never_main(
+    session, ticket, workspace, repo
+):
+    """A ticket whose first stage is fanned out has no worktree yet. The merge
+    went to `resolve_ticket_root`, which answered the primary checkout, so the
+    winner landed on `main` and the ticket branch was never created."""
+    main_before = git(repo, "rev-parse", "main").stdout.strip()
+    group, _ = _launch(session, ticket, count=2)
+    winner = group["attempts"][0]
+    winner_tip = git(repo, "rev-parse", winner["branch"]).stdout.strip()
+
+    promote_attempt(session, group["id"], winner["id"])
+
+    assert git(repo, "rev-parse", "main").stdout.strip() == main_before
+    ticket_branch = ticket.branch
+    ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", winner_tip, ticket_branch], cwd=repo
+    )
+    assert ancestor.returncode == 0, "the winner's work is not on the ticket branch"
+    ticket_root = resolve_ticket_root(session, ticket, workspace)
+    assert ticket_root.resolve() != repo.resolve(), "the ticket has no worktree of its own"
+    assert git(ticket_root, "symbolic-ref", "--short", "HEAD").stdout.strip() == ticket_branch
+    assert (ticket_root / "answer.txt").read_text() == f"{winner['branch']} says hello\n"
+
+
+def test_promoting_retires_the_winner_s_own_tree_once_merged(session, ticket, repo):
+    """The winner's work lives on the ticket branch after the merge; its attempt
+    tree and branch were kept anyway, one leak per promote."""
+    group, _ = _launch(session, ticket, count=2)
+    winner = group["attempts"][0]
+    winner_path = session.get(Worktree, winner["worktree_id"]).worktree_path
+
+    promote_attempt(session, group["id"], winner["id"])
+
+    assert not Path(winner_path).exists(), "the winner's attempt tree was kept"
+    assert winner["branch"] not in git(repo, "branch", "--list").stdout
+
+
+def test_a_promote_whose_merge_root_is_the_primary_checkout_is_refused(
+    session, ticket, workspace, repo
+):
+    main_before = git(repo, "rev-parse", "main").stdout.strip()
+    group, _ = _launch(session, ticket, count=2)
+    winner = group["attempts"][0]
+    primary = Worktree(
+        workspace_id=workspace.id,
+        agent_run_id=winner["agent_run_id"],
+        ticket_id=ticket.id,
+        worktree_path=str(repo),
+        branch="main",
+    )
+
+    with (
+        patch.object(
+            stage_fanout_service.WorktreeService, "get_or_create_for_ticket", return_value=primary
+        ),
+        pytest.raises(FanoutError, match="primary checkout"),
+    ):
+        promote_attempt(session, group["id"], winner["id"])
+
+    assert git(repo, "rev-parse", "main").stdout.strip() == main_before
+    reread = session.get(StageFanoutGroup, group["id"])
+    session.refresh(reread)
+    assert reread.outcome == StageFanoutOutcome.PENDING
+
+
+def test_a_merge_root_off_the_ticket_branch_is_refused(repo, tmp_path):
+    detached = tmp_path / "detached"
+    git(repo, "worktree", "add", "-q", "--detach", str(detached), "main")
+
+    with pytest.raises(FanoutError, match="not the ticket branch"):
+        stage_fanout_service._refuse_unsafe_merge_root(detached, repo, "loregarden/lg-1-x")
+
+
+@pytest.mark.parametrize("settle", ["promote", "decline"])
+def test_an_attempt_that_committed_nothing_leaves_no_worktree_or_branch(
+    session, ticket, workspace, repo, settle
+):
+    """An attempt at a stage that writes no file has nothing beyond its base.
+
+    The receipt gate kept every such tree as `NOTHING_COMMITTED`, so each
+    plan or review fan-out leaked a checkout and a branch per losing attempt.
+    """
+    group, _ = _launch(session, ticket, count=2, writes=False)
+    if settle == "promote":
+        keep = group["attempts"][0]["id"]
+        promote_attempt(session, group["id"], keep)
+    else:
+        keep = None
+        decline_fanout(session, group["id"])
+
+    gone = [a for a in group["attempts"] if a["id"] != keep]
+    branches = git(repo, "branch", "--list").stdout
+    for attempt in gone:
+        assert attempt["branch"] not in branches, f"{attempt['branch']} was kept"
+    assert not _live_worktrees_for(session, group["id"], keep=keep)
 
 
 def test_declining_restores_the_stage_and_keeps_what_nobody_chose(session, ticket, workspace, repo):
@@ -503,3 +622,286 @@ def test_a_fanout_does_not_consume_execution_slots(session, ticket):
     slots = session.exec(select(AgentSlot)).all()
     assert slots, "the pool should still exist"
     assert all(slot.is_available for slot in slots)
+
+
+def _attempt_rows(session, group_id):
+    session.expire_all()
+    return session.exec(
+        select(StageFanoutAttempt)
+        .where(StageFanoutAttempt.group_id == group_id)
+        .order_by(StageFanoutAttempt.attempt_index)
+    ).all()
+
+
+def test_launch_returns_before_the_attempts_finish(session, ticket):
+    """The request hands the attempts to background threads and returns.
+
+    It used to run them inside the request, so a reload mid-stage killed them
+    and left the group pending with its stage reading running.
+    """
+    release = threading.Event()
+    fake = _fake_execute()
+
+    def slow_execute(self, run, ticket, *, advance_workflow=True, skip_git_branch=False):
+        assert release.wait(timeout=30), "the test never released the attempt"
+        return fake(self, run, ticket, advance_workflow=advance_workflow)
+
+    before = set(threading.enumerate())
+    with (
+        patch.dict(os.environ, {"LOREGARDEN_SYNC_RUNS": "0"}),
+        patch.object(CliAgentExecutor, "execute", slow_execute),
+    ):
+        group = launch_fanout(session, ticket, "implement", 2)
+        statuses = {a["status"] for a in group["attempts"]}
+        attempt_threads = [
+            t
+            for t in set(threading.enumerate()) - before
+            if t.name.startswith("loregarden-fanout-")
+        ]
+        release.set()
+        for thread in attempt_threads:
+            thread.join(timeout=30)
+
+    assert statuses <= {"queued", "running"}, statuses
+    assert len(attempt_threads) == 2
+    assert not any(t.is_alive() for t in attempt_threads)
+    assert [a.status for a in _attempt_rows(session, group["id"])] == [
+        StageFanoutAttemptStatus.SUCCEEDED,
+        StageFanoutAttemptStatus.SUCCEEDED,
+    ]
+
+
+def _execute_that_never_finishes(
+    self, run, ticket, *, advance_workflow=True, skip_git_branch=False
+):
+    """The thread dies with the server: the run stays RUNNING and nothing settles it."""
+    return run
+
+
+def _execute_that_raises(self, run, ticket, *, advance_workflow=True, skip_git_branch=False):
+    raise RuntimeError("executor exploded")
+
+
+def _end_by_executor_crash(session, ticket):
+    with patch.object(CliAgentExecutor, "execute", _execute_that_raises):
+        return launch_fanout(session, ticket, "implement", 2)
+
+
+def _end_by_unstartable_thread(session, ticket):
+    with (
+        patch.object(CliAgentExecutor, "execute", _execute_that_raises),
+        patch.object(
+            stage_fanout_service,
+            "start_in_background",
+            side_effect=RuntimeError("can't start new thread"),
+        ),
+    ):
+        return launch_fanout(session, ticket, "implement", 2)
+
+
+def _end_by_boot_reaper(session, ticket):
+    with patch.object(CliAgentExecutor, "execute", _execute_that_never_finishes):
+        group = launch_fanout(session, ticket, "implement", 2)
+    assert {a["status"] for a in group["attempts"]} == {"running"}
+    # What the next boot does to every run a restart orphaned.
+    fail_interrupted_runs(session)
+    return group
+
+
+def _end_by_success(session, ticket):
+    with patch.object(CliAgentExecutor, "execute", _fake_execute()):
+        return launch_fanout(session, ticket, "implement", 2)
+
+
+@pytest.mark.parametrize(
+    ("end_run", "expected"),
+    [
+        (_end_by_success, StageFanoutAttemptStatus.SUCCEEDED),
+        (_end_by_executor_crash, StageFanoutAttemptStatus.FAILED),
+        (_end_by_unstartable_thread, StageFanoutAttemptStatus.FAILED),
+        (_end_by_boot_reaper, StageFanoutAttemptStatus.FAILED),
+    ],
+    ids=["executor-completes", "executor-raises", "thread-never-starts", "boot-reaper"],
+)
+def test_every_way_an_attempt_s_run_ends_settles_the_attempt(session, ticket, end_run, expected):
+    """Whoever ends an attempt's run, the attempt is settled and the group stays decidable.
+
+    The writers are the ones that end a fan-out run: the executor's own
+    completion, the thread boundary when the executor raises or the thread
+    cannot start, and the boot reaper failing the runs a restart orphaned. The
+    stage must still read RUNNING under the open group: the reaper used to
+    complete with `advance_workflow=True` and block it.
+    """
+    group = end_run(session, ticket)
+
+    attempts = _attempt_rows(session, group["id"])
+    assert [a.status for a in attempts] == [expected, expected]
+    for attempt in attempts:
+        run = session.get(AgentRun, attempt.agent_run_id)
+        assert run.status not in UNFINISHED_RUN_STATUSES
+        if expected is StageFanoutAttemptStatus.FAILED:
+            assert attempt.failure_details
+    assert attempts_outliving_their_run(session) == []
+    session.refresh(ticket)
+    assert ticket.workflow_stage_status == StageStatus.RUNNING
+    assert ticket.workflow_stage_key == "implement"
+    # And the outstanding decision can be made.
+    settled = decline_fanout(session, group["id"])
+    assert settled["outcome"] == StageFanoutOutcome.DECLINED.value
+
+
+def test_the_invariant_settles_an_attempt_whose_run_ended_around_complete_run(session, ticket):
+    """A writer that ends a run without `complete_run` leaves the attempt in flight;
+    the reconcile pass finds it and settles it from what the run recorded."""
+    with patch.object(CliAgentExecutor, "execute", _execute_that_never_finishes):
+        group = launch_fanout(session, ticket, "implement", 2)
+    for attempt in _attempt_rows(session, group["id"]):
+        run = session.get(AgentRun, attempt.agent_run_id)
+        set_run_status(run, RunStatus.FAILED, failure_text="killed by hand")
+        run.stderr = "killed by hand"
+        session.add(run)
+    session.commit()
+
+    violations = attempts_outliving_their_run(session)
+    assert len(violations) == 2
+    assert all(v.ticket_id == ticket.id for v in violations)
+
+    assert settle_attempts_from_their_run(session, violations) == 2
+    attempts = _attempt_rows(session, group["id"])
+    assert [a.status for a in attempts] == [StageFanoutAttemptStatus.FAILED] * 2
+    assert all(a.failure_details == "killed by hand" for a in attempts)
+    assert attempts_outliving_their_run(session) == []
+    # Idempotent: a second pass over the same violations repairs nothing.
+    assert settle_attempts_from_their_run(session, violations) == 0
+
+
+def test_the_invariant_removes_an_empty_attempt_tree_the_settle_could_not(session, ticket, repo):
+    """A settle whose removal was refused for a passing reason (a claimant still
+    alive) leaves the tree and branch; the reconcile pass removes them later,
+    and never one holding commits nobody chose."""
+    group, _ = _launch(session, ticket, count=2, writes=False)
+    with patch.object(
+        fanout_attempt_discard,
+        "retire_worktree",
+        return_value=Retirement(
+            refusal=KeepReason.CLAIMANT_LIVE, deleted_nothing=True, parked_path="", detail="busy"
+        ),
+    ):
+        decline_fanout(session, group["id"])
+    assert len(_live_worktrees_for(session, group["id"], keep=None)) == 2
+
+    violations = spare_attempt_trees(session)
+    assert {v.subject_id for v in violations} == {a["id"] for a in group["attempts"]}
+
+    assert remove_spare_attempt_trees(session, violations) == 2
+    assert not _live_worktrees_for(session, group["id"], keep=None)
+    branches = git(repo, "branch", "--list").stdout
+    assert all(a["branch"] not in branches for a in group["attempts"])
+    assert spare_attempt_trees(session) == []
+
+
+def test_the_spare_tree_invariant_leaves_work_nobody_chose(session, ticket):
+    group, _ = _launch(session, ticket, count=2)
+    decline_fanout(session, group["id"])
+    assert len(_live_worktrees_for(session, group["id"], keep=None)) == 2
+    assert spare_attempt_trees(session) == []
+
+
+def test_a_running_attempt_can_be_neither_promoted_nor_declined(session, ticket):
+    """With attempts in the background, a verdict can arrive mid-run. Promoting
+    would merge half an attempt; declining would delete a tree an agent writes in."""
+    with patch.object(CliAgentExecutor, "execute", _execute_that_never_finishes):
+        group = launch_fanout(session, ticket, "implement", 2)
+    first = group["attempts"][0]
+
+    with pytest.raises(FanoutError, match="Only a succeeded attempt"):
+        promote_attempt(session, group["id"], first["id"])
+    with pytest.raises(FanoutError, match="Stop the attempts still running"):
+        decline_fanout(session, group["id"])
+
+
+def test_a_launch_that_fails_part_way_leaves_nothing_in_flight(session, ticket):
+    """Half a fan-out is undone: no group pending, no run left RUNNING, stage restored."""
+    real_create = stage_fanout_service.WorktreeService.create_worktree
+    calls = {"n": 0}
+
+    def second_one_fails(self, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("disk full")
+        return real_create(self, **kwargs)
+
+    with (
+        patch.object(stage_fanout_service.WorktreeService, "create_worktree", second_one_fails),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        launch_fanout(session, ticket, "implement", 2)
+
+    session.expire_all()
+    runs = session.exec(select(AgentRun).where(AgentRun.ticket_id == ticket.id)).all()
+    assert runs and all(run.status not in UNFINISHED_RUN_STATUSES for run in runs)
+    group = session.exec(
+        select(StageFanoutGroup).where(StageFanoutGroup.ticket_id == ticket.id)
+    ).one()
+    assert group.outcome == StageFanoutOutcome.FAILED
+    assert "disk full" in group.failure_summary
+    session.refresh(ticket)
+    assert ticket.workflow_stage_status == StageStatus.PENDING
+
+
+def _claude_stream(final_text: str) -> str:
+    """A stream-json transcript as the claude CLI closes one: usage in the result."""
+    return "\n".join(
+        [
+            json.dumps(
+                {"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-x"}
+            ),
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "session_id": "s1",
+                    "result": final_text,
+                    "total_cost_usd": 0.31,
+                    "usage": {
+                        "input_tokens": 120,
+                        "output_tokens": 45,
+                        "cache_read_input_tokens": 1000,
+                        "cache_creation_input_tokens": 10,
+                    },
+                }
+            ),
+        ]
+    )
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["inline", "background-thread"])
+def test_attempts_run_by_the_real_executor_record_usage_and_a_summary(
+    session, ticket, workspace, monkeypatch, background
+):
+    """Through `CliAgentExecutor.execute`, not a stand-in for it: the usage
+    recording and the final message both live in the executor's own path, and
+    the background thread is where a real attempt runs."""
+    monkeypatch.setenv("LOREGARDEN_CLI_ADAPTER", "claude")
+    monkeypatch.setenv("LOREGARDEN_SYNC_RUNS", "0" if background else "1")
+
+    def spawn(session, run, ticket, turn, *, prompt, stem, repo_root, timeout, streamer):
+        text = f"I planned it in {Path(repo_root).name}.\n" + PASS_REPORT
+        return _claude_stream(text), "", RunStatus.SUCCEEDED
+
+    before = set(threading.enumerate())
+    with patch.object(cli_executor, "spawn_stage_turn", side_effect=spawn):
+        group = launch_fanout(session, ticket, "implement", 2)
+        for thread in set(threading.enumerate()) - before:
+            if thread.name.startswith("loregarden-fanout-"):
+                thread.join(timeout=60)
+
+    session.expire_all()
+    for row in _attempt_rows(session, group["id"]):
+        assert row.status == StageFanoutAttemptStatus.SUCCEEDED, row.failure_details
+        run = session.get(AgentRun, row.agent_run_id)
+        assert run.usage_status == RunUsageStatus.MEASURED
+        assert (run.input_tokens, run.output_tokens) == (120, 45)
+    summaries = [d["summary"] for d in attempt_diffs(session, group["id"])]
+    assert all(s.startswith("I planned it in ") for s in summaries), summaries
+    assert all("LOREGARDEN_STAGE_REPORT" not in s for s in summaries)

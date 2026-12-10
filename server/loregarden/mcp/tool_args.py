@@ -5,11 +5,10 @@ cap. The seam is real rather than arbitrary: everything here reads a raw
 JSON-RPC ``arguments`` object and nothing here knows a tool's behaviour, while
 the module it left knows tools and no longer restates how to read an argument.
 
-``isinstance`` is waived throughout. These functions exist to inspect a payload
-that arrived over the wire from someone else's client — the "third-party
-payload not yet modelled" the organization gate names as its own exception.
-Modelling it away is not available here: the whole job is deciding what an
-untyped value *is* before anything typed can hold it.
+These functions exist to inspect a payload that arrived over the wire from
+someone else's client: the whole job is deciding what an untyped value *is*
+before anything typed can hold it. That decision goes through the strict
+adapters in ``core.json_payload`` rather than hand-written ``isinstance``.
 """
 
 from __future__ import annotations
@@ -21,6 +20,15 @@ from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
+from loregarden.core.json_payload import (
+    as_bool,
+    as_float,
+    as_int,
+    as_list,
+    as_object,
+    as_text,
+    parse_object,
+)
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import FindingDisposition
 from loregarden.services.named_tests import TEST_ID_SHAPE
@@ -30,40 +38,33 @@ logger = logging.getLogger(__name__)
 
 
 def coerce_mapping(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, dict):  # py-org: allow-isinstance
-        return dict(raw)
-    if isinstance(raw, str):  # py-org: allow-isinstance
-        stripped = raw.strip()
-        if not stripped:
-            return {}
-        try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError:
-            # An empty mapping makes the schema report every field as missing,
-            # which sends the caller hunting a schema bug that was a typo.
-            logger.warning("tool arguments were not valid JSON; treating as empty", exc_info=True)
-            return {}
-        if isinstance(parsed, dict):  # py-org: allow-isinstance
-            return parsed
-    return {}
+    mapping = as_object(raw)
+    if mapping is not None:
+        return mapping
+    text = as_text(raw)
+    if text is None or not text.strip():
+        return {}
+    try:
+        return parse_object(text.strip()) or {}
+    except json.JSONDecodeError:
+        # An empty mapping makes the schema report every field as missing,
+        # which sends the caller hunting a schema bug that was a typo.
+        logger.warning("tool arguments were not valid JSON; treating as empty", exc_info=True)
+        return {}
 
 
 def coerce_string(value: Any, *, field: str) -> str:
     if value is None:
         raise ValueError(f"{field} is required")
-    if isinstance(value, str):  # py-org: allow-isinstance
-        text = value.strip()
-        if not text:
-            raise ValueError(f"{field} is required")
-        return text
-    return str(value).strip()
+    text = str(value).strip()
+    if not text and as_text(value) is not None:
+        raise ValueError(f"{field} is required")
+    return text
 
 
 def coerce_optional_string(value: Any) -> str:
     if value is None:
         return ""
-    if isinstance(value, str):  # py-org: allow-isinstance
-        return value.strip()
     return str(value).strip()
 
 
@@ -108,39 +109,40 @@ def reject_truncated_call(text: str, *, field: str) -> str:
 def coerce_optional_int(value: Any, *, field: str = "max_stages") -> int | None:
     if value is None or value == "":
         return None
-    if isinstance(value, bool):  # py-org: allow-isinstance
-        raise ValueError(f"{field} must be an integer")
-    if isinstance(value, int):  # py-org: allow-isinstance
-        return value
-    if isinstance(value, float):  # py-org: allow-isinstance
-        if not value.is_integer():
+    whole = as_int(value)
+    if whole is not None:
+        return whole
+    number = as_float(value)
+    if number is not None:
+        if not number.is_integer():
             raise ValueError(f"{field} must be an integer")
-        return int(value)
-    if isinstance(value, str):  # py-org: allow-isinstance
-        text = value.strip()
-        if not text:
-            return None
-        try:
-            return int(text)
-        except ValueError as exc:
-            raise ValueError(f"{field} must be an integer: {exc}") from exc
-    raise ValueError(f"{field} must be an integer")
+        return int(number)
+    text = as_text(value)
+    if text is None:
+        raise ValueError(f"{field} must be an integer")
+    if not text.strip():
+        return None
+    try:
+        return int(text.strip())
+    except ValueError as exc:
+        raise ValueError(f"{field} must be an integer: {exc}") from exc
 
 
 def _json_string_list(text: str, *, field: str) -> list[Any]:
     try:
-        value = json.loads(text)
+        value = as_list(json.loads(text))
     except json.JSONDecodeError as exc:
         raise ValueError(f"{field} looks like JSON but is not valid JSON: {text[:80]!r}") from exc
-    if not isinstance(value, list):  # py-org: allow-isinstance
+    if value is None:
         raise ValueError(f"{field} must be a JSON array of strings, got {text[:80]!r}")
     return value
 
 
 def _clean_items(value: Any, *, field: str) -> list[str]:
-    if not isinstance(value, list):  # py-org: allow-isinstance
+    items = as_list(value)
+    if items is None:
         raise ValueError(f"{field} must be a list of strings")
-    return [str(item).strip() for item in value if str(item).strip()]
+    return [str(item).strip() for item in items if str(item).strip()]
 
 
 def coerce_string_list(value: Any, *, field: str) -> list[str]:
@@ -149,8 +151,9 @@ def coerce_string_list(value: Any, *, field: str) -> list[str]:
     An empty result is preserved rather than treated as absent — clearing a list is
     a legitimate edit, and the caller decides whether the field was sent at all.
     """
-    if isinstance(value, str):  # py-org: allow-isinstance
-        text = value.strip()
+    raw = as_text(value)
+    if raw is not None:
+        text = raw.strip()
         if not text:
             return []
         if text.startswith("["):
@@ -172,8 +175,9 @@ def coerce_tag_list(value: Any, *, field: str) -> list[str]:
     JSON-looking text must parse as an array or the call is rejected — never
     split on commas, which stores fragments of the JSON as tags.
     """
-    if isinstance(value, str):  # py-org: allow-isinstance
-        text = value.strip()
+    raw = as_text(value)
+    if raw is not None:
+        text = raw.strip()
         if not text:
             return []
         if text.startswith(_JSON_OPENERS):
@@ -197,10 +201,9 @@ def coerce_anchor_list(value: Any, *, field: str) -> list[str]:
     records in the column name the same symbol twice on one line.
     """
     items = coerce_tag_list(value, field=field)
-    if isinstance(value, list):  # py-org: allow-isinstance - the raw argument's shape
-        for item in value:
-            if not isinstance(item, str):  # py-org: allow-isinstance - same
-                raise ValueError(f"{field} must be a list of symbol names, got {item!r}")
+    for item in as_list(value) or []:
+        if as_text(item) is None:
+            raise ValueError(f"{field} must be a list of symbol names, got {item!r}")
     seen: set[str] = set()
     unique: list[str] = []
     for item in items:
@@ -211,10 +214,12 @@ def coerce_anchor_list(value: Any, *, field: str) -> list[str]:
 
 
 def coerce_optional_bool(value: Any) -> bool:
-    if isinstance(value, bool):  # py-org: allow-isinstance
-        return value
-    if isinstance(value, str):  # py-org: allow-isinstance
-        return value.strip().lower() in {"1", "true", "yes", "on"}
+    flag = as_bool(value)
+    if flag is not None:
+        return flag
+    text = as_text(value)
+    if text is not None:
+        return text.strip().lower() in {"1", "true", "yes", "on"}
     return bool(value)
 
 

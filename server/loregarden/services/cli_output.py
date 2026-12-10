@@ -6,6 +6,7 @@ import json
 import logging
 from typing import Any
 
+from loregarden.core.json_payload import as_object, as_text, parse_object
 from loregarden.dot_line import OUT
 from loregarden.services.runs.run_log_stream import format_stream_payload
 
@@ -14,23 +15,24 @@ logger = logging.getLogger(__name__)
 
 def _result_text(payload: dict[str, Any]) -> str:
     result = payload.get("result")
-    if isinstance(result, str) and result.strip():
-        return result.strip()
-    if isinstance(result, dict):
-        text = result.get("text") or result.get("output")
-        if text:
-            return str(text).strip()
+    text = as_text(result)
+    if text and text.strip():
+        return text.strip()
+    body = as_object(result)
+    if body is not None:
+        found = body.get("text") or body.get("output")
+        if found:
+            return str(found).strip()
     return ""
 
 
 def _codex_agent_message_text(item: Any) -> str:
     """Codex final assistant text arrives as item.completed / agent_message."""
-    if not isinstance(item, dict):  # py-org: allow-isinstance
+    message = as_object(item)
+    if message is None or message.get("type") != "agent_message":
         return ""
-    if item.get("type") != "agent_message":
-        return ""
-    text = item.get("text")
-    if isinstance(text, str) and text.strip():  # py-org: allow-isinstance
+    text = as_text(message.get("text"))
+    if text and text.strip():
         return text.strip()
     return ""
 
@@ -75,13 +77,13 @@ def _extract_from_ndjson_lines(lines: list[str]) -> str | None:
     reply = _NdjsonReply()
     for line in lines:
         try:
-            payload = json.loads(line)
+            payload = parse_object(line)
         except json.JSONDecodeError:
             # A dropped line can be the one carrying the agent's reply, and the
             # run then reports empty output rather than a parse problem.
             logger.warning("dropping an unparseable NDJSON line from CLI stdout", exc_info=True)
             continue
-        if not isinstance(payload, dict):  # py-org: allow-isinstance
+        if payload is None:
             continue
         settled = reply.ingest(payload)
         if settled:
@@ -93,10 +95,10 @@ def _extract_from_single_json(raw: str) -> str | None:
     if not raw.startswith("{"):
         return None
     try:
-        payload = json.loads(raw)
+        payload = parse_object(raw)
     except json.JSONDecodeError:
         return raw
-    if not isinstance(payload, dict):  # py-org: allow-isinstance
+    if payload is None:
         return None
     if payload.get("type") == "result":
         text = _result_text(payload)

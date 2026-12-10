@@ -77,6 +77,11 @@ class Receipt:
     #: question over.
     detail: str = ""
 
+    @property
+    def keep_reason(self) -> KeepReason | None:
+        """A receipt keeps nothing back: the work it names landed."""
+        return None
+
 
 @dataclass(frozen=True)
 class Unresolved:
@@ -90,6 +95,11 @@ class Unresolved:
 
     reason: KeepReason
     detail: str
+
+    @property
+    def keep_reason(self) -> KeepReason | None:
+        """Why the checkout is kept: there is no receipt to release it."""
+        return self.reason
 
 
 def landing_on_record(repo_root: Path, ticket: Ticket, target: str, branch_sha: str) -> bool:
