@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
 from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.core.background import InlineSwitch, runs_inline, start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -174,7 +174,7 @@ def start_baxter_chat_continuation(
     session.refresh(run)
     session.refresh(assistant)
     attach_continuation_run(session, wait, run.id)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
+    if not runs_inline(InlineSwitch.RUNS):
         schedule_baxter_chat_turn(assistant.id)
     return run
 
@@ -341,16 +341,11 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
 
 def schedule_baxter_chat_turn(assistant_id: str) -> None:
     """Queue turn execution without blocking the API request thread."""
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_baxter_chat_turn_background(assistant_id)
-        return
-    thread = threading.Thread(
-        target=execute_baxter_chat_turn_background,
-        args=(assistant_id,),
+    start_in_background(
+        execute_baxter_chat_turn_background,
+        (assistant_id,),
         name=f"loregarden-baxter-chat-{assistant_id[:8]}",
-        daemon=True,
     )
-    thread.start()
 
 
 def fail_interrupted_baxter_chat_turns(
@@ -493,13 +488,8 @@ def execute_chat_publish_background(chat_session_id: str, run_id: str) -> None:
 
 def schedule_chat_publish(chat_session_id: str, run_id: str) -> None:
     """Queue publishing without holding up the turn that produced the work."""
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_chat_publish_background(chat_session_id, run_id)
-        return
-    thread = threading.Thread(
-        target=execute_chat_publish_background,
-        args=(chat_session_id, run_id),
+    start_in_background(
+        execute_chat_publish_background,
+        (chat_session_id, run_id),
         name=f"loregarden-chat-publish-{chat_session_id[:8]}",
-        daemon=True,
     )
-    thread.start()

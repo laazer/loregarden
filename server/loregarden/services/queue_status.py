@@ -14,11 +14,11 @@ from typing import Any
 from loregarden.models.domain import (
     AgentRun,
     OrchestrationRun,
-    RunStatus,
     StudioAgent,
     Ticket,
     Workspace,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.parallel_queue import (
     LIVE_ORCHESTRATION_STATUSES,
     ParallelQueueService,
@@ -35,8 +35,6 @@ from loregarden.services.ticket_activity import classify_ticket_activity
 from loregarden.services.ticket_stage_progress import stage_progress
 from loregarden.services.ticket_tree_estimate import TicketTreeEstimator
 from sqlmodel import Session, col, select
-
-_LIVE_AGENT_STATUSES = (RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
 
 
 def _ticket_ref(ticket: Ticket) -> dict[str, str]:
@@ -110,7 +108,7 @@ def _live_work_ticket_ids(session: Session) -> set[str]:
     )
     live.update(
         session.exec(
-            select(AgentRun.ticket_id).where(col(AgentRun.status).in_(_LIVE_AGENT_STATUSES))
+            select(AgentRun.ticket_id).where(col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES))
         ).all()
     )
     return {ticket_id for ticket_id in live if ticket_id}

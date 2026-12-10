@@ -22,7 +22,7 @@ const TAB_LABELS: Record<Tab, string> = {
 };
 
 /** Everything either tab shows; `["workspaces"]` is the app-wide workspace list. */
-const REFRESHED = [["workspaces"], INSTANCES_KEY, INTEGRATION_KEY];
+const REFRESHED = [["workspaces"], ["canaries"], INSTANCES_KEY, INTEGRATION_KEY];
 
 /**
  * The workspaces loregarden manages, and the servers running from them.

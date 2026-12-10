@@ -20,13 +20,10 @@ from __future__ import annotations
 import re
 
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.block_classification import classify_block_message, is_checkout_conflict
 from loregarden.services.cli_auth_errors import is_cli_auth_failure, missing_adapter_binary
-from loregarden.services.run_approvals import (
-    FINAL_RUN_STATUSES,
-    RUN_ENDED,
-    close_waiting_approvals,
-)
+from loregarden.services.run_approvals import RUN_ENDED, close_waiting_approvals
 from sqlalchemy.orm import object_session
 
 #: How a stage's run reports the checkout that failed before the agent started
@@ -137,5 +134,5 @@ def set_run_status(
     else:
         run.failure_kind = None
     session = object_session(run)
-    if status in FINAL_RUN_STATUSES and session is not None:
+    if status in TERMINAL_RUN_STATUSES and session is not None:
         close_waiting_approvals(session, run.id, resolved_by=RUN_ENDED)

@@ -23,12 +23,9 @@ import logging
 import threading
 
 from loregarden.models.domain import AgentRun, ProcessState
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.process_identity import liveness
-from loregarden.services.run_lease import (
-    RENEWAL_INTERVAL_SECONDS,
-    SUPERVISED,
-    renew_agent_run_lease,
-)
+from loregarden.services.run_lease import RENEWAL_INTERVAL_SECONDS, renew_agent_run_lease
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -44,7 +41,7 @@ def _in_flight_by_state(session: Session) -> dict[ProcessState, list[AgentRun]]:
     """
     candidates = session.exec(
         select(AgentRun)
-        .where(col(AgentRun.status).in_(list(SUPERVISED)))
+        .where(col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)))
         .where(col(AgentRun.external_harness).is_(None))
     ).all()
     grouped: dict[ProcessState, list[AgentRun]] = {state: [] for state in ProcessState}

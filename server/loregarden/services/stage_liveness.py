@@ -22,26 +22,26 @@ from collections.abc import Iterable
 from loregarden.models.domain import (
     AgentRun,
     OrchestrationRun,
-    RunStatus,
     StageFanoutGroup,
     StageFanoutOutcome,
     StageStatus,
     Ticket,
 )
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
 from sqlmodel import Session, col, select
 from sqlmodel.sql.expression import SelectOfScalar
-
-#: Run statuses that count as a run behind a stage. QUEUED counts: a stage
-#: legitimately reads RUNNING while its run waits in the queue.
-LIVE_RUN_STATUSES = (RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
 
 
 def _backing_queries(
     ticket_id: str | None = None,
 ) -> list[SelectOfScalar[str] | SelectOfScalar[str | None]]:
     """Selects of the ticket ids with something live behind their stage."""
-    live_runs = select(col(AgentRun.ticket_id)).where(col(AgentRun.status).in_(LIVE_RUN_STATUSES))
+    live_runs = select(col(AgentRun.ticket_id)).where(
+        # Run statuses that count as a run behind a stage. QUEUED counts: a stage
+        # legitimately reads RUNNING while its run waits in the queue.
+        col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES)
+    )
     # A live orchestration owns its stage even between runs: `complete_run`
     # commits a run's terminal status before it advances the ticket, and the next
     # stage reads RUNNING before its run exists (lg-workflow-integrity-802).

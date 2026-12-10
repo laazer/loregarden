@@ -39,7 +39,7 @@ from pathlib import Path
 
 from loregarden.config import settings
 from loregarden.models.domain import AgentRun, AgentTransport
-from loregarden.services.run_lease import SUPERVISED
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +128,7 @@ def attach_command(run: AgentRun) -> str:
     """
     if run.agent_transport is not AgentTransport.TMUX:
         return ""
-    if run.status not in SUPERVISED:
+    if run.status not in IN_PROGRESS_RUN_STATUSES:
         return ""
     session = tmux_session_name(run_file_stem(run.run_code, run.id))
     return shlex.join(tmux_argv("attach", "-t", session))

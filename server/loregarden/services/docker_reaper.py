@@ -46,6 +46,7 @@ from loregarden.models.domain import (
     DockerLivenessState,
     OrchestrationRun,
 )
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.docker_capacity import DockerInvoke
 from loregarden.services.docker_leases import (
     drain_waiters,
@@ -64,10 +65,7 @@ from loregarden.services.docker_ledger import (
 )
 from loregarden.services.docker_probe import DockerLiveness, probe_lease_liveness
 from loregarden.services.docker_subprocess import run_docker
-from loregarden.services.parallel_queue import (
-    LIVE_ORCHESTRATION_STATUSES,
-    LIVE_RUN_STATUSES,
-)
+from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES
 from loregarden.services.run_concurrency import orchestration_lease_expired
 from loregarden.services.run_lease import agent_run_lease_expired
 from sqlmodel import Session, func, select
@@ -118,7 +116,7 @@ def _run_is_live(session: Session, lease: DockerLease) -> bool:
         run = session.get(AgentRun, lease.agent_run_id)
         if run is None:
             return False
-        return run.status in LIVE_RUN_STATUSES and not agent_run_lease_expired(session, run)
+        return run.status in UNFINISHED_RUN_STATUSES and not agent_run_lease_expired(session, run)
     if lease.orchestration_run_id:
         orchestration = session.get(OrchestrationRun, lease.orchestration_run_id)
         if orchestration is None or orchestration.status not in LIVE_ORCHESTRATION_STATUSES:

@@ -27,11 +27,11 @@ from datetime import datetime, timezone
 
 from loregarden.models.domain import AgentRun, BtwStatus, Ticket, TriageMessage
 from loregarden.models.domain.chat_primitives import BtwPart
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.models.domain.tables import BtwExchange
 from loregarden.services.artifact_service import load_run_log
 from loregarden.services.chat_primitives import parts_to_jsonable
 from loregarden.services.cli_agent_runner import run_cli_agent_turn, stub_response
-from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES
 from loregarden.services.run_steering import queue_message, steer_refusal
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import (
@@ -82,7 +82,7 @@ def find_observed_run(session: Session, ticket_id: str) -> AgentRun | None:
         select(AgentRun)
         .where(
             AgentRun.ticket_id == ticket_id,
-            col(AgentRun.status).in_(IN_FLIGHT_STATUSES),
+            col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
         )
         .order_by(AgentRun.created_at.desc())
     ).all()
@@ -178,7 +178,7 @@ def build_btw_prompt(session: Session, ticket: Ticket, run: AgentRun | None, que
             ]
         )
     else:
-        finished = run.status not in set(IN_FLIGHT_STATUSES)
+        finished = run.status not in set(IN_PROGRESS_RUN_STATUSES)
         sections.extend(
             [
                 "",
@@ -409,7 +409,7 @@ def exchange_view(session: Session, exchange: BtwExchange) -> dict:
         "observed_run_id": run.id if run else None,
         "observed_agent_id": run.agent_id if run else None,
         "observed_stage_key": run.stage_key if run else None,
-        "observed_run_active": bool(run and run.status in set(IN_FLIGHT_STATUSES)),
+        "observed_run_active": bool(run and run.status in set(IN_PROGRESS_RUN_STATUSES)),
         "created_at": exchange.created_at.isoformat(),
         "answered_at": exchange.answered_at.isoformat() if exchange.answered_at else None,
     }
