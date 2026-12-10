@@ -759,8 +759,9 @@ def _advance_clean_exit(
         _settle_block(orch, ticket, run, instance, stages, message=_missing_report_evidence(run))
         return None
 
-    # Commit the files land would refuse before this stage is marked done.
-    # A git failure blocks *this* stage; skip and success fall through.
+    # Commit the files land would refuse before this stage is marked done; a git failure blocks
+    # *this* stage. Its hooks take minutes: no write lock may be held across them (849 s held).
+    orch.session.commit()
     commit = commit_succeeded_run_worktree(orch.session, ticket, run)
     if commit.error:
         ticket.blocking_issues = _blocking_issue(orch.session, ticket, run, commit.error)

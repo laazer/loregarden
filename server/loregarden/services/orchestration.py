@@ -700,6 +700,10 @@ class OrchestrationService:
         The first version hooked orchestration completion instead and found
         the ticket already done every time (lg-milestone-that-777).
         """
+        # Landing is git work (merge, verification, the gates it reserves capacity for).
+        # Whatever the caller staged is committed first, or its write lock is held
+        # across all of it; a failed landing commits the same edits with its block.
+        self.session.commit()
         if not land_before_done(self.session, ticket, instance, stages, stage_key=stage_key):
             self.session.add(ticket)
             self.session.add(instance)

@@ -11,6 +11,7 @@ from unittest import mock
 
 import pytest
 from loregarden.agents.registry import REPAIR_AGENT_ID
+from loregarden.db.write_lock_hold import write_lock_held_here
 from loregarden.models.domain import (
     StageStatus,
     Ticket,
@@ -18,9 +19,11 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services import landing
 from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.target_branch import resolve_target_branch
+from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session
 from tests.history_helpers import decision_kinds
 from tests.worktree_helpers import (
@@ -237,6 +240,35 @@ def test_finishing_the_workflow_lands_the_work_and_marks_the_ticket_done(
     assert ticket.state == TicketState.DONE
     assert ticket.landed_branch == target
     assert tip in _parents(repo, ticket.landed_sha)
+
+
+def test_the_landing_runs_with_no_write_lock_held(session, workspace, repo, milestone):
+    """Landing is git work; what finishing the workflow staged is committed before it.
+
+    A forced finish settles the stages it never ran (an aggregator's), staging
+    them; the canary check's read autoflushed that, and the landing's merge and
+    verification then ran under the write lock (42 s, 2026-12-10).
+    """
+    ticket, _, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-lock")
+    at_terminal_stage(session, ticket)
+    orch = OrchestrationService(session)
+    instance, stages = orch._resolve_stages(ticket)
+    set_stage_status(ticket, instance, stages, "work", StageStatus.PENDING)
+    session.add(instance)
+    session.commit()
+    real = landing.land_ticket
+    held_at_landing = []
+
+    def spy(*args):
+        held_at_landing.append(write_lock_held_here())
+        return real(*args)
+
+    with mock.patch.object(landing, "land_ticket", side_effect=spy):
+        orch.finalize_workflow(ticket, force=True)
+    session.refresh(ticket)
+
+    assert held_at_landing == [None]
+    assert ticket.state == TicketState.DONE
 
 
 def test_landing_runs_once_per_finish(session, workspace, repo, milestone):
