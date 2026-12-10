@@ -1,42 +1,38 @@
-// kept-for: lg-construction-view-2894 - the per-piece volumes and resolution its geometry is derived from
+// kept-for: lg-construction-view-2896 - the geometry and grammar its renderer draws from
 /**
- * Construction grammar — each piece maps to volume, resolution, opacity,
- * outline and colour from its own fields.
+ * Construction — the grammar (volume, resolution, opacity, outline, colour)
+ * and the geometry (position, footprint, bounds) built over it.
  *
  * THE ONE OPERATOR QUESTION every emitted property serves:
  * "where in this initiative is the work still unknown, unbuilt, or abandoned?"
- *   - unknown  -> `resolution`, `volumeBasis`, `fill`
- *   - unbuilt  -> `lifecycle`, `fillOpacity`
- *   - abandoned -> `abandoned`, `held`, `heldReason`
+ * unknown -> `resolution`, `volumeBasis`, `fill`; unbuilt -> `lifecycle`,
+ * `fillOpacity`; abandoned -> `abandoned`, `held`, `heldReason`.
  *
- * THE ACTION it leads to: every piece carries a stable `pieceKey`, a
- * human-readable `label` and the `ticketExternalId` that
- * lg-construction-view-2896 turns into its link target — so every drawn piece
- * leads to its ticket and is addressable by a DOM control without reading a
- * canvas. A piece the grammar cannot label or name is emitted with `floating`
- * and a `floatingReason`, never as an anonymous brick.
+ * THE ACTION it leads to: every piece carries a stable `pieceKey`, a readable
+ * `label` and the `ticketExternalId` that lg-construction-view-2896 turns into
+ * its link target, so every drawn piece leads to its ticket and is addressable
+ * by a DOM control without reading a canvas. A piece the grammar cannot label
+ * or name is emitted with `floating` and a `floatingReason`, never as an
+ * anonymous brick.
  *
- * Named consumers, one row per emitted property:
- *   pieceKey, ticketExternalId, label      -> -2896 identity, link, accessible name
- *   parentKey, assemblyKey, depth          -> -2894 nesting and grouping; -2896 group list
- *   volume, volumeBasis, countedLeafCount  -> -2894 drawn mass and fill; -2896 why it is hatched
- *   ownEstimateVolume, expanded            -> -2896 the parent's own number; -2894 append vs split
- *   resolution, lifecycle                  -> -2896 where the work is unknown and unbuilt
- *   fillOpacity, strokeOpacity, outline, fill, colorSlot, colorToken -> -2894 drawing
- *   scaffold                               -> -2894 scaffolding is drawn differently; -2896
- *   abandoned, held, heldReason            -> -2896 where it is abandoned or held
- *   floating, floatingReason               -> -2896 lists them by name
+ * Named consumers: identity and link (`pieceKey`, `ticketExternalId`, `label`)
+ * -> -2896; structure and mass (`parentKey`, `assemblyKey`, `depth`, `volume`,
+ * `volumeBasis`, `countedLeafCount`, `ownEstimateVolume`, `expanded`) -> -2894
+ * geometry and -2896 grouping; drawing (`resolution`, `lifecycle`,
+ * `fillOpacity`, `strokeOpacity`, `outline`, `fill`, `colorSlot`, `colorToken`,
+ * `scaffold`) -> -2894 and -2896; defects (`abandoned`, `held`, `heldReason`,
+ * `floating`, `floatingReason`) -> -2896, which lists them by name.
  *
- * Two standing obligations this module cannot enforce, so its consumers carry them:
- *   1. Draw NO colour legend. 14 direct assemblies against 5 slots cannot form
- *      an honest legend; the slot is a grouping tint only.
- *   2. LIST floating pieces by name. On live data every subtree piece has a
- *      parent, so a floating piece is a data defect — dropping it at the origin
- *      is how that defect becomes invisible.
+ * Two standing obligations this module cannot enforce, so its consumers carry
+ * them: draw NO colour legend, since 14 direct assemblies against 5 slots
+ * cannot form an honest one and the slot is a grouping tint only; and
+ * LIST floating pieces by name, since on live data every subtree piece has a
+ * parent, so a floating piece is a data defect and dropping it at the origin is
+ * how that defect becomes invisible.
  *
- * This module emits no `height` (height never implies foundation unless it comes
- * from dependencies — lg-construction-view-2895's work), no coordinate, no size
- * in pixels, and no single combined completion percentage.
+ * No `height` anywhere: height never implies foundation unless it comes from
+ * dependencies, which is lg-construction-view-2895's work. No pixel size, no
+ * colour value, and no single combined completion percentage.
  */
 export type {
   ConstructionPiece,
@@ -56,7 +52,7 @@ export {
 } from "./lifecycle";
 export type { VolumeBasis, VolumeRollUp, OwnVolumeFields } from "./volume";
 export { UNESTIMATED_VOLUME, isEstimated, ownVolumeOf, rollUpVolume } from "./volume";
-export { COLOR_SLOT_TOKENS, colorSlotForAssembly } from "./color";
+export { COLOR_SLOT_TOKENS, colorSlotForAssembly, fnv1a32 } from "./color";
 export type {
   ConstructionPieceGrammar,
   ConstructionGrammarResult,
@@ -68,3 +64,14 @@ export {
   buildConstructionGrammar,
   resolutionOf,
 } from "./grammar";
+export type { Box, PiecePlacement, ConstructionLayoutOptions, ConstructionLayoutResult } from "./layout";
+export { PLACEMENT_PROPERTY_KEYS, LAYOUT_RESULT_KEYS, layoutConstruction } from "./layout";
+export type {
+  ConstructionEdge,
+  ConstructionEdgeKind,
+  SupportingEdge,
+  SupportingRejection,
+  SupportingRejectionReason,
+  SupportingSelection,
+} from "./supporting";
+export { SUPPORTING_REJECTION_REASONS, selectSupporting } from "./supporting";
