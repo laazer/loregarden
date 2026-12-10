@@ -41,8 +41,8 @@ from loregarden.services.orchestration_profile import (
     ProfileUnreadableError,
     resolve_orchestration_profile,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.worktree_snapshot import TreeSnapshot, read_tree
 from pydantic import BaseModel, ValidationError
 from sqlmodel import Session

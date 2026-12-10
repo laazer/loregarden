@@ -43,7 +43,7 @@ from loregarden.services.merge_queue_loop import MergeQueueLoop, MergeVerdict, m
 from loregarden.services.merge_queue_reports import MergeQueueStopCard
 from loregarden.services.merge_queue_stop_reasons import STOP_POLICIES
 from loregarden.services.pull_request_merge import MergeFailed
-from loregarden.services.ticket_pull_request import GhCheck
+from loregarden.services.tickets.ticket_pull_request import GhCheck
 from sqlmodel import Session, select
 from tests.repo_templates import from_template
 

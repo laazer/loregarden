@@ -57,7 +57,7 @@ from loregarden.services.landing_status import landing_summary, ticket_landing_s
 from loregarden.services.review_kit import TicketReviewKit, review_kits_for
 from loregarden.services.runs.run_concurrency import find_stage_run_beside_chat
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_decision_section import build_decision_section
 from sqlmodel import Session, col, select
 

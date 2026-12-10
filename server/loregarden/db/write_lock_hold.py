@@ -102,6 +102,25 @@ def write_lock_held_here() -> WriteBegan | None:
     return None
 
 
+def release_abandoned_holds() -> list[WriteBegan]:
+    """Roll back every write transaction this thread still holds, and say where each began.
+
+    For the end of a unit of work that owns nothing left open, a test above all:
+    a session it never closed keeps its transaction, and the next work on this
+    thread would be refused for a lock it never took.
+    """
+    released: list[WriteBegan] = []
+    holds = _holds()
+    for key, (driver, info, began) in list(holds.items()):
+        del holds[key]
+        if not _still_open(driver) or info.get(_INFO_KEY) is not began:
+            continue
+        driver.rollback()
+        info.pop(_INFO_KEY, None)
+        released.append(began)
+    return released
+
+
 def _still_open(driver: sqlite3.Connection) -> bool:
     try:
         return driver.in_transaction

@@ -8,8 +8,8 @@ from uuid import UUID
 
 from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
 from loregarden.services.sql_like import like_contains
-from loregarden.services.ticket_ids import resolve as resolve_external_id
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, col, select
 
 _UUID_RE = re.compile(

@@ -53,7 +53,7 @@ from loregarden.services.asserted_not_proven.schemas import (
 )
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.named_tests import named_test_exists, split_test_id
-from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
+from loregarden.services.tickets.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from sqlmodel import Session, col, select
 
 #: The question, verbatim on every response. The operator reads it to know what

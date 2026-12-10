@@ -120,7 +120,7 @@ _ENGINE_BINDINGS = (
     "loregarden.services.triage_run_service.engine",
     "loregarden.services.branch_triage_run_service.engine",
     "loregarden.services.baxter_chat_run_service.engine",
-    "loregarden.services.ticket_studio_run_service.engine",
+    "loregarden.services.tickets.ticket_studio_run_service.engine",
     "loregarden.services.initiative_planner_service.engine",
     "loregarden.services.autopilot_schedule.engine",
     # Its loop ticks inside any TestClient that lives past the interval; unbound,
@@ -227,6 +227,26 @@ def _no_github_push_worker_in_tests():
     settings.github_push_poll_seconds = 0
     yield
     settings.github_push_poll_seconds = previous
+
+
+@pytest.fixture(autouse=True)
+def no_write_lock_outlives_its_test():
+    """Fail the test that leaves a write transaction open, not the next one on its thread.
+
+    A session a fixture never closes keeps the transaction an autoflushed write
+    opened. `REFUSE_SLOW_WORK` then refused the next test on that xdist worker's
+    first `git commit`, naming a test in another file (merge queue, 2026-12-10).
+    The hold is rolled back here either way, so one leak fails one test.
+    """
+    yield
+    leaked = write_lock_hold.release_abandoned_holds()
+    if leaked:
+        pytest.fail(
+            "this test left a database write transaction open (taken at "
+            + "; ".join(began.frames for began in leaked)
+            + "): close or roll back its session",
+            pytrace=False,
+        )
 
 
 @pytest.fixture(autouse=True)

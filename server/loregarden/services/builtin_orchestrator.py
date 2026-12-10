@@ -103,7 +103,7 @@ from loregarden.services.subtree_auto_run import (
     resolve_gate_if_permitted,
     ticket_workflow_complete,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_state import (
     next_executable_stage,
     parse_stage_map,

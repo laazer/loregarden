@@ -47,7 +47,7 @@ from loregarden.services.git_merge_noco import rev
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.target_branch import target_branch_name
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 

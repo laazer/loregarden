@@ -57,13 +57,13 @@ from loregarden.services.integration_review import ensure_review_child
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.proposal_validator import ProposalValidationError
 from loregarden.services.target_branch import TargetBranchError, target_branch_name
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_size_limits import (
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_size_limits import (
     SPLIT_AT_ACCEPTANCE_CRITERIA,
     SPLIT_AT_DESCRIPTION_CHARS,
     is_oversized,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map
 from loregarden.services.workspace_paths import resolve_workspace_root

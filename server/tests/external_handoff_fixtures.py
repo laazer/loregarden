@@ -382,7 +382,7 @@ def _one_line_settle_reason(payload: dict, *, stage_key: str, run_code: str) -> 
 #: to build `start_point`. A patch on only one is green against the other shape.
 RESOLUTION_BINDINGS = (
     "loregarden.agents.executors.cli.resolve_target_branch",
-    "loregarden.services.ticket_worktree.resolve_target_branch",
+    "loregarden.services.tickets.ticket_worktree.resolve_target_branch",
 )
 
 

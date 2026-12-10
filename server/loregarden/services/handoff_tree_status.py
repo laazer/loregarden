@@ -23,8 +23,8 @@ from loregarden.services.git_subprocess import run_git
 from loregarden.services.orchestration_profile import ProfileUnreadableError
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.target_branch import TargetBranchError, target_branch_name
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 

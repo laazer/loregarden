@@ -30,7 +30,7 @@ from loregarden.services.invariant_registry import LANDED_WORK_IS_COMMITTED
 from loregarden.services.invariants import run_invariant
 from loregarden.services.land_ticket import land_ticket, landing_would_succeed
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from sqlmodel import Session, col, select
 from tests.worktree_helpers import git, make_repo
 

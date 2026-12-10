@@ -31,13 +31,13 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.ticket_growth_guard import (
+from loregarden.services.tickets.ticket_growth_guard import (
     MAX_DESCRIPTION_CHARS,
     DescriptionCapError,
     guard_description_growth,
 )
-from loregarden.services.ticket_ids import resolve as resolve_ticket_id
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_ids import resolve as resolve_ticket_id
+from loregarden.services.tickets.ticket_service import TicketService
 from pydantic import StrictStr, TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
 

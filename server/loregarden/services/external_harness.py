@@ -99,8 +99,8 @@ from loregarden.services.subtree_auto_run import (
     order_children_for_subtree,
     ticket_workflow_complete,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workspace_paths import resolve_workspace_root

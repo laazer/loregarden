@@ -11,8 +11,11 @@ from loregarden.models.domain import (
     TicketStudioSurveyUpdate,
     WorkspaceRuntimeUpdate,
 )
-from loregarden.services.ticket_studio_run_service import cancel_studio_turn, schedule_studio_turn
-from loregarden.services.ticket_studio_service import (
+from loregarden.services.tickets.ticket_studio_run_service import (
+    cancel_studio_turn,
+    schedule_studio_turn,
+)
+from loregarden.services.tickets.ticket_studio_service import (
     TicketStudioConflictError,
     TicketStudioService,
 )

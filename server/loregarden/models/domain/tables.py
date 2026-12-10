@@ -54,7 +54,7 @@ class Workspace(SQLModel, table=True):
     slug: str = Field(index=True, unique=True)
     name: str
     # Leading segment of every ticket id in this workspace ("lor" → lor-mcp-gateway-142).
-    # Derived from the slug at creation and editable afterwards; see services.ticket_ids.
+    # Derived from the slug at creation and editable afterwards; see services.tickets.ticket_ids.
     # Changing it re-spells future ids only — issued ids stay resolvable through
     # Ticket.ticket_number, which is what a shared id actually resolves on.
     ticket_prefix: str = Field(default="", index=True)
@@ -142,7 +142,7 @@ class Ticket(SQLModel, table=True):
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     # The shareable id: "<workspace prefix>-<milestone code>-<ticket_number>", e.g.
-    # lor-mcp-gateway-142. Spelled by services.ticket_ids from the three columns
+    # lor-mcp-gateway-142. Spelled by services.tickets.ticket_ids from the three columns
     # below; unique per workspace and, because the prefix is, unique overall.
     external_id: str = Field(index=True)
     # The authoritative half of external_id. Monotonic per workspace, assigned once,
@@ -222,7 +222,7 @@ class Ticket(SQLModel, table=True):
     #: Non-empty, the stages that declare the diff as an input run without one
     #: (`stage_readiness`); empty, an empty branch at such a stage blocks it.
     no_diff_reason: str = ""
-    #: Free-form labels, a JSON array of strings (see services.ticket_tags for the
+    #: Free-form labels, a JSON array of strings (see services.tickets.ticket_tags for the
     #: one place they are normalized). Not a table: tags carry no attributes of
     #: their own and are only ever read alongside the ticket that owns them.
     tags_json: str = "[]"

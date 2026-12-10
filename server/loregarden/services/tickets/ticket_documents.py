@@ -28,7 +28,7 @@ from typing import Any
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import Artifact, EventType, Ticket
 from loregarden.services.artifact_kind_owners import refuse_if_writer_owned
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select
 

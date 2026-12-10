@@ -63,7 +63,7 @@ from loregarden.services.runs.run_concurrency import (
 from loregarden.services.runs.run_failure import fail_run_in_place, set_run_status
 from loregarden.services.runs.run_lease import supervised
 from loregarden.services.runs.run_service import fail_stale_handoff_runs
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import (
     TRIAGE_AGENT_ID,
     TRIAGE_AGENT_NAME,

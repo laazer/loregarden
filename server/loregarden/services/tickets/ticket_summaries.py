@@ -24,8 +24,8 @@ from loregarden.services.hierarchy_service import child_counts
 from loregarden.services.initiative_coverage import covered_ticket_ids
 from loregarden.services.runnable_readiness import leaf_map
 from loregarden.services.sql_like import like_contains
-from loregarden.services.ticket_activity import classify_ticket_activity
-from loregarden.services.ticket_detail_view import latest_run_codes, ticket_summary
+from loregarden.services.tickets.ticket_activity import classify_ticket_activity
+from loregarden.services.tickets.ticket_detail_view import latest_run_codes, ticket_summary
 from loregarden.services.workflow_service import prime_workflow_instances, stage_resolution_memo
 from sqlmodel import Session, col, select
 
