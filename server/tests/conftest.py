@@ -230,6 +230,26 @@ def _no_github_push_worker_in_tests():
 
 
 @pytest.fixture(autouse=True)
+def no_write_lock_outlives_its_test():
+    """Fail the test that leaves a write transaction open, not the next one on its thread.
+
+    A session a fixture never closes keeps the transaction an autoflushed write
+    opened. `REFUSE_SLOW_WORK` then refused the next test on that xdist worker's
+    first `git commit`, naming a test in another file (merge queue, 2026-12-10).
+    The hold is rolled back here either way, so one leak fails one test.
+    """
+    yield
+    leaked = write_lock_hold.release_abandoned_holds()
+    if leaked:
+        pytest.fail(
+            "this test left a database write transaction open (taken at "
+            + "; ".join(began.frames for began in leaked)
+            + "): close or roll back its session",
+            pytrace=False,
+        )
+
+
+@pytest.fixture(autouse=True)
 def scrub_ambient_git_env(monkeypatch):
     """Keep this suite's own git calls resolving through `cwd`.
 

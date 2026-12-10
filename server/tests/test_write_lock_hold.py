@@ -189,3 +189,33 @@ def test_a_connection_closed_without_an_end_event_holds_no_lock(tmp_path) -> Non
 
     assert write_lock_hold.write_lock_held_here() is None
     assert id(info) not in write_lock_hold._holds()
+
+
+def test_an_abandoned_hold_is_rolled_back_and_named(engine, tmp_path) -> None:
+    """A unit of work that ends with its transaction still open gives the lock back.
+
+    The connection is left open, as a fixture that never closes its session leaves
+    it; another connection can write once the hold is released.
+    """
+    conn = engine.connect()
+    conn.execute(text("INSERT INTO t VALUES (1)"))
+
+    (began,) = write_lock_hold.release_abandoned_holds()
+
+    assert "test_an_abandoned_hold_is_rolled_back_and_named" in began.frames
+    assert write_lock_hold.write_lock_held_here() is None
+    other = sqlite3.connect(tmp_path / "hold.db", timeout=0, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")  # raises "database is locked" if the hold survived
+    other.execute("ROLLBACK")
+    other.close()
+    assert conn.execute(text("SELECT COUNT(*) FROM t")).scalar_one() == 0
+    conn.close()
+
+
+def test_a_committed_write_is_not_released_or_named(engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO t VALUES (1)"))
+
+    assert write_lock_hold.release_abandoned_holds() == []
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM t")).scalar_one() == 1
