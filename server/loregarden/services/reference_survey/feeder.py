@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     VALID_HIERARCHY,
@@ -718,21 +719,13 @@ def _tick() -> None:
         logger.info("Reference survey feed: %s", result)
 
 
-async def run_survey_loop(interval_seconds: float) -> None:
-    while True:
-        try:
-            await asyncio.sleep(interval_seconds)
-            await asyncio.to_thread(_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point; logged below
-            logger.exception("Reference survey loop iteration failed; continuing")
-
-
 def start_survey_loop(interval_seconds: float | None = None) -> asyncio.Task | None:
     """Start the loop, or None when the interval is non-positive (the off switch)."""
     if interval_seconds is None:
         interval_seconds = settings.reference_survey_interval_seconds
     if interval_seconds <= 0:
         return None
-    return asyncio.create_task(run_survey_loop(interval_seconds), name="reference-survey-feeder")
+    return asyncio.create_task(
+        run_every(interval_seconds, _tick, logger=logger, what="Reference survey loop iteration"),
+        name="reference-survey-feeder",
+    )

@@ -19,6 +19,7 @@ import logging
 from datetime import datetime
 
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AutopilotAction,
@@ -154,21 +155,13 @@ def _tick() -> int:
     return total
 
 
-async def run_autopilot_loop(interval_seconds: float) -> None:
-    while True:
-        try:
-            await asyncio.sleep(interval_seconds)
-            await asyncio.to_thread(_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point
-            logger.exception("Autopilot loop iteration failed; continuing")
-
-
 def start_autopilot_loop(interval_seconds: float | None = None) -> asyncio.Task | None:
     """Start the loop, or None when the interval is non-positive (the off switch)."""
     if interval_seconds is None:
         interval_seconds = settings.autopilot_interval_seconds
     if interval_seconds <= 0:
         return None
-    return asyncio.create_task(run_autopilot_loop(interval_seconds), name="initiative-autopilot")
+    return asyncio.create_task(
+        run_every(interval_seconds, _tick, logger=logger, what="Autopilot loop iteration"),
+        name="initiative-autopilot",
+    )
