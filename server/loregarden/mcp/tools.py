@@ -12,10 +12,12 @@ from loregarden.agents.executors.tool_auto_approve import (
     reject_orchestrated_argument_denial,
     reject_orchestrated_tool_denial,
 )
+from loregarden.core.json_payload import as_text
 from loregarden.mcp.artifact_tools import attach_evidence
 from loregarden.mcp.asserted_not_proven_tools import ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS
 from loregarden.mcp.block_ticket_args import normalize_block_ticket
 from loregarden.mcp.branch_moves_tool import TOOL_DEFINITION as BRANCH_MOVES_TOOL_DEFINITION
+from loregarden.mcp.canary_purge_tool import TOOL_DEFINITIONS as CANARY_PURGE_TOOL_DEFINITIONS
 from loregarden.mcp.criterion_tools import CRITERION_TOOL_DEFINITIONS, settle_criterion_tool
 from loregarden.mcp.deferral_tool import TOOL_DEFINITION as DEFER_TICKET_TOOL_DEFINITION
 from loregarden.mcp.devdocs_tool import TOOL_DEFINITION as DEVDOCS_TOOL_DEFINITION
@@ -86,10 +88,11 @@ from loregarden.mcp.tool_schemas import tool_schema as _tool_schema
 from loregarden.mcp.ui_action_tools import TOOL_DEFINITIONS as UI_ACTION_TOOL_DEFINITIONS
 from loregarden.mcp.ux_answers_tools import UX_ANSWERS_TOOL_DEFINITIONS
 from loregarden.mcp.visual_qa_tools import VISUAL_QA_TOOL_DEFINITIONS
+from loregarden.mcp.worktree_setup_tools import TOOL_DEFINITIONS as WORKTREE_SETUP_TOOL_DEFINITIONS
 from loregarden.services.evidence import EVIDENCE_KINDS
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.run_resolution import (
+from loregarden.services.runs.run_resolution import (
     TICKET_RUN_ID_DESCRIPTION,
     attributed_agent_run_id,
     resolve_run_ref,
@@ -188,10 +191,16 @@ def _normalize_stage_scoped(name: str, args: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _content_json_text(value: object) -> str | None:
+    """`content_json` as text: a string passes through, any other JSON value is encoded."""
+    if value is None:
+        return None
+    text = as_text(value)
+    return text if text is not None else json.dumps(value)
+
+
 def _normalize_attach_evidence(args: dict[str, Any]) -> dict[str, Any]:
-    content_json = args.get("content_json")
-    if content_json is not None and not isinstance(content_json, str):
-        content_json = json.dumps(content_json)
+    content_json = _content_json_text(args.get("content_json"))
     return {
         "run_id": _coerce_string(args.get("run_id"), field="run_id"),
         "evidence_kind": _coerce_string(args.get("evidence_kind"), field="evidence_kind"),
@@ -339,11 +348,7 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
         return _normalize_attach_evidence(args)
 
     if name == "loregarden_attach_artifact":
-        content_json = args.get("content_json")
-        if isinstance(content_json, dict):
-            content_json = json.dumps(content_json)
-        elif content_json is not None and not isinstance(content_json, str):
-            content_json = json.dumps(content_json)
+        content_json = _content_json_text(args.get("content_json"))
         return {
             "run_id": _coerce_string(args.get("run_id"), field="run_id"),
             "kind": _coerce_string(args.get("kind"), field="kind"),
@@ -369,8 +374,9 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
 
     if name == "loregarden_write_handoff":
         checklist = args.get("checklist")
-        if isinstance(checklist, str):
-            stripped = checklist.strip()
+        checklist_text = as_text(checklist)
+        if checklist_text is not None:
+            stripped = checklist_text.strip()
             if stripped:
                 try:
                     checklist = json.loads(stripped)
@@ -723,7 +729,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "is not the same as it passing, and an error artifact says so on the ticket. Write "
             "the (from_agent → to_agent) pair your stage prompt names from the ticket's "
             "workflow, with the frozen catalog's exact item_key/item labels when the catalog "
-            "has that pair (see mandatory_workflow_gates_v1.md). A pair the workflow runs is "
+            "has that pair (see the workspace's own mandatory_workflow_gates_v1.md, where its "
+            "handoff gate ships one). A pair the workflow runs is "
             "stored even when the gate's pair table does not know it."
         ),
         "inputSchema": _tool_schema(
@@ -876,6 +883,8 @@ TOOL_DEFINITIONS.extend(UI_ACTION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(LOCAL_INSTANCE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(PUSH_FOOTPRINT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FALLBACK_CHAIN_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(WORKTREE_SETUP_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(CANARY_PURGE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_PLAN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS)

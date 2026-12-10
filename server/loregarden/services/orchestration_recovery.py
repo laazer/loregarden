@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import logging
-import os
-import threading
 from dataclasses import dataclass
 
+from loregarden.core.background import InlineSwitch, start_in_background
 from loregarden.models.domain import (
     OrchestrationDriver,
     OrchestrationRun,
@@ -17,9 +16,9 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.run_concurrency import find_active_orchestration_run
-from loregarden.services.run_interruption import blocked_by_interruption, interrupted_stage_key
-from loregarden.services.run_service import execute_orchestration_background
+from loregarden.services.runs.run_concurrency import find_active_orchestration_run
+from loregarden.services.runs.run_interruption import blocked_by_interruption, interrupted_stage_key
+from loregarden.services.runs.run_service import execute_orchestration_background
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, select
 
@@ -55,16 +54,12 @@ def schedule_interrupted_resumes(requests: list[InterruptionResume]) -> None:
     """Resume tickets serially so orchestrators cannot share a working tree."""
     if not requests:
         return
-    if os.environ.get("LOREGARDEN_SYNC_ORCHESTRATION") == "1":
-        _execute_resumes(requests)
-        return
-    thread = threading.Thread(
-        target=_execute_resumes,
-        args=(requests,),
+    start_in_background(
+        _execute_resumes,
+        (requests,),
         name="loregarden-interruption-recovery",
-        daemon=True,
+        inline_when=InlineSwitch.ORCHESTRATION,
     )
-    thread.start()
 
 
 def _interrupted_stage(session: Session, ticket: Ticket) -> str | None:

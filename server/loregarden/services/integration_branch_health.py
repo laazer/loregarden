@@ -27,14 +27,14 @@ pass with nothing moved runs one `for-each-ref` per workspace and no merges.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.core.state_machine import StateMachine
+from loregarden.core.background import start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import Approval, ApprovalKind, Ticket, Workspace
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
 from loregarden.services.git_automation_config import base_branch
@@ -175,8 +175,9 @@ def refuse_closing_conflicted(session: Session, approval: Approval) -> None:
             f"`{branch}` still cannot take `{base}` (conflicts in "
             f"{', '.join(outcome.conflicted_files) or 'files git did not name'}), so closing "
             "this card would leave every stage run in the tree refusing to start with nothing "
-            f"saying why. Merge `{base}` into `{branch}` and the card closes by itself; to "
-            f"abandon the tree, delete `{branch}` first."
+            f"saying why. Run `loregarden_repair_integration_branch` on a ticket in the tree, "
+            f"or merge `{base}` into `{branch}`, and the card closes by itself; to abandon "
+            f"the tree, delete `{branch}` first."
         )
     if not outcome.ok:
         raise ValueError(
@@ -203,7 +204,7 @@ def check_workspace(session: Session, workspace: Workspace) -> list[BranchHealth
         root = roots.get(branch.removeprefix(INTEGRATION_PREFIX))
         # A branch with no root ticket here is not a tree this control plane
         # runs, and a finished tree's branch is never cut from again.
-        if root is None or root.state in StateMachine.TERMINAL_TICKET_STATES:
+        if root is None or root.state in CLOSED_TICKET_STATES:
             continue
         outcome = _preview(repo_root, branch_sha, base_sha)
         if outcome.conflicted:
@@ -268,16 +269,10 @@ def schedule_merge_turn(turn: MergeTurn) -> None:
         if turn.key in _IN_FLIGHT:
             return
         _IN_FLIGHT.add(turn.key)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        run_merge_turn(turn)
-        return
     try:
-        threading.Thread(
-            target=run_merge_turn,
-            args=(turn,),
-            name=f"loregarden-integration-merge-{turn.branch}",
-            daemon=True,
-        ).start()
+        start_in_background(
+            run_merge_turn, (turn,), name=f"loregarden-integration-merge-{turn.branch}"
+        )
     except RuntimeError:
         _finished(turn)
         raise
@@ -357,7 +352,7 @@ def check_integration_branches(session: Session) -> list[BranchHealth]:
     for workspace in workspaces:
         try:
             report.extend(check_workspace(session, workspace))
-        except Exception:  # silent-ok: logged with traceback; one bad repo must not hide the others
+        except Exception:  # logged with traceback; one bad repo must not hide the others
             failures += 1
             logger.exception("Integration-branch check failed for workspace %s", workspace.slug)
     if workspaces and failures == len(workspaces):

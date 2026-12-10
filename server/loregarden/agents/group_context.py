@@ -81,7 +81,11 @@ def build_group_steps_block(
     truncations: list[PromptTruncation] | None = None,
     unresolved: list[UnresolvedThreshold] | None = None,
 ) -> list[str]:
-    """The grouped-steps prompt lines for a group run; `[]` for an ungrouped run."""
+    """The grouped-steps prompt lines for a group run; `[]` for an ungrouped run.
+
+    A covered step's role past `ROLE_BODY_CAP` is cut at a section boundary and
+    recorded in `truncations`, never sliced silently.
+    """
     covered = run_covered_keys(run)
     if not covered:
         return []

@@ -187,9 +187,28 @@ def is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
     if _both_commits(ancestor, descendant):
         try:
             return _commit_is_ancestor(str(repo_root), ancestor, descendant)
-        except _AncestryUndecided:  # silent-ok: the uncached path below reads the same failure as False too; it is not remembered, and callers that must tell it from "no" prove it with raising calls
+        except _AncestryUndecided as exc:
+            logger.warning(
+                "merge-base --is-ancestor %s %s exited %s; read as not an ancestor",
+                ancestor,
+                descendant,
+                exc,
+            )
             return False
-    return _git(repo_root, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
+    code = _git(repo_root, "merge-base", "--is-ancestor", ancestor, descendant).returncode
+    if code not in (0, 1):
+        _log_undecided(ancestor, descendant, code)
+    return code == 0
+
+
+def _log_undecided(ancestor: str, descendant: str, code: int) -> None:
+    """False is also this predicate's "no", so a git failure is said here."""
+    logger.warning(
+        "merge-base --is-ancestor %s %s exited %s; read as not an ancestor",
+        ancestor,
+        descendant,
+        code,
+    )
 
 
 @lru_cache(maxsize=_COMMIT_PAIR_MEMO)
@@ -475,20 +494,18 @@ def superseding_commit(
     paths = [line for line in changed.stdout.splitlines() if line]
     if not paths:
         return ""
-    candidates = _git(
-        repo_root,
-        "rev-list",
-        f"--max-count={SUPERSEDE_SCAN_LIMIT}",
-        base_sha,
-        f"^{branch_sha}",
-        "--",
-        *paths,
-    )
+    # Listed whole, then capped from the oldest end. `--max-count` keeps the
+    # newest N (and `--reverse` applies after it), so on a base that had moved
+    # N commits past a squash on these paths, the squash, which is the oldest
+    # candidate, was never tried (lg-external-harness-463, 204 behind a cap of 200).
+    candidates = _git(repo_root, "rev-list", base_sha, f"^{branch_sha}", "--", *paths)
     if candidates.returncode != 0:
         raise RuntimeError(
             f"git rev-list failed: {(candidates.stderr or candidates.stdout).strip()}"
         )
-    for candidate in reversed(candidates.stdout.split()):
+    oldest_first = candidates.stdout.split()[::-1]
+    # ceiling: 200 base commits on the branch's paths between the fork and the commit that holds it — upgrade: bisect the candidates by merge-tree instead of walking them
+    for candidate in oldest_first[:SUPERSEDE_SCAN_LIMIT]:
         tree, conflicts, _ = _merge_tree(repo_root, candidate, branch_sha)
         if tree and not conflicts and tree == _tree_of(repo_root, candidate):
             return candidate

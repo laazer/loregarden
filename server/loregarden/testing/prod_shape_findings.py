@@ -13,7 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pydantic import BaseModel
 from sqlmodel import Session
 
-from loregarden.models.domain import MonitorArtifactKind, TicketState
+from loregarden.models.domain import MonitorArtifactKind
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.testing.factories import make_artifact
 
 _EPOCH = datetime(2026, 11, 6, tzinfo=timezone.utc)
@@ -61,8 +62,8 @@ INVARIANT_FINDINGS = [
 def add_invariant_findings(
     session: Session, tickets: list, make_id: Callable[[str, int], str]
 ) -> int:
-    finished = [t for t in tickets if t[3] in (TicketState.DONE, TicketState.WONT_DO)]
-    live = [t for t in tickets if t[3] not in (TicketState.DONE, TicketState.WONT_DO)]
+    finished = [t for t in tickets if t[3] in CLOSED_TICKET_STATES]
+    live = [t for t in tickets if t[3] not in CLOSED_TICKET_STATES]
     count = 0
     for shape in INVARIANT_FINDINGS:
         for _slug, ticket_id, ext, _state, _parent in [

@@ -40,7 +40,7 @@ from loregarden.services.drain import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.queue_lanes import QueueLaneService
-from loregarden.services.run_service import fail_interrupted_runs
+from loregarden.services.runs.run_service import fail_interrupted_runs
 from loregarden.services.ticket_service import TicketService
 from sqlmodel import select
 
@@ -80,7 +80,7 @@ def _running_run(db_session, ticket: Ticket, code: str = "run_live") -> AgentRun
 
 def test_dispatch_is_refused_while_draining(db_session, ticket):
     """The first promise: a turn the process is about to abandon never starts."""
-    from loregarden.services import run_service
+    from loregarden.services.runs import run_service
 
     begin_drain()
     with patch.object(run_service, "execute_agent_run_background") as spawn:
@@ -90,7 +90,7 @@ def test_dispatch_is_refused_while_draining(db_session, ticket):
 
 
 def test_orchestration_is_refused_while_draining(db_session, ticket):
-    from loregarden.services import run_service
+    from loregarden.services.runs import run_service
 
     begin_drain()
     with patch.object(run_service, "execute_orchestration_background") as spawn:
@@ -336,7 +336,7 @@ def test_what_the_drain_leaves_behind_is_what_the_boot_sweep_will_settle(db_sess
     # run_lease (603), and it resolves `pid_alive` in that module's namespace —
     # patching the old name in `drain` would silently do nothing.
     with patch(
-        "loregarden.services.run_lease.pid_alive", side_effect=lambda pid: pid == os.getpid()
+        "loregarden.services.runs.run_lease.pid_alive", side_effect=lambda pid: pid == os.getpid()
     ):
         waited_for = {r.id for r in in_flight_runs(db_session)}
     settled = {r.id for r in fail_interrupted_runs(db_session)}

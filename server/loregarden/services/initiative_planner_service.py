@@ -12,13 +12,12 @@ The planner proposes; it does not write targets. Its one write tool files a
 from __future__ import annotations
 
 import logging
-import os
-import threading
 from datetime import date, datetime
 
 from loregarden.agents.chat_role_prompt import CHAT_IS_NOT_A_STAGE_RUN, chat_role_blocks
 from loregarden.agents.mcp_context import resolve_mcp_url
 from loregarden.agents.registry import get_agent
+from loregarden.core.background import start_in_background
 from loregarden.db.session import engine
 from loregarden.dot_line import Dot
 from loregarden.mcp.tool_ids import INITIATIVE_PLANNER_MCP_TOOLS, mcp_tool_values
@@ -490,15 +489,11 @@ def execute_planner_turn_background(assistant_id: str) -> None:
 
 
 def schedule_planner_turn(assistant_id: str) -> None:
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_planner_turn_background(assistant_id)
-        return
-    threading.Thread(
-        target=execute_planner_turn_background,
-        args=(assistant_id,),
+    start_in_background(
+        execute_planner_turn_background,
+        (assistant_id,),
         name=f"loregarden-planner-turn-{assistant_id[:8]}",
-        daemon=True,
-    ).start()
+    )
 
 
 def fail_interrupted_planner_turns(session: Session) -> list[InitiativePlannerMessage]:

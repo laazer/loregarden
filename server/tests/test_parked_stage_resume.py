@@ -22,15 +22,15 @@ from loregarden.models.domain import (
     TicketState,
     utcnow,
 )
-from loregarden.services import run_completion
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
     resume_usage_limit_waits,
 )
-from loregarden.services.run_completion import advance_stage_after_run
-from loregarden.services.run_service import (
+from loregarden.services.runs import run_completion
+from loregarden.services.runs.run_completion import advance_stage_after_run
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     settle_stranded_stages,
 )

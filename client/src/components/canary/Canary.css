@@ -1,0 +1,118 @@
+/* Nightly canary: the Workspaces table's Canary column and the dashboard's Canary section. */
+
+.canary-outcome {
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+
+.canary-outcome--ok {
+  color: var(--grl);
+}
+
+.canary-outcome--bad {
+  color: var(--rdl);
+}
+
+.canary-outcome--warn {
+  color: var(--aml);
+}
+
+.canary-outcome--neutral {
+  color: var(--bll);
+}
+
+.canary-night,
+.canary-muted {
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.canary-cause {
+  margin: 4px 0 0;
+  font-size: var(--fs-small);
+  color: var(--txm);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 36ch;
+}
+
+.canary-ticket {
+  display: inline-block;
+  margin-top: 2px;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+}
+
+.canary-ticket--gone {
+  color: var(--txl);
+}
+
+.canary-strip-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: 6px;
+}
+
+.canary-strip {
+  display: flex;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.canary-mark {
+  font-size: var(--fs-small);
+}
+
+.canary-strip-range {
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txl);
+  white-space: nowrap;
+}
+
+.canary-why {
+  margin: 0;
+}
+
+.canary-cause code,
+.canary-why code {
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+}
+
+.canary-note {
+  margin: 0 0 8px;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.canary-mark--ok {
+  color: var(--grl);
+}
+
+.canary-mark--bad {
+  color: var(--rdl);
+}
+
+.canary-mark--warn {
+  color: var(--aml);
+}
+
+.canary-mark--neutral {
+  color: var(--bll);
+}
+
+.canary-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

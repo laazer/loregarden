@@ -64,6 +64,9 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.FALLBACK_CHAIN.value: OperationId.FALLBACK_CHAIN,
     McpTool.SET_FALLBACK_CHAIN.value: OperationId.FALLBACK_CHAIN_SET,
     McpTool.CLEAR_PROVIDER_UNAVAILABLE.value: OperationId.PROVIDER_UNAVAILABILITY_CLEAR,
+    McpTool.WORKTREE_SETUP.value: OperationId.WORKTREE_SETUP,
+    McpTool.SET_WORKTREE_SETUP.value: OperationId.WORKTREE_SETUP_SET,
+    McpTool.PURGE_FAILED_CANARIES.value: OperationId.CANARY_PURGE,
     McpTool.DISK_USAGE.value: OperationId.DISK_USAGE,
     McpTool.INTERVENTION_METRIC.value: OperationId.INTERVENTION_METRIC,
     McpTool.SYNC_GITHUB_ISSUES.value: OperationId.GITHUB_ISSUES,
@@ -76,6 +79,7 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.UPDATE_TICKET.value: OperationId.TICKET_UPDATE,
     McpTool.SET_TICKET_WORKFLOW.value: OperationId.TICKET_WORKFLOW_SET,
     McpTool.MERGE_PULL_REQUEST.value: OperationId.TICKET_PULL_REQUEST_MERGE,
+    McpTool.REPAIR_INTEGRATION_BRANCH.value: OperationId.INTEGRATION_BRANCH_REPAIR,
     # A stage's question for the operator, and the ticket's list of them.
     McpTool.ASK_OPERATOR.value: OperationId.OPERATOR_QUESTION_ASK,
     McpTool.LIST_OPERATOR_QUESTIONS.value: OperationId.OPERATOR_QUESTION_LIST,

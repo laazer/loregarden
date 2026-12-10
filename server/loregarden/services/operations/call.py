@@ -10,6 +10,8 @@ from typing import Any
 
 from loregarden.models.domain import Ticket
 from loregarden.services.operations.asserted_claims import ASSERTED_CLAIMS
+from loregarden.services.operations.canary_operations import CANARY_OPERATIONS
+from loregarden.services.operations.canary_purge_operations import CANARY_PURGE_OPERATIONS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
@@ -18,6 +20,7 @@ from loregarden.services.operations.fix_coverage_operations import FIX_COVERAGE_
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
 from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
 from loregarden.services.operations.initiatives import INITIATIVES
+from loregarden.services.operations.integration_branch_repairs import INTEGRATION_BRANCH_REPAIRS
 from loregarden.services.operations.intervention_operations import INTERVENTION_OPERATIONS
 from loregarden.services.operations.memory_discredit import MEMORY_DISCREDIT
 from loregarden.services.operations.memory_operations import MEMORY_OPERATIONS
@@ -50,6 +53,7 @@ from loregarden.services.operations.ux_answers_operations import UX_ANSWERS_OPER
 from loregarden.services.operations.version_operations import VERSION_OPERATIONS
 from loregarden.services.operations.visual_qa_operations import VISUAL_QA_OPERATIONS
 from loregarden.services.operations.workspace_operations import WORKSPACE_OPERATIONS
+from loregarden.services.operations.worktree_setup_operations import WORKTREE_SETUP_OPERATIONS
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import event
@@ -75,15 +79,19 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *DOCKER_CAPACITY_OPERATIONS,
         *PUSH_FOOTPRINT_OPERATIONS,
         *FALLBACK_CHAIN_OPERATIONS,
+        *WORKTREE_SETUP_OPERATIONS,
+        *CANARY_PURGE_OPERATIONS,
         *DISK_OPERATIONS,
         *INTERVENTION_OPERATIONS,
         *VERSION_OPERATIONS,
+        *CANARY_OPERATIONS,
         *REVIEW_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
         *ORGANIZATION_OPERATIONS,
         *WORKSPACE_OPERATIONS,
         *TICKET_WRITES,
         *PULL_REQUEST_MERGES,
+        *INTEGRATION_BRANCH_REPAIRS,
         *OPERATOR_QUESTIONS,
         *OPERATOR_RELAY,
         *ASSERTED_CLAIMS,

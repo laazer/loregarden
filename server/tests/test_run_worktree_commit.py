@@ -7,6 +7,7 @@ the files land would refuse, or explains why it did not.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -22,7 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
-from loregarden.services.run_worktree_commit import (
+from loregarden.services.runs.run_worktree_commit import (
     WorktreeCommitSkip,
     commit_succeeded_run_worktree,
 )
@@ -212,6 +213,46 @@ def test_failed_run_status_does_not_commit(session, repo: Path):
     assert (tree / _TRACKED).read_text() == _EDIT
 
 
+def test_the_write_lock_is_not_held_while_the_workspace_hooks_run(session, repo: Path, isolated_db):
+    """`git commit` runs the workspace's hooks, for tens of seconds in loregarden's own.
+
+    Run completion reaches this commit with the run's own writes flushed, so
+    SQLite's single write lock was held across the hooks, and every other
+    writer timed out at 30 s behind it (2026-12-10: a gate's lease release, and
+    with it the canary's orchestration). The hook here is such a writer.
+    """
+    workspace = _workspace(session, repo)
+    ticket = _ticket(session, workspace, commit=True)
+    tree, run = _cut_tree(session, workspace, ticket)
+    run.status = RunStatus.SUCCEEDED
+    session.add(run)
+    session.commit()
+    _dirty(tree)
+    run.next_stage_notes = "written before the commit"
+    session.add(run)
+    session.flush()
+    database = isolated_db.url.database
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(
+        f"#!{sys.executable}\n"
+        "import sqlite3, sys\n"
+        f"db = sqlite3.connect({database!r}, timeout=1)\n"
+        "try:\n"
+        "    db.execute('CREATE TABLE IF NOT EXISTS hook_probe (x)')\n"
+        "    db.commit()\n"
+        "except sqlite3.OperationalError as exc:\n"
+        "    sys.exit(f'hook could not write: {exc}')\n"
+    )
+    hook.chmod(0o755)
+
+    result = commit_succeeded_run_worktree(session, ticket, run)
+
+    assert result.error == ""
+    assert result.committed is True
+    with Session(isolated_db) as other:
+        assert other.get(AgentRun, run.id).next_stage_notes == "written before the commit"
+
+
 def test_git_valueerror_sets_error_and_is_not_raised(session, repo: Path):
     """R1.2 / AC4: git ValueError → error set, not raised."""
     workspace = _workspace(session, repo)
@@ -247,7 +288,7 @@ def test_leftover_dirt_after_false_sets_error(session, repo: Path):
     _dirty(tree)
 
     with patch(
-        "loregarden.services.run_worktree_commit.commit_paths_in",
+        "loregarden.services.runs.run_worktree_commit.commit_paths_in",
         return_value=False,
     ):
         result = commit_succeeded_run_worktree(session, ticket, run)
@@ -320,7 +361,7 @@ def test_uncommitted_at_landing_runtimeerror_sets_error(session, repo: Path):
     session.commit()
 
     with patch(
-        "loregarden.services.run_worktree_commit.uncommitted_at_landing",
+        "loregarden.services.runs.run_worktree_commit.uncommitted_at_landing",
         side_effect=RuntimeError("git ls-files failed in the ticket worktree"),
     ):
         result = commit_succeeded_run_worktree(session, ticket, run)
@@ -396,7 +437,7 @@ def test_missing_workspace_skips_not_ticket_worktree(session, repo: Path):
     _dirty(tree)
 
     with patch(
-        "loregarden.services.run_worktree_commit.workspace_for_ticket",
+        "loregarden.services.runs.run_worktree_commit.workspace_for_ticket",
         return_value=None,
     ):
         result = commit_succeeded_run_worktree(session, ticket, run)
@@ -461,7 +502,7 @@ def test_live_writer_beats_uncommitted_runtimeerror(session, repo: Path):
     _dirty(tree)
 
     with patch(
-        "loregarden.services.run_worktree_commit.uncommitted_at_landing",
+        "loregarden.services.runs.run_worktree_commit.uncommitted_at_landing",
         side_effect=RuntimeError("git ls-files failed in the ticket worktree"),
     ):
         result = commit_succeeded_run_worktree(session, ticket, run)

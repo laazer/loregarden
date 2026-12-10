@@ -23,6 +23,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     GithubSyncSettings,
@@ -150,18 +151,6 @@ def _tick() -> dict[str, str]:
         return run_due_syncs(session)
 
 
-async def run_github_sync_loop(tick_seconds: float) -> None:
-    """Run due workspace syncs every `tick_seconds` until cancelled."""
-    while True:
-        try:
-            await asyncio.sleep(tick_seconds)
-            await asyncio.to_thread(_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point
-            logger.exception("GitHub sync scheduler tick failed; continuing")
-
-
 def start_github_sync_loop(tick_seconds: float | None = None) -> asyncio.Task | None:
     """Start the scheduler, or return None when the tick disables it."""
     if tick_seconds is None:
@@ -169,4 +158,6 @@ def start_github_sync_loop(tick_seconds: float | None = None) -> asyncio.Task | 
     if tick_seconds <= 0:
         logger.info("GitHub sync scheduler disabled (tick=%s)", tick_seconds)
         return None
-    return asyncio.create_task(run_github_sync_loop(tick_seconds))
+    return asyncio.create_task(
+        run_every(tick_seconds, _tick, logger=logger, what="GitHub sync scheduler tick")
+    )

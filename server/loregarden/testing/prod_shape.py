@@ -37,6 +37,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.artifact_records import (
     RUN_CONTEXT_ARTIFACT_TITLE,
     run_log_artifact_title,
@@ -55,6 +56,7 @@ from loregarden.testing.prod_shape_activity import (
     add_activity,
     add_agent_outcomes,
 )
+from loregarden.testing.prod_shape_canaries import MEASURED_NIGHTS, add_canary_shape
 from loregarden.testing.prod_shape_cycles import CycleSummary, add_cycle_history
 from loregarden.testing.prod_shape_fallback import add_fallback_shape
 from loregarden.testing.prod_shape_findings import add_invariant_findings
@@ -262,6 +264,8 @@ class ProdShapeSummary(BaseModel):
     survey_sources: int
     #: Merge queue entries on loregarden (`prod_shape_merge_queue`).
     merge_queue_entries: int
+    #: Nightly canary rows across the workspaces (`prod_shape_canaries`).
+    canary_nights: int
     #: Attempt history for the finished pieces, which is what makes the cycle
     #: unit measurable over the scenario (`prod_shape_cycles`).
     cycles: CycleSummary
@@ -554,6 +558,13 @@ def build_prod_shape(
         queue_roots,
         prod_shape_id,
     )
+    kept = next((id_, ext) for s, id_, ext, _st, _p in all_tickets if s == PRIMARY_WORKSPACE)
+    canary_nights = add_canary_shape(
+        session,
+        {slug: make_workspace(session, slug=slug).id for slug in MEASURED_NIGHTS},
+        kept,
+        prod_shape_id,
+    )
     # Last: other shapes look for a ticket that holds nothing yet.
     findings += add_invariant_findings(session, all_tickets, prod_shape_id)
     return ProdShapeSummary(
@@ -573,6 +584,7 @@ def build_prod_shape(
         tree=tree,
         survey_sources=survey_sources,
         merge_queue_entries=merge_queue_entries,
+        canary_nights=canary_nights,
         cycles=cycles,
     )
 
@@ -611,7 +623,7 @@ def _add_landings(session: Session, tickets: list) -> int:
 
 
 def _add_findings(session: Session, tickets: list, rng: random.Random) -> int:
-    finished = [t for t in tickets if t[3] in (TicketState.DONE, TicketState.WONT_DO)]
+    finished = [t for t in tickets if t[3] in CLOSED_TICKET_STATES]
     live = [t for t in tickets if t[3] in (TicketState.IN_PROGRESS, TicketState.BLOCKED)]
     # Several findings per ticket, one per (condition, stage) — the upsert key.
     targets = [finished[i % 34] for i in range(CALIBRATION.findings_on_finished)] + [

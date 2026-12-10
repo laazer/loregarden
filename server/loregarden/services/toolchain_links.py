@@ -33,13 +33,77 @@ logger = logging.getLogger(__name__)
 _DEPENDENCY_DIR = "node_modules"
 _MANIFEST = "package.json"
 
-#: A tree's projects, by the commit its HEAD names. Every read of a ticket tree
+#: A tracked template beside which a project keeps its ignored, local `.env`
+#: (loremaker's `.env.tmpl` and `client/.env.tmpl`). The `.env` holds this
+#: machine's settings and secrets, so a tree links the parent's one file rather
+#: than copying it: nothing secret is duplicated, and a ticket's agent and gates
+#: read the same configuration the checkout runs with.
+_ENV_TEMPLATES = (".env.tmpl", ".env.template", ".env.example", ".env.sample")
+_ENV_FILE = ".env"
+
+#: Every manifest-like file a tree's provisioning asks about, listed in ONE
+#: `git ls-files`: node projects (`package.json`), `.env` templates, and the
+#: Python manifests `worktree_environment` installs from. One listing serves all
+#: three, so provisioning a tree costs the single call `dependency_dirs` always
+#: cost; three separate listings broke the per-stage git ceiling
+#: (`test_stage_git_snapshot`).
+_PYTHON_MANIFESTS = ("pyproject.toml", "uv.lock", "poetry.lock", ".python-version")
+_TRACKED_NAMES = (_MANIFEST, *_ENV_TEMPLATES, *_PYTHON_MANIFESTS)
+
+#: That listing, by the commit the tree's HEAD names. Every read of a ticket tree
 #: asks which of its paths are loregarden's links, and every stage hands a tree
-#: out, so naming the projects must not cost a git call each time. The index is
-#: no key: each stage's snapshot rewrites it. One entry per tree: its last
-#: answer replaces its earlier ones. A package.json staged but not committed
-#: is therefore a project from the commit that carries it, not before.
-_PROJECTS_BY_TREE: dict[str, tuple[str, tuple[str, ...]]] = {}
+#: out, so it must not cost a git call each time. The index is no key: each
+#: stage's snapshot rewrites it. One entry per tree: its last answer replaces
+#: its earlier ones. A manifest staged but not committed is therefore listed
+#: from the commit that carries it, not before.
+_MANIFESTS_BY_TREE: dict[str, tuple[str, tuple[str, ...]]] = {}
+
+
+class ManifestListingFailed(RuntimeError):
+    """git could not list a tree's tracked manifests, so nothing about them is known."""
+
+
+def tracked_manifests(tree: Path) -> tuple[str, ...]:
+    """``tree``'s tracked manifests (`_TRACKED_NAMES`), relative to it, outside ``node_modules``.
+
+    Raises `ManifestListingFailed` when git cannot answer: "could not tell" must
+    not read as "there are none".
+    """
+    head = _head_commit(tree)
+    cached = _MANIFESTS_BY_TREE.get(str(tree))
+    if head and cached is not None and cached[0] == head:
+        return cached[1]
+    specs = [spec for name in _TRACKED_NAMES for spec in (name, f":(glob)**/{name}")]
+    done = run_git(
+        ["ls-files", "-z", "--", *specs],
+        cwd=str(tree),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode != 0:
+        raise ManifestListingFailed(
+            f"git ls-files failed in {tree}: {(done.stderr or '').strip()[:400]}"
+        )
+    listed = tuple(
+        sorted(
+            path
+            for path in done.stdout.split("\0")
+            if path and _DEPENDENCY_DIR not in Path(path).parts
+        )
+    )
+    if head:
+        _MANIFESTS_BY_TREE[str(tree)] = (head, listed)
+    return listed
+
+
+def _named(tree: Path, names: tuple[str, ...], what: str) -> list[str] | None:
+    try:
+        listed = tracked_manifests(tree)
+    except ManifestListingFailed as exc:
+        logger.warning("%s; its %s are neither linked nor told from its work", exc, what)
+        return None
+    return [path for path in listed if Path(path).name in names]
 
 
 def dependency_dirs(tree: Path) -> list[str]:
@@ -51,35 +115,34 @@ def dependency_dirs(tree: Path) -> list[str]:
     that cannot answer names no project, with a warning, so the gate it would
     have served reports for itself.
     """
-    head = _head_commit(tree)
-    cached = _PROJECTS_BY_TREE.get(str(tree))
-    if head and cached is not None and cached[0] == head:
-        return list(cached[1])
-    done = run_git(
-        ["ls-files", "-z", "--", _MANIFEST, f":(glob)**/{_MANIFEST}"],
-        cwd=str(tree),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if done.returncode != 0:
-        logger.warning(
-            "git ls-files failed in %s; its node dependencies are neither linked nor "
-            "told from its work: %s",
-            tree,
-            (done.stderr or "").strip()[:400],
-        )
+    manifests = _named(tree, (_MANIFEST,), "node dependencies")
+    if manifests is None:
         return []
-    projects = tuple(
-        sorted(
-            str(Path(manifest).parent / _DEPENDENCY_DIR)
-            for manifest in done.stdout.split("\0")
-            if manifest and _DEPENDENCY_DIR not in Path(manifest).parts
-        )
-    )
-    if head:
-        _PROJECTS_BY_TREE[str(tree)] = (head, projects)
-    return list(projects)
+    return sorted(str(Path(manifest).parent / _DEPENDENCY_DIR) for manifest in manifests)
+
+
+def env_files(tree: Path) -> list[str]:
+    """Where ``tree``'s projects keep a local ``.env``, relative to it: beside a tracked template.
+
+    A git that cannot answer names none, with a warning, so whatever needed the
+    file reports for itself.
+    """
+    templates = _named(tree, _ENV_TEMPLATES, ".env files")
+    if templates is None:
+        return []
+    return sorted({str(Path(template).parent / _ENV_FILE) for template in templates})
+
+
+def git_dir(tree: Path) -> Path | None:
+    """``tree``'s own git directory, read from its ``.git`` without asking git; None if unreadable."""
+    try:
+        dot_git = tree / ".git"
+        if not dot_git.is_file():
+            return dot_git if dot_git.is_dir() else None
+        named = Path(dot_git.read_text(encoding="utf-8").strip().removeprefix("gitdir: "))
+    except OSError:  # silent-ok: None is the answer, and every caller logs what it then skips
+        return None
+    return named if named.is_absolute() else tree / named
 
 
 def _head_commit(tree: Path) -> str:
@@ -87,12 +150,10 @@ def _head_commit(tree: Path) -> str:
 
     "" only costs the cache: the caller asks git, which answers for itself.
     """
+    gitdir = git_dir(tree)
+    if gitdir is None:
+        return ""
     try:
-        dot_git = tree / ".git"
-        gitdir = dot_git
-        if dot_git.is_file():
-            named = Path(dot_git.read_text(encoding="utf-8").strip().removeprefix("gitdir: "))
-            gitdir = named if named.is_absolute() else tree / named
         head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
         if not head.startswith("ref: "):
             return head
@@ -124,24 +185,55 @@ def link_ignored_toolchains(repo_path: Path, worktree_path: Path) -> None:
     first, so blobert's `asset_generation/web/frontend` gate refused every
     commit in a ticket tree, where no agent could run `npm ci` to fix it.
 
+    Each project's ignored local ``.env`` (see `_ENV_TEMPLATES`) is linked the
+    same way, so a loremaker tree reads the settings its checkout runs with.
+
     Best-effort: a project the parent has not installed, a link that cannot be
     made, or a directory the ticket already has are all fine and leave the gate
     to report for itself.
     """
     for relative in dependency_dirs(worktree_path):
         source = repo_path / relative
-        target = worktree_path / relative
-        if not source.is_dir() or os.path.lexists(target):
-            continue
-        try:
-            target.symlink_to(source, target_is_directory=True)
-        except OSError:
-            logger.warning(
-                "Could not link %s into worktree %s; gates needing it will report unavailable",
-                relative,
-                worktree_path,
-                exc_info=True,
-            )
+        if source.is_dir():
+            _link(source, worktree_path / relative, relative, worktree_path)
+    for relative in env_files(worktree_path):
+        source = repo_path / relative
+        if source.is_file() and _ignored_in(repo_path, relative):
+            _link(source, worktree_path / relative, relative, worktree_path)
+
+
+def _link(source: Path, target: Path, relative: str, worktree_path: Path) -> None:
+    if os.path.lexists(target):
+        return
+    try:
+        target.symlink_to(source, target_is_directory=source.is_dir())
+    except OSError:
+        logger.warning(
+            "Could not link %s into worktree %s; whatever needs it will report unavailable",
+            relative,
+            worktree_path,
+            exc_info=True,
+        )
+
+
+def _ignored_in(repo_path: Path, relative: str) -> bool:
+    """Whether the parent ignores ``relative``: a tracked or merely untracked `.env` is not ours to link."""
+    done = run_git(
+        ["check-ignore", "-q", "--", relative],
+        cwd=str(repo_path),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    # 0 ignored, 1 not ignored; anything else is git failing, which links nothing.
+    if done.returncode > 1:
+        logger.warning(
+            "git check-ignore failed in %s for %s; it is not linked into the tree: %s",
+            repo_path,
+            relative,
+            (done.stderr or "").strip()[:400],
+        )
+    return done.returncode == 0
 
 
 def own_toolchain_links(tree: Path) -> frozenset[str]:
@@ -151,6 +243,8 @@ def own_toolchain_links(tree: Path) -> frozenset[str]:
     discounts nothing, so the link is reported as before: "could not tell" must
     not read as "not the ticket's".
     """
+    # The `.env` links are not counted: one is made only where the parent
+    # ignores the file, and the tree shares those rules, so git never lists it.
     linked = [path for path in dependency_dirs(tree) if os.path.islink(tree / path)]
     if not linked:
         return frozenset()

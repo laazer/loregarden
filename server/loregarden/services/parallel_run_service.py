@@ -29,7 +29,7 @@ class ParallelRunService:
         self.session = session
         self.orchestration = OrchestrationService(session)
 
-    async def create_parallel_run(
+    def create_parallel_run(
         self,
         ticket: Ticket,
         *,
@@ -67,7 +67,7 @@ class ParallelRunService:
             }
         """
         from loregarden.services.parallel_queue import ParallelQueueService
-        from loregarden.services.run_service import schedule_agent_run
+        from loregarden.services.runs.run_service import schedule_agent_run
 
         try:
             queue_service = ParallelQueueService(self.session)
@@ -85,7 +85,7 @@ class ParallelRunService:
                 timeout_seconds=timeout_seconds,
             )
 
-            queue_result = await queue_service.queue_run(
+            queue_result = queue_service.queue_run(
                 workspace_id=ticket.workspace_id,
                 ticket_id=ticket.id,
                 run_id=run.id,

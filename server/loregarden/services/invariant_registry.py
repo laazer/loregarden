@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.answered_question_blocks import ANSWERS_OUTRANK_THE_ASKING_RUN
 from loregarden.services.block_cause import BLOCK_REASONS_NAME_A_CAUSE
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
@@ -55,6 +56,10 @@ from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
 from loregarden.services.external_run_boundary import EXTERNAL_RUNS_RECORD_THEIR_START
+from loregarden.services.fanout_attempt_invariant import (
+    FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
+    SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
+)
 from loregarden.services.finding_placement_checks import (
     follow_ups_under_their_source,
     unrecorded_children_of_a_run,
@@ -73,6 +78,7 @@ from loregarden.services.landing_refused import landings_retried_on_refused_tips
 from loregarden.services.landing_repair_invariant import FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN
 from loregarden.services.landing_survival_checks import landings_lost_from_their_branch
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
+from loregarden.services.launch_length_invariant import NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH
 from loregarden.services.learning_ledger_invariants import (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
@@ -94,6 +100,7 @@ from loregarden.services.parallel_queue import (
     release_slot,
 )
 from loregarden.services.parent_gate_dispatch import PARENTS_RUN_THEIR_OWED_GATE
+from loregarden.services.parked_gate_sign_off import PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS
 from loregarden.services.parked_stage_resume import rerun_unasked_awaits, resume_stranded_stages
 from loregarden.services.pre_spawn_failure_invariant import (
     BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
@@ -110,19 +117,20 @@ from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_w
 from loregarden.services.queued_override_invariant import QUEUED_OVERRIDES_APPLY
 from loregarden.services.reference_survey.invariants import (
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
 )
 from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_IN_LOREGARDEN
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
-from loregarden.services.run_ending_invariants import (
+from loregarden.services.runs.run_ending_invariants import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNS_COMPLETE_ONCE,
 )
-from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
-from loregarden.services.run_output_sweep import SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES
-from loregarden.services.run_service import settle_stranded_stages
-from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
+from loregarden.services.runs.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
+from loregarden.services.runs.run_output_sweep import SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES
+from loregarden.services.runs.run_service import settle_stranded_stages
+from loregarden.services.runs.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 from loregarden.services.scope_invariants import (
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
@@ -139,9 +147,12 @@ from loregarden.services.start_key_invariants import (
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
 )
 from loregarden.services.stopped_run_invariant import STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT
+from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
+from loregarden.services.superseded_decision_cards import SPENT_REPORTS_RAISE_NO_OPEN_DECISION
 from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
+from loregarden.services.symbol_map.contents import UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED
 from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTITIONS_RETIRE
 from loregarden.services.symbol_map.partitions import (
     orphaned_partitions,
@@ -179,6 +190,8 @@ from loregarden.services.unresolved_ledger import (
 )
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
+from loregarden.services.ux_answers_revisions import NEWEST_DESIGN_OUTPUT_IS_READ
+from loregarden.services.waiting_approval_invariant import FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL
 from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
 from loregarden.services.workspace_repo_invariant import LIVE_WORKSPACES_HAVE_REAL_REPOS
 from loregarden.services.workspace_slug_invariant import (
@@ -1360,6 +1373,7 @@ ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
 
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
+    NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
@@ -1394,6 +1408,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     SURVEY_CARDS_CLOSE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
+    SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
     TICKET_BRANCHES_HOLD_HISTORY,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
@@ -1408,6 +1423,8 @@ INVARIANTS: tuple[Invariant, ...] = (
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     AWAITING_STAGES_ARE_ASKED,
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
+    # After the orphan sweep, which settles a still-active run; this takes failed ones.
+    FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES,
     HELD_TICKETS_RESUME,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
@@ -1441,9 +1458,14 @@ INVARIANTS: tuple[Invariant, ...] = (
     ORCHESTRATIONS_NAME_THEIR_STAGE,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,
+    # After the stale-card close, so a gate whose stage moved on is closed, not signed.
+    PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
+    SPENT_REPORTS_RAISE_NO_OPEN_DECISION,
+    ANSWERS_OUTRANK_THE_ASKING_RUN,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
@@ -1460,4 +1482,8 @@ INVARIANTS: tuple[Invariant, ...] = (
     IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
+    UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
+    NEWEST_DESIGN_OUTPUT_IS_READ,
+    FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
+    SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
 )

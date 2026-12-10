@@ -26,7 +26,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.parallel_queue import ParallelQueueService
 from loregarden.services.queue_status import build_queue_status
-from loregarden.services.run_duration_stats import (
+from loregarden.services.runs.run_duration_stats import (
     load_duration_stats,
     project_clear_time,
     project_lane_waits,

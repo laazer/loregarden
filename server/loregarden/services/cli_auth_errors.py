@@ -85,11 +85,13 @@ def _compact_cli_detail(detail: str, *, limit: int = _DETAIL_LIMIT) -> str:
 
 def format_cli_missing_hint(detail: str, exc: BaseException) -> str | None:
     """Return a fix hint when the adapter CLI binary is not on PATH."""
-    if not isinstance(exc, FileNotFoundError) and "no such file or directory" not in detail.lower():
+    missing = isinstance(exc, FileNotFoundError)  # py-org: allow-isinstance - stdlib exception
+    if not missing and "no such file or directory" not in detail.lower():
         return None
 
     binary = ""
-    if isinstance(exc, FileNotFoundError) and exc.filename:
+    # isinstance: narrows a stdlib exception
+    if isinstance(exc, FileNotFoundError) and exc.filename:  # py-org: allow-isinstance
         binary = str(exc.filename)
     else:
         match = _MISSING_BINARY.search(detail)

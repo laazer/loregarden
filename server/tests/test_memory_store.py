@@ -1499,12 +1499,8 @@ def test_memory_store_imports_nothing_from_the_symbol_map(service_368):
 
 def _write_anchor_column(graph: MemoryGraphStore, node_id: str, raw) -> None:
     """Put a value in the column that no writer in this codebase would put there."""
-    conn = graph._connect()
-    try:
+    with graph.connection() as conn:
         conn.execute("UPDATE memory_nodes SET anchors_json = ? WHERE id = ?", (raw, node_id))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 @pytest.mark.parametrize("raw", [None, "[]", "null"], ids=["null", "empty-list", "json-null"])
@@ -1575,3 +1571,25 @@ def test_anchors_survive_a_round_trip_in_the_order_they_were_written(graph_368):
     read = graph_368.get_node(node_id)
 
     assert read["anchors"] == [_OTHER_ANCHOR, _ANCHOR]
+
+
+def test_a_graph_closes_its_connection_when_each_operation_ends(tmp_path):
+    """The last connection to close checkpoints the WAL and removes it. A
+    connection left for the garbage collector kept the WAL, and wrote it into
+    the file whenever the collector happened to run."""
+    graph = MemoryGraphStore(tmp_path / "memory.db")
+    graph.upsert_node(title="Pin the retry budget", body="Two retries.", workspace_slug="lg")
+
+    assert not graph.db_path.with_name("memory.db-wal").exists()
+
+
+def test_a_graph_connection_rolls_back_a_failed_block_and_still_closes(tmp_path):
+    graph = MemoryGraphStore(tmp_path / "memory.db")
+    node_id = graph.upsert_node(title="Before", body="b", workspace_slug="lg")["id"]
+
+    with pytest.raises(RuntimeError), graph.connection() as conn:
+        conn.execute("UPDATE memory_nodes SET title = 'After' WHERE id = ?", (node_id,))
+        raise RuntimeError("abandon the block")
+
+    assert graph.get_node(node_id)["title"] == "Before"
+    assert not graph.db_path.with_name("memory.db-wal").exists()

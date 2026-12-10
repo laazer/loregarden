@@ -2,9 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { useAgentAction } from "../../lib/agentActions/useAgentAction";
+import { describeError } from "../../state/toastStore";
 import { errorDetail } from "../../utils/errorDetail";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
+import { PaneSkeleton } from "../ui/PaneSkeleton";
+import { ReferenceRepoDelete } from "./ReferenceRepoDelete";
 
 import {
   api,
@@ -105,22 +108,47 @@ export function ReferenceRepoPicker({
         Repos to scope against. Cloned once per workspace and reused by later sessions.
       </p>
 
-      {(repos.data ?? []).length > 0 && (
+      {/* Three states, which this list did not have. `reference_repos` holds 0
+          rows on live data, so it renders nothing — and it used to render
+          nothing for three indistinguishable reasons, with the fetch error
+          discarded entirely. A destructive control over a list that can be
+          silently empty-because-failed is the hazard the repo's *No silent
+          failures* rule names. */}
+      {repos.isPending ? (
+        <PaneSkeleton variant="list" rows={3} label="Loading the reference catalog…" />
+      ) : repos.isError ? (
+        <div className="studio-card-hint" role="alert" style={{ color: "var(--dgr)" }}>
+          The catalog did not load: {describeError(repos.error, "the request failed")}.
+        </div>
+      ) : (repos.data ?? []).length === 0 ? (
+        <p className="studio-card-hint">No repo is in this workspace&apos;s catalog yet — add one below.</p>
+      ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 8 }}>
           {(repos.data ?? []).map((repo) => (
-            <label
+            // The checkbox is a *sibling* of Delete, not its parent: a button
+            // nested in the <label> would toggle the tick on the way to the confirm.
+            <div
               key={repo.id}
               style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--fs-small)" }}
             >
-              <input
-                type="checkbox"
-                checked={selectedIds.includes(repo.id)}
-                disabled={disabled || !repo.cloned}
-                onChange={() => toggle(repo)}
-              />
-              <span style={{ flex: 1, minWidth: 0 }}>{repo.slug}</span>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
+                <Input
+                  type="checkbox"
+                  checked={selectedIds.includes(repo.id)}
+                  disabled={disabled || !repo.cloned}
+                  onChange={() => toggle(repo)}
+                />
+                <span style={{ flex: 1, minWidth: 0 }}>{repo.slug}</span>
+              </label>
               {!repo.cloned && <span className="ticket-draft-meta">clone missing</span>}
-            </label>
+              <ReferenceRepoDelete
+                repo={repo}
+                workspaceSlug={workspaceSlug}
+                selectedIds={selectedIds}
+                onChange={onChange}
+                disabled={disabled}
+              />
+            </div>
           ))}
         </div>
       )}

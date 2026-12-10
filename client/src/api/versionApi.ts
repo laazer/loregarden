@@ -31,7 +31,8 @@ export type FollowMainState =
   | "off_base"
   | "diverged"
   | "refused"
-  | "git_failed";
+  | "git_failed"
+  | "deps_failed";
 
 export interface RunningVersion {
   main: CommitRef | null;

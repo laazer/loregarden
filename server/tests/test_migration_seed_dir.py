@@ -69,10 +69,11 @@ def test_a_migrations_own_tests_read_the_seed_the_migration_reads(tmp_path):
     The pattern, not the one site: every module whose migration refreshes a role
     from a seed is checked, so a fix cannot land on one and leave the rest.
     """
-    from loregarden.db.versions import surface_record_roles
+    from loregarden.db.versions import gatekeeper_findings_test_rule, surface_record_roles
 
     modules = {
         "test_surface_record_roles_migration": surface_record_roles.REFRESHES,
+        "test_gatekeepers_findings_test_migration": (gatekeeper_findings_test_rule.REFRESHES),
     }
     with mock.patch.object(settings, "agent_context_dir", tmp_path / "elsewhere"):
         for module_name, refreshes in modules.items():

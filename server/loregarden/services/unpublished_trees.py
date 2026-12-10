@@ -85,7 +85,7 @@ def unpublished_trees(session: Session) -> list[UnpublishedTree]:
         try:
             found.extend(_workspace_trees(session, workspace))
         except RuntimeError as exc:
-            # silent-ok: read again on the next reconcile pass; a skipped workspace repairs nothing either
+            # read again on the next reconcile pass; a skipped workspace repairs nothing either
             logger.warning("Could not read %s's integration branches: %s", workspace.slug, exc)
     return found
 
@@ -113,7 +113,7 @@ def _workspace_trees(session: Session, workspace: Workspace) -> list[Unpublished
             if not bases or holder(repo_root, tip, bases):
                 continue
         except RuntimeError as exc:
-            # silent-ok: asked again next pass; one unreadable tip must not hide the other trees
+            # asked again next pass; one unreadable tip must not hide the other trees
             logger.warning("Could not tell whether the base holds %s: %s", branch, exc)
             continue
         found.append(UnpublishedTree(root, workspace, branch, tip, _commit_time(repo_root, tip)))

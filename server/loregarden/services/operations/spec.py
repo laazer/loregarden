@@ -120,6 +120,11 @@ class OperationId(StrEnum):
     FALLBACK_CHAIN = "fallback_chain"
     FALLBACK_CHAIN_SET = "fallback_chain_set"
     PROVIDER_UNAVAILABILITY_CLEAR = "provider_unavailability_clear"
+    #: How a workspace's fresh worktrees are provisioned (`worktree_setup_operations.py`).
+    WORKTREE_SETUP = "worktree_setup"
+    WORKTREE_SETUP_SET = "worktree_setup_set"
+    #: Clear failed nightly canaries' tickets (`canary_purge_operations.py`).
+    CANARY_PURGE = "canary_purge"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
@@ -129,6 +134,9 @@ class OperationId(StrEnum):
     INTERVENTION_METRIC = "intervention_metric"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
+    #: Nightly canary history for the Workspaces table and a dashboard (`canary_operations.py`).
+    CANARIES = "canaries"
+    WORKSPACE_CANARIES = "workspace_canaries"
     #: The `loregarden_sync_github_issues` tool, dispatching on its action.
     GITHUB_ISSUES = "github_issues"
     GITHUB_ISSUE_LINK = "github_issue_link"
@@ -150,6 +158,9 @@ class OperationId(StrEnum):
     TICKET_UPDATE = "ticket_update"
     TICKET_WORKFLOW_SET = "ticket_workflow_set"
     TICKET_PULL_REQUEST_MERGE = "ticket_pull_request_merge"
+    #: Bringing a tree's integration branch up to its base on request
+    #: (`integration_branch_repairs.py`): what a conflict card needs.
+    INTEGRATION_BRANCH_REPAIR = "integration_branch_repair"
     #: A workflow agent's question, carried on past with a default
     #: (`operator_questions.py`), and the list a ticket shows of them.
     OPERATOR_QUESTION_ASK = "operator_question_ask"

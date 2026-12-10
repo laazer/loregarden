@@ -88,8 +88,8 @@ from loregarden.services.orchestration_callbacks import OrchestrationCallbackSer
 from loregarden.services.orchestration_profile import RetryBudgetConfig
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.queue_dispatch import LaneDispatch
-from loregarden.services.run_lease import AGENT_RUN_LEASE
-from loregarden.services.run_service import RunService
+from loregarden.services.runs.run_lease import AGENT_RUN_LEASE
+from loregarden.services.runs.run_service import RunService
 from loregarden.services.stage_fanout_service import launch_fanout
 from loregarden.services.stage_parking import park_stage
 from loregarden.services.stage_retry_budget import (

@@ -32,12 +32,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from loregarden.core.background import start_in_background
 from loregarden.core.event_bus import event_bus
 from loregarden.db.session import engine
 from loregarden.models.domain import (
@@ -186,7 +186,7 @@ def check_waiting_trees(session: Session) -> list[WaitingTree]:
     for workspace in workspaces:
         try:
             due.extend(t for t in waiting_trees(session, workspace) if is_due(session, t, now=now))
-        except Exception:  # silent-ok: logged with traceback; one bad repo must not hide the others
+        except Exception:  # logged with traceback; one bad repo must not hide the others
             failures += 1
             logger.exception("Waiting-tree check failed for workspace %s", workspace.slug)
     if workspaces and failures == len(workspaces):
@@ -205,16 +205,8 @@ def schedule_check(tree: WaitingTree) -> None:
         if _RUNNING:
             return
         _RUNNING.add(tree.branch)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        run_check(tree)
-        return
     try:
-        threading.Thread(
-            target=run_check,
-            args=(tree,),
-            name=f"loregarden-waiting-tree-{tree.branch}",
-            daemon=True,
-        ).start()
+        start_in_background(run_check, (tree,), name=f"loregarden-waiting-tree-{tree.branch}")
     except RuntimeError:
         _finished(tree)
         raise

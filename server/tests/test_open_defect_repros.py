@@ -48,18 +48,12 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 from unittest.mock import patch
 
 import pytest
-from fastapi.testclient import TestClient
-from loregarden.agents.registry import UI_DESIGN_AGENT_ID
 from loregarden.config import settings
-from loregarden.main import app
-from loregarden.mcp.tool_ids import McpTool
-from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     AgentTransport,
@@ -72,22 +66,15 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import run_resupervise
 from loregarden.services.artifact_service import list_ticket_artifacts
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.gate_runner import _run_command
 from loregarden.services.process_identity import liveness, record_process_identity
-from loregarden.services.run_output_files import paths_for
+from loregarden.services.runs import run_resupervise
+from loregarden.services.runs.run_output_files import paths_for
 from loregarden.services.ticket_service import TicketService
-from loregarden.services.ux_answers import (
-    BuiltSurface,
-    amend_with_built_surface,
-    latest_ux_answers,
-    missing_ux_answers,
-)
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
-from tests.factories import make_ticket, make_workspace
 from tests.repo_paths import REPO_ROOT
 
 _SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
@@ -239,39 +226,6 @@ def test_a_failed_gate_keeps_the_finding_printed_on_stdout(
     assert "isinstance is forbidden" in result.message
 
 
-@pytest.fixture
-def queue_workspace_id(client: TestClient, isolated_db) -> str:
-    with Session(isolated_db) as session:
-        workspace = Workspace(name="queue-repro", slug="queue-repro")
-        session.add(workspace)
-        session.commit()
-        session.refresh(workspace)
-        return workspace.id
-
-
-@pytest.fixture
-def lenient_client(client: TestClient) -> TestClient:
-    """The same app (overrides and lifespan already set up by `client`), but a
-    server error comes back as a 500 response instead of raising in the test."""
-    return TestClient(app, raise_server_exceptions=False)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-queue-execution-846 — open: create takes operation_type as str, commits an "
-    "unknown value, then 500s; the stored row breaks listing",
-)
-def test_an_unknown_queue_operation_type_is_rejected_before_it_is_written(
-    lenient_client: TestClient, queue_workspace_id: str
-) -> None:
-    base = f"/api/parallel/workspace/{queue_workspace_id}/queue/operations"
-
-    created = lenient_client.post(f"{base}/create", json={"operation_type": "reorder"})
-    listing = lenient_client.get(base)
-
-    assert (created.status_code, listing.status_code) == (422, 200)
-
-
 #: The blocking message `settle_stage_after_failed_completion` wrote for
 #: lg-run-durability-679's passing test-design run on 2026-10-08, trimmed of the
 #: SQL parameters.
@@ -349,84 +303,6 @@ def test_a_run_whose_identity_could_not_be_read_is_unknown_not_gone(
 )
 def test_a_locked_database_in_run_completion_is_not_a_work_block() -> None:
     assert classify_block_message(_LOCKED_COMPLETION) is BlockKind.HARNESS
-
-
-class _CutUnderTest(NamedTuple):
-    cut: Callable[[str], str]
-    limit: int
-    marker: str
-    messages: list[tuple[str, str]]
-
-
-@pytest.fixture
-def unclosed_bracket_cut() -> _CutUnderTest:
-    """`truncate_for_storage` and the two inputs measured on 2026-10-13.
-
-    The import belongs here rather than at module scope so this repro does not
-    take the module's other six down with it.
-
-    Putting it in a *fixture* is not on its own enough, though. Measured on
-    this pytest (9.1.1): `_pytest.skipping` evaluates the xfail marker for the
-    **setup** report too, so a fixture error is absorbed as an XFAIL exactly
-    like a call-phase one, and this module's docstring is wrong to say
-    otherwise. `raises=AssertionError` on the marker is what closes it —
-    anything that is not this repro's own assertion, such as the ImportError
-    raised while `services/hold_line.py` does not exist yet, reports FAILED.
-    """
-    from loregarden.services.hold_line import (
-        CUT_MARKER,
-        ERROR_MESSAGE_LIMIT,
-        truncate_for_storage,
-    )
-
-    return _CutUnderTest(
-        truncate_for_storage,
-        ERROR_MESSAGE_LIMIT,
-        CUT_MARKER,
-        [
-            ("traceback", "Traceback: payload={'a': [1, 2" + ", more" * 400),
-            ("hold line", "Child ticket waiting [unclosed " + "word " * 600),
-        ],
-    )
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "unfiled — open: surfaced by lg-milestone-that-919's test-break stage, measured "
-        "against a reference implementation of its R2 algorithm. `loregarden_create_ticket` "
-        "is refused to orchestrated pipeline agents (a9-create-ticket-mcp-tool), so the "
-        "finding lives here and in that stage's artifact until a person files it. R2 step 3 "
-        "requires the cut index to satisfy `message[:i].count('[') == message[:i].count(']')`. "
-        "An unclosed `[` inside the keep window makes every later index fail that test, so the "
-        "cut falls back to the separator before the bracket opened and 2430 characters become "
-        "31. A stray `]` is harmless; the asymmetry is in the equality. It is not an unmet "
-        "919 criterion — R2-AC2 and R2-AC3 both hold — but `truncate_for_storage` is reached "
-        "by every terminal orchestration message (919 risk K8), and tracebacks and gate "
-        "output carry brackets."
-    ),
-)
-def test_a_long_message_with_an_unclosed_bracket_keeps_most_of_itself(
-    unclosed_bracket_cut: _CutUnderTest,
-) -> None:
-    """The correct behaviour: the bracket rule is a preference, so an input it
-    cannot satisfy loses a clause, not the message. The invariants 919's R2
-    established are asserted alongside it, so a fix cannot buy the length back
-    by dropping the bound or the marker.
-    """
-    under_test = unclosed_bracket_cut
-
-    for label, message in under_test.messages:
-        assert len(message) > under_test.limit, label
-        result = under_test.cut(message)
-
-        assert len(result) <= under_test.limit, label
-        assert result.endswith(under_test.marker), label
-        assert message.startswith(result[: -len(under_test.marker)]), label
-        assert len(result) > under_test.limit // 2, (
-            f"{label}: the cut kept {len(result)} of {under_test.limit} characters"
-        )
 
 
 class _ShortenedRow(NamedTuple):
@@ -897,7 +773,7 @@ def planted_terminal_unknown_run(db_session: Session) -> AgentRun:
     from datetime import datetime, timedelta, timezone
 
     from loregarden.models.domain import RunUsageStatus
-    from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
+    from loregarden.services.runs.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 
     since = TERMINAL_RUNS_HAVE_A_USAGE_STATUS.since
     created = datetime(since.year, since.month, since.day, tzinfo=timezone.utc) + timedelta(hours=1)
@@ -924,7 +800,7 @@ def test_usage_status_invariant_detects_a_planted_terminal_unknown(
     db_session: Session, planted_terminal_unknown_run: AgentRun
 ) -> None:
     """AC6/AC8: detector reports a terminal UNKNOWN row created at/after since."""
-    from loregarden.services.run_usage_invariant import terminal_runs_without_a_usage_status
+    from loregarden.services.runs.run_usage_invariant import terminal_runs_without_a_usage_status
 
     violations = terminal_runs_without_a_usage_status(db_session)
     assert any(v.subject_id == planted_terminal_unknown_run.id for v in violations)
@@ -1031,115 +907,3 @@ def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
     fixture, warnings = oneshot_recorder_raises
     assert fixture.run.status is RunStatus.SUCCEEDED
     assert any("boom" in w or "usage" in w.lower() for w in warnings)
-
-
-# ---- lg-carry-product-3025: a re-recorded design output is shadowed by an amendment ----
-#
-# `latest_ux_answers` takes `max(revision, created_at)` (R9 of lg-carry-product-2709), and
-# `revision` is raised only by `amend_with_built_surface`. `_record_ux_answers` cannot set it
-# — `revision` is in neither `_ANSWER_FIELDS` nor `_SECTION_FIELDS` — so every design output is
-# stored at 0 and loses to any existing amendment forever. The `ui-design` stage is then refused
-# on an omission it has already corrected, with no tool that can raise its row's revision.
-
-
-class _ShadowedRecord(NamedTuple):
-    session: Session
-    ticket: Ticket
-    corrected_target: str
-
-
-_A_DESIGN_OUTPUT = {
-    "question": "Which tickets need me now, and why?",
-    "action": "Open the ticket the row names",
-    "real_data": "2286 open work items on the sandbox snapshot",
-    "state_copy": [
-        {"state": "loading", "copy": "a skeleton of three rows", "live_controls": ["Cancel"]},
-        {
-            "state": "empty",
-            "copy": "Nothing needs you; land a ticket to see one",
-            "live_controls": ["nothing is interactive in the empty state"],
-        },
-        {"state": "error", "copy": "Could not load work items", "live_controls": ["Retry"]},
-        {"state": "in_flight", "copy": "Saving...", "live_controls": ["Cancel"]},
-        {
-            "state": "keyboard",
-            "copy": "Tab reaches the filter, Escape leaves",
-            "live_controls": ["filter"],
-        },
-    ],
-    "error_state": {
-        "draft_survives": True,
-        "retry_offered": True,
-        "dismissible": True,
-        "recovery_destination": "the Work items page",
-    },
-    "mode": "read",
-    "global_system_effect": "scoped_adaptation",
-    "global_system_note": "Scoped to this page; approved by the operator at revision 3.",
-}
-
-
-@pytest.fixture
-def shadowed_design_output(db_session: Session) -> _ShadowedRecord:
-    """Record a design output, amend it, then re-record the design output corrected.
-
-    Built here rather than in the test body: `xfail` absorbs call-phase failures, so a
-    repro whose setup broke would report XFAIL and prove nothing (see this module's rules).
-    """
-    workspace = make_workspace(db_session, slug="shadowed-ux")
-    ticket = make_ticket(db_session, workspace_id=workspace.id, external_id="lg-shadowed-ux-1")
-
-    def record(arguments: dict) -> None:
-        execute_tool(db_session, McpTool.RECORD_UX_ANSWERS.value, arguments)
-
-    corrected = "client/src/pages/WorkItems.tsx"
-
-    # 1. The design stage records, with a primary_target `missing_ux_answers` refuses.
-    record({"ticket_id": ticket.external_id, **_A_DESIGN_OUTPUT, "primary_target": "/wrong.tsx"})
-    # 2. The visual lane amends that record: revision 1.
-    amend_with_built_surface(
-        db_session,
-        ticket,
-        BuiltSurface.model_validate(
-            {
-                "recorded_from": corrected,
-                "measured_values": [{"name": "content max width", "value": "90rem"}],
-                "disposition": "ship",
-            }
-        ),
-    )
-    # 3. Rerouted to ui-design, the design stage re-records with the target corrected.
-    record({"ticket_id": ticket.external_id, **_A_DESIGN_OUTPUT, "primary_target": corrected})
-    return _ShadowedRecord(db_session, ticket, corrected)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-carry-product-3025 — open: _record_ux_answers cannot set `revision`, so a design "
-        "output re-recorded after an amendment is stored at 0 and never becomes latest"
-    ),
-)
-def test_a_rerecorded_design_output_outranks_an_earlier_amendment(
-    shadowed_design_output: _ShadowedRecord,
-) -> None:
-    """The design stage's newest output is what `latest_ux_answers` returns."""
-    session, ticket, corrected = shadowed_design_output
-    latest = latest_ux_answers(session, ticket)
-    assert latest is not None
-    assert latest.primary_target == corrected
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lg-carry-product-3025 — open: the shadowed row keeps the refused primary_target, so "
-        "missing_ux_answers refuses an omission the design stage has already corrected"
-    ),
-)
-def test_missing_ux_answers_stops_refusing_a_corrected_design_output(
-    shadowed_design_output: _ShadowedRecord,
-) -> None:
-    """A stage that did the right thing is not refused for the row it replaced."""
-    session, ticket, _corrected = shadowed_design_output
-    assert missing_ux_answers(session, ticket, agent_id=UI_DESIGN_AGENT_ID) == ""

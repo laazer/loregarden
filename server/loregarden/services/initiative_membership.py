@@ -26,6 +26,7 @@ from loregarden.models.domain import (
     Ticket,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.hierarchy_service import descendants_by_root
 from loregarden.services.initiative_coverage import initiative_coverage, initiative_roots
 from loregarden.services.initiative_service import (
@@ -36,7 +37,6 @@ from loregarden.services.initiative_service import (
 )
 from loregarden.services.sql_like import like_contains
 from loregarden.services.ticket_rollup import reconcile_lineage
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from sqlmodel import Session, col, select
 
 #: Most rows the "add a ticket" search returns.
@@ -170,12 +170,12 @@ def member_candidates(
     # Open work first, then resolved to fill — each half in priority order.
     picked = list(
         session.exec(
-            query.where(col(Ticket.state).not_in(list(RESOLVED_STATES))).limit(CANDIDATE_LIMIT)
+            query.where(col(Ticket.state).not_in(list(CLOSED_TICKET_STATES))).limit(CANDIDATE_LIMIT)
         ).all()
     )
     if len(picked) < CANDIDATE_LIMIT:
         picked += session.exec(
-            query.where(col(Ticket.state).in_(list(RESOLVED_STATES))).limit(
+            query.where(col(Ticket.state).in_(list(CLOSED_TICKET_STATES))).limit(
                 CANDIDATE_LIMIT - len(picked)
             )
         ).all()

@@ -313,7 +313,10 @@ def _tail(path: Path) -> list[str]:
             return [
                 _ANSI.sub("", line.rstrip("\n")) for line in deque(handle, maxlen=LOG_TAIL_LINES)
             ]
-    except FileNotFoundError:  # silent-ok: no launch has written a log yet; status shows none
+    except FileNotFoundError:
+        # `launch()` writes the log before it registers the launch, so a missing
+        # file here means it was removed under a live launch.
+        logger.warning("review launch log %s is missing; status shows no output", path)
         return []
 
 

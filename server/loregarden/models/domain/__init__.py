@@ -16,8 +16,6 @@ from loregarden.models.domain.chat_tables import *  # noqa: F401,F403
 from loregarden.models.domain.chat_wait_enums import *  # noqa: F401,F403
 from loregarden.models.domain.chat_wait_tables import *  # noqa: F401,F403
 from loregarden.models.domain.checkout_enums import *  # noqa: F401,F403
-from loregarden.models.domain.code_signal_enums import *  # noqa: F401,F403
-from loregarden.models.domain.code_signal_tables import *  # noqa: F401,F403
 from loregarden.models.domain.criterion_tables import *  # noqa: F401,F403
 from loregarden.models.domain.cycle_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.discovery_tables import *  # noqa: F401,F403
@@ -59,6 +57,7 @@ from loregarden.models.domain.provider_fallback_tables import *  # noqa: F401,F4
 from loregarden.models.domain.pull_request_enums import *  # noqa: F401,F403
 from loregarden.models.domain.queue_tables import *  # noqa: F401,F403
 from loregarden.models.domain.read_evidence_enums import *  # noqa: F401,F403
+from loregarden.models.domain.review_surface_enums import *  # noqa: F401,F403
 from loregarden.models.domain.schemas import *  # noqa: F401,F403
 from loregarden.models.domain.schemas_exit_actions import *  # noqa: F401,F403
 from loregarden.models.domain.ship_tables import *  # noqa: F401,F403

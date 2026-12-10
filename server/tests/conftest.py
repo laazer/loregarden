@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from lore_eden.testing import pytest_profile
 from loregarden import main as main_module
 from loregarden.config import settings
+from loregarden.db import write_lock_hold
 from loregarden.db.session import get_session, init_db
 from loregarden.main import BootMode, app
 from loregarden.models.domain import Workspace
@@ -42,7 +43,7 @@ from loregarden.services.memory_store import (
     MemoryGraphStore,
     ObsidianMemoryStore,
 )
-from loregarden.services.run_output_files import tmux_argv
+from loregarden.services.runs.run_output_files import tmux_argv
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, create_engine, select
 from tests.db_templates import SeededTemplate, build_schema_template, copy_database
@@ -54,13 +55,18 @@ from tests.slow_test_ceiling import register as register_slow_test_ceiling
 from tests.slow_test_ratchet import INHERITED as INHERITED_SLOW_TESTS
 from tests.source_ast import _package_trees  # noqa: F401 - registers the `package_trees` fixture
 from tests.tmux_reaper import TEST_SOCKET_PREFIX, reap_orphaned_test_servers
-from tests.worktree_helpers import seed_stage_report_contract
 
 # Every git a test runs, in-process or in a subprocess, sees CI's config, not the
 # developer's: no global identity, default branch or excludes. `run_git` keeps
-# these two variables (it scrubs only repo bindings and GIT_CONFIG_KEY_/VALUE_).
+# these two variables (it scrubs repo bindings, GIT_CONFIG_KEY_/VALUE_ and
+# GIT_CONFIG_PARAMETERS, none of which these are).
 os.environ["GIT_CONFIG_GLOBAL"] = str(Path(__file__).with_name("hermetic.gitconfig"))
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
+# A test that reaches a `git commit` while its thread holds the database write
+# lock fails, where a server only logs it: that is how a worktree commit's hooks
+# held every writer off for 849 s (`write_lock_hold.refuse_slow_work_under_write_lock`).
+write_lock_hold.REFUSE_SLOW_WORK = True
 
 _RECEIPTS = importlib.util.spec_from_file_location(
     "pass_receipt", REPO_ROOT / ".lefthook" / "scripts" / "pass_receipt.py"
@@ -96,8 +102,8 @@ def pytest_configure(config):
 _ENGINE_BINDINGS = (
     "loregarden.db.session.engine",
     "loregarden.main.engine",
-    "loregarden.services.run_service.engine",
-    "loregarden.services.run_log_stream.engine",
+    "loregarden.services.runs.run_service.engine",
+    "loregarden.services.runs.run_log_stream.engine",
     "loregarden.services.chat_thinking.engine",
     "loregarden.api.chat_turn_events.engine",
     "loregarden.services.builtin_orchestrator.engine",
@@ -107,9 +113,10 @@ _ENGINE_BINDINGS = (
     "loregarden.services.tree_publish_scheduler.engine",
     "loregarden.services.waiting_tree_check.engine",
     "loregarden.services.process_identity.engine",
-    "loregarden.services.run_cancellation.engine",
-    "loregarden.services.run_lease.engine",
+    "loregarden.services.runs.run_cancellation.engine",
+    "loregarden.services.runs.run_lease.engine",
     "loregarden.agents.executors.permission_bridge.engine",
+    "loregarden.agents.executors.approval_resolution.engine",
     "loregarden.services.triage_run_service.engine",
     "loregarden.services.branch_triage_run_service.engine",
     "loregarden.services.baxter_chat_run_service.engine",
@@ -491,6 +498,16 @@ def _no_nightly_canary(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_orphaned_temp_process_sweep(monkeypatch):
+    """The orphaned temp process sweep is off; its own tests turn it back on.
+
+    It signals real processes on the host, so a test that calls
+    `reconcile_once` would stop whatever leaked on the machine running it.
+    """
+    monkeypatch.setattr(settings, "orphaned_temp_process_sweep_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def _no_workspace_preflight(request, monkeypatch):
     """The workspace readiness hold (`readiness_gate._hold_for_workspace`) is off
     unless a test asks for it with `@pytest.mark.workspace_preflight`.
@@ -711,10 +728,6 @@ def _init_seeded_workspace_repo(repo) -> None:
     git("config", "user.email", "test@example.com")
     git("config", "user.name", "Test")
     (repo / "README.md").write_text("# test\n", encoding="utf-8")
-    # The dispatch preflight refuses a workspace with no stage-report contract,
-    # so a repo standing in for a real workspace has to carry one. Before the
-    # commit, so the tree it hands to orchestration is clean.
-    seed_stage_report_contract(repo)
     git("add", ".")
     git("commit", "-m", "init")
     settle_template(repo, env)

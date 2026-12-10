@@ -23,7 +23,7 @@ from loregarden.agents.executors.report_resume import (
     resume_for_missing_report,
 )
 from loregarden.models.domain import AgentRun, RunStatus
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.stage_report import parse_stage_report
 from tests.factories import make_workspace_ticket
 

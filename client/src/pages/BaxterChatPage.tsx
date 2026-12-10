@@ -9,6 +9,7 @@ import { ChatPanelControls } from "../components/chat/ChatPanelControls";
 import { ChatPromptRow } from "../components/chat/ChatPromptRow";
 import { ChatScopeNote } from "../components/chat/ChatScopeNote";
 import { ChatSideCard } from "../components/chat/ChatSideCard";
+import { useUnpublishedChatDelete } from "../components/chat/UnpublishedChatDeleteDialog";
 import {
   ComposerAttachButton,
   ComposerAttachmentTray,
@@ -303,6 +304,7 @@ export function BaxterChatPage() {
 
   const { scope, initiatives } = useChatScope();
   const chat = useBaxterChatSession(scope);
+  const unpublishedDelete = useUnpublishedChatDelete(chat.deleteSession);
   // A global chat spans workspaces, so it has none of its own: "" there.
   const isGlobal = isGlobalChatScope(scope);
   const workspaceSlug = chatScopeWorkspaceSlug(scope);
@@ -868,8 +870,9 @@ export function BaxterChatPage() {
           chat.openSession(id);
           setHistoryOpen(false);
         }}
-        onDeleteSession={(id) => void chat.deleteSession(id)}
+        onDeleteSession={unpublishedDelete.requestDelete}
       />
+      {unpublishedDelete.dialog}
     </div>
   );
 }

@@ -344,7 +344,7 @@ def test_a_blocking_question_is_listed_holding_the_gate_and_its_answer_read_back
     assert row["default"] == OPTIONS[0] and row["options"] == OPTIONS
 
     decision_text = json.loads(asked.tool_input_json)["questions"][0]["question"]
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         ApprovalService(db_session).resolve(
             asked.id, approved=True, answers={decision_text: OPTIONS[1]}
         )
@@ -378,7 +378,7 @@ def test_a_question_that_cannot_be_answered_is_refused_naming_why(
 def test_confirming_the_default_closes_it_and_moves_nothing(db_session, ticket):
     asked = ask_operator(db_session, ticket, _request()).approval
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(db_session).resolve(asked.id, approved=True, answers={QUESTION: OPTIONS[0]})
 
     db_session.refresh(asked)
@@ -396,7 +396,7 @@ def test_an_override_sends_the_affected_stage_back_with_the_answer_bound(db_sess
     asked = ask_operator(db_session, ticket, _request(run_id=run.id)).approval
     _finish(db_session, run)
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(db_session).resolve(asked.id, approved=True, answers={QUESTION: OPTIONS[1]})
 
     db_session.refresh(ticket)
@@ -692,7 +692,7 @@ def test_the_gate_holds_unspawned_for_an_open_question_and_releases_on_the_last_
     orch.status = OrchestrationRunStatus.BLOCKED
     db_session.add(orch)
     db_session.commit()
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(db_session).resolve(asked.id, approved=True, answers={QUESTION: OPTIONS[0]})
 
     db_session.refresh(ticket)
@@ -760,7 +760,7 @@ def test_an_override_at_the_gate_hold_clears_the_gate_and_reroutes(db_session, t
     db_session.add(orch)
     db_session.commit()
 
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         ApprovalService(db_session).resolve(asked.id, approved=True, answers={QUESTION: OPTIONS[1]})
 
     db_session.refresh(ticket)
@@ -781,7 +781,7 @@ def test_ignoring_the_last_question_releases_the_gate(db_session, ticket):
     db_session.add(orch)
     db_session.commit()
 
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         ApprovalService(db_session).ignore(asked.id, reason="Either is fine for this ticket.")
 
     db_session.refresh(ticket)
@@ -849,7 +849,7 @@ def test_with_no_ticket_the_list_covers_every_open_question_in_the_workspace(db_
         db_session, ticket, _request(question="Drop the column?", confidence=QuestionConfidence.LOW)
     ).approval
     settled = ask_operator(db_session, ticket, _request(question="Rename it?")).approval
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         ApprovalService(db_session).resolve(
             settled.id, approved=True, answers={"Rename it?": OPTIONS[0]}
         )
@@ -948,7 +948,7 @@ def test_no_resolve_branch_records_the_row_and_then_fails_the_request(
     _left_pending(db_session, approval)
 
     try:
-        with patch("loregarden.services.run_service.schedule_orchestration"):
+        with patch("loregarden.services.runs.run_service.schedule_orchestration"):
             ApprovalService(db_session).resolve(
                 approval.id, approved=approved, answers=_answer_for(approval) or None
             )
@@ -986,7 +986,7 @@ def test_an_answer_on_a_closed_ticket_is_refused_and_stays_pending(db_session, t
 def test_the_same_answer_on_an_open_ticket_requeues_the_stage(db_session, ticket):
     approval = _pending_of_kind(db_session, ticket, ApprovalKind.BLOCK_DECISION)
 
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         ApprovalService(db_session).resolve(
             approval.id, approved=True, answers=_answer_for(approval)
         )

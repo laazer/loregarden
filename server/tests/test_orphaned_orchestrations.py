@@ -48,7 +48,7 @@ def booted_fixture() -> Iterator[datetime]:
     booted = _now() - timedelta(minutes=30)
     with (
         mock.patch("loregarden.services.orphaned_orchestrations.booted_at", return_value=booted),
-        mock.patch("loregarden.services.run_service.schedule_orchestration"),
+        mock.patch("loregarden.services.runs.run_service.schedule_orchestration"),
     ):
         yield booted
 

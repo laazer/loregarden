@@ -32,6 +32,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import ticket_manual_edit
 from loregarden.services.agent_group_runs import group_run_stamp
 from loregarden.services.approval_answers import record_approval_answer
@@ -61,15 +62,15 @@ from loregarden.services.orchestration_resume import resume_orchestration
 from loregarden.services.provider_fallback import clear_tried
 from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
-from loregarden.services.run_completion import (
+from loregarden.services.runs.run_completion import (
     complete_run_tail,
-    release_execution_slot,
     settle_stage_after_failed_completion,
 )
-from loregarden.services.run_errors import failure_reason
-from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_finality import claim_completion, refuse_late_completion
-from loregarden.services.run_log_stream import bootstrap_run_log
+from loregarden.services.runs.run_errors import failure_reason
+from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs.run_finality import claim_completion, refuse_late_completion
+from loregarden.services.runs.run_log_stream import bootstrap_run_log
+from loregarden.services.runs.run_slot_release import release_execution_slot
 from loregarden.services.stage_dispatch_prep import (
     consume_dispatch_waiver,
     consume_next_agent_pin,
@@ -656,7 +657,7 @@ class OrchestrationService:
         if not done_def:
             raise ValueError("Workflow has no done stage")
 
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Ticket is already {ticket.state.value}")
 
         if ticket.workflow_stage_status in (StageStatus.RUNNING, StageStatus.AWAITING):
@@ -699,6 +700,10 @@ class OrchestrationService:
         The first version hooked orchestration completion instead and found
         the ticket already done every time (lg-milestone-that-777).
         """
+        # Landing is git work (merge, verification, the gates it reserves capacity for).
+        # Whatever the caller staged is committed first, or its write lock is held
+        # across all of it; a failed landing commits the same edits with its block.
+        self.session.commit()
         if not land_before_done(self.session, ticket, instance, stages, stage_key=stage_key):
             self.session.add(ticket)
             self.session.add(instance)
@@ -783,7 +788,7 @@ class OrchestrationService:
                 and target_key == ticket.workflow_stage_key
             ):
                 raise ValueError("Current stage must complete before starting another")
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Cannot open human gate for ticket in state: {ticket.state.value}")
 
     def _park_ticket_at_gate(
@@ -895,7 +900,7 @@ class OrchestrationService:
         # clears blocking text and can flip the ticket to IN_PROGRESS, and a
         # guard that raised after it returned a 409 having already erased the
         # operator's blocking diagnosis and left the ticket started.
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Cannot start run for ticket in state: {ticket.state.value}")
 
         # A replay of a dispatch whose run is still in flight gets that run back,

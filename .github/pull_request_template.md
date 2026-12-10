@@ -2,7 +2,7 @@
 
 ## User-facing surfaces
 <!-- Required when the PR touches client/src/pages or client/src/components. The
-     "PR UX section" check fails without it. See CLAUDE.md "What it is for".
+     "PR UX section" check fails without it. See agent_context/agents/common_assets/ux_surfaces_v1.md, section 1.
      Look at the change on real data first: `task sandbox`, or `task sandbox -- --seeded`
      where the live database is out of reach. -->
 - **Question:** <what the operator asks this surface, in one sentence>

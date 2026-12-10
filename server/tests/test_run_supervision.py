@@ -28,13 +28,13 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, WorkItemType
-from loregarden.services import run_service
-from loregarden.services.run_lease import (
+from loregarden.services.runs import run_service
+from loregarden.services.runs.run_lease import (
     AGENT_RUN_LEASE,
     RunSettledBeforeStart,
     supervised,
 )
-from loregarden.services.run_service import settle_expired_agent_runs
+from loregarden.services.runs.run_service import settle_expired_agent_runs
 from loregarden.services.ticket_service import TicketService
 from sqlmodel import Session
 from tests.source_ast import parse_path

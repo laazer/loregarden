@@ -48,11 +48,26 @@ function declarations(css: string, selector: string): string[] | null {
 describe("S3.6 — the 4-line clamp is not widened", () => {
   // `var(--fs-small)` is the 12px the fence was written against, moved onto the
   // type scale (#696); the clamp itself is what stays fenced.
+  //
+  // The fence was widened once more, by exactly the one declaration AC7
+  // authorises: `white-space: pre-line` and its comment, so the board's
+  // newline-joined refusal list renders as lines instead of one run-on blob.
+  // The clamp this describe block is named for is untouched — `max-height:
+  // 5.8em`, `overflow: hidden` and `overflow-wrap: anywhere` are byte-identical
+  // to what lg-external-harness-954 froze, and `pre-line` collapses runs of
+  // spaces exactly as `normal` does, so no other toast changes. Widening the
+  // literal is the point of the test: it records what the rule is allowed to
+  // be, so the NEXT unreviewed declaration still turns it red.
   const FENCED_RULE = `.toast__message {
   margin-top: 3px;
   font-size: var(--fs-small);
   line-height: 1.45;
   color: var(--txm);
+  /* A newline-joined message (the board's refusal list) is written as lines and
+     has to render as lines; \`pre-line\` collapses runs of spaces exactly as
+     \`normal\` does, and \`.toast__path-part\`'s own \`nowrap\` still governs inside
+     path spans (lg-external-harness-954). */
+  white-space: pre-line;
   /* Server detail can be a stack-sized string; keep the toast a toast. */
   max-height: 5.8em;
   overflow: hidden;

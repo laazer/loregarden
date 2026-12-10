@@ -11,7 +11,9 @@ from loregarden.agents.cli_adapters import (
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
-from loregarden.agents.evidence_context import ticket_evidence_ledger
+from loregarden.agents.control_plane_docs import point_at_staged_docs, stage_control_plane_docs
+from loregarden.agents.evidence_context import full_suite_producer_note, ticket_evidence_ledger
+from loregarden.agents.executors.agent_spawn import AgentSpawnError
 from loregarden.agents.executors.dirty_checkout import park_on_dirty_checkout
 from loregarden.agents.executors.dispatch_warnings import (
     warn_before_run,
@@ -22,6 +24,7 @@ from loregarden.agents.executors.prompt_reports import (
     report_unresolved_thresholds,
 )
 from loregarden.agents.executors.prompt_size import record_prompt_size
+from loregarden.agents.executors.raised_run import settled_on_raise
 from loregarden.agents.executors.rework_round import prepare_round, run_round
 from loregarden.agents.executors.run_evidence import (
     record_finished_run_evidence,
@@ -79,7 +82,6 @@ from loregarden.services.cli_settings import get_ticket_orchestration_runtime
 from loregarden.services.code_map import code_map_reference
 from loregarden.services.compatibility_posture import resolve_compatibility_posture
 from loregarden.services.dispatch_key import executed_once
-from loregarden.services.evidence import FULL_SUITE_EVIDENCE_KIND, FULL_SUITE_SKILL
 from loregarden.services.exit_action_dispatch import assign_dispatch_exit_actions
 from loregarden.services.finding_bar import is_judging
 from loregarden.services.git_boundary import read_boundary, stamp_run_boundary
@@ -101,11 +103,11 @@ from loregarden.services.provider_fallback import (
 )
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.rework_resume import plan_rework_resume
-from loregarden.services.run_errors import (
+from loregarden.services.runs.run_errors import (
     RunTimeout,
     agent_timeout_message,
 )
-from loregarden.services.run_failure import (
+from loregarden.services.runs.run_failure import (
     CHECKOUT_FAILED_PREFIX,
     RUN_SETUP_FAILED_PREFIX,
     SPAWN_FAILED_PREFIX,
@@ -113,7 +115,7 @@ from loregarden.services.run_failure import (
     UNKNOWN_WORKSPACE_PREFIX,
     WORKSPACE_MISSING_PREFIX,
 )
-from loregarden.services.run_log_stream import RunLogStreamer, streams_partial_output
+from loregarden.services.runs.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.spec_snapshot import stamp_run_spec
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import VERIFY_STAGE_TYPE
@@ -240,6 +242,7 @@ class CliAgentExecutor:
         self.preflight_ledger = preflight_ledger or PreflightLedger()
 
     @executed_once
+    @settled_on_raise
     def execute(
         self,
         run: AgentRun,
@@ -477,7 +480,7 @@ class CliAgentExecutor:
                     streamer=streamer,
                     advance_workflow=advance_workflow,
                 )
-            except OSError as exc:
+            except (OSError, AgentSpawnError) as exc:  # no agent ran: the OS or tmux refused it
                 streamer.finalize(status=RunStatus.FAILED, stderr=str(exc))
                 return self.orchestration.complete_run(
                     run,
@@ -510,11 +513,13 @@ class CliAgentExecutor:
         # permission bridge runs one deadline and raises stdlib TimeoutExpired,
         # which carries no kind to read. Foreign exception, not a type switch
         # over our own models.
+        # isinstance: narrows RunTimeout | stdlib TimeoutExpired
         kind = exc.kind if isinstance(exc, RunTimeout) else None  # py-org: allow-isinstance
         msg = agent_timeout_message(exc.timeout or fallback_timeout, kind)
         streamer.finalize(status=RunStatus.FAILED, stderr=msg)
         # TimeoutExpired.output is bytes | str | None — a foreign union, not a schema.
         output = exc.output
+        # isinstance: stdlib TimeoutExpired.output is bytes|str|None
         partial_stdout = output if isinstance(output, str) else ""  # py-org: allow-isinstance
         # A killed run still touched and read things, and a partial transcript is
         # a partial record rather than no record.
@@ -722,7 +727,7 @@ class CliAgentExecutor:
         most-travelled path in the app (lg-milestone-that-918).
 
         It is lazy on purpose, not hoisted. `resolve_target_branch` is a *write*
-        (`ensure_integration_branch`, `_refresh_from_tips`, and behind them a
+        (`ensure_integration_branch`, `refresh_from_tips`, and behind them a
         blocking merge turn that files an inbox card), and three dispatch paths
         need the answer zero times — among them the dirty-park path, where the
         run never starts. Nothing resolves until a consumer asks.
@@ -890,23 +895,6 @@ class CliAgentExecutor:
             None,
         )
 
-    def _full_suite_producer_note(self, skill_name: str) -> str:
-        """Tell the stage that runs the full suite to record a green run as
-        reusable, commit-scoped evidence, or "" for any other stage.
-
-        The *consumer* side — a later stage reusing this instead of re-running —
-        lives in the general evidence ledger (`build_evidence_ledger`), not here.
-        """
-        if skill_name != FULL_SUITE_SKILL:
-            return ""
-        return (
-            "When the full suite passes, record it as reusable proof so a later stage "
-            "need not re-run it: call `loregarden_attach_evidence` with "
-            f"`evidence_kind: {FULL_SUITE_EVIDENCE_KIND}` (the commit is stamped "
-            "server-side). Do this only for a genuinely green full run — not a partial "
-            "or scoped one."
-        )
-
     def _inherited_context(
         self,
         ticket: Ticket,
@@ -999,11 +987,15 @@ class CliAgentExecutor:
         # Role body comes from the agent config (DB-backed studio agent, or the
         # registry fallback which loads it in get_agent). The executor no longer
         # reads role_file from the workspace filesystem — the DB is authoritative.
-        # Uncapped here on purpose: `ROLE_BODY_CAP` is applied by `titled_block`
-        # below, which resolves threshold placeholders before it measures. A
-        # slice here cut a `{{lg:threshold:...}}` in half in exactly the long
-        # bodies the cap exists for, and reported no truncation either.
-        role_body = agent.get("role_body") or ""
+        # Its doc paths resolve in the run's tree, so that tree gets this control
+        # plane's copies and the paths are pointed at them (`control_plane_docs`).
+        # Whole, not sliced: `ROLE_BODY_CAP` is applied by `titled_block` below,
+        # which resolves threshold placeholders before it measures. A slice here
+        # hid two roles' endings, and cut a `{{lg:threshold:...}}` in half in
+        # exactly the long bodies the cap exists for, reporting no truncation.
+        role_body = point_at_staged_docs(
+            agent.get("role_body") or "", stage_control_plane_docs(repo_root)
+        )
 
         stage_skill = (run.skill_name or "").strip()
         default_skill = (agent.get("default_skill") or "").strip()
@@ -1029,6 +1021,7 @@ class CliAgentExecutor:
             adapter=adapter,
         )
         template_stages = self._resolve_template_stages(ticket)
+        # Every capped block reports into these two lists, the group's roles included.
         truncations: list[PromptTruncation] = []
         unresolved: list[UnresolvedThreshold] = []
         # A group run's steps replace the one stage's skill and role
@@ -1064,10 +1057,11 @@ class CliAgentExecutor:
             workspace=workspace,
             stage_def=stage_def,
             transport=transport,
+            adapter=adapter,
             offer_stage_ask=not is_judging(run.agent_id, stage_def),
         )
         mcp_doc = load_loregarden_mcp_doc(transport=transport)
-        memory_doc = load_memory_protocol_doc(agent_context_dir)
+        memory_doc = load_memory_protocol_doc()
         ui_primitives_doc = load_ui_primitives_doc(agent_context_dir)
         stage_report_doc = load_stage_report_contract_doc(
             agent_context_dir,
@@ -1077,7 +1071,7 @@ class CliAgentExecutor:
         )
         is_verify = stage_def is not None and stage_def.stage_type == VERIFY_STAGE_TYPE
         is_synthesis = skill_name == SYNTHESIS_SKILL
-        full_suite_note = self._full_suite_producer_note(skill_name)
+        full_suite_note = full_suite_producer_note(skill_name)
         evidence_ledger = ticket_evidence_ledger(self.session, ticket, tree, is_verify=is_verify)
 
         # Ordered prompt blocks. Add a section by inserting a block here rather

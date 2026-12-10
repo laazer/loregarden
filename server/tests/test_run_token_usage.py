@@ -15,7 +15,7 @@ from loregarden.agents.cli_adapters import CliInvocation, resolve_cli_invocation
 from loregarden.agents.executors.run_evidence import record_usage
 from loregarden.agents.run_usage import parse_run_usage
 from loregarden.models.domain import AgentRun, CliAdapter
-from loregarden.services.run_token_usage import (
+from loregarden.services.runs.run_token_usage import (
     is_costable_model,
     subtree_runs,
     ticket_runs,

@@ -10,6 +10,7 @@ from uuid import uuid4
 from loregarden.agents.registry import AGENTS
 from loregarden.agents.registry import list_agents as list_builtin_agents
 from loregarden.config import settings
+from loregarden.core.json_payload import as_list
 from loregarden.core.workflow_loader import write_template_version
 from loregarden.mcp.tool_ids import (
     MEMORY_DEFAULT_MCP_TOOLS,
@@ -252,9 +253,10 @@ def _seeded_mcp_tools(session: Session, agent: StudioAgent) -> list[str] | None:
             agent.slug,
         )
         return None
-    if not isinstance(tools, list):  # py-org: allow-isinstance
+    names = as_list(tools)
+    if names is None:
         return None
-    return [str(name) for name in tools]
+    return [str(name) for name in names]
 
 
 def reconcile_builtin_mcp_tools(session: Session) -> list[str]:

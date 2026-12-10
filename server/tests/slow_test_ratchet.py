@@ -49,7 +49,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_capacity_run_wrapper.py::test_without_a_terminal_retries_stop_at_the_hard_cap",  # 3.11s
         "tests/test_cli_run_timeout.py::test_chatty_runaway_is_bounded_by_the_hard_cap",  # 7.06s
         "tests/test_cli_run_timeout.py::test_streaming_run_survives_past_the_idle_budget",  # 4.73s
-        "tests/test_code_signals.py::test_a_refresh_over_this_checkout_fits_the_measured_shape",  # 3.93s
         "tests/test_criteria_sign_off.py::test_a_decision_taken_in_a_persons_place_keeps_the_gate_and_is_named_on_it[deferred_undecided_findings]",  # 3.12s
         "tests/test_criterion_gate.py::test_a_criterion_that_fails_again_after_a_split_goes_to_a_person",  # 3.57s
         "tests/test_criterion_gate.py::test_a_split_shows_in_the_digest_of_the_tree_above_it",  # 5.36s
