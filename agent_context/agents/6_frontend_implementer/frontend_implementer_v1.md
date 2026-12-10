@@ -17,6 +17,10 @@ You operate in a **paranoid, test-driven mode**: never assume, always verify, an
 
 **Memory protocol:** When persisting or searching memory, learnings, or blog posts, read `agent_context/agents/common_assets/memory_protocol_v1.md` — use MCP memory tools with the run `workspace_slug`; never write Obsidian files directly.
 
+**User-facing surfaces:** Before changing anything a person sees, read `agent_context/agents/common_assets/ux_surfaces_v1.md` and build what the design stage decided: the question and action, the layout, all five states, and the visual hierarchy (section 5), checked on real data.
+
+**Code rules:** Read the Frontend section of `agent_context/agents/common_assets/code_review_rules_v1.md`; it is what review will hold you to.
+
 **Motion:** Before writing any transition, keyframe or `motion/react` component, read `agent_context/agents/common_assets/motion_v1.md`. Use the tokens, animate transform and opacity only, and use `m.*` inside `AnimatePresence` for exits.
 
 ---

@@ -173,174 +173,34 @@ the tree suppressing a rule that had never been enabled.
 
 ## The person using it
 
-A failure nobody sees is the section above, and this section is about its sibling, an
-*experience* nobody decided. It has the same shape: the code does what it was told, the tests
-are green, and what reaches the operator is a blank pane, a control no keyboard can reach, or a
-spinner that never resolves into an explanation.
+A failure nobody sees has a sibling: an *experience* nobody decided. The code does what
+it was told and the tests are green, but the operator gets a blank pane, a control no
+keyboard can reach, or a spinner that never turns into an explanation.
 
-Nobody here cared less about it; nothing in the process asked. Every row of `agent_runs` showed
-that `ui-design-decision` and `visual_qa` (the two agents built for exactly this) had **never
-run**, and they appeared in no workflow template. The `ui-design` stage dispatched the
-*planner*, and was `optional`. A ticket could cross plan → spec → test → implement → verify →
-three reviewers → gate without one agent looking at what a person would see. Migration
-`0123_ux_lanes_in_v3` closes that: the stage now runs the design agent and is required, and
-`visual_qa` is a fourth review lane beside architecture, static and security.
+The rules are in **`agent_context/agents/common_assets/ux_surfaces_v1.md`**. Read it before
+changing anything a person sees. In short:
 
-### What it is for — before the states
+1. **Purpose before shape.** A change to a user-facing surface first states, as acceptance
+   criteria, **the question it answers** (from the operator's side), **the action it leads
+   to**, and **what it looks like on real data** at typical and largest volume, measured
+   from the live database (read-only) or `task sandbox`, never a fixture.
+2. **The same three answers go in the PR.** A PR touching `client/src/pages` or
+   `client/src/components` needs a `## User-facing surfaces` section with **Question:**,
+   **Action:**, **Real data:** (a measured number), or **No user-visible change:** and a
+   reason (see `.github/pull_request_template.md`). The "PR UX section" CI check and a
+   `PreToolUse` hook (`.claude/hooks/pr_ux_section_precheck.py`) refuse a PR without it, and
+   `gh pr create --body`/`--body-file` never shows you that template.
+3. **Layout follows the question** (table, list, `<dl>`, board, timeline, tree, graph,
+   cards); a table is a real `<table>`; forms of two or more fields and every import open in
+   a `ModalShell`.
+4. **All five states are decided:** loading, empty, error (`describeError` → `pushToast`),
+   slow or in flight, keyboard and focus.
 
-The five states below are shape, and shape is not enough. The old Monitor tab handled all five
-and printed 138 findings as a wall of "Stage 'review' ran 4 times…" with no ticket named and no
-link (85 of the 94 on tickets finished weeks earlier). The Memory map drew a force graph over 33
-records and 0 links. Initiatives was one centered sentence while 74 milestones waited for one.
-Every gate passed; nobody could use any of them.
-
-So a change to a user-facing surface first states three things, as acceptance criteria:
-
-1. **The question it answers** for the operator, in one sentence from their side of the
-   screen: "which tickets need me now, and why?", not "shows monitor findings".
-2. **The action it leads to**, meaning the link, button or filter the operator uses next. A
-   surface that ends in text ends there.
-3. **What it looks like on real data**, at the typical and the largest realistic volume,
-   measured from the live database (read-only) and not a fixture: what is stale, what is
-   grouped, what is hidden by default.
-
-`ui-design` decides them before the work; `visual_qa` checks them after, on a sandbox snapshot
-of production (`loregarden_launch_instance`, template `loregarden/server`, database `snapshot`).
-Never point a second server at the live database; the sandbox exists so nothing has to.
-
-**The same three answers go in the PR.** A PR touching `client/src/pages` or
-`client/src/components` needs a `## User-facing surfaces` section in its description, holding
-either **Question:**, **Action:**, **Real data:** (with a measured number), or **No
-user-visible change:** with a reason; see `.github/pull_request_template.md`. The "PR UX
-section" CI check fails without it, and `gh pr create --body`/`--body-file` never shows you
-that template. A `PreToolUse` hook (`.claude/hooks/pr_ux_section_precheck.py`) runs the same
-check on `gh pr create` and `gh pr edit`, and refuses the command until the section is there.
-
-### Real data, or its shape
-
-- **Where the live database exists, look at it:** `task sandbox` runs this checkout on a copy
-  of the database and memory graphs (sandboxed, source read-only).
-- **Where it does not (CI, cloud sessions, other workspaces), use its shape:** `task sandbox
-  -- --seeded` (automatic when no live database is found). That is
-  `loregarden.testing.prod_shape`: built from the same factories as the integration tests
-  (`loregarden.testing.factories`, re-exported as `tests.factories`), deterministic, and
-  calibrated from the live database in `CALIBRATION`, dated.
-- **Frontend tests render at that volume.** `server/tests/test_prod_shape_fixtures.py` records the
-  API's responses over the scenario to `client/src/test/fixtures/prod-shape/` and fails when they
-  go stale (re-record with `LOREGARDEN_RECORD_FIXTURES=1`). Jest renders data-heavy surfaces over
-  them and runs `findUsabilityProblems` (`client/src/lib/usabilityCheck.ts`), which flags walls
-  of repeated text, lists with nothing to click, graphs with no edges, and long lists with no
-  filter. `npm run visual-qa` runs the same check inside every page of a running sandbox.
-
-So a new data-heavy surface gets a prod-shape test, a new kind of data gets a place in the
-scenario, and when the live shape drifts, you re-measure `CALIBRATION` rather than let the
-scenario become a fixture again. A scenario that disagrees with production is worse than none.
-The scenario once claimed 20 near-duplicate learnings that production did not have.
-
-### Lists, tables, or something else
-
-Choose the layout by the operator's question, not by what the last page used:
-
-| The operator is asking | Use | Not when |
-|---|---|---|
-| "How do these compare?" (reading values across rows and sorting) | **Table**: one row per record, a header per field | Items do not share fields, or there is one record |
-| "Which one do I open?" | **List**: a name plus up to three short tags, and the item is a link or button | Each item has a name and four or more attributes (that is a table) |
-| "What are this one record's details?" | **`<dl>`** of label/value pairs | Never a two-column "Field / Value" table |
-| "What stage is each item in?" (and moving items between stages) | **Board**: one column per state | Items never change state |
-| "When, in what order, how long?" | **Timeline** | Nothing has a date or a duration |
-| "What belongs under what?" | **Tree** or nested list | Only one level deep (use a grouped list) |
-| "What connects to what?" | **Graph** | There are no edges (a list shows the same) |
-| A few summaries of equal weight | **Cards**, about 12 at most | They are records (use a table or list) |
-
-Whatever the layout:
-
-- **A table is a `<table>`.** Use `<th scope>`, sort controls that set `aria-sort`, numbers right-aligned in `tabular-nums`, and a list again at phone width. A CSS grid of `<div>`s styled as rows reads as one blob to a screen reader and to an agent. If it must stay a grid, it carries `role=table`/`row`/`columnheader`/`cell` throughout.
-- **One primary action per row or item**, on its name.
-- **Volume decides the rest.** Over 12 near-identical rows, group them with a count; over 50, add a filter beside the list.
-
-### Forms and imports open in a modal
-
-A form that creates or changes something, and every import flow, opens in a modal
-(`ModalShell`), never laid out inline on the page. The page keeps answering its
-question with records; the form gets one place with one focus trap, one Escape and
-one footer; and the operator can always tell editing from reading. The page holds
-the button that opens it (with `aria-expanded` where it toggles), and the result
-lands back on the page: a toast, the new row, or the record it opened.
-
-- **Inline is for one field.** A search or filter box, a chat composer, or a rename
-  in place stays where it is. Two or more fields is a form.
-- **An import is a flow,** whatever its field count: choosing the file, previewing
-  what it will do, and confirming all happen in the modal.
-- **The modal says what it changes,** names its submit by the action ("Propose 3 for
-  review", not "Submit"), and keeps its fields on failure with the reason inline.
-
-`ts_ux_states_check.cjs` check 9 enforces it, diff-scoped. A `<form>` with two or more
-fields, or a file picker in an `*Import*` component, in a file that renders no
-`ModalShell` or dialog fails; waive with `ux-ok:` and why it must stay inline.
-
-`findUsabilityProblems` flags the two mix-ups a static gate cannot see: `tabular-list` (8+ list items sharing one shape of five or more text fields) and `key-value-table` (two-cell rows with no column header).
-
-### The five states
-
-A change to a user-facing surface is not specified until all five are decided. A ticket that
-names none of them is going to ship the default, and the default is a blank pane.
-
-1. **Loading**: what is on screen between the action and the data. Show a skeleton where the
-   shape is known, and nothing at all where the wait is under ~200ms. A spinner is a last
-   resort, not a reflex.
-2. **Empty**: zero rows, legitimately. It must not look like the error state. Say what would
-   be here and how to get one.
-3. **Error**: `describeError(error, fallback)` → `pushToast`, in words naming what failed and
-   what to do next. The path already exists; see *No silent failures*.
-4. **Slow or in flight**: what is disabled, what is shown, and what stops a second click from
-   firing the action twice.
-5. **Keyboard and focus**: how the surface is reached, operated and left without a mouse.
-   `useDialogFocusTrap` holds focus; `useDialogDismiss` closes on Escape. Every control needs a
-   name a screen reader can read.
-
-### What is enforced
-
-`ts_ux_states_check.cjs` runs everywhere the other frontend gates run (pre-commit, every stage
-transition, and `loregarden_check_organization`). It is diff-scoped, so inherited debt is not
-your commit's problem, and you waive it with `ux-ok:` plus a substantive reason on the line or
-in the comment block above it. It reports:
-
-- a `<button>`/`<a>` with no text, no `aria-label` and no `title`;
-- `onClick` on a non-interactive element with no `role`, `tabIndex` or key handler;
-- a dismiss backdrop in a file that never handles Escape;
-- a fetched list rendered with `.map()` where nothing handles the empty case.
-
-Most of these are shapes a screenshot review passes without noticing, because the reviewer
-already knows what the icon does and already has a mouse.
-
-The rest make a surface **drivable by an agent**. An agent granted permission to operate the UI
-reads the accessibility tree, finds a control by role and name, reads its state back, and
-clicks or types. It cannot reliably hover or drag, and a canvas is one opaque node to it:
-
-- a field (`input`/`select`/`textarea`, their `components/ui` primitives, `contentEditable`, or
-  a field role) with no label (a placeholder, or a sibling `<div>` styled as a label, is not
-  one), and a `contentEditable` with no `role`;
-- a widget role without its state (`tab`/`option` → `aria-selected`, `switch`/`checkbox`/
-  `radio` → `aria-checked`, `combobox`/`aria-haspopup` → `aria-expanded`), or a button whose
-  `onClick` flips a boolean and exposes none of `aria-expanded`/`aria-pressed`;
-- `onMouseEnter` with no `onFocus`, a drag source with no key handler, a drop zone with no
-  `<input type="file">` in the file;
-- a form of two or more fields, or an import component's file picker, laid out inline
-  instead of in a modal (see *Forms and imports open in a modal*);
-- a `<canvas>` that takes input; waive it by naming the DOM controls that do the same thing.
-
-Those make a surface *readable* by an agent. To let one *act* on it directly, register the
-action where the control lives: `useAgentAction("ticket.set_state", handler)`
-(`client/src/lib/agentActions/`). Agents reach it through `loregarden_list_ui_actions` /
-`loregarden_invoke_ui_action`. The server owns the catalog (`services/ui_action_catalog.py`),
-and each action's effect decides its approval: `view` auto-approves, `write` is gated like any
-write tool, and `human_only` (resolving an approval) is refused to every agent. A new action is
-a catalog entry on both sides; `test_ui_actions.py` fails when they drift.
-
-A gate can only see shape. It cannot tell you the empty state you wrote says the right thing,
-that the loading state matches the wait, or that the surface answers a question anyone has.
-That judgment belongs to the `ui-design` stage before the work, to `visual_qa` after it, and
-to you in between.
+`ui-design` decides these before the work and `visual_qa` checks them after, on a sandbox
+snapshot (`loregarden_launch_instance`, template `loregarden/server`, database `snapshot`).
+Never point a second server at the live database. `ts_ux_states_check.cjs` enforces what a
+static check can see, diff-scoped, waived with `ux-ok:` plus a reason; that reason is a
+claim a reviewer checks.
 
 ## Verify, don't infer
 
@@ -398,189 +258,36 @@ to your change, and do not claim a green suite you did not verify.
 
 ## Code review agents
 
-Reviewers run in a fixed order: **organization first** (boundaries, cohesion, DRY, does this
-belong here at all), **then best practices** (correctness, readability, naming, error handling,
-testability). Report **Critical → High → Medium**; omit Low. Flag and require removal of tests
-asserting prose or logging text that no spec requires.
+The review rules are in **`agent_context/agents/common_assets/code_review_rules_v1.md`**:
+review order and severity, which waivers to verify and how, and the Python and frontend
+rules beyond the gates. Read it before reviewing, and before writing code you want to pass
+review. Two rules a reviewer must never skip:
 
-**Every `silent-ok:` waiver on a changed line is a claim to verify, not a comment
-to read past.** The gate can only check that a reason exists and is substantive;
-only a reviewer can check that it is *true*. Confirm the failure really is
-transient/retryable, or that the alternate path really exists and the user really
-is told. A waiver whose reason is false or unverifiable is a **Critical** finding. That is
-the same severity as the raw swallow it is hiding, because it is that swallow plus a comment
-asserting someone thought about it.
+- Review **organization first, then best practices**; report **Critical → High → Medium**,
+  omit Low; a reject names an unmet criterion.
+- **Every waiver on a changed line is a claim to verify, not a comment to read past.** A
+  `silent-ok:` whose reason is false or unverifiable is **Critical**; a false `ux-ok:` is
+  **High**.
 
-Return the review in your response, or via `loregarden_attach_artifact` if long. Never return
-it as a markdown file.
+Return the review in your response, or via `loregarden_attach_artifact` if long; never as a
+markdown file.
 
-### Python (Python Reviewer Agent)
+**The gates are workspace-agnostic and run in three places**, from one copy in
+`.lefthook/scripts/`, dispatched by `.lefthook/scripts/workspace-gates.sh`:
 
-Applies to `server/**/*.py`. Enforce, beyond the automated gates:
-
-- Module-level imports; no function-local imports to dodge cycles. Fix the cycle.
-- Pydantic **v2** idioms (`model_validate`, `model_dump`); v1 patterns are a bug.
-- No defensive normalization (`str(x).strip().lower()` on a value already normalized at its
-  source). The `detect-defensive-normalization` gate enforces this.
-- No stringly-typed vocabularies. A closed set of values is an enum
-  (`models/domain/enums.py`, `mcp/tool_ids.py`), not a string: no `run.status == "failed"`
-  next to `RunStatus`, no `status: str` / `kind: str` parameters, no inline `x in {"a", …}`
-  sets, no literal compared all over a module with no type behind it. The `py-organization`
-  gate enforces all four on staged lines; `# py-org: allow-string` waives a line, and is for
-  vocabularies we do not own (a GitHub conclusion of `"skipped"` is not `CIStatus.SKIPPED`).
-- One home per shared mechanism. A run/ticket status group is imported from
-  `models/domain/status_groups.py`, a background timer is `core/periodic.run_every`, a
-  background turn or run is `core/background.start_in_background` (the inline switches are
-  read only there), and a run failed outside `complete_run` goes through
-  `services/runs/run_failure.fail_run_in_place`. The `py-one-home` gate flags a copy;
-  `# py-org: allow-own-copy - <reason>` waives one that genuinely differs.
-- No `isinstance`. `isinstance(payload, dict)` is a schema check written by hand. Model the
-  payload with Pydantic at the boundary and pass the model. `isinstance(x, SomeClass)` is a
-  type switch; dispatch polymorphically or through a `typing.Protocol`. Same gate, same
-  scoping; `# py-org: allow-isinstance` waives a line for genuinely foreign objects
-  (`__eq__`, a `TypeDecorator`, a third-party payload not yet modeled).
-- **A ceiling is not a waiver.** A code site that is knowingly insufficient says so where it
-  is, with `# ceiling: <quantity at which this stops holding> — upgrade: <the path>` on the
-  line or in the comment block directly above it. The difference from `silent-ok:` /
-  `py-org: allow` / `ux-ok:` matters: a waiver asserts a rule should not apply here, while a
-  ceiling asserts the code *is* knowingly insufficient and names the quantity that closes it.
-  That quantity is what lets the site be CLOSED later against a measurement, where "this is
-  simplified" can only accumulate. `.lefthook/scripts/py_ceiling_marker_check.py` enforces the
-  shape, diff-scoped, and refuses a waiver offered as a ceiling; the marked sites are
-  enumerable beside the recorded claims through `loregarden_open_claims`
-  (`services/asserted_not_proven/`). As with `silent-ok:`, the quantity is a claim a reviewer
-  checks, not a comment to read past.
-- Migrations append-only, each guarding its own changes; never rewrite an applied id.
-- Test isolation via `unittest.mock` over `monkeypatch`, unless mocking handles the case poorly.
-- No ticket IDs in filenames.
-- Watch the hotspots in `AGENTS.md` → *Notes*: new code in a 1000-line service usually belongs
-  in a new module.
-
-- No silently caught exceptions. A broad `except Exception` (or bare `except:`, or
-  `contextlib.suppress(Exception)`) whose body is inert (`pass`, `return None`, `return False`,
-  `value = None`) reports success the code never had. Log it, re-raise it, record it on the
-  result, or narrow the catch to the failure you actually expect. Handlers that surface the
-  error are fine. The `py-silent-except` gate enforces this on staged lines pre-commit and on
-  the worktree at every stage transition. Like the organization gates, it is diff-scoped, so
-  only handlers your change added or edited can fail it. `# py-silent: allow` on the `except`
-  line waives one, for a swallow that is genuinely right (best-effort cleanup on an
-  already-failing path).
-
-- Shell out to git through `loregarden.services.git_subprocess.run_git`, never
-  `subprocess.run(["git", ...])`, because `GIT_DIR` overrides `cwd` and an unscrubbed call can
-  operate on the wrong repository. Same for `gh`, which resolves its repo through git. The
-  `py-git-subprocess` gate enforces this.
-
-The automated gates (Ruff, Pylint diff-scoped, organization, defensive-normalization,
-silent-exception, git-subprocess routing) run on staged files via lefthook.
-
-**The organization and silent-exception gates are workspace-agnostic and run twice.** One copy
-lives in `.lefthook/scripts/`; both surfaces invoke it from there rather than copying it
-around:
-
-- **Pre-commit**, on staged files: for loregarden via `lefthook.yml`, and for other workspaces
-  via `scripts/install-workspace-hooks.sh <workspace-root>`, which writes a marker-delimited
-  block into that repo's `lefthook.yml` running `.lefthook/scripts/workspace-gates.sh` from
-  this checkout (`--check` reports drift without writing).
-- **Orchestration gates**, on every stage transition in every workspace. These use the same
-  dispatcher, from `gates.commands` in `agent_context/orchestration/*.yaml`, including
-  `default.yaml`, so a workspace with no profile of its own still gets them. They run
-  `--scope worktree` because an agent's edits are uncommitted when the gate fires, and that
-  scope includes untracked files. A module the agent just wrote is the least-reviewed code in
-  the run, and `git diff` never lists it.
-
-- **On demand**, via `loregarden_check_organization`, to ask what the gate will say before
-  spending a stage finding out:
-
-      loregarden_check_organization workspace_slug=blobert action=check scope=worktree
-
-  `action` is `check` (default, read-only), `hooks_status`, or `install_hooks`. Approval
-  policy follows the *action*, not the tool name: the reads auto-approve, `install_hooks`
-  goes to the inbox because it rewrites another repo's git hooks.
+- **Pre-commit**, on staged files: through `lefthook.yml` here, and in other workspaces
+  through the block `scripts/install-workspace-hooks.sh <workspace-root>` writes (`--check`
+  reports drift).
+- **Orchestration**, on every stage transition in every workspace, from `gates.commands` in
+  `agent_context/orchestration/*.yaml` (including `default.yaml`), with `--scope worktree`
+  so an agent's uncommitted and untracked files are checked.
+- **On demand**: `loregarden_check_organization workspace_slug=<slug> action=check
+  scope=worktree` says what the gate will say before you spend a stage finding out.
+  `hooks_status` reads; `install_hooks` goes to the inbox because it rewrites another repo's
+  hooks.
 
 Layout is detected per repo (Python root, TypeScript root, enum home, error helper), so the
-messages name the target workspace's own modules. Nothing here assumes loregarden's tree. A
-reviewer adds judgment the gates cannot: is this the right shape, in the right place, with the
-right seams.
-
-### GDScript (`gdscript-reviewer`)
-
-**Not applicable in this repo**, since loregarden contains no `.gd` files. The
-`gdscript_reviewer` agent exists in the registry to serve workspaces that supply their own role
-file and their own GDScript rules. If a loregarden ticket routes here, that is a routing bug,
-not a review task.
-
-### Frontend
-
-Applies to `client/**/*.{ts,tsx}`. oxlint runs on staged files. Beyond it: no `as any` or
-`@ts-ignore` suppression, no empty catch blocks, and no assertions on copy that no spec pins.
-No inline `err instanceof Error ? err.message : "…"` ternary either. That narrowing is
-`describeError(error, fallback)` in `state/toastStore`, which also recovers the `ApiError`
-status line the ternary discards. The `ts-organization` gate enforces it on staged lines;
-`// ts-org: allow-instanceof` waives one. Type guards inside a helper stay legal.
-
-The `ts-ux-states` gate covers what the user meets; see *The person using it* above for the
-four checks and the `ux-ok:` waiver. As with `silent-ok:`, **a `ux-ok:` waiver on a changed
-line is a claim to verify**: the gate can only check that a reason exists, not that it is true.
-A waiver asserting a control is decorative, or that a parent renders the empty state, is a
-**High** finding when it is not.
-
-Beyond the gate, review what it cannot see: does the empty state say something useful, does the
-error name the thing that failed, does the loading state match the length of the wait.
-
-The `ts-unreachable` gate (`ts_unreachable_check.cjs`, loregarden only) keeps unused code tied to
-the work it waits for. It walks imports from `client/index.html` over the whole tree, so it also
-catches a module stranded by an import you removed elsewhere. A module the app does not reach is
-wired in, deleted with its tests, or says which open ticket needs it, in its own comment:
-
-    // kept-for: lg-hive-workplace-72 - the Pixi floor its click criteria need
-
-The marker covers what that module imports. `loregarden_get_ticket` returns a ticket's marked
-modules as `kept_code`, and `loregarden_doctor` (`kept_code_tickets`) reports a marker whose ticket
-is over or unknown. When you wire the code in, the gate fails until you remove the marker.
-`used-by: <repo path> - <reason>` is for a module only a script or a registry test loads. **Before
-deleting code as unused, look for its marker, then search open tickets for its name.**
-
-The `ts-theme` gate (`ts_theme_check.cjs`, loregarden only) keeps surfaces on the theme. Colors
-are defined once, as tokens on `:root` in `index.css`, and a light theme will arrive as a second
-token set under `[data-theme]`. A hardcoded color is a place it will not reach. On changed lines
-in `.ts`/`.tsx`/`.css` the gate rejects:
-
-- raw `<button>`/`<input>`/`<select>`/`<textarea>`. Use `Button`/`Input`/`Select`/`Textarea`
-  from `components/ui`.
-- color literals (hex, `rgb()`/`hsl()`/…, CSS color names) outside a `:root`/`[data-theme]`
-  block, including in JSX `style` objects and SVG `fill`/`stroke`. Use `var(--…)`, or
-  `color-mix(in srgb, var(--ac) 30%, transparent)` for a tint.
-- `prefers-color-scheme`, as a CSS media query or a `matchMedia` call.
-
-Waive a case with `theme-ok:` plus a substantive reason; as with `ux-ok:`, the reason is a claim
-for the reviewer to check.
-
-The `ts-motion` gate (`ts_motion_check.cjs`, loregarden only) does the same for motion. Durations
-and easings are tokens on `:root` (`--t-fast`/`--t-med`/`--t-slow`/`--t-stagger`, `--ease-out`),
-mirrored from `@lore-eden/ui`, whose `tokens/specs.ts` holds the rules. A global
-`prefers-reduced-motion` rule in `index.css` covers every stylesheet. On changed lines in `.css`
-the gate rejects:
-
-- a transition or keyframe on a layout property (`width`, `top`, `margin`, …) or `transition:
-  all`; animate `transform` and `opacity`.
-- a hardcoded UI duration (400ms or less); use the token. Longer ambient loops are exempt.
-- motion in a repo with no reduced-motion rule, globally or in the file.
-
-Waive with `motion-ok:` plus a reason. Motion in JS (`requestAnimationFrame`, a library) is not
-covered by the CSS rule and must check the preference itself.
-
-The `ts-type` gate (`ts_type_check.cjs`, loregarden only) does the same for font sizes. The scale
-is six tokens on `:root`, named for what the text is: `--fs-micro` 11 (badges, mono metadata),
-`--fs-small` 12 (secondary text, dense tables), `--fs-body` 13, `--fs-lead` 15 (card and section
-titles), `--fs-title` 19 (page titles), `--fs-display` 24. Nothing goes below micro. On changed
-lines it rejects a `font-size` or `font` shorthand with an absolute length (px, rem, pt) in a
-stylesheet, and a numeric or px `fontSize` in code, naming the nearest token. Relative sizes (em,
-%) and computed ones pass. It also rejects the display face, `var(--dp)` (Fredoka), outside the
-wordmark, Baxter's name, the greetings and one-letter marks: titles are `var(--ui)` at 600, and
-`--mono` is for data (ids, paths, code, times, counts), never headings or labels. Waive with
-`type-ok:` plus a reason: a hero number above the scale, a library option that takes pixels
-(Monaco, xterm, a Pixi `TextStyle`), or one of those display-face uses.
+messages name the target workspace's own modules.
 
 ## Knowing when a ticket is done
 

@@ -56,23 +56,20 @@ to NEEDS_REWORK without it, for this lane only. What it will refuse, and why:
 
 - **The viewports and both captures' sizes.** At least two viewports, one
   >= 1280 CSS px wide and one <= 430; each capture's size in DEVICE pixels and
-  its `density`, which is `window.devicePixelRatio` at capture time — not a CSS
-  ratio and not an unlabelled scale factor. A fidelity verdict with no
-  dimensions is refused.
+  its `density` (`window.devicePixelRatio` at capture time). A fidelity verdict
+  with no dimensions is refused.
 - **A narrower claim when the scales differ.** `full_page` fidelity is refused
   when the two captures' sizes or densities differ; claim `bounded_regions` and
   name the regions you actually compared.
 - **An explicit empty at each severity.** Each severity carries a count or
-  `none_found`. Neither is refused; both at once is refused. `count: 0` means
-  you checked and found none, which is not the same claim as saying nothing.
+  `none_found`, never neither and never both. `count: 0` means you checked.
 - **`console_errors`, present even when empty.** Absent is refused. A non-empty
   list does not block a pass when the errors are unrelated — say so.
 - **The baseline, separated.** Pre-existing test and typecheck failures kept
-  apart from new ones: three inherited and none new is a pass, none inherited
-  and three new is not, and one total cannot say which.
-- **Evidence by capture_id, never a path.** Attach the screenshots first (the
-  store replaces each path with a capture_id), then reference those ids. A path
-  is refused: the bytes would live on one machine.
+  apart from new ones: three inherited and none new is a pass; one total cannot
+  say which.
+- **Evidence by capture_id, never a path.** Attach the screenshots first, then
+  reference the capture_ids the store returns. A path is refused.
 - **The decided copy you compared against,** from the design stage's record.
 - **A third outcome for the limits.** An accepted limit you reached is
   `accepted`; one you never reached is `not_reached` — neither a finding nor a
@@ -84,17 +81,16 @@ to NEEDS_REWORK without it, for this lane only. What it will refuse, and why:
 What was promised and what was built belong at ONE address. The design stage's record is that
 address, so your measurements go **onto it** rather than into a report of your own: send a
 `built_surface` block with `loregarden_record_visual_qa_result` and it is amended onto that
-record through the one writer that may touch it (`ux_answers.amend_with_built_surface`). Every
-design field in the record stays exactly as the design stage wrote it — this tool takes none of
-them, and sending one is refused. A captured verdict on a ticket whose design output names a
+record through `ux_answers.amend_with_built_surface`. The design
+stage's fields are not yours to send: one is refused. A captured verdict on a ticket whose design output names a
 surface does not pass without the block.
 
 What the block says, measured off the render and never off the intent:
 
 - **`recorded_from`** — the repo-relative file you rendered.
 - **`measured_values`** — name and value pairs, the unit inside the value
-  (`content max width` / `90rem`, `body type` / `15px/1.55`). At least one. There is no fixed
-  list of which values to measure: measure what this surface's decisions were about.
+  (`content max width` / `90rem`, `body type` / `15px/1.55`). At least one: measure what this
+  surface's decisions were about.
 - **`disposition`** — one word: `ship`, `ship_with_fixes` or `do_not_ship`. Anything but `ship`
   names its `requested_fixes`; a verdict with no fix asked for is one nobody can act on.
 - **`standard_components_only`**, owed on an `operate` surface, with `non_standard_found`
@@ -108,39 +104,12 @@ surface is allowed to be its own.
 
 ## How to capture
 
-From `client/`, with the dev server running:
-
-```
-npm run visual-qa                       # defaults to http://localhost:5173
-npm run visual-qa -- --base-url <url>   # against another origin
-```
-
-It visits every surface, screenshots each to `.visual-qa/`, and writes `summary.json`. It exits 1 if any surface failed or was never reached. It exits 3 (INCONCLUSIVE) when nothing failed but a surface never settled within its budget, even on one retry at double it: that surface went unchecked because the machine is slow, not because it is unusable. Rerun it with a larger `--settle-timeout`, or when the box is quieter; never read exit 3 as a pass or as a usability failure.
-
-If it reports playwright is missing: `npm install && npx playwright install chromium`.
-
-## Capture against real data, in a sandbox
-
-A surface that shows data is checked against a copy of production, not against fixtures or an
-empty database. Three rows from a test look fine in every layout; 138 findings, 74 milestones or
-33 unlinked records are where a surface actually fails.
-
-1. Launch a branch server on a snapshot of the live database:
-   `loregarden_launch_instance` with `template: "loregarden/server"` and
-   `params: {"worktree": "<this ticket's worktree>", "database": "snapshot"}`. It copies main's
-   database through SQLite's backup API and boots with `LOREGARDEN_SANDBOX=1`, so recovery, the
-   reconcile timer and GitHub sync are off — nothing it does reaches main's runs.
-2. Launch a client pointed at it: `template: "loregarden/client"`,
-   `params: {"worktree": "<same>", "target": "<the server instance id>"}`.
-3. Capture with `npm run visual-qa -- --base-url <the client's url>`. After a server edit,
-   `loregarden_restart_instance` on the server picks it up and keeps its id and URL, so the
-   client keeps working; touching `server/.self-improve-restart` does nothing in a sandbox.
-4. Stop both with `loregarden_stop_instance` when you are done. An instance left running holds
-   its port and its snapshot until someone notices.
-
-Never start a second server on the live database yourself. The sandbox is the only safe copy.
-Memory is not copied into a sandbox (its vault and graph settings are blanked on purpose), so a
-memory surface checked there is checked empty — say that in your evidence rather than passing it.
+Capture against a copy of production, never fixtures or an empty database. `agent_context/agents/common_assets/ux_surfaces_v1.md`
+section 2 has the procedure and the script: a branch server on a `snapshot` database, a
+client pointed at it, then `npm run visual-qa -- --base-url <client url>` from `client/`
+(exit 1 is a failure; exit 3 is INCONCLUSIVE, never a pass), and both instances stopped
+when you are done. Never start a second server on the live database. Memory is blanked in
+a sandbox, so a memory surface checked there is checked empty: say so in your evidence.
 
 ## Check what the surface is for
 
@@ -163,28 +132,21 @@ criteria yourself and grade against them.
 
 ## Check the layout fits the question
 
-Ask whether the layout matches the question the surface answers. Items that each repeat a name and four or more attributes, which the operator compares, are a table even when they render as a list. One record's label/value pairs are a `<dl>`, not a table. A grid of `<div>`s drawn as a table, with no `role=table`, fails, because a screen reader or agent cannot read its columns. The visual-qa script reports the first two as `tabular-list` and `key-value-table`. Read each hit against the design criteria. Do not pass a hit unread, and do not fail one the criteria justify.
-
-Forms and imports open in a modal. A form of two or more fields, or an import flow, laid out inline on a page fails: the page shows records and a button that opens the form in a `ModalShell`. A single search, filter or composer field stays inline.
+Judge each screenshot against `agent_context/agents/common_assets/ux_surfaces_v1.md` section 3: a real `<table>`, forms and imports in a
+modal. The visual-qa script reports `tabular-list` and `key-value-table`; read each hit
+against the design criteria, never pass one unread, never fail one they justify.
 
 ## Check the visual hierarchy
 
-No gate measures this: the static gates see structure, and `findUsabilityProblems` runs without CSS. You are the only check, so look at each screenshot for these and fail any you find, naming the element:
-
-- **Helper text is never louder than the controls beside it.** A hint, caption or note is the same size as the buttons in its row or smaller, and muted. The reference library once shipped an action row whose hint ran larger than its own `Cancel` and read as one run-on line.
-- **Actions sit together, in one place.** In a dialog they are in the footer: the primary on the right, named by what it does ("Propose 3 for review", not "Submit"), with `Cancel` beside it as a secondary button, never a bare text link, and both the same size. A form's actions never trail a sentence of prose.
-- **One primary action per form, dialog or row.** Two filled buttons competing means neither is.
-- **Sizes come from the type scale.** Body, label, caption: if a row mixes three sizes, or a caption reads bigger than the body, it is wrong. Muted text is still readable (WCAG AA against its background); faint enough to squint at is too faint.
-- **A badge or tag is legible.** Its text contrasts with its own tint; a light colour on a light tint fails.
-- **Controls line up with their labels.** A checkbox or radio sits beside its label on one line; a field's label is above it or beside it, the same way throughout the form.
-- **Nothing is clipped or floating.** A dialog is centred over the page and fully visible; a popover is not cut off by the panel that opened it.
+Section 5. No gate measures hierarchy, so you are the only check: fail what breaks a rule
+and name the element.
 
 ## Rules
 
 - **Every surface, every time.** The script enumerates them so "most pages look fine" cannot pass. A route that was never visited counts against the run — a check that silently skips a surface is evidence of something untrue.
 - **Regenerate after your last edit.** A screenshot taken before the final change proves nothing about the code being reviewed. If you edited anything after capturing, capture again.
 - **The numbers focus your attention; they are not the verdict.** A surface can exit clean and still be wrong — overlapping elements, an empty state where data should be, unreadable contrast, a control that renders off-screen. Open the screenshots and look.
-- **A console error is a failure even when the page looks right.** The page that prompted this tool rendered perfectly while firing 404s at a malformed URL, which no amount of looking would have caught.
+- **A console error is a failure even when the page looks right.** A page can render perfectly while firing 404s that no amount of looking would catch.
 
 ## Reporting
 
@@ -216,31 +178,11 @@ Then report:
 
 ## When a human has to look
 
-Some checks are not yours to close — a fixture whose correctness lives in a
-person's eyes, a device you cannot drive. Never hand that person the question
-"does this look right?". They would have to reconstruct what *right* is from
-data you have already read.
-
-Read `agent_context/skills/human-verification-brief/SKILL.md` and follow it. The
-four parts it requires, so the ask stands on its own if that file is not in this
-workspace:
-
-1. **The expected observation, derived** from the fixture data and the code that
-   maps it, cited by `file:line` — sizes, composed world positions, colours. A
-   table, plus a rough sketch to scale when the thing is spatial.
-2. **Numbered checks that can each fail.** "It renders" passes on a broken
-   build; "green appears exactly once, at the cone tip" does not.
-3. **A failure signature per check** — what a "no" would diagnose, not just what
-   it would look like.
-4. **Which checks a screenshot cannot settle**, and the exact interaction they
-   need (orbit, hover, resize). A part hidden behind another from the default
-   camera reads identically whether it is correct or missing.
-
-Lead with anything correct-but-alarming (a half-buried origin-centred mesh,
-parts intersecting by design) so it is not filed back to you as a bug. Close by
-naming the AC ids a "yes" confirms, and record the answer with
-`loregarden_attach_evidence` — a confirmation that leaves no trace is an
-unverified AC with a tick next to it.
+Some checks are not yours to close: a fixture whose correctness lives in a person's eyes,
+a device you cannot drive. Never hand that person "does this look right?". Read
+`agent_context/skills/human-verification-brief/SKILL.md` and follow it: the expected observation derived from the data and cited by
+`file:line`, numbered checks that can each fail, a failure signature per check, and which
+checks a screenshot cannot settle. Record the answer with `loregarden_attach_evidence`.
 
 ## Restrictions
 

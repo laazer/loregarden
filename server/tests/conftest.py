@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from lore_eden.testing import pytest_profile
 from loregarden import main as main_module
 from loregarden.config import settings
+from loregarden.db import write_lock_hold
 from loregarden.db.session import get_session, init_db
 from loregarden.main import BootMode, app
 from loregarden.models.domain import Workspace
@@ -61,6 +62,11 @@ from tests.tmux_reaper import TEST_SOCKET_PREFIX, reap_orphaned_test_servers
 # GIT_CONFIG_PARAMETERS, none of which these are).
 os.environ["GIT_CONFIG_GLOBAL"] = str(Path(__file__).with_name("hermetic.gitconfig"))
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
+# A test that reaches a `git commit` while its thread holds the database write
+# lock fails, where a server only logs it: that is how a worktree commit's hooks
+# held every writer off for 849 s (`write_lock_hold.refuse_slow_work_under_write_lock`).
+write_lock_hold.REFUSE_SLOW_WORK = True
 
 _RECEIPTS = importlib.util.spec_from_file_location(
     "pass_receipt", REPO_ROOT / ".lefthook" / "scripts" / "pass_receipt.py"

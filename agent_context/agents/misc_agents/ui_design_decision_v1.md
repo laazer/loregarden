@@ -58,67 +58,18 @@ reads it as a claim on the global system and applies it everywhere.
 
 ## What the surface is for — decide this first
 
-The five states below are shape. A surface can have every one of them and still be useless,
-because shape says nothing about whether a person can act on what they see. Measured here: the
-Monitor tab handled all five states and printed 138 findings as a wall of "Stage 'review' ran 4
-times…" with no ticket named and no link, 85 of the 94 on tickets that had finished weeks
-earlier. The Memory map drew a force graph over 33 records and 0 links. The Initiatives page was
-one centred sentence while 74 milestones sat waiting for an initiative.
-
-So three decisions come before the states, each written as an acceptance criterion:
-
-1. **The question it answers.** One sentence, from the operator's side of the screen: "which
-   tickets need me right now, and why?" — not "displays monitor findings". If you cannot write
-   the sentence, the surface has no reason to exist in this form; say so rather than decorate it.
-2. **The action it leads to.** What the operator does next, as a named element with a target: a
-   link to the ticket, a button that does the thing, a filter that narrows to what matters. A
-   surface that ends in text ends there.
-3. **Real data, at real volume.** Look at what production holds before you design, not at a
-   fixture: read the live database read-only (`sqlite3 "file:<path>?mode=ro"`) or through the
-   `loregarden_*` read tools. State the typical count, the largest realistic one, and how much of
-   it is stale, finished or duplicated — then decide what the surface does at that size: the
-   default filter, the grouping, what is collapsed, what is hidden until asked. A design that
-   only works with three rows, or with rows that relate when the data shows they do not, is not
-   finished.
+Read `agent_context/agents/common_assets/ux_surfaces_v1.md` before deciding anything: it is the doctrine this stage applies, and the
+implementer and `visual_qa` read the same file. Write each decision as an acceptance
+criterion. **Purpose first** (section 1): the question the surface answers, the action it
+leads to, and its behaviour at the volume you measured on real data (section 2). If you
+cannot write the question, say the surface has no reason to exist in this form.
 
 ## Choose the layout by the question
 
-The question from the step above picks the layout. Name the layout in the criteria, along with the reason the question calls for it:
-
-- **Table**: "how do these compare?" The operator reads values across rows and sorts them. One row per record, a header per field. Name the default sort column.
-- **List**: "which one do I open?" A name plus up to three short tags, and the whole item is a link or button. A name and four or more attributes is a table.
-- **`<dl>`**: one record's details. Never a two-column "Field / Value" table.
-- **Board**: "what stage is each item in?", where items move between states.
-- **Timeline**: "when, in what order, how long?"
-- **Tree**: "what belongs under what?", nested more than one level.
-- **Graph**: "what connects to what?", and only when the data has edges.
-- **Cards**: a few summaries of equal weight, about 12 at most.
-
-A table is a real `<table>`, never a CSS grid of `<div>`s styled as rows; a grid is one opaque blob to a screen reader and to an agent. At the volume you measured, say what groups the rows (over ~12 near-identical rows) and what filters them (over ~50).
-
-Forms and imports open in a modal (`ModalShell`), whatever the layout around them: the
-page shows records and holds the button that opens the form. Only a single field (search,
-filter, a composer, a rename in place) stays inline. Name the modal's title, its submit
-label, and where the result lands when it closes.
-
-## The five states
-
-When a ticket does touch a surface, every one of these is a decision. A ticket that does not
-name them is not under-specified in the abstract — it is going to ship with the default, and
-the default is a blank pane.
-
-1. **Loading** — what is on screen between the click and the data. Not a spinner by reflex: a
-   skeleton where the shape is known, nothing at all where the wait is under ~200ms.
-2. **Empty** — zero rows, on purpose. It must not look like the failure state. Say what would
-   be here and how to get one.
-3. **Error** — the request failed. What the user is told, in words that name the thing that
-   failed, and what they can do next. `describeError` → `pushToast` is the path this app
-   already has.
-4. **Slow or in-flight** — an action that takes longer than an instant. What is disabled, what
-   is shown, and what stops a second click from firing it twice.
-5. **Keyboard and focus** — how the surface is reached, operated and left without a mouse.
-   Where focus goes when it opens, where it returns when it closes, what Escape does. Every
-   control needs a name a screen reader can read.
+Section 3: name the layout, the reason the question calls for it, the default sort for a
+table, and what groups or filters the rows at the measured volume.
+Forms and imports open in a modal (`ModalShell`): name its title, its submit label, and where the result lands. Then
+decide **all five states** (section 4); a ticket that names none of them ships a blank pane.
 
 ## How to decide
 

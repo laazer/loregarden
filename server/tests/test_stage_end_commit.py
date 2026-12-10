@@ -14,6 +14,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from loregarden.db.write_lock_hold import write_lock_held_here
 from loregarden.models.domain import (
     AgentRun,
     InvariantReentry,
@@ -37,6 +38,7 @@ from loregarden.services.landing_uncommitted import uncommitted_at_landing
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.parallel_stage import member_result, reconcile_parallel_stage
+from loregarden.services.runs import run_worktree_commit
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from sqlmodel import Session
@@ -294,6 +296,42 @@ def test_succeeded_writing_stage_is_on_head_before_next_stage(session, repo: Pat
     assert _stage_map(session, ticket)[_IMPLEMENT] is StageStatus.DONE
     assert ticket.workflow_stage_status is not StageStatus.BLOCKED
     assert ticket.workflow_stage_key in {_IMPLEMENT, _VERIFY, "done"}
+
+
+def test_the_stage_end_commit_runs_with_no_write_lock_held(session, repo: Path):
+    """The commit's hooks take minutes; the run's staged edits are committed before them.
+
+    The report carries notes for the next stage, so the tail stages an edit on
+    the run before the verdict, which a later read autoflushed into a write
+    transaction that the git commit then held for 849 s (2026-12-10).
+    """
+    workspace = _workspace(session, repo)
+    ticket = _ticket(
+        session,
+        workspace,
+        commit=True,
+        stage_key=_IMPLEMENT,
+        stages=_stages_single(),
+        transitions=[{"from": _IMPLEMENT, "to": _VERIFY, "when": "pass"}],
+    )
+    tree, run = _cut_tree(session, workspace, ticket, stage_key=_IMPLEMENT)
+    _dirty(tree)
+    body = json.dumps({"status": "pass", "notes_for_next_stage": "carry this"})
+    stdout = f"<<<LOREGARDEN_STAGE_REPORT>>>\n{body}\n<<<END_STAGE_REPORT>>>\n"
+    real = run_worktree_commit.commit_paths_in
+    held_at_commit = []
+
+    def spy(repo_root, message, paths):
+        held_at_commit.append(write_lock_held_here())
+        return real(repo_root, message, paths)
+
+    with patch.object(run_worktree_commit, "commit_paths_in", side_effect=spy):
+        finished = _complete(session, run, stdout=stdout)
+
+    session.refresh(finished)
+    assert held_at_commit == [None]
+    assert finished.next_stage_notes == "carry this"
+    assert _head_tracked(tree) == _EDIT
 
 
 def test_commit_failure_blocks_this_stage_not_the_next(session, repo: Path):
