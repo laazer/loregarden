@@ -415,3 +415,64 @@ def test_another_workspace_never_follows(db_session: Session, workspace: Workspa
 def test_the_check_is_registered_but_does_not_park_dispatch():
     assert doctor.CHECKS[DoctorCheck.SERVER_FOLLOWS_MAIN] is check_server_follows_main
     assert DoctorCheck.SERVER_FOLLOWS_MAIN not in doctor.DISPATCH_PREFLIGHT_CHECKS
+
+
+def _install_client(repos: Repos, *, behind: bool) -> None:
+    """Give the server checkout a client install, older or newer than its lockfile."""
+    lockfile = repos.server / follow_main.CLIENT_LOCKFILE
+    stamp = repos.server / follow_main.CLIENT_INSTALL_STAMP
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text("{}", encoding="utf-8")
+    locked_at = lockfile.stat().st_mtime
+    installed_at = locked_at - 60 if behind else locked_at + 60
+    os.utime(stamp, (installed_at, installed_at))
+
+
+def test_a_client_install_behind_its_lockfile_is_deps_failed_until_fixed(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    repos.land(follow_main.CLIENT_LOCKFILE, '{"lockfileVersion": 3}\n')
+    _tick(db_session, workspace)
+    _install_client(repos, behind=True)
+
+    # Read from the files on every tick, so it holds on a tick that pulls nothing.
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.DEPS_FAILED
+    assert "client/node_modules predates client/package-lock.json" in status.detail
+    finding = check_server_follows_main(db_session, workspace, repos.server)
+    assert finding.status is DoctorStatus.WARN
+    assert "npm ci" in finding.remediation
+
+    _install_client(repos, behind=False)
+    assert _tick(db_session, workspace).state is FollowMainState.CURRENT
+
+
+def test_a_failed_post_merge_install_is_quoted_on_the_tick_that_pulled(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    _commit(repos.server, follow_main.CLIENT_LOCKFILE, '{"lockfileVersion": 3}\n')
+    _git(repos.server, "push", "-q", "origin", "HEAD:main")
+    _git(repos.upstream, "pull", "-q", "origin", "main")
+    # Installed before this pull: the hook's install is the one that failed.
+    _install_client(repos, behind=True)
+    hook = repos.server / ".git" / "hooks" / "post-merge"
+    hook.write_text(
+        "#!/bin/sh\necho 'sync-deps: npm ci FAILED; run: cd client && npm ci' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    hook.chmod(0o755)
+    repos.land(follow_main.CLIENT_LOCKFILE, '{"lockfileVersion": 3, "packages": {}}\n')
+
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.DEPS_FAILED
+    assert "sync-deps: npm ci FAILED" in status.detail
+
+
+def test_a_checkout_with_no_client_is_not_judged(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    repos.land("docs/notes.md", "more notes\n")
+
+    assert _tick(db_session, workspace).state is FollowMainState.PULLED

@@ -16,6 +16,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.drain import begin_drain, end_drain, wait_for_quiescence
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.reload_sentinel import RELOAD_SENTINEL, SELF_IMPROVE_WORKSPACE
@@ -23,8 +24,6 @@ from loregarden.services.run_lease import run_has_renewer
 from loregarden.services.run_service import fail_stale_handoff_runs
 from loregarden.services.studio_routing import is_agentless_stage
 from sqlmodel import Session, col, select
-
-_ACTIVE_AGENT_STATUSES = frozenset({RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION})
 
 
 class ReloadBlockedError(RuntimeError):
@@ -112,7 +111,7 @@ def _in_flight_state(session: Session) -> dict:
     active_agent_runs = list(
         session.exec(
             select(AgentRun).where(
-                col(AgentRun.status).in_(_ACTIVE_AGENT_STATUSES),
+                col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
             )
         ).all()
     )

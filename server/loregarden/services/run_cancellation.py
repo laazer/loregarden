@@ -23,15 +23,13 @@ from loregarden.models.domain import (
     RunStatus,
 )
 from loregarden.models.domain.process_enums import DetachedStopOutcome
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.run_detached_stop import stop_detached_process
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
 
-_CANCELLABLE_RUN_STATUSES = frozenset(
-    {RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION}
-)
 _CANCELLABLE_ORCH_STATUSES = frozenset(
     {OrchestrationRunStatus.QUEUED, OrchestrationRunStatus.RUNNING}
 )
@@ -41,7 +39,7 @@ def cancel_refusal(run: AgentRun | None) -> str:
     """Why this run cannot be cancelled, or "" when it can be."""
     if run is None:
         return "Run not found."
-    if run.status not in _CANCELLABLE_RUN_STATUSES:
+    if run.status not in UNFINISHED_RUN_STATUSES:
         return f"Run is {run.status.value.lower()}, so there is nothing to cancel."
     if run.cancel_requested_at is not None:
         return "Cancel already requested."
@@ -148,7 +146,7 @@ def settle_stopped_before_start(session: Session, run: AgentRun) -> AgentRun:
     branch, so the stage returns to PENDING with no block, as a stop mid-run does.
     """
     session.refresh(run)
-    if run.status not in _CANCELLABLE_RUN_STATUSES:
+    if run.status not in UNFINISHED_RUN_STATUSES:
         return run
     return OrchestrationService(session).complete_run(
         run,

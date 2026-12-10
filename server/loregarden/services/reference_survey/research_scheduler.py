@@ -25,6 +25,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.survey_research_tables import SurveyResearchQuestion
@@ -103,18 +104,6 @@ def _tick() -> dict[str, str]:
         return run_due_questions(session)
 
 
-async def run_research_schedule_loop(tick_seconds: float) -> None:
-    """Re-run due saved questions every `tick_seconds` until cancelled."""
-    while True:
-        try:
-            await asyncio.sleep(tick_seconds)
-            await asyncio.to_thread(_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point
-            logger.exception("Research schedule tick failed; continuing")
-
-
 def start_research_schedule_loop(tick_seconds: float | None = None) -> asyncio.Task | None:
     """Start the scheduler, or return None when the tick disables it."""
     if tick_seconds is None:
@@ -122,4 +111,7 @@ def start_research_schedule_loop(tick_seconds: float | None = None) -> asyncio.T
     if tick_seconds <= 0:
         logger.info("Research schedule disabled (tick=%s)", tick_seconds)
         return None
-    return asyncio.create_task(run_research_schedule_loop(tick_seconds), name="research-schedule")
+    return asyncio.create_task(
+        run_every(tick_seconds, _tick, logger=logger, what="Research schedule tick"),
+        name="research-schedule",
+    )

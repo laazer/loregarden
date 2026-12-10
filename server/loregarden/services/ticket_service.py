@@ -23,7 +23,6 @@ from loregarden.models.domain import (
     OrchestrationRun,
     QueuedRun,
     RunMessage,
-    RunOutputReview,
     StageFanoutAttempt,
     StageFanoutGroup,
     StageStatus,
@@ -370,14 +369,6 @@ class TicketService:
         They carry no `ticket_id` of their own, so the `_TICKET_OWNED_TABLES`
         sweep cannot see them — and each would outlive the child it hangs off.
         """
-        agent_run_ids = self.session.exec(
-            select(AgentRun.id).where(AgentRun.ticket_id == ticket_id)
-        ).all()
-        for review in self.session.exec(
-            select(RunOutputReview).where(col(RunOutputReview.run_id).in_(agent_run_ids))
-        ).all():
-            self.session.delete(review)
-
         ci_run_result_ids = self.session.exec(
             select(CIRunResult.id).where(CIRunResult.ticket_id == ticket_id)
         ).all()

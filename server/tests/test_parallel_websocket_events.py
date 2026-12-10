@@ -51,11 +51,11 @@ class TestParallelQueueEventEmissions:
 
         # Occupy the single slot first, so the next run actually has to queue —
         # with only 1 slot, queuing the very first run starts it immediately.
-        await service.queue_run("ws-1", "ticket-0", "run-0")
+        service.queue_run("ws-1", "ticket-0", "run-0")
 
         with patch("loregarden.services.parallel_queue.emit_execution_update") as mock_emit:
             # Queue second run — no slots available now.
-            await service.queue_run("ws-1", "ticket-1", "run-1")
+            service.queue_run("ws-1", "ticket-1", "run-1")
 
             # The event carries nothing: the queue is one shared line, and
             # subscribers re-read the state rather than trust a payload
@@ -86,7 +86,7 @@ class TestParallelQueueEventEmissions:
             service.initialize_slots()
 
             # Queue run - should start immediately with 2 slots
-            result = await service.queue_run("ws-1", "ticket-1", "run-1")
+            result = service.queue_run("ws-1", "ticket-1", "run-1")
 
             assert result["status"] == "started"
             mock_emit.assert_called_once_with()
@@ -102,7 +102,7 @@ class TestParallelQueueEventEmissions:
             mock_init.side_effect = Exception("DB error")
 
             service = ParallelQueueService(db_session)
-            result = await service.queue_run("ws-1", "ticket-1", "run-1")
+            result = service.queue_run("ws-1", "ticket-1", "run-1")
 
             assert result["status"] == "error"
             mock_error.assert_called_once()
@@ -155,11 +155,11 @@ class TestParallelQueueEventEmissions:
             service = ParallelQueueService(db_session, max_concurrent=1)
             service.initialize_slots()
 
-            await service.queue_run("ws-1", "ticket-1", "run-1")
-            await service.queue_run("ws-1", "ticket-2", "run-2")
+            service.queue_run("ws-1", "ticket-1", "run-1")
+            service.queue_run("ws-1", "ticket-2", "run-2")
 
             # Complete first run to trigger promotion
-            await service.on_run_complete("run-1")
+            service.on_run_complete("run-1")
 
             # Verify queue_promoted was called
             mock_promoted.assert_called()
@@ -187,10 +187,10 @@ class TestParallelQueueEventEmissions:
 
             # Setup: create run in database
             service.initialize_slots()
-            await service.queue_run("ws-1", "ticket-1", "run-1")
+            service.queue_run("ws-1", "ticket-1", "run-1")
 
             # Complete run
-            await service.on_run_complete("run-1")
+            service.on_run_complete("run-1")
 
             mock_completed.assert_called_once()
             call_args = mock_completed.call_args
@@ -216,8 +216,8 @@ class TestParallelQueueEventEmissions:
             service = ParallelQueueService(db_session, max_concurrent=2)
 
             service.initialize_slots()
-            await service.queue_run("ws-1", "ticket-1", "run-1")
-            await service.on_run_complete("run-1")
+            service.queue_run("ws-1", "ticket-1", "run-1")
+            service.on_run_complete("run-1")
 
             # Should be called at least twice (once for queue_run, once for on_run_complete)
             assert mock_update.call_count >= 2
@@ -251,6 +251,6 @@ class TestParallelQueueEventEmissions:
             service = ParallelQueueService(db_session, max_concurrent=2)
             service.initialize_slots()
 
-            result = await service.queue_run("ws-1", "ticket-1", "run-1")
+            result = service.queue_run("ws-1", "ticket-1", "run-1")
 
             assert result["status"] == "started"

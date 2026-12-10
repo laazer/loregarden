@@ -29,10 +29,10 @@ from loregarden.models.domain import (
     Ticket,
     comparable_utc,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.parallel_queue import WAITING_STATUSES
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.queue_waiting import already_queued
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from loregarden.websocket_events import emit_execution_update
 from sqlalchemy import func
 from sqlmodel import Session, col, select
@@ -159,7 +159,7 @@ def release_held_work(session: Session, plan_id: str, held_since: datetime | Non
             entry_kind=entry.entry_kind,
             stage_key=entry.stage_key,
         )
-        if ticket is None or ticket.state in RESOLVED_STATES or requeued is not None:
+        if ticket is None or ticket.state in CLOSED_TICKET_STATES or requeued is not None:
             entry.status = QueuePosition.CANCELLED
             session.add(entry)
             reason = "finished while held" if requeued is None else "queued again while held"

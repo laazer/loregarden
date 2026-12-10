@@ -14,9 +14,9 @@ from loregarden.models.domain import (
     OrchestrationRun,
     QueuedRun,
     QueuePosition,
-    RunStatus,
     Ticket,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES, WAITING_STATUSES
 from loregarden.services.queue_lanes import QueueLaneService
@@ -26,9 +26,6 @@ from loregarden.services.settled_hold_checks import (
     settled_hold_violations,
 )
 from sqlmodel import Session, col, or_, select
-
-#: A shared-queue run is QUEUED while its entry waits, so only these are running.
-_RUNNING = (RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
 
 
 def _waiting_with_live_work(session: Session) -> list[QueuedRun]:
@@ -43,7 +40,8 @@ def _waiting_with_live_work(session: Session) -> list[QueuedRun]:
             .where(col(QueuedRun.status).in_(WAITING_STATUSES))
             .where(
                 or_(
-                    col(AgentRun.status).in_(_RUNNING),
+                    # A shared-queue run is QUEUED while its entry waits, so only these are running.
+                    col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
                     col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES),
                 )
             )

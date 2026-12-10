@@ -23,9 +23,9 @@ from functools import wraps
 from typing import Protocol
 
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.run_failure import EXECUTOR_RAISED_PREFIX
-from loregarden.services.run_lease import IN_FLIGHT
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,7 @@ def settle_raised_run(session: Session, run: AgentRun, exc: Exception) -> None:
             # committed by anyone, so rolling it back loses nothing.
             session.rollback()
         session.refresh(run)
-        if run.status not in IN_FLIGHT:
+        if run.status not in UNFINISHED_RUN_STATUSES:
             return
         OrchestrationService(session).complete_run(
             run,

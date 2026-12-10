@@ -163,16 +163,77 @@ def blobert_ticket_fixture(db_session: Session, ticket: Ticket) -> Ticket:
         },
         {"key": "done", "name": "Done", "order": 4, "terminal": True},
     ]
-    template = WorkflowTemplate(
-        slug="ct-blobert", name="Blobert shape", stages_json=json.dumps(stages)
-    )
-    db_session.add(template)
-    db_session.flush()
-    workspace = db_session.exec(select(Workspace).where(Workspace.id == ticket.workspace_id)).one()
+    return _use_workflow(db_session, ticket, "ct-blobert", stages)
+
+
+def _use_workflow(session: Session, ticket: Ticket, slug: str, stages: list[dict]) -> Ticket:
+    template = WorkflowTemplate(slug=slug, name=slug, stages_json=json.dumps(stages))
+    session.add(template)
+    session.flush()
+    workspace = session.exec(select(Workspace).where(Workspace.id == ticket.workspace_id)).one()
     workspace.workflow_template_id = template.id
-    db_session.add(workspace)
-    db_session.commit()
+    session.add(workspace)
+    session.commit()
     return ticket
+
+
+@pytest.fixture(name="verify_ticket")
+def verify_ticket_fixture(db_session: Session, ticket: Ticket) -> Ticket:
+    """The same ticket on a workflow with a verify stage before the gate."""
+    stages = [
+        {"key": "implement", "name": "Implement", "agent_id": "backend_implementer", "order": 1},
+        {"key": "verify", "name": "Verify", "agent_id": "verifier", "order": 2},
+        {"key": "gate", "name": "Gate", "agent_id": "gatekeeper", "order": 3, "stage_type": "gate"},
+        {"key": "done", "name": "Done", "order": 4, "terminal": True},
+    ]
+    return _use_workflow(db_session, ticket, "ct-verify", stages)
+
+
+def _repair_run(session: Session, ticket: Ticket, stage_key: str) -> AgentRun:
+    """The repair turn the orchestrator arms on a blocked stage (`services.block_repair`)."""
+    run = _run(session, ticket, "repair")
+    run.stage_key = stage_key
+    session.add(run)
+    session.commit()
+    return run
+
+
+def test_a_repair_turn_on_the_verify_stage_records_a_criterion_met(db_session, verify_ticket):
+    result = _settle(
+        db_session,
+        _repair_run(db_session, verify_ticket, "verify"),
+        ticket_id=verify_ticket.id,
+        criterion=CRITERION,
+        disposition="met",
+        tests=[TEST_ID],
+    )
+    assert result["disposition"] == "met" and result["settled_by"].startswith("run:")
+    assert unsettled(db_session, verify_ticket) == []
+
+
+def test_a_repair_turn_on_another_stage_may_not_record_it(db_session, verify_ticket):
+    with pytest.raises(ValueError, match="recorded"):
+        _settle(
+            db_session,
+            _repair_run(db_session, verify_ticket, "implement"),
+            ticket_id=verify_ticket.id,
+            criterion=CRITERION,
+            disposition="met",
+            tests=[TEST_ID],
+        )
+
+
+def test_a_verify_repair_turn_on_another_ticket_may_not_record_it(db_session, verify_ticket):
+    other = make_workspace_ticket(db_session, "ct-other")
+    with pytest.raises(ValueError, match="recorded"):
+        _settle(
+            db_session,
+            _repair_run(db_session, other, "verify"),
+            ticket_id=verify_ticket.id,
+            criterion=CRITERION,
+            disposition="met",
+            tests=[TEST_ID],
+        )
 
 
 def test_the_ac_gate_records_a_criterion_met_where_there_is_no_verify_stage(

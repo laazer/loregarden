@@ -32,6 +32,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import ticket_manual_edit
 from loregarden.services.agent_group_runs import group_run_stamp
 from loregarden.services.approval_answers import record_approval_answer
@@ -656,7 +657,7 @@ class OrchestrationService:
         if not done_def:
             raise ValueError("Workflow has no done stage")
 
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Ticket is already {ticket.state.value}")
 
         if ticket.workflow_stage_status in (StageStatus.RUNNING, StageStatus.AWAITING):
@@ -783,7 +784,7 @@ class OrchestrationService:
                 and target_key == ticket.workflow_stage_key
             ):
                 raise ValueError("Current stage must complete before starting another")
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Cannot open human gate for ticket in state: {ticket.state.value}")
 
     def _park_ticket_at_gate(
@@ -895,7 +896,7 @@ class OrchestrationService:
         # clears blocking text and can flip the ticket to IN_PROGRESS, and a
         # guard that raised after it returned a 409 having already erased the
         # operator's blocking diagnosis and left the ticket started.
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Cannot start run for ticket in state: {ticket.state.value}")
 
         # A replay of a dispatch whose run is still in flight gets that run back,
