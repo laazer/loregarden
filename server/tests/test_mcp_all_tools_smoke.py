@@ -424,6 +424,7 @@ def _args_for(
         "loregarden_fallback_chain": {"workspace_slug": ws},
         "loregarden_set_fallback_chain": {"workspace_slug": ws, "entries": []},
         "loregarden_clear_provider_unavailable": {"workspace_slug": ws, "adapter": "codex"},
+        "loregarden_purge_failed_canaries": {"workspace_slug": ws},
         # hooks_status only reads: the smoke test must not rewrite a real repo's
         # lefthook.yml, and `check` would shell out to both checkers over the
         # whole workspace.
@@ -693,6 +694,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_fallback_chain",
         "loregarden_set_fallback_chain",
         "loregarden_clear_provider_unavailable",
+        "loregarden_purge_failed_canaries",
         "loregarden_intervention_metric",
         "loregarden_list_instances",
         "loregarden_launch_instance",
