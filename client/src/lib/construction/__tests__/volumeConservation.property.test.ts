@@ -66,51 +66,94 @@ function generateTree(seed: number): GeneratedTree {
   return { pieces, rootKey };
 }
 
+
+/** Every parent of an expanded piece, with its children split by countedness. */
+interface ExpandedParent {
+  volume: number;
+  countedLeafCount: number;
+  countedSum: number;
+  countedLeafSum: number;
+  allSum: number;
+  excludedAnAbandonedChild: boolean;
+}
+
+/**
+ * The conservation facts for one seed, read off a freshly built grammar.
+ *
+ * It is a pure function of the seed and holds NO state between calls: the
+ * non-vacuity test below has to be able to establish its own premise when the
+ * criterion gate runs it alone, and a module-level flag set by a sibling test
+ * cannot do that.
+ */
+function expandedParentsFor(seed: number): ExpandedParent[] {
+  const tree = generateTree(seed);
+  const result = buildConstructionGrammar({ pieces: tree.pieces, rootKey: tree.rootKey });
+  const childrenOf = new Map<string, typeof result.pieces>();
+  for (const p of result.pieces) {
+    if (p.parentKey === null) continue;
+    const bucket = childrenOf.get(p.parentKey) ?? [];
+    bucket.push(p);
+    childrenOf.set(p.parentKey, bucket);
+  }
+  const parents: ExpandedParent[] = [];
+  for (const parent of result.pieces) {
+    if (!parent.expanded) continue;
+    const children = childrenOf.get(parent.pieceKey) ?? [];
+    const counted = children.filter((child) => !child.abandoned);
+    parents.push({
+      volume: parent.volume,
+      countedLeafCount: parent.countedLeafCount,
+      countedSum: counted.reduce((total, child) => total + child.volume, 0),
+      countedLeafSum: counted.reduce((total, child) => total + child.countedLeafCount, 0),
+      allSum: children.reduce((total, child) => total + child.volume, 0),
+      excludedAnAbandonedChild: counted.length < children.length,
+    });
+  }
+  return parents;
+}
+
 describe("volume conservation over counted children (AC-2)", () => {
-  let sawExcludedAbandonedChild = false;
-
   it.each(SEEDS)("conserves volume for every expanded piece — seed %i", (seed) => {
-    const tree = generateTree(seed);
-    const result = buildConstructionGrammar({ pieces: tree.pieces, rootKey: tree.rootKey });
-    const childrenOf = new Map<string, typeof result.pieces>();
-    for (const p of result.pieces) {
-      if (p.parentKey === null) continue;
-      const bucket = childrenOf.get(p.parentKey) ?? [];
-      bucket.push(p);
-      childrenOf.set(p.parentKey, bucket);
-    }
-
-    let expandedSeen = 0;
-    for (const parent of result.pieces) {
-      if (!parent.expanded) continue;
-      expandedSeen += 1;
-      const children = childrenOf.get(parent.pieceKey) ?? [];
-      const counted = children.filter((child) => !child.abandoned);
-      const countedSum = counted.reduce((total, child) => total + child.volume, 0);
-      const allSum = children.reduce((total, child) => total + child.volume, 0);
-
-      expect(Math.abs(parent.volume - countedSum)).toBeLessThan(1e-9);
-      expect(parent.countedLeafCount).toBe(
-        counted.reduce((total, child) => total + child.countedLeafCount, 0),
-      );
-
-      if (counted.length < children.length) {
-        sawExcludedAbandonedChild = true;
+    const parents = expandedParentsFor(seed);
+    for (const parent of parents) {
+      expect(Math.abs(parent.volume - parent.countedSum)).toBeLessThan(1e-9);
+      expect(parent.countedLeafCount).toBe(parent.countedLeafSum);
+      if (parent.excludedAnAbandonedChild) {
         // AC-R3.7: the sum is over the COUNTED children only, which is only
         // observable where an abandoned sibling exists.
-        expect(parent.volume).toBeLessThan(allSum);
+        expect(parent.volume).toBeLessThan(parent.allSum);
       }
     }
-    // A generator that produced only leaves would assert nothing about the sum.
-    expect(expandedSeen + tree.pieces.length).toBeGreaterThan(0);
+    expect(generateTree(seed).pieces.length).toBeGreaterThan(0);
   });
 
   // AC-R3.7 — without this, a generator that never produces an abandoned node
   // passes under the UNSHARPENED reading of AC-2 ("the children's volumes sum
   // to their parent's") and the sharpened rule goes untested.
+  //
+  // It generates the seeds ITSELF rather than reading a flag the seed tests
+  // set. The criterion gate reruns a named test ALONE, and both AC-2 and AC-10
+  // rest on this one, so a premise established by a sibling test is no premise
+  // at all: run on its own it reported "Received: false" and failed the two
+  // criteria it is the proof of.
   it("generated at least one parent whose abandoned child was excluded", () => {
-    expect(sawExcludedAbandonedChild).toBe(true);
+    const seedsWithAnExclusion: number[] = [];
+    let excludingParents = 0;
+    for (const seed of SEEDS) {
+      let seenThisSeed = false;
+      for (const parent of expandedParentsFor(seed)) {
+        if (!parent.excludedAnAbandonedChild) continue;
+        excludingParents += 1;
+        seenThisSeed = true;
+        // The sharpened rule, asserted where it is observable at all.
+        expect(parent.volume).toBeLessThan(parent.allSum);
+      }
+      if (seenThisSeed) seedsWithAnExclusion.push(seed);
+    }
+    expect(excludingParents).toBeGreaterThan(0);
+    expect(seedsWithAnExclusion.length).toBeGreaterThan(0);
   });
+
 
   // BREAK: the seed list is the determinism guarantee. A mutant that reseeds
   // from the clock, or a generator reading a shared mutable state, would make

@@ -26,18 +26,28 @@ describe("module layout (AC-R0.1)", () => {
   });
 });
 
+// AC-1's and AC-11's only proof of "no layout or DOM dependency" and "no colour
+// value" lives in this block, so each test below carries ONE LITERAL name and
+// loops over the six source files inside its body. An `it.each(SOURCE_FILES)`
+// name is built at runtime, and the criterion gate finds a test by scanning the
+// source for its literal name: those four reported `not found`, which left the
+// criteria with passing tests that could not be named as their proof. The loop
+// keeps the coverage, and every failure names the file it came from.
 describe("purity (AC-1, AC-R0.2)", () => {
-  it.each(SOURCE_FILES)("imports nothing outside the permitted set — %s", (name) => {
+  it("imports nothing outside the permitted set, in all six source files", () => {
     const permitted = new Set(["../../api/types"]);
-    for (const specifier of importsOf(read(name))) {
-      const allowed = permitted.has(specifier) || /^\.\/[A-Za-z]+$/.test(specifier);
-      expect(allowed).toBe(true);
+    const offenders: string[] = [];
+    for (const name of SOURCE_FILES) {
+      for (const specifier of importsOf(read(name))) {
+        const allowed = permitted.has(specifier) || /^\.\/[A-Za-z]+$/.test(specifier);
+        if (!allowed) offenders.push(`${name} imports ${specifier}`);
+      }
     }
+    expect(offenders).toEqual([]);
   });
 
-  it.each(SOURCE_FILES)("touches no DOM, no React and no renderer — %s", (name) => {
-    const source = read(name);
-    for (const forbidden of [
+  it("touches no DOM, no React and no renderer, in all six source files", () => {
+    const forbidden = [
       "document.",
       "window.",
       'from "react"',
@@ -46,28 +56,42 @@ describe("purity (AC-1, AC-R0.2)", () => {
       "../../components/",
       "../../state/",
       "../../api/client",
-    ]) {
-      expect(source).not.toContain(forbidden);
+    ];
+    const offenders: string[] = [];
+    for (const name of SOURCE_FILES) {
+      const source = read(name);
+      for (const needle of forbidden) {
+        if (source.includes(needle)) offenders.push(`${name} contains ${needle}`);
+      }
     }
+    expect(offenders).toEqual([]);
   });
 
   // BREAK: the one import that is permitted must stay a TYPE import. A value
   // import from the API layer would pull the client into a pure module.
-  it.each(SOURCE_FILES)("imports the API types as types only — %s", (name) => {
-    const source = read(name);
-    for (const line of source.split("\n")) {
-      if (line.includes('from "../../api/types"')) {
-        expect(line.trimStart().startsWith("import type")).toBe(true);
+  it("imports the API types as types only, in all six source files", () => {
+    const offenders: string[] = [];
+    for (const name of SOURCE_FILES) {
+      for (const line of read(name).split("\n")) {
+        if (!line.includes('from "../../api/types"')) continue;
+        if (!line.trimStart().startsWith("import type")) offenders.push(`${name}: ${line.trim()}`);
       }
     }
+    expect(offenders).toEqual([]);
   });
 
   // AC-R6.7 / ts_theme_check: a colour VALUE can never follow a theme, so the
   // grammar emits only `var(--…)` names.
-  it.each(SOURCE_FILES)("contains no colour literal — %s", (name) => {
-    const source = read(name);
-    expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-    expect(source).not.toMatch(/\b(?:rgba?|hsla?|color-mix)\s*\(/);
+  it("contains no colour literal, in all six source files", () => {
+    const offenders: string[] = [];
+    for (const name of SOURCE_FILES) {
+      const source = read(name);
+      const hex = source.match(/#[0-9a-fA-F]{3,8}\b/);
+      if (hex !== null) offenders.push(`${name}: ${hex[0]}`);
+      const fn = source.match(/\b(?:rgba?|hsla?|color-mix)\s*\(/);
+      if (fn !== null) offenders.push(`${name}: ${fn[0]}`);
+    }
+    expect(offenders).toEqual([]);
   });
 
   // The ts-unreachable gate walks imports from client/index.html, and tests do
