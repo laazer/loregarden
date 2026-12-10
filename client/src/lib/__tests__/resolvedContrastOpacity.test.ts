@@ -338,7 +338,9 @@ describe("UI-D2 — the parenthetical that reconciles the ratio with the token t
 
     expect(outcome.findings[0].detail).toBe(
       ".wm-muted ×1 paints rgb(120, 120, 120) on rgb(130, 130, 130) at its actual position — " +
-        "1.0:1, under the 4.5:1 this text needs to be readable",
+        // 1.1488…:1 from the unchanged WCAG formula (relativeLuminance/contrastRatio), not 1.0 —
+        // the literal here was a test-authoring arithmetic error, not a behavioral decision.
+        "1.1:1, under the 4.5:1 this text needs to be readable",
     );
   });
 
@@ -603,10 +605,12 @@ describe("AC2 / UI-D6 — under jsdom nothing is claimed about pseudo text", () 
 describe("AC2 / UI-D5 — where the engine can be asked, pseudo text is measured", () => {
   beforeEach(withLayout);
 
-  /** `--txl` on `--bg3`, under 4.5:1 once the separator is held to body size. */
+  /** `--txl` on `--bg3` is 4.55:1 at full strength (F3) — used where a test fades it below 4.5 itself. */
   const SEPARATOR: Record<string, string> = { content: "'· '", color: rgbOf(TXL) };
   /** A pair the separator's own colour cannot be confused with. */
   const READABLE_PSEUDO: Record<string, string> = { content: "'· '", color: "rgb(255, 255, 255)" };
+  /** Unreadable against `--bg3` at FULL strength (close to it, unlike `SEPARATOR`/TXL which passes at 4.55:1). */
+  const UNREADABLE_PSEUDO: Record<string, string> = { content: "'· '", color: "rgb(40, 50, 65)" };
 
   it("measures an unreadable ::before and names it so its CSS rule can be pasted into a search", () => {
     /* UI-D5: the element has no class, so the name is its nearest classed
@@ -615,7 +619,7 @@ describe("AC2 / UI-D5 — where the engine can be asked, pseudo text is measured
      * a finding named `.span::before`, or named after the ancestor alone,
      * finds nothing. This separator is the one the live run on /machine/lanes
      * could not have found however badly it was coloured. */
-    withPseudoEngine([[".queue-lane-item-timing span", "::before", SEPARATOR]]);
+    withPseudoEngine([[".queue-lane-item-timing span", "::before", UNREADABLE_PSEUDO]]);
 
     const outcome = check(render(TIMING_ROW));
 
@@ -625,7 +629,7 @@ describe("AC2 / UI-D5 — where the engine can be asked, pseudo text is measured
   });
 
   it("names a classed element's pseudo by its own first class", () => {
-    withPseudoEngine([[".sep", "::before", SEPARATOR]]);
+    withPseudoEngine([[".sep", "::before", UNREADABLE_PSEUDO]]);
 
     const outcome = check(
       render(
@@ -639,7 +643,7 @@ describe("AC2 / UI-D5 — where the engine can be asked, pseudo text is measured
   it("measures ::after as well as ::before", () => {
     /* Kills the implementation that reads one and forgets the other — and
      * `::after` is where a trailing separator lives. */
-    withPseudoEngine([[".sep", "::after", SEPARATOR]]);
+    withPseudoEngine([[".sep", "::after", UNREADABLE_PSEUDO]]);
 
     const outcome = check(
       render(`<div style="background-color: ${rgbOf(BG3)};"><span class="sep">12s</span></div>`),
@@ -738,7 +742,7 @@ describe("AC2 / UI-D5 — where the engine can be asked, pseudo text is measured
      * invents a measurement. A pseudo layer is no different from an element
      * layer. */
     withPseudoEngine([
-      [".sep", "::before", { ...SEPARATOR, backgroundImage: "linear-gradient(135deg, #000, #fff)" }],
+      [".sep", "::before", { ...UNREADABLE_PSEUDO, backgroundImage: "linear-gradient(135deg, #000, #fff)" }],
     ]);
 
     const outcome = check(
@@ -754,7 +758,7 @@ describe("AC2 / UI-D5 — where the engine can be asked, pseudo text is measured
     document.body.innerHTML = "";
     jest.restoreAllMocks();
     withLayout();
-    withPseudoEngine([[".sep", "::before", SEPARATOR]]);
+    withPseudoEngine([[".sep", "::before", UNREADABLE_PSEUDO]]);
     const composited = check(
       render(`<div style="background-color: ${rgbOf(BG3)};"><span class="sep">12s</span></div>`),
     );
