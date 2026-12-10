@@ -45,7 +45,6 @@ from loregarden.models.domain import (
     Artifact,
     InitiativeMember,
     MergeQueueEntry,
-    QueueOperation,
     Skill,
     StageFanoutAttempt,
     StageFanoutGroup,
@@ -206,10 +205,6 @@ def _made_through_the_api(reader: TestClient, workspace: Workspace, run: AgentRu
         "studio": reader.post(
             "/api/ticket-studio/sessions", json={"workspace_slug": workspace.slug, "title": "t"}
         ).json(),
-        "review": reader.post(
-            f"/api/parallel/workspace/{workspace.id}/runs/{run.id}/output-review",
-            json={"output_type": "stdout", "output_content": "x"},
-        ).json(),
         "graph": reader.get("/api/memory/graph", params={"workspace_slug": workspace.slug}).json(),
     }
 
@@ -234,19 +229,15 @@ def _made_as_rows(
         writer.add_all([tree, group])
         writer.flush()
         attempt = StageFanoutAttempt(group_id=group.id, attempt_index=0, worktree_id=tree.id)
-        operation = QueueOperation(
-            workspace_id=ticket.workspace_id, before_state_json="{}", after_state_json="{}"
-        )
         question = SurveyResearchQuestion(
             workspace_id=ticket.workspace_id, thread_id=chat_id, question="why?", run_count=1
         )
         flow = StudioWorkflow(slug="reads-flow", name="r", published_template_id=template.id)
-        writer.add_all([attempt, operation, question, flow])
+        writer.add_all([attempt, question, flow])
         writer.commit()
         return {
             "group_id": group.id,
             "attempt_id": attempt.id,
-            "operation_id": operation.id,
             "question_id": question.id,
             "template_slug": template.slug,
             "flow_slug": flow.slug,
@@ -300,7 +291,6 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
             "agent_id": "planner",
             "version": "1",
             "view_id": api["view"]["id"],
-            "review_id": api["review"]["review_id"],
             "node_id": api["graph"]["nodes"][0]["id"],
             "capture_id": capture_id,
             "source_id": source.id,
