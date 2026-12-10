@@ -8,7 +8,7 @@ there), and `run_completion` sits below `orchestration` in the import graph.
 from __future__ import annotations
 
 from loregarden.models.domain import OrchestrationDriver, OrchestrationRun, Ticket
-from loregarden.services.run_concurrency import find_active_orchestration_run
+from loregarden.services.runs.run_concurrency import find_active_orchestration_run
 from loregarden.services.scheduling import schedule_orchestration
 from sqlmodel import Session, select
 

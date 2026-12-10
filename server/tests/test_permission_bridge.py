@@ -21,7 +21,7 @@ from loregarden.agents.executors.permission_bridge import (
     is_ask_user_question,
     is_auto_approved_mcp_tool,
 )
-from loregarden.services.run_errors import TIMEOUT_HARD_CAP_MULTIPLIER
+from loregarden.services.runs.run_errors import TIMEOUT_HARD_CAP_MULTIPLIER
 from loregarden.services.subprocess_lines import SubprocessLineReader
 
 

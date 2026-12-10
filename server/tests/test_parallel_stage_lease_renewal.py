@@ -28,7 +28,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.builtin_orchestrator import _run_and_collect_parallel_results
 from loregarden.services.preflight_ledger import PreflightLedger
-from loregarden.services.run_lease import AGENT_RUN_LEASE, agent_run_lease_expired
+from loregarden.services.runs.run_lease import AGENT_RUN_LEASE, agent_run_lease_expired
 from loregarden.services.ticket_service import TicketService
 from sqlmodel import Session
 

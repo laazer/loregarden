@@ -25,7 +25,7 @@ from loregarden.models.domain import AgentRun, ProcessState, RunStatus, Ticket, 
 from loregarden.models.domain.process_enums import DetachedStopOutcome
 from loregarden.services import process_identity
 from loregarden.services.process_identity import identify
-from loregarden.services.run_detached_stop import stop_detached_process
+from loregarden.services.runs.run_detached_stop import stop_detached_process
 from sqlmodel import Session
 from tests.process_probe import decided_reading, stamp_of
 
@@ -248,7 +248,7 @@ def test_a_process_that_ignores_sigterm_is_killed(session):
 def _wrapper_process(tmp_path, monkeypatch) -> subprocess.Popen:
     """The real spawn shape: the S2 wrapper around a sleeping agent."""
     from loregarden.config import settings
-    from loregarden.services.run_output_files import paths_for, wrap_for_files
+    from loregarden.services.runs.run_output_files import paths_for, wrap_for_files
 
     monkeypatch.setattr(settings, "run_log_dir", tmp_path / "run-logs")
     (tmp_path / "run-logs").mkdir(parents=True, exist_ok=True)

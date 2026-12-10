@@ -18,7 +18,10 @@ import pytest
 from loregarden.models.domain import OrchestrationRun, OrchestrationRunStatus, utcnow
 from loregarden.services import capacity_line
 from loregarden.services.land_ticket import land_ticket
-from loregarden.services.run_concurrency import ORCHESTRATION_LEASE, orchestration_lease_expired
+from loregarden.services.runs.run_concurrency import (
+    ORCHESTRATION_LEASE,
+    orchestration_lease_expired,
+)
 from loregarden.testing.factories import make_orchestration_run
 from sqlmodel import Session
 from tests import land_receipt_helpers as helpers

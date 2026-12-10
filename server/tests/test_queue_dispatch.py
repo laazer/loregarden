@@ -51,7 +51,7 @@ async def test_promotion_dispatches_the_run(session, workspace):
     assert queued["status"] == "queued"
 
     # Free the only slot, which promotes the waiting run.
-    with patch("loregarden.services.run_service.schedule_agent_run") as dispatch:
+    with patch("loregarden.services.runs.run_service.schedule_agent_run") as dispatch:
         service.on_run_complete(first.id)
 
     dispatch.assert_called_once_with(waiting.id)
@@ -67,7 +67,7 @@ async def test_a_promoted_run_takes_the_slot(session, workspace):
     service.queue_run(workspace.id, "ticket-1", first.id)
     service.queue_run(workspace.id, "ticket-1", waiting.id)
 
-    with patch("loregarden.services.run_service.schedule_agent_run"):
+    with patch("loregarden.services.runs.run_service.schedule_agent_run"):
         service.on_run_complete(first.id)
 
     # The pool is global — slots carry no workspace to filter on.
@@ -92,7 +92,7 @@ async def test_a_failed_dispatch_does_not_undo_the_promotion(session, workspace)
     service.queue_run(workspace.id, "ticket-1", waiting.id)
 
     with patch(
-        "loregarden.services.run_service.schedule_agent_run",
+        "loregarden.services.runs.run_service.schedule_agent_run",
         side_effect=RuntimeError("no threads"),
     ):
         result = service.on_run_complete(first.id)
@@ -108,7 +108,7 @@ async def test_an_empty_run_id_is_never_dispatched(session, workspace):
     schedule a run that does not exist."""
     service = ParallelQueueService(session, max_concurrent=1)
 
-    with patch("loregarden.services.run_service.schedule_agent_run") as dispatch:
+    with patch("loregarden.services.runs.run_service.schedule_agent_run") as dispatch:
         service._dispatch("")
 
     dispatch.assert_not_called()

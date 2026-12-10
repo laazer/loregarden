@@ -67,7 +67,7 @@ class ParallelRunService:
             }
         """
         from loregarden.services.parallel_queue import ParallelQueueService
-        from loregarden.services.run_service import schedule_agent_run
+        from loregarden.services.runs.run_service import schedule_agent_run
 
         try:
             queue_service = ParallelQueueService(self.session)

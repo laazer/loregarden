@@ -103,11 +103,11 @@ from loregarden.services.provider_fallback import (
 )
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.rework_resume import plan_rework_resume
-from loregarden.services.run_errors import (
+from loregarden.services.runs.run_errors import (
     RunTimeout,
     agent_timeout_message,
 )
-from loregarden.services.run_failure import (
+from loregarden.services.runs.run_failure import (
     CHECKOUT_FAILED_PREFIX,
     RUN_SETUP_FAILED_PREFIX,
     SPAWN_FAILED_PREFIX,
@@ -115,7 +115,7 @@ from loregarden.services.run_failure import (
     UNKNOWN_WORKSPACE_PREFIX,
     WORKSPACE_MISSING_PREFIX,
 )
-from loregarden.services.run_log_stream import RunLogStreamer, streams_partial_output
+from loregarden.services.runs.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.spec_snapshot import stamp_run_spec
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import VERIFY_STAGE_TYPE

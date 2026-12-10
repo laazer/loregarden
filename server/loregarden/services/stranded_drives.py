@@ -51,7 +51,7 @@ from loregarden.services.interruption_messages import (
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.queue_history import LIVE_STATUSES
 from loregarden.services.reload_yield import Continuation, queue_continuation
-from loregarden.services.run_concurrency import find_active_orchestration_run
+from loregarden.services.runs.run_concurrency import find_active_orchestration_run
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

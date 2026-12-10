@@ -9,7 +9,7 @@ rule broken in its own data, at the moment of writing the row.
 
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_errors import NO_RECORDED_REASON, failure_reason
+from loregarden.services.runs.run_errors import NO_RECORDED_REASON, failure_reason
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, select
 

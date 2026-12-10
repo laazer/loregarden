@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 from loregarden.dot_line import OUT
-from loregarden.services.run_log_stream import format_stream_payload
+from loregarden.services.runs.run_log_stream import format_stream_payload
 
 logger = logging.getLogger(__name__)
 

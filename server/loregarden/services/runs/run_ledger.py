@@ -31,7 +31,7 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     RunStatus,
 )
-from loregarden.services.run_errors import normalize_timeout_stderr
+from loregarden.services.runs.run_errors import normalize_timeout_stderr
 from sqlmodel import Session, col, select
 
 #: Statuses that mean a run is still going, so its visit has no end yet.

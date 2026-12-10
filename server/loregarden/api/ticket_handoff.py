@@ -26,7 +26,7 @@ from loregarden.services.handoff_tree_status import (
     describe_handoff_tree,
 )
 from loregarden.services.orchestration_profile import ProfileUnreadableError
-from loregarden.services.run_service import RunService
+from loregarden.services.runs.run_service import RunService
 from loregarden.services.stage_retry_budget import StageRetryBudgetExceeded
 from sqlmodel import Session
 

@@ -39,7 +39,7 @@ from loregarden.services.queue_repair import (
     resolve_repair_route,
 )
 from loregarden.services.queue_slot_claims import claim_is_fresh
-from loregarden.services.run_concurrency import orchestration_lease_expired
+from loregarden.services.runs.run_concurrency import orchestration_lease_expired
 from loregarden.services.slot_pool import fit_slot_pool
 from loregarden.services.studio_routing import ticket_stage_agent
 from loregarden.services.workflow_service import (
@@ -360,7 +360,7 @@ class ParallelQueueService:
             logger.warning("Refusing to dispatch an empty run id")
             return
 
-        from loregarden.services.run_service import schedule_agent_run
+        from loregarden.services.runs.run_service import schedule_agent_run
 
         try:
             schedule_agent_run(run_id)
@@ -379,7 +379,7 @@ class ParallelQueueService:
         overstated the wait by roughly the slot count. The median is drawn from
         all workspaces because they all wait in the same line now.
         """
-        from loregarden.services.run_duration_stats import (
+        from loregarden.services.runs.run_duration_stats import (
             FALLBACK_KEY,
             median_duration_by_agent,
         )

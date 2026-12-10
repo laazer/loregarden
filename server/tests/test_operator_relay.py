@@ -67,7 +67,7 @@ def _relay(session: Session, asked: Approval, **overrides) -> Approval:
         "response_text": WORDS,
     }
     fields.update(overrides)
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         return relay_operator_answer(session, RelayRequest(**fields))
 
 
@@ -158,7 +158,7 @@ def test_over_mcp_a_chat_agent_relays_and_a_pipeline_stage_cannot(db_session, ti
     db_session.refresh(asked)
     assert asked.status is ApprovalStatus.PENDING
 
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         reply = json.loads(execute_tool(db_session, McpTool.RELAY_OPERATOR_ANSWER, arguments))
 
     assert reply["status"] == ApprovalStatus.APPROVED.value

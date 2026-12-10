@@ -22,8 +22,8 @@ from loregarden.services.orchestration_recovery import (
     resume_plan,
     schedule_interrupted_resumes,
 )
-from loregarden.services.run_interruption import INTERRUPTED_RUN_MESSAGE
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_interruption import INTERRUPTED_RUN_MESSAGE
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     fail_interrupted_runs,
     settle_stranded_stages,

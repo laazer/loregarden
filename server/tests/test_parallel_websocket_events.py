@@ -142,7 +142,7 @@ class TestParallelQueueEventEmissions:
         with (
             patch("loregarden.services.parallel_queue.emit_queue_promoted") as mock_promoted,
             patch("loregarden.services.parallel_queue.emit_execution_update"),
-            patch("loregarden.services.run_service.schedule_agent_run"),
+            patch("loregarden.services.runs.run_service.schedule_agent_run"),
         ):
             # Collapse the lifespan-seeded pool to a single slot so the second
             # queue_run waits and completion can promote it. Keeping max_concurrent

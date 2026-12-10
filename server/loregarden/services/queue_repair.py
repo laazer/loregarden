@@ -52,7 +52,7 @@ from loregarden.models.domain import (
     TicketState,
 )
 from loregarden.models.domain.status_groups import SETTLED_TICKET_STATES
-from loregarden.services.run_interruption import blocked_by_interruption
+from loregarden.services.runs.run_interruption import blocked_by_interruption
 from loregarden.services.stage_retry_budget import (
     blocked_on_stage_retry_budget,
     resolve_stage_retry_budget,

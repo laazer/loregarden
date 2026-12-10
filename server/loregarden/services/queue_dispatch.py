@@ -45,7 +45,7 @@ from loregarden.services.queue_refusals import (
     live_external_orchestration,
     record_refusal,
 )
-from loregarden.services.run_service import schedule_agent_run, schedule_orchestration
+from loregarden.services.runs.run_service import schedule_agent_run, schedule_orchestration
 from loregarden.services.start_keys import name_run
 from sqlmodel import Session
 

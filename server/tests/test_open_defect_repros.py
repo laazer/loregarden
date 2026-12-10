@@ -66,12 +66,12 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import run_resupervise
 from loregarden.services.artifact_service import list_ticket_artifacts
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.gate_runner import _run_command
 from loregarden.services.process_identity import liveness, record_process_identity
-from loregarden.services.run_output_files import paths_for
+from loregarden.services.runs import run_resupervise
+from loregarden.services.runs.run_output_files import paths_for
 from loregarden.services.ticket_service import TicketService
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
@@ -773,7 +773,7 @@ def planted_terminal_unknown_run(db_session: Session) -> AgentRun:
     from datetime import datetime, timedelta, timezone
 
     from loregarden.models.domain import RunUsageStatus
-    from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
+    from loregarden.services.runs.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 
     since = TERMINAL_RUNS_HAVE_A_USAGE_STATUS.since
     created = datetime(since.year, since.month, since.day, tzinfo=timezone.utc) + timedelta(hours=1)
@@ -800,7 +800,7 @@ def test_usage_status_invariant_detects_a_planted_terminal_unknown(
     db_session: Session, planted_terminal_unknown_run: AgentRun
 ) -> None:
     """AC6/AC8: detector reports a terminal UNKNOWN row created at/after since."""
-    from loregarden.services.run_usage_invariant import terminal_runs_without_a_usage_status
+    from loregarden.services.runs.run_usage_invariant import terminal_runs_without_a_usage_status
 
     violations = terminal_runs_without_a_usage_status(db_session)
     assert any(v.subject_id == planted_terminal_unknown_run.id for v in violations)

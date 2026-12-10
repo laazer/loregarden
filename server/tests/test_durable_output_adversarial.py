@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 from loregarden.config import settings
-from loregarden.services.run_output_files import (
+from loregarden.services.runs.run_output_files import (
     RunOutputTail,
     ensure_dir,
     paths_for,

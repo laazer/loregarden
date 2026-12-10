@@ -26,7 +26,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_service import settle_orphaned_agent_runs, settle_stranded_stages
+from loregarden.services.runs.run_service import settle_orphaned_agent_runs, settle_stranded_stages
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_workspace_ticket

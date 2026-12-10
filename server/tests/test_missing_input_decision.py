@@ -148,7 +148,7 @@ def _options(approval: Approval) -> list[str]:
 
 def _answer(session: Session, approval: Approval, choice: str) -> bool:
     question = json.loads(approval.tool_input_json)["questions"][0]["question"]
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(session).resolve(approval.id, approved=True, answers={question: choice})
     return scheduled.called
 
@@ -186,7 +186,7 @@ def test_closing_as_done_ends_the_ticket_without_another_round(db_session, ticke
 
 def _answer_with_words(session: Session, approval: Approval, choice: str, words: str) -> bool:
     question = json.loads(approval.tool_input_json)["questions"][0]["question"]
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(session).resolve(
             approval.id, approved=True, answers={question: choice}, response_text=words
         )

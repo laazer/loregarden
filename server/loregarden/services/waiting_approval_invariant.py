@@ -13,7 +13,11 @@ from datetime import date
 from loregarden.models.domain import AgentRun, Approval, ApprovalStatus, InvariantReentry
 from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.run_approvals import AGENT_WAITER_KINDS, RUN_ENDED, close_waiting_approvals
+from loregarden.services.runs.run_approvals import (
+    AGENT_WAITER_KINDS,
+    RUN_ENDED,
+    close_waiting_approvals,
+)
 from sqlmodel import Session, col, select
 
 

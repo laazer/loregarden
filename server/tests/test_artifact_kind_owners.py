@@ -461,7 +461,7 @@ _KIND_WRITERS = frozenset({"attach_artifact", "write_document", "Artifact", "mak
 #:   caller and therefore wider than these doors.
 #: - `services/artifact_service.py::_upsert_artifact` — a private pass-through;
 #:   all five of its callers are in that module and pass their kind as code.
-#: - `services/run_completion.py::persist_run_artifacts` — `item.get("kind")`
+#: - `services/runs/run_completion.py::persist_run_artifacts` — `item.get("kind")`
 #:   over dicts built in code (`run_evidence.run_context_artifacts`, the failure
 #:   row, `_stage_report_artifact`). `artifacts` reaches `complete_run` only
 #:   from in-process executors; no API body and no MCP argument supplies it.
@@ -475,7 +475,7 @@ DATA_DRIVEN_KIND_WRITERS = frozenset(
         ("loregarden/services/operations/run_callbacks.py", "_attach_artifact"),
         ("loregarden/services/artifact_service.py", "_upsert_artifact"),
         ("loregarden/services/orchestration_callbacks.py", "attach_artifact"),
-        ("loregarden/services/run_completion.py", "persist_run_artifacts"),
+        ("loregarden/services/runs/run_completion.py", "persist_run_artifacts"),
         ("loregarden/services/ticket_documents.py", "write_document"),
         ("loregarden/testing/factories.py", "make_artifact"),
         ("loregarden/testing/prod_shape.py", "_add_worked_history"),

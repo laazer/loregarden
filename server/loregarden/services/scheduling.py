@@ -66,6 +66,6 @@ def schedule_orchestration(ticket_id: str, **kwargs: Any) -> None:
     if _scheduler is None:
         raise RuntimeError(
             "No orchestration scheduler is installed; "
-            "import loregarden.services.run_service in this entry point"
+            "import loregarden.services.runs.run_service in this entry point"
         )
     _scheduler(ticket_id, **kwargs)

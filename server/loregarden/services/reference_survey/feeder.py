@@ -92,7 +92,7 @@ from loregarden.services.reference_survey.rereview import (
 )
 from loregarden.services.reference_survey.research_context import brief_lines, source_research
 from loregarden.services.reference_survey.upstream import UpstreamUnavailable, refresh_stale
-from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
 from loregarden.services.ticket_growth_guard import MAX_DESCRIPTION_CHARS
 from loregarden.services.ticket_service import TicketService
 from loregarden.services.ticket_tags import load_tags

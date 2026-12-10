@@ -25,7 +25,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.process_enums import DetachedStopOutcome
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_detached_stop import stop_detached_process
+from loregarden.services.runs.run_detached_stop import stop_detached_process
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)

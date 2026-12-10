@@ -43,7 +43,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.schemas import ExternalStageRunView, ExternalStageView
 from loregarden.services.chat_mode import ChatAdvisoryCause
 from loregarden.services.external_harness import _stamp_chat_checkout
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
+from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from loregarden.services.triage_service import _checkout_note, resolve_ticket_chat_mode
 from sqlmodel import Session, SQLModel, create_engine
 from sqlmodel.pool import StaticPool

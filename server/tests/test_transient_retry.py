@@ -419,8 +419,8 @@ def test_disabling_the_transient_budget_restores_the_old_behaviour(
 ):
     """`max_transient_retries: 0` must read as "off", not as "exhausted": the
     operator needs the provider's error, not prose about a budget."""
-    from loregarden.services import run_completion
     from loregarden.services.orchestration_profile import OrchestrationProfile
+    from loregarden.services.runs import run_completion
 
     off = OrchestrationProfile(slug="off")
     off.retry_budget.max_transient_retries = 0

@@ -42,7 +42,7 @@ from loregarden.services.opencode_discovery import (
     list_opencode_models,
     opencode_model_options,
 )
-from loregarden.services.run_log_stream import format_stream_payload
+from loregarden.services.runs.run_log_stream import format_stream_payload
 
 
 @pytest.fixture(autouse=True)

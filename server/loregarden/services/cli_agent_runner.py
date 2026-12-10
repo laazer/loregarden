@@ -36,7 +36,7 @@ from loregarden.config import settings
 from loregarden.models.domain import ChatSurface, Workspace
 from loregarden.services.cli_output import extract_triage_reply
 from loregarden.services.cli_settings import resolve_effective_adapter
-from loregarden.services.run_stream_sink import RunStreamSink
+from loregarden.services.runs.run_stream_sink import RunStreamSink
 from loregarden.services.subprocess_lines import SubprocessLineReader
 from loregarden.services.workspace_paths import resolve_workspace_root
 

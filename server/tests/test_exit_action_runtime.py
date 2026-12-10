@@ -290,7 +290,7 @@ def test_successful_recheck_schedules_only_newly_satisfied_actions(
             "loregarden.services.exit_action_dispatch.probe_credentials",
             return_value={"claude_profile": "available"},
         ),
-        patch("loregarden.services.run_service.schedule_orchestration") as scheduled,
+        patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled,
     ):
         result = ApprovalService(db_session).recheck(approval.id)
 
@@ -328,7 +328,7 @@ def test_authority_grant_schedules_execution_without_completing_the_action(
     db_session.add(approval)
     db_session.commit()
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         result = ApprovalService(db_session).grant_authority(
             approval.id, authority_scope="release:publish"
         )
@@ -368,7 +368,7 @@ def test_approve_exit_action_gate_grants_authority_instead_of_completing_stage(
     ticket = db_session.get(Ticket, approval.ticket_id)
     assert ticket is not None
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         result = ApprovalService(db_session).approve_exit_action_gate(approval.id)
 
     assert result is not None

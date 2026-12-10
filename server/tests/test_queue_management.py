@@ -622,7 +622,7 @@ class TestQueuePromotion:
         # Promotion dispatches for real once its ticket resolves — which it now
         # does, since `queued_runs.ticket_id` has to name a row. Left unpatched
         # this checks a branch out in whatever repo the workspace points at.
-        with patch("loregarden.services.run_service.schedule_agent_run"):
+        with patch("loregarden.services.runs.run_service.schedule_agent_run"):
             result = promote_run("run-target", db_session)
 
         assert result["status"] == "promoted"
