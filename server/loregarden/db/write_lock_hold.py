@@ -18,12 +18,19 @@ pysqlite opens a transaction (`BEGIN`, deferred) only before a data-changing
 statement; a SELECT never does (`driver_transaction_open` in `session.py`).
 The first such statement is therefore where the write lock is taken, and that
 is the moment recorded.
+
+The same record answers the question before the fact. `refuse_slow_work_under_write_lock`
+is called by work that can take minutes (a `git commit` runs the repository's
+pre-commit hooks) and names the write transaction this thread still holds open,
+which is how an 849 s hold was built: a pending edit autoflushed by a read,
+then a worktree commit, then the commit of the edit (2026-12-10).
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import sys
 import sysconfig
 import threading
@@ -42,6 +49,11 @@ WARN_AFTER_SECONDS = 10.0
 #: How many of the opener's own frames to name, innermost last.
 FRAMES_KEPT = 6
 
+#: Raise, rather than log, when slow work starts under a write lock this thread
+#: holds. The test suite turns it on (`tests/conftest.py`); a server keeps going
+#: and logs, since the work it would refuse is slow but not wrong.
+REFUSE_SLOW_WORK = False
+
 _INFO_KEY = "loregarden_write_lock_began"
 _WRITE_VERBS = ("INSERT", "UPDATE", "DELETE", "REPLACE")
 _LIBRARY_DIRS = tuple(
@@ -54,6 +66,67 @@ class WriteBegan:
     at: float
     thread: str
     frames: str
+
+
+class WriteLockHeldError(RuntimeError):
+    """Slow work began while this thread held SQLite's write lock open."""
+
+
+#: Per thread: the write transactions its connections hold open, keyed by
+#: connection, with the driver connection that can say whether one still is and
+#: the connection's record, which says whether it is still the same one.
+class _ThreadHolds(threading.local):
+    def __init__(self) -> None:
+        super().__init__()
+        self.holds: dict[int, tuple[sqlite3.Connection, dict, WriteBegan]] = {}
+
+
+_THREAD_HOLDS = _ThreadHolds()
+
+
+def _holds() -> dict[int, tuple[sqlite3.Connection, dict, WriteBegan]]:
+    return _THREAD_HOLDS.holds
+
+
+def write_lock_held_here() -> WriteBegan | None:
+    """Where this thread's open write transaction began, or None when it holds none.
+
+    Asked of the driver, not taken from the record alone: a connection
+    discarded without a commit or rollback event must not read as holding.
+    """
+    holds = _holds()
+    for key, (driver, info, began) in list(holds.items()):
+        if _still_open(driver) and info.get(_INFO_KEY) is began:
+            return began
+        del holds[key]
+    return None
+
+
+def _still_open(driver: sqlite3.Connection) -> bool:
+    try:
+        return driver.in_transaction
+    except sqlite3.ProgrammingError:  # silent-ok: closed, so it holds no lock
+        return False
+
+
+def refuse_slow_work_under_write_lock(what: str) -> None:
+    """Say so when ``what``, which may take minutes, starts under this thread's write lock.
+
+    Every other writer in every process waits behind that lock for as long as
+    ``what`` runs, and fails after `busy_timeout`. The caller commits its
+    pending writes first; this is the check that it did.
+    """
+    began = write_lock_held_here()
+    if began is None:
+        return
+    message = (
+        f"{what} started while this thread holds the database write lock "
+        f"(taken at {began.frames}, {time.monotonic() - began.at:.1f}s ago); "
+        "every other writer waits behind it until it ends. Commit before slow work."
+    )
+    if REFUSE_SLOW_WORK:
+        raise WriteLockHeldError(message)
+    logger.warning("%s", message)
 
 
 def _own_frames() -> str:
@@ -115,13 +188,18 @@ def note_end(info: dict, how: str) -> None:
 def _before_execute(conn, _cursor, statement, _parameters, _context, _executemany) -> None:
     driver = conn.connection.driver_connection
     note_statement(conn.info, statement, in_transaction=driver.in_transaction)
+    began = conn.info.get(_INFO_KEY)
+    if began is not None:
+        _holds()[id(conn.info)] = (driver, conn.info, began)
 
 
 @event.listens_for(Engine, "commit")
 def _on_commit(conn) -> None:
+    _holds().pop(id(conn.info), None)
     note_end(conn.info, "commit")
 
 
 @event.listens_for(Engine, "rollback")
 def _on_rollback(conn) -> None:
+    _holds().pop(id(conn.info), None)
     note_end(conn.info, "rollback")
