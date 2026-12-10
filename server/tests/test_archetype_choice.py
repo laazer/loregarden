@@ -363,6 +363,13 @@ def _narrow_subtree(session: Session) -> Ticket:
 def test_the_extractor_costs_the_same_statements_at_both_volumes(db_session: Session):
     wide = _wide_subtree(db_session)
     narrow = _narrow_subtree(db_session)
+    # Both roots loaded BEFORE the measurement. Planting `narrow` commits, which
+    # expires `wide` in the identity map, so the first attribute access inside
+    # the counted block would reload it and add one SELECT to the wide run only
+    # — an artifact of this fixture's order and not of the extractor, which is
+    # what this row is about.
+    db_session.refresh(wide)
+    db_session.refresh(narrow)
     with StatementCounter(db_session) as counted_wide:
         extract_dependency_shape(db_session, wide)
     with StatementCounter(db_session) as counted_narrow:
@@ -395,7 +402,11 @@ def test_set_archetype_reaches_the_subtree_through_the_same_extractor(
         set_archetype(
             db_session,
             wide,
-            archetype=StructureArchetype.VILLAGE.value,
+            # NOT the archetype `choose_archetype` just stored: a 14-assembly
+            # subtree with no edges is a Village (rule 4), and re-choosing the
+            # stored value is refusal (a). This row is about the statement count,
+            # so it names the other answer and leaves the refusals to UX-3's.
+            archetype=StructureArchetype.TOWER.value,
             actor="operator",
         )
     # The precondition check ("nothing to shape") is one subtree read, not a

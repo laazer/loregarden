@@ -59,30 +59,45 @@ type Archetype = (typeof ARCHETYPES)[number];
  * PER ARCHETYPE, as AC-1c requires. `village` is MEASURED at HEAD `2b7c0ab2b`,
  * where it is the only rule that exists.
  *
- * `tower` and `bridge` carry `UNMEASURED`, which is this file's existing
- * precedent for a literal whose rule does not exist yet (the note above records
- * `MEASURED_OVERLAP_PAIRS` carrying -1 for exactly this reason). The test-design
- * stage cannot measure a placement rule it is forbidden to write, and inventing
- * a number here would be worse than an obviously wrong one: the implement stage
- * MUST run these rows, read the reported count, and replace the sentinel with it.
+ * `tower` and `bridge` carried `UNMEASURED` while the placement rule did not
+ * exist, which is this file's existing precedent for a literal whose rule is not
+ * written yet (the note above records `MEASURED_OVERLAP_PAIRS` carrying -1 for
+ * exactly this reason). All three are now MEASURED, by running these rows at
+ * `childFrame`'s three branches and reading the reported counts back:
+ *
+ *   village  1,081 shared-parent pairs,  3,725 exhaustive non-ancestor
+ *   tower    2,584 shared-parent pairs, 12,801 exhaustive non-ancestor
+ *   bridge   1,255 shared-parent pairs,  3,635 exhaustive non-ancestor
+ *
+ * Tower and Bridge report MORE shared-parent overlaps than Village, which the
+ * criteria predicted and which is the reason each archetype takes its own
+ * measured literal rather than a loosened assertion: Tower puts all 14
+ * assemblies on one bottom edge inside a span of 8, so 2.39x Village; Bridge
+ * pools them onto two banks, so 1.16x. Overlaps are REPORTED, never forbidden.
+ *
+ * The one figure that moves the other way is Bridge's EXHAUSTIVE count, 3,635
+ * against Village's 3,725. That is not a contradiction: Bridge collides harder
+ * WITHIN a bank (its shared-parent count is up) while two pieces on opposite
+ * banks are span-separated in x and so cross-assembly pairs are lost faster than
+ * sibling pairs are gained. Tower has no such separation and saturates: 12,801 is
+ * 3.44x Village, which is the quantity `layout.ts`'s `// ceiling:` marker is
+ * answerable for under this archetype.
  *
  * `refuses an unmeasured archetype literal` below fails loudly while a sentinel
  * is still in place, so "implement forgot to measure" is a red row rather than a
  * number nobody checked.
  */
-const UNMEASURED = -1;
-
 const MEASURED_OVERLAP_PAIRS: Record<Archetype, number> = {
   village: 1081,
-  tower: UNMEASURED,
-  bridge: UNMEASURED,
+  tower: 2584,
+  bridge: 1255,
 };
 
 /** The exhaustive non-ancestor count, carried so the scope is a number, not a claim. */
 const EXHAUSTIVE_OVERLAP_PAIRS: Record<Archetype, number> = {
   village: 3725,
-  tower: UNMEASURED,
-  bridge: UNMEASURED,
+  tower: 12801,
+  bridge: 3635,
 };
 
 /**
@@ -95,11 +110,18 @@ const EXHAUSTIVE_OVERLAP_PAIRS: Record<Archetype, number> = {
  * assemblies holding the same leaf count can land on more nearly equal extents
  * than they do under Village, and a shared floor would either be unreachable
  * for one archetype or vacuous for another.
+ *
+ * MEASURED: all three answer 14, one distinct area per assembly, which is the
+ * structural ceiling. The three literals are kept separate anyway, because they
+ * are three measurements that happen to agree and not one shared fact: each
+ * archetype's assemblies are spread by their OWN anchors (Tower's horizontal
+ * offset and Bridge's vertical one are still the child's `u` and `v`), so the
+ * collapse this floor exists to catch would show up in one column alone.
  */
 const MEASURED_DISTINCT_ASSEMBLY_AREAS: Record<Archetype, number> = {
   village: 14,
-  tower: UNMEASURED,
-  bridge: UNMEASURED,
+  tower: 14,
+  bridge: 14,
 };
 
 const ZERO_BOX: Box = { x: 0, y: 0, width: 0, height: 0 };
