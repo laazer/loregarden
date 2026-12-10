@@ -80,6 +80,7 @@ from loregarden.services.stage_parking import park_stage
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from loregarden.services.workspace_readiness import check_workspace_readiness
+from loregarden.services.worktree_environment import stamped_report
 from sqlmodel import Session, select
 
 #: Checks cheap and decisive enough to run before every agent dispatch. The rest
@@ -423,7 +424,21 @@ def check_toolchain_installed(
     a tree that is working perfectly, and parking on it would stop every dispatch
     in this workspace. A human reading the finding knows which manifests matter;
     the preflight does not.
+
+    A tree loregarden provisioned (`worktree_environment`) answers first from its
+    own record, which names the command that failed and what it printed.
     """
+    provisioned = stamped_report(repo_root)
+    if provisioned is not None and not provisioned.ok:
+        return DoctorFinding(
+            check=DoctorCheck.TOOLCHAIN_INSTALLED,
+            status=DoctorStatus.FAIL,
+            finding=f"{repo_root}: {provisioned.describe_failure()}",
+            remediation=(
+                "Fix the cause and start the next stage, which installs again, or store "
+                "the commands this repository needs with loregarden_set_worktree_setup."
+            ),
+        )
     missing = [
         installed
         for manifest, installed in _TOOLCHAIN_REQUIREMENTS

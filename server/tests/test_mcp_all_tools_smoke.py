@@ -423,6 +423,8 @@ def _args_for(
         },
         "loregarden_fallback_chain": {"workspace_slug": ws},
         "loregarden_set_fallback_chain": {"workspace_slug": ws, "entries": []},
+        "loregarden_worktree_setup": {"workspace_slug": ws},
+        "loregarden_set_worktree_setup": {"workspace_slug": ws, "steps": []},
         "loregarden_clear_provider_unavailable": {"workspace_slug": ws, "adapter": "codex"},
         "loregarden_purge_failed_canaries": {"workspace_slug": ws},
         # hooks_status only reads: the smoke test must not rewrite a real repo's
@@ -693,6 +695,8 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_set_push_footprint",
         "loregarden_fallback_chain",
         "loregarden_set_fallback_chain",
+        "loregarden_worktree_setup",
+        "loregarden_set_worktree_setup",
         "loregarden_clear_provider_unavailable",
         "loregarden_purge_failed_canaries",
         "loregarden_intervention_metric",
