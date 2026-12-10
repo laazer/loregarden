@@ -43,7 +43,7 @@ from loregarden.services.chat_wait import (
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.interruption_messages import restart_interruption_message
 from loregarden.services.run_concurrency import new_run_code
-from loregarden.services.run_failure import set_run_status
+from loregarden.services.run_failure import fail_run_in_place, set_run_status
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from sqlmodel import Session, select
 
@@ -311,11 +311,7 @@ def fail_interrupted_branch_triage_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
-                ensure_terminal_usage_status(session, run, interrupted=True)
-                set_run_status(run, RunStatus.FAILED, failure_text=message)
-                run.stderr = message[:4000]
-                run.finished_at = datetime.now(timezone.utc)
-                session.add(run)
+                fail_run_in_place(session, run, message)
         settled.append(assistant)
     if settled:
         session.commit()
