@@ -72,7 +72,7 @@ from loregarden.services.runs.run_duration_stats import (
 from loregarden.services.stage_timeouts import STAGE_TIMEOUT_BUDGETS
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.studio_routing import SKIP_CONDITIONS
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlalchemy.orm import load_only

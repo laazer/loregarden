@@ -121,8 +121,8 @@ from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import VERIFY_STAGE_TYPE
 from loregarden.services.symbol_map import claim_verdicts, refresh_at_run_entry
 from loregarden.services.target_branch import TargetBranchError, resolve_target_branch
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.workspace_paths import (
     resolve_agent_context_dir,
     resolve_workspace_root,

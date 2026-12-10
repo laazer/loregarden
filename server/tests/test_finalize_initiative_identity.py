@@ -13,7 +13,7 @@ import re
 
 from fastapi.testclient import TestClient
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 
 INITIATIVE_SPELLING = re.compile(r"^init-[a-z0-9-]+-\d+$")

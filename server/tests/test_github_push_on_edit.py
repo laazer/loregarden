@@ -18,7 +18,7 @@ from loregarden.services.github_issue_sync import link_for_ticket, publish_ticke
 from loregarden.services.github_push_on_edit import edit_push_queue, process_due_pushes
 from loregarden.services.github_sync_scheduler import update_sync_settings
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 from tests.github_fake import FakeGh
 

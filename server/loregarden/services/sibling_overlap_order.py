@@ -59,7 +59,7 @@ from loregarden.services.path_claims import (
     sibling_overlaps,
 )
 from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
-from loregarden.services.ticket_dependencies import (
+from loregarden.services.tickets.ticket_dependencies import (
     DependencyCycleError,
     TicketDependencyService,
     wait_path,

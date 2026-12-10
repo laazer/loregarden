@@ -26,8 +26,12 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.git_subprocess import run_git
-from loregarden.services.ticket_ids import AmbiguousTicketReference, TicketNotFound, resolve_one
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_ids import (
+    AmbiguousTicketReference,
+    TicketNotFound,
+    resolve_one,
+)
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 

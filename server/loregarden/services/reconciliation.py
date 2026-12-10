@@ -182,7 +182,7 @@ from loregarden.services.runs.run_service import (
 )
 from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
-from loregarden.services.ticket_rollup import reconcile_all_parents
+from loregarden.services.tickets.ticket_rollup import reconcile_all_parents
 from loregarden.services.waiting_tree_check import check_waiting_trees
 from loregarden.services.workflow_monitor import sweep as monitor_sweep
 from sqlmodel import Session

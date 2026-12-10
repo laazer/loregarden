@@ -25,7 +25,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 # A ticket cannot legitimately nest this deep (milestone > feature > capability > task),

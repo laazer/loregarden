@@ -38,7 +38,7 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.services import branch_triage_service, stage_fanout_service
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import KeepReason
 from loregarden.services.worktree_service import WorktreeRefreshError, WorktreeService
 from sqlmodel import Session, select

@@ -378,7 +378,7 @@ def test_the_merge_agents_usage_seam_does_not_cycle():
 
     for module in (
         "loregarden.services.integration_merge_agent",
-        "loregarden.services.ticket_worktree",
+        "loregarden.services.tickets.ticket_worktree",
         "loregarden.agents.executors.run_evidence",
     ):
         importlib.import_module(module)

@@ -33,8 +33,8 @@ from loregarden.services.git_subprocess import run_git
 from loregarden.services.log_storage import read_log_lines
 from loregarden.services.parent_ref import live_diff_base
 from loregarden.services.runs.run_concurrency import find_active_run
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_worktree import resolve_ticket_checkout
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_checkout
 from loregarden.services.unified_diff import MAX_DIFF_LINE_CHARS, MAX_DIFF_LINES, parse_unified_diff
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, ValidationError

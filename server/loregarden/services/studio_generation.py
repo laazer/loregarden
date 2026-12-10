@@ -15,7 +15,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.cli_agent_runner import CliAgentProfile, run_cli_agent_turn, stub_response
-from loregarden.services.ticket_studio_service import extract_json_block
+from loregarden.services.tickets.ticket_studio_service import extract_json_block
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)

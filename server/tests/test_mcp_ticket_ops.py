@@ -26,9 +26,9 @@ from loregarden.services.stage_retry_budget import (
     count_stage_dispatches,
     record_stage_dispatch,
 )
-from loregarden.services.ticket_dependencies import REPARENT_ONTO_PREREQUISITE_REFUSED
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_dependencies import REPARENT_ONTO_PREREQUISITE_REFUSED
+from loregarden.services.tickets.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import select
 from tests.history_helpers import decision_payloads
 from tests.worktree_helpers import make_tree_ticket

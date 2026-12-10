@@ -86,7 +86,7 @@ from loregarden.services.local_instances import get_template_source
 from loregarden.services.review_config import CONFIG_FILE, readable_config
 from loregarden.services.review_kit import capture_exists, is_capture_id
 from loregarden.services.studio_routing import ticket_stage_definition
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.workspace_instance_templates import (
     SEPARATOR,

@@ -42,7 +42,7 @@ from loregarden.services.git_subprocess import run_gh
 from loregarden.services.github_pr_listing import GitHubReadError, read_gh
 from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun
 from loregarden.services.pull_request_merge import squash_merge
-from loregarden.services.ticket_pull_request import GhCheck, check_outcome
+from loregarden.services.tickets.ticket_pull_request import GhCheck, check_outcome
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 _PR_QUERY = """

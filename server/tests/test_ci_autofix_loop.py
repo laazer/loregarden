@@ -42,7 +42,7 @@ from loregarden.services.ci_checks import OpenPullRequest, rollup
 from loregarden.services.ci_poll_scheduler import poll_workspace
 from loregarden.services.ci_service import AutoFixRefusal, CIService, _reachable_branches
 from loregarden.services.github_pr_listing import PR_PAGE_SIZE, GitHubReadError
-from loregarden.services.ticket_pull_request import GhCheck
+from loregarden.services.tickets.ticket_pull_request import GhCheck
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlalchemy import event

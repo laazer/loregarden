@@ -18,7 +18,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 
 from loregarden.models.domain import InferredGroupKind, MemoryNodeType, Ticket, Workspace
-from loregarden.services import ticket_ids
+from loregarden.services.tickets import ticket_ids
 from pydantic import BaseModel
 from sqlmodel import Session, select
 

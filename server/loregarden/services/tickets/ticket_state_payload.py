@@ -24,12 +24,12 @@ from loregarden.services.orchestration_callbacks import OrchestrationCallbackSer
 from loregarden.services.piece_model import piece_fields_of
 from loregarden.services.stage_shape import current_stage_shape
 from loregarden.services.studio_routing import ticket_stage_agent
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_discovery import ticket_neighbors_mcp
-from loregarden.services.ticket_documents import document_index
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_tags import load_tags
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_discovery import ticket_neighbors_mcp
+from loregarden.services.tickets.ticket_documents import document_index
+from loregarden.services.tickets.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_tags import load_tags
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 

@@ -395,7 +395,7 @@ AWAITING_WRITERS: dict[str, str] = {
     "services/orchestration.py:enter_human_gate": (
         "after: _ensure_exit_action_gate_approval, and DONE when it raised none"
     ),
-    "services/ticket_manual_edit.py:update_ticket_manual": (
+    "services/tickets/ticket_manual_edit.py:update_ticket_manual": (
         "refuses awaiting before any write unless the stage has its pending approval "
         "(refuse_unasked_awaits)"
     ),

@@ -5,14 +5,14 @@ can name the limits without importing the split machinery, which reaches the
 hierarchy service the tree is built by.
 
 Read-side only. The write-time caps and their guards live in
-`services.ticket_growth_guard` and `services.acceptance_criteria`, which take
+`services.tickets.ticket_growth_guard` and `services.acceptance_criteria`, which take
 scalars and lists and import no ORM model — this module imports `Ticket`, so
 calling it from a write seam would invert the dependency it exists to avoid.
 """
 
 from loregarden.models.domain import Ticket
 from loregarden.services.acceptance_criteria import load_criteria
-from loregarden.services.ticket_growth_guard import MAX_DESCRIPTION_CHARS
+from loregarden.services.tickets.ticket_growth_guard import MAX_DESCRIPTION_CHARS
 
 #: When the orchestrator offers to split a ticket into parts. Named `SPLIT_AT_*`
 #: rather than `MAX_*` because these are **not** the write-time caps: the

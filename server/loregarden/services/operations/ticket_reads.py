@@ -19,10 +19,10 @@ from loregarden.services.operations.spec import (
     Transport,
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.ticket_detail_view import ticket_detail
-from loregarden.services.ticket_ids import TicketNotFound
-from loregarden.services.ticket_ids import resolve as resolve_external_id
-from loregarden.services.ticket_state_payload import ticket_brief, ticket_state_for_read
+from loregarden.services.tickets.ticket_detail_view import ticket_detail
+from loregarden.services.tickets.ticket_ids import TicketNotFound
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_state_payload import ticket_brief, ticket_state_for_read
 from pydantic import BaseModel, ConfigDict, model_validator
 from sqlmodel import Session
 

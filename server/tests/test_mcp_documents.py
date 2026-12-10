@@ -21,8 +21,8 @@ from loregarden.mcp.tool_ids import (
 )
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import Artifact, EventType, Ticket, WorkItemType
-from loregarden.services.ticket_documents import MAX_DOCUMENT_CHARS, write_document
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_documents import MAX_DOCUMENT_CHARS, write_document
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import select
 
 
@@ -255,7 +255,7 @@ def test_the_writer_itself_refuses_a_blank_title_or_body(db_session, title, body
 
 def test_a_written_document_is_announced_to_the_artifacts_panel(db_session):
     task = _tree(db_session)["task"]
-    with mock.patch("loregarden.services.ticket_documents.event_bus.publish") as publish:
+    with mock.patch("loregarden.services.tickets.ticket_documents.event_bus.publish") as publish:
         written = write_document(db_session, task, title="Notes", body="b")
 
     publish.assert_called_once()

@@ -15,10 +15,10 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import PullRequestLookup, PullRequestState, Ticket, Workspace
-from loregarden.services import ticket_pull_request as tpr
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.publish_ref import publish_ref_for
-from loregarden.services.ticket_pull_request import ticket_pull_request
+from loregarden.services.tickets import ticket_pull_request as tpr
+from loregarden.services.tickets.ticket_pull_request import ticket_pull_request
 from sqlmodel import Session
 from tests.worktree_helpers import commit_on, git, make_repo
 

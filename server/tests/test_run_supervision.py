@@ -35,7 +35,7 @@ from loregarden.services.runs.run_lease import (
     supervised,
 )
 from loregarden.services.runs.run_service import settle_expired_agent_runs
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session
 from tests.source_ast import parse_path
 

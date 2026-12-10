@@ -281,7 +281,7 @@ RUNNING_WRITERS: dict[str, str] = {
         "the PENDING fan-out group created before the stage is marked "
         "(test_an_open_fanout_backs_its_running_stage)"
     ),
-    "services/ticket_manual_edit.py:update_ticket_manual": (
+    "services/tickets/ticket_manual_edit.py:update_ticket_manual": (
         "refuses RUNNING before any write unless something live is behind the ticket "
         "(test_no_manual_writer_sets_running_with_nothing_behind_it)"
     ),

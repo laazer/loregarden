@@ -44,8 +44,8 @@ from loregarden.services.initiative_graph import (
     lane_for,
 )
 from loregarden.services.initiative_plan_service import plan_view, update_plan
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_tags import load_tags, serialize_tags
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_tags import load_tags, serialize_tags
 from loregarden.testing.factories import make_ticket
 from sqlmodel import Session, select
 

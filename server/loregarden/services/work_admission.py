@@ -33,7 +33,7 @@ from loregarden.services.queue_waiting import place_in_line
 from loregarden.services.runnable_readiness import refuse_held_start
 from loregarden.services.runs.run_concurrency import OrchestrationAlreadyRunning
 from loregarden.services.start_keys import run_for_key, waiting_entry_for_key
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session

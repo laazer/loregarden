@@ -34,7 +34,7 @@ from loregarden.services.initiative_autopilot import (
     set_autopilot,
 )
 from loregarden.services.subtree_autopilot import subtree_autopilot_view
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from pydantic import ValidationError
 from sqlmodel import Session, col, select
 from tests.test_initiative_graph import (  # noqa: F401 - fixtures are used by name

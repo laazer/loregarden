@@ -69,7 +69,7 @@ Concretely, and these are the mistakes agents actually make here:
   wrong:
   - `ticket_number` is unique only **within a workspace**. Name a ticket by its
     `external_id` (`lg-verdict-outcome-137`), never by `137` or a `ticket_number` predicate.
-    Resolution goes through `services/ticket_ids.resolve_one`, which refuses a bare number
+    Resolution goes through `services/tickets/ticket_ids.resolve_one`, which refuses a bare number
     or a shared legacy id and names the candidates.
   - Timestamps are UTC from `models.domain.enums.utcnow`, written through the ORM (stored
     naive UTC). `datetime.now()` is local time and ruff's `DTZ` rules reject it.

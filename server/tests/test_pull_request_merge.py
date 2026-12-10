@@ -24,11 +24,12 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
-from loregarden.services import pull_request_merge, ticket_pull_request
+from loregarden.services import pull_request_merge
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.operations import OperationId
 from loregarden.services.publish_ref import publish_ref_for
 from loregarden.services.pull_request_merge import MergeFailed, MergeRefused, merge_and_clean_up
+from loregarden.services.tickets import ticket_pull_request
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, grant_receipt, make_repo
 

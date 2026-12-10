@@ -40,8 +40,8 @@ from loregarden.services.merge_queue_cards import QUEUE_CARD_PREFIX
 from loregarden.services.operations.call import run_operation
 from loregarden.services.operations.spec import Caller, OperationId, Transport
 from loregarden.services.operator_relay_record import RESOLVED_BY_RELAY
-from loregarden.services.ticket_state_payload import ticket_brief
-from loregarden.services.ticket_state_service import state_change_payload
+from loregarden.services.tickets.ticket_state_payload import ticket_brief
+from loregarden.services.tickets.ticket_state_service import state_change_payload
 from sqlmodel import Session, func, select
 from tests.factories import make_task_in_tree, make_workspace_ticket
 

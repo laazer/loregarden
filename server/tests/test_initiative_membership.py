@@ -33,8 +33,8 @@ from loregarden.services.initiative_membership import (
 )
 from loregarden.services.initiative_plan_service import plan_view
 from loregarden.services.target_branch import resolve_target_branch, target_branch_name
-from loregarden.services.ticket_rollup import reconcile_ancestors
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_rollup import reconcile_ancestors
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.testing.factories import make_ticket
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError

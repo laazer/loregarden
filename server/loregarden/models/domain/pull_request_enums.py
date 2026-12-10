@@ -2,7 +2,7 @@
 
 Split out of `enums` (near its size cap). These are Loregarden's own words for
 what the PR tab shows; GitHub's raw vocabularies (`mergeStateStatus`,
-`reviewDecision`) are folded into them in `services.ticket_pull_request`.
+`reviewDecision`) are folded into them in `services.tickets.ticket_pull_request`.
 """
 
 from __future__ import annotations

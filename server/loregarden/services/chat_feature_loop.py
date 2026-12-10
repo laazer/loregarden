@@ -58,11 +58,11 @@ from loregarden.services.orchestration_callbacks import OrchestrationCallbackSer
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.runs.run_service import schedule_orchestration
-from loregarden.services.ticket_activity import activity_for
-from loregarden.services.ticket_growth_guard import would_grow_past
-from loregarden.services.ticket_ids import resolve
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_activity import activity_for
+from loregarden.services.tickets.ticket_growth_guard import would_grow_past
+from loregarden.services.tickets.ticket_ids import resolve
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session, col, select
 

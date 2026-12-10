@@ -32,7 +32,7 @@ from loregarden.services.block_settlement import settle_block
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.requeue import requeue_artifact_title
 from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
-from loregarden.services.ticket_state_service import InvalidTicketTransition, choose
+from loregarden.services.tickets.ticket_state_service import InvalidTicketTransition, choose
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, col, select

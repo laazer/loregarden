@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from loregarden.models.domain import Ticket, TicketState, Workspace
-from loregarden.services.ticket_state_service import (
+from loregarden.services.tickets.ticket_state_service import (
     InvalidTicketTransition,
     can_choose,
     choose,

@@ -72,7 +72,7 @@ from loregarden.services.gate_runner import _run_command
 from loregarden.services.process_identity import liveness, record_process_identity
 from loregarden.services.runs import run_resupervise
 from loregarden.services.runs.run_output_files import paths_for
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 from tests.repo_paths import REPO_ROOT

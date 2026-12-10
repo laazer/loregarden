@@ -55,7 +55,7 @@ from loregarden.services.asserted_not_proven.tree_section import (
     asserted_not_proven_section,
 )
 from loregarden.services.operations.asserted_claims import repo_root as _repo_root
-from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
+from loregarden.services.tickets.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from loregarden.services.workspace_paths import resolve_workspace_root
 from tests.asserted_not_proven_helpers import (
     BEHAVIOUR_CLAIM,

@@ -33,8 +33,8 @@ from loregarden.models.domain import (
 )
 from loregarden.services.deferral_state import is_deferred
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_rollup import reconcile_ancestors
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_rollup import reconcile_ancestors
 from sqlmodel import Session, col, select
 
 #: Tickets the "landed since" list names before it says how many more.

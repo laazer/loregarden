@@ -54,7 +54,7 @@ from loregarden.models.domain import (
     TicketDiscovery,
     WorkItemType,
 )
-from loregarden.services.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_relations import TicketRelationService
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 

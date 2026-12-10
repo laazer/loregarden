@@ -20,7 +20,7 @@ from loregarden.services.codex_model_availability import (
 )
 from loregarden.services.codex_pin_invariant import NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL
 from loregarden.services.discovery_cache import ProbeAnswer
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 
 #: What `codex debug models` listed for this machine's ChatGPT account, 2026-12-02.

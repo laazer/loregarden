@@ -160,7 +160,7 @@ def test_an_uninstalled_scheduler_raises_rather_than_dropping_the_work():
 def test_no_function_local_service_imports_in_the_queue_modules():
     """The tell-tale of a dodged cycle, in the modules this branch untangled."""
     offenders = []
-    for name in ("queue_lanes", "queue_dispatch", "queue_admission", "ticket_rollup"):
+    for name in ("queue_lanes", "queue_dispatch", "queue_admission", "tickets/ticket_rollup"):
         for number, line in enumerate((SERVICES / f"{name}.py").read_text().splitlines(), 1):
             if re.match(r"\s+from loregarden\.services", line):
                 offenders.append(f"{name}.py:{number}: {line.strip()}")

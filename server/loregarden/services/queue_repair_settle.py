@@ -30,7 +30,7 @@ from loregarden.models.domain import (
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.parallel_queue import tickets_holding_lanes
 from loregarden.services.requeue import requeued_since
-from loregarden.services.ticket_rollup import reconcile_ancestors
+from loregarden.services.tickets.ticket_rollup import reconcile_ancestors
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlmodel import Session, col, select

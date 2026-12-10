@@ -8,7 +8,7 @@ Three tools, registered in `tool_registry.EXTENDED_TOOLS` rather than in the
 - `loregarden_list_artifacts` lists what a ticket and its ancestors carry.
 - `loregarden_read_artifact` returns one artifact in full.
 
-The logic lives in `services.ticket_documents`; this module is schema and JSON.
+The logic lives in `services.tickets.ticket_documents`; this module is schema and JSON.
 Argument normalizers live beside the other table residents in `tool_args`.
 """
 
@@ -22,7 +22,7 @@ from sqlmodel import Session
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tool_schemas import string_prop, tool_schema
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.ticket_documents import (
+from loregarden.services.tickets.ticket_documents import (
     DEFAULT_DOCUMENT_KIND,
     MAX_DOCUMENT_CHARS,
     read_artifact,

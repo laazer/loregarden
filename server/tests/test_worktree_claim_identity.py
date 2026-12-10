@@ -51,7 +51,7 @@ from loregarden.services.process_identity import (
     liveness,
     parse_claim,
 )
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from sqlmodel import Session, select
 from tests.worktree_helpers import make_repo
 

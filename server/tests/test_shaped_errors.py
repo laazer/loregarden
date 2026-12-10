@@ -191,7 +191,7 @@ def _unpatched_call(session: Session, tool: str, arguments: dict) -> dict:
 def test_a_bad_ticket_id_from_a_real_tool_call_is_shaped_not_an_is_error(client, isolated_db, tool):
     """The live raise for AC3's unknown-ticket condition, through the boundary.
 
-    `services/ticket_ids.resolve_one` raises `TicketNotFound`, which is the
+    `services/tickets/ticket_ids.resolve_one` raises `TicketNotFound`, which is the
     only thing in this tree that means "unknown ticket external id". Until it
     became a `RecoverableToolCondition` an agent that mistyped an id — or
     passed one belonging to another workspace — met `isError` with nothing to
@@ -221,7 +221,7 @@ def test_the_unknown_ticket_condition_is_what_the_resolver_actually_raises():
     asserted here rather than left to the integration test above, because a
     second class covering the same condition is the way that comes back.
     """
-    from loregarden.services.ticket_ids import TicketNotFound
+    from loregarden.services.tickets.ticket_ids import TicketNotFound
 
     assert issubclass(TicketNotFound, UnknownTicketExternalId)
     assert shape(TicketNotFound("lg-nope-9999"))["shaped"] is True

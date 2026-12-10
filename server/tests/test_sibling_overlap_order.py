@@ -46,7 +46,7 @@ from loregarden.services.sibling_overlap_order import (
     unordered_overlaps,
 )
 from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.worktree_snapshot import read_tree
 from loregarden.testing.factories import make_artifact, make_ticket
 from sqlmodel import Session, select

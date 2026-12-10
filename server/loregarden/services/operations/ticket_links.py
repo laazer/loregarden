@@ -25,10 +25,10 @@ from loregarden.services.operations.spec import (
     Transport,
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_detail_view import ticket_detail
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_detail_view import ticket_detail
+from loregarden.services.tickets.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 

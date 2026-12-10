@@ -43,14 +43,14 @@ from loregarden.services.hierarchy_service import child_count, validate_parent_a
 from loregarden.services.initiative_coverage import initiatives_tracking
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.piece_model import PieceFields, resolve_new_piece
-from loregarden.services.ticket_dependencies import (
+from loregarden.services.tickets.ticket_dependencies import (
     TicketDependencyService,
     refuse_prerequisites_for_new_child,
 )
-from loregarden.services.ticket_growth_guard import guard_description_growth
-from loregarden.services.ticket_ids import assign_external_id, assign_initiative_external_id
-from loregarden.services.ticket_rollup import reconcile_lineage
-from loregarden.services.ticket_workspace_binding import validate_workspace_binding
+from loregarden.services.tickets.ticket_growth_guard import guard_description_growth
+from loregarden.services.tickets.ticket_ids import assign_external_id, assign_initiative_external_id
+from loregarden.services.tickets.ticket_rollup import reconcile_lineage
+from loregarden.services.tickets.ticket_workspace_binding import validate_workspace_binding
 from loregarden.services.workflow_service import resolve_workspace_stages
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, col, select
