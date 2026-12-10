@@ -29,7 +29,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     AgentRun,
     OrchestrationRun,
@@ -38,6 +37,7 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.invariants import Violation
 from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
@@ -98,7 +98,7 @@ def _finished_trees(session: Session) -> list[_FinishedTree]:
         .where(
             Worktree.state == WorktreeState.ACTIVE,
             col(Worktree.chat_session_id).is_(None),
-            col(Ticket.state).in_(StateMachine.TERMINAL_TICKET_STATES),
+            col(Ticket.state).in_(CLOSED_TICKET_STATES),
         )
     ).all()
     found: list[_FinishedTree] = []

@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.lane_count import lane_count
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.queue_cards import orchestration_card, run_card
@@ -57,12 +58,9 @@ from sqlmodel import Session, col, select, update
 
 logger = logging.getLogger(__name__)
 
-#: A run in one of these still has work in flight, so its slot stays claimed.
-#: QUEUED counts: a run holds its slot from the moment it is assigned one, which
-#: is before the executor picks it up.
-LIVE_RUN_STATUSES = (RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
 
-#: The same, for the orchestration that holds a lane for a whole ticket.
+#: Orchestration statuses that hold a lane for a whole ticket. QUEUED counts, as
+#: it does in `UNFINISHED_RUN_STATUSES`: a lane is held from the moment it is assigned.
 LIVE_ORCHESTRATION_STATUSES = (
     OrchestrationRunStatus.QUEUED,
     OrchestrationRunStatus.RUNNING,
@@ -400,7 +398,7 @@ class ParallelQueueService:
         """Fit the shared pool to `max_concurrent` slots. See `slot_pool`."""
         fit_slot_pool(self.session, self.max_concurrent)
 
-    async def queue_run(
+    def queue_run(
         self,
         workspace_id: str,
         ticket_id: str,
@@ -603,7 +601,7 @@ class ParallelQueueService:
             return not orchestration_lease_expired(self.session, orch_run)
         if slot.current_run_id:
             run = self.session.get(AgentRun, slot.current_run_id)
-            return bool(run) and run.status in LIVE_RUN_STATUSES
+            return bool(run) and run.status in UNFINISHED_RUN_STATUSES
         return claim_is_fresh(slot, now=datetime.now(timezone.utc))
 
     def _hold_stage_entry_for_repair(self, run_id: str) -> bool:
@@ -951,7 +949,7 @@ class ParallelQueueService:
 
         return queued_runs
 
-    async def promote_from_queue(self, run_id: str | None = None) -> dict | None:
+    def promote_from_queue(self, run_id: str | None = None) -> dict | None:
         """Async wrapper kept for the API layer; the work is sync."""
         return self.promote_from_queue_sync(run_id)
 
@@ -1063,7 +1061,7 @@ class ParallelQueueService:
 
             return None
 
-    async def on_run_complete(self, run_id: str) -> dict | None:
+    def on_run_complete(self, run_id: str) -> dict | None:
         """Async wrapper kept for existing callers; the work is sync."""
         return self.on_run_complete_sync(run_id)
 
@@ -1180,7 +1178,7 @@ class ParallelQueueService:
 
             return None
 
-    async def _reorder_queue(self) -> None:
+    def _reorder_queue(self) -> None:
         self._reorder_queue_sync()
 
     def _reorder_queue_sync(self) -> None:
@@ -1210,7 +1208,7 @@ class ParallelQueueService:
         except Exception as e:
             logger.error(f"Error reordering queue: {e}", exc_info=True)
 
-    async def cancel_queued_run(self, run_id: str) -> bool:
+    def cancel_queued_run(self, run_id: str) -> bool:
         """
         Cancel a queued run (remove from queue).
 

@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.usage_absent import mark_interrupted_usage_if_cli_evidence
+from loregarden.core.background import InlineSwitch, start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     StageStatus,
     Ticket,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 
 # Imported for its side effect: installs the splitter a spec's operation-criteria
 # decision calls (`operation_criteria`). Every entry point imports this module.
@@ -63,7 +64,6 @@ from loregarden.services.run_interruption import (
 )
 from loregarden.services.run_lease import (
     AGENT_RUN_LEASE,
-    SUPERVISED,
     RunStoppedBeforeStart,
     agent_run_lease_expired,
     pid_alive,
@@ -154,7 +154,7 @@ def fail_stale_handoff_runs(session: Session, *, ticket_id: str | None = None) -
     longer alive (the terminal died). Anything else is treated as live.
     """
     query = select(AgentRun).where(
-        col(AgentRun.status).in_([RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]),
+        col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
         col(AgentRun.command).startswith(TERMINAL_HANDOFF_COMMAND_PREFIX),
     )
     if ticket_id:
@@ -223,7 +223,7 @@ def fail_interrupted_runs(
     # lg-workflow-integrity-602; `test_the_reaper_selects_a_superset_of_what_resume_can_adopt`
     # fails if this drifts.
     query = select(AgentRun).where(
-        col(AgentRun.status).in_([RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]),
+        col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
         AgentRun.agent_id != TRIAGE_AGENT_ID,
     )
     if ticket_id:
@@ -519,7 +519,7 @@ def settle_expired_agent_runs(
     no defined renewer, and this spares anything it cannot resolve a ticket for.
     """
     candidates = session.exec(
-        select(AgentRun).where(col(AgentRun.status).in_(list(SUPERVISED)))
+        select(AgentRun).where(col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)))
     ).all()
 
     settled: list[AgentRun] = []
@@ -569,7 +569,7 @@ def settle_orphaned_agent_runs(
     """
     candidates = session.exec(
         select(AgentRun)
-        .where(col(AgentRun.status).in_(list(SUPERVISED)))
+        .where(col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)))
         .where(col(AgentRun.orchestration_run_id).is_not(None))
     ).all()
 
@@ -670,7 +670,7 @@ def execute_agent_run_background(run_id: str) -> None:
         try:
             with Session(engine) as session:
                 run = session.get(AgentRun, run_id)
-                if run and run.status in {RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION}:
+                if run and run.status in IN_PROGRESS_RUN_STATUSES:
                     OrchestrationService(session).complete_run(
                         run,
                         status=RunStatus.FAILED,
@@ -689,16 +689,9 @@ def schedule_agent_run(run_id: str) -> None:
     if is_draining():
         logger.info("Refusing to start run %s: %s", run_id, DRAIN_REFUSED_REASON)
         return
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_agent_run_background(run_id)
-        return
-    thread = threading.Thread(
-        target=execute_agent_run_background,
-        args=(run_id,),
-        name=f"loregarden-run-{run_id[:8]}",
-        daemon=True,
+    start_in_background(
+        execute_agent_run_background, (run_id,), name=f"loregarden-run-{run_id[:8]}"
     )
-    thread.start()
 
 
 def execute_orchestration_background(
@@ -750,21 +743,10 @@ def schedule_orchestration(
     if is_draining():
         logger.info("Refusing to orchestrate ticket %s: %s", ticket_id, DRAIN_REFUSED_REASON)
         return
-    if os.environ.get("LOREGARDEN_SYNC_ORCHESTRATION") == "1":
-        execute_orchestration_background(
-            ticket_id,
-            max_stages=max_stages,
-            driver=driver,
-            stop_at_stage_key=stop_at_stage_key,
-            auto_approve=auto_approve,
-            approve_design_plans=approve_design_plans,
-            auto_repair=auto_repair,
-            timeout_seconds=timeout_seconds,
-        )
-        return
-    thread = threading.Thread(
-        target=execute_orchestration_background,
-        args=(ticket_id,),
+    start_in_background(
+        execute_orchestration_background,
+        (ticket_id,),
+        name=f"loregarden-orch-{ticket_id[:8]}",
         kwargs={
             "max_stages": max_stages,
             "driver": driver,
@@ -774,10 +756,8 @@ def schedule_orchestration(
             "auto_repair": auto_repair,
             "timeout_seconds": timeout_seconds,
         },
-        name=f"loregarden-orch-{ticket_id[:8]}",
-        daemon=True,
+        inline_when=InlineSwitch.ORCHESTRATION,
     )
-    thread.start()
 
 
 class RunService:

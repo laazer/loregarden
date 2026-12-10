@@ -28,6 +28,7 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowStageDef,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.rework_pause import pause_retry_stage
 from loregarden.services.sibling_overlap_resolution import (
     WAIT_REFUSED_PREFIX,
@@ -35,7 +36,6 @@ from loregarden.services.sibling_overlap_resolution import (
     wait_for_siblings,
 )
 from loregarden.services.ticket_dependencies import DependencyCycleError
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from loregarden.services.unresolved_ledger import (
     HUMAN_AGENT_ID,
     LedgerActor,
@@ -67,7 +67,7 @@ def refuse_rerunning_a_closed_ticket(session: Session, approval: Approval) -> No
     if approval.kind not in STAGE_RERUNNING_APPROVAL_KINDS or not approval.ticket_id:
         return
     ticket = session.get(Ticket, approval.ticket_id)
-    if ticket is None or ticket.state not in RESOLVED_STATES:
+    if ticket is None or ticket.state not in CLOSED_TICKET_STATES:
         return
     raise ValueError(
         f"{ticket.external_id} is {ticket.state.value}, so this answer has no stage to act on. "

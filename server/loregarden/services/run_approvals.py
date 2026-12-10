@@ -11,15 +11,13 @@ the run ends, whatever ended it.
 
 from __future__ import annotations
 
-from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus, RunStatus
+from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus
 from loregarden.models.domain.enums import utcnow
 from sqlmodel import Session, col, select
 
 #: Kinds a live agent process polls for an answer (`permission_bridge`).
 AGENT_WAITER_KINDS = frozenset({ApprovalKind.CLI_PERMISSION, ApprovalKind.CLI_QUESTION})
 
-#: Statuses after which no process is left to read an answer.
-FINAL_RUN_STATUSES = frozenset({RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED})
 
 #: `Approval.resolved_by` on a card its run outlived.
 RUN_ENDED = "run_ended"

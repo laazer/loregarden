@@ -7,8 +7,9 @@ import pathlib
 
 import pytest
 from loregarden.models.domain import AgentRun, Approval, ApprovalKind, ApprovalStatus, RunStatus
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_approvals import FINAL_RUN_STATUSES, RUN_ENDED
+from loregarden.services.run_approvals import RUN_ENDED
 from loregarden.services.run_failure import set_run_status
 from loregarden.services.waiting_approval_invariant import FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL
 from sqlmodel import Session, select
@@ -16,7 +17,7 @@ from tests.factories import make_agent_run, make_workspace
 from tests.source_ast import parse_path
 
 _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
-_FINAL_NAMES = {status.name for status in FINAL_RUN_STATUSES}
+_FINAL_NAMES = {status.name for status in TERMINAL_RUN_STATUSES}
 
 
 @pytest.fixture(name="run")
@@ -65,7 +66,7 @@ def _direct_final_status_writes(tree: ast.Module) -> list[int]:
     ]
 
 
-@pytest.mark.parametrize("status", sorted(FINAL_RUN_STATUSES, key=lambda s: s.value))
+@pytest.mark.parametrize("status", sorted(TERMINAL_RUN_STATUSES, key=lambda s: s.value))
 def test_every_writer_of_a_final_run_status_closes_its_waiting_cards(
     db_session: Session, run: AgentRun, status: RunStatus
 ):

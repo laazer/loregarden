@@ -22,6 +22,7 @@ STUCK_STATES = frozenset(
         FollowMainState.DIVERGED,
         FollowMainState.REFUSED,
         FollowMainState.GIT_FAILED,
+        FollowMainState.DEPS_FAILED,
     }
 )
 

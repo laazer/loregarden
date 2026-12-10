@@ -428,6 +428,12 @@ Applies to `server/**/*.py`. Enforce, beyond the automated gates:
   sets, no literal compared all over a module with no type behind it. The `py-organization`
   gate enforces all four on staged lines; `# py-org: allow-string` waives a line, and is for
   vocabularies we do not own (a GitHub conclusion of `"skipped"` is not `CIStatus.SKIPPED`).
+- One home per shared mechanism. A run/ticket status group is imported from
+  `models/domain/status_groups.py`, a background timer is `core/periodic.run_every`, a
+  background turn or run is `core/background.start_in_background` (the inline switches are
+  read only there), and a run failed outside `complete_run` goes through
+  `services/run_failure.fail_run_in_place`. The `py-one-home` gate flags a copy;
+  `# py-org: allow-own-copy - <reason>` waives one that genuinely differs.
 - No `isinstance`. `isinstance(payload, dict)` is a schema check written by hand. Model the
   payload with Pydantic at the boundary and pass the model. `isinstance(x, SomeClass)` is a
   type switch; dispatch polymorphically or through a `typing.Protocol`. Same gate, same

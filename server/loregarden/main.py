@@ -21,6 +21,7 @@ from loregarden.api import (
     branch_triage,
     bulk_queue_operations,
     calendar_events,
+    canaries,
     chat_turn_events,
     ci,
     composer_notes,
@@ -47,7 +48,6 @@ from loregarden.api import (
     queue_events,
     queue_lanes,
     queue_management,
-    queue_review,
     reference_areas,
     reference_library,
     reference_repos,
@@ -409,6 +409,7 @@ app.include_router(diff_review.router, prefix="/api")
 app.include_router(workspaces.router, prefix="/api")
 app.include_router(workspace_fallback.router, prefix="/api")
 app.include_router(workspace_dashboard.router, prefix="/api")
+app.include_router(canaries.router, prefix="/api")
 app.include_router(calendar_events.router, prefix="/api")
 app.include_router(editor.router, prefix="/api")
 app.include_router(branch_triage.router, prefix="/api")
@@ -449,7 +450,6 @@ app.include_router(queue_lanes.router)
 app.include_router(merge_queue.router)
 app.include_router(queue_management.router)
 app.include_router(bulk_queue_operations.router)
-app.include_router(queue_review.router)
 app.include_router(analytics.router)
 app.include_router(terminal.router)
 app.include_router(queue_events.router)

@@ -48,16 +48,14 @@ _KNOWN_WRITERS = (
     ("agents/executors/permission_bridge.py", "_scope_denial_result"),
     ("services/agent_turn_runner.py", "_finish_run"),
     ("services/baxter_chat_run_service.py", "_settle"),
-    ("services/baxter_chat_run_service.py", "fail_interrupted_baxter_chat_turns"),
     ("services/branch_triage_run_service.py", "_settle"),
-    ("services/branch_triage_run_service.py", "fail_interrupted_branch_triage_turns"),
     ("services/integration_merge_agent.py", "_finish_run"),
     ("services/orchestration.py", "complete_run"),
     ("services/run_resupervise.py", "_complete"),
+    # The chat reapers and the triage cancel fail their runs through this.
+    ("services/run_failure.py", "fail_run_in_place"),
     ("services/triage_run_service.py", "_finish"),
     ("services/triage_run_service.py", "execute_triage_turn_background"),
-    ("services/triage_run_service.py", "fail_interrupted_triage_turns"),
-    ("services/triage_run_service.py", "cancel_triage_turn"),
 )
 
 

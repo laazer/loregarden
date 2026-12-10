@@ -51,13 +51,12 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.rework_feedback import (
     REWORK_FEEDBACK_KIND,
     rework_feedback_artifact_title,
 )
 
-#: Ticket states that close a run's grading window however its stage went.
-_FINISHED_STATES = (TicketState.DONE, TicketState.WONT_DO)
 #: Run codes this history writes. The worked history uses `run_w`.
 _RUN_CODE_PREFIX = "run_o"
 #: Where the added run history sits: after the worked history the scenario
@@ -330,8 +329,8 @@ def _ticket_pools(session: Session) -> tuple[list[tuple[str, str]], list[tuple[s
         ).all(),
         key=lambda row: row[0],
     )
-    finished = [(id_, ws) for id_, ws, state in rows if ws and state in _FINISHED_STATES]
-    unfinished = [(id_, ws) for id_, ws, state in rows if ws and state not in _FINISHED_STATES]
+    finished = [(id_, ws) for id_, ws, state in rows if ws and state in CLOSED_TICKET_STATES]
+    unfinished = [(id_, ws) for id_, ws, state in rows if ws and state not in CLOSED_TICKET_STATES]
     return finished, unfinished
 
 

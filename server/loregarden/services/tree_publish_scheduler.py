@@ -28,10 +28,10 @@ no publish anyway is the `landed_work_reaches_the_base` invariant's
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from dataclasses import dataclass
 
+from loregarden.core.background import start_in_background
 from loregarden.core.event_bus import event_bus
 from loregarden.db.session import engine
 from loregarden.models.domain import (
@@ -87,16 +87,10 @@ def schedule_tree_publish(root_id: str, workspace_id: str) -> None:
             _AGAIN.add(root_id)
             return
         _IN_FLIGHT.add(root_id)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        run_tree_publish(root_id, workspace_id)
-        return
     try:
-        threading.Thread(
-            target=run_tree_publish,
-            args=(root_id, workspace_id),
-            name=f"loregarden-tree-publish-{root_id[:8]}",
-            daemon=True,
-        ).start()
+        start_in_background(
+            run_tree_publish, (root_id, workspace_id), name=f"loregarden-tree-publish-{root_id[:8]}"
+        )
     except RuntimeError:
         with _GUARD:
             _IN_FLIGHT.discard(root_id)

@@ -46,13 +46,13 @@ async def test_promotion_dispatches_the_run(session, workspace):
     first = _run(session, workspace.id, "run_first")
     waiting = _run(session, workspace.id, "run_waiting")
 
-    await service.queue_run(workspace.id, "ticket-1", first.id)
-    queued = await service.queue_run(workspace.id, "ticket-1", waiting.id)
+    service.queue_run(workspace.id, "ticket-1", first.id)
+    queued = service.queue_run(workspace.id, "ticket-1", waiting.id)
     assert queued["status"] == "queued"
 
     # Free the only slot, which promotes the waiting run.
     with patch("loregarden.services.run_service.schedule_agent_run") as dispatch:
-        await service.on_run_complete(first.id)
+        service.on_run_complete(first.id)
 
     dispatch.assert_called_once_with(waiting.id)
 
@@ -64,11 +64,11 @@ async def test_a_promoted_run_takes_the_slot(session, workspace):
 
     first = _run(session, workspace.id, "run_first")
     waiting = _run(session, workspace.id, "run_waiting")
-    await service.queue_run(workspace.id, "ticket-1", first.id)
-    await service.queue_run(workspace.id, "ticket-1", waiting.id)
+    service.queue_run(workspace.id, "ticket-1", first.id)
+    service.queue_run(workspace.id, "ticket-1", waiting.id)
 
     with patch("loregarden.services.run_service.schedule_agent_run"):
-        await service.on_run_complete(first.id)
+        service.on_run_complete(first.id)
 
     # The pool is global — slots carry no workspace to filter on.
     slot = session.exec(select(AgentSlot)).first()
@@ -88,14 +88,14 @@ async def test_a_failed_dispatch_does_not_undo_the_promotion(session, workspace)
 
     first = _run(session, workspace.id, "run_first")
     waiting = _run(session, workspace.id, "run_waiting")
-    await service.queue_run(workspace.id, "ticket-1", first.id)
-    await service.queue_run(workspace.id, "ticket-1", waiting.id)
+    service.queue_run(workspace.id, "ticket-1", first.id)
+    service.queue_run(workspace.id, "ticket-1", waiting.id)
 
     with patch(
         "loregarden.services.run_service.schedule_agent_run",
         side_effect=RuntimeError("no threads"),
     ):
-        result = await service.on_run_complete(first.id)
+        result = service.on_run_complete(first.id)
 
     assert result is not None
     row = session.exec(select(QueuedRun).where(QueuedRun.run_id == waiting.id)).first()
@@ -122,9 +122,7 @@ async def test_start_estimate_uses_run_history_not_a_flat_ten_minutes(session, w
     service.initialize_slots()
 
     for index in range(4):
-        await service.queue_run(
-            workspace.id, "ticket-1", _run(session, workspace.id, f"r{index}").id
-        )
+        service.queue_run(workspace.id, "ticket-1", _run(session, workspace.id, f"r{index}").id)
 
     queued = session.exec(select(QueuedRun).where(QueuedRun.workspace_id == workspace.id)).all()
     assert queued  # the fourth run waits behind three slots

@@ -61,6 +61,12 @@ logger = logging.getLogger(__name__)
 
 #: The tree whose change means the running process is stale.
 SERVER_TREE = "server/"
+#: The client's lockfile, and the file npm rewrites at the end of each install of it.
+CLIENT_LOCKFILE = "client/package-lock.json"
+CLIENT_INSTALL_STAMP = "client/node_modules/.package-lock.json"
+
+#: Outcomes where the server is keeping up, so a stale client install is the news.
+_KEEPING_UP = frozenset({FollowMainState.CURRENT, FollowMainState.PULLED})
 
 #: Outcomes that leave the hold as it is.
 _HOLD_KEPT = frozenset(
@@ -147,6 +153,7 @@ def _follow(session: Session, workspace: Workspace, repo: Path) -> FollowStatus:
         raise _GitError(failure)
     head = _git(repo, "rev-parse", "HEAD")
     pulled = False
+    hook_said = ""
     if head != tip:
         ahead = int(_git(repo, "rev-list", "--count", f"{tip}..{head}"))
         if ahead:
@@ -175,7 +182,42 @@ def _follow(session: Session, workspace: Workspace, repo: Path) -> FollowStatus:
             )
         logger.info("follow-main: fast-forwarded %s from %s to %s", base, head[:12], tip[:12])
         head, pulled = tip, True
-    return _reload_if_stale(session, workspace, repo, head, pulled=pulled)
+        hook_said = _sync_deps_lines(merged.stdout, merged.stderr)
+    status = _reload_if_stale(session, workspace, repo, head, pulled=pulled)
+    if status.state in _KEEPING_UP and (behind := _client_install_behind(repo)):
+        said = f"; the post-merge dependency sync said: {hook_said}" if pulled and hook_said else ""
+        return FollowStatus(FollowMainState.DEPS_FAILED, f"{behind}{said}", head)
+    return status
+
+
+def _sync_deps_lines(*streams: str | None) -> str:
+    """What `.lefthook/scripts/sync-deps.sh` printed during the fast-forward.
+
+    The merge's output is captured, and a post-merge hook cannot change git's
+    exit status, so a failed `npm ci` is otherwise read by nobody.
+    """
+    lines = [line for out in streams for line in (out or "").splitlines() if "sync-deps:" in line]
+    return " ".join(lines)[-500:]
+
+
+def _client_install_behind(repo: Path) -> str:
+    """Why `client/node_modules` is behind its lockfile, or "" when it is not.
+
+    The same test `scripts/dev-client.sh` makes before it starts Vite: npm
+    rewrites `node_modules/.package-lock.json` on every install, so that file
+    being older than `package-lock.json` means the tree predates its lockfile.
+    Read from the files on every tick, not from the hook's output once, so the
+    state holds until the install is fixed.
+    """
+    lockfile = repo / CLIENT_LOCKFILE
+    if not lockfile.exists():
+        return ""
+    installed = repo / CLIENT_INSTALL_STAMP
+    if not installed.exists():
+        return f"{CLIENT_INSTALL_STAMP} is missing, so the client has no install"
+    if installed.stat().st_mtime_ns < lockfile.stat().st_mtime_ns:
+        return f"client/node_modules predates {CLIENT_LOCKFILE}"
+    return ""
 
 
 def _reload_if_stale(
