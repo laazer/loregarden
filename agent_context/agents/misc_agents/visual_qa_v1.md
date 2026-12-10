@@ -166,7 +166,7 @@ Attach the run as evidence with `loregarden_attach_evidence`:
    }}
   ```
 
-  At most {{lg:threshold:MAX_SCREENSHOTS}} (`MAX_SCREENSHOTS`) screenshots, {{lg:threshold:MAX_CAPTURE_BYTES}} MB each (`MAX_CAPTURE_BYTES`), PNG/JPEG/GIF/WebP. Copied in when you
+  At most {{lg:threshold:MAX_SCREENSHOTS}} screenshots (`MAX_SCREENSHOTS`), {{lg:threshold:MAX_CAPTURE_BYTES}} MB each (`MAX_CAPTURE_BYTES`), PNG/JPEG/GIF/WebP. Copied in when you
   attach, so a path under `.visual-qa/` is fine. A malformed block is refused whole with
   the field named; fix it and attach again.
 

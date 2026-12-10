@@ -69,38 +69,12 @@ ROLE_BODY_EDITS: tuple[BodyEdit, ...] = (
             "PNG/JPEG/GIF/WebP."
         ),
     ),
-    BodyEdit(
-        slug="ui-design-decision",
-        source_path="agent_context/agents/misc_agents/ui_design_decision_v1.md",
-        before="- **Cards**: a few summaries of equal weight, about 12 at most.",
-        after=(
-            "- **Cards**: a few summaries of equal weight, about "
-            "{{lg:threshold:CARDS_AT_MOST}} at most (`CARDS_AT_MOST`; no constant "
-            "enforces it)."
-        ),
-    ),
-    BodyEdit(
-        slug="ui-design-decision",
-        source_path="agent_context/agents/misc_agents/ui_design_decision_v1.md",
-        before=(
-            "say what groups the rows (over ~12 near-identical rows) and what filters "
-            "them (over ~50)."
-        ),
-        after=(
-            "say what groups the rows (over ~{{lg:threshold:REPEATED}} near-identical rows, "
-            "`REPEATED`) and what filters them (over ~{{lg:threshold:LONG_LIST}}, "
-            "`LONG_LIST`)."
-        ),
-    ),
-    BodyEdit(
-        slug="ui-design-decision",
-        source_path="agent_context/agents/misc_agents/ui_design_decision_v1.md",
-        before="nothing at all where the wait is under ~200ms.",
-        after=(
-            "nothing at all where the wait is under ~{{lg:threshold:SKELETON_WAIT_MS}}ms "
-            "(`SKELETON_WAIT_MS`; no constant enforces it)."
-        ),
-    ),
+    # The Cards/REPEATED/LONG_LIST/SKELETON_WAIT_MS quotes used to live here,
+    # but "role doctrine lives once in common assets" (3fe02e1e2, landed via
+    # integration/lg-code-knowledge-273) moved that whole paragraph out of this
+    # role body into `ux_surfaces_v1.md`, a plain repo file no migration
+    # reaches. Those four keys are declared STATED_PROVENANCE against that file
+    # in `services/thresholds/documents.py` instead — see its SOURCE_DOCS row.
 )
 
 #: The prose half of the same sweep: a measurement AC2 requires be dated, and a
@@ -123,18 +97,10 @@ PROSE_BODY_EDITS: tuple[BodyEdit, ...] = (
             "the run timeout, losing the review with them."
         ),
     ),
-    BodyEdit(
-        slug="ui-design-decision",
-        source_path="agent_context/agents/misc_agents/ui_design_decision_v1.md",
-        before="Measured here: the\nMonitor tab handled all five states",
-        after="Measured 2026-09-28 on the live database: the\nMonitor tab handled all five states",
-    ),
-    BodyEdit(
-        slug="ui-design-decision",
-        source_path="agent_context/agents/misc_agents/ui_design_decision_v1.md",
-        before="The Memory map drew a force graph over 33 records and 0 links.",
-        after="Measured 2026-09-28, the Memory map drew a force graph over 33 records and 0 links.",
-    ),
+    # The two "Measured here"/"Memory map" examples these edits dated were cut
+    # entirely by the same role-doctrine consolidation (3fe02e1e2) that moved
+    # the Cards/REPEATED/etc paragraph out — neither sentence exists anywhere
+    # in the corpus any more, so there is nothing left to date.
 )
 
 #: The read instruction that routes `ticket_template_v1.md` to the three roles

@@ -166,6 +166,29 @@ SOURCE_DOCS: tuple[SourceDoc, ...] = (
         ),
         keys=("BASH_TOOL_TIMEOUT_MS",),
     ),
+    # Role doctrine consolidation (3fe02e1e2, integration/lg-code-knowledge-273)
+    # moved the Cards/REPEATED/LONG_LIST/SKELETON_WAIT_MS quotes out of
+    # `ui_design_decision_v1.md` into this shared file. It is read directly by
+    # the agent its role file sent there, so neither rendered nor generated.
+    SourceDoc(
+        path=f"{_COMMON}/ux_surfaces_v1.md",
+        mode=ResolutionMode.STATED_PROVENANCE,
+        consumers=(
+            DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/misc_agents/ui_design_decision_v1.md",
+            ),
+            DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/misc_agents/visual_qa_v1.md",
+            ),
+            DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/6_frontend_implementer/frontend_implementer_v1.md",
+            ),
+        ),
+        keys=("CARDS_AT_MOST", "REPEATED", "LONG_LIST", "SKELETON_WAIT_MS"),
+    ),
     SourceDoc(
         path=f"{_COMMON}/motion_v1.md",
         mode=ResolutionMode.STATED_PROVENANCE,

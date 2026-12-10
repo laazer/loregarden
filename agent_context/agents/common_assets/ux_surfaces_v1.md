@@ -203,3 +203,16 @@ action's effect decides its approval: `view` auto-approves, `write` is gated, an
 A gate cannot tell you the empty state says the right thing, the loading state matches
 the wait, or the surface answers a question anyone has. That judgment belongs to the
 design stage, to `visual_qa`, and to whoever builds it.
+
+## Thresholds
+
+<!-- loregarden:thresholds:begin -->
+Thresholds this document quotes, from the registry (`python scripts/generate_threshold_docs.py` rewrites this; `server/tests/test_threshold_docs.py::test_generated_block_is_current` fails while it is stale):
+
+| Key | Quoted | Where it lives | Provenance |
+|---|---|---|---|
+| `LONG_LIST` | 50 items | `client/src/lib/usabilityCheck.ts:LONG_LIST` | reasoned — a list this long with no way to narrow it cannot be used, measured on the prod-shape scenario |
+| `REPEATED` | 12 rows | `client/src/lib/usabilityCheck.ts:REPEATED` | reasoned — the same sentence this many times is a wall, whatever varies inside it |
+| `SKELETON_WAIT_MS` | 200 (no constant enforces it) | `nowhere in code: CLAUDE.md states it as a judgement` | not evaluated |
+| `CARDS_AT_MOST` | 12 (no constant enforces it) | `nowhere in code: CLAUDE.md states it as a layout rule` | reasoned — past a dozen summaries of equal weight the operator is reading a table |
+<!-- loregarden:thresholds:end -->
