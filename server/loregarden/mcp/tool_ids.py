@@ -96,6 +96,7 @@ class McpTool(StrEnum):
     FALLBACK_CHAIN = "loregarden_fallback_chain"
     SET_FALLBACK_CHAIN = "loregarden_set_fallback_chain"
     CLEAR_PROVIDER_UNAVAILABLE = "loregarden_clear_provider_unavailable"
+    PURGE_FAILED_CANARIES = "loregarden_purge_failed_canaries"
     LIST_INSTANCES = "loregarden_list_instances"
     LIST_UI_ACTIONS = "loregarden_list_ui_actions"
     INVOKE_UI_ACTION = "loregarden_invoke_ui_action"
