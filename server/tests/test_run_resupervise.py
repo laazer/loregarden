@@ -44,11 +44,12 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import external_harness, run_reattach, run_resupervise
+from loregarden.services import external_harness
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_output_files import paths_for
-from loregarden.services.run_resupervise import resupervise
+from loregarden.services.runs import run_reattach, run_resupervise
+from loregarden.services.runs.run_output_files import paths_for
+from loregarden.services.runs.run_resupervise import resupervise
 from loregarden.services.workflow_state import initial_stages_json, set_stage_status
 from sqlmodel import Session, select
 
@@ -632,7 +633,7 @@ def test_the_lease_exemption_is_logged_rather_than_silent(db_session: Session, a
     _write_output(adopted, out="done\n" + _report("pass"), rc="0")
 
     with (
-        caplog.at_level(logging.INFO, logger="loregarden.services.run_resupervise"),
+        caplog.at_level(logging.INFO, logger="loregarden.services.runs.run_resupervise"),
         mock.patch.object(run_resupervise, "liveness", _gone),
     ):
         resupervise(adopted.id, interval_seconds=0)
@@ -760,7 +761,7 @@ def test_the_live_path_keeps_the_same_partial(db_session: Session, adopted):
     This is the live shape: one streamer, fed by the loop and finalized by
     `cli.py`. GREEN at 39abcc99.
     """
-    from loregarden.services.run_log_stream import RunLogStreamer
+    from loregarden.services.runs.run_log_stream import RunLogStreamer
 
     streamer = RunLogStreamer(
         run_id=adopted.id,

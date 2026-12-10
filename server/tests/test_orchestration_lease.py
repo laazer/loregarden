@@ -40,12 +40,12 @@ from loregarden.services.interruption_messages import (
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.parallel_queue import ParallelQueueService
 from loregarden.services.reconciliation import reconcile_once
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs.run_concurrency import (
     ORCHESTRATION_LEASE,
     orchestration_lease_expired,
     subtree_orchestration_ids,
 )
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     settle_expired_orchestration_leases,
 )
@@ -295,7 +295,7 @@ def test_an_expired_lease_settles_the_run_not_only_the_slot(session, workspace):
     restart; `ticket_activity` also counts it as running. The lease frees the
     slot on a status read but only the startup reaper settled the run.
     """
-    from loregarden.services.run_service import settle_expired_orchestration_leases
+    from loregarden.services.runs.run_service import settle_expired_orchestration_leases
 
     ticket = _ticket(session, workspace)
     run = _orch(session, ticket, external=ExternalHarness.CODEX, age=EXPIRED)
@@ -307,7 +307,7 @@ def test_an_expired_lease_settles_the_run_not_only_the_slot(session, workspace):
 
 
 def test_the_sweep_spares_a_renewed_run(session, workspace):
-    from loregarden.services.run_service import settle_expired_orchestration_leases
+    from loregarden.services.runs.run_service import settle_expired_orchestration_leases
 
     _orch(session, _ticket(session, workspace), last_seen=timedelta(minutes=1))
     assert settle_expired_orchestration_leases(session) == []
@@ -316,7 +316,7 @@ def test_the_sweep_spares_a_renewed_run(session, workspace):
 def test_the_sweep_spares_a_run_with_a_live_agent(session, workspace):
     """The long-stage case again, through the sweep rather than the slot check."""
     from loregarden.models.domain import AgentRun, RunStatus
-    from loregarden.services.run_service import settle_expired_orchestration_leases
+    from loregarden.services.runs.run_service import settle_expired_orchestration_leases
 
     ticket = _ticket(session, workspace)
     run = _orch(session, ticket, age=EXPIRED, last_seen=EXPIRED)
@@ -1071,7 +1071,7 @@ def test_the_sweep_logs_the_message_it_settled_the_run_with(session, workspace, 
         child = _ticket(session, workspace, f"T-logged-child-{index}", parent=parent)
         _orch(session, child, age=EXPIRED, last_seen=EXPIRED, run_code=f"orch_logchild{index}")
 
-    with caplog.at_level(logging.WARNING, logger="loregarden.services.run_service"):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.runs.run_service"):
         settled = settle_expired_orchestration_leases(session)
 
     assert parent_orch.id in {run.id for run in settled}
@@ -1086,7 +1086,7 @@ def test_the_logged_message_is_the_one_the_run_carries(session, workspace, caplo
         session, _ticket(session, workspace, "T-logged-leaf"), age=EXPIRED, last_seen=EXPIRED
     )
 
-    with caplog.at_level(logging.WARNING, logger="loregarden.services.run_service"):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.runs.run_service"):
         settle_expired_orchestration_leases(session)
 
     session.refresh(run)
@@ -1130,7 +1130,7 @@ def test_the_reap_is_logged_as_a_warning_on_the_sweeps_own_logger(session, works
         settle_expired_orchestration_leases(session)
 
     records = _reap_records(caplog)
-    assert [record.name for record in records] == ["loregarden.services.run_service"]
+    assert [record.name for record in records] == ["loregarden.services.runs.run_service"]
     assert [record.levelno for record in records] == [logging.WARNING]
     assert expired_lease_message(run.run_code, 0) in records[0].getMessage()
 
@@ -1153,7 +1153,7 @@ def test_each_settled_run_is_logged_once_with_its_own_count(session, workspace, 
         session, grandchild, age=EXPIRED, last_seen=EXPIRED, run_code="orch_each_g"
     )
 
-    with caplog.at_level(logging.WARNING, logger="loregarden.services.run_service"):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.runs.run_service"):
         settled = settle_expired_orchestration_leases(session)
 
     assert {run.id for run in settled} == {parent_orch.id, child_orch.id, grandchild_orch.id}
@@ -1192,7 +1192,7 @@ def test_a_second_sweep_does_not_log_the_reap_again(session, workspace, caplog):
     """
     _orch(session, _ticket(session, workspace, "T-twice"), age=EXPIRED, last_seen=EXPIRED)
 
-    with caplog.at_level(logging.WARNING, logger="loregarden.services.run_service"):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.runs.run_service"):
         first = settle_expired_orchestration_leases(session)
         assert len(_reap_records(caplog)) == 1
         second = settle_expired_orchestration_leases(session)

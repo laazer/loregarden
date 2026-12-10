@@ -26,8 +26,9 @@ smallest wrong implementation that would still pass the test above it.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     WORKFLOW_WORK_ITEM_TYPES,
     AgentRun,
@@ -42,6 +43,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import runnable_readiness
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.runnable_readiness import (
@@ -677,12 +679,45 @@ def test_the_derivation_lives_in_its_own_module(db_session: Session):
     assert runnable_readiness.__name__ == "loregarden.services.runnable_readiness"
 
 
+def test_the_landing_census_has_exactly_one_answer_and_no_production_caller():
+    """ "The PR states how many open bricks receive the no-criteria hold,
+    measured read-only on the live database at landing."
+
+    The criterion asks for a figure in a PR body, not a second entry point. A
+    CLI subcommand, an endpoint or a scheduled job calling `no_criteria_census`
+    would be a second answer to "what is the number", read at a different
+    moment against a figure that drifts about 2% a day, and the two would be
+    compared. The function therefore has test callers and no production ones;
+    this is what says so at the commit that adds one.
+
+    Deleting the function is not a way to pass: the import at the top of this
+    module fails first.
+    """
+    package = Path(runnable_readiness.__file__).resolve().parents[1]
+    definition = Path(runnable_readiness.__file__).resolve()
+
+    callers: dict[str, list[int]] = {}
+    for path in sorted(package.rglob("*.py")):
+        hits = [
+            line_no
+            for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+            if "no_criteria_census(" in line
+            and not (path == definition and line.lstrip().startswith("def "))
+        ]
+        if hits:
+            callers[path.relative_to(package).as_posix()] = hits
+
+    assert not callers, (
+        "no_criteria_census is measured by hand at landing, read-only against "
+        "the live database, and stated once in the PR body. These production "
+        f"sites call it and would become a second, drifting answer: {callers}."
+    )
+
+
 # ---- a terminal piece carries no hold (AC5, second half) -------------------
 
 
-@pytest.mark.parametrize(
-    "state", sorted(StateMachine.TERMINAL_TICKET_STATES, key=lambda s: s.value)
-)
+@pytest.mark.parametrize("state", sorted(CLOSED_TICKET_STATES, key=lambda s: s.value))
 def test_a_closed_piece_carries_no_hold_on_either_read_model(
     db_session: Session, state: TicketState
 ):
@@ -691,7 +726,7 @@ def test_a_closed_piece_carries_no_hold_on_either_read_model(
     so a done ticket shows no 'Needs attention' row and no board hint while the
     open population and the AC6 census stay in agreement."
 
-    The census already excludes `StateMachine.TERMINAL_TICKET_STATES`, so a
+    The census already excludes `CLOSED_TICKET_STATES`, so a
     closed criteria-less brick is outside the AC6 figure while both read models
     still publish a `no_criteria` hold for it — the two populations disagree,
     and the ticket page renders "Needs attention: No criteria" on finished work

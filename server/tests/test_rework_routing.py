@@ -43,7 +43,7 @@ from loregarden.services.rework_feedback import (
     rework_reroute_count,
 )
 from loregarden.services.rework_pause import ReworkPausePayload
-from loregarden.services.rework_routing import handoff_target, owner_of_finding
+from loregarden.services.rework_routing import handoff_target, owner_of_finding, same_stage_agent
 from loregarden.services.workflow_state import initial_stages_json
 from loregarden.testing.factories import findings_fragment
 from sqlmodel import Session
@@ -128,12 +128,14 @@ def ticket(db_session: Session, git_repo) -> Ticket:
     return row
 
 
-def _report(*, reroute_to_agent: str = "", context: str = "rest is not mine") -> str:
-    payload = {
-        "status": "needs_rework",
-        "confidence": 0.9,
-        "reroute_context": context,
-    } | ({"reroute_to_agent": reroute_to_agent} if reroute_to_agent else {})
+def _report(
+    *, reroute_to_agent: str = "", context: str = "rest is not mine", reroute_to_stage: str = ""
+) -> str:
+    payload = (
+        {"status": "needs_rework", "confidence": 0.9, "reroute_context": context}
+        | ({"reroute_to_agent": reroute_to_agent} if reroute_to_agent else {})
+        | ({"reroute_to_stage": reroute_to_stage} if reroute_to_stage else {})
+    )
     body = json.dumps(payload)[:-1] + findings_fragment("needs_rework") + "}"
     return f"Narrative.\n<<<LOREGARDEN_STAGE_REPORT>>>\n{body}\n<<<END_STAGE_REPORT>>>\n"
 
@@ -252,6 +254,48 @@ def test_a_review_reject_citing_server_files_goes_to_the_backend(db_session, tic
 
     assert ticket.workflow_stage_key == "implement"
     assert ticket.scope_reroute_agent == BACKEND
+
+
+def test_a_rework_back_into_its_own_stage_keeps_the_agent_that_did_the_work(db_session, ticket):
+    """lg-work-model-2945: the backend passed, the stage was sent back to itself,
+    and keyword routing chose the frontend default, whose scope held none of it."""
+    # The verdict sends a held pass back to its own stage (`stage_verdict`).
+    _complete(
+        db_session,
+        ticket,
+        agent_id=BACKEND,
+        stage_key="implement",
+        stdout=_report(reroute_to_stage="implement"),
+    )
+
+    assert ticket.workflow_stage_key == "implement"
+    assert ticket.scope_reroute_agent == BACKEND
+
+
+def test_a_same_stage_rework_naming_an_agent_still_goes_to_that_agent(db_session, ticket):
+    _complete(
+        db_session,
+        ticket,
+        agent_id=BACKEND,
+        stage_key="implement",
+        stdout=_report(reroute_to_agent=FRONTEND, reroute_to_stage="implement"),
+    )
+
+    assert ticket.scope_reroute_agent == FRONTEND
+
+
+@pytest.mark.parametrize(
+    ("stage", "agent_id", "target", "kept"),
+    [
+        (IMPLEMENT, BACKEND, "implement", BACKEND),
+        (IMPLEMENT, BACKEND, "plan", ""),
+        (IMPLEMENT, "architecture_reviewer", "implement", ""),
+        (REVIEW, "architecture_reviewer", "review", ""),
+        (None, BACKEND, "implement", ""),
+    ],
+)
+def test_same_stage_agent(stage, agent_id, target, kept):
+    assert same_stage_agent(stage, agent_id=agent_id, target_stage=target) == kept
 
 
 @pytest.mark.parametrize(

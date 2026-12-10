@@ -30,6 +30,7 @@ absolute path, what was attempted and the remediation by itself.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shlex
@@ -42,10 +43,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.config import resolved_memory_sqlite_path
+from loregarden.config import resolved_database_path, resolved_memory_sqlite_path
 from loregarden.models.domain import MemoryGraphStatus, SnapshotPhase, utcnow
 from loregarden.services.local_instances import snapshot_database
-from loregarden.services.review_kit import snapshot_captures
+from loregarden.services.path_resolve import collides
+from loregarden.services.review_kit import CapturesCollisionError, snapshot_captures
 from loregarden.services.sqlite_header import BASE_GRAPH_LABEL, sniff_sqlite_header
 from pydantic import BaseModel, Field, ValidationError
 
@@ -53,6 +55,9 @@ CAPTURES_DIR_NAME = "review-captures"
 DATABASE_FILE_NAME = "loregarden.db"
 MEMORY_DIR_NAME = "memory"
 LOCK_FILE_NAME = "snapshot.lock"
+#: A lock holds one small JSON object; anything larger is not a record this
+#: module wrote, and a truncated read lands on `record=None`, i.e. reclaimable.
+_LOCK_READ_LIMIT = 4096
 _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 
 #: The only commands any line here may tell the operator to run. One per line,
@@ -174,6 +179,66 @@ def _clear(db_path: Path) -> None:
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
 
 
+def _database_refusal(source: Path, target: Path) -> str:
+    """REFUSED, not FAILED: nothing was attempted, so nothing was lost.
+
+    `Nothing was removed.` is the operator's first question and comes before
+    the remedy. The one next action is a different `--into`, which is not a
+    command — and the two `SANCTIONED_COMMANDS` that would fit the slot are
+    actively harmful here (`rm -rf <into>` names the live data directory, and
+    `--seeded` abandons an intact database), so this line names none.
+    """
+    return (
+        f"sandbox: {SnapshotPhase.DATABASE.value}: REFUSED — the snapshot would write the live "
+        f"control-plane database over itself and delete it: the live file is {source} and "
+        f"--into makes its copy {target}, the same file. Nothing was removed. Pass a --into "
+        f"whose directory holds neither the live database nor the memory graphs: {target}"
+    )
+
+
+def _memory_refusal(source_root: Path, memory_root: Path) -> str:
+    """One line for every graph, not one per workspace.
+
+    `_copy_memory` derives the base graph and all six per-workspace graphs from
+    `into / MEMORY_DIR_NAME`, so one `--into` is the single cause of all of
+    them; six identical lines is a wall of repeated text.
+    """
+    return (
+        f"sandbox: {SnapshotPhase.MEMORY.value}: REFUSED — the snapshot would write the live "
+        f"memory graphs over themselves and delete them: the live graphs are in {source_root} "
+        f"and --into makes their copy {memory_root}, the same directory. Nothing was removed. "
+        "Pass a --into whose directory holds neither the live database nor the memory graphs: "
+        f"{memory_root}"
+    )
+
+
+def _refuse_collisions(into: Path) -> None:
+    """Refuse an `--into` that resolves onto a live source, before anything goes.
+
+    A precheck, not a per-phase guard: by the time the database phase is
+    reached, `_copy_captures` has already replaced — and on failure `rmtree`d —
+    `into/review-captures` inside the operator's live data directory. It runs
+    as the first statement inside `take_snapshot`'s `try`, after the lock, so a
+    live run holding the lock is still refused on the lock and the existing
+    `finally` releases ours on a refusal.
+
+    The database is checked first because that is the phase the module reaches
+    first, so a `--into` that collides in both is reported on the one the
+    operator meets. `resolved_memory_sqlite_path()` returning `None` means
+    there is no memory source to collide with, so that half is skipped and the
+    database half still answers.
+    """
+    database = collides(resolved_database_path(), into / DATABASE_FILE_NAME)
+    if database is not None:
+        raise SandboxSnapshotError(_database_refusal(*database))
+    base = resolved_memory_sqlite_path()
+    if base is None:
+        return
+    memory = collides(base.parent, into / MEMORY_DIR_NAME)
+    if memory is not None:
+        raise SandboxSnapshotError(_memory_refusal(*memory))
+
+
 def _sanctioned(template: str, into: Path) -> str:
     # Quoted: the live memory root is `~/Library/Mobile Documents/…`, and an
     # unquoted path makes the `rm -rf` this hands the operator a two-argument
@@ -273,6 +338,15 @@ def _backup(
     and re-raises bare — it waives nothing, and the `finally` still runs for an
     exception, a `KeyboardInterrupt` and a clean return alike.
     """
+    # The backstop for the memory half of `_refuse_collisions`. This is the one
+    # site that unlinks a memory file, and the only one where both source and
+    # target are already in scope; a guard that lived only at the boundary
+    # would leave it destructive for every other caller and every refactor that
+    # moves the call.
+    collision = collides(source, target)
+    if collision is not None:
+        live_graph, copy_graph = collision
+        raise SandboxSnapshotError(_memory_refusal(live_graph.parent, copy_graph.parent))
     target.parent.mkdir(parents=True, exist_ok=True)
     _clear(target)
     with _writing(state, target):
@@ -325,62 +399,349 @@ class _LockRecord(BaseModel):
     started_at: str = "an unrecorded time"
 
 
-def _lock_record(lock: Path) -> _LockRecord | None:
-    """The lock's contents, or ``None`` when it does not name a usable holder.
+@dataclass(frozen=True)
+class _LockFile:
+    """A lock's record together with the identity of the file it was read from.
 
-    Unparsable JSON, a missing pid and a nonsense pid all land here, and all
-    mean the same thing: nothing can be said about a holder the file does not
-    name, and a lock nobody can interpret must not wedge the sandbox forever.
-    No criterion covers that case, and reclaiming with a line saying so is the
-    answer consistent with the dead-pid rule.
+    The identity is the whole point. A record read by one syscall and an
+    identity taken by another describe two different files whenever a racer
+    replaces the lock between them, so `_claim_lock`'s comparison would be
+    decorative and the reclaim would be keyed to the path again — the root
+    cause, one syscall over.
+    """
+
+    dev: int
+    ino: int
+    record: _LockRecord | None
+
+
+@dataclass(frozen=True)
+class _LockRead:
+    """What one read of the lock path found, including why it found nothing.
+
+    `file is None` is still one answer to the claim path's only question —
+    there is no record to judge and no identity to key a reclaim to, so retry
+    the `O_EXCL` create. But "the path is gone" and "this process cannot open
+    it" are two different facts about what is left on disk, and collapsing them
+    into a bare `None` is what let `_release_lock` walk away from a lock it had
+    stranded without a word. The error rides on the result, the way
+    `GateRunResult(ok=False, …)` and `HealthResult(ok=False, error=…)` already
+    do here, so each caller answers for itself.
+    """
+
+    file: _LockFile | None
+    error: OSError | None = None
+
+
+def _lock_file(lock: Path) -> _LockRead:
+    """The lock, read exactly once, through one descriptor.
+
+    `file=None` means there is nothing at the path to say anything about, and
+    the caller retries its `O_EXCL` create rather than reclaiming a file it
+    never read; `error` then says whether the path was gone or merely
+    unopenable. `record=None` means nothing can be said about a holder the file
+    does not name: unparsable JSON, a missing pid and a non-positive pid
+    (`_LockRecord.pid` is `Field(gt=0)`) all land there, and all stay
+    reclaimable, because a lock nobody can interpret must not wedge the sandbox
+    forever.
     """
     try:
-        return _LockRecord.model_validate_json(lock.read_text())
-    except (OSError, ValidationError):
+        handle = os.open(lock, os.O_RDONLY)
+    except FileNotFoundError:
+        # Nothing is there: nothing to judge, and nothing left behind either.
+        return _LockRead(file=None)
+    except OSError as exc:
+        # The file IS there and this process cannot open it. The claim path
+        # treats that as "retry the create" exactly as before, and the loop's
+        # own "its lock keeps being retaken" failure names the path; the
+        # release has a lock it cannot interpret and must say so.
+        return _LockRead(file=None, error=exc)
+    try:
+        info = os.fstat(handle)
+        try:
+            record = _LockRecord.model_validate_json(os.read(handle, _LOCK_READ_LIMIT))
+        except (OSError, ValidationError):
+            record = None
+    finally:
+        os.close(handle)
+    return _LockRead(file=_LockFile(dev=info.st_dev, ino=info.st_ino, record=record))
+
+
+@dataclass(frozen=True)
+class _HeldLock:
+    """`snapshot.lock` together with the descriptor whose `flock` holds it.
+
+    The descriptor IS the lock, and it is the whole of lg-carry-product-3071's
+    fix. lg-carry-product-2952 made the file's existence the lock and cleared
+    an abandoned one by moving it aside, comparing `(st_dev, st_ino)` and
+    putting it back on a mismatch — and that restore is a write with no name at
+    the path in between, so a third run's publish landed in the gap and the
+    restore silently overwrote it: two runs, each believing it held the lock,
+    both copying ~3.3 GB into one `--into`. No portable call renames a path
+    only while it is still inode I0 (`renameat2 RENAME_EXCHANGE` is Linux-only
+    and macOS's `renamex_np` is not exposed in `os`), so the shape cannot be
+    repaired from inside. An advisory lock held for the DURATION can only be
+    held by one open file description at a time, and the kernel answers in one
+    syscall rather than from the momentary state of a path.
+
+    Python's `os.open` yields a non-inheritable descriptor (PEP 446), so a
+    subprocess cannot carry the lock past this run, and the kernel drops it
+    when the process dies — which is why nothing here probes a pid and why no
+    line may tell the operator to delete a lock file by hand.
+    """
+
+    path: Path
+    fd: int
+
+
+def _read_lock_bytes(fd: int) -> bytes:
+    """Whatever the file behind `fd` holds, without moving its offset.
+
+    `os.pread` rather than `os.read`, because the claim's own descriptor is
+    positioned by whatever was written through it and neither the refusal's
+    read nor the takeover's may disturb that.
+
+    Raises `OSError` when the file cannot be read: an unreadable record and an
+    empty one are different facts, and each caller says which it met.
+    """
+    return os.pread(fd, _LOCK_READ_LIMIT, 0)
+
+
+def _parse_record(payload: bytes) -> _LockRecord | None:
+    """The run a lock file names, or `None` when it names none.
+
+    `None` covers every way a file can fail to name a run — zero bytes,
+    unparsable JSON, a missing pid, a non-positive one (`_LockRecord.pid` is
+    `Field(gt=0)`) — because all of them leave the same fact behind: the lock
+    is the lock, and the record is only a note about who was here.
+    """
+    if not payload:
+        return None
+    try:
+        return _LockRecord.model_validate_json(payload)
+    except ValidationError:  # silent-ok: "nothing can be said about the holder"
         return None
 
 
-def _alive(pid: int) -> bool:
+def _lock_failure(what: str, lock: Path, exc: OSError) -> SandboxSnapshotError:
+    """A claim failure that is NOT contention, said out loud.
+
+    Only `BlockingIOError` means another run holds the lock. `ENOLCK`,
+    `EOPNOTSUPP` on a filesystem with no advisory locking, `EACCES` on a
+    directory this operator does not own: none of them is a holder, and
+    answering any of them with "another run is already writing there" sends the
+    operator to wait for a run that does not exist. Retrying them silently is
+    the same swallow one diagnosis further on, so they are not retried either.
+    """
+    return SandboxSnapshotError(
+        f"refusing to snapshot into {lock.parent}: {what} the snapshot lock failed "
+        f"({exc.strerror or exc}): {lock}"
+    )
+
+
+def _open_lock(lock: Path) -> int:
+    """Open (creating) the lock file. No `O_EXCL`: existence is not the lock."""
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:  # silent-ok: "no such process" IS this predicate's answer
-        return False
-    except PermissionError:
-        return True  # another user owns it, which means it exists — that is the question
-    return True
+        return os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as exc:
+        raise _lock_failure("opening", lock, exc) from exc
 
 
-def _claim_lock(into: Path) -> Path:
+def _take_over_the_note(lock: Path, fd: int) -> str | None:
+    """Read the abandoned note off the lock file, then clear the file.
+
+    Done as the FIRST thing after the lock is acquired, and that is the whole
+    reason it is not folded into the record write. A run refused in the window
+    between this run's `flock` and its own record landing reads whatever is at
+    offset 0, and the honest answer there is "an unnamed holder" (R8's second
+    substitution) rather than the pid of a run that walked away: clearing
+    immediately is what makes the empty file, not the abandoned note, the thing
+    a loser is overwhelmingly likely to see. The window cannot be closed
+    outright — no POSIX call ties a write to a lock acquisition — so it is
+    closed to two syscalls and said out loud here.
+
+    Truncating also keeps the record honest in the other direction: an
+    abandoned note may be longer than this run's, and a partial overwrite would
+    leave `snapshot.lock` naming two runs at once.
+
+    `None` means there is nothing to narrate — the file was absent (just
+    created at zero bytes) or empty, which is the ordinary first run and a
+    claim that died before writing anything. Neither is a recovery, and a line
+    on either would put a lock note on every `task sandbox`.
+    """
+    try:
+        payload = _read_lock_bytes(fd)
+    except OSError as exc:
+        raise _lock_failure("reading the record in", lock, exc) from exc
+    try:
+        os.ftruncate(fd, 0)
+    except OSError as exc:
+        raise _lock_failure("clearing the record in", lock, exc) from exc
+    if not payload:
+        return None
+    record = _parse_record(payload)
+    if record is None:
+        return "an unnamed holder"
+    return f"pid {record.pid}, started {record.started_at}"
+
+
+def _write_record(lock: Path, fd: int) -> None:
+    """Say who holds the lock, through the descriptor that holds it.
+
+    The file was emptied by `_take_over_the_note` while this run already held
+    the lock, so there is no racer this write can tear a record for.
+    """
+    try:
+        os.pwrite(
+            fd, json.dumps({"pid": os.getpid(), "started_at": utcnow().isoformat()}).encode(), 0
+        )
+    except OSError as exc:
+        raise _lock_failure("writing the record into", lock, exc) from exc
+
+
+def _release_lock(held: _HeldLock) -> None:
+    """Drop the lock, removing the file only while it is still the file we held.
+
+    Order, and it is load-bearing: read the record and that file's identity
+    through ONE descriptor (`_lock_file`), compare it to `os.fstat` of the
+    descriptor this run holds, unlink, and only then close. Closing first drops
+    the advisory lock while the name still exists, so a racer can take the
+    flock on it and this run's unlink then deletes a live holder's lock — the
+    same theft at the other end of the protocol.
+
+    The comparison is why this is not `lock.unlink(missing_ok=True)`: the file
+    at the path may be another run's live lock. It does not probe a pid, and a
+    record this run cannot interpret is not this run's record either.
+
+    It runs in `take_snapshot`'s `finally`, so it must not raise: an exception
+    here replaces the failure the operator actually needs to read (a torn
+    database arriving as a lock error), so its own `OSError` is reported on
+    stderr instead.
+    """
+    lock = held.path
+    try:
+        read = _lock_file(lock)
+        if read.error is not None:
+            # A lock that could not even be read is still at the path, refusing
+            # the next run. Unreadable and absent are one answer to the claim
+            # path and two different facts here: saying nothing is how a
+            # sandbox gets wedged with no line in the log naming the file.
+            _report_unreleasable(lock, read.error)
+            return
+        file = read.file
+        if file is None:
+            return  # already gone: nothing left behind, so nothing to report
+        mine = os.fstat(held.fd)
+        if (file.dev, file.ino) == (mine.st_dev, mine.st_ino):
+            os.unlink(lock)
+            return
+        holder = f"pid {file.record.pid}" if file.record is not None else "an unnamed holder"
+        # A bare stderr line, like CLEANUP_LINE_PREFIX: `_say` interpolates a
+        # phase, and a lock left behind belongs to neither copy. Informational,
+        # so it carries no `FAILED` and no sanctioned command, and it still
+        # ends in the lock's absolute path.
+        print(
+            f"sandbox: left the snapshot lock in place because it now names {holder}, "
+            f"not this run (pid {os.getpid()}): {lock}",
+            file=sys.stderr,
+            flush=True,
+        )
+    except OSError as exc:
+        _report_unreleasable(lock, exc)
+    finally:
+        try:
+            os.close(held.fd)
+        except OSError as exc:
+            # The process is about to drop the lock anyway, but a descriptor
+            # that would not close is a fact about this directory and the
+            # operator reads it here or nowhere.
+            _report_unreleasable(lock, exc)
+
+
+def _report_unreleasable(lock: Path, exc: OSError) -> None:
+    """Say, on stderr, that the lock is still there and this run could not clear it.
+
+    One line for both halves of AC7 — a read that failed and an unlink that
+    failed leave the operator in the same position, holding a sandbox the next
+    run will refuse. Informational like the decline line above it, so no
+    `FAILED` and no sanctioned command, and it ends in the lock's path.
+    """
+    print(
+        f"sandbox: could not release the snapshot lock ({exc}): {lock}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _claim_lock(into: Path) -> _HeldLock:
     """Refuse a second concurrent snapshot into the same directory.
 
-    Not demanded by any original criterion. It is here because the measured cost
-    of the race is two 8.11 GB four-minute writes into one directory against 39
-    GiB free, which is the same class of harm as the leftovers the ticket is
-    about.
+    Not demanded by any original criterion. It is here because the measured
+    cost of the race is two ~3.3 GB four-minute writes into one directory
+    against 6.4 GiB free, which is the same class of harm as the leftovers the
+    ticket is about.
+
+    "Does another run hold this directory?" is answered by `fcntl.flock(fd,
+    LOCK_EX | LOCK_NB)` and never by the file's existence, its record or a pid
+    probe. `LOCK_NB` is what makes this a refusal rather than a wait: no
+    timeout, no queue, no `--force`, and the bounded retry below is for one
+    thing only — the descriptor turning out not to be the file at the path.
+
+    That revalidation is MANDATORY. The previous holder may unlink the inode
+    between this run's `os.open` and its `flock`, and a lock on a file with no
+    name guards nothing: this run would hold an orphan while another run holds
+    the fresh file at the same path. Two holders, one path — the defect in a
+    new disguise, which is why the advisory lock does not retire the
+    `(st_dev, st_ino)` comparison but changes what it is for.
     """
     lock = into / LOCK_FILE_NAME
     for _ in range(2):
+        fd = _open_lock(lock)
+        kept = False
         try:
-            handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        except FileExistsError:
-            held = _lock_record(lock)
-            if held is not None and _alive(held.pid):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # The one failure that means a holder. A pure read follows:
+                # nothing on disk is touched, so the holder's lock is never
+                # even moved, and the record is read through the descriptor
+                # already open on its file.
+                try:
+                    record = _parse_record(_read_lock_bytes(fd))
+                    who = (
+                        f"pid {record.pid} started at {record.started_at}"
+                        if record is not None
+                        else "an unnamed holder: it holds the lock but has not yet written "
+                        "its record"
+                    )
+                except OSError as exc:
+                    who = f"a holder whose record could not be read ({exc})"
                 raise SandboxSnapshotError(
-                    f"refusing to snapshot into {into}: another run is already writing there, "
-                    f"pid {held.pid} started at {held.started_at}. Wait for it, or re-run with "
-                    f"`{SANCTIONED_COMMANDS[1]}` to reuse the snapshot it leaves; if that "
-                    f"process is gone, remove its lock: {lock}"
+                    f"refusing to snapshot into {into}: another run is already writing "
+                    f"there, {who}. Wait for it, or re-run with `{SANCTIONED_COMMANDS[1]}` "
+                    f"to reuse the snapshot it leaves: {lock}"
                 ) from None
-            holder = f"pid {held.pid}, started {held.started_at}" if held else "an unnamed holder"
+            except OSError as exc:
+                raise _lock_failure("taking the advisory lock on", lock, exc) from exc
+            previous = _take_over_the_note(lock, fd)
+            try:
+                at_path = os.stat(lock)
+            except OSError:
+                continue  # the path is gone: this descriptor guards nothing
+            mine = os.fstat(fd)
+            if (at_path.st_dev, at_path.st_ino) != (mine.st_dev, mine.st_ino):
+                continue  # an orphan inode; the file at the path is someone else's
+            _write_record(lock, fd)
+            kept = True
+        finally:
+            if not kept:
+                os.close(fd)
+        if previous is not None:
             _say(
                 SnapshotPhase.DATABASE,
-                f"reclaimed a snapshot lock whose holder ({holder}) is no longer running: {lock}",
+                f"took over a snapshot lock that nothing holds, left by {previous}: {lock}",
             )
-            lock.unlink(missing_ok=True)
-            continue
-        with os.fdopen(handle, "w") as out:
-            out.write(json.dumps({"pid": os.getpid(), "started_at": utcnow().isoformat()}))
-        return lock
+        return _HeldLock(path=lock, fd=fd)
     raise SandboxSnapshotError(
         f"refusing to snapshot into {into}: its lock keeps being retaken by another run. "
         f"Re-run with `{SANCTIONED_COMMANDS[1]}` to reuse what is there, or remove: {lock}"
@@ -399,12 +760,30 @@ def _copy_captures(into: Path) -> Path:
 
     The partial tree goes with the failure. `snapshot_captures` replaces its
     target, so a half-copied one is a partial copy like any other, and the disk
-    this was measured on is 96% used. `review_kit.snapshot_captures` itself is
-    out of scope and unchanged; this wraps the call.
+    this was measured on is 96% used.
+
+    A REFUSAL is not such a failure, and the difference is the whole of this
+    ticket's third site. `snapshot_captures` refuses a `target` that is the
+    live captures root, and this arm used to answer that refusal by running
+    `shutil.rmtree(target, ignore_errors=True)` on it — so `--into
+    <repo>/data`, the case the description calls "usually refused", deleted
+    every stored screenshot one line after the refusal that was supposed to
+    save them, and told the operator "The partial copy was removed". So the
+    refusal is re-raised as REFUSED, with nothing removed, no `rmtree`, and no
+    sanctioned command: `--seeded` abandons intact screenshots and `rm -rf
+    <into>` names the live directory. The one next action is a different
+    `--into`, exactly as in the database and memory refusals.
     """
     target = into / CAPTURES_DIR_NAME
     try:
         return snapshot_captures(target)
+    except CapturesCollisionError as exc:
+        raise SandboxSnapshotError(
+            f"sandbox: {SnapshotPhase.CAPTURES.value}: REFUSED — the snapshot would replace the "
+            f"live review screenshots with a copy of themselves and delete them; {exc}. Nothing "
+            "was removed. Pass a --into whose directory holds neither the live screenshots nor "
+            f"the live database: {target}"
+        ) from exc
     except Exception as exc:  # noqa: BLE001 - re-raised whole; the message IS the diagnosis
         removed = "The partial copy was removed" if target.exists() else "Nothing was left behind"
         shutil.rmtree(target, ignore_errors=True)
@@ -417,6 +796,13 @@ def _copy_captures(into: Path) -> Path:
 
 def _copy_database(into: Path, state: _Writing) -> Path:
     target = into / DATABASE_FILE_NAME
+    # The backstop for the database half of `_refuse_collisions`: `_clear`
+    # unlinks `target` and its sidecars before `snapshot_database` resolves its
+    # source, so when the two are the same file the copy deletes what it was
+    # about to read.
+    collision = collides(resolved_database_path(), target)
+    if collision is not None:
+        raise SandboxSnapshotError(_database_refusal(*collision))
     _clear(target)
     _say(SnapshotPhase.DATABASE, f"copying the control-plane database into the sandbox: {target}")
     started = time.monotonic()
@@ -459,6 +845,13 @@ def _copy_graph(workspace: str, source: Path, target: Path, state: _Writing) -> 
         announced: list[str] = []
         try:
             _backup(source, target, state, _announce_graph_failure(workspace, source, announced))
+        except SandboxSnapshotError:
+            # A collision refusal is FATAL. Swallowed here it becomes a
+            # non-fatal UNREADABLE outcome, the run exits 0, and
+            # `_copy_memory` hands the LIVE base graph back as
+            # `snap.memory_sqlite` for the sandbox server to open read-write —
+            # a prevented deletion turned into live-graph corruption.
+            raise
         except Exception as exc:  # noqa: BLE001 - named on stderr and carried on the outcome
             reason = announced[0] if announced else _underlying(exc)
         else:
@@ -519,6 +912,8 @@ def _copy_base_graph(base: Path, target: Path, state: _Writing) -> None:
         announced: list[str] = []
         try:
             _backup(base, target, state, _announce_graph_failure(BASE_GRAPH_LABEL, base, announced))
+        except SandboxSnapshotError:
+            raise  # FATAL — see `_copy_graph` for what swallowing this costs.
         except Exception as exc:  # noqa: BLE001 - named on stderr; the run keeps going
             if not announced:
                 _say(
@@ -584,11 +979,12 @@ def take_snapshot(into: Path) -> SandboxSnapshot:
     instead, because it costs its own workspace and nothing else.
     """
     into.mkdir(parents=True, exist_ok=True)
-    lock = _claim_lock(into)
+    held = _claim_lock(into)
     state = _Writing(into=into)
     try:
+        _refuse_collisions(into)
         captures = _copy_captures(into)
         database = _copy_database(into, state)
         return _copy_memory(into, database, captures, state)
     finally:
-        lock.unlink(missing_ok=True)
+        _release_lock(held)

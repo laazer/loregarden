@@ -7,6 +7,14 @@ from datetime import datetime
 from loregarden.models.domain.enums import MonitorCondition, TicketState
 from sqlmodel import Field, SQLModel
 
+#: Title of the approval raised when a fix cannot be applied. Upserted on, so a
+#: sweep that keeps failing produces one row a person can act on rather than a
+#: stream that buries the 395 real decisions already in that queue. Here, beside
+#: the finding, so `stale_stage_cards` can tell this stage-bound card (it stands
+#: on a finding, not on its stage's status) from a block's handover without
+#: importing the monitor.
+AUTOFIX_REFUSED_TITLE = "Workflow monitor could not repair"
+
 
 class MonitorFinding(SQLModel):
     """One thing the monitor noticed, with the rows that evidence it.

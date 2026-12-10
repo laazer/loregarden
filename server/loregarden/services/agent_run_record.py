@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus, Ticket
-from loregarden.services.agent_run_stats import FINISHED
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, col, select
@@ -59,7 +59,7 @@ class AgentRunRecord(BaseModel):
 def _stages(session: Session, agent_id: str) -> list[StageRecord]:
     stmt = (
         select(AgentRun.stage_key, AgentRun.status, AgentRun.failure_kind, func.count())
-        .where(AgentRun.agent_id == agent_id, col(AgentRun.status).in_(FINISHED))
+        .where(AgentRun.agent_id == agent_id, col(AgentRun.status).in_(TERMINAL_RUN_STATUSES))
         .group_by(AgentRun.stage_key, AgentRun.status, AgentRun.failure_kind)
     )
     runs: Counter[str] = Counter()

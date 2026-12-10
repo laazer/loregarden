@@ -1,113 +1,31 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 
 import { ApiError } from "../../../api/http";
-import { api } from "../../../api/client";
-import type { LibraryDetail, LibraryList, LibraryRow, QueueSchedule, TopicView } from "../../../api/referenceLibraryApi";
+import type { LibraryRow, QueueSchedule } from "../../../api/referenceLibraryApi";
 import { memoryAddReferencePath } from "../../../lib/appNavigation";
 import { findUsabilityProblems } from "../../../lib/usabilityCheck";
-import { MemoryPage } from "../../../pages/MemoryPage";
 import { useToastStore } from "../../../state/toastStore";
 import { useUiStore } from "../../../state/uiStore";
-import deepSource from "../../../test/fixtures/prod-shape/reference-library-deep-source.json";
-import libraryFixture from "../../../test/fixtures/prod-shape/reference-library-loregarden.json";
-import { TopbarPageSlot, TopbarPageSlotProvider } from "../../TopbarPageSlot";
 import { ReferenceTargetsPicker } from "../ReferenceTargetsPicker";
+import {
+  DEEP,
+  INITIATIVE,
+  LIBRARY,
+  NOTHING_MORE,
+  TOPICS,
+  installLibraryMocks,
+  listOf,
+  mockApi,
+  renderAt,
+  row,
+} from "./referenceLibraryTestSupport";
 
 jest.mock("../../../api/client");
 
-const mockApi = api as jest.Mocked<typeof api>;
-// Recorded from the API over the prod-shape scenario (server/tests/test_prod_shape_fixtures.py),
-// calibrated from the legacy import of the live record: 113 sources, the deepest with
-// 24 passes, 71 linked tickets, 41 unmatched references and 22 learnings.
-const LIBRARY = libraryFixture as unknown as LibraryList;
-const DEEP = deepSource as unknown as LibraryDetail;
-
-const INITIATIVE = {
-  id: "init-uuid-1",
-  external_id: "init-survey-1",
-  title: "Make surveys pay off",
-  description: "",
-  state: "in_progress",
-  priority: 2,
-  milestones: [],
-  progress: { resolved: 0, total: 0 },
-  workspaces: ["loregarden"],
-  autopilot: false,
-  agents_running: 0,
-  active_tickets: [],
-} as Awaited<ReturnType<typeof api.initiatives>>[number];
-
-function Path() {
-  const location = useLocation();
-  return (
-    <>
-      <span data-testid="path">{location.pathname}</span>
-      <span data-testid="search">{location.search}</span>
-    </>
-  );
-}
-
-function renderAt(path: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[path]}>
-        <TopbarPageSlotProvider>
-          <TopbarPageSlot />
-          <MemoryPage />
-          <Path />
-        </TopbarPageSlotProvider>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-}
-
-const TOPICS: TopicView[] = [
-  {
-    id: "memory_layer", label: "Improved memory layer", search: "agent memory layers",
-    question: "How do they capture, store, retrieve, rank and retire what agents learn?",
-    why: "It works on agent memory, which ours could do better.",
-  },
-  {
-    id: "ui_ux", label: "UI/UX improvements and inspiration", search: "dense data UIs",
-    question: "What layouts would make our operator surfaces clearer?", why: "Its interface handles dense data well.",
-  },
-  {
-    id: "similar_tools", label: "Similar tools", search: "same purpose",
-    question: "What do tools with the same purpose do differently?", why: "It solves the same problem we do.",
-  },
-];  // prettier-ignore
-
-const NOTHING_MORE = { question: "", workspace_slugs: [], initiative_ids: [] };
-
-function row(overrides: Partial<LibraryRow>): LibraryRow {
-  return { ...LIBRARY.sources[0], ...overrides };
-}
-
-function listOf(rows: LibraryRow[]): LibraryList {
-  const counts = { candidate: 0, awaiting_approval: 0, queued: 0, reading: 0, surveyed: 0, refused: 0 };
-  rows.forEach((r) => (counts[r.state] += 1));
-  return { workspace_slug: "loregarden", counts, sources: rows, schedule: LIBRARY.schedule, discoveries: [] };
-}
-
 beforeEach(() => {
-  jest.clearAllMocks();
-  useToastStore.setState({ toasts: [] });
-  useUiStore.setState({ inboxOpen: false });
-  mockApi.workspaces.mockResolvedValue(
-    [
-      { id: "w1", slug: "loregarden", name: "loregarden", archived_at: null },
-      { id: "w2", slug: "blobert", name: "blobert", archived_at: null },
-      { id: "w3", slug: "old-one", name: "old-one", archived_at: "2026-09-01T00:00:00" },
-    ] as Awaited<ReturnType<typeof api.workspaces>>,
-  );
-  mockApi.referenceLibrary.mockResolvedValue(LIBRARY);
-  mockApi.referenceSource.mockResolvedValue(DEEP);
-  mockApi.initiatives.mockResolvedValue([INITIATIVE]);
-  mockApi.referenceAreas.mockResolvedValue([]);
-  mockApi.referenceTopics.mockResolvedValue(TOPICS);
+  installLibraryMocks();
 });
 
 describe("the reference library at production volume", () => {
@@ -286,7 +204,7 @@ describe("initiatives following a source", () => {
     expect(open).toHaveAttribute("aria-haspopup", "dialog");
     fireEvent.click(open);
     const dialog = await screen.findByRole("dialog", { name: `Link to ${DEEP.source.name}` });
-    const submit = within(dialog).getByRole("button", { name: "Link" });
+    const submit = within(dialog).getByRole("button", { name: "Save" });
     expect(submit).toBeDisabled();
     fireEvent.click(await within(dialog).findByRole("checkbox", { name: "blobert" }));
     fireEvent.click(await within(dialog).findByRole("checkbox", { name: /init-survey-1/ }));
@@ -329,6 +247,32 @@ describe("initiatives following a source", () => {
     );
   });
 
+  it("unlinks an initiative from its row in the list, after the same confirm", async () => {
+    const followed = row({
+      id: "f1",
+      name: "followed-repo",
+      state: "surveyed",
+      initiatives: [{ id: INITIATIVE.id, external_id: "init-survey-1", title: INITIATIVE.title, members_added: 3 }],
+    });
+    mockApi.referenceLibrary.mockResolvedValue(listOf([followed]));
+    mockApi.unlinkSourceInitiative.mockResolvedValue({ initiative: "init-survey-1", removed: ["lg-a-1"], kept: [] });
+    renderAt("/memory/library?view=all");
+    const chips = await screen.findByRole("list", { name: "Initiatives following followed-repo" });
+    expect(within(chips).getByRole("link", { name: "init-survey-1" })).toHaveAttribute(
+      "href",
+      `/initiatives/${INITIATIVE.id}`,
+    );
+    fireEvent.click(within(chips).getByRole("button", { name: "Unlink init-survey-1" }));
+    const confirm = within(chips).getByRole("group", { name: "Unlink init-survey-1?" });
+    expect(confirm).toHaveTextContent("The 3 tickets this link added leave init-survey-1");
+    expect(mockApi.unlinkSourceInitiative).not.toHaveBeenCalled();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Unlink" }));
+    await waitFor(() => expect(mockApi.unlinkSourceInitiative).toHaveBeenCalledWith("f1", INITIATIVE.id));
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map((t) => t.title)).toContain("Unlinked init-survey-1: 1 ticket left it."),
+    );
+  });
+
   it("keeps the modal open and names a failed link", async () => {
     mockApi.linkSourceTargets.mockRejectedValue(new ApiError(404, "No initiative 'init-x'"));
     renderAt(`/memory/library/${DEEP.source.id}`);
@@ -337,8 +281,37 @@ describe("initiatives following a source", () => {
     const dialog = await screen.findByRole("dialog", { name: `Link to ${DEEP.source.name}` });
     fireEvent.click(await within(dialog).findByRole("checkbox", { name: /init-survey-1/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Link 1" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Nothing was linked: .*No initiative 'init-x'/);
-    expect(useToastStore.getState().toasts.map((t) => t.title)).toContain("Nothing was linked");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Not every change was saved: .*No initiative 'init-x'/);
+    expect(useToastStore.getState().toasts.map((t) => t.title)).toContain("Not every change was saved");
+  });
+
+  it("unticks a workspace the source serves to stop it reading for that workspace", async () => {
+    const both = { ...DEEP, source: { ...DEEP.source, workspaces: ["loregarden", "blobert"] } };
+    mockApi.referenceSource.mockResolvedValue(both);
+    mockApi.unserveSourceWorkspace.mockResolvedValue({
+      source_id: DEEP.source.id, detached: ["blobert"], home: "loregarden", refused_passes: [],
+    });  // prettier-ignore
+    renderAt(`/memory/library/${DEEP.source.id}`);
+    const section = await screen.findByRole("region", { name: /Initiatives following it/ });
+    fireEvent.click(within(section).getByRole("button", { name: "Link workspaces and initiatives…" }));
+    const dialog = await screen.findByRole("dialog", { name: `Link to ${DEEP.source.name}` });
+    const blobert = await within(dialog).findByRole("checkbox", { name: /blobert/ });
+    const home = within(dialog).getByRole("checkbox", { name: /loregarden/ });
+    expect(blobert).toBeChecked();
+    expect(blobert).toBeEnabled();
+    // Unticking every workspace would leave it reading for none: nothing to save.
+    fireEvent.click(home);
+    fireEvent.click(blobert);
+    expect(within(dialog).getByRole("button", { name: "Unlink 2" })).toBeDisabled();
+    fireEvent.click(home);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Unlink 1" }));
+    await waitFor(() => expect(mockApi.unserveSourceWorkspace).toHaveBeenCalledWith(DEEP.source.id, "blobert"));
+    expect(mockApi.unserveSourceWorkspace).toHaveBeenCalledTimes(1);
+    expect(mockApi.linkSourceTargets).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(useToastStore.getState().toasts.map((t) => t.message)).toContain(
+      `${DEEP.source.name} no longer reads for blobert; what it gave them stays.`,
+    );
   });
 
   it("points to the Initiatives page when there are none", async () => {
@@ -950,3 +923,4 @@ describe("quick-add topics and finding sources", () => {
     await waitFor(() => expect(mockApi.dropSource).toHaveBeenCalledWith("f1", ""));
   });
 });
+

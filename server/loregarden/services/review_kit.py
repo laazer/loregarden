@@ -45,7 +45,7 @@ from uuid import uuid4
 
 from loregarden.config import settings
 from loregarden.models.domain import Artifact, ArtifactKind
-from loregarden.services.path_resolve import expand_path
+from loregarden.services.path_resolve import collides, expand_path
 from loregarden.services.person_judgment import PersonJudgment, fact_problem, reason_problem
 from loregarden.services.review_launcher import is_scene_path
 from pydantic import (
@@ -94,6 +94,25 @@ def is_capture_id(value: str) -> bool:
 
 class ReviewKitError(ValueError):
     """The kit cannot be accepted; the message names what to fix."""
+
+
+class CapturesCollisionError(ValueError):
+    """`snapshot_captures` was asked to replace the live captures root itself.
+
+    Its own class because the caller's line differs: nothing has been touched,
+    so the phase REFUSES rather than reporting a failed copy, and must not then
+    run its cleanup `rmtree` on a directory that is the live one.
+    """
+
+
+class CapturesVanishedError(ValueError):
+    """The live captures root disappeared while its copy was being replaced.
+
+    Not a refusal — the replace had already begun — and not a success either:
+    the `else` arm that creates an empty `target` would otherwise report a
+    snapshot of a source that no longer exists, which is how one `rmtree` on a
+    case-folding volume returned exit 0 with every screenshot gone.
+    """
 
 
 class HttpMethod(StrEnum):
@@ -292,15 +311,54 @@ def snapshot_captures(target: Path) -> Path:
     copied database without them shows a broken image for each one. ``target``
     is replaced, and exists (empty) when nothing has been captured, so that
     server never reads or writes the original's files.
+
+    Replacing ``target`` is destructive, so a ``target`` that IS the live
+    captures root — by identity or by containment, in either direction — is
+    refused with ``CapturesCollisionError`` before anything is removed, and a
+    replace that takes the source with it raises ``CapturesVanishedError``
+    rather than returning an empty directory as a snapshot.
     """
     source = captures_root().resolve()
     resolved = target.resolve()
+    # Two axes, both before the `rmtree`. CONTAINMENT, in both directions,
+    # answers the overlaps identity cannot: `--into <repo>/data` makes `target`
+    # the PARENT of the live root, two directories with two inodes, and must
+    # keep refusing — it is the protection the description credits with hiding
+    # the database hole. It also answers the plain equal case, so that keeps
+    # its wording.
     if resolved.is_relative_to(source) or source.is_relative_to(resolved):
-        raise ValueError(f"refusing to replace {target}: it overlaps the live captures in {source}")
+        raise CapturesCollisionError(
+            f"refusing to replace {target}: it overlaps the live captures in {source}"
+        )
+    # IDENTITY, from the shared comparison every destructive site in the
+    # sandbox snapshot uses, answers the overlaps containment cannot: a case
+    # variant on APFS/HFS+, a symlink or a hardlinked directory spells the live
+    # root under a second name, which `is_relative_to` reads as two unrelated
+    # paths — so `rmtree` deleted the live root, `source.is_dir()` was then
+    # False, and the `else` arm below recreated it empty and reported a
+    # successful snapshot: exit 0, clean transcript, every screenshot gone.
+    collision = collides(source, target)
+    if collision is not None:
+        live, typed = collision
+        raise CapturesCollisionError(
+            f"refusing to replace {typed}: it IS the live captures root {live}, the same "
+            "directory under a second name"
+        )
+    had_source = source.is_dir()
     if target.exists():
         shutil.rmtree(target)
     if source.is_dir():
         shutil.copytree(source, target, symlinks=True)
+    elif had_source:
+        # The source was a directory a moment ago and is not one now, so the
+        # removal above took it: the one corner the two checks leave open is a
+        # target both nested under the live root and spelled differently. The
+        # collision goes undetected there by design; reporting a successful
+        # snapshot of it does not.
+        raise CapturesVanishedError(
+            f"the live review screenshots vanished while their copy was being replaced, so "
+            f"there is nothing to snapshot: {source}"
+        )
     else:
         target.mkdir(parents=True)
     return target

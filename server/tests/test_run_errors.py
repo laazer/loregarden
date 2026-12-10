@@ -1,6 +1,6 @@
 import subprocess
 
-from loregarden.services.run_errors import agent_timeout_message, normalize_timeout_stderr
+from loregarden.services.runs.run_errors import agent_timeout_message, normalize_timeout_stderr
 
 
 def test_agent_timeout_message():

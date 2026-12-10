@@ -3,6 +3,7 @@
 The registry is the suite's isolated one (`isolated_instance_registry` in conftest).
 """
 
+import functools
 import json
 import os
 import sys
@@ -13,6 +14,7 @@ from loregarden.cli import errors
 from loregarden.cli.main import main
 from loregarden.services import local_instances
 from loregarden.services.local_instances import get_registry
+from loregarden.services.settled_file_change import SettledFileChange
 
 # Run by the wrapped command: prints what the registry says about it, from the
 # command's side, while it is running.
@@ -102,3 +104,38 @@ def test_a_label_must_be_key_value(capsys):
     ]
     assert main(argv) == errors.EXIT_USAGE
     assert "key=value" in capsys.readouterr().err
+
+
+# Run by the wrapped command: counts its runs in a file; the first run rewrites
+# the watched file and waits to be restarted, the second exits with 4.
+_RESTARTED = """
+import os, pathlib, sys, time
+runs = pathlib.Path(sys.argv[1])
+count = len(runs.read_text().splitlines()) + 1 if runs.exists() else 1
+runs.write_text("run\\n" * count)
+if count >= 2:
+    sys.exit(4)
+watched = pathlib.Path(sys.argv[2])
+watched.write_text("installed again")
+later = watched.stat().st_mtime + 60
+os.utime(watched, (later, later))
+time.sleep(60)
+"""
+
+
+def test_restart_on_runs_the_command_again_when_the_file_settles(tmp_path, capfd):
+    runs, watched = tmp_path / "runs", tmp_path / ".package-lock.json"
+    watched.write_text("installed")
+    quick = functools.partial(SettledFileChange, settle_seconds=0.2)
+
+    with mock.patch.object(local_instances, "SettledFileChange", quick):
+        code = _run(
+            "--restart-on",
+            str(watched),
+            command=[sys.executable, "-c", _RESTARTED, str(runs), str(watched)],
+        )
+
+    assert code == 4  # the second run's status
+    assert runs.read_text().splitlines() == ["run", "run"]
+    assert f"{watched} changed; restarting client" in capfd.readouterr().err
+    assert get_registry().get("loregarden-client") is None

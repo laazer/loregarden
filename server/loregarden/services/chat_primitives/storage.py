@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from loregarden.core.json_payload import objects_in
 from loregarden.models.domain.chat_primitives import TextPart
 from loregarden.services.chat_primitives.parser import (
     RejectedFence,
@@ -98,10 +99,8 @@ def load_parts_json(parts_json: str | None) -> list[dict[str, Any]]:
         # parsed is corruption, not a legacy plain-text row.
         logger.warning("Unreadable parts_json; falling back to plain message content")
         return []
-    if not isinstance(loaded, list):
-        return []
-    # An unmodeled JSON column: entries that are not objects were always dropped.
-    objects = [item for item in loaded if isinstance(item, dict)]  # py-org: allow-isinstance
+    # Entries that are not objects were always dropped.
+    objects = objects_in(loaded)
     return [reparsed for item in objects for reparsed in _reparse_rejected_text(item)]
 
 

@@ -110,7 +110,7 @@ def test_a_resume_inside_a_cli_tool_call_reaches_the_server(server):
         mock.patch.object(mcp_tools, "refuse_stale_write"),
         mock.patch.object(mcp_tools, "Session"),
         mock.patch.object(mcp_tools, "execute_tool", side_effect=a_write_that_resumes),
-        mock.patch("loregarden.services.run_service.threading.Thread") as thread,
+        mock.patch("loregarden.core.background.threading.Thread") as thread,
     ):
         mcp_tools._run_tool(  # noqa: SLF001 - the CLI's own entry
             "loregarden_relay_operator_answer",

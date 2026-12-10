@@ -36,7 +36,6 @@ import pytest
 from loregarden.models.domain import (
     Freshness,
     ParseStatus,
-    SymbolMapFile,
     SymbolMapPartition,
     Workspace,
 )
@@ -56,6 +55,7 @@ from loregarden.services.symbol_map.checkout_identity import identify
 from sqlmodel import Session, create_engine, select
 from tests.db_templates import copy_database
 from tests.repo_paths import REPO_ROOT
+from tests.symbol_map_repos import file_rows
 
 R = TypeVar("R")
 
@@ -328,9 +328,7 @@ def test_the_stored_rows_agree_with_the_report_on_this_checkouts_scale(
             SymbolMapPartition.checkout_identity == identify(repo_root),
         )
     ).one()
-    rows = session.exec(
-        select(SymbolMapFile).where(SymbolMapFile.partition_id == partition.id)
-    ).all()
+    rows = list(file_rows(session, partition.id).values())
 
     assert len(rows) == report.files_seen
     assert partition.head_sha == report.head_sha

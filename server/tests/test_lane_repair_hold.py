@@ -42,7 +42,7 @@ from loregarden.services.queue_repair import (
     REPAIR_WALL_CLOCK,
     resolve_repair_route,
 )
-from loregarden.services.run_interruption import INTERRUPTED_RUN_MESSAGE
+from loregarden.services.runs.run_interruption import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
 from tests.factories import make_runnable

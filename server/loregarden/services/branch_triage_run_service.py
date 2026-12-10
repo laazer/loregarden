@@ -10,12 +10,11 @@ the UI on a promise that never settles.
 from __future__ import annotations
 
 import logging
-import os
-import threading
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.permission_bridge import BRANCH_TRIAGE_STAGE_KEY
 from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.core.background import InlineSwitch, runs_inline, start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -43,8 +42,8 @@ from loregarden.services.chat_wait import (
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.run_concurrency import new_run_code
-from loregarden.services.run_failure import set_run_status
+from loregarden.services.runs.run_concurrency import new_run_code
+from loregarden.services.runs.run_failure import fail_run_in_place, set_run_status
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from sqlmodel import Session, select
 
@@ -144,7 +143,7 @@ def start_branch_triage_continuation(
     session.refresh(run)
     session.refresh(assistant)
     attach_continuation_run(session, wait, run.id)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
+    if not runs_inline(InlineSwitch.RUNS):
         schedule_branch_triage_turn(assistant.id)
     return run
 
@@ -290,16 +289,11 @@ def _latest_user_content(session: Session, workspace_id: str, branch: str) -> st
 
 def schedule_branch_triage_turn(assistant_id: str) -> None:
     """Queue turn execution without blocking the API request thread."""
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_branch_triage_turn_background(assistant_id)
-        return
-    thread = threading.Thread(
-        target=execute_branch_triage_turn_background,
-        args=(assistant_id,),
+    start_in_background(
+        execute_branch_triage_turn_background,
+        (assistant_id,),
         name=f"loregarden-branch-triage-{assistant_id[:8]}",
-        daemon=True,
     )
-    thread.start()
 
 
 def fail_interrupted_branch_triage_turns(
@@ -317,11 +311,7 @@ def fail_interrupted_branch_triage_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
-                ensure_terminal_usage_status(session, run, interrupted=True)
-                set_run_status(run, RunStatus.FAILED, failure_text=message)
-                run.stderr = message[:4000]
-                run.finished_at = datetime.now(timezone.utc)
-                session.add(run)
+                fail_run_in_place(session, run, message)
         settled.append(assistant)
     if settled:
         session.commit()

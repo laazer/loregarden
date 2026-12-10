@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from loregarden.config import settings
+from loregarden.core.process_liveness import pid_alive
 from loregarden.models.domain import (
     CapacityClass,
     CapacityPool,
@@ -81,7 +82,6 @@ from loregarden.services.host_capacity import (
     host_external_load,
     resolve_host_ceiling,
 )
-from loregarden.services.run_lease import pid_alive
 from loregarden.services.sweep_limit import first_grantable
 from sqlalchemy import bindparam, func, text, update
 from sqlmodel import Session, col, select

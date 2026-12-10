@@ -26,6 +26,12 @@ from loregarden.models.domain.memory_enums import (
 from loregarden.models.domain.memory_enums import (
     RetrievalEmptiness as RetrievalEmptiness,
 )
+from loregarden.models.domain.transport_enums import (
+    ControlPlaneTransport as ControlPlaneTransport,
+)
+from loregarden.models.domain.transport_enums import (
+    ToolCallForm as ToolCallForm,
+)
 from sqlalchemy import Column
 from sqlalchemy import Enum as SAEnum
 
@@ -200,23 +206,6 @@ class CliAdapter(str, Enum):
     CODEX = "codex"
     LMSTUDIO = "lmstudio"
     OPENCODE = "opencode"
-
-
-class ControlPlaneTransport(str, Enum):
-    """How a run actually reaches Loregarden — the channel its prompt must describe.
-
-    Not a preference and not a pin: it is resolved from the wiring the control
-    plane performed for that run. ``MCP`` means this process attached its MCP
-    server to the agent's session, so native tools exist. ``CLI`` means it did
-    not, and the agent's way in is ``scripts/loregarden-cli.sh mcp call``, which
-    runs the same tools in-process against the database.
-
-    A prompt rendered for the wrong one is not merely verbose — it instructs the
-    agent in a protocol it does not have.
-    """
-
-    MCP = "mcp"
-    CLI = "cli"
 
 
 class CompatibilityPosture(str, Enum):
@@ -481,6 +470,13 @@ class ArtifactKind(StrEnum):
     LAND_VERIFICATION = "land_verification"
 
 
+class WaitingTreeArtifactKind(StrEnum):
+    """The `artifacts.kind` the waiting-tree check owns (`services.waiting_tree_check`):
+    one row per verdict on a published tree's tip merged with the current base."""
+
+    CHECK = "waiting_tree_check"
+
+
 class StageBudgetArtifactKind(StrEnum):
     """The `artifacts.kind` values the stage retry breaker owns.
 
@@ -718,7 +714,12 @@ class RunUsageStatus(str, Enum):
     reads back as "nobody recorded a reason" rather than as a measurement.
     NOT_RUN and INTERRUPTED close the same gap for settles that never had a
     figure to parse: the CLI was never spawned, or it was live and the run was
-    reaped before a recorder ran (lg-cycles-one-2849).
+    reaped before a recorder ran (lg-cycles-one-2849). NO_TURN is the third of
+    that family and not a synonym for NOT_RUN: NOT_RUN is a settle that was
+    going to spend a turn and did not, which is a thing to look at, while
+    NO_TURN is a lane whose own work never needed one (lg-milestone-that-1428).
+    The `complete_run` backstop only rewrites UNKNOWN, so a lane that stamped
+    NO_TURN keeps it.
     """
 
     UNKNOWN = ""
@@ -728,6 +729,14 @@ class RunUsageStatus(str, Enum):
     UNAVAILABLE = "unavailable"
     #: This adapter has no usage surface, so nothing was expected.
     UNSUPPORTED = "unsupported"
+    #: No CLI turn was ever run on this row, so there was nothing to price.
+    #: A lane can settle a run without spending a turn — the integration merge
+    #: lane commits a conflict-free `git merge` itself, and a stubbed profile
+    #: answers from the environment — and both leave a row whose figures are not
+    #: missing but inapplicable. Without this value they read as UNKNOWN, which
+    #: is "nobody recorded a reason", and a detector built to catch an un-wired
+    #: usage recorder cannot tell the two apart (lg-milestone-that-1428).
+    NO_TURN = "no_turn"
     #: The run settled without a CLI turn ever being spawned.
     NOT_RUN = "not_run"
     #: A CLI turn was live and the run was reaped before usage was recorded.
@@ -899,18 +908,6 @@ class EventType(str, Enum):
     #: recorded on a clear are what a later cycle comparison reads, so a
     #: history keeping only the latest state answers nothing.
     PIECE_CONCEPTUAL_CHANGED = "PieceConceptualChanged"
-
-
-class QueueOperationType(str, Enum):
-    """Types of queue operations that can be reviewed."""
-
-    BULK_CANCEL = "bulk_cancel"
-    BULK_PAUSE = "bulk_pause"
-    BULK_REORDER = "bulk_reorder"
-    RETRY = "retry"
-    RETRY_ALL = "retry_all"
-    SKIP_FAILED = "skip_failed"
-    RESTORE = "restore"
 
 
 class TicketStudioSessionStatus(str, Enum):

@@ -190,6 +190,9 @@ class RetrievalBasis:
     #: Always `None`; see the class docstring for `exported_into_store`.
     exported_into_store: int | None = None
     reductions: Mapping[str, Reduction] = field(default_factory=dict)
+    #: Of `not_examined`, the files whose contents are not on this machine
+    #: (iCloud evicted them), so no scan could read them however far it ran.
+    not_downloaded: int = 0
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -208,6 +211,11 @@ class RetrievalBasis:
             raise ValueError(
                 f"not_examined ({self.not_examined}) must be corpus_total - scanned "
                 f"({self.corpus_total - self.scanned})"
+            )
+        if not 0 <= self.not_downloaded <= self.not_examined:
+            raise ValueError(
+                f"not_downloaded ({self.not_downloaded}) must lie within not_examined "
+                f"({self.not_examined}): a file nobody could read was not examined"
             )
         if self.exported_into_store is not None:
             raise ValueError(
@@ -239,6 +247,7 @@ class RetrievalBasis:
             "corpus_total": self.corpus_total,
             "scanned": self.scanned,
             "not_examined": self.not_examined,
+            "not_downloaded": self.not_downloaded,
             "legs": {kind: state.value for kind, state in self.legs.items()},
             "emptiness": self.emptiness.value,
             "dropped_terms": dict(self.dropped_terms),

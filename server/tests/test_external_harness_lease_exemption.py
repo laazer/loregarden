@@ -38,12 +38,12 @@ from loregarden.models.domain import (
     OrchestrationRunStatus,
     RunStatus,
 )
-from loregarden.services.run_lease import (
+from loregarden.services.runs.run_lease import (
     AGENT_RUN_LEASE,
     agent_run_lease_expired,
     run_has_renewer,
 )
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_service import (
     settle_expired_agent_runs,
     settle_orphaned_agent_runs,
 )

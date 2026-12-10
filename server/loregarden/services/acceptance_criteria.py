@@ -16,6 +16,7 @@ import json
 from collections.abc import Iterable
 from typing import Literal
 
+from loregarden.core.json_payload import as_list
 from loregarden.services.ticket_growth_guard import (
     SizeCapError,
     agent_refusal,
@@ -97,8 +98,8 @@ def load_criteria(raw: str | None) -> list[str]:
     """
     if not raw or not raw.strip():
         return []
-    parsed = json.loads(raw)
-    return normalize_criteria(parsed) if isinstance(parsed, list) else []
+    parsed = as_list(json.loads(raw))
+    return normalize_criteria(parsed) if parsed is not None else []
 
 
 def serialize_criteria(criteria: Iterable[str] | None) -> str:

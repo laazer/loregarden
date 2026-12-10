@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from loregarden.core.json_payload import as_list, parse_object
 from loregarden.db.session import engine
 from loregarden.models.domain import ChatTurnThinking
 from loregarden.models.domain.chat_primitives import TextPart, ThinkingPart, TodoListPart
@@ -166,10 +167,10 @@ class ChatTurnThinkingSink:
         if not line:
             return
         try:
-            payload = json.loads(line)
-        except json.JSONDecodeError:
+            payload = parse_object(line)
+        except json.JSONDecodeError:  # silent-ok: a non-JSON stdout line carries no thinking
             return
-        if not isinstance(payload, dict):
+        if payload is None:
             return
         self._ingest(payload)
         self._maybe_flush()
@@ -462,12 +463,10 @@ def with_thinking_part(parts_json: str, thinking: SettledThinking, *, content: s
     if not text and not thinking.plans:
         return parts_json
     try:
-        parts = json.loads(parts_json or "[]")
+        parts = as_list(json.loads(parts_json or "[]")) or []
     except json.JSONDecodeError:
         # Dropping unreadable parts loses rendered content, not just formatting.
         logger.warning("Unreadable parts_json; rebuilding parts from the thinking text only")
-        parts = []
-    if not isinstance(parts, list):
         parts = []
     plans = _plans_missing_from(parts, thinking.plans)
     if plans and not any(_primitive(part) == "text" for part in parts) and content.strip():

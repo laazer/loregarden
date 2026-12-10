@@ -13,21 +13,24 @@
  * reads, so opening Set up… does not re-run the installers.
  */
 
-import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
+import { canaryApi, canaryKeys, type WorkspaceCanaries } from "../../api/canaryApi";
 import { api } from "../../api/client";
 import { localInstancesApi } from "../../api/localInstancesApi";
 import type { WorkspaceIntegration, WorkspaceTemplates } from "../../api/localInstancesTypes";
 import type { WorkspaceSummary } from "../../api/types";
 import { INTEGRATION_KEY, WORKSPACE_TEMPLATES_KEY } from "../../hooks/useLocalInstances";
+import { canaryRank } from "../../lib/canaryStatus";
 import { useIndexSort, type IndexColumn } from "../../lib/indexSort";
 import { workspaceDashboardPath } from "../../lib/appNavigation";
 import { NotThisTarget } from "../../lib/agentActions/registry";
 import { useAgentAction } from "../../lib/agentActions/useAgentAction";
 import { gatesCell, workspaceNeeds, type WorkspaceNeed } from "../../lib/workspaceNeeds";
 import { describeError, pushToast } from "../../state/toastStore";
+import { CanaryCell } from "../canary/CanaryCell";
 import { OverflowMenu, OverflowMenuItem } from "../OverflowMenu";
 import { SortableHead } from "../studio/StudioIndex";
 import { Button } from "../ui/Button";
@@ -36,12 +39,13 @@ import { WorkspaceSetupDialog } from "./WorkspaceSetupDialog";
 
 const CHECK_STALE_MS = 60_000;
 
-type SortKey = "name" | "tickets" | "blocked" | "needs";
+type SortKey = "name" | "tickets" | "blocked" | "canary" | "needs";
 
 const COLUMNS: IndexColumn<SortKey>[] = [
   { key: "name", label: "Workspace", numeric: false, first: "ascending" },
   { key: "tickets", label: "Tickets", numeric: true, first: "descending" },
   { key: "blocked", label: "Blocked", numeric: true, first: "descending" },
+  { key: "canary", label: "Canary", numeric: false, first: "descending" },
   { key: "needs", label: "Needs", numeric: false, first: "descending" },
 ];
 
@@ -50,12 +54,15 @@ interface Row {
   summary: WorkspaceSummary | undefined;
   integration: { data: WorkspaceIntegration | undefined; isPending: boolean; error: unknown; refetch: () => unknown };
   needs: WorkspaceNeed[];
+  canary: WorkspaceCanaries | undefined;
 }
 
 const COMPARE: Record<SortKey, (a: Row, b: Row) => number> = {
   name: (a, b) => a.workspace.name.localeCompare(b.workspace.name),
   tickets: (a, b) => (a.summary?.ticket_count ?? 0) - (b.summary?.ticket_count ?? 0),
   blocked: (a, b) => (a.summary?.blocked_count ?? 0) - (b.summary?.blocked_count ?? 0),
+  // Worst latest night first when descending: failed, missed, running, passed, none.
+  canary: (a, b) => canaryRank(a.canary) - canaryRank(b.canary),
   needs: (a, b) => a.needs.length - b.needs.length,
 };
 
@@ -88,6 +95,15 @@ export function WorkspacesTable({ workspaces, summaries, onArchive, archivingSlu
       staleTime: CHECK_STALE_MS,
     })),
   });
+
+  // One read for every row, and for both tables (active and archived) through the cache.
+  const canaries = useQuery({
+    meta: { errorTitle: "Load canary history" },
+    queryKey: canaryKeys.all,
+    queryFn: canaryApi.list,
+    staleTime: CHECK_STALE_MS,
+  });
+  const canaryBySlug = new Map((canaries.data ?? []).map((history) => [history.workspace_slug, history]));
 
   const fix = useMutation({
     // The dialog shows the reason inline and stays open; a toast beside it would say it twice.
@@ -130,6 +146,7 @@ export function WorkspacesTable({ workspaces, summaries, onArchive, archivingSlu
       summary,
       integration: check,
       needs: check.data || summary ? workspaceNeeds(summary, check.data) : [],
+      canary: canaryBySlug.get(workspace.slug),
     };
   });
   const sign = sort.dir === "ascending" ? 1 : -1;
@@ -247,6 +264,9 @@ export function WorkspacesTable({ workspaces, summaries, onArchive, archivingSlu
                 </td>
                 <td className="num" data-label="Blocked">
                   {row.summary ? row.summary.blocked_count.toLocaleString() : "—"}
+                </td>
+                <td data-label="Canary">
+                  <CanaryCell history={row.canary} loading={canaries.isPending} failed={canaries.isError} />
                 </td>
                 <td data-label="Needs">{needsCell(row)}</td>
                 <td className="workspaces-row-menu">

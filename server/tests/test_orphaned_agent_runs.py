@@ -22,8 +22,8 @@ from loregarden.models.domain import (
 from loregarden.services import process_identity
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.reconciliation import reconcile_once
-from loregarden.services.run_interruption import ORPHAN_OF_TERMINAL_ORCH_MESSAGE
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_interruption import ORPHAN_OF_TERMINAL_ORCH_MESSAGE
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     settle_orphaned_agent_runs,
 )

@@ -23,6 +23,7 @@ import json
 import logging
 from typing import Any
 
+from loregarden.core.json_payload import as_list, as_object, objects_in
 from loregarden.models.domain.enums import DevDocsError, ReferencePageKind
 from loregarden.services.reference_cache import ReferencePayload, fetch_cached_text
 from pydantic import BaseModel
@@ -137,9 +138,9 @@ def _load_json(
 
 def _catalog_entries(raw: Any) -> list[dict[str, Any]] | None:
     """DevDocs' catalog is a list of objects. Anything else is not a catalog."""
-    if not isinstance(raw, list):  # py-org: allow-isinstance
+    if as_list(raw) is None:
         return None
-    return [entry for entry in raw if isinstance(entry, dict)]  # py-org: allow-isinstance
+    return objects_in(raw)
 
 
 def _index_entries(raw: Any) -> list[dict[str, Any]] | None:
@@ -148,11 +149,12 @@ def _index_entries(raw: Any) -> list[dict[str, Any]] | None:
     DevDocs serves the object form. The list form costs one branch and means a
     mirror that flattened it does not read as a broken docset.
     """
-    if isinstance(raw, dict):  # py-org: allow-isinstance
-        raw = raw.get("entries")
-    if not isinstance(raw, list):  # py-org: allow-isinstance
+    document = as_object(raw)
+    if document is not None:
+        raw = document.get("entries")
+    if as_list(raw) is None:
         return None
-    return [entry for entry in raw if isinstance(entry, dict)]  # py-org: allow-isinstance
+    return objects_in(raw)
 
 
 def _suggestions_for(

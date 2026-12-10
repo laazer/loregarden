@@ -16,8 +16,8 @@ from loregarden.models.domain import (
     InvariantReentry,
     Ticket,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from sqlmodel import Session, col, select
 
 
@@ -34,7 +34,7 @@ def answers_recorded_on_closed_tickets(session: Session) -> list[Violation]:
         .join(Ticket, col(Ticket.id) == Approval.ticket_id)
         .where(col(Approval.kind).in_(STAGE_RERUNNING_APPROVAL_KINDS))
         .where(col(Approval.status).in_([ApprovalStatus.APPROVED, ApprovalStatus.REJECTED]))
-        .where(col(Ticket.state).in_(RESOLVED_STATES))
+        .where(col(Ticket.state).in_(CLOSED_TICKET_STATES))
         .where(col(Ticket.resolved_at).is_not(None))
         .where(col(Approval.resolved_at) > Ticket.resolved_at)
     ).all()

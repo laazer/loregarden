@@ -12,9 +12,8 @@ leaving a card that says "asking…" forever.
 from __future__ import annotations
 
 import logging
-import os
-import threading
 
+from loregarden.core.background import start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import BtwStatus, Ticket
 from loregarden.models.domain.tables import BtwExchange
@@ -83,13 +82,6 @@ def fail_interrupted_asides(
 
 def schedule_btw_exchange(exchange_id: str) -> None:
     """Queue the answer turn without blocking the API request thread."""
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_btw_exchange_background(exchange_id)
-        return
-    thread = threading.Thread(
-        target=execute_btw_exchange_background,
-        args=(exchange_id,),
-        name=f"loregarden-btw-{exchange_id[:8]}",
-        daemon=True,
+    start_in_background(
+        execute_btw_exchange_background, (exchange_id,), name=f"loregarden-btw-{exchange_id[:8]}"
     )
-    thread.start()

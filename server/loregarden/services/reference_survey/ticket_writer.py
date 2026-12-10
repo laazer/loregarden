@@ -26,8 +26,9 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from loregarden.models.domain import Artifact, Ticket, TicketState, UpdateTicketRequest, Workspace
+from loregarden.models.domain import Artifact, Ticket, UpdateTicketRequest, Workspace
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.survey_enums import (
     LicenceUse,
     SurveyCardKind,
@@ -77,7 +78,6 @@ DOCUMENT_KIND = "finding"
 POINTER_HEADER = "## Prior art — moved to a document"
 SELF_DEFECT_TAG = "survey-self-defect"
 
-_CLOSED = (TicketState.DONE, TicketState.WONT_DO)
 _TERM_RE = re.compile(r"[a-z0-9]{4,}")
 #: Share of a new title's terms an open ticket must carry to count as a candidate.
 SIMILARITY_THRESHOLD = 0.5
@@ -121,7 +121,9 @@ def similar_open_tickets(
         return []
     scored = []
     for ticket in session.exec(
-        select(Ticket).where(Ticket.workspace_id == workspace_id, col(Ticket.state).not_in(_CLOSED))
+        select(Ticket).where(
+            Ticket.workspace_id == workspace_id, col(Ticket.state).not_in(CLOSED_TICKET_STATES)
+        )
     ).all():
         share = len(wanted & _terms(ticket.title)) / len(wanted)
         if share >= SIMILARITY_THRESHOLD:
@@ -427,7 +429,7 @@ def _choose_target(
         return _create(session, workspace, body.create, [], source), action, None, notes
     target = _resolve_across(session, body.ticket or "", targets)
     workspace = next(w for w in targets if w.id == target.workspace_id)
-    if target.state in _CLOSED and body.criteria:
+    if target.state in CLOSED_TICKET_STATES and body.criteria:
         # Only the criteria are frozen: a finding with none still lands on the
         # done ticket's document, where its history is.
         spec = _overflow_spec(

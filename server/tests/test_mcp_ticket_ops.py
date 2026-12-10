@@ -649,7 +649,7 @@ def test_an_operator_talking_about_the_ticket_is_not_something_that_will_run_it(
     every time a human does this by hand.
     """
     from loregarden.models.domain import AgentRun, RunStatus
-    from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
+    from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 
     ticket = _task(db_session)
     db_session.add(
@@ -685,7 +685,7 @@ def test_a_triage_run_still_blocks_a_concurrent_start(db_session):
     session and they fight over the same working tree.
     """
     from loregarden.models.domain import AgentRun, RunStatus
-    from loregarden.services.run_concurrency import (
+    from loregarden.services.runs.run_concurrency import (
         TRIAGE_STAGE_KEY,
         find_active_run,
         find_active_stage_run,

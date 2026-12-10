@@ -33,9 +33,9 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.agent_retry import agent_retry_for, agent_retry_map, can_retry
 from loregarden.services.initiative_coverage import initiative_roots
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from sqlalchemy import ColumnElement, and_, exists, false, func, or_
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
@@ -121,7 +121,7 @@ def unmet_prerequisites(session: Session, ticket_ids: Iterable[str]) -> dict[str
             .join(Ticket, col(Ticket.id) == col(TicketDependency.depends_on_ticket_id))
             .where(
                 col(TicketDependency.ticket_id).in_(ids[start : start + _ID_CHUNK]),
-                col(Ticket.state).not_in(RESOLVED_STATES),
+                col(Ticket.state).not_in(CLOSED_TICKET_STATES),
             )
             .order_by(col(Ticket.priority), col(Ticket.created_at))
         ).all()
@@ -204,7 +204,7 @@ def _unmet_prerequisite_exists() -> ColumnElement[bool]:
         .join(prerequisite, col(prerequisite.id) == col(TicketDependency.depends_on_ticket_id))
         .where(
             col(TicketDependency.ticket_id) == col(Ticket.id),
-            col(prerequisite.state).not_in(RESOLVED_STATES),
+            col(prerequisite.state).not_in(CLOSED_TICKET_STATES),
             ~overridden,
         )
     )
@@ -281,7 +281,9 @@ def waiting_on_map(session: Session, tickets: list[Ticket]) -> dict[str, list[Wa
     its unfinished prerequisites. Prerequisites come in one query; descendants
     cost a query per level, for the few parents blocked that way.
     """
-    unmet = unmet_prerequisites(session, (t.id for t in tickets if t.state not in RESOLVED_STATES))
+    unmet = unmet_prerequisites(
+        session, (t.id for t in tickets if t.state not in CLOSED_TICKET_STATES)
+    )
     slugs = _workspace_slugs(session) if unmet or tickets else {}
     waiting: dict[str, list[WaitingOnRef]] = {}
     for ticket in tickets:
@@ -306,7 +308,9 @@ def prerequisite_refs_map(session: Session, tickets: list[Ticket]) -> dict[str, 
     The tree's half of `waiting_on_map`: a tree already shows the blocked
     descendants under a parent, so it needs only the edges it cannot draw.
     """
-    unmet = unmet_prerequisites(session, (t.id for t in tickets if t.state not in RESOLVED_STATES))
+    unmet = unmet_prerequisites(
+        session, (t.id for t in tickets if t.state not in CLOSED_TICKET_STATES)
+    )
     if not unmet:
         return {}
     slugs = _workspace_slugs(session)
@@ -327,7 +331,7 @@ def root_blockers_map(session: Session, tickets: list[Ticket]) -> dict[str, list
     level per query, every page ticket at once, and stops at a node already seen
     (the graph is acyclic on insert, but a walk should not depend on it).
     """
-    open_ids = [t.id for t in tickets if t.state not in RESOLVED_STATES]
+    open_ids = [t.id for t in tickets if t.state not in CLOSED_TICKET_STATES]
     edges: dict[str, list[Ticket]] = {}
     frontier = open_ids
     while frontier:

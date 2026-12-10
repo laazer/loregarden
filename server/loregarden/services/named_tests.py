@@ -33,6 +33,19 @@ from sqlmodel import Session
 #: A rerun of a handful of named tests; long enough for a cold `uv run`.
 _LEASE_TTL_SECONDS = 900
 
+#: The one wording for a test id, beside the parser that implements it, so every
+#: place that teaches an agent what to write cannot teach a different thing
+#: (lg-carry-product-3010 R1). It names the two SHAPES and leaves which one is
+#: actually rerun to the workspace's own prefix table: `criterion_test_commands`
+#: is `default_factory=list`, and three of four sibling profiles carry pytest
+#: prefixes only, so a sentence promising that jest runs would be false
+#: everywhere but here.
+TEST_ID_SHAPE: str = (
+    "'path::test_name' (a pytest node id) or 'path::\"exact jest name\"' (a jest file and "
+    "the test's exact name in quotes); the workspace's own criterion_test_commands "
+    "prefixes decide which of the two actually runs"
+)
+
 
 def split_test_id(test_id: str) -> tuple[str, str]:
     path, _, rest = test_id.partition("::")

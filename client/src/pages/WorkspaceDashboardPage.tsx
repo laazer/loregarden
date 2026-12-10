@@ -11,6 +11,7 @@ import {
 import { PageTopbar } from "../components/TopbarPageSlot";
 import { ActiveTicketsSection } from "../components/workspaceDashboard/ActiveTicketsSection";
 import { ActivitySection } from "../components/workspaceDashboard/ActivitySection";
+import { CanarySection } from "../components/workspaceDashboard/CanarySection";
 import { InstancesSection } from "../components/workspaceDashboard/InstancesSection";
 import { MergeQueueSection } from "../components/workspaceDashboard/MergeQueueSection";
 import { MilestonesSection } from "../components/workspaceDashboard/MilestonesSection";
@@ -37,6 +38,7 @@ const PAGE_KEYS = [
   "ticket-tree",
   "approvals",
   "merge-queue",
+  "canaries",
   INSTANCES_KEY[0],
 ];
 
@@ -194,6 +196,7 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
         </div>
         <PullRequestsSection query={pullRequests} now={now} />
         <MergeQueueSection workspaceSlug={workspaceSlug} now={now} />
+        <CanarySection workspaceSlug={workspaceSlug} />
         <div className="wsd-columns">
           <ActiveTicketsSection query={active} />
           <div className="wsd-column">

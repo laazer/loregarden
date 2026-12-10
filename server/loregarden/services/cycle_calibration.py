@@ -73,7 +73,7 @@ from loregarden.models.domain.calibration import (
 )
 from loregarden.models.domain.estimate_sizes import ESTIMATE_SIZES, EstimateSize
 from loregarden.services.cycle_accounting import PieceCycles, cycles_for_tickets, piece_cycles
-from loregarden.services.run_token_usage import totals_for
+from loregarden.services.runs.run_token_usage import totals_for
 from loregarden.services.stage_attempts import runs_by_ticket
 from sqlmodel import Session, select
 

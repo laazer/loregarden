@@ -71,35 +71,17 @@ COLD_BUILD_BUDGET_MS = 10_000
 #: build, which is exactly what happens today.
 _SEED_CANDIDATE_LIMIT = 5
 
-#: Copying an ancestor's rows, as two statements rather than as Python objects,
-#: so the package keeps exactly one place that mints a file or symbol row.
-#: File ids are minted fresh — reusing the ancestor's would put two partitions'
-#: files under one primary key, and where the ids merely travelled into
-#: `symbol_map_symbols.file_id`, retiring the ancestor would silently empty a
-#: live checkout's map.
+#: Copying an ancestor's file rows, as one statement rather than as Python
+#: objects, so the package keeps exactly one place that mints a file row from
+#: an extraction. The symbols are not copied at all: the new rows name the
+#: ancestor's contents, which is the whole saving — a seeded worktree used to
+#: carry its own copy of every symbol row. File ids are minted fresh: reusing
+#: the ancestor's would put two partitions' files under one primary key.
 _SEED_FILES_SQL = (
-    "INSERT INTO symbol_map_files "
-    "(id, partition_id, path, language, extractor_tier, parse_status, parse_error, "
-    "indexed_sha, index_built_at) "
-    "SELECT lower(hex(randomblob(16))), ?, path, language, extractor_tier, parse_status, "
-    "parse_error, indexed_sha, index_built_at "
-    "FROM symbol_map_files WHERE partition_id = ?"
-)
-#: The symbol rows are re-pointed at the NEW file row for the same path, which
-#: is why the file copy has to run first. Every stored column travels,
-#: `fingerprint` included: a copy that drops it does not leave a gap, it leaves
-#: a seeded checkout whose symbols all read '' and whose anchored claims all
-#: ground UNVERIFIABLE while the map looks complete.
-_SEED_SYMBOLS_SQL = (
-    "INSERT INTO symbol_map_symbols "
-    "(id, file_id, partition_id, name, qualified_name, kind, line, parent, fingerprint) "
-    "SELECT lower(hex(randomblob(16))), new_file.id, ?, s.name, s.qualified_name, s.kind, "
-    "s.line, s.parent, s.fingerprint "
-    "FROM symbol_map_symbols s "
-    "JOIN symbol_map_files old_file ON old_file.id = s.file_id "
-    "JOIN symbol_map_files new_file "
-    "  ON new_file.partition_id = ? AND new_file.path = old_file.path "
-    "WHERE s.partition_id = ?"
+    "INSERT INTO symbol_map_checkout_files "
+    "(id, partition_id, path, content_id, indexed_sha, index_built_at) "
+    "SELECT lower(hex(randomblob(16))), ?, path, content_id, indexed_sha, index_built_at "
+    "FROM symbol_map_checkout_files WHERE partition_id = ?"
 )
 
 
@@ -231,7 +213,6 @@ def seed_from_ancestor(
     session.flush()
     connection = session.connection()
     connection.exec_driver_sql(_SEED_FILES_SQL, (seeded.id, ancestor.id))
-    connection.exec_driver_sql(_SEED_SYMBOLS_SQL, (seeded.id, seeded.id, ancestor.id))
     session.commit()
     return seeded
 

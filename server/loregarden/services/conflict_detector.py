@@ -12,6 +12,30 @@ from sqlmodel import Session
 logger = logging.getLogger(__name__)
 
 
+def _abort_probe_merge(worktree_path: Path) -> None:
+    """Undo the merge the probe started, or raise if it is still in progress.
+
+    A failed abort with no MERGE_HEAD means no merge started, which is fine. A
+    failed abort that leaves MERGE_HEAD behind leaves the probe's merge in the
+    agent's real worktree, and every later probe would misread it as conflicts,
+    so it fails the check (the caller's boundary reports `checked: False`).
+    """
+    abort = run_git(["merge", "--abort"], cwd=str(worktree_path), check=False, capture_output=True)
+    if abort.returncode == 0:
+        return
+    in_progress = run_git(
+        ["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+        cwd=str(worktree_path),
+        check=False,
+        capture_output=True,
+    )
+    if in_progress.returncode == 0:
+        raise RuntimeError(
+            f"merge --abort failed and left the probe's merge in progress in {worktree_path}: "
+            f"{(abort.stderr or '').strip()}"
+        )
+
+
 class ConflictDetectorService:
     """Detect merge conflicts."""
 
@@ -84,15 +108,7 @@ class ConflictDetectorService:
                 # Try to determine if auto-mergeable
                 auto_mergeable = self._check_auto_mergeable(worktree_path, conflict_files)
 
-                # Abort the dry-run merge
-                # silent-ok: undoing a merge we only started to probe; if it did
-                # not start there is nothing to abort, and the next probe re-runs
-                run_git(
-                    ["merge", "--abort"],
-                    cwd=str(worktree_path),
-                    check=False,
-                    capture_output=True,
-                )
+                _abort_probe_merge(worktree_path)
 
                 summary = f"Merge conflicts in {len(conflict_files)} file"
                 if len(conflict_files) != 1:
@@ -111,15 +127,7 @@ class ConflictDetectorService:
                     },
                 }
             else:
-                # No conflicts, abort merge
-                # silent-ok: undoing a merge we only started to probe; if it did
-                # not start there is nothing to abort, and the next probe re-runs
-                run_git(
-                    ["merge", "--abort"],
-                    cwd=str(worktree_path),
-                    check=False,
-                    capture_output=True,
-                )
+                _abort_probe_merge(worktree_path)
 
                 return {
                     "checked": True,

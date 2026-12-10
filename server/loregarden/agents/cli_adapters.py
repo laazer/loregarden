@@ -7,9 +7,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from loregarden.agents.agent_hook_settings import (
+from loregarden.agents.cli_hook_settings import (
+    CURSOR_GUARD_PLUGIN,
+    STAGE_REPORT_HOOK_TIMEOUT_SECONDS,
+    STASH_GUARD_UNSUPPORTED,
     chat_hook_settings,
+    claude_permission_mode,
+    permission_bypass_enabled,
+    stage_report_hook_settings,
     stage_run_hook_settings,
+    warn_if_stash_unguarded,
 )
 from loregarden.agents.cli_tool_ids import STAGE_ASK_CLI_TOOLS
 from loregarden.agents.mcp_context import (
@@ -43,9 +50,19 @@ from loregarden.services.git_subprocess import (
     GitDirsUnresolved,
     configured_gh_token,
     linked_worktree_git_dirs,
+    without_git_bindings,
 )
 
 logger = logging.getLogger(__name__)
+
+__all__ = [  # re-exported from cli_hook_settings; see its docstring
+    "STAGE_REPORT_HOOK_TIMEOUT_SECONDS",
+    "STASH_GUARD_UNSUPPORTED",
+    "chat_hook_settings",
+    "permission_bypass_enabled",
+    "stage_report_hook_settings",
+    "stage_run_hook_settings",
+]
 
 DEFAULT_CLAUDE_USER_PROMPT = (
     "Execute the Loregarden stage task described in the appended system prompt. "
@@ -113,6 +130,12 @@ STATE_BINDING_ENV_VARS = (
     "LOREGARDEN_MEMORY_SQLITE_URL",
 )
 
+#: The server's own ``uv run`` virtualenv. An agent works in another checkout,
+#: often another workspace, and poetry and uv both obey ``VIRTUAL_ENV`` over the
+#: project's own environment: a loremaker verify run's ``poetry run pytest`` used
+#: loregarden's venv, lacked ``cryptography``, and could not collect a test.
+SERVER_VENV_ENV_VARS = ("VIRTUAL_ENV",)
+
 #: A supervised run's identity (see ``mcp.caller``). Stripped from what a
 #: subprocess inherits and set only by ``resolve_cli_invocation``, so a chat or
 #: terminal session spawned by a process that itself carries one never claims a
@@ -129,10 +152,13 @@ ISOLATED_CLAUDE_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 def invocation_env(invocation: CliInvocation) -> dict[str, str]:
     """Full environment for spawning ``invocation``.
 
-    The supervising process's environment, minus ``STATE_BINDING_ENV_VARS`` and
-    ``RUN_IDENTITY_ENV_VARS``, plus the invocation's own overlay. Taken at call
-    time rather than import so a variable the supervising process sets after
-    import still reaches the agent.
+    The supervising process's environment, minus ``STATE_BINDING_ENV_VARS``,
+    ``RUN_IDENTITY_ENV_VARS``, ``SERVER_VENV_ENV_VARS`` and git's repo bindings (``without_git_bindings``:
+    a ``GIT_DIR`` or ``GIT_CONFIG_PARAMETERS`` the server inherited from the shell
+    that started it would otherwise steer every agent's own ``git`` and ``gh``
+    calls), plus the invocation's own overlay, which is applied last and so may
+    set any of them deliberately. Taken at call time rather than import so a
+    variable the supervising process sets after import still reaches the agent.
 
     ``GH_TOKEN`` is set to the ``LOREGARDEN_GH_USER`` account's token when that
     is configured, so an agent's own ``gh`` calls act as the same account the
@@ -140,8 +166,8 @@ def invocation_env(invocation: CliInvocation) -> dict[str, str]:
     anyway: most stages never call ``gh``, the doctor's ``gh_account`` check
     reports the cause, and an agent ``gh`` call that needed it fails visibly.
     """
-    stripped = {*STATE_BINDING_ENV_VARS, *RUN_IDENTITY_ENV_VARS}
-    env = {k: v for k, v in os.environ.items() if k not in stripped}
+    stripped = {*STATE_BINDING_ENV_VARS, *RUN_IDENTITY_ENV_VARS, *SERVER_VENV_ENV_VARS}
+    env = {k: v for k, v in without_git_bindings(os.environ).items() if k not in stripped}
     try:
         gh_token = configured_gh_token()
     except GhAccountUnavailable as exc:
@@ -159,50 +185,6 @@ def _bin(name: str, env_key: str) -> str:
         return override
     found = shutil.which(name)
     return found or name
-
-
-def permission_bypass_enabled() -> bool:
-    raw = os.environ.get("LOREGARDEN_ALLOW_PERMISSION_BYPASS")
-    if raw is None:
-        return False
-    return raw.lower() in {"1", "true", "yes"}
-
-
-def _claude_permission_mode() -> str:
-    if permission_bypass_enabled():
-        return os.environ.get("LOREGARDEN_CLAUDE_PERMISSION_MODE", "bypassPermissions")
-    return os.environ.get("LOREGARDEN_CLAUDE_PERMISSION_MODE", settings.claude_permission_mode)
-
-
-#: The cursor plugin whose ``beforeShellExecution`` hooks run the shell guards.
-#: cursor-agent takes no settings flag; ``--plugin-dir`` is the one way to hand
-#: it a hook per run, without writing into the workspace or the home directory.
-#: A `git` shim on PATH does not reach it: cursor runs commands in `zsh -ilc`,
-#: and macOS's /etc/zprofile puts the real git back in front.
-_CURSOR_GUARD_PLUGIN = Path(__file__).with_name("cursor_plugin")
-
-#: Why no hook keeps each adapter's shell off the shared stash stack, or "" when
-#: one does or the adapter has no shell. The same hooks carry every shell guard
-#: (`_shell_guard_hooks`), so an adapter named here also runs `git commit
-#: --no-verify` / `LEFTHOOK=0` and unleased parallel suites unrefused: its prompt
-#: is the only thing between it and them. `test_shared_stash_guard` fails when a
-#: new adapter declares neither.
-STASH_GUARD_UNSUPPORTED: dict[CliAdapter, str] = {
-    CliAdapter.CLAUDE: "",
-    CliAdapter.CURSOR: "",
-    CliAdapter.LMSTUDIO: "",  # its tools are this server's MCP tools; it has no shell
-    CliAdapter.LOCAL: "",  # runs no model and no commands
-    CliAdapter.CODEX: "codex exec is given no pre-command hook",
-    CliAdapter.OPENCODE: "opencode run is given no pre-command hook",
-}
-
-
-def _warn_if_stash_unguarded(adapter: str) -> None:
-    reason = STASH_GUARD_UNSUPPORTED[CliAdapter(adapter)]
-    if reason:
-        logger.warning(
-            "%s; `git stash` is forbidden to this %s agent by its prompt only", reason, adapter
-        )
 
 
 def _append_model_flag(argv: list[str], model: str) -> None:
@@ -330,7 +312,7 @@ def build_interactive_invocation(
     Claude-only, and that is a property of the tools rather than a gap here: the
     bridge holds stdin open and speaks stream-json into the session, which needs
     `--input-format stream-json`. `cursor-agent` has no such flag (see
-    `services.run_steering`), so it cannot be driven this way at all — cursor
+    `services.runs.run_steering`), so it cannot be driven this way at all — cursor
     stage runs go through `_cursor_print_invocation` regardless of permission
     bypass.
 
@@ -362,7 +344,7 @@ def build_interactive_invocation(
             "stream-json",
             "--verbose",
             "--permission-mode",
-            _claude_permission_mode(),
+            claude_permission_mode(),
             "--permission-prompt-tool",
             "stdio",
             "--add-dir",
@@ -442,8 +424,8 @@ def _claude_terminal_handoff_invocation(
         # to type something instead of starting on the stage immediately. This must come
         # before --model/--mcp-config below: claude's arg parser mis-resolves --mcp-config's
         # value to whichever bare positional comes *last* in argv, so a positional dropped in
-        # after --mcp-config gets mistaken for its value (matches _claude_print_invocation's
-        # ordering, which places its prompt positional before the flag block for this reason).
+        # after --mcp-config gets mistaken for its value. A constant this short is safe in
+        # argv; a stage run's prompts travel on stdin instead (`_claude_print_invocation`).
         os.environ.get("LOREGARDEN_CLAUDE_USER_PROMPT", DEFAULT_CLAUDE_USER_PROMPT),
     ]
     _append_model_flag(argv, claude_model)
@@ -602,6 +584,19 @@ def _claude_print_invocation(
     claude_effort: str = "",
     run_id: str = "",
 ) -> CliInvocation:
+    """A detached `claude -p` stage run.
+
+    **The user prompt travels on stdin, never in argv**, for the reason
+    `_cursor_print_invocation` gives: a stage run is spawned in a tmux pane, and
+    tmux refuses a `new-session` command past ~16-20k characters. The fresh
+    turn's prompt is a short constant, but `claude_resume_invocation` puts a
+    rework round's accumulated feedback in the same place, and five rounds of
+    it took blob-sprite-studio-224's visual-review resume to a 25 924-character
+    command that died at spawn (`tmux said: command too long`). `claude -p`
+    reads its prompt from stdin when no positional is given; `agent_spawn`
+    writes `stdin_prompt` to the run's prompt file and the wrapper redirects
+    from it. The system prompt already travels as a file.
+    """
     output_format = os.environ.get("LOREGARDEN_CLAUDE_OUTPUT_FORMAT", settings.claude_output_format)
     argv = [
         _bin("claude", "LOREGARDEN_CLAUDE_BIN"),
@@ -609,12 +604,11 @@ def _claude_print_invocation(
         "--output-format",
         output_format,
         "--permission-mode",
-        _claude_permission_mode(),
+        claude_permission_mode(),
         "--add-dir",
         str(workspace_root),
         "--append-system-prompt-file",
         str(prompt_file),
-        os.environ.get("LOREGARDEN_CLAUDE_USER_PROMPT", DEFAULT_CLAUDE_USER_PROMPT),
     ]
     if output_format == "stream-json":
         # `-p --output-format stream-json` requires verbose mode, and partial
@@ -628,6 +622,7 @@ def _claude_print_invocation(
     )
     return CliInvocation(
         argv=argv,
+        stdin_prompt=os.environ.get("LOREGARDEN_CLAUDE_USER_PROMPT", DEFAULT_CLAUDE_USER_PROMPT),
         env=dict(ISOLATED_CLAUDE_ENV),
         use_prompt_file=True,
         adapter="claude",
@@ -676,7 +671,7 @@ def _cursor_print_invocation(
         "--workspace",
         str(workspace_root),
         "--plugin-dir",
-        str(_CURSOR_GUARD_PLUGIN),
+        str(CURSOR_GUARD_PLUGIN),
     ]
     # Partial deltas only apply with print + stream-json; skip when the operator
     # forces text (or another format) via LOREGARDEN_CURSOR_OUTPUT_FORMAT.
@@ -745,19 +740,19 @@ def claude_resume_invocation(
     turn without it would lose the stage contract. ``system_prompt_file``, when
     given, replaces that file: it is the prompt the session started under
     (`session_prompt`), and passing it back unchanged keeps the session's cached
-    history valid. Print mode replaces the fixed user prompt with ``prompt``;
-    interactive mode leaves argv's prompt alone, since the permission bridge
-    sends ``prompt`` as the session's next message.
+    history valid. Print mode replaces the fixed user prompt with ``prompt`` on
+    stdin, never in argv: ``prompt`` is every earlier round's rework feedback,
+    which grows past tmux's command limit (see `_claude_print_invocation`).
+    Interactive mode leaves argv alone, since the permission bridge sends
+    ``prompt`` as the session's next message.
     """
     argv = list(invocation.argv)
     if system_prompt_file is not None:
         argv[argv.index("--append-system-prompt-file") + 1] = str(system_prompt_file)
     if not invocation.interactive:
-        user_prompt = argv.index("--append-system-prompt-file") + 2
-        argv[user_prompt] = prompt
         after_print = argv.index("-p") + 1
         argv[after_print:after_print] = ["--resume", session_id]
-        return replace(invocation, argv=argv, resume_session_id=session_id)
+        return replace(invocation, argv=argv, stdin_prompt=prompt, resume_session_id=session_id)
     return replace(invocation, argv=[*argv, "--resume", session_id], resume_session_id=session_id)
 
 
@@ -824,7 +819,9 @@ def claude_stage_ask_invocation(
     ``STAGE_ASK_CLI_TOOLS`` and nothing else: every other CLI tool is removed
     (``--disallowedTools``), no MCP server is loaded (``--strict-mcp-config``
     with no config), and ``dontAsk`` refuses anything not on the allowlist. The
-    prompt goes before the variadic tool flags, which would swallow it after.
+    prompt travels on stdin (``stdin_prompt``), like every other orchestrated
+    claude prompt, so no variadic tool flag can swallow it and no length can
+    push the command past a launcher's limit.
     """
     argv = [
         _bin("claude", "LOREGARDEN_CLAUDE_BIN"),
@@ -840,7 +837,6 @@ def claude_stage_ask_invocation(
         argv.extend(["--append-system-prompt-file", str(system_prompt_file)])
     argv.extend(
         [
-            prompt,
             "--permission-mode",
             "dontAsk",
             "--strict-mcp-config",
@@ -859,6 +855,7 @@ def claude_stage_ask_invocation(
     )
     return CliInvocation(
         argv=argv,
+        stdin_prompt=prompt,
         adapter=CliAdapter.CLAUDE.value,
         cwd=str(cwd),
         resume_session_id=session_id,
@@ -1080,7 +1077,7 @@ def resolve_cli_invocation(
     selected = selected_adapter or resolve_effective_adapter(
         workspace=workspace, ticket_adapter=ticket_adapter, agent_id=agent_id
     )
-    _warn_if_stash_unguarded(selected)
+    warn_if_stash_unguarded(selected)
     pins_apply = adapter_model_pins_apply(pin_adapter=CliAdapter.CLAUDE, selected_adapter=selected)
     model = resolve_model_for_adapter(
         selected,
@@ -1265,6 +1262,14 @@ def _claude_triage_invocation(
         use_prompt_file=True,
         adapter="claude",
         cwd=str(workspace_root),
+        # `triage_model`, not `model`: the fallback chain above runs AFTER the
+        # resolver, so these are the two values a run row can carry and they
+        # differ. `record_usage` writes `invocation.model` as fact when the CLI
+        # reported no usage event, and a turn killed before its `result` event
+        # has nothing else — so this has to be what `_append_model_flag` put in
+        # argv, including the `"haiku"` literal this builder chose itself.
+        model=triage_model,
+        effort=effort,
     )
 
 
@@ -1277,6 +1282,7 @@ def build_triage_invocation(
     skill_name: str,
     workspace_root: Path,
     workspace=None,
+    agent_model: str = "",
     user_prompt: str | None = None,
     run_id: str = "",
     workspace_slug: str = "",
@@ -1303,6 +1309,10 @@ def build_triage_invocation(
     completed-message granularity). Other adapters may treat it as a no-op, so
     callers still treat streaming as a bonus rather than something to depend on.
 
+    ``agent_model`` is the agent's own `default_model`, passed by the caller
+    because this is an adapter layer and must not read agent storage. It is the
+    only pin tier a one-shot turn has. See the resolver call below for why.
+
     ``run_id`` / ``granted_tools`` matter for LM Studio only: that runner has no
     native MCP, so the subprocess needs the control-plane endpoint + tool grant.
     Claude/Cursor CLIs configure MCP themselves.
@@ -1322,10 +1332,32 @@ def build_triage_invocation(
         return override
 
     selected = (adapter or "").strip() or resolve_effective_adapter(workspace=workspace)
-    _warn_if_stash_unguarded(selected)
+    warn_if_stash_unguarded(selected)
     # `adapter` is the already-selected harness (chat callers resolve first).
     # Empty means re-resolve: env → ticket → workspace → process default.
-    model = resolve_model_for_adapter(selected, workspace)
+    #
+    # Workspace already carries any triage/studio runtime overrides. The AGENT
+    # tier is threaded, the stage and ticket tiers are not, and the asymmetry is
+    # not an omission: an agent's `default_model` is a claim about every lane
+    # that runs that agent, and a one-shot turn runs one (lg-milestone-that-1428
+    # — `repair`'s Sonnet pin reached stage runs and never the integration merge
+    # turns, which ran on the workspace's Opus with nothing recording it). A
+    # one-shot turn has no stage and no ticket runtime, so those two tiers stay
+    # empty BY CONSTRUCTION rather than by exemption — which is also what keeps
+    # the Ticket Studio scoper on the workspace model, since the pin aimed at
+    # its v3 lane lives on that template's stage.
+    #
+    # Gated the way `resolve_cli_invocation` gates it (`:1034`), with the same
+    # `pin_adapter`: since lg-protocol-executors-1612 an agent declares no CLI,
+    # so the remaining `default_model` pins are Claude-authored by construction
+    # and there is no per-agent provider to read. The gate still earns its place
+    # — an operator who switches the workspace to cursor must not have a claude
+    # model id handed to `cursor-agent --model`, and that run drops the pin and
+    # takes the workspace's own cursor model instead.
+    pins_apply = adapter_model_pins_apply(pin_adapter=CliAdapter.CLAUDE, selected_adapter=selected)
+    model = resolve_model_for_adapter(
+        selected, workspace, agent_model=agent_model if pins_apply else ""
+    )
     effort = resolve_effort_for_adapter(selected, workspace)
     triage_user_prompt = user_prompt or os.environ.get(
         "LOREGARDEN_TRIAGE_USER_PROMPT", DEFAULT_TRIAGE_USER_PROMPT
@@ -1383,16 +1415,25 @@ def build_triage_invocation(
                 "--workspace",
                 str(workspace_root),
                 "--plugin-dir",
-                str(_CURSOR_GUARD_PLUGIN),
+                str(CURSOR_GUARD_PLUGIN),
                 f"{triage_user_prompt}\n\n{prompt}",
             ]
         )
-        _append_model_flag(argv, apply_cursor_effort(model, effort))
+        # Cursor has no `--effort` flag and folds the level into the id, so this
+        # one value is what argv carries and what the run row records.
+        cursor_model = apply_cursor_effort(model, effort)
+        _append_model_flag(argv, cursor_model)
         extra = os.environ.get("LOREGARDEN_CURSOR_AGENT_ARGS")
         if extra:
             argv[2:2] = shlex.split(extra)
         append_mcp_cli_args(argv, adapter="cursor", orchestrated=False)
-        return CliInvocation(argv=argv, adapter="cursor", cwd=str(workspace_root))
+        return CliInvocation(
+            argv=argv,
+            adapter="cursor",
+            cwd=str(workspace_root),
+            model=cursor_model,
+            effort=effort,
+        )
 
     if selected == CliAdapter.CODEX:
         invocation = _codex_invocation(

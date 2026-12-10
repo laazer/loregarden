@@ -15,11 +15,33 @@ export interface SiblingClaim {
   paths: { path: string; source: PathClaimSource }[];
 }
 
+/** Whether the sibling comparison answered, and if not, that it could not. */
+export type ClaimOutcome = "found" | "empty" | "unavailable";
+
+/** Why a claim was dropped, recorded at the branch that dropped it. */
+export type ClaimDropReason =
+  | "plan_names_no_files"
+  | "plan_shape_unknown"
+  | "plan_is_count_summary"
+  | "plan_entry_names_no_path"
+  | "plan_content_unreadable"
+  | "run_paths_unreadable"
+  | "sibling_enumeration_failed";
+
 export interface SiblingClaimsView {
-  /** How many files this ticket claims; 0 means there is nothing to compare yet. */
+  /** How many files this ticket claims. Not the state signal: a 0 here can
+   * arrive under `outcome: "unavailable"`, where nothing was comparable. */
   claimed_paths: number;
   /** Not-yet-ordered siblings first. */
   siblings: SiblingClaim[];
+  /** Branch on this, never on `claimed_paths === 0`. */
+  outcome: ClaimOutcome;
+  /** Per-cause counts. A cause that did not fire is absent, never 0. */
+  drops: Partial<Record<ClaimDropReason, number>>;
+  /** `null` when the sibling enumeration failed; `0` when there are none.
+   * Never coerce with `?? 0`: that turns the first into the second. */
+  siblings_considered: number | null;
+  siblings_contributing_no_claims: number | null;
 }
 
 /** Edges between tickets: blocking dependencies, and non-blocking relations.

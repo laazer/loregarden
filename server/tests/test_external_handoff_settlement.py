@@ -52,7 +52,7 @@ from loregarden.services.external_harness import (
     begin_external_stage,
 )
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_service import RunService
+from loregarden.services.runs.run_service import RunService
 from loregarden.services.stage_retry_budget import (
     count_stage_dispatches,
     record_stage_dispatch,

@@ -147,7 +147,6 @@ describe("Lanes, once the Queue page", () => {
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
       "Overview",
       "History",
-      "Review",
       "Controls",
       "Analytics",
     ]);

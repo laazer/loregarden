@@ -63,7 +63,7 @@ from loregarden.agents.executors.agent_spawn import SpawnedAgent, spawn_agent
 from loregarden.config import settings
 from loregarden.mcp.caller import ORCHESTRATED_ENV, RUN_ID_ENV
 from loregarden.models.domain import AgentTransport
-from loregarden.services.run_output_files import (
+from loregarden.services.runs.run_output_files import (
     RunOutputTail,
     paths_for,
     read_output_text,
@@ -525,7 +525,7 @@ def test_adopting_a_surviving_run_does_not_import_the_orchestrator():
     """
     probe = (
         "import sys;"
-        "import loregarden.services.run_reattach;"
+        "import loregarden.services.runs.run_reattach;"
         "print('loregarden.services.orchestration' in sys.modules)"
     )
     result = subprocess.run(

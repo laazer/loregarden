@@ -29,7 +29,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.services.external_harness import _resumable_stage_run
-from loregarden.services.run_service import fail_interrupted_runs
+from loregarden.services.runs.run_service import fail_interrupted_runs
 from loregarden.services.stage_retry_budget import count_stage_dispatches, record_stage_dispatch
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from sqlmodel import Session, select

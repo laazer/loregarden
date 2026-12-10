@@ -24,8 +24,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import FindingDecision, Ticket, TicketDiscovery
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Violation
 from loregarden.services.scope_round import DEFERRED_BY, decide_finding
 from sqlalchemy.orm import aliased
@@ -48,8 +48,8 @@ def _orphaned(session: Session) -> list[tuple[TicketDiscovery, Ticket, Ticket]]:
         .join(Ticket, col(Ticket.id) == TicketDiscovery.filed_ticket_id)
         .join(source, col(source.id) == TicketDiscovery.source_ticket_id)
         .where(col(TicketDiscovery.decision).is_(None))
-        .where(col(Ticket.state).not_in(StateMachine.TERMINAL_TICKET_STATES))
-        .where(col(source.state).in_(StateMachine.TERMINAL_TICKET_STATES))
+        .where(col(Ticket.state).not_in(CLOSED_TICKET_STATES))
+        .where(col(source.state).in_(CLOSED_TICKET_STATES))
         .order_by(col(TicketDiscovery.filed_at))
     ).all()
     return list(rows)

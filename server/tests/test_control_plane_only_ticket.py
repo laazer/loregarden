@@ -59,6 +59,7 @@ from loregarden.models.domain import (
     Workspace,
     Worktree,
 )
+from loregarden.models.domain.path_claim_enums import ClaimOutcome
 from loregarden.models.domain.stage_types import StageType
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.criterion_check import check_criteria
@@ -578,9 +579,13 @@ def test_a_control_plane_declaration_claims_no_planned_path_either(db_session, o
     _plan_of(db_session, first, [PLANNED_FILE])
     _plan_of(db_session, second, ["server/loregarden/ — UNTOUCHED"])
 
-    assert ticket_claims(db_session, second) == {}
-    assert sibling_overlaps(db_session, second) == []
-    assert sibling_overlaps(db_session, first) == []
+    # A declared non-write is EMPTY, not UNAVAILABLE: the ticket claims nothing
+    # here because it said so, which is an answer and not a failed read
+    # (lg-code-knowledge-1342, spec d06b6aa6 R2.4).
+    assert ticket_claims(db_session, second).claims == {}
+    assert ticket_claims(db_session, second).outcome is ClaimOutcome.EMPTY
+    assert sibling_overlaps(db_session, second).overlaps == ()
+    assert sibling_overlaps(db_session, first).overlaps == ()
 
 
 def test_a_stale_ordering_edge_is_removed_for_a_control_plane_declaration_too(

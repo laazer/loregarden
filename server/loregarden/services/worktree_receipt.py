@@ -20,7 +20,7 @@ them:
 * **ticket-owned**: the landing is on record, names this tree's target branch,
   contains the tree's live tip, and the target still contains the landing; or,
   with no landing on record, everything the branch changed is already in its
-  target or the workspace's base branch (`_branch_holding_the_work`).
+  target or the workspace's base branch (`branch_holding_the_work`).
 * **chat-owned**: everything the branch changed is already in base.
 * **neither** (a fan-out attempt, a parallel-queue run): the tree's tip is
   already contained by whoever chose the work — the promoted attempt when the
@@ -77,6 +77,11 @@ class Receipt:
     #: question over.
     detail: str = ""
 
+    @property
+    def keep_reason(self) -> KeepReason | None:
+        """A receipt keeps nothing back: the work it names landed."""
+        return None
+
 
 @dataclass(frozen=True)
 class Unresolved:
@@ -90,6 +95,11 @@ class Unresolved:
 
     reason: KeepReason
     detail: str
+
+    @property
+    def keep_reason(self) -> KeepReason | None:
+        """Why the checkout is kept: there is no receipt to release it."""
+        return self.reason
 
 
 def landing_on_record(repo_root: Path, ticket: Ticket, target: str, branch_sha: str) -> bool:
@@ -175,7 +185,7 @@ def _ticket_receipt(
             branch=target,
             detail=f"{ticket.external_id} landed {ticket.landed_sha[:12]} on {target}",
         )
-    held = _branch_holding_the_work(repo_root, tip, (target, base_branch(workspace)))
+    held = branch_holding_the_work(repo_root, tip, (target, base_branch(workspace)))
     if held:
         return Receipt(
             sha=rev(repo_root, f"refs/heads/{held}"),
@@ -202,7 +212,7 @@ def _ticket_receipt(
     )
 
 
-def _branch_holding_the_work(repo_root: Path, tip: str, branches: tuple[str, ...]) -> str:
+def branch_holding_the_work(repo_root: Path, tip: str, branches: tuple[str, ...]) -> str:
     """The first of `branches` whose tree already holds every file `tip` changed, or "".
 
     The receipt git can give when the database records none. Most ways of

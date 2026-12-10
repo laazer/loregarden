@@ -20,10 +20,12 @@ weakest of the three does not read like the strongest.
 import json
 
 import pytest
-from loregarden.models.domain import AgentRun, Ticket, Workspace
+from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
 from loregarden.models.domain.enums import CommittedWorkBasis
+from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.handoff_committed_work import uncommitted_ticket_work
 from loregarden.services.handoff_writer import HandoffWriteError, write_handoff
+from loregarden.services.ticket_worktree import resolve_execution_root
 from sqlmodel import Session
 from tests.worktree_helpers import git, make_repo
 
@@ -202,3 +204,72 @@ def test_write_handoff_still_writes_when_the_work_is_committed(session, tmp_path
     )
 
     assert result["status"] == "stored_unvalidated", result
+
+
+def _ticket_worktree(session, tmp_path, *, commit: bool):
+    """A ticket with a worktree of its own, commit automation set as given."""
+    repo = make_repo(tmp_path, name="repo")
+    ws, ticket = _seed(session, repo)
+    ticket.branch = "loregarden/t1"
+    ticket.git_automation_json = serialize_override({"commit": commit})
+    session.add(ticket)
+    run = AgentRun(
+        workspace_id=ws.id,
+        ticket_id=ticket.id,
+        run_code="R-tree",
+        agent_id="backend_implementer",
+        stage_key="implement",
+        status=RunStatus.RUNNING,
+        changed_paths_json="[]",
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    tree = resolve_execution_root(session, run, ticket, ws)
+    assert tree != repo, "the ticket must run in a worktree of its own"
+    return tree
+
+
+def _implement_handoff(session):
+    return write_handoff(
+        session,
+        ticket_id="t1",
+        workspace_slug="wsx",
+        from_agent="backend_implementer",
+        to_agent="verifier",
+        checklist=[
+            {
+                "item_key": "impl_ac_complete",
+                "item": "All acceptance criteria implemented",
+                "status": "complete",
+                "evidence": "done",
+            }
+        ],
+    )
+
+
+def test_work_left_for_the_orchestrators_commit_does_not_refuse_the_handoff(session, tmp_path):
+    """The 2026-12-09 loregarden canary: the agent kept the rule and could not finish.
+
+    `workflow_enforcement_v1.md` tells a stage agent not to commit, because the
+    orchestrator commits when the stage passes. With commit automation on and a
+    worktree of the ticket's own, that commit happens, so the handoff stores.
+    """
+    tree = _ticket_worktree(session, tmp_path, commit=True)
+    _dirty(tree)
+
+    result = _implement_handoff(session)
+
+    assert result["status"] == "stored_unvalidated", result
+    assert git(tree, "status", "--porcelain").stdout.strip(), "the work is still in the tree"
+
+
+def test_with_commit_automation_off_nothing_commits_so_the_handoff_still_refuses(session, tmp_path):
+    """The control: the same tree, where no stage end will commit it."""
+    tree = _ticket_worktree(session, tmp_path, commit=False)
+    _dirty(tree)
+
+    with pytest.raises(HandoffWriteError) as excinfo:
+        _implement_handoff(session)
+
+    assert "src/produced.py" in str(excinfo.value)

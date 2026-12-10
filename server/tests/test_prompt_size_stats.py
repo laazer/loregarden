@@ -16,7 +16,7 @@ from loregarden.models.domain import (
     RunStatus,
     Ticket,
 )
-from loregarden.services.run_duration_stats import prompt_size_by_stage
+from loregarden.services.runs.run_duration_stats import prompt_size_by_stage
 from sqlmodel import Session
 from tests.factories import make_workspace_ticket
 

@@ -15,6 +15,7 @@ from loregarden.models.domain.survey_enums import (
     SurveyReadState,
     SurveySourceKind,
 )
+from loregarden.models.domain.survey_tables import DEFAULT_SOURCE_PRIORITY
 from loregarden.models.domain.work_item_types import WorkItemType
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -116,7 +117,7 @@ class SourceIn(_In):
     name: str = ""
     question: str = ""  # optional: the workspaces and initiatives it serves are context enough
     queued_reason: str = ""
-    priority: int = Field(default=100, ge=0)
+    priority: int = Field(default=DEFAULT_SOURCE_PRIORITY, ge=1)
     #: Initiatives to follow the source: its open tickets join them, now and as
     #: passes add more (`initiatives.link_initiative`), by UUID or external id.
     initiative_ids: list[str] = Field(default_factory=list)
@@ -150,7 +151,7 @@ class BulkSourceIn(_In):
     kind: SurveySourceKind | None = None
     question: str = ""  # optional: the workspaces and initiatives it serves are context enough
     queued_reason: str = ""
-    priority: int = Field(default=100, ge=0)
+    priority: int = Field(default=DEFAULT_SOURCE_PRIORITY, ge=1)
     initiative_ids: list[str] = Field(default_factory=list)
     #: Per-URL name and reason, each naming one of `urls`; a URL with none takes the shared reason.
     entries: list[BulkEntryIn] = Field(default_factory=list, max_length=MAX_BULK_URLS)

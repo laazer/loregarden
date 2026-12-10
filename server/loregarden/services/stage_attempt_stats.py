@@ -40,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from statistics import median
 
+from loregarden.core.percentile import nearest_rank_percentile
 from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
@@ -128,16 +129,6 @@ class StageAttemptStats(BaseModel):
         return next((p for p in self.profiles if p.stage_key == stage_key), None)
 
 
-def _percentile(values: list[int], fraction: float) -> int | None:
-    """Nearest-rank percentile. None for an empty sample, rather than 0 — a
-    stage nobody has run has no p95, and 0 would read as "instant"."""
-    if not values:
-        return None
-    ordered = sorted(values)
-    index = min(len(ordered) - 1, int(len(ordered) * fraction))
-    return ordered[index]
-
-
 def _report_rows(
     session: Session,
     *,
@@ -219,7 +210,7 @@ def load_stage_attempt_stats(
                 pairs=len(keys),
                 passed=len(attempts),
                 median_attempts_to_pass=median(attempts) if attempts else None,
-                p95_attempts_to_pass=_percentile(attempts, 0.95),
+                p95_attempts_to_pass=nearest_rank_percentile(attempts, 0.95),
                 max_attempts_to_pass=max(attempts) if attempts else None,
                 never_passed=len(keys) - len(attempts),
                 first_pass_at_attempt=dict(sorted(histogram.items())),

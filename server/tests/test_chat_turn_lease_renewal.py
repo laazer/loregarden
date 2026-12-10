@@ -24,7 +24,7 @@ from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY, B
 from loregarden.models.domain import AgentRun, RunStatus, Workspace
 from loregarden.services import agent_turn_runner, baxter_chat_service
 from loregarden.services.agent_turn_runner import AgentTurnRequest
-from loregarden.services.run_lease import AGENT_RUN_LEASE, agent_run_lease_expired
+from loregarden.services.runs.run_lease import AGENT_RUN_LEASE, agent_run_lease_expired
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 

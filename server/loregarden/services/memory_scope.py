@@ -130,6 +130,7 @@ def search_basis(
     graph_hits: list[dict[str, Any]],
     obsidian_hits: list[dict[str, Any]],
     reductions: dict[str, Reduction] | None = None,
+    not_downloaded: int = 0,
 ) -> RetrievalBasis:
     """Why a memory search answered with the hits it did.
 
@@ -172,6 +173,7 @@ def search_basis(
             scope=f"workspace {workspace_slug.strip() or 'base'}",
         ),
         reductions=dict(reductions or {}),
+        not_downloaded=not_downloaded,
     )
 
 

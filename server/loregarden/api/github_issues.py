@@ -9,6 +9,7 @@ pressing sync — see `services.github_issue_sync` for how directions are chosen
 import json
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from loregarden.api.github_signature import verify_github_signature
 from loregarden.api.operation_inputs import OperationBody
 from loregarden.api.operation_routes import run_rest_operation
@@ -159,13 +160,23 @@ async def receive_issue_webhook(
     # py-org: allow-string — GitHub's event names.
     if x_github_event != "issues":
         return {"status": "ignored", "reason": f"event {x_github_event!r} is not handled"}
-    workspace = session.get(Workspace, workspace_id)
-    if workspace is None:
-        raise HTTPException(404, "Workspace not found")
     try:
         event = IssueWebhookEvent.model_validate(json.loads(body))
     except (ValueError, ValidationError) as exc:
         raise HTTPException(400, f"Not an issues payload: {exc}") from exc
+    # Off the event loop: this writes tickets, and a write can wait up to the
+    # database's 30 s lock timeout, which on the loop stalls every request and socket.
+    return await run_in_threadpool(
+        _apply_issue_event, session, workspace_id, event, parent_ticket_id
+    )
+
+
+def _apply_issue_event(
+    session: Session, workspace_id: str, event: IssueWebhookEvent, parent_ticket_id: str
+) -> dict:
+    workspace = session.get(Workspace, workspace_id)
+    if workspace is None:
+        raise HTTPException(404, "Workspace not found")
     try:
         result = handle_issue_event(
             session, workspace, event, import_parent_ticket_id=parent_ticket_id

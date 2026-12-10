@@ -33,6 +33,7 @@ from loregarden.services.reference_survey.errors import (
 )
 from loregarden.services.reference_survey.inbox import SurveyCardKey, file_card
 from loregarden.services.reference_survey.schemas import PassRequestIn, SourceIn
+from loregarden.services.reference_survey.turns import queued_in_dispatch_order
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 
@@ -42,6 +43,8 @@ from sqlmodel import Session, col, select
 MAX_PASSES_PER_QUESTION = 5
 
 _OPEN_PASS = (SurveyPassStatus.QUEUED, SurveyPassStatus.DISPATCHED)
+#: A pass waiting or running; others outside this module read the same set.
+OPEN_PASS_STATUSES = _OPEN_PASS
 
 
 def canonical_url(kind: SurveySourceKind, raw: str) -> str:
@@ -345,17 +348,10 @@ def open_passes(session: Session, source_id: str) -> list[SurveyPass]:
 
 
 def next_queued_pass(session: Session) -> tuple[SurveyPass, SurveySource] | None:
-    """The head of the queue: lowest source priority, then the oldest pass."""
-    row = session.exec(
-        select(SurveyPass, SurveySource)
-        .join(SurveySource, col(SurveySource.id) == SurveyPass.source_id)
-        .where(
-            SurveyPass.status == SurveyPassStatus.QUEUED,
-            SurveySource.status == SurveySourceStatus.ACTIVE,
-        )
-        .order_by(col(SurveySource.priority), col(SurveyPass.queued_at), col(SurveyPass.ordinal))
-    ).first()
-    return None if row is None else (row[0], row[1])
+    """The head of the queue: the workspace whose turn it is, then its source
+    priority, then its oldest pass (`turns.queued_in_dispatch_order`)."""
+    queued = queued_in_dispatch_order(session)
+    return queued[0] if queued else None
 
 
 def _serving(workspace_id: str):

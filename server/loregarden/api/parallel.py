@@ -30,7 +30,7 @@ router = APIRouter(prefix="/api/parallel", tags=["parallel"])
 
 
 @router.post("/runs/{ticket_id}")
-async def create_parallel_run(
+def create_parallel_run(
     ticket_id: str = Path(...),
     stage_key: str | None = Query(None),
     slot_number: int | None = Query(None, ge=1),
@@ -65,7 +65,7 @@ async def create_parallel_run(
         if not ticket:
             raise HTTPException(status_code=404, detail="Ticket not found")
 
-        result = await ParallelRunService(session).create_parallel_run(
+        result = ParallelRunService(session).create_parallel_run(
             ticket,
             stage_key=stage_key,
             preferred_slot=slot_number,
@@ -131,7 +131,7 @@ def get_parallel_status(
 
 
 @router.post("/queue/{run_id}/cancel")
-async def cancel_queued_run(
+def cancel_queued_run(
     run_id: str = Path(...),
     session: Session = Depends(get_session),
 ):
@@ -154,7 +154,7 @@ async def cancel_queued_run(
             raise HTTPException(status_code=404, detail="Run not found")
 
         queue_service = ParallelQueueService(session)
-        cancelled = await queue_service.cancel_queued_run(run_id)
+        cancelled = queue_service.cancel_queued_run(run_id)
 
         if not cancelled:
             raise HTTPException(status_code=404, detail="Queued run not found")

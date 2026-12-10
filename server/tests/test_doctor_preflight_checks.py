@@ -88,55 +88,32 @@ def no_shared_contract_fixture(tmp_path):
         yield empty
 
 
-def test_a_workspace_with_no_contract_doc_fails(session, workspace, repo, no_shared_contract):
-    """Blobert measured 0 characters against loregarden's 3303, and nothing said
-    so — every stage there failed on a report it was never told how to write.
-
-    `make_repo` seeds the doc, because a fixture without one is a workspace that
-    could not run; this test removes it to describe the workspace that could not.
-    """
-    (repo / "agent_context" / WORKFLOW_ENFORCEMENT_DOC_REL).unlink()
+def test_an_empty_control_plane_contract_fails(session, workspace, repo, no_shared_contract):
+    """Blobert once measured 0 characters against loregarden's 3303, and nothing
+    said so. Every workspace is now given loregarden's copy, so the empty case is
+    loregarden's own module losing the section, whatever the workspace holds."""
+    _write_contract(repo, "A workspace copy that no agent is given.")
 
     finding = check_stage_report_contract(session, workspace, repo)
 
     assert finding.status is DoctorStatus.FAIL
     assert WORKFLOW_ENFORCEMENT_DOC_REL.name in finding.remediation
-
-
-def test_a_contract_doc_missing_its_section_fails_the_same_way(
-    session, workspace, repo, no_shared_contract
-):
-    """The second, quieter half: the doc is present, so a human looking for it
-    finds it, but the loader matches on the section title and returns "" when it
-    is absent. Both routes to empty must fail, or the check only covers the one
-    that is easy to spot."""
-    path = repo / "agent_context" / WORKFLOW_ENFORCEMENT_DOC_REL
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("a doc with no such section\n", encoding="utf-8")
-
-    finding = check_stage_report_contract(session, workspace, repo)
-
-    assert finding.status is DoctorStatus.FAIL
     assert STAGE_REPORT_SECTION_TITLE in finding.remediation
 
 
-def test_a_workspace_without_the_section_warns_and_uses_loregardens(session, workspace, repo):
-    """Loremaker's module had no such section and every stage parked before an
-    agent ran. Loregarden's own copy now stands in, and the gap is a WARN, which
-    does not park a dispatch, rather than a silence."""
-    path = repo / "agent_context" / WORKFLOW_ENFORCEMENT_DOC_REL
-    path.write_text("a doc with no such section\n", encoding="utf-8")
+def test_a_workspace_copy_of_the_section_warns_that_it_is_ignored(session, workspace, repo):
+    """Blobert's stale copy, which used to win. It is now named as doing nothing,
+    as a WARN, which does not park a dispatch."""
+    _write_contract(repo, "A stale copy with no findings rules.")
 
     finding = check_stage_report_contract(session, workspace, repo)
 
     assert finding.status is DoctorStatus.WARN
+    assert str(repo / "agent_context" / WORKFLOW_ENFORCEMENT_DOC_REL) in finding.finding
     assert str(mcp_context.settings.agent_context_dir) in finding.finding
-    assert STAGE_REPORT_SECTION_TITLE in finding.remediation
 
 
-def test_a_populated_contract_passes_and_reports_its_size(session, workspace, repo):
-    _write_contract(repo, "Report your stage like this.")
-
+def test_a_workspace_with_no_copy_passes_and_reports_its_size(session, workspace, repo):
     finding = check_stage_report_contract(session, workspace, repo)
 
     assert finding.status is DoctorStatus.PASS

@@ -12,6 +12,8 @@ import json
 import logging
 from collections.abc import Iterable
 
+from loregarden.core.json_payload import as_list, as_text
+
 logger = logging.getLogger(__name__)
 
 #: Long enough for a readable label, short enough to stay a pill in the UI.
@@ -58,9 +60,8 @@ def load_tags(raw: str | None) -> list[str]:
     except json.JSONDecodeError as exc:
         logger.warning("ticket tags_json is unparseable; reading no tags: %s", exc, exc_info=True)
         return []
-    if not isinstance(parsed, list):
-        return []
-    return [item.strip() for item in parsed if isinstance(item, str) and item.strip()]
+    texts = (as_text(item) for item in as_list(parsed) or [])
+    return [text.strip() for text in texts if text and text.strip()]
 
 
 def serialize_tags(tags: Iterable[str] | None) -> str:

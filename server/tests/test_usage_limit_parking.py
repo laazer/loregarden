@@ -33,12 +33,12 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
-from loregarden.services import run_completion
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.parallel_stage import ParallelMemberResult, member_result
 from loregarden.services.parked_stage_resume import resume_usage_limit_waits
 from loregarden.services.rework_feedback import rework_reroute_count
-from loregarden.services.run_completion import advance_stage_after_run
+from loregarden.services.runs import run_completion
+from loregarden.services.runs.run_completion import advance_stage_after_run
 from loregarden.services.stage_report import StageReport
 from loregarden.services.usage_limit_invariant import (
     USAGE_LIMIT_BLOCKS_ARE_PARKED,

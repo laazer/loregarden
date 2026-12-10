@@ -58,14 +58,14 @@ from loregarden.services.cli_settings import (
     resolve_model_for_adapter,
 )
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs.run_concurrency import (
     find_active_chat_thread_run,
     find_active_workspace_chat_run,
     find_blocking_chat_run,
     new_run_code,
 )
-from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_lease import lease_renewal
+from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs.run_lease import lease_renewal
 from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session

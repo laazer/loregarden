@@ -13,6 +13,7 @@ import os
 import sys
 
 import httpx
+from loregarden.core.json_payload import as_list, as_object
 from loregarden.db import session as db_session
 from loregarden.mcp.caller import (
     CHAT_RUN_HEADER,
@@ -66,11 +67,11 @@ def _handle_stdio_line(line: str) -> dict | list | None:
                 session, req, orchestrated=ORCHESTRATED, run_id=RUN_ID, chat_run_id=CHAT_RUN_ID
             )
 
-    if isinstance(req, dict):
-        resp = _post_http(req)
+    if (message := as_object(req)) is not None:
+        resp = _post_http(message)
         return resp if resp else None
-    if isinstance(req, list):
-        return _post_http(req)
+    if (batch := as_list(req)) is not None:
+        return _post_http(batch)
     return None
 
 

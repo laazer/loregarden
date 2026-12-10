@@ -28,6 +28,7 @@ from loregarden.models.domain import (
 from loregarden.services.auto_decisions import auto_decisions_under
 from loregarden.services.autopilot_sign_off import (
     LEGACY_SIGN_OFF_KEY,
+    TEMPLATE_SIGN_OFF_KEY,
     GateSignerKind,
     signer_for_gate,
 )
@@ -61,6 +62,9 @@ LEGACY_SIGN_OFF = WorkflowExitAction(
     ),
 )
 
+#: The product-TDD template's Quality Gate action (`versions/product_tdd_template`).
+TEMPLATE_SIGN_OFF = LEGACY_SIGN_OFF.model_copy(update={"key": TEMPLATE_SIGN_OFF_KEY})
+
 
 @pytest.fixture(name="head")
 def head_fixture(env, checkout: Path):  # noqa: ARG001 — env points the check at the checkout
@@ -69,10 +73,12 @@ def head_fixture(env, checkout: Path):  # noqa: ARG001 — env points the check 
         yield checkout
 
 
-def _gate_stage(session: Session, ticket: Ticket) -> WorkflowStageDef:
+def _gate_stage(
+    session: Session, ticket: Ticket, action: WorkflowExitAction = LEGACY_SIGN_OFF
+) -> WorkflowStageDef:
     _, stages = resolve_ticket_stages(session, ticket)
     return gate_of(stages).model_copy(
-        update={"exit_actions_enabled": True, "exit_actions": [LEGACY_SIGN_OFF]}
+        update={"exit_actions_enabled": True, "exit_actions": [action]}
     )
 
 
@@ -86,9 +92,11 @@ def _checked(session: Session, ticket: Ticket) -> None:
     )
 
 
-def _gatekeeper_passed_and_asked(session: Session, ticket: Ticket) -> Approval:
+def _gatekeeper_passed_and_asked(
+    session: Session, ticket: Ticket, action: WorkflowExitAction = LEGACY_SIGN_OFF
+) -> Approval:
     """The gatekeeper's run succeeded and its legacy sign-off raised the gate, as run completion does."""
-    stage = _gate_stage(session, ticket)
+    stage = _gate_stage(session, ticket, action)
     make_agent_run(
         session,
         workspace_id=ticket.workspace_id,
@@ -140,6 +148,37 @@ def test_the_gate_signs_itself_off_on_a_passed_criteria_check(
         if OrchestratorDecision.SIGNED_OFF_ON_CRITERIA.value in p
     ]
     assert len(signed) == 1 and approval.id in signed[0]
+
+
+def test_the_product_templates_sign_off_is_signed_on_the_same_check(
+    db_session: Session, ticket: Ticket, head: Path
+) -> None:
+    """`operator-sign-off` asks what `legacy-stage-sign-off` asks, so it gets the same answer.
+
+    Keyed on the legacy spelling alone, every loremaker Quality Gate waited for
+    a person after its criteria check had answered for it.
+    """
+    _checked(db_session, ticket)
+    approval = _gatekeeper_passed_and_asked(db_session, ticket, TEMPLATE_SIGN_OFF)
+
+    signer = signer_for_gate(db_session, ticket, None, approval)
+    assert signer is not None and signer.kind is GateSignerKind.CRITERIA_CHECKED
+
+
+@pytest.mark.parametrize(
+    "action",
+    [TEMPLATE_SIGN_OFF, LEGACY_SIGN_OFF.model_copy(update={"key": "ship-it-question"})],
+    ids=["template-sign-off-unchecked", "any-other-judgment"],
+)
+def test_without_a_check_or_under_another_key_the_gate_is_a_persons(
+    db_session: Session, ticket: Ticket, head: Path, action: WorkflowExitAction
+) -> None:
+    """The template key earns the legacy key's answer, not a blanket one."""
+    if action.key != TEMPLATE_SIGN_OFF_KEY:
+        _checked(db_session, ticket)
+    approval = _gatekeeper_passed_and_asked(db_session, ticket, action)
+
+    assert signer_for_gate(db_session, ticket, None, approval) is None
 
 
 def test_a_signed_gate_is_in_the_trees_digest(

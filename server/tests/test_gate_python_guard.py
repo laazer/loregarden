@@ -42,6 +42,7 @@ GUARDED_ENTRY_POINTS = [
     "py_silent_except_check.py",
     "py_git_subprocess_check.py",
     "py_ref_writers_check.py",
+    "py_one_home_check.py",
     "md_report_check.py",
     "gate_scope_json.py",
     "select_pytest_targets.py",

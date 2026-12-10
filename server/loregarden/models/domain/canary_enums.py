@@ -14,6 +14,10 @@ class CanaryStatus(StrEnum):
     PASSED = "passed"
     #: It stopped short; `CanaryFailurePoint` says where.
     FAILED = "failed"
+    #: No canary started for the night: the server was not running at any
+    #: point between its start and the next night's (or the canary was off for
+    #: the workspace then). Recorded when the next canary starts.
+    MISSED = "missed"
 
 
 class CanaryFailurePoint(StrEnum):
@@ -35,4 +39,17 @@ class CanaryFailurePoint(StrEnum):
     TIMEOUT = "timeout"
 
 
-__all__ = ["CanaryFailurePoint", "CanaryStatus"]
+class CanarySwitch(StrEnum):
+    """Whether this server starts a workspace's nightly canary, and if not, which switch says so."""
+
+    ON = "on"
+    #: `settings.nightly_canary_enabled` is off: no workspace gets one.
+    OFF_EVERYWHERE = "off_everywhere"
+    #: The workspace's orchestration profile sets `canary.enabled: false`.
+    OFF_FOR_WORKSPACE = "off_for_workspace"
+    #: A sandbox server never starts one: it runs on a copy of the database,
+    #: but a queued run would work in the real repositories.
+    SANDBOX = "sandbox"
+
+
+__all__ = ["CanaryFailurePoint", "CanaryStatus", "CanarySwitch"]

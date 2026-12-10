@@ -11,13 +11,19 @@ from loregarden.agents.cli_adapters import (
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
+from loregarden.agents.control_plane_docs import point_at_staged_docs, stage_control_plane_docs
 from loregarden.agents.evidence_context import ticket_evidence_ledger
+from loregarden.agents.executors.agent_spawn import AgentSpawnError
 from loregarden.agents.executors.dirty_checkout import park_on_dirty_checkout
 from loregarden.agents.executors.dispatch_warnings import (
     warn_before_run,
 )
 from loregarden.agents.executors.pre_dispatch_checks import park_unless_fit_to_run
-from loregarden.agents.executors.prompt_size import record_prompt_size
+from loregarden.agents.executors.prompt_size import (
+    record_prompt_size,
+    report_prompt_truncations,
+)
+from loregarden.agents.executors.raised_run import settled_on_raise
 from loregarden.agents.executors.rework_round import prepare_round, run_round
 from loregarden.agents.executors.run_evidence import (
     record_finished_run_evidence,
@@ -60,7 +66,6 @@ from loregarden.agents.stage_digest import stage_digest_for
 from loregarden.agents.verify_context import build_verify_context
 from loregarden.models.domain import (
     AgentRun,
-    ArtifactKind,
     ContractAudience,
     MemoryBriefingAssembly,
     RunStatus,
@@ -88,7 +93,6 @@ from loregarden.services.handoff_tree_status import (
 from loregarden.services.learning_outcomes import confidence_for
 from loregarden.services.memory_briefing_telemetry import record_briefing
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import ProfileUnreadableError
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
@@ -99,11 +103,11 @@ from loregarden.services.provider_fallback import (
 )
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.rework_resume import plan_rework_resume
-from loregarden.services.run_errors import (
+from loregarden.services.runs.run_errors import (
     RunTimeout,
     agent_timeout_message,
 )
-from loregarden.services.run_failure import (
+from loregarden.services.runs.run_failure import (
     CHECKOUT_FAILED_PREFIX,
     RUN_SETUP_FAILED_PREFIX,
     SPAWN_FAILED_PREFIX,
@@ -111,7 +115,7 @@ from loregarden.services.run_failure import (
     UNKNOWN_WORKSPACE_PREFIX,
     WORKSPACE_MISSING_PREFIX,
 )
-from loregarden.services.run_log_stream import RunLogStreamer, streams_partial_output
+from loregarden.services.runs.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.spec_snapshot import stamp_run_spec
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import VERIFY_STAGE_TYPE
@@ -234,6 +238,7 @@ class CliAgentExecutor:
         self.preflight_ledger = preflight_ledger or PreflightLedger()
 
     @executed_once
+    @settled_on_raise
     def execute(
         self,
         run: AgentRun,
@@ -471,7 +476,7 @@ class CliAgentExecutor:
                     streamer=streamer,
                     advance_workflow=advance_workflow,
                 )
-            except OSError as exc:
+            except (OSError, AgentSpawnError) as exc:  # no agent ran: the OS or tmux refused it
                 streamer.finalize(status=RunStatus.FAILED, stderr=str(exc))
                 return self.orchestration.complete_run(
                     run,
@@ -504,11 +509,13 @@ class CliAgentExecutor:
         # permission bridge runs one deadline and raises stdlib TimeoutExpired,
         # which carries no kind to read. Foreign exception, not a type switch
         # over our own models.
+        # isinstance: narrows RunTimeout | stdlib TimeoutExpired
         kind = exc.kind if isinstance(exc, RunTimeout) else None  # py-org: allow-isinstance
         msg = agent_timeout_message(exc.timeout or fallback_timeout, kind)
         streamer.finalize(status=RunStatus.FAILED, stderr=msg)
         # TimeoutExpired.output is bytes | str | None — a foreign union, not a schema.
         output = exc.output
+        # isinstance: stdlib TimeoutExpired.output is bytes|str|None
         partial_stdout = output if isinstance(output, str) else ""  # py-org: allow-isinstance
         # A killed run still touched and read things, and a partial transcript is
         # a partial record rather than no record.
@@ -716,7 +723,7 @@ class CliAgentExecutor:
         most-travelled path in the app (lg-milestone-that-918).
 
         It is lazy on purpose, not hoisted. `resolve_target_branch` is a *write*
-        (`ensure_integration_branch`, `_refresh_from_tips`, and behind them a
+        (`ensure_integration_branch`, `refresh_from_tips`, and behind them a
         blocking merge turn that files an inbox card), and three dispatch paths
         need the answer zero times — among them the dirty-park path, where the
         run never starts. Nothing resolves until a consumer asks.
@@ -993,7 +1000,11 @@ class CliAgentExecutor:
         # Role body comes from the agent config (DB-backed studio agent, or the
         # registry fallback which loads it in get_agent). The executor no longer
         # reads role_file from the workspace filesystem — the DB is authoritative.
-        role_body = (agent.get("role_body") or "")[:ROLE_BODY_CAP]
+        # Its doc paths resolve in the run's tree, so that tree gets this control
+        # plane's copies and the paths are pointed at them (`control_plane_docs`).
+        role_body = point_at_staged_docs(
+            (agent.get("role_body") or "")[:ROLE_BODY_CAP], stage_control_plane_docs(repo_root)
+        )
 
         stage_skill = (run.skill_name or "").strip()
         default_skill = (agent.get("default_skill") or "").strip()
@@ -1045,10 +1056,11 @@ class CliAgentExecutor:
             workspace=workspace,
             stage_def=stage_def,
             transport=transport,
+            adapter=adapter,
             offer_stage_ask=not is_judging(run.agent_id, stage_def),
         )
         mcp_doc = load_loregarden_mcp_doc(transport=transport)
-        memory_doc = load_memory_protocol_doc(agent_context_dir)
+        memory_doc = load_memory_protocol_doc()
         ui_primitives_doc = load_ui_primitives_doc(agent_context_dir)
         stage_report_doc = load_stage_report_contract_doc(
             agent_context_dir,
@@ -1183,41 +1195,5 @@ class CliAgentExecutor:
             titled_block("## Stage report contract", stage_report_doc),
         ]
         prompt = "\n".join(line for block in blocks for line in block)
-        self._report_prompt_truncations(ticket, run, truncations)
+        report_prompt_truncations(self.session, ticket, run, truncations)
         return prompt
-
-    def _report_prompt_truncations(
-        self, ticket: Ticket, run: AgentRun, truncations: list[PromptTruncation]
-    ) -> None:
-        """Say out loud that an agent was handed less than the prompt intended.
-
-        A cap that bites removes instructions the agent is then judged against,
-        and it used to do so with no log, no artifact and no trace — the
-        gatekeeper agent lost its entire approve/reject contract this way and
-        the run looked normal (lg-workflow-integrity-91). `titled_block` already
-        logged; this puts it where an operator reviewing the ticket will find
-        it.
-        """
-        if not truncations:
-            return
-        detail = "\n".join(f" - {record.describe()}" for record in truncations)
-        OrchestrationCallbackService(self.session).attach_artifact(
-            ticket,
-            kind=ArtifactKind.ERROR,
-            title=f"Prompt truncated — {run.stage_key or run.agent_id}",
-            content={
-                "message": (
-                    "This run's prompt exceeded its size caps and was cut before the "
-                    f"agent saw it:\n{detail}\n\n"
-                    "The agent was judged on instructions it did not fully receive. Cuts "
-                    "are made at a section boundary, so what arrived is whole sections — "
-                    "but the dropped ones are gone. Shorten the source document or raise "
-                    "the cap."
-                ),
-                "run_code": run.run_code,
-                "agent_id": run.agent_id,
-                "stage_key": run.stage_key or "",
-                "command": "",
-            },
-            run_id=run.id,
-        )

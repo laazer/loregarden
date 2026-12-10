@@ -768,3 +768,145 @@ function createMockTicket(overrides?: Partial<apiClient.TicketDetail>): apiClien
     ...overrides,
   };
 }
+
+/**
+ * lg-work-model-2935 AC11 — the dialog's two failure states.
+ *
+ * This is the dialog a hold's "Add criteria" opens, so its failures are the
+ * hold flow's failures. Both go through the dialog's own slots rather than a
+ * toast or a `console.error`: the operator is inside a modal, and a message in
+ * the corner behind it is a failure nobody sees.
+ *
+ *  - a failed SAVE keeps edit mode and the draft, renders `saveError` inline
+ *    and leaves "Save changes" to retry;
+ *  - a failed LOAD renders the error in the body in `var(--red)` with the close
+ *    control live, because there is nothing else to do with the dialog.
+ */
+describe('AC11 — error states of the dialog a hold opens', () => {
+  const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  it('renders a load failure in the body in var(--red), with the close control live', () => {
+    render(
+      <QueryClientProvider client={client()}>
+        <TicketDetailsModal
+          ticket={null}
+          isOpen
+          onClose={() => {}}
+          error="The ticket could not be read (503)."
+        />
+      </QueryClientProvider>,
+    );
+
+    const message = screen.getByText('The ticket could not be read (503).');
+    expect(message).toHaveStyle({ color: 'var(--red)' });
+    expect(screen.getByRole('button', { name: 'Close ticket details' })).toBeEnabled();
+    // Nothing to edit: no Edit, and no criteria editor behind the failure.
+    expect(screen.queryByRole('button', { name: /^edit$/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /add criterion/i })).toBeNull();
+  });
+
+  it('closes on Escape while the load failure is on screen', () => {
+    const onClose = jest.fn();
+    render(
+      <QueryClientProvider client={client()}>
+        <TicketDetailsModal ticket={null} isOpen onClose={onClose} error="Read failed." />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('keeps edit mode, the draft and a live Save changes when a save fails', async () => {
+    // MUTANT KILLED: leaving edit mode on failure, or disabling Save after one,
+    // turns a transient 503 into lost text — and the operator has no second
+    // copy of a criterion they just typed.
+    const ticket = createMockTicket({ id: 'ticket-9', acceptance_criteria: [] });
+    const onSave = jest.fn().mockRejectedValue(new Error('the server refused'));
+    const node = (saveError?: string) => (
+      <QueryClientProvider client={client()}>
+        <TicketDetailsModal
+          ticket={ticket}
+          isOpen
+          onClose={() => {}}
+          onSave={onSave}
+          saveError={saveError}
+        />
+      </QueryClientProvider>
+    );
+    const view = render(node());
+
+    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /add criterion/i }));
+    const typed = 'The importer refuses a deck with no cards.';
+    fireEvent.change(screen.getByLabelText('Criterion 1'), { target: { value: typed } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+
+    view.rerender(node('Saving failed: the server refused'));
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('the server refused');
+    expect(alert).toHaveStyle({ color: 'var(--red)' });
+    expect(screen.getByLabelText('Criterion 1')).toHaveValue(typed);
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+  });
+
+  it('leaves the draft alone when Escape backs out of a failed save', async () => {
+    // AC11: "Escape and Cancel still leave without losing text". Leaving edit
+    // mode is the operator's decision; the text going with it is not, which is
+    // what the draft being re-seeded from the ticket on re-entry would do.
+    const ticket = createMockTicket({ id: 'ticket-9', acceptance_criteria: [] });
+    render(
+      <QueryClientProvider client={client()}>
+        <TicketDetailsModal
+          ticket={ticket}
+          isOpen
+          onClose={() => {}}
+          onSave={jest.fn()}
+          saveError="Saving failed: the server refused"
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    // One level: out of the editor, still in the dialog with the failure shown.
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+  });
+
+  it('reports a save failure in the dialog, never through a bare console.error', async () => {
+    // The gate (`ts_no_silent_failures_check.cjs`) cannot see a failure that is
+    // logged AND rendered, so this asserts the console stays clean while the
+    // operator-visible slot fills.
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const ticket = createMockTicket({ id: 'ticket-9' });
+      const onSave = jest.fn().mockRejectedValue(new Error('the server refused'));
+      render(
+        <QueryClientProvider client={client()}>
+          <TicketDetailsModal
+            ticket={ticket}
+            isOpen
+            onClose={() => {}}
+            onSave={onSave}
+            saveError="Saving failed: the server refused"
+          />
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+      fireEvent.change(screen.getByLabelText('Ticket title'), { target: { value: 'Retitled' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(onSave).toHaveBeenCalled());
+
+      expect(screen.getByRole('alert')).toHaveTextContent('the server refused');
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

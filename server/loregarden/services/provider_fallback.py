@@ -34,7 +34,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from loregarden.models.domain import (
     AgentRun,
@@ -55,7 +55,9 @@ from loregarden.services.cli_settings import (
     resolve_effective_adapter,
 )
 from loregarden.services.image_input import image_input_adapter
+from loregarden.services.provider_errors import provider_error
 from loregarden.services.provider_unavailability import live_unavailability, mark_unavailable
+from loregarden.services.stage_report import StageReport
 from loregarden.services.usage_limits import run_usage_limit
 from loregarden.websocket_events import emit_provider_switched
 from pydantic import BaseModel, ValidationError
@@ -74,8 +76,24 @@ CAUSE_WORDS: dict[ProviderUnavailableCause, str] = {
     ProviderUnavailableCause.USAGE_LIMIT: "out of quota",
     ProviderUnavailableCause.BINARY_MISSING: "CLI not installed",
     ProviderUnavailableCause.AUTH_FAILURE: "not signed in",
-    ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED: "kept failing to start",
+    ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED: "still failing after retries",
+    ProviderUnavailableCause.HARNESS_BLOCKED: "blocked by its environment",
+    ProviderUnavailableCause.PROVIDER_ERROR: "API or CLI broken",
 }
+
+#: How long a broken API or CLI keeps its provider out of the workspace. An outage
+#: or a bad CLI release clears without anyone, so the mark expires instead of
+#: waiting for a person to clear it.
+PROVIDER_ERROR_COOLDOWN = timedelta(minutes=30)
+
+#: Causes that are evidence about one stage, not about the provider for the
+#: whole workspace, so only the stage's tried set records them.
+_STAGE_ONLY_CAUSES = frozenset(
+    {
+        ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED,
+        ProviderUnavailableCause.HARNESS_BLOCKED,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -350,8 +368,9 @@ def classify_refusal(
 ) -> Refusal | None:
     """The provider-side reason this run ended, or None when it is not one.
 
-    Covers the three causes a single run shows. The fourth, a spent transient-retry
-    budget, is known only to the retry branch, which builds its own `Refusal`.
+    Covers the causes a single failed run shows. A spent transient-retry budget is
+    known only to the retry branch, and a `harness` block only to the report
+    branch; each builds its own `Refusal`.
     """
     if report is not None or status == RunStatus.CANCELLED:
         return None
@@ -368,7 +387,23 @@ def classify_refusal(
         return Refusal(ProviderUnavailableCause.BINARY_MISSING, None, detail)
     if is_cli_auth_failure(stderr):
         return Refusal(ProviderUnavailableCause.AUTH_FAILURE, None, detail)
+    broke = provider_error(stdout, stderr)
+    if broke:
+        reset = datetime.now(timezone.utc) + PROVIDER_ERROR_COOLDOWN
+        return Refusal(ProviderUnavailableCause.PROVIDER_ERROR, reset, f"{broke}: {detail}")
     return None
+
+
+def harness_refusal(report: StageReport) -> Refusal | None:
+    """A `blocked` report of kind `harness`, as a refusal another provider may not repeat.
+
+    `run_completion._block_on_report` offers it to the chain before blocking: the
+    next provider runs the stage first, and only an exhausted chain blocks, with
+    the agent's own message rather than the chain's.
+    """
+    if report.blocked_kind is not BlockKind.HARNESS:
+        return None
+    return Refusal(ProviderUnavailableCause.HARNESS_BLOCKED, None, report.reroute_context[:500])
 
 
 def plan_switch(
@@ -396,10 +431,11 @@ def plan_switch(
         adapter=from_adapter,
         cause=refusal.cause,
     )
-    if refusal.cause is not ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED:
-        # One stage's spent retries are evidence about that stage, not about the
-        # provider for the whole workspace (a server reload storm spends them
-        # too), so only the tried set records that cause.
+    if refusal.cause not in _STAGE_ONLY_CAUSES:
+        # One stage's spent retries, or its environment refusing it, are evidence
+        # about that stage, not about the provider for the whole workspace (a
+        # server reload storm spends retries too; Codex's sandbox stopping a
+        # sprite generation says nothing about Codex reviewing code).
         mark_unavailable(
             session,
             workspace_id=workspace.id,
@@ -491,6 +527,8 @@ def switch_note(choice: RuntimeChoice) -> str:
 
 __all__ = [
     "CAUSE_WORDS",
+    "PROVIDER_ERROR_COOLDOWN",
+    "harness_refusal",
     "Refusal",
     "RuntimeChoice",
     "SwitchPlan",

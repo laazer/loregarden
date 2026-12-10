@@ -54,6 +54,7 @@ from loregarden.config import settings
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.path_resolve import resolve_sqlite_path, sqlite_url_for_path
 from loregarden.services.review_kit import snapshot_captures
+from loregarden.services.settled_file_change import SettledFileChange
 from loregarden.services.signal_relay import SignalRelay, Terminated
 from loregarden.services.workspace_instance_templates import WorkspaceTemplateSource
 
@@ -459,6 +460,7 @@ def run_registered(
     *,
     report: Callable[[str], None],
     environ: Mapping[str, str] | None = None,
+    restart_on: Path | None = None,
 ) -> int:
     """Run `command` registered in the local instance registry; return its status.
 
@@ -467,6 +469,10 @@ def run_registered(
     wrapper's pid, which lives exactly as long as the command, and is removed
     when the command exits. A failure to register is reported and the command
     still runs: discovery is a convenience beside it, as in `register_main`.
+
+    With `restart_on`, the command is stopped and started again, under the same
+    registration, each time that file changes and settles
+    (`settled_file_change`): how the dev client picks up a dependency install.
     """
     registration: SelfRegistration | None = None
     with SignalRelay() as relay:
@@ -492,7 +498,15 @@ def run_registered(
                 report(
                     f"instance: registered {registration.record.id} at {registration.record.url}"
                 )
-            return relay.run(command, environ or os.environ, None)
+            env = environ or os.environ
+            if restart_on is None:
+                return relay.run(command, env, None)
+            watched = SettledFileChange(restart_on)
+            while (
+                code := relay.run_until(command, env, None, restart_when=watched.changed)
+            ) is None:
+                report(f"instance: {restart_on} changed; restarting {advertisement.name}")
+            return code
         except Terminated as stopped:
             return 128 + stopped.signum
         finally:

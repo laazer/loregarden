@@ -30,8 +30,8 @@ from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.queue_admission import QueueAdmissionService, Reservation
 from loregarden.services.queue_waiting import place_in_line
-from loregarden.services.run_concurrency import OrchestrationAlreadyRunning
 from loregarden.services.runnable_readiness import refuse_held_start
+from loregarden.services.runs.run_concurrency import OrchestrationAlreadyRunning
 from loregarden.services.start_keys import run_for_key, waiting_entry_for_key
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel, ConfigDict

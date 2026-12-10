@@ -31,7 +31,7 @@ from loregarden.models.domain.chat_wait_enums import ChatWaitRefuseReason, ChatW
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.process_identity import identify, session_of
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
+from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 

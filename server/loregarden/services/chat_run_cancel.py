@@ -21,8 +21,8 @@ from __future__ import annotations
 import logging
 
 from loregarden.models.domain import AgentRun
-from loregarden.services.run_cancellation import request_cancel
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs.run_cancellation import request_cancel
+from loregarden.services.runs.run_concurrency import (
     find_active_chat_thread_run,
     find_active_workspace_chat_run,
     find_unclaimed_chat_run,

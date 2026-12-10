@@ -29,7 +29,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.workflow_monitor import MonitorFinding
 from loregarden.services import workflow_monitor
 from loregarden.services.builtin_orchestrator import STAGE_TIMEOUT_BUDGETS
-from loregarden.services.run_duration_stats import DEFAULT_LOOKBACK_DAYS, MIN_SAMPLES
+from loregarden.services.runs.run_duration_stats import DEFAULT_LOOKBACK_DAYS, MIN_SAMPLES
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_monitor import (
     WORKSPACE_SCOPED,

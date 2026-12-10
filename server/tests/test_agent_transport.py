@@ -45,7 +45,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import doctor
-from loregarden.services.run_output_files import (
+from loregarden.services.runs.run_output_files import (
     attach_command,
     paths_for,
     run_file_stem,
@@ -667,7 +667,7 @@ def test_the_agent_keeps_writing_after_its_spawner_lets_go(run_log_dir, run_key)
     dropped, and a tailer that never saw the spawn reads what came after —
     which is exactly what a restarted server does.
     """
-    from loregarden.services.run_output_files import RunOutputTail
+    from loregarden.services.runs.run_output_files import RunOutputTail
 
     script = (
         "import sys, time\n"

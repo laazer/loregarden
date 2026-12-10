@@ -22,12 +22,13 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from loregarden.models.domain import Artifact, Ticket, TicketState, Workspace, comparable_utc
+from loregarden.models.domain import Artifact, Ticket, Workspace, comparable_utc
 from loregarden.models.domain.enums import (
     MemoryStoreKind,
     MemoryStoreState,
     RetrievalEmptiness,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.retrieval_basis import (
     Reduction,
     RetrievalBasis,
@@ -139,7 +140,7 @@ def search_prior_work(
     the pin for the cache-key rule handed to lg-code-knowledge-284: there is no
     index row and no run stamp in this tree to key one on yet.
     """
-    settled = [TicketState.DONE, TicketState.WONT_DO]
+    settled = CLOSED_TICKET_STATES
     statement = select(Ticket).where(Ticket.state.in_(settled))
     counting = select(func.count()).select_from(Ticket).where(Ticket.state.in_(settled))
 

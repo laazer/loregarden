@@ -61,9 +61,15 @@ export const API_WRITE_COVERAGE = {
   queueResearchPicks: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
   reviewSourceNow: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
   linkSourceTargets: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
+  // action unserve_workspace, the same service write.
+  unserveSourceWorkspace: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
   // Keeping or dropping a proposal decides the admission card an agent's find waits on.
   keepSource: { kind: "human_only", reason: GATE },
   dropSource: { kind: "human_only", reason: GATE },
+  // No `UiAction` entry and no survey MCP tool, like `deleteReferenceRepo`
+  // below: registering an action in order to refuse it would advertise a
+  // permanent delete to every agent through `loregarden_list_ui_actions`.
+  deleteLibrarySource: { kind: "human_only", reason: DELETES },
   // Project areas: an agent can name one (create.area on loregarden_survey_write)
   // but cannot yet add or edit the catalog itself.
   addReferenceArea: { kind: "gap" },

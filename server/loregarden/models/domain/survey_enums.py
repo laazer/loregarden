@@ -217,6 +217,8 @@ class SurveyQueueAction(StrEnum):
     COVERAGE = "coverage"
     LINK_INITIATIVE = "link_initiative"
     UNLINK_INITIATIVE = "unlink_initiative"
+    #: Stop a source serving workspaces (`unserve.unserve_workspaces`).
+    UNSERVE_WORKSPACE = "unserve_workspace"
     CHECK_UPSTREAM = "check_upstream"
     REVIEW_NOW = "review_now"
     #: Take a source out of auto re-review, or put it back (`rereview.set_excluded`).

@@ -148,8 +148,9 @@ def assess_handover(*, message: str, action: PreparedAction | None) -> HandoverA
         )
     if action.tier is HumanActionTier.ONE_CLICK and not action.script_path.strip():
         findings.append(
-            "Tier is ONE_CLICK but no `script_path` was committed, so there is nothing to "
-            "run. Commit the script and name its repository-relative path."
+            "Tier is ONE_CLICK but no `script_path` was named, so there is nothing to "
+            "run. Write the script in this ticket's tree and name its repository-relative "
+            "path; the inbox runs it from that tree."
         )
     return HandoverAssessment(ok=not findings, findings=findings)
 

@@ -82,3 +82,31 @@
   font-size: var(--fs-small);
   color: var(--aml);
 }
+
+/* Moved from the deleted QueueOperationReview.css, whose global `.btn` this panel
+   borrowed whenever the Machine page had loaded. */
+.btn {
+  padding: 7px 14px;
+  border: 1px solid transparent;
+  font-family: var(--ui);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--t-med) ease;
+}
+
+.btn:not(.btn-primary) {
+  /* A primary keeps its leaf (index.css). */
+  border-radius: 9px;
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (max-width: 768px) {
+  .btn {
+    width: 100%;
+  }
+}

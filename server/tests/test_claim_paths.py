@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from unittest import mock
 
 import pytest
 from loregarden.db.versions.plan_skills_name_their_files import (
@@ -22,7 +23,7 @@ from loregarden.models.domain import (
     WorkItemType,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.models.domain.path_claim_enums import PathClaimSource
+from loregarden.models.domain.path_claim_enums import ClaimOutcome, PathClaimSource
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.path_claims import (
     MAX_DECLARED_PATHS,
@@ -137,6 +138,83 @@ def test_a_claim_is_refused_for_another_tickets_run(db_session, pair):
     assert db_session.exec(select(DeclaredPathClaim)).all() == []
 
 
+# -- R12: the reply tells "nobody claims these" from "I could not check" ----
+#
+# Spec `d06b6aa6` R12. `order_on_claim` keeps its swallow (it runs after a
+# committed claim and must not undo it) and reports UNAVAILABLE, which is what
+# makes the swallow observable instead of silent.
+
+
+def _ordering_fails():
+    return mock.patch(
+        "loregarden.services.sibling_overlap_order.order_after_overlapping_siblings",
+        side_effect=RuntimeError("the ordering read fell over"),
+    )
+
+
+def test_the_two_replies_differ_in_the_outcome_field(db_session, pair):
+    """R12.1. An agent that declares paths and is told nothing must be able to
+    tell *no sibling claims these files* from *the check did not run*. Today
+    both replies are `"siblings": []`, byte for byte."""
+    _ticket, _sibling, run, sibling_run = pair
+
+    quiet = _claim(db_session, run, ["server/loregarden/services/nobody_else.py"])
+    with _ordering_fails():
+        failed = _claim(db_session, sibling_run, ["server/loregarden/services/nobody_else.py"])
+
+    assert quiet != failed
+    assert quiet["outcome"] != failed["outcome"]
+    assert failed["outcome"] == ClaimOutcome.UNAVAILABLE.value
+    # The keys that already carried meaning keep it; the outcome sits beside them.
+    assert "siblings" in failed and "waits_for" in failed
+
+
+def test_the_unavailable_reply_carries_its_drops_and_the_quiet_one_does_not(db_session, pair):
+    """R12.2. `retrieval_basis.envelope_partial`'s convention: a cause that did
+    not fire is absent, never present-and-zero."""
+    _ticket, _sibling, run, sibling_run = pair
+
+    quiet = _claim(db_session, run, ["server/loregarden/services/alone.py"])
+    with _ordering_fails():
+        failed = _claim(db_session, sibling_run, ["server/loregarden/services/alone.py"])
+
+    assert failed["drops"]
+    assert all(count > 0 for count in failed["drops"].values())
+    assert not quiet.get("drops")
+
+
+def test_the_declared_claim_survives_an_ordering_that_failed(db_session, pair):
+    """R12.3. `order_on_claim` calls `session.rollback()`, and `declare_paths`
+    commits before it runs — so the rollback must not take the claim with it.
+    That is true today and untested, which is what makes it worth a test: the
+    agent would be told its claim failed while every sibling sees it."""
+    ticket, _sibling, run, _sibling_run = pair
+
+    with _ordering_fails():
+        reply = _claim(db_session, run, [LAND, "server/second.py"])
+
+    assert reply["claimed"] == [LAND, "server/second.py"]
+    assert reply["outcome"] == ClaimOutcome.UNAVAILABLE.value
+    held = {
+        row.path
+        for row in db_session.exec(
+            select(DeclaredPathClaim).where(DeclaredPathClaim.ticket_id == ticket.id)
+        ).all()
+    }
+    assert held == {LAND, "server/second.py"}
+
+
+def test_a_quiet_reply_is_empty_by_policy_and_says_so(db_session, pair):
+    """R12.1, the other side. "Nobody claims these files" is a real answer and
+    must not be reported as unknown, or every claim reads as a failed check."""
+    _ticket, _sibling, run, _sibling_run = pair
+
+    reply = _claim(db_session, run, ["server/loregarden/services/quite_alone.py"])
+
+    assert reply["outcome"] == ClaimOutcome.EMPTY.value
+    assert reply["siblings"] == []
+
+
 def test_the_tool_is_offered_to_stages_and_needs_no_click():
     assert McpTool.CLAIM_PATHS in STAGE_DEFAULT_MCP_TOOLS
     assert McpTool.CLAIM_PATHS in CONTROL_PLANE_WRITE_MCP_TOOLS
@@ -160,7 +238,7 @@ def test_a_declared_path_is_claimed_and_outranked_only_by_an_observed_one(db_ses
     db_session.add(run)
     db_session.commit()
 
-    assert ticket_claims(db_session, ticket) == {
+    assert ticket_claims(db_session, ticket).claims == {
         LAND: PathClaimSource.OBSERVED,
         "a.py": PathClaimSource.DECLARED,
         "b.py": PathClaimSource.PLANNED,

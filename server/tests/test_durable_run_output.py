@@ -24,7 +24,7 @@ import time
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, WorkItemType
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.ticket_service import TicketService
 
 

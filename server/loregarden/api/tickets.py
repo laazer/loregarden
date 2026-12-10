@@ -16,7 +16,6 @@ from loregarden.models.domain import (
     OrchestrationRun,
     OrchestrationRunStatus,
     RouteWorkflowRequest,
-    RunStatus,
     StartOrchestrationRequest,
     StartRunRequest,
     Ticket,
@@ -31,6 +30,7 @@ from loregarden.models.domain import (
     TicketTreeNode,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services import artifact_service
 from loregarden.services.blocked_on import (
     blocked_on_with_retry,
@@ -49,10 +49,18 @@ from loregarden.services.path_browser import read_import_files
 from loregarden.services.piece_model import ESTIMATE_BOUNDS
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.review_kit import TicketVisuals
-from loregarden.services.run_cancellation import request_cancel, request_orchestration_cancel
-from loregarden.services.run_ledger import capacity_waits, failed_run_error_tails, ledger_payload
-from loregarden.services.run_service import RunService, schedule_agent_run, schedule_orchestration
 from loregarden.services.runnable_readiness import StartHeld, refuse_held_start
+from loregarden.services.runs.run_cancellation import request_cancel, request_orchestration_cancel
+from loregarden.services.runs.run_ledger import (
+    capacity_waits,
+    failed_run_error_tails,
+    ledger_payload,
+)
+from loregarden.services.runs.run_service import (
+    RunService,
+    schedule_agent_run,
+    schedule_orchestration,
+)
 from loregarden.services.stage_retry_budget import (
     StageRetryBudgetExceeded,
 )
@@ -772,9 +780,7 @@ def stop_ticket(ticket_id: str, session: Session = Depends(get_session)) -> Tick
     in_flight = session.exec(
         select(AgentRun).where(
             AgentRun.ticket_id == ticket_id,
-            AgentRun.status.in_(
-                [RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]
-            ),
+            AgentRun.status.in_(UNFINISHED_RUN_STATUSES),
         )
     ).all()
     for run in in_flight:

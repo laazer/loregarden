@@ -10,7 +10,8 @@ the land refused the branch on exactly those four I001 errors
 
 So the gate runner fingerprints the worktree around every command and turns a
 pass that changed an existing file into a FAILED result naming the files, which
-the gate autofix and the stage's agent then commit. Only files that already
+the gate autofix commits, or the stage's agent reviews and leaves in the tree
+for the stage's own commit. Only files that already
 existed are judged: a tracked file, or an untracked one present before the
 command. A new untracked file is a report or a cache a gate wrote, and flagging
 it would block every workspace whose gates leave output behind.
@@ -131,6 +132,8 @@ def rewrite_message(paths: list[str]) -> str:
     more = f" and {len(paths) - _NAMED} more" if len(paths) > _NAMED else ""
     return (
         f"the gate exited 0 but rewrote {len(paths)} file(s) it was judging: {named}{more}. "
-        "It passed a tree that is not the one the stage will commit. Commit the rewrite "
-        "(and make the gate fail when it fixes, e.g. ruff --exit-non-zero-on-fix)."
+        "It passed a tree that is not the one the stage will commit. Review the rewrite "
+        "and leave it in the tree, where the stage's own commit takes it (do not commit "
+        "it by hand), and make the gate fail when it fixes, e.g. "
+        "ruff --exit-non-zero-on-fix."
     )

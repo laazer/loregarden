@@ -8,7 +8,7 @@ predicate lives where nothing it serves has to import back.
 from __future__ import annotations
 
 from loregarden.models.domain import Ticket
-from loregarden.services.ticket_state_service import RESOLVED_STATES
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 
 
 def is_deferred(ticket: Ticket) -> bool:
@@ -17,4 +17,4 @@ def is_deferred(ticket: Ticket) -> bool:
     A deferral ends when the ticket is resolved; nothing has to clear the
     column for a done ticket to stop counting.
     """
-    return ticket.deferred_at is not None and ticket.state not in RESOLVED_STATES
+    return ticket.deferred_at is not None and ticket.state not in CLOSED_TICKET_STATES

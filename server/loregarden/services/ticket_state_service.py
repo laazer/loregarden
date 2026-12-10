@@ -34,14 +34,12 @@ import logging
 
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import EventType, Ticket, TicketState, utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from sqlalchemy.orm import object_session
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
-#: States meaning the work is behind us — finished or abandoned. Entering one
-#: stamps `resolved_at`; leaving one clears it.
-RESOLVED_STATES = (TicketState.DONE, TicketState.WONT_DO)
 
 #: Moves an operator, agent or orchestrator may choose.
 #:
@@ -135,9 +133,9 @@ def _write(
     ticket.state = target
     ticket.revision += 1
     ticket.last_updated_by = actor
-    if target not in RESOLVED_STATES:
+    if target not in CLOSED_TICKET_STATES:
         ticket.resolved_at = None
-    elif previous not in RESOLVED_STATES:
+    elif previous not in CLOSED_TICKET_STATES:
         # done -> wont_do keeps the original stamp: the work left the plan then.
         ticket.resolved_at = utcnow()
 

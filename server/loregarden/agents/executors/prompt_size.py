@@ -17,7 +17,10 @@ owns the run's lifecycle, so the dispatch path records it.
 
 from __future__ import annotations
 
-from loregarden.models.domain import AgentRun
+from loregarden.agents.prompt_blocks import PromptTruncation
+from loregarden.models.domain import AgentRun, Ticket
+from loregarden.models.domain.enums import ArtifactKind
+from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from sqlmodel import Session
 
 
@@ -33,3 +36,40 @@ def record_prompt_size(session: Session, run: AgentRun, prompt: str) -> None:
     run.prompt_chars = len(prompt)
     session.add(run)
     session.commit()
+
+
+def report_prompt_truncations(
+    session: Session, ticket: Ticket, run: AgentRun, truncations: list[PromptTruncation]
+) -> None:
+    """Say out loud that an agent was handed less than the prompt intended.
+
+    A cap that bites removes instructions the agent is then judged against,
+    and it used to do so with no log, no artifact and no trace — the
+    gatekeeper agent lost its entire approve/reject contract this way and
+    the run looked normal (lg-workflow-integrity-91). `titled_block` already
+    logged; this puts it where an operator reviewing the ticket will find
+    it.
+    """
+    if not truncations:
+        return
+    detail = "\n".join(f" - {record.describe()}" for record in truncations)
+    OrchestrationCallbackService(session).attach_artifact(
+        ticket,
+        kind=ArtifactKind.ERROR,
+        title=f"Prompt truncated — {run.stage_key or run.agent_id}",
+        content={
+            "message": (
+                "This run's prompt exceeded its size caps and was cut before the "
+                f"agent saw it:\n{detail}\n\n"
+                "The agent was judged on instructions it did not fully receive. Cuts "
+                "are made at a section boundary, so what arrived is whole sections — "
+                "but the dropped ones are gone. Shorten the source document or raise "
+                "the cap."
+            ),
+            "run_code": run.run_code,
+            "agent_id": run.agent_id,
+            "stage_key": run.stage_key or "",
+            "command": "",
+        },
+        run_id=run.id,
+    )

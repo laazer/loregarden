@@ -59,7 +59,6 @@ from enum import Enum
 
 from loregarden.agents.registry import REPAIR_AGENT_ID, get_agent
 from loregarden.core.event_bus import event_bus
-from loregarden.core.state_machine import StateMachine
 from loregarden.core.workflow_terminal import find_terminal_stage
 from loregarden.models.domain import (
     EventType,
@@ -70,6 +69,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.artifact_service import block_ticket_for_unresolved_blocker
 from loregarden.services.block_repair import repair_turns_spent
 from loregarden.services.canary_guard import canary_refusal
@@ -196,7 +196,7 @@ def parked_on_failed_landing(session: Session, ticket: Ticket) -> bool:
     this, so the caller can finish the workflow instead of leaving a landed
     ticket blocked until someone requeues it (lg-milestone-that-928).
     """
-    if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+    if ticket.state in CLOSED_TICKET_STATES:
         return False
     instance = workflow_instance_for(session, ticket.id)
     _, stages = resolve_ticket_stages(session, ticket)

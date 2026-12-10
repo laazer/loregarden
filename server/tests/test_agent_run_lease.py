@@ -30,14 +30,14 @@ from loregarden.models.domain import (
 )
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_lease import (
+from loregarden.services.runs.run_lease import (
     AGENT_RUN_LEASE,
     agent_run_lease_expired,
     lease_renewal,
     renew_agent_run_lease,
     run_has_renewer,
 )
-from loregarden.services.run_service import settle_expired_agent_runs
+from loregarden.services.runs.run_service import settle_expired_agent_runs
 from loregarden.services.ticket_service import TicketService
 from loregarden.services.workflow_state import parse_stage_map
 from tests.process_probe import stamp_of

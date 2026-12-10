@@ -46,7 +46,6 @@ from tests.hold_line_helpers import (
     parse_hold_line,
 )
 from tests.repo_templates import from_template
-from tests.worktree_helpers import seed_stage_report_contract
 
 # Stage shapes the ticket names explicitly:
 #   work    - ordinary agent stage, nothing special
@@ -188,9 +187,6 @@ def _build_git_repo(root: Path) -> None:
         ["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True
     )
     (root / "README.md").write_text("seed\n", encoding="utf-8")
-    # A workspace with no stage-report contract cannot dispatch: the preflight
-    # refuses it, because agents there would be given no report format at all.
-    seed_stage_report_contract(root)
     subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, capture_output=True)
 

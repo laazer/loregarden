@@ -229,3 +229,46 @@ def _write_marked_site(repo: Path, relpath: str, line: str) -> str:
         encoding="utf-8",
     )
     return f"{relpath}:2"
+
+
+# --------------------------------------------------------------------------- #
+# The jest half (lg-carry-product-3010 R7/R8). The owed artifact of a
+# document-shaped member is a checked-in test, and a checked-in test is not
+# necessarily a python one: `schemas.py` refused every jest pointer, while the
+# closability resolver beside it could not have opened one anyway.
+# --------------------------------------------------------------------------- #
+
+#: A jest test's exact name, as jest itself takes it: a string, not an
+#: identifier. Deliberately carrying spaces, which is what makes the quotes
+#: part of the POINTER rather than decoration around a name.
+JEST_TEST_NAME = "keeps a stored value while the options are still loading"
+JEST_OWED = f'client/src/components/__tests__/select.test.ts::"{JEST_TEST_NAME}"'
+
+
+def jest_pointer(name: str, relpath: str = "client/src/components/__tests__/select.test.ts") -> str:
+    """A jest owed-artifact pointer naming ``name`` in ``relpath``."""
+    return f'{relpath}::"{name}"'
+
+
+def land_owed_jest_test(repo: Path, reference: str) -> None:
+    """Make an owed `path.test.ts::"exact name"` resolve in the checkout.
+
+    The file is written the way jest reads it — the name as the first argument
+    to `it(...)` — rather than with the name on a line of its own, so a resolver
+    that only works against a contrived layout does not pass.
+    """
+    path, _, quoted = reference.partition("::")
+    name = quoted.strip().strip('"')
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        'import { render } from "@testing-library/react";\n\n'
+        'describe("Select", () => {\n'
+        f'  it("{name}", () => {{\n'
+        "    render(null);\n"
+        "  });\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"land a jest test in {path}")

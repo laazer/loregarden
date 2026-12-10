@@ -57,7 +57,7 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.run_service import schedule_orchestration
+from loregarden.services.runs.run_service import schedule_orchestration
 from loregarden.services.ticket_activity import activity_for
 from loregarden.services.ticket_growth_guard import would_grow_past
 from loregarden.services.ticket_ids import resolve

@@ -31,7 +31,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     StartHold,
     StartHoldClearAction,
@@ -40,6 +39,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.discovered_work import has_owned_children, held_out_ids
 from sqlmodel import Session, col, select
@@ -143,14 +143,14 @@ def runnable_start_hold(
     all five inherit it from one edit: `ticket_detail_view`, `initiative_graph`
     (which feeds the board and the autopilot), `ticket_summaries`,
     `queue_refusals` and `refuse_held_start`. The census already filters
-    `StateMachine.TERMINAL_TICKET_STATES`, so deriving the hold without reading
+    `CLOSED_TICKET_STATES`, so deriving the hold without reading
     the state put the two populations AC5 requires to agree apart by exactly the
     closed rows, and rendered "Needs attention: No criteria" on finished work
     nobody will start. The predicate is the one the codebase already uses, not a
     set written again here — a third terminal state is then inherited rather
     than remembered.
     """
-    if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+    if ticket.state in CLOSED_TICKET_STATES:
         return None
     has_children = not is_leaf(session, ticket) if owned_children is None else bool(owned_children)
     if has_children:
@@ -180,7 +180,7 @@ def no_criteria_census(session: Session, workspace_slug: str | None = None) -> N
     # that a build ahead of it would otherwise ask for columns that are not
     # there yet.
     query = select(Ticket.id, Ticket.is_conceptual, Ticket.acceptance_criteria_json).where(
-        col(Ticket.state).not_in(StateMachine.TERMINAL_TICKET_STATES),
+        col(Ticket.state).not_in(CLOSED_TICKET_STATES),
         Ticket.work_item_type != WorkItemType.INITIATIVE,
     )
     if workspace_slug:

@@ -26,9 +26,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import StageStatus, Ticket
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.interruption_messages import STRANDED_STAGE_MESSAGE
 from loregarden.services.orchestration_recovery import (
     InterruptionResume,
@@ -197,7 +197,7 @@ def resume_stranded_stages(
             Ticket.blocking_issues == STRANDED_STAGE_MESSAGE,
             col(Ticket.blocking_issues).startswith(UNASKED_POINTER.split("{stage}")[0]),
         ),
-        col(Ticket.state).not_in(StateMachine.TERMINAL_TICKET_STATES),
+        col(Ticket.state).not_in(CLOSED_TICKET_STATES),
     )
     if ticket_ids is not None:
         query = query.where(col(Ticket.id).in_(list(ticket_ids)))

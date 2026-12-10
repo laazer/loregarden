@@ -17,6 +17,7 @@ import json
 import logging
 from typing import Any
 
+from loregarden.core.json_payload import parse_object
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.orchestration_profile import (
     GitAutomationConfig,
@@ -100,11 +101,11 @@ def parse_override(raw: str) -> dict[str, Any]:
     if not raw:
         return {}
     try:
-        parsed = json.loads(raw)
+        parsed = parse_object(raw)
     except json.JSONDecodeError:
         logger.warning("Ignoring unparseable ticket git override: %r", raw[:120])
         return {}
-    if not isinstance(parsed, dict):
+    if parsed is None:
         logger.warning("Ignoring non-object ticket git override: %r", raw[:120])
         return {}
     _warn_about_dropped(parsed)

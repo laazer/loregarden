@@ -29,7 +29,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     AgentRun,
     OrchestrationRun,
@@ -38,9 +37,10 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.invariants import Violation
-from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
 from loregarden.services.worktree_lifecycle import (
     KeepReason,
     finished_tree_keep_reason,
@@ -61,7 +61,7 @@ class _FinishedTree:
     reason: KeepReason | None
 
 
-def _driven(session: Session, ticket: Ticket) -> bool:
+def ticket_is_driven(session: Session, ticket: Ticket) -> bool:
     """Whether anything is still working on the ticket, whatever its state says.
 
     A ticket's state is derived and has been wrong before. That is why the
@@ -98,7 +98,7 @@ def _finished_trees(session: Session) -> list[_FinishedTree]:
         .where(
             Worktree.state == WorktreeState.ACTIVE,
             col(Worktree.chat_session_id).is_(None),
-            col(Ticket.state).in_(StateMachine.TERMINAL_TICKET_STATES),
+            col(Ticket.state).in_(CLOSED_TICKET_STATES),
         )
     ).all()
     found: list[_FinishedTree] = []
@@ -106,7 +106,7 @@ def _finished_trees(session: Session) -> list[_FinishedTree]:
         if not worktree.worktree_path or not Path(worktree.worktree_path).is_dir():
             continue
         # A nightly canary lands nothing; its settle removes the tree whole.
-        if canary_run_for(session, ticket) is not None or _driven(session, ticket):
+        if canary_run_for(session, ticket) is not None or ticket_is_driven(session, ticket):
             continue
         found.append(_FinishedTree(ticket, worktree, finished_tree_keep_reason(session, worktree)))
     return found

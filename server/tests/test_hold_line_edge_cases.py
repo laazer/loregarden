@@ -92,12 +92,8 @@ def test_an_unbalanced_bracket_does_not_defeat_the_cut() -> None:
     the bracket opened. The criteria's invariants must still hold: bounded,
     marked, and a prefix of the input with nothing invented.
 
-    How *much* survives is not pinned here, and deliberately: measured against
-    the spec's algorithm this input keeps 27 of 3026 characters. That is a real
-    defect, but no acceptance criterion of this ticket makes it false, so it is
-    filed and reproduced in `test_open_defect_repros.py` rather than asserted
-    against here — pinning the collapse would make it a guarantee, which is the
-    mistake K1 records about the inherited `== 2000`.
+    How *much* survives is pinned by the test below, which was the open repro
+    for this collapse (27 of 3026 characters kept).
     """
     message = "Child ticket waiting [unclosed " + "word " * 600
 
@@ -107,6 +103,36 @@ def test_an_unbalanced_bracket_does_not_defeat_the_cut() -> None:
     assert result.endswith(CUT_MARKER)
     assert message.startswith(result[: -len(CUT_MARKER)])
     assert not result[: -len(CUT_MARKER)].endswith((" ", ";", ","))
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        pytest.param("Traceback: payload={'a': [1, 2" + ", more" * 400, id="traceback"),
+        pytest.param("Child ticket waiting [unclosed " + "word " * 600, id="hold line"),
+        pytest.param(
+            "Command '['tmux', " + "'--flag', " * 900 + "]' returned non-zero exit status 1.",
+            id="argv",
+        ),
+    ],
+)
+def test_a_long_message_with_a_bracket_open_at_the_cut_keeps_most_of_itself(
+    message: str,
+) -> None:
+    """The bracket rule is a preference, so an input it cannot satisfy loses a
+    clause, not the message. A `CalledProcessError`'s argv stored `Command
+    …[cut]` as a blocked orchestration's whole error (blob-sprite-studio-224).
+    The bound, the marker and the prefix still hold, so the length is not
+    bought back by dropping any of them.
+    """
+    assert len(message) > ERROR_MESSAGE_LIMIT
+
+    result = truncate_for_storage(message)
+
+    assert len(result) <= ERROR_MESSAGE_LIMIT
+    assert result.endswith(CUT_MARKER)
+    assert message.startswith(result[: -len(CUT_MARKER)])
+    assert len(result) > ERROR_MESSAGE_LIMIT // 2, f"kept {len(result)} characters"
 
 
 def test_a_stray_closing_bracket_does_not_make_the_depth_count_negative() -> None:

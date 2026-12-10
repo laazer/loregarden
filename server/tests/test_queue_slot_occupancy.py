@@ -292,7 +292,7 @@ def test_promotion_leaves_lane_positions_alone(session, workspace):
     _lane_entry(session, ticket, 1, run_id=waiting_run.id)
 
     # Promotion dispatches for real, which would branch and launch an agent.
-    with patch("loregarden.services.run_service.schedule_agent_run"):
+    with patch("loregarden.services.runs.run_service.schedule_agent_run"):
         queue.promote_from_queue_sync()
 
     session.refresh(entry)

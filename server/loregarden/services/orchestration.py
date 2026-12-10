@@ -32,6 +32,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import ticket_manual_edit
 from loregarden.services.agent_group_runs import group_run_stamp
 from loregarden.services.approval_answers import record_approval_answer
@@ -61,15 +62,15 @@ from loregarden.services.orchestration_resume import resume_orchestration
 from loregarden.services.provider_fallback import clear_tried
 from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
-from loregarden.services.run_completion import (
+from loregarden.services.runs.run_completion import (
     complete_run_tail,
-    release_execution_slot,
     settle_stage_after_failed_completion,
 )
-from loregarden.services.run_errors import failure_reason
-from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_finality import claim_completion, refuse_late_completion
-from loregarden.services.run_log_stream import bootstrap_run_log
+from loregarden.services.runs.run_errors import failure_reason
+from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs.run_finality import claim_completion, refuse_late_completion
+from loregarden.services.runs.run_log_stream import bootstrap_run_log
+from loregarden.services.runs.run_slot_release import release_execution_slot
 from loregarden.services.stage_dispatch_prep import (
     consume_dispatch_waiver,
     consume_next_agent_pin,
@@ -86,9 +87,9 @@ from loregarden.services.stage_retry_budget import (
     evaluate_standalone_stage_dispatch,
 )
 from loregarden.services.stage_transient_retry import clear_transient_retries
-from loregarden.services.stale_stage_parks import (
-    close_stale_parks,
-    refuse_answering_a_stale_park,
+from loregarden.services.stale_stage_cards import (
+    close_stale_stage_cards,
+    refuse_answering_a_stale_stage_card,
 )
 from loregarden.services.studio_routing import (
     find_terminal_stage,
@@ -152,6 +153,30 @@ LIVE_ORCHESTRATION_STATUSES: tuple[OrchestrationRunStatus, ...] = (
     OrchestrationRunStatus.QUEUED,
     OrchestrationRunStatus.RUNNING,
 )
+
+
+def _reject_if_ticket_busy(ticket: Ticket, target_key: str) -> None:
+    """Refuse to start when something is already in flight on this ticket.
+
+    Re-entering the stage that is already RUNNING is the one exception —
+    that is a parallel member or a re-dispatch of the same stage.
+
+    A triage turn is deliberately not "something in flight" here. Baxter is
+    the operator's conversation about a ticket, not a stage: it runs no
+    stage and completes none, so nothing it does can advance or settle the
+    work a stage run is starting. Blocking on it refused the operator's own
+    ticket precisely when they were talking about it — including
+    `loregarden_begin_external_stage`, which spawns no process at all and is
+    only asking the control plane to record a checkout for a harness already
+    running in someone's terminal. See `find_active_stage_run`, which draws
+    the same line for the requeue path and for the same reason.
+    """
+    if ticket.workflow_stage_status in (StageStatus.RUNNING, StageStatus.AWAITING):
+        if not (
+            ticket.workflow_stage_status == StageStatus.RUNNING
+            and target_key == ticket.workflow_stage_key
+        ):
+            raise ValueError("Current stage must complete before advancing")
 
 
 class OrchestrationService:
@@ -632,7 +657,7 @@ class OrchestrationService:
         if not done_def:
             raise ValueError("Workflow has no done stage")
 
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Ticket is already {ticket.state.value}")
 
         if ticket.workflow_stage_status in (StageStatus.RUNNING, StageStatus.AWAITING):
@@ -759,7 +784,7 @@ class OrchestrationService:
                 and target_key == ticket.workflow_stage_key
             ):
                 raise ValueError("Current stage must complete before starting another")
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Cannot open human gate for ticket in state: {ticket.state.value}")
 
     def _park_ticket_at_gate(
@@ -807,29 +832,6 @@ class OrchestrationService:
         )
         return created is not None
 
-    def _reject_if_ticket_busy(self, ticket: Ticket, target_key: str) -> None:
-        """Refuse to start when something is already in flight on this ticket.
-
-        Re-entering the stage that is already RUNNING is the one exception —
-        that is a parallel member or a re-dispatch of the same stage.
-
-        A triage turn is deliberately not "something in flight" here. Baxter is
-        the operator's conversation about a ticket, not a stage: it runs no
-        stage and completes none, so nothing it does can advance or settle the
-        work a stage run is starting. Blocking on it refused the operator's own
-        ticket precisely when they were talking about it — including
-        `loregarden_begin_external_stage`, which spawns no process at all and is
-        only asking the control plane to record a checkout for a harness already
-        running in someone's terminal. See `find_active_stage_run`, which draws
-        the same line for the requeue path and for the same reason.
-        """
-        if ticket.workflow_stage_status in (StageStatus.RUNNING, StageStatus.AWAITING):
-            if not (
-                ticket.workflow_stage_status == StageStatus.RUNNING
-                and target_key == ticket.workflow_stage_key
-            ):
-                raise ValueError("Current stage must complete before advancing")
-
     def _resolve_run_target(self, ticket: Ticket, stage_key: str | None) -> _RunTarget:
         """Resolve the stage a run would start on, refusing if it may not start.
 
@@ -847,7 +849,7 @@ class OrchestrationService:
             if not target_key:
                 raise ValueError("Workflow has no stages")
 
-        self._reject_if_ticket_busy(ticket, target_key)
+        _reject_if_ticket_busy(ticket, target_key)
 
         stage_def = next((s for s in stages if s.key == target_key), None)
         if not stage_def:
@@ -894,7 +896,7 @@ class OrchestrationService:
         # clears blocking text and can flip the ticket to IN_PROGRESS, and a
         # guard that raised after it returned a 409 having already erased the
         # operator's blocking diagnosis and left the ticket started.
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Cannot start run for ticket in state: {ticket.state.value}")
 
         # A replay of a dispatch whose run is still in flight gets that run back,
@@ -998,6 +1000,13 @@ class OrchestrationService:
             set_stage_status(ticket, instance, target.stages, target_key, StageStatus.RUNNING)
         self.session.add(ticket)
         self.session.add(instance)
+        if parent is not None:
+            # The orchestration names the stage it is running, in the same commit
+            # as the run. Nothing on the builtin path wrote it, so a run read as
+            # sitting on the stage it began on for its whole life
+            # (lg-workflow-integrity-3072).
+            parent.current_stage_key = target_key
+            self.session.add(parent)
         # Not committed here: the stage reads RUNNING in the same commit that
         # writes its run (`commit_keyed_run` below). Committed apart, anything
         # raising in between left a stage running with no run behind it
@@ -1033,7 +1042,7 @@ class OrchestrationService:
         ) is not run:
             return kept  # another dispatch of this lane committed first
         self.session.refresh(run)
-        close_stale_parks(
+        close_stale_stage_cards(
             self.session, ticket, target_key, why="Closed when the stage was dispatched again"
         )
 
@@ -1195,7 +1204,7 @@ class ApprovalService(ExitActionApprovalMixin):
         if approval.status != ApprovalStatus.PENDING:
             raise ValueError("Approval already resolved")
         refuse_rerunning_a_closed_ticket(self.session, approval)
-        refuse_answering_a_stale_park(self.session, approval)
+        refuse_answering_a_stale_stage_card(self.session, approval)
         # Approve and reject both close it; neither may lose unpublished work,
         # nor hide a conflict that still stops the tree.
         refuse_closing_unpublished(self.session, approval)

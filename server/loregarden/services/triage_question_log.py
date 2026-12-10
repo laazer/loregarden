@@ -23,7 +23,7 @@ from loregarden.models.domain import (
     BaxterChatSession,
     TriageMessage,
 )
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
+from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from sqlmodel import Session, col, select
 
 

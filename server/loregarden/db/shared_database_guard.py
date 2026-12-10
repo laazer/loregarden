@@ -72,8 +72,8 @@ def _frozen_ledger_ids(code_root: Path, ref: str) -> frozenset[str]:
     source = _git_stdout(code_root, "show", f"{ref}:{_LEDGER_PATH}")
     for node in ast.parse(source).body:
         if (
-            isinstance(node, ast.AnnAssign)  # py-org: allow-isinstance
-            and isinstance(node.target, ast.Name)  # py-org: allow-isinstance
+            isinstance(node, ast.AnnAssign)  # py-org: allow-isinstance - ast node walking
+            and isinstance(node.target, ast.Name)  # py-org: allow-isinstance - ast node walking
             and node.target.id == _LEDGER_NAME
             and node.value is not None
         ):

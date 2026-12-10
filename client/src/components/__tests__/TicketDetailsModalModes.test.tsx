@@ -289,3 +289,85 @@ describe('a done ticket', () => {
     expect(screen.queryByText(/this ticket is done/i)).not.toBeInTheDocument();
   });
 });
+
+/**
+ * lg-work-model-2935 AC9 — the dialog while a criteria save is in flight.
+ *
+ * The clear action's whole promise is "press this and the piece becomes
+ * runnable", so the save is the moment the operator is waiting on. `isSaving`
+ * is the only guard: a second Save is two PATCHes against one
+ * `expected_revision`, the second of which refuses as a conflict the operator
+ * never caused.
+ *
+ * Nothing new is added for this — the states already exist — and these
+ * assertions are what stops them being refactored away under a ticket that
+ * only looked like it touched the toast.
+ */
+describe('AC9 — a criteria save in flight', () => {
+  it('disables Save and Cancel together while saving', () => {
+    // MUTANT KILLED: disabling Save alone leaves Cancel live, and Cancel nulls
+    // the draft — so the in-flight PATCH lands against text the operator has
+    // already been told was discarded.
+    const { rerender } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <TicketDetailsModal ticket={mockTicket()} isOpen onClose={jest.fn()} onSave={jest.fn()} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(editButton());
+    fireEvent.change(screen.getByLabelText('Criterion 1'), { target: { value: 'reworded' } });
+
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <TicketDetailsModal ticket={mockTicket()} isOpen onClose={jest.fn()} onSave={jest.fn()} isSaving />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+  });
+
+  it('ignores Escape while saving, at both levels', () => {
+    // `TicketDetailsModal.tsx:232-245` returns early on `isSaving`. Escape
+    // leaving edit mode mid-save nulls the draft under the request; Escape
+    // closing the dialog loses the only place the failure can be reported.
+    const onClose = jest.fn();
+    const { rerender } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <TicketDetailsModal ticket={mockTicket()} isOpen onClose={onClose} onSave={jest.fn()} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(editButton());
+    fireEvent.change(screen.getByLabelText('Criterion 1'), { target: { value: 'reworded' } });
+
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <TicketDetailsModal ticket={mockTicket()} isOpen onClose={onClose} onSave={jest.fn()} isSaving />
+      </QueryClientProvider>,
+    );
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(onClose).not.toHaveBeenCalled();
+    // Still editing, with the draft intact.
+    expect(screen.getByLabelText('Criterion 1')).toHaveValue('reworded');
+    expect(screen.getByRole('button', { name: 'Saving…' })).toBeInTheDocument();
+  });
+
+  it('keeps the criteria editor itself disabled so the draft cannot move mid-flight', async () => {
+    const { rerender } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <TicketDetailsModal ticket={mockTicket()} isOpen onClose={jest.fn()} onSave={jest.fn()} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(editButton());
+
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <TicketDetailsModal ticket={mockTicket()} isOpen onClose={jest.fn()} onSave={jest.fn()} isSaving />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByLabelText('Criterion 1')).toBeDisabled());
+    expect(screen.getByRole('button', { name: /add criterion/i })).toBeDisabled();
+  });
+});

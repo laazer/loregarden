@@ -38,8 +38,10 @@ _WORKTREE_LOCK_RE = re.compile(
 
 
 def _process_text(exc: subprocess.CalledProcessError) -> str:
-    stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
-    stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+    # isinstance: stdlib CalledProcessError output is str|bytes|None
+    stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ""  # py-org: allow-isinstance
+    # isinstance: stdlib CalledProcessError output is str|bytes|None
+    stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else ""  # py-org: allow-isinstance
     return (stderr or stdout or str(exc)).strip()
 
 

@@ -11,6 +11,7 @@ record goes through the survey's MCP tools.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from loregarden.api.operation_inputs import OperationBody
 from loregarden.api.operation_routes import refusal, run_rest_operation
 from loregarden.db.session import get_session
@@ -19,6 +20,11 @@ from loregarden.models.domain.survey_tables import SurveySource
 from loregarden.services.operations import OperationId
 from loregarden.services.operations.survey_queue import AddSourceResult
 from loregarden.services.reference_survey.bulk import BulkAddItem, enqueue_many
+from loregarden.services.reference_survey.delete import (
+    DeleteResult,
+    SourceIsReading,
+    delete_source,
+)
 from loregarden.services.reference_survey.discovery import (
     DiscoveryIn,
     DiscoveryView,
@@ -54,6 +60,7 @@ from loregarden.services.reference_survey.rereview import (
 from loregarden.services.reference_survey.schedule import ReviewNowIn, ReviewNowResult
 from loregarden.services.reference_survey.schemas import BulkSourceIn, SourceIn
 from loregarden.services.reference_survey.topics import TopicView, topic_list
+from loregarden.services.reference_survey.unserve import UnserveResult
 from pydantic import BaseModel, Field
 from sqlmodel import Session
 
@@ -240,6 +247,32 @@ def drop(source_id: str, body: DropRequest, session: Session = Depends(get_sessi
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@router.delete("/{source_id}", response_model=DeleteResult)
+def delete_library_source(source_id: str, session: Session = Depends(get_session)):
+    """Remove the source and its sixteen child tables, keeping every ticket its
+    passes wrote and the learnings recorded on them.
+
+    200 with what was destroyed, 404 for a source that is not there, and 409
+    when a pass of it is being read now.
+    """
+    try:
+        return delete_source(session, source_id)
+    except SourceIsReading as exc:
+        # A JSONResponse rather than an HTTPException, which serialises its body
+        # as exactly {"detail": ...}: the modal's note needs the sentence and
+        # the client's `readSourceDeleteRefusal` keys on the structured half
+        # being *present*, and one HTTPException carries only one of the two.
+        # The precedent is DELETE /api/studio/agents/{slug} (api/studio.py).
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(exc), "reading_pass": exc.reading_pass_detail},
+        )
+    except SurveyNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SurveyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/{source_id}/review-now", response_model=ReviewNowResult)
 def review_source_now(
     source_id: str, body: ReviewNowIn, session: Session = Depends(get_session)
@@ -301,6 +334,23 @@ def unlink(
             "action": SurveyQueueAction.UNLINK_INITIATIVE,
             "source_id": source_id,
             "initiative_id": initiative_id,
+        },
+        refusals=_INVALID,
+    )
+
+
+@router.delete("/{source_id}/workspaces/{workspace_slug}", response_model=UnserveResult)
+def unserve(
+    source_id: str, workspace_slug: str, session: Session = Depends(get_session)
+) -> UnserveResult:
+    """Stop the source serving a workspace; what it already gave that workspace stays."""
+    return run_rest_operation(
+        session,
+        OperationId.SURVEY_QUEUE,
+        {
+            "action": SurveyQueueAction.UNSERVE_WORKSPACE,
+            "source_id": source_id,
+            "workspace_slugs": [workspace_slug],
         },
         refusals=_INVALID,
     )

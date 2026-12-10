@@ -19,7 +19,7 @@ from loregarden.models.domain import (
     TicketState,
 )
 from loregarden.services.interruption_messages import ORCHESTRATION_LEASE_EXPIRED_PREFIX
-from loregarden.services.run_concurrency import subtree_orchestration_ids
+from loregarden.services.runs.run_concurrency import subtree_orchestration_ids
 from sqlmodel import Session, col, select
 
 #: Idle runs in a row on one ticket before it is held.

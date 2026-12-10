@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from loregarden.config import settings
+from loregarden.core.json_payload import as_object, as_text
 from loregarden.services.path_resolve import (
     detect_icloud_root,
     detect_mobile_documents_root,
@@ -51,12 +52,13 @@ def read_local_memory_config(repo_root: Path | None = None) -> dict[str, str]:
             exc_info=True,
         )
         return {}
-    if not isinstance(raw, dict):
+    stored = as_object(raw)
+    if stored is None:
         return {}
     out: dict[str, str] = {}
     for key in CONFIG_KEYS:
-        value = raw.get(key)
-        if isinstance(value, str):
+        value = as_text(stored.get(key))
+        if value is not None:
             out[key] = value.strip()
     if not out.get("obsidian_blogposts_subdir"):
         out["obsidian_blogposts_subdir"] = settings.obsidian_blogposts_subdir
@@ -103,7 +105,7 @@ def _validate_memory_config(payload: dict[str, Any]) -> dict[str, str]:
     cleaned: dict[str, str] = {}
     for key in CONFIG_KEYS:
         raw = payload.get(key, "")
-        cleaned[key] = raw.strip() if isinstance(raw, str) else str(raw or "").strip()
+        cleaned[key] = str(raw or "").strip()
 
     if cleaned["icloud_root"]:
         path = expand_path(cleaned["icloud_root"], repo_root=settings.repo_root)

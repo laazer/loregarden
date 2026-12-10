@@ -24,6 +24,12 @@ jest.mock("../../api/mergeQueueApi", () => ({
     queue: jest.fn().mockResolvedValue({ workspace_slug: "blobert", entries: [], head_id: null }),
   },
 }));
+jest.mock("../../api/canaryApi", () => ({
+  ...jest.requireActual("../../api/canaryApi"),
+  canaryApi: {
+    workspace: jest.fn().mockResolvedValue({ workspace_slug: "blobert", switch: "on", utc_hour: 7, nights: [] }),
+  },
+}));
 jest.mock("../../api/workspaceDashboardApi", () => ({
   ...jest.requireActual("../../api/workspaceDashboardApi"),
   workspaceDashboardApi: {

@@ -26,7 +26,7 @@ from pathlib import Path
 
 from loregarden.config import settings
 from loregarden.models.domain import AgentRun
-from loregarden.services.run_output_files import run_file_stem
+from loregarden.services.runs.run_output_files import run_file_stem
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

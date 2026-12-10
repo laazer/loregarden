@@ -43,9 +43,12 @@ def test_proposals_find_each_kind_and_write_nothing(db_session, memory, tmp_path
     )
     with frozen_clock("2020-01-01T00:00:00+00:00"):
         cold = _node(memory, "Forgotten note", "zzz qqq")
-    before = graph.db_path.stat().st_mtime_ns
-
-    found = curation.proposals(db_session, memory, WS)
+    with graph.connection() as observer:
+        # data_version moves when another connection commits; a WAL checkpoint,
+        # which changes the file's bytes and mtime but no row, does not move it.
+        before = observer.execute("PRAGMA data_version").fetchone()[0]
+        found = curation.proposals(db_session, memory, WS)
+        after = observer.execute("PRAGMA data_version").fetchone()[0]
 
     kinds = _kinds(found)
     assert (ProposalKind.GENERIC_TITLE, (legacy,)) in kinds
@@ -56,7 +59,7 @@ def test_proposals_find_each_kind_and_write_nothing(db_session, memory, tmp_path
     assert (ProposalKind.COLD, (cold,)) in kinds
     generic = next(p for p in found if p.kind is ProposalKind.GENERIC_TITLE)
     assert generic.suggested_title == "Pin the retry budget"
-    assert graph.db_path.stat().st_mtime_ns == before
+    assert after == before
 
 
 def test_learnings_that_contradict_are_never_proposed_as_duplicates(db_session, memory):

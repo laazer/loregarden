@@ -32,6 +32,7 @@ under an initiative.
 from __future__ import annotations
 
 import logging
+from enum import StrEnum
 from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
@@ -57,6 +58,18 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
+
+
+class Refresh(StrEnum):
+    """What bringing an integration branch up to its base did to it."""
+
+    #: The branch already held the base; nothing moved.
+    CURRENT = "current"
+    #: The base was merged in, as a new commit on the branch.
+    MERGED = "merged"
+    #: The base already held all the branch's work (a squash), so the branch
+    #: was moved to the base tip instead of merged (`_fast_forward_superseded`).
+    RESET = "reset"
 
 
 class IntegrationConflictError(TargetBranchError):
@@ -174,18 +187,24 @@ def refresh_integration_branch(
     through a squash merge: its conflict is with its own work, rewritten. That
     branch is moved to the base tip instead (`_fast_forward_superseded`).
     """
-    return _refresh_from_tips(
+    refreshed = refresh_from_tips(
         repo_root,
         read_branch_tips(repo_root, branch, base_branch),
         branch,
         base_branch,
         move=move,
     )
+    return refreshed is not Refresh.CURRENT
 
 
-def _refresh_from_tips(
+def refresh_from_tips(
     repo_root: Path, tips: BranchTips, branch: str, base_branch: str, *, move: MoveRef
-) -> bool:
+) -> Refresh:
+    """`refresh_integration_branch` from tips already read, saying how it moved.
+
+    Raises `IntegrationConflictError` when the branch cannot take the base and
+    holds work the base lacks, and `TargetBranchError` when git cannot merge.
+    """
     outcome = merge_tips(
         repo_root,
         tips,
@@ -203,10 +222,10 @@ def _refresh_from_tips(
                 outcome.sha[:12],
                 describe_signing(outcome.signed),
             )
-        return not outcome.already_contained
+        return Refresh.CURRENT if outcome.already_contained else Refresh.MERGED
     if outcome.conflicted:
         if _fast_forward_superseded(repo_root, tips, branch, base_branch, move=move):
-            return True
+            return Refresh.RESET
         raise IntegrationConflictError(branch, base_branch, outcome.conflicted_files)
     raise TargetBranchError(f"Cannot refresh {branch!r} from {base_branch!r}: {outcome.detail}")
 
@@ -316,7 +335,7 @@ def _refresh_or_merge(
             repo_root=repo_root,
         )
         tips = ensure_integration_branch(repo_root, target, base, move=create)
-        _refresh_from_tips(repo_root, tips, target, base, move=move)
+        refresh_from_tips(repo_root, tips, target, base, move=move)
         return
     except IntegrationConflictError as exc:
         if not merge_conflicts:
@@ -329,6 +348,4 @@ def _refresh_or_merge(
             raise
     # Merged: the refresh is a no-op now, unless the base moved again meanwhile,
     # which raises for the next dispatch rather than looping here.
-    _refresh_from_tips(
-        repo_root, read_branch_tips(repo_root, target, base), target, base, move=move
-    )
+    refresh_from_tips(repo_root, read_branch_tips(repo_root, target, base), target, base, move=move)

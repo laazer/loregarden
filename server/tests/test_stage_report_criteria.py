@@ -17,7 +17,7 @@ from unittest import mock
 
 import pytest
 from loregarden.agents import stage_report_stop_hook as hook
-from loregarden.agents.agent_hook_settings import stage_report_hook_settings
+from loregarden.agents.cli_hook_settings import stage_report_hook_settings
 from loregarden.config import settings
 from loregarden.mcp.caller import RUN_ID_ENV
 from loregarden.models.domain import (

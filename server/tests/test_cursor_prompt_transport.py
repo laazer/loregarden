@@ -30,7 +30,7 @@ from loregarden.agents.cli_adapters import (
     resolve_terminal_handoff_invocation,
 )
 from loregarden.agents.executors.agent_spawn import _under_env
-from loregarden.services.run_output_files import RunOutputPaths, wrap_for_files
+from loregarden.services.runs.run_output_files import RunOutputPaths, wrap_for_files
 
 #: The longest `tmux new-session` command accepted on this host, measured rather
 #: than read off a header: 16 000 characters went through and 20 000 came back

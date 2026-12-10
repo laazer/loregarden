@@ -12,7 +12,6 @@ import json
 from dataclasses import dataclass
 from enum import StrEnum
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     Artifact,
     CriterionDisposition,
@@ -22,6 +21,7 @@ from loregarden.models.domain import (
     TicketState,
     utcnow,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.evidence import ARTIFACT_KIND
 from loregarden.services.person_judgment import fact_problem, reason_problem
@@ -221,7 +221,7 @@ def record_delegation(
         raise ValueError("A criterion cannot be delegated to its own ticket")
     if text not in load_criteria(target.acceptance_criteria_json):
         raise ValueError(f"{target.external_id} does not carry {text!r} as a criterion")
-    if target.state in StateMachine.TERMINAL_TICKET_STATES and target.state is not TicketState.DONE:
+    if target.state in CLOSED_TICKET_STATES and target.state is not TicketState.DONE:
         raise ValueError(f"{target.external_id} is closed {target.state.value}; it will not do it")
     if not reason.strip():
         raise ValueError("A reason is required: say why this is another ticket's work.")
@@ -269,10 +269,7 @@ def delegation_gaps(session: Session, ticket: Ticket) -> list[CriterionGap]:
             gaps.append(
                 CriterionGap(text, GapKind.DELEGATE_LOST_IT, f"{name} no longer carries it")
             )
-        elif (
-            target.state in StateMachine.TERMINAL_TICKET_STATES
-            and target.state is not TicketState.DONE
-        ):
+        elif target.state in CLOSED_TICKET_STATES and target.state is not TicketState.DONE:
             gaps.append(
                 CriterionGap(
                     text,

@@ -37,8 +37,8 @@ from loregarden.services.capacity_errors import CapacityUnavailable
 from loregarden.services.capacity_line import renew_orchestration_lease, wait_while_line_moves
 from loregarden.services.docker_capacity import resolve_weights
 from loregarden.services.docker_leases import DockerReservation, release_lease, reserve
-from loregarden.services.run_cancellation import cancel_requested
-from loregarden.services.run_wait_log import RunWaitLog
+from loregarden.services.runs.run_cancellation import cancel_requested
+from loregarden.services.runs.run_wait_log import RunWaitLog
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)

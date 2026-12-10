@@ -41,7 +41,7 @@ from pathlib import Path
 
 import pytest
 from loregarden.config import resolved_database_path
-from loregarden.services.run_log_stream import format_stream_payload
+from loregarden.services.runs.run_log_stream import format_stream_payload
 from tests.repo_paths import OWN_CHECKOUT_ROOT, REPO_ROOT
 
 #: Mirror of `tool_call_line.CALL_LINE_ADAPTERS`, as adapter ids. A literal rather than an import

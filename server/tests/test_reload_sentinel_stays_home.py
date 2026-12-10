@@ -28,7 +28,7 @@ from loregarden.services.reload_sentinel_invariant import (
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
     branches_holding_the_sentinel,
 )
-from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.ticket_worktree import resolve_execution_root
 from sqlmodel import Session
 from tests.worktree_helpers import git, make_repo

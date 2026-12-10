@@ -19,6 +19,10 @@ import { LegacyInstancesRedirect, WorkspacesPage } from "../WorkspacesPage";
 
 jest.mock("../../api/client");
 
+jest.mock("../../api/canaryApi", () => ({
+  ...jest.requireActual("../../api/canaryApi"),
+  canaryApi: { list: jest.fn().mockResolvedValue([]), workspace: jest.fn() },
+}));
 jest.mock("../../api/localInstancesApi", () => ({
   localInstancesApi: {
     list: jest.fn(),

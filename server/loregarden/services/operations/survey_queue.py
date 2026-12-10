@@ -12,7 +12,7 @@ now has one handler, and the rule that differs by caller is the caller's:
   proposal waits for a person's card in the inbox (`enqueue_source`).
 - **Who linked an initiative** is "operator" over REST and "agent" otherwise.
 
-The page offers enqueue, the initiative links, the upstream check, review-now
+The page offers enqueue, the initiative links, unlinking a workspace, the upstream check, review-now
 and the auto re-review switch; `list`, `status`, `coverage` and `request_pass`
 are an agent's (the page reads `library_list` and `library_detail`).
 """
@@ -55,6 +55,7 @@ from loregarden.services.reference_survey.rereview import set_excluded
 from loregarden.services.reference_survey.research_library import link_enqueued
 from loregarden.services.reference_survey.schedule import ReviewNowIn, review_now
 from loregarden.services.reference_survey.schemas import EntryAreaIn, PassRequestIn, SourceIn
+from loregarden.services.reference_survey.unserve import unserve_workspaces
 from loregarden.services.reference_survey.upstream import check_upstream_by_id
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
@@ -76,7 +77,8 @@ class SurveyQueueCall(BaseModel):
     # enqueue
     workspace_slugs: list[str] = []
     """enqueue: every workspace whose backlog the source should answer; the first is home. A URL
-    already known gains these workspaces instead of a second survey.
+    already known gains these workspaces instead of a second survey. unserve_workspace: the
+    workspaces it should stop serving (what it already gave them stays; it keeps one at least).
     """
     kind: SurveySourceKind | None = None
     """enqueue: what the source is."""
@@ -240,6 +242,10 @@ def _unlink(session: Session, call: SurveyQueueCall, _caller: Caller) -> Answere
     return _same(unlink_initiative(session, call.source_id, call.initiative_id))
 
 
+def _unserve(session: Session, call: SurveyQueueCall, _caller: Caller) -> Answered:
+    return _same(unserve_workspaces(session, call.source_id, call.workspace_slugs))
+
+
 def _check_upstream(session: Session, call: SurveyQueueCall, _caller: Caller) -> Answered:
     return _same(library_row(session, check_upstream_by_id(session, call.source_id)))
 
@@ -275,6 +281,7 @@ _ACTIONS: dict[SurveyQueueAction, _Handler] = {
     SurveyQueueAction.COVERAGE: _coverage,
     SurveyQueueAction.LINK_INITIATIVE: _link,
     SurveyQueueAction.UNLINK_INITIATIVE: _unlink,
+    SurveyQueueAction.UNSERVE_WORKSPACE: _unserve,
     SurveyQueueAction.CHECK_UPSTREAM: _check_upstream,
     SurveyQueueAction.REVIEW_NOW: _review_now,
     SurveyQueueAction.SET_AUTO_REREVIEW: _set_auto_rereview,

@@ -12,7 +12,6 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.core.state_machine import StateMachine
 from loregarden.core.workflow_terminal import find_terminal_stage
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
@@ -27,6 +26,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.external_harness import (
     _FINISHED_MESSAGE,
@@ -42,11 +42,11 @@ from loregarden.services.oversized_ticket_split import (
     TICKET_SPLIT_CLI_PROFILE,
     split_child_type,
 )
-from loregarden.services.run_interruption import (
+from loregarden.services.runs.run_interruption import (
     INTERRUPTED_RUN_MESSAGE,
     SUPERSEDED_RUN_MESSAGE,
 )
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     fail_interrupted_runs,
 )
@@ -420,7 +420,7 @@ def test_a_state_locked_ticket_still_reports_its_finished_workflow(db_session: S
     view = begin_external_stage(db_session, orch_run)
 
     db_session.refresh(ticket)
-    assert ticket.state not in StateMachine.TERMINAL_TICKET_STATES
+    assert ticket.state not in CLOSED_TICKET_STATES
     assert view.runs == []
     assert view.message == _FINISHED_MESSAGE
 

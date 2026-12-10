@@ -23,7 +23,7 @@ from loregarden.services.cli_settings import (
     weak_mcp_model_warning,
 )
 from loregarden.services.provider_fallback import RuntimeChoice, switch_note
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.symbol_map import RefreshReport
 
 logger = logging.getLogger(__name__)

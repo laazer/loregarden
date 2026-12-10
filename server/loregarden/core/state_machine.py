@@ -2,7 +2,8 @@ import json
 from dataclasses import dataclass
 from typing import cast
 
-from loregarden.models.domain import StageStatus, TicketState, WorkflowStageDef
+from loregarden.core.json_payload import objects_in
+from loregarden.models.domain import StageStatus, WorkflowStageDef
 
 
 @dataclass(frozen=True)
@@ -26,8 +27,6 @@ class StateMachine:
     of stages or children, which is the distinction the table could not express.
     """
 
-    TERMINAL_TICKET_STATES = frozenset({TicketState.DONE, TicketState.WONT_DO})
-
     @staticmethod
     def parse_stages(stages_json: str) -> list[WorkflowStageDef]:
         raw = json.loads(stages_json or "[]")
@@ -35,8 +34,7 @@ class StateMachine:
 
     @staticmethod
     def parse_transitions(transitions_json: str) -> list[dict[str, str]]:
-        raw = json.loads(transitions_json or "[]")
-        return [item for item in raw if isinstance(item, dict)]
+        return objects_in(json.loads(transitions_json or "[]"))
 
     @staticmethod
     def _ordered_keys(stages: list[WorkflowStageDef]) -> list[str]:

@@ -93,7 +93,7 @@ class WorkflowExitAction(SQLModel):
         return payload
 
     def __eq__(self, other: object) -> bool:
-        if isinstance(other, dict):  # py-org: allow-isinstance
+        if isinstance(other, dict):  # py-org: allow-isinstance - __eq__ against any object
             return self.model_dump(mode="json") == other
         return super().__eq__(other)
 
@@ -124,6 +124,7 @@ class ExitActionsStage(SQLModel):
         # gate — indistinguishable afterwards from one a person approved.
         # Migration 0138 rewrites every persisted stage; anything that still
         # carries the flag is a writer this change missed, and must fail loudly.
+        # isinstance: pydantic before-validator receives raw input
         if isinstance(data, dict) and "gate_required" in data:  # py-org: allow-isinstance
             raise ValueError(
                 "gate_required was replaced by exit_actions_enabled/exit_actions "

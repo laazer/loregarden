@@ -334,7 +334,7 @@ def test_orchestration_start_run_allowed_while_triage_active(client: TestClient,
 
 
 def test_triage_run_excluded_from_list_runs(client: TestClient, db_session):
-    from loregarden.services.run_service import RunService
+    from loregarden.services.runs.run_service import RunService
 
     ticket_id = _ticket_id(client)
     _seed_active_run(client, ticket_id, agent_id="triage", status=RunStatus.RUNNING)

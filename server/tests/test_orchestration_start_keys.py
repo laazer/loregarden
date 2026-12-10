@@ -35,8 +35,8 @@ from loregarden.services.parallel_queue import claim_free_slot, release_slot
 from loregarden.services.queue_admission import QueueAdmissionService, Reservation
 from loregarden.services.queue_dispatch import LaneDispatch
 from loregarden.services.queue_lanes import QueueLaneService
-from loregarden.services.run_concurrency import ORCHESTRATION_LEASE
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_concurrency import ORCHESTRATION_LEASE
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     settle_expired_orchestration_leases,
 )

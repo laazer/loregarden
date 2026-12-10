@@ -2,21 +2,25 @@
 
 An overlap with an in-flight sibling is ordered when the ticket claims its
 files (`services.sibling_overlap_order`): the ticket waits for the sibling.
-What is left for a person is a sibling whose edge was refused for a reason
-other than a loop; the stage parks with the question and the refusal:
+Two things are left for a person. A sibling whose edge was refused for a reason
+other than a loop, and — since this ticket's repair — a check that could not be
+run at all, which used to dispatch the stage on an empty result. Either way the
+stage parks with the question and what is known:
 
 - **Run anyway** (approve) arms the park's one-shot waiver, as every park does.
 - **Wait** (reject) links the ticket to wait for each sibling that does not
-  already wait for it (`sibling_overlap_resolution.wait_for_siblings`).
+  already wait for it (`sibling_overlap_resolution.wait_for_siblings`). An
+  unavailable check names no sibling, so there is nothing to wait for and the
+  way out is to order the siblings by hand, or to retry the check.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from loregarden.models.domain import AgentRun, Approval, Ticket
-from loregarden.models.domain.path_claim_enums import StageParkReason
-from loregarden.services.path_claims import SiblingOverlap
+from loregarden.models.domain.path_claim_enums import ClaimDropReason, StageParkReason
+from loregarden.services.path_claims import SiblingOverlap, describe_drops
 from loregarden.services.sibling_overlap_order import RefusedOrder
 from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
 from loregarden.services.stage_parking import park_stage
@@ -27,9 +31,21 @@ MAX_PATHS_SHOWN = 5
 
 
 def park_for_sibling_overlap(
-    session: Session, *, run: AgentRun, ticket: Ticket, refused: Sequence[RefusedOrder]
+    session: Session,
+    *,
+    run: AgentRun,
+    ticket: Ticket,
+    refused: Sequence[RefusedOrder] = (),
+    drops: Mapping[ClaimDropReason, int] | None = None,
 ) -> Approval:
-    """Park ``run``'s stage on the siblings that could not be ordered, saying why."""
+    """Park ``run``'s stage on the overlap it could not settle by itself, saying why.
+
+    With ``drops``, the check itself could not be run: the park names the typed
+    cause the read carried and the two ways out. Without them, it names the
+    siblings whose ordering edge was refused.
+    """
+    if drops:
+        return _park_unavailable(session, run=run, ticket=ticket, drops=drops)
     overlaps = [r.overlap for r in refused]
     names = ", ".join(o.sibling.external_id for o in overlaps)
     lines = [
@@ -53,6 +69,39 @@ def park_for_sibling_overlap(
         run=run,
         ticket=ticket,
         title=f"{ticket.external_id} overlaps {names} on the same files",
+        impact="\n".join(lines),
+        reason=StageParkReason.SIBLING_OVERLAP,
+        payload_json=payload.model_dump_json(),
+    )
+
+
+def _park_unavailable(
+    session: Session, *, run: AgentRun, ticket: Ticket, drops: Mapping[ClaimDropReason, int]
+) -> Approval:
+    """Park because the overlap check could not be run, naming the cause it carried.
+
+    Before this, the same failure dispatched the stage: the check returned an
+    empty ordering, which reads exactly like a clear lane. The two ways out are
+    the ones the UX record fixes, and there is no third.
+    """
+    lines = [
+        f"The check that finds open tickets claiming the files {ticket.external_id} is "
+        f"about to write could not be run: {describe_drops(drops)}.",
+        "",
+        "So nothing can say whether a sibling in this landing tree is about to write the "
+        "same files, and whichever of them lands second would conflict. An unread answer "
+        "is not an empty one, which is why the stage is here rather than running.",
+        "",
+        "Two ways out: order the siblings by hand (link this ticket to wait for them on "
+        "the ticket page) and release the stage, or retry the check — approve this to run "
+        "the stage anyway, and the check runs again on the next dispatch.",
+    ]
+    payload = SiblingOverlapPark(sibling_ids=[], sibling_external_ids=[])
+    return park_stage(
+        session,
+        run=run,
+        ticket=ticket,
+        title=f"{ticket.external_id}: the sibling file-claim check could not be run",
         impact="\n".join(lines),
         reason=StageParkReason.SIBLING_OVERLAP,
         payload_json=payload.model_dump_json(),

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from loregarden.models.domain import RunStatus
 from loregarden.services.cli_auth_errors import format_agent_unavailable
-from loregarden.services.run_completion import run_usage_limit
+from loregarden.services.runs.run_completion import run_usage_limit
 from loregarden.services.usage_limits import (
     detect_usage_limit,
     format_usage_limit_hint,

@@ -222,7 +222,13 @@ def _prepare(
         return _Prepared(subject, failure=_cut_failure(branch, config, cut))
     try:
         section = tree_ux_section(
-            session, repo_root, ticket, branch=branch, base_sha=base_sha, head_sha=cut.sha
+            session,
+            repo_root,
+            ticket,
+            branch=branch,
+            base_sha=base_sha,
+            head_sha=cut.sha,
+            tip=tip,
         )
     except RuntimeError as exc:
         return _Prepared(

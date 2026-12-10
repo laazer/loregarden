@@ -30,10 +30,10 @@ from loregarden.models.domain import (
     StudioWorkflow,
     StudioWorkflowStage,
     Ticket,
-    TicketState,
     WorkflowInstance,
     WorkflowTemplate,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.studio_drift import (
     StageFieldDrift,
     StrandedInstances,
@@ -116,7 +116,7 @@ def stranded_instances(
         .where(
             col(WorkflowInstance.template_id) == template.id,
             col(WorkflowInstance.template_version).is_(None),
-            col(Ticket.state).not_in([TicketState.DONE, TicketState.WONT_DO]),
+            col(Ticket.state).not_in(CLOSED_TICKET_STATES),
             col(WorkflowInstance.current_stage_key).in_(removed_keys),
         )
     ).all()

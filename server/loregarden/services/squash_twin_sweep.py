@@ -18,19 +18,18 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.models.domain import AgentRun, OrchestrationRun, Ticket, TicketState, Workspace
+from loregarden.models.domain import AgentRun, OrchestrationRun, Ticket, Workspace
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES, UNFINISHED_RUN_STATUSES
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.branch_takes_target import record_twin
 from loregarden.services.git_merge_noco import SquashTwin, read_branch_tips, squash_twin
-from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES, LIVE_RUN_STATUSES
+from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.target_branch import TargetBranchError, target_branch_name
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
-
-_CLOSED = (TicketState.DONE, TicketState.WONT_DO)
 
 
 @dataclass(frozen=True)
@@ -49,13 +48,13 @@ def twinned_branches(session: Session, *, ticket_id: str | None = None) -> list[
     A repository git cannot read is logged and skipped, never answered as clean
     for the rest: one broken checkout must not hide the others.
     """
-    live_runs = select(AgentRun.ticket_id).where(col(AgentRun.status).in_(LIVE_RUN_STATUSES))
+    live_runs = select(AgentRun.ticket_id).where(col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES))
     live_orchestrations = select(OrchestrationRun.ticket_id).where(
         col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES)
     )
     query = select(Ticket).where(
         col(Ticket.workspace_id).is_not(None),
-        col(Ticket.state).not_in(_CLOSED),
+        col(Ticket.state).not_in(CLOSED_TICKET_STATES),
         col(Ticket.id).not_in(live_runs),
         col(Ticket.id).not_in(live_orchestrations),
     )

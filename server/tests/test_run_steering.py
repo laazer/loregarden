@@ -16,7 +16,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import cli_settings
-from loregarden.services.run_steering import (
+from loregarden.services.runs.run_steering import (
     MAX_MESSAGE_CHARS,
     POLL_INTERVAL_SECONDS,
     pending_messages,
@@ -372,7 +372,7 @@ def test_a_run_with_no_transport_keeps_the_answer_it_has_today(db_session: Sessi
 
 def test_the_steerable_adapters_set_is_unchanged(db_session: Session):
     """AC34's scope line: the refusal string only, no delivery mechanism."""
-    from loregarden.services.run_steering import STEERABLE_ADAPTERS
+    from loregarden.services.runs.run_steering import STEERABLE_ADAPTERS
 
     assert STEERABLE_ADAPTERS == frozenset({"claude"})
 

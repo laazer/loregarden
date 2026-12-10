@@ -26,7 +26,7 @@ from loregarden.agents.executors import print_mode
 from loregarden.agents.executors.print_mode import run_print_mode
 from loregarden.config import settings
 from loregarden.models.domain import RunStatus
-from loregarden.services.run_errors import RunTimeoutKind
+from loregarden.services.runs.run_errors import RunTimeoutKind
 from sqlmodel import Session
 
 

@@ -36,13 +36,13 @@ ENOTFOUND_STDOUT = (
 
 @pytest.fixture(name="offline")
 def offline_fixture():
-    with patch("loregarden.services.run_completion.provider_reachable", return_value=False):
+    with patch("loregarden.services.runs.run_completion.provider_reachable", return_value=False):
         yield
 
 
 @pytest.fixture(name="online")
 def online_fixture():
-    with patch("loregarden.services.run_completion.provider_reachable", return_value=True):
+    with patch("loregarden.services.runs.run_completion.provider_reachable", return_value=True):
         yield
 
 

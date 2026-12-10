@@ -56,8 +56,8 @@ from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
     rework_reroute_count,
 )
-from loregarden.services.run_failure import CHECKOUT_FAILED_PREFIX
-from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.runs.run_failure import CHECKOUT_FAILED_PREFIX
+from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.stage_report import (
     StageReport,
     is_transient_failure,

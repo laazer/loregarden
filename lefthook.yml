@@ -143,6 +143,10 @@ pre-commit:
             # Python branch moves outside integration_branch_moves
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
             run: bash .lefthook/scripts/server_python.sh .lefthook/scripts/py_ref_writers_check.py {staged_files}
+          - name: py-one-home
+            # Python copies of a shared mechanism outside its one home
+            glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
+            run: bash .lefthook/scripts/server_python.sh .lefthook/scripts/py_one_home_check.py {staged_files}
           - name: py-mypy
             # Python (mypy, staged files)
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"

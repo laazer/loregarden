@@ -28,6 +28,7 @@ from loregarden.services.baxter_chat_run_service import (
 )
 from loregarden.services.baxter_chat_scope import ChatOwner, NoGlobalChatHostError
 from loregarden.services.baxter_chat_service import (
+    ChatSessionHasUnpublishedCommits,
     ChatSessionHasUnpublishedWork,
     chat_session_snapshot,
     chat_session_summary,
@@ -223,11 +224,26 @@ def rename_baxter_chat_session(
 @router.delete("/sessions/{session_id}")
 @global_router.delete("/sessions/{session_id}")
 def remove_baxter_chat_session(
-    session_id: str, owner: ChatOwner = _OWNED, session: Session = _DB
+    session_id: str,
+    owner: ChatOwner = _OWNED,
+    session: Session = _DB,
+    confirm_unpublished: bool = False,
 ) -> dict:
     chat_session = _chat_session(session, owner, session_id)
     try:
-        delete_chat_session(session, chat_session)
+        delete_chat_session(session, chat_session, confirm_unpublished=confirm_unpublished)
+    except ChatSessionHasUnpublishedCommits as exc:
+        # Structured, so the client can ask in a dialog naming the branch, and
+        # resend with `confirm_unpublished=true` if the operator goes ahead.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "unpublished_commits",
+                "message": str(exc),
+                "branch": exc.unpublished.branch,
+                "commits": exc.unpublished.commits,
+            },
+        ) from exc
     except ChatSessionHasUnpublishedWork as exc:
         # 409, not 500: the thread is deletable once the operator has dealt with
         # the work, and the message says where it is.

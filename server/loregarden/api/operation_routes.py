@@ -33,7 +33,7 @@ from loregarden.services.operations.review_operations import CaptureNotFound
 from loregarden.services.operations.ticket_lists import ArtifactNotFound
 from loregarden.services.organization_gate_service import UnknownWorkspaceError
 from loregarden.services.pull_request_merge import MergeFailed, MergeRefused
-from loregarden.services.run_resolution import RunNotFound
+from loregarden.services.runs.run_resolution import RunNotFound
 from loregarden.services.ticket_dependencies import DependencyCycleError
 from loregarden.services.ticket_growth_guard import SizeCapError
 from loregarden.services.ticket_ids import TicketNotFound

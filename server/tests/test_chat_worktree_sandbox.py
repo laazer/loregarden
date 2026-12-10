@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import shutil
 from pathlib import Path
 from unittest import mock
 
@@ -30,7 +31,9 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.services.agent_turn_runner import AgentTurnRequest, _resolve_turn_root
+from loregarden.services.baxter_chat_branch import chat_branch_view
 from loregarden.services.baxter_chat_service import (
+    ChatSessionHasUnpublishedCommits,
     ChatSessionHasUnpublishedWork,
     delete_chat_session,
 )
@@ -368,6 +371,63 @@ def test_an_unreadable_status_is_reported_rather_than_read_as_clean(
     assert outcome.as_note() != ""
 
 
+def _agent_commits_in_thread_tree(session, workspace, chat_session) -> tuple[AgentRun, Path]:
+    """A turn whose agent committed its own work, leaving the tree clean."""
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "repro.py").write_text("x = 1\n")
+    git(root, "add", "repro.py")
+    git(root, "commit", "-qm", "the agent's own commit")
+    return run, root
+
+
+def test_work_the_agent_committed_itself_is_reported_not_swallowed(
+    session, workspace, chat_session, monkeypatch
+):
+    """A clean tree is not "nothing happened": the commit is stranded on a local
+    branch until something pushes it, so the note names it."""
+    run, _root = _agent_commits_in_thread_tree(session, workspace, chat_session)
+    monkeypatch.setattr(
+        "loregarden.services.chat_publish.resolve_git_automation",
+        lambda _workspace: _publish_config(commit=False),
+    )
+
+    outcome = publish_chat_turn(session, run.id, chat_session, workspace)
+
+    assert outcome.dirty is False
+    assert outcome.unpublished_commits == 1
+    note = outcome.as_note()
+    assert chat_session_branch(chat_session) in note
+    assert "1 commit" in note
+    assert "not pushed" in note
+
+
+def test_work_the_agent_committed_itself_is_pushed_when_the_policy_pushes(
+    session, workspace, chat_session, repo, tmp_path, monkeypatch
+):
+    remote = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", "-q", str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    run, root = _agent_commits_in_thread_tree(session, workspace, chat_session)
+    monkeypatch.setattr(
+        "loregarden.services.chat_publish.resolve_git_automation",
+        lambda _workspace: _publish_config(commit=True, push=True),
+    )
+
+    outcome = publish_chat_turn(session, run.id, chat_session, workspace)
+
+    assert outcome.automation is not None and outcome.automation.ok, outcome.automation
+    branch = chat_session_branch(chat_session)
+    head = git(root, "rev-parse", "HEAD").stdout.strip()
+    assert git(remote, "rev-parse", branch).stdout.strip() == head
+    assert "Published" in outcome.as_note()
+
+    # Once pushed, the next turn that changes nothing has nothing to say.
+    later = _run(session, workspace, code="r2")
+    resolve_chat_execution_root(session, later, chat_session, workspace)
+    assert publish_chat_turn(session, later.id, chat_session, workspace).as_note() == ""
+
+
 def test_a_turn_with_no_run_has_nothing_to_publish(session, workspace, chat_session):
     assert publish_chat_turn(session, "", chat_session, workspace) is None
 
@@ -400,6 +460,31 @@ def test_deleting_a_thread_removes_its_published_worktree(session, workspace, ch
 
     assert not root.is_dir()
     assert session.get(BaxterChatSession, chat_session.id) is None
+
+
+def test_deleting_a_thread_with_unlanded_commits_asks_first(session, workspace, chat_session):
+    """The branch survives the delete, but nothing names it afterwards, so the
+    operator is asked, with the branch and the count, before anything goes."""
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    (root / "repro.py").write_text("x = 1\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "the agent's own commit")
+
+    with pytest.raises(ChatSessionHasUnpublishedCommits) as refused:
+        delete_chat_session(session, chat_session)
+
+    assert refused.value.unpublished.branch == chat_session_branch(chat_session)
+    assert refused.value.unpublished.commits == 1
+    assert root.is_dir()
+    assert session.get(BaxterChatSession, chat_session.id) is not None
+
+    delete_chat_session(session, chat_session, confirm_unpublished=True)
+
+    assert not root.is_dir()
+    assert session.get(BaxterChatSession, chat_session.id) is None
+    # The branch itself is kept: `git` raises if it is gone.
+    git(workspace.repo_path, "rev-parse", "--verify", chat_session_branch(chat_session))
 
 
 def test_deleting_a_thread_with_uncommitted_work_refuses_and_says_where(
@@ -1404,8 +1489,10 @@ def test_an_unresolvable_workspace_refuses_the_delete_in_todays_words(
     git(root, "commit", "-q", "-m", "committed by the turn")
     monkeypatch.setattr(worktree_lifecycle, "_service_for", lambda *_args: None)
 
+    # The commit is unlanded, so the operator has already answered the
+    # unpublished-commits question; this test is about the hold after it.
     with pytest.raises(ChatSessionHasUnpublishedWork) as caught:
-        delete_chat_session(session, chat_session)
+        delete_chat_session(session, chat_session, confirm_unpublished=True)
 
     detail = str(caught.value)
     assert "unpublished work" in detail
@@ -1711,3 +1798,44 @@ def test_release_chat_worktree_distinguishes_a_premise_from_a_failure_from_a_par
     assert failed is not None
     assert failed.outcome.refusal is worktree_lifecycle.RemovalFailure.CLEANUP_FAILED
     assert failed.outcome.parked_path == parked
+
+
+def test_the_changes_card_view_counts_commits_and_what_is_pushed(
+    session, workspace, chat_session, repo, tmp_path
+):
+    """Fresh, committed, then pushed: the three answers the Changes card shows."""
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    fresh = chat_branch_view(session, chat_session)
+    assert fresh is not None
+    assert (fresh["workspace_slug"], fresh["commits_ahead"], fresh["unpushed_commits"]) == (
+        "proj",
+        0,
+        0,
+    )
+
+    (root / "work.txt").write_text("x\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "the agent's own commit")
+    committed = chat_branch_view(session, chat_session)
+    assert (committed["commits_ahead"], committed["unpushed_commits"]) == (1, 1)
+
+    remote = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", "-q", str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    git(root, "push", "-q", "origin", chat_session_branch(chat_session))
+    pushed = chat_branch_view(session, chat_session)
+    assert (pushed["commits_ahead"], pushed["unpushed_commits"]) == (1, 0)
+
+
+def test_the_changes_card_view_says_unknown_rather_than_zero_when_the_tree_is_gone(
+    session, workspace, chat_session
+):
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    shutil.rmtree(root)
+
+    view = chat_branch_view(session, chat_session)
+    assert view is not None
+    assert view["commits_ahead"] is None
+    assert view["unpushed_commits"] is None

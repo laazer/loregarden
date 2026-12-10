@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from loregarden.db.closed_workflow_guard import (
-    CLOSED_STATES,
     OPEN_STAGE_STATUSES,
     open_stage_keys,
     settle_closed_workflow,
 )
 from loregarden.models.domain import Ticket, WorkflowInstance
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ def open_workflows(session: Session) -> list[OpenWorkflow]:
     rows = session.exec(
         select(Ticket, WorkflowInstance)
         .join(WorkflowInstance, col(WorkflowInstance.ticket_id) == col(Ticket.id))
-        .where(col(Ticket.state).in_(CLOSED_STATES))
+        .where(col(Ticket.state).in_(CLOSED_TICKET_STATES))
     ).all()
     found: list[OpenWorkflow] = []
     for ticket, instance in rows:
