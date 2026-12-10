@@ -299,6 +299,10 @@ export const BASELINE: readonly BaselineEntry[] = [
     reason: "tabbable",
   },
   {
+    selector: ".fanout-attempt__summary",
+    reason: "tabbable",
+  },
+  {
     selector: ".terminal-tabs",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <button> components/TerminalWorkspace.tsx:142",

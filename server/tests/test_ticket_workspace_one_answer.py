@@ -151,8 +151,14 @@ MIN_FILES_SCANNED = 500
 #: `AgentRun` receiver (not nullable), became one `selected_run_adapter` in
 #: `services/exit_action_ledger.py`. The other 39 are unchanged, so this is package
 #: shrinkage, not reach.
+#: 41 on `worktree-agent-a16448ac20978f776` (2026-12-10): one site added,
+#: `services/fanout_attempt_invariant.remove_spare_attempt_trees`'s
+#: `session.get(Workspace, group.workspace_id)` on a `StageFanoutGroup` receiver
+#: (`workspace_id: str`, `models/domain/tables.py`, not nullable), the invariant
+#: repair reopening the group's repository to remove a spare attempt tree. The
+#: other 40 are unchanged, so this is package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 40
+NON_NULLABLE_RECEIVER_LOOKUPS = 41
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and
