@@ -96,7 +96,7 @@ LATEST_UX_ANSWERS_IS_READABLE = Invariant(
     detect=unreadable_latest_records,
     repair=None,
     reentry=InvariantReentry.EXPECTED,
-    since=date(2026, 12, 9),
+    since=date(2026, 12, 10),
     expected_because=(
         "a validator tightening the way lg-carry-product-885 did enters this state "
         "legitimately, over rows written before the rule existed; no writer skipped a guard"

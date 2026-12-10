@@ -676,14 +676,67 @@ def _stored_rows(session: Session, ticket: Ticket) -> Sequence[Artifact]:
     ).all()
 
 
+def stored_body(artifact: Artifact) -> dict[str, object] | None:
+    """``artifact``'s stored body as a JSON object, or None when it is not one.
+
+    **The ONE place this column is parsed.** `content_json` is free text and
+    nothing on the table constrains it, so every question asked of a stored row
+    — what revision it claims, whether the shadow invariant's repair can copy
+    it forward — is asked through here. Two independent `json.loads` over one
+    column is how `raw_revision` came to be total against an enumerated list of
+    exceptions while `stored_body` was total against a closed shape: the second
+    catalogue missed `OverflowError`, and an `ArithmeticError` out of the rank
+    key passes every catch site, all of which catch `ValueError`
+    (lg-carry-product-3026 R3).
+
+    A fresh dict rather than the parsed object, so a caller may assign into it
+    without editing anything shared — `restore_newest_design_output` copies a
+    body forward and moves only `revision`, and a body that is not a JSON
+    object cannot take that assignment. Making the rank key total
+    (lg-carry-product-3026 R6) widened that detector over bodies the repair
+    still could not read, so the raise moved from the detector to the repair —
+    onto the reconcile timer, after `run_invariant` had already written the
+    re-entry finding (lg-carry-product-3228). Asking here, once, is what keeps
+    the two halves from parting.
+    """
+    try:
+        # Narrowed to the two failures a parse of this column has: `json.loads`
+        # raises ValueError on a body that is not JSON, and `{**x}` raises
+        # TypeError on JSON that is not an object (a list, a string, a number,
+        # null). Both mean "there is no object here", which is None. Nothing
+        # beyond the parse happens inside the `try`, which is what keeps this
+        # list closed — see `raw_revision` for the hole that opened when a
+        # coercion sat in here too.
+        return {**json.loads(artifact.content_json or "{}")}
+    # py-silent: allow - the answer IS the return value, not a swallow: None
+    # means "not a JSON object", which every caller branches on. Nothing is
+    # lost either — the row is handed to `latest_ux_answers_is_readable`, which
+    # reports it on every pass with the act that clears it.
+    except (ValueError, TypeError):
+        return None
+
+
 def raw_revision(artifact: Artifact) -> int:
     """The revision ``artifact`` CLAIMS, read from its stored body without trusting it.
 
-    Total by construction, and that is the whole point: ranking runs over rows
-    the model refuses, so a body that is not JSON, JSON that is not an object,
-    or a `revision` that is not a number must each answer 0 rather than throw.
-    A rank key that raises only moves the outage one layer down, where no catch
-    site is watching for it.
+    Total, and total by SHAPE rather than by a list of exceptions: the body is
+    parsed once by `stored_body`, and the stored value is then READ, not
+    coerced. Anything that is not an `int` claims nothing, which is 0 — a body
+    that is not JSON, JSON that is not an object, and a `revision` that is a
+    float, a numeric string, a bool or `null` all answer 0. Ranking runs over
+    rows the model refuses, so a rank key that raises only moves the outage one
+    layer down, where no catch site is watching for it.
+
+    `int()` used to do this job and it was wrong twice over. It RAISED on a
+    `revision` of `1e400` — valid RFC 8259 JSON, which `json.loads` makes
+    `float('inf')` and `int` refuses with `OverflowError`, an `ArithmeticError`
+    that no catch site holds (every one of them catches `ValueError`), so it
+    escaped all four readers, refused the re-record remedy through
+    `next_ux_revision`, and killed both reconcile detectors on the periodic
+    pass. And where it did not raise it INVENTED: `2.7` ranked 2, `"3"` ranked
+    3, `True` ranked 1 — revisions no row ever claimed. `type(...) is int`, not
+    `isinstance`, because `isinstance(True, int)` is True and a bool claims no
+    revision either.
 
     0 is the right default in both directions: every row stored today carries no
     `revision` at all, and the amendment's first write is `revision + 1`.
@@ -693,49 +746,9 @@ def raw_revision(artifact: Artifact) -> int:
     keys: `latest_ux_answers` ranks `(revision, created_at)` while `_shadowed`
     ranks `(created_at, revision)` precisely to detect the two disagreeing.
     """
-    try:
-        # Narrow by failure, not by shape: `json.loads` raises ValueError on a
-        # body that is not JSON, `.get` raises AttributeError on JSON that is
-        # not an object, and `int` raises ValueError or TypeError on a revision
-        # that is not a number. Each means "this row claims nothing", which is 0.
-        return int(json.loads(artifact.content_json or "{}").get("revision", 0))
-    # py-silent: allow - totality IS the contract here, and the reason is in the
-    # docstring: the rank key runs over rows the model refuses, so a body that
-    # claims no readable revision claims 0. The row is not lost — it stays a
-    # candidate, and if it wins, `_validated` raises naming it, which is the
-    # report. `latest_ux_answers_is_readable` reports the same row on the timer.
-    except (ValueError, TypeError, AttributeError):
-        return 0
-
-
-def stored_body(artifact: Artifact) -> dict[str, object] | None:
-    """``artifact``'s stored body as a JSON object, or None when it is not one.
-
-    The question a WRITER over a stored row has to ask, where `raw_revision`
-    asks the reader's: `newest_design_output_is_read`'s repair copies this body
-    forward and assigns `revision` into the copy, and a body that is not a JSON
-    object cannot take that assignment. Making the rank key total
-    (lg-carry-product-3026 R6) widened that detector over bodies the repair
-    still could not read, so the raise moved from the detector to the repair —
-    onto the reconcile timer, after `run_invariant` had already written the
-    re-entry finding (lg-carry-product-3228). Asking here, once, is what keeps
-    the two halves from parting.
-
-    A fresh dict rather than the parsed object, so the caller may assign into it
-    without editing anything shared.
-    """
-    try:
-        # Narrow by failure, as `raw_revision` does: `json.loads` raises
-        # ValueError on a body that is not JSON, and `{**x}` raises TypeError on
-        # JSON that is not an object (a list, a string, a number, null). Both
-        # mean "there is no object here to copy forward", which is None.
-        return {**json.loads(artifact.content_json or "{}")}
-    # py-silent: allow - the answer IS the return value, not a swallow: None
-    # means "not a JSON object", which every caller branches on. Nothing is
-    # lost either — the row is handed to `latest_ux_answers_is_readable`, which
-    # reports it on every pass with the act that clears it.
-    except (ValueError, TypeError):
-        return None
+    body = stored_body(artifact)
+    claimed = body.get("revision", 0) if body is not None else 0
+    return claimed if type(claimed) is int else 0
 
 
 def latest_stored_row(artifacts: Sequence[Artifact]) -> Artifact:

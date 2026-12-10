@@ -463,12 +463,30 @@ def _store_raw(session: Session, ticket: Ticket, content_json: str, *, created_a
     return artifact
 
 
-#: The three bodies R3 names, each one a different way for the rank key to raise:
-#: `json.loads` throwing, `.get` on a list, and `int()` on a non-number.
+#: A fourth malformed body the three in `MALFORMED_BODIES` miss. Strictly valid
+#: JSON (RFC 8259 number syntax), a JSON object, and a `revision` that is not an
+#: integer — exactly R3's third clause — but `json.loads` turns `1e400` into
+#: `float('inf')` and `int(inf)` raises `OverflowError`, which is an
+#: `ArithmeticError` and not a `ValueError`, so `raw_revision`'s
+#: `except (ValueError, TypeError, AttributeError)` does not catch it. `Infinity`
+#: and `-1e400` are the same hole; `NaN` happens to land on `ValueError`.
+#:
+#: It escapes further than the raise this ticket removed: every catch site
+#: (`ux_answers._sent_back`, `visual_qa_result` 590/595/723, `tree_ux_section`,
+#: `workspace_readiness`) catches `ValueError`, so an `OverflowError` passes
+#: straight through all four readers AND through both reconcile detectors.
+AN_OVERFLOWING_REVISION = json.dumps(A_STORED_UI_OUTPUT)[:-1] + ', "revision": 1e400}'
+
+
+#: The bodies R3 names, each one a different way the rank key used to raise or
+#: invent: `json.loads` throwing, `.get` on a list, `int()` on a non-number, and
+#: `int()` on a number too large for a C int. The fourth is the one every
+#: enumerate-the-exceptions reading of totality misses.
 MALFORMED_BODIES = [
     pytest.param("not JSON at all", id="not-json"),
     pytest.param(json.dumps(["a", "list", "is", "not", "an", "object"]), id="json-not-an-object"),
     pytest.param(json.dumps(A_STORED_UI_OUTPUT | {"revision": "later"}), id="non-integer-revision"),
+    pytest.param(AN_OVERFLOWING_REVISION, id="revision-that-overflows-an-int"),
 ]
 
 
@@ -905,3 +923,113 @@ def test_the_detector_reports_a_latest_row_whose_body_is_malformed(
     assert [violation.ticket_id for violation in _readable_invariant().detect(db_session)] == [
         ticket.id
     ]
+
+
+# ---- R3: the rank key never raises — the shape `int()` answers with OverflowError ----
+
+# `AN_OVERFLOWING_REVISION` is defined beside `MALFORMED_BODIES` above, because
+# R3's own parametrised pass runs over it as the fourth body.
+
+
+def test_theraw_revision_reader_answers_zero_on_a_revision_that_overflows_an_int(
+    db_session: Session, ticket: Ticket
+):
+    """R3, stated as the helper's contract: every body in the column has an
+    answer. A `revision` of `1e400` claims no readable integer, so it claims 0."""
+    artifact = _store_raw(db_session, ticket, AN_OVERFLOWING_REVISION, created_at=_EARLY)
+
+    assert ux_answers_module.raw_revision(artifact) == 0
+
+
+def test_an_overflowing_revision_older_than_a_valid_row_does_not_block_the_read(
+    db_session: Session, ticket: Ticket
+):
+    """R1 + R3. The outage the lazy read removed, back one layer down and worse:
+    `OverflowError` is not a `ValueError`, so no catch site holds it."""
+    _store_raw(db_session, ticket, AN_OVERFLOWING_REVISION, created_at=_EARLY)
+    _store(db_session, ticket, A_STORED_UI_OUTPUT, created_at=_LATE)
+
+    latest = latest_ux_answers(db_session, ticket)
+
+    assert latest is not None
+    assert latest.question == A_STORED_UI_OUTPUT["question"]
+
+
+def test_next_ux_revision_does_not_raise_on_a_revision_that_overflows_an_int(
+    db_session: Session, ticket: Ticket
+):
+    """R4. The only writer of a design output calls this, so a raise here is the
+    remedy both held messages name being refused again."""
+    _store_raw(db_session, ticket, AN_OVERFLOWING_REVISION, created_at=_EARLY)
+
+    assert ux_answers_module.next_ux_revision(db_session, ticket) == 1
+
+
+def test_the_readability_detector_does_not_raise_on_a_revision_that_overflows_an_int(
+    db_session: Session, ticket: Ticket
+):
+    """R8. The detector ranks before it validates, so the rank key's hole lands
+    on the reconcile timer, where the pass dies instead of reporting."""
+    _store_raw(db_session, ticket, AN_OVERFLOWING_REVISION, created_at=_LATE)
+
+    assert [violation.ticket_id for violation in _readable_invariant().detect(db_session)] == [
+        ticket.id
+    ]
+
+
+def test_the_shadow_detector_does_not_raise_on_a_revision_that_overflows_an_int(
+    db_session: Session, ticket: Ticket
+):
+    """R6 + R9. `_shadowed` ranks through the same shared reader, so the same
+    body kills `newest_design_output_is_read`'s detector on the same pass."""
+    _store_raw(db_session, ticket, AN_OVERFLOWING_REVISION, created_at=_LATE)
+    _store(db_session, ticket, A_STORED_UI_OUTPUT | {"revision": 3}, created_at=_EARLY)
+
+    violations = ux_answers_revisions.shadowed_design_outputs(db_session)
+
+    assert [violation.ticket_id for violation in violations] == [ticket.id]
+
+
+# ---- R3: the rank key answers 0 for EVERY non-integer revision, not just the ---------
+#          one shape that happens to raise
+#
+# The five `1e400` tests above pin the shape that RAISES, which is the outage.
+# They do not pin R3's clause, and a fix that only widens `raw_revision`'s
+# `except` tuple passes all five and leaves this red. `int()` is a coercion, not
+# a read: it truncates a float, parses a numeric string and counts a bool, so
+# three more bodies that carry "a non-integer `revision`" in R3's own words rank
+# at a number the row never claimed. Only reading the value and answering 0
+# unless it IS an int closes the clause — the same move that closes `1e400`,
+# which is why this test sits beside them rather than in a follow-up.
+
+
+NON_INTEGER_REVISIONS = [
+    pytest.param(2.7, 2, id="float-is-truncated-to-2"),
+    pytest.param("3", 3, id="numeric-string-is-parsed-as-3"),
+    pytest.param(True, 1, id="bool-is-counted-as-1"),
+]
+
+
+@pytest.mark.parametrize(("stored", "coerced"), NON_INTEGER_REVISIONS)
+def test_theraw_revision_reader_answers_zero_on_every_non_integer_revision(
+    db_session: Session, ticket: Ticket, stored: object, coerced: int
+):
+    """R3's third clause as a contract over the whole domain.
+
+    Each `coerced` is what `int()` answers today: a number the stored row never
+    claimed. A row claiming no readable integer claims 0, so the model's refusal
+    of it is reported by the row losing the ranking or by `_validated` naming
+    it — never by the ranking inventing a revision for it.
+    """
+    artifact = _store_raw(
+        db_session,
+        ticket,
+        json.dumps(A_STORED_UI_OUTPUT | {"revision": stored}),
+        created_at=_EARLY,
+    )
+
+    assert ux_answers_module.raw_revision(artifact) != coerced, (
+        "`int()` coerces rather than reads: a non-integer revision must answer 0, "
+        "not the number coercion invents for it"
+    )
+    assert ux_answers_module.raw_revision(artifact) == 0
