@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any
 
+from loregarden.core.percentile import nearest_rank_percentile
 from loregarden.models.domain import (
     AgentRun,
     OrchestrationRun,
@@ -123,16 +124,6 @@ def estimate_for(medians: dict[str, float], agent_id: str | None) -> float | Non
 MIN_SAMPLES = 3
 
 
-def _percentile(values: list[float], fraction: float) -> float | None:
-    """Nearest-rank percentile. None for an empty sample, rather than 0 — a
-    stage nobody has finished has no p95, and 0 would read as "instant"."""
-    if not values:
-        return None
-    ordered = sorted(values)
-    index = min(len(ordered) - 1, int(len(ordered) * fraction))
-    return ordered[index]
-
-
 @dataclass(frozen=True)
 class StageDurationProfile:
     """Wall-clock duration distribution for one stage's successful runs.
@@ -201,7 +192,9 @@ def load_stage_duration_profiles(
         stage_key: StageDurationProfile(
             stage_key=stage_key,
             sample_count=len(values),
-            p95_seconds=(_percentile(values, 0.95) if len(values) >= MIN_SAMPLES else None),
+            p95_seconds=(
+                nearest_rank_percentile(values, 0.95) if len(values) >= MIN_SAMPLES else None
+            ),
         )
         for stage_key, values in samples.items()
     }

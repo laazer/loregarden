@@ -13,17 +13,7 @@ import time
 
 import uvicorn
 
-
-def _process_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        # silent-ok: "no such process" is the answer this probe asked for, not a fault
-        return False
-    except PermissionError:
-        # silent-ok: EPERM proves the pid exists; it just is not ours to signal
-        return True
-    return True
+from loregarden.core.process_liveness import pid_alive
 
 
 def _watch_parent(parent_pid: int, poll_interval: float = 2.0) -> None:
@@ -49,7 +39,7 @@ def _watch_parent(parent_pid: int, poll_interval: float = 2.0) -> None:
     """
     while True:
         time.sleep(poll_interval)
-        if not _process_alive(parent_pid):
+        if not pid_alive(parent_pid):
             print("parent process is gone — shutting down", file=sys.stderr)
             sys.stderr.flush()
             os._exit(1)
